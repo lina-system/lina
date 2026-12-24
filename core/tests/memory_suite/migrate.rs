@@ -1734,7 +1734,7 @@ async fn the_settled_tastes_migration_keeps_every_world_and_taste_row_and_ends_w
         (SELECT jsonb_agg(DISTINCT state) FROM world.posts),
         (SELECT jsonb_agg(DISTINCT state) FROM world.friendship_events))" };
     eq! { standing, serde_json::json!([["quiet jazz adopted", "tin kettles candidate"],
-    ["withdrawn 1", "active 2", "withdrawn 1", "active 1"], ["active", "superseded", "withdrawn"],
+    ["withdrawn 2", "active 2", "withdrawn 2", "active 1"], ["active", "superseded", "withdrawn"],
     ["published", "withdrawn"], ["active", "withdrawn"]]) };
 
     store.migrate("lina");
