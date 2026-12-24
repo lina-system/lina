@@ -403,6 +403,7 @@ async fn said(
             let (mut input, pin) = Input::take(client, request.parts, &scope, &app.large_files)
                 .await
                 .map_err(refusal)?;
+            input.owner_device = device.is_some();
             if let Some(selection) = request.goal_source {
                 input.source = Some(selection.pin(app, &agent).await?);
             }
@@ -422,7 +423,6 @@ async fn said(
                 && input.numbered.is_none()
                 && input.is_plain_text()
             {
-                input.owner_device = device.is_some();
                 let typed = input.typed();
                 if typed.trim().is_empty() {
                     None
