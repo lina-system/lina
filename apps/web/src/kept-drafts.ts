@@ -60,8 +60,10 @@ function heldBy(store: Store): ReloadHeld | null {
 /** Reloads the page with every unsent draft kept for the next start of the sign-in this page has. It returns only when the page stays, with the reason. */
 export async function reloadKeepingDrafts(store: Store, token: string | null): Promise<ReloadHeld> {
   // Named only now: windows that start together may each name the same sign-in, and the last name stays. The drafts here
-  // are not those of a sign-in another window stored since, so they go under a name that nobody has.
+  // are not those of a sign-in another window stored since, so they have no account and are not kept.
   const key = `${Date.now()}:${newMessageId()}`, account = readToken() === token ? accountOf(store.source) : "";
+  // Asked inside the change itself: one that begins before the name is cleared is followed by the clearing of all drafts.
+  const stands = () => account === "synthetic" || readStorage(ACCOUNT_KEY) === account;
   let kept: string | null = null, held = heldBy(store);
   try {
     if (account === null) throw new Error("local storage refused the account's name");
@@ -69,7 +71,7 @@ export async function reloadKeepingDrafts(store: Store, token: string | null): P
     while (held === null) {
       const drafts = JSON.stringify({ format: FORMAT, account, chats: keptChats(store), goals: keptGoalDrafts(store) } satisfies KeptDrafts);
       if (drafts !== kept) {
-        await inDrafts((all) => all.put(drafts, key));
+        await inDrafts((all): IDBRequest => (stands() ? all.put(drafts, key) : all.delete(key)));
         kept = drafts;
       } else if (!document.body.inert) {
         // The next page may take seconds to come, and no save follows this one. Leaving the field ends an open Hangul

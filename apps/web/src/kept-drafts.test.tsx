@@ -7,7 +7,7 @@ import { W } from "../../client/src/words";
 import { App } from "./app";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
-import { restoreDrafts, type KeptDrafts } from "./kept-drafts";
+import { clearKeptDrafts, reloadKeepingDrafts, restoreDrafts, type KeptDrafts } from "./kept-drafts";
 import { navigate } from "./router";
 import { keptGoalDrafts } from "./screens/goal-thread";
 import { keptChats } from "./screens/talk";
@@ -104,4 +104,32 @@ test("kept drafts are not restored for the account that signs in on the token sc
   await enter("token-b");
   await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
   expect(await fields()).toEqual(["", ""]);
+});
+
+test.each([["whose sign-in stands is written", false, 1], ["that another window's sign-out overtakes writes none of the words", true, 0]] as const)("a save for the reload %s", async (_, leaves, written) => {
+  const saved: string[] = [], opened: (() => void)[] = [];
+  const drafts = { put: (text: string) => { saved.push(text); return {}; }, delete: () => ({}), clear: () => ({}) };
+  const database = { close() {}, transaction: () => {
+    const change = { objectStore: () => drafts, oncomplete: () => {} };
+    queueMicrotask(() => change.oncomplete());
+    return change;
+  } };
+  vi.stubGlobal("indexedDB", { open: () => {
+    const opening = { result: database, onsuccess: () => {} };
+    opened.push(() => opening.onsuccess());
+    return opening;
+  } });
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const store = new Store(new HttpSource("web"));
+  restoreDrafts(store, { format: 1, account: "account-a", goals: [], chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }] });
+  const save = reloadKeepingDrafts(store, "token-a");
+  if (leaves) { forgetToken(); void clearKeptDrafts(); }
+  // Holds the page after this save, so that the test does not reload.
+  store.writing = 1;
+  for (const open of opened.splice(0)) open();
+  await waitFor(() => expect(opened.length).toBeGreaterThan(0));
+  for (const open of opened.splice(0)) open();
+  expect(await save).toBe("busy");
+  expect(saved.filter((text) => text.includes(CHAT))).toHaveLength(written);
 });
