@@ -9,6 +9,8 @@ use lina_core::goals::spend::{
 use lina_core::goals::{self, GoalId, TodoId};
 use lina_core::judge::{Asker, By, Case, Fallback, Judge, Model, Point};
 use lina_core::store::AgentId;
+use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
+use lina_core::talk::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -108,6 +110,63 @@ async fn only_sent_judge_requests_leave_one_row_even_when_late() {
     release.send(()).unwrap();
     assert_eq!(o.query_one(count, &[]).await.unwrap().get::<_, i64>(0), 3);
     assert_eq!(magpie.requests().len(), 3);
+}
+
+/// The fixed default of `bond_reply` is `ok`, so a guard that read only the answer would send each of these replies.
+#[tokio::test]
+async fn a_reply_no_judge_checked_in_time_is_held_back_not_sent_on_the_default() {
+    let db = db_init("judge_unchecked_reply", &["alpha"]);
+    let raw = |text: &str| Reply::Stream(vec![text.to_owned()], None);
+    let (_release, gate) = mpsc::channel();
+    let unchecked = [
+        ("unreachable", Reply::Busy(1)),
+        ("empty", raw("")),
+        ("no reason", raw(r#"{"answer": "ok"}"#)),
+        (
+            "abstention",
+            raw(r#"{"answer": "abstain", "reason": "cannot tell"}"#),
+        ),
+        (
+            "words around it",
+            raw(r#"Sure: {"answer": "ok", "reason": "calm"}"#),
+        ),
+        ("late", Reply::Gated(Vec::new(), gate)),
+    ];
+    let (names, mut replies): (Vec<_>, Vec<_>) = unchecked.into_iter().unzip();
+    replies.insert(0, raw(r#"{"answer": "ok", "reason": "calm"}"#));
+    let magpie = Magpie::start(replies);
+    let gateway =
+        lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key").unwrap();
+    let model = Model {
+        id: "judge-small".into(),
+        effort: "low".into(),
+    };
+    let judge = Arc::new(Judge::new(Arc::new(gateway), Some(model)));
+    let guard = BondReplyBoundary::new(store(&db, 2).await, judge, Arc::new(EmptyInner), true);
+    let turn = TurnContext {
+        agent: AgentId::new("alpha"),
+        conversation: Uuid::new_v4(),
+        turn_id: Uuid::new_v4(),
+        message: "How was the walk?".into(),
+        routine: false,
+        owner_talk: true,
+        eligible_social: true,
+        attempt: 0,
+    };
+    let draft = DraftReply {
+        messages: vec!["It was quiet by the harbor.".into()],
+    };
+    assert!(guard.needs_check(&turn));
+    assert_eq!(guard.check(&turn, &draft).await, CheckOutcome::Pass);
+    for name in &names {
+        assert_eq!(
+            guard.check(&turn, &draft).await,
+            CheckOutcome::Unavailable,
+            "{name}"
+        );
+        assert_eq!(guard.unavailable(&turn), SafePath::HoldBack, "{name}");
+    }
+    assert_eq!(magpie.requests().len(), names.len() + 1);
 }
 
 struct ReservedServiceTool {
@@ -440,7 +499,14 @@ async fn racing_metered_judgments_and_interrupted_calls_never_double_spend_and_s
     let (a, ()) = tokio::join!(
         judge.decide_or_stop(&case, asker, notify.notified()),
         async {
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            // Stop a request that was sent: stopped earlier, the call returns its reservation or holds it with no request.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while magpie.requests().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the judge's request must be in flight");
             notify.notify_waiters();
         }
     );
@@ -474,7 +540,8 @@ async fn racing_metered_judgments_and_interrupted_calls_never_double_spend_and_s
     })
     .await
     .unwrap();
-    release.send(()).unwrap();
+    // The mock may have given up on the closed connection and dropped its gate.
+    let _ = release.send(());
 
     // An interrupted core judgment must not block worker-tool proposals on the same goal.
     let card = propose(
