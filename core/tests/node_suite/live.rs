@@ -40,7 +40,7 @@ fn report() -> Value {
             "build_runs":0,"unrealized_memory_mib":0}})
 }
 
-async fn prepare(node: &ScriptedRunner, body: &Value) -> Value {
+pub(super) async fn prepare(node: &ScriptedRunner, body: &Value) -> Value {
     node.client
         .post(format!("{}/poll", node.base))
         .bearer_auth(&node.token)

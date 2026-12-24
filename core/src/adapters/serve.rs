@@ -15,6 +15,7 @@ pub(crate) mod goal_sources;
 pub(crate) mod intake;
 pub(crate) mod items;
 pub(crate) mod large_files;
+mod machines;
 mod magpie;
 mod mail_period;
 mod mail_recovery;
@@ -382,6 +383,7 @@ pub async fn serve_with_routine_clock(
         .merge(access::routes())
         .merge(agent_skills::routes())
         .merge(devices::routes())
+        .merge(machines::routes())
         .merge(forge::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))

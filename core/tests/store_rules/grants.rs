@@ -59,6 +59,23 @@ async fn the_taste_voicing_measurements_keep_each_agent_to_its_own_rows() {
 }
 
 #[tokio::test]
+async fn a_roster_revision_is_added_with_a_reason_and_never_rewritten() {
+    let db = support::database("grants_machine_roster");
+    let app = connect(&db.app_dsn()).await;
+    let add = "INSERT INTO public.machine_roster (rev, by, reason, base, machines) VALUES ($1, '{}', $2, $3, '[]')";
+    run(&app, add, &[&1, &"First", &0]).await;
+    check! {
+        err_code(app.execute(add, &[&2, &" ", &1]).await) => SqlState::CHECK_VIOLATION;
+        err_code(app.execute(add, &[&3, &"Skips one", &1]).await) => SqlState::CHECK_VIOLATION;
+    }
+    refused! { &app, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "UPDATE public.machine_roster SET reason = 'Other'";
+        "DELETE FROM public.machine_roster";
+        "TRUNCATE public.machine_roster";
+    }
+}
+
+#[tokio::test]
 async fn an_agent_sees_only_its_own_tastes_evidence_and_history() {
     let db = support::database("grants_taste_rows");
     let alpha = agent(&db, "alpha").await;

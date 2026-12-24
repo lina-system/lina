@@ -158,7 +158,6 @@ core/src/adapters/tools/plan.rs read goals.decisions
 core/src/adapters/tools/plan.rs read goals.goals 2
 core/src/adapters/tools/plan.rs read goals.tasks 6
 core/src/adapters/tools/plan.rs read goals.todos
-core/src/adapters/tools/plan.rs read public.nodes
 core/src/adapters/tools/remember.rs call memory.page_of
 core/src/adapters/tools/remember.rs call memory.remember_line
 core/src/adapters/tools/remember.rs read memory.lines

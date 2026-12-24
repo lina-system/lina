@@ -17,7 +17,7 @@ One schema per domain of [ARCHITECTURE.md](ARCHITECTURE.md), plus `public` for s
 | `learning` | learning review evidence, pending review queue, and append-only `learning.reviews` outcomes ([learn.md](core/learn.md)) |
 | `world` | agents, the owner, tastes |
 | `permissions` | call grants, decisions, writes a run may make outside its task folder (`write_grants`), pairings, secret store connections and uses |
-| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, web push (`push_subscriptions`, `pushes`), the scheduler (`routines`, `fires`) and the node registry (`nodes`, `node_asks`, `node_probes`); migration `0220` moved `routines`, `fires`, `nodes` and `node_asks` out of `goals` |
+| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, web push (`push_subscriptions`, `pushes`), the scheduler (`routines`, `fires`) and the node registry (`nodes`, `node_asks`, `node_probes`, and `machine_roster`, whose revisions `lina_app` can add and never change); migration `0220` moved `routines`, `fires`, `nodes` and `node_asks` out of `goals` |
 
 The `report` tool saves inline Markdown images such as `![Sales](charts/sales.png)` with the version in `goals.report_images`. The file must pass the same working folder check as `@file:`. A report can have up to 16 PNG, JPEG, GIF or WebP pictures totaling 20 MiB. Each file must match its extension and decode within 8192 pixels per side and a 64 MiB allocation limit. The stored body uses `images/0`, `images/1` and so on. `GET /api/lina/reports/{id}/images/{position}?version=1` reads through `goals.report_items` with the same access as the report. Omit `version` for the latest version.
 

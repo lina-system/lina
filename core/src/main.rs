@@ -22,7 +22,7 @@ use lina_core::large_files::{self, Address, LargeFiles, NotThreshold, Threshold}
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
-use lina_core::nodes;
+use lina_core::nodes::{self, roster};
 use lina_core::panics;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::review::{self, ReviewError};
@@ -78,7 +78,12 @@ const USAGE: &str = "usage: lina-core --version
                                              [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
-       lina-core node invite <name> --keeper <agent> --core <url>
+       lina-core machine list
+       lina-core machine show [<revision>]
+       lina-core machine history [<count>]
+       lina-core machine edit <json file of the whole list> --base <revision> --reason <text>
+       lina-core machine undo --base <revision> --reason <text> [--restore <revision>]
+       lina-core node invite <name> --keeper <agent> --core <url> [--role <role>]...
        lina-core node set <name> [--name <new-name>] [--keeper <agent>] [--os-only true|false]
        lina-core node remove <name>
        lina-core node renew <name>
@@ -141,6 +146,12 @@ enum Error {
     NodeJoined(String),
     #[error("no node named {0}")]
     NodeNotFound(String),
+    #[error("no roster revision has this number")]
+    NoRosterRevision,
+    #[error("the roster is at r{0}: read it again and make the edit on that revision")]
+    StaleRoster(i32),
+    #[error("{0}")]
+    InvalidRoster(String),
     #[error(transparent)]
     NodeUpdate(#[from] nodes::UpdateError),
     #[error(transparent)]
@@ -1100,31 +1111,121 @@ async fn data_lines(owner: &mut ClientWrapper) -> Result<(), Error> {
 }
 
 async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
-    let (mut keeper, mut core) = (None, None);
+    let (mut keeper, mut core, mut roles) = (None, None, Vec::new());
     parse_pairs(flags, |flag, value| {
         match flag {
             "--keeper" => keeper = Some(value),
             "--core" => core = Some(value),
+            "--role" => {
+                let role = serde_json::from_value(value.into());
+                roles.push(role.map_err(|e| Error::InvalidRoster(format!("--role: {e}")))?);
+            }
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
     let (keeper, core) = keeper.zip(core).ok_or(Error::Usage)?;
+    let roles: Option<&[roster::Role]> = (!roles.is_empty()).then_some(&roles);
     let code = nodes::invite_code();
     let (store, keeper) = (
         Store::connect(&required("LINA_STORE_DSN")?, 1).await?,
         AgentId::new(keeper),
     );
-    let invited = store
+    let (life, by) = (nodes::INVITE_LIFE, serde_json::json!({"kind": "cli"}));
+    store
         .shared(async |tx| {
-            nodes::machine_invite(tx, name, &keeper, &code, nodes::INVITE_LIFE).await
+            nodes::machine_invite_as(tx, name, &keeper, &code, life, roles, &by).await
         })
-        .await?;
-    if invited.is_none() {
-        return Err(Error::NodeJoined(name.to_owned()));
-    }
+        .await?
+        .map_err(|refused| match refused {
+            nodes::NotInvited::Name => nodes::UpdateError::InvalidName.into(),
+            nodes::NotInvited::Joined => Error::NodeJoined(name.to_owned()),
+            nodes::NotInvited::Roles(faults) => Error::InvalidRoster(roster::faults_text(&faults)),
+        })?;
     println!("lina-node join {core} {code}");
     Ok(())
+}
+
+fn roster_rev(text: &str) -> Result<i32, Error> {
+    roster::parse_rev(text).ok_or(Error::Usage)
+}
+
+fn print_roster(revision: &roster::Revision, machines: &serde_json::Value) {
+    let document = serde_json::json!({"revision": revision, "machines": machines});
+    println!("{document:#}");
+}
+
+/// Each entry with its node beside it. A node's live capacity is known only to the running server.
+async fn roster_list() -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let (revision, machines) = store
+        .shared(async |tx| Ok((roster::current(tx).await?, nodes::machines(tx).await?)))
+        .await?;
+    let view = roster::view(&revision, &machines);
+    print_roster(&revision, &serde_json::json!(view));
+    Ok(())
+}
+
+async fn roster_show(rev: Option<&str>) -> Result<(), Error> {
+    let rev = rev.map(roster_rev).transpose()?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let revision = store
+        .shared(async |tx| match rev {
+            Some(rev) => roster::revision(tx, rev).await,
+            None => roster::current(tx).await.map(Some),
+        })
+        .await?
+        .ok_or(Error::NoRosterRevision)?;
+    print_roster(&revision, &serde_json::json!(revision.machines));
+    Ok(())
+}
+
+async fn roster_history(count: &str) -> Result<(), Error> {
+    let count: u32 = count.parse().map_err(|_| Error::Usage)?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let revisions = store
+        .shared(async |tx| roster::history(tx, count.into()).await)
+        .await?;
+    println!("{:#}", serde_json::json!(revisions));
+    Ok(())
+}
+
+async fn roster_write(file: Option<&str>, flags: &[&str]) -> Result<(), Error> {
+    let (mut base, mut reason, mut restore) = (None, None, None);
+    parse_pairs(flags, |flag, value| {
+        match flag {
+            "--base" => base = Some(roster_rev(value)?),
+            "--reason" => reason = Some(value),
+            "--restore" if file.is_none() => restore = Some(roster_rev(value)?),
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let (base, reason) = base.zip(reason).ok_or(Error::Usage)?;
+    let machines: Option<serde_json::Value> = file
+        .map(|path| {
+            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            serde_json::from_str(&text).map_err(|e| e.to_string())
+        })
+        .transpose()
+        .map_err(|e| Error::InvalidRoster(format!("could not read the list of machines: {e}")))?;
+    let edit = machines
+        .as_ref()
+        .map_or(roster::Edit::Undo(restore), roster::Edit::Replace);
+    let by = serde_json::json!({"kind": "cli"});
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    match store
+        .shared(async |tx| roster::edit(tx, base, edit, &by, reason).await)
+        .await?
+    {
+        roster::Written::Written(revision) => {
+            print_roster(&revision, &serde_json::json!(revision.machines));
+            Ok(())
+        }
+        roster::Written::Stale(newest) => Err(Error::StaleRoster(newest.rev)),
+        roster::Written::UnknownRevision => Err(Error::NoRosterRevision),
+        roster::Written::Invalid(faults) => Err(Error::InvalidRoster(roster::faults_text(&faults))),
+    }
 }
 
 fn parse_os_only(value: &str) -> Result<bool, Error> {
@@ -1152,7 +1253,8 @@ async fn machine_set(name: &str, flags: &[&str]) -> Result<(), Error> {
     let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
     let updated = store
         .shared(async |tx| {
-            nodes::machine_update(tx, name, new_name, keeper.as_ref(), os_only).await
+            let by = serde_json::json!({"kind": "cli"});
+            nodes::machine_update(tx, name, new_name, keeper.as_ref(), os_only, &by).await
         })
         .await??;
     println!("{}", serde_json::json!(updated));
@@ -1964,6 +2066,13 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["data", "lines"] => data_lines(&mut owner_store().await?).await,
         ["data", "read-back", flags @ ..] => read_back::run(flags).await,
         ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
+        ["machine", "list"] => roster_list().await,
+        ["machine", "show"] => roster_show(None).await,
+        ["machine", "show", rev] => roster_show(Some(rev)).await,
+        ["machine", "history"] => roster_history("20").await,
+        ["machine", "history", count] => roster_history(count).await,
+        ["machine", "edit", file, flags @ ..] => roster_write(Some(file), flags).await,
+        ["machine", "undo", flags @ ..] => roster_write(None, flags).await,
         ["node", "invite", name, flags @ ..] => machine_invite(name, flags).await,
         ["node", "set", name, flags @ ..] => machine_set(name, flags).await,
         ["node", "remove", name] => machine_remove(name, false).await,

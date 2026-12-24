@@ -602,7 +602,7 @@ fn leaves_map<'a>(items: &'a [(Vec<&'a str>, &'a Value)]) -> HashMap<&'a [&'a st
     items.iter().map(|(p, v)| (p.as_slice(), *v)).collect()
 }
 
-fn changes(old: &Value, new: &Value) -> Vec<Value> {
+pub(crate) fn changes(old: &Value, new: &Value) -> Vec<Value> {
     // Leaves are matched by key slices, not dotted paths, because a key may contain a dot.
     let (before, after) = (leaves(old), leaves(new));
     let (was, is) = (leaves_map(&before), leaves_map(&after));

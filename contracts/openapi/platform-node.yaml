@@ -306,6 +306,27 @@ paths:
         '409': {description: Request closed, expired or assigned to another node}
         '400': {description: Invalid outcome or unexpected field}
         '500': {$ref: '#/components/responses/StoreError'}
+  /machine-reports:
+    get:
+      operationId: nodeMachinesToCheck
+      description: The machines whose roster entries name this node in read_by, for its read-only checks. host is the address, the network name or, with neither, the name of the entry.
+      responses:
+        '200': {content: {application/json: {schema: {type: array, items: {type: object, additionalProperties: false, required: [name, host], properties: {name: {type: string}, host: {type: string}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /machine-reports/{name}:
+    put:
+      operationId: nodeMachineReport
+      description: Hand in the read-only check this node made of a machine whose roster entry names it in read_by. The report changes the shown status and never makes the machine a node.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [ok, line], properties: {ok: {type: boolean}, line: {type: string, maxLength: 500}}}}}}
+      responses:
+        '204': {description: Recorded}
+        '400': {description: Unexpected field or a line over 500 characters}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: The entry does not name this node}
+        '404': {description: No machine has this name}
+        '500': {$ref: '#/components/responses/StoreError'}
   /probes/{probe}/end:
     post:
       operationId: nodeProbeEnd

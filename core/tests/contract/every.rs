@@ -121,13 +121,11 @@ struct Row {
     file: &'static str,
     operation: &'static str,
     succeeds: Call,
-    fails: Option<Call>,
+    fails: Vec<Call>,
 }
 
 macro_rules! ops {
-    ($($file:literal $op:literal => $ok:expr $(, $err:expr)?;)*) => { vec![$(Row { file: $file, operation: $op, succeeds: $ok, fails: ops!(@opt $($err)?) }),*] };
-    (@opt) => { None };
-    (@opt $err:expr) => { Some($err) };
+    ($($file:literal $op:literal => $ok:expr $(, $err:expr)*;)*) => { vec![$(Row { file: $file, operation: $op, succeeds: $ok, fails: vec![$($err),*] }),*] };
 }
 
 async fn oauth_provider(home: &Path) {
@@ -157,8 +155,8 @@ fn put_file(path: PathBuf, bytes: &[u8]) {
 
 async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
     let method = row.operation.split_once(' ').unwrap().0;
-    for (ok, call) in [(true, Some(&row.succeeds)), (false, row.fails.as_ref())] {
-        let Some(call) = call else { continue };
+    let calls = row.fails.iter().map(|call| (false, call));
+    for (ok, call) in std::iter::once((true, &row.succeeds)).chain(calls) {
         let mut req = call.req(core, method);
         seq! {
             if !call.open { let refused = send(call.req(core, method)).await; assert_eq!(refused.status, 401, "{} {}", row.operation, call.path); answers.push(refused); req = req.header("x-lina-token", TOKEN); }
@@ -630,6 +628,16 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "revision": "wrong-revision",
         "consume": false
     });
+    let roster = store
+        .shared(async |tx| nodes::roster::current(tx).await)
+        .await
+        .unwrap();
+    let roster_base = format!("r{}", roster.rev);
+    let mut machines = json!(roster.machines);
+    machines
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "phone", "roles": ["user_computer"]}));
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
@@ -646,6 +654,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "GET /usage/cache-breaks" => to("/usage/cache-breaks?date=2032-01-02"), to("/usage/cache-breaks?date=tomorrow");
         "platform" "GET /usage/world" => to("/usage/world"), to("/usage/world?date=tomorrow");
         "platform" "GET /nodes" => to("/nodes");
+        "platform" "GET /machines" => to("/machines");
+        "platform" "PUT /machines" => with("/machines", json!({"base": roster_base, "reason": "Synthetic", "machines": machines})), with("/machines", json!({"base": roster_base, "reason": " ", "machines": []}));
+        "platform" "GET /machines/history" => to("/machines/history?limit=5"), to("/machines/history?limit=0");
+        "platform" "GET /machines/history/{rev}" => to("/machines/history/r1"), to("/machines/history/r999");
+        "platform" "PUT /machines/reports/{name}" => with("/machines/reports/phone", json!({"ok": true, "line": "Ready"})), with("/machines/reports/nowhere", json!({"ok": true, "line": "Ready"}));
+        "platform" "POST /machines/undo" => with("/machines/undo", json!({"base": format!("r{}", roster.rev + 1), "reason": "Synthetic"})), with("/machines/undo", json!({"base": "r999", "reason": "Synthetic"}));
         "platform" "GET /channels/coverage" => to("/channels/coverage"), to("/channels/coverage").other_device();
         "platform" "GET /channels/left-out" => to("/channels/left-out?channel=messages"), to("/channels/left-out");
         "platform" "POST /channels/left-out" => with("/channels/left-out", json!({"channel": "messages", "rooms": ["r-unknown"]})), with("/channels/left-out", json!({"channel": "messages", "rooms": []}));
@@ -730,7 +744,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "permissions" "POST /pairings/{id}/remove" => to(format!("/pairings/{}/remove", pairing.0));
         "platform" "POST /push/subscriptions" => with("/push/subscriptions", sub(ep)), with("/push/subscriptions", sub("https://push.example.com/synthetic"));
         "platform" "POST /push/subscriptions/remove" => with("/push/subscriptions/remove", json!({"endpoint": ep})), with("/push/subscriptions/remove", json!({}));
-        "platform" "POST /nodes/invites" => with("/nodes/invites", json!({"name": "laptop"})), with("/nodes/invites", json!({"name": " "}));
+        "platform" "POST /nodes/invites" => with("/nodes/invites", json!({"name": "laptop"})), with("/nodes/invites", json!({"name": " "})), with("/nodes/invites", json!({"name": "two", "roles": ["user_computer", "gpu_server"]}));
         "platform" "PATCH /nodes/{name}" => with("/nodes/laptop", json!({"keeper": "alpha"})), with("/nodes/nowhere", json!({"name": "desk"}));
         "platform" "POST /nodes/{name}/probe" => to("/nodes/lens/probe"), to("/nodes/nowhere/probe");
         "platform" "POST /nodes/{name}/remove" => with("/nodes/laptop/remove", json!({"renew": true})), with("/nodes/nowhere/remove", json!({}));

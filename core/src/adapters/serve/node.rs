@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use axum::extract::{FromRef, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::routing::{post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -1248,6 +1248,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/sends", post(send))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
+        .route("/machine-reports", get(machines_to_check))
+        .route("/machine-reports/{name}", put(machine_report))
         .route("/sign-ins/{ask}/end", post(sign_in_end))
         .route("/sign-ins/{ask}/prompt", post(prompt))
         .route("/probes/{probe}/end", post(probe::end))
@@ -1286,6 +1288,19 @@ where
             .ok_or_else(unauthorized)?;
         Ok(Self(machine))
     }
+}
+
+async fn machines_to_check(State(app): AppState, Machine(machine): Machine) -> JsonRes {
+    super::machines::to_check(&app, machine).await
+}
+
+async fn machine_report(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(name): Path<String>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Res<StatusCode> {
+    super::machines::check_report(&app, machine, name, body).await
 }
 
 async fn snapshot_retention(

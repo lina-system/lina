@@ -80,6 +80,8 @@ mod home;
 mod image_kit;
 #[path = "goals_suite/judge_calls.rs"]
 mod judge_calls;
+#[path = "goals_suite/machines.rs"]
+mod machines;
 #[path = "goals_suite/mcp_oauth.rs"]
 mod mcp_oauth;
 #[path = "goals_suite/model_free.rs"]
@@ -234,6 +236,7 @@ mod helpers {
             fast_link: true,
             hostname: String::new(),
             os_only: false,
+            beside_server: false,
         }
     }
     pub async fn open_goal(s: &Store, agent: &str, title: &str, area: Option<&str>) -> GoalId {

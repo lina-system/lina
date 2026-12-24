@@ -90,13 +90,13 @@ These checks accept the boundary. Each needs its own test where the behavior is 
 
 ### Add-ons
 
-An add-on adds items to one machine without being a role.
+An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception.
 
 | Add-on | What it adds |
 | --- | --- |
 | Owner window | The person sometimes uses a build machine directly, for example for games. Starting the person's session drains the GPUs or the whole node, as the add-on says. |
 | Attachable accelerator | A GPU or other device that moves between machines. It must pass a ready check on attach before its host offers it, and then the GPU proof in [nodes.md](nodes.md#gpu-tools-and-services). |
-| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a `why`, a resource reservation taken before build capacity, and a scoped key. |
+| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a resource reservation taken before build capacity, and a scoped key. |
 | Unsteady, slow link | The existing node marks (`facts.steady`, `facts.fast_link` in [nodes.md](nodes.md#what-a-node-offers)). |
 
 A storage appliance or a cloud bucket that LINA does not run on is a backup target, not a machine. A credential lent to someone else's device is a lent access record, not a machine.
@@ -343,7 +343,29 @@ Each command reads the state that exists and does only what is missing, so runni
 
 ## The roster
 
-The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
+The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons with reason and date, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
+
+`public.machine_roster` keeps the document as revisions. Each records who made the edit, the reason, the time, the changes and the revision it was made on. An edit made on an older revision is refused. An undo adds a revision that brings back an earlier one, and never rewrites history. When nothing would change, it adds none. An invalid edit is refused with the path of each offending field, such as `machines[1].roles[0]`. At most one machine holds `main_core`. An upgraded installation has none until the person names it.
+
+| Do | On the server | From an owner device |
+| --- | --- | --- |
+| See every machine with what it reports | `lina-core machine list` (without live capacity, which only the running server knows) | `GET /api/lina/machines` |
+| Read the entries, or those of a revision | `lina-core machine show [<revision>]` | `GET /api/lina/machines/history/{rev}` |
+| Replace the list | `lina-core machine edit <file> --base <revision> --reason <text>` | `PUT /api/lina/machines` |
+| Review the edits | `lina-core machine history [<count>]` | `GET /api/lina/machines/history` |
+| Undo | `lina-core machine undo --base <revision> --reason <text> [--restore <revision>]` | `POST /api/lina/machines/undo` |
+
+The file of an edit is the JSON list under `machines` in the output of `machine show`.
+
+**Entries of nodes.** An invite creates the entry of its name or reuses it, and the caller can give the roles. Without them `linux_build_server` is assumed, the entry says `roles_assumed`, and the owner's edit or the node's first report settles it. Joining, renaming, renewing and removing a node add their own revisions when they change its entry. An invited or joined node cannot lose its entry through an edit or an undo. An undo brings back the roles that entry had in the earlier revision, unless it was retired there: then the newest entry stays. An undo does not withdraw an invite; removing the node does. An undo past a rename gives the node its old name back, in the node registry too. It is refused when another entry has that name now. A new token does not end a drain. A user computer stays in use when its node is removed, because the person still works on it. The upgrade gave each existing node an entry from what it had reported.
+
+**Who takes runs.** A machine with a build or GPU role takes runs and Forge checks. A machine that is only a user computer or only the main core reports and takes none, and neither does one that is draining or retired. On a computer that is both, only the node that finds the server beside it (`facts.beside_server`) takes runs, and its [pressure](#pressure-eviction-and-requeue) closes admission while the person is active. A run that needs `screen_recording` or `accessibility` never goes to a user computer. Its node's grants are not offered to runs, because only the helper controls that screen.
+
+**Who reports.** A work machine reports through its node's polls. A user computer reports for itself through the helper, at start and every 10 minutes (`PUT /api/lina/machines/reports/{name}`). The report is `ok` while the helper holds the OS permissions its policy needs. The helper must run under the entry's name (`LINA_HELPER_MACHINE`), on an owner device whose name is the entry's name or network name.
+
+For a device with neither a node nor the helper, the entry names in `read_by` the machine whose node checks it. The node asks for its list at start and every 10 minutes (`GET /api/lina/node/machine-reports`). It opens one TCP connection to port 22 of the entry's address, network name or name, sends nothing, and hands in the result (`PUT /api/lina/node/machine-reports/{name}`). A refused connection counts as an answer. The check says that the machine is reachable and nothing about its state.
+
+Either report changes only the shown status. The server keeps the last one in memory until it restarts.
 
 ### Rendered places
 
@@ -416,7 +438,7 @@ The measurements in this note came from the transition tools on real build machi
 | Name | Deliverable | Prerequisites |
 | --- | --- | --- |
 | Remove | One owner command and route remove a node or replace its token. [#1019](https://github.com/lina-system/lina/issues/1019) | none |
-| Roster | One roster of machines with roles, add-ons, identity and data. [#1020](https://github.com/lina-system/lina/issues/1020) | none |
+| Roster | One roster of machines with roles, add-ons, identity and data. Done in [#1020](https://github.com/lina-system/lina/issues/1020). | none |
 | Baseline | One declarative baseline per role, and the lint. [#1021](https://github.com/lina-system/lina/issues/1021) | Roster |
 | Conformance | `lina-node conform` and the upkeep pass run the role's checks. [#1022](https://github.com/lina-system/lina/issues/1022) | Baseline |
 | Converge | Safe differences converge. Others wait for one approval of the plan. [#1023](https://github.com/lina-system/lina/issues/1023) | Conformance |
