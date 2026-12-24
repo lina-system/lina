@@ -6,6 +6,7 @@ import { SyntheticSource } from "../data/synthetic-source";
 import { VIEW_EXAMPLES } from "../data/synthetic-views";
 import { href, parse } from "../router";
 import { openApp } from "../test/helpers";
+import { HEAD_WORD } from "../../../client/src/views/view-words";
 import { VIEW_WORD } from "../../../client/src/words";
 
 afterEach(async () => { await act(async () => cleanup()); });
@@ -44,6 +45,35 @@ test("a view's original files open as they are, unless the view hides their name
   const hidden = await openApp("#/views/view_3f9a1c20b7de");
   await waitFor(() => hidden.getByRole("heading", { name: "Mix comparison" }));
   expect(hidden.queryByTestId("view-originals")).toBeNull();
+});
+
+test("a window's bar says where the compared files are and closes the view, and names no folder when the view hides names", async () => {
+  const source = new SyntheticSource({ now: now() });
+  source.viewCore.put({ ...VIEW_EXAMPLES.compare, id: "view_000000000001", title: "Open names", layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) });
+  const app = await openApp("#/views/view_000000000001", { source });
+  const bar = (await waitFor(() => app.getByRole("heading", { name: "Open names" }))).closest("header")!;
+  expect(bar.textContent).toContain(`${VIEW_WORD.view} · album/`);
+  expect(bar.textContent).toContain(HEAD_WORD.files(3));
+  fireEvent.click(within(bar).getByTestId("frame-close"));
+  await waitFor(() => expect(app.queryByRole("heading", { name: "Open names" })).toBeNull());
+  cleanup();
+  const hidden = await openApp("#/views/view_3f9a1c20b7de");
+  expect((await waitFor(() => hidden.getByRole("heading", { name: "Mix comparison" }))).closest("header")!.textContent).not.toContain("album");
+});
+
+test("Escape closes the sharing panel first and gives its button the focus, and only then the view", async () => {
+  const app = await openApp("#/views/view_7c2e91a04b6d");
+  const panel = await waitFor(() => app.getByTestId("view-sharing")) as HTMLDetailsElement, button = panel.querySelector("summary")!;
+  fireEvent.click(button);
+  expect(panel.open).toBe(true);
+  const agent = within(panel).getByRole("combobox");
+  agent.focus();
+  fireEvent.keyDown(agent, { key: "Escape" });
+  expect(panel.open).toBe(false);
+  expect(document.activeElement).toBe(button);
+  expect(app.getByRole("heading", { name: "Review queue" })).toBeTruthy();
+  fireEvent.keyDown(button, { key: "Escape" });
+  await waitFor(() => expect(app.queryByRole("heading", { name: "Review queue" })).toBeNull());
 });
 
 test("a goal lists its own views among its results and opens them by id", async () => {

@@ -1,0 +1,20 @@
+name: Test partitioner
+description: Put the pinned cargo-nextest on PATH, which assigns the test cases of a partition.
+
+runs:
+  using: composite
+  steps:
+    - name: Install cargo-nextest
+      shell: bash
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) target=x86_64-unknown-linux-gnu sum=4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31 ;;
+          macOS-*) target=universal-apple-darwin sum=0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8 ;;
+          *) echo "::error::no pinned cargo-nextest for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        name=cargo-nextest-0.9.154
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/nextest.tar.gz" \
+          "https://github.com/nextest-rs/nextest/releases/download/$name/$name-$target.tar.gz"
+        echo "$sum  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 -c -
+        tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP" cargo-nextest
+        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"

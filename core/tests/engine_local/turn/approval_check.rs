@@ -17,6 +17,7 @@ async fn check_with_stand_in(
     let (status, resp) = api_exchange(
         client()
             .post(format!("{}/approvals/check", api(core)))
+            .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
             .json(body),
     )
     .await;
@@ -248,6 +249,27 @@ async fn pending_approval_carries_binding_checks_owner_auth_and_proves_one_effec
         "decision_id": standing_id,
         "consume": true
     });
+    // Without an owner device the approval can be read, never used up.
+    let check_from = |from: Option<&str>, consume: bool| {
+        let mut body = check_second.clone();
+        body["consume"] = json!(consume);
+        let mut req = client()
+            .post(format!("{}/approvals/check", api(&c.core)))
+            .json(&body);
+        if let Some(address) = from {
+            req = req.header("x-forwarded-for", address);
+        }
+        api_exchange(req)
+    };
+    for from in [None, Some(crate::server::OTHER_ADDRESS)] {
+        let (st, err) = check_from(from, true).await;
+        assert_eq!(
+            (st, err["error"]["code"].as_str()),
+            (403, Some("not_owner_device"))
+        );
+        let (st, read) = check_from(from, false).await;
+        assert_eq!((st, &read["consumed"]), (200, &json!(false)), "{read}");
+    }
     let (r1, r2) = tokio::join!(
         check_with_stand_in(&c.core, &effect_count, &check_second),
         check_with_stand_in(&c.core, &effect_count, &check_second),

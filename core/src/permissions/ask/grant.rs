@@ -420,7 +420,7 @@ pub async fn interrupted(
     Ok(())
 }
 
-/// Takes back an unused yes to the act of this key.
+/// Takes back an unused yes to the act of this key: its question is asked again, or the owner now answers otherwise.
 pub(crate) async fn revoke_act(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -437,27 +437,22 @@ pub(crate) async fn revoke_act(
 
 /// Only an explicit answer that closed a clarification can grant its named act, and only from an owner device, as on an
 /// approval card. From any other client, and while an approval needs a passkey (lina#84), the answer counts, but the act
-/// asks on its own card.
+/// asks on its own card. Any other answer from an owner device takes an unused yes to the act back.
 pub(crate) async fn grant_act(
     tx: &Transaction<'_>,
     agent: &AgentId,
-    key: Option<&Key>,
     answer: &str,
-    act: Option<Act>,
+    act: Option<(Uuid, Act)>,
     owner_device: bool,
 ) -> Result<(), StoreError> {
-    if owner_device
-        && let Some(Key::Question {
-            kind: Kind::Clarify,
-            conversation,
-            secret: None,
-            ..
-        }) = key
-        && let Some(act) = act
-        && act.approves(answer)
-        && !settings::passkey_approvals(tx).await?
-    {
-        grant(tx, agent, *conversation, &act.key, &act.what, None).await?;
+    let Some((conversation, act)) = act.filter(|_| owner_device) else {
+        return Ok(());
+    };
+    if !act.approves(answer) {
+        revoke_act(tx, conversation, &act.key).await
+    } else if settings::passkey_approvals(tx).await? {
+        Ok(())
+    } else {
+        grant(tx, agent, conversation, &act.key, &act.what, None).await
     }
-    Ok(())
 }

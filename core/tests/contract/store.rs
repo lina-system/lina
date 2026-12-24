@@ -43,13 +43,13 @@ pub(super) async fn evidence(database: &Database, todo: Uuid) {
         .unwrap();
     tokio::spawn(conn);
     let sql = "WITH account AS (
-            INSERT INTO memory.channel_accounts (channel, key, read_since)
+            INSERT INTO channels.accounts (channel, key, read_since)
             VALUES ('mail', 'rin@example.test', now()) RETURNING account_id),
         room AS (
-            INSERT INTO memory.channel_rooms (account_id, key)
+            INSERT INTO channels.rooms (account_id, key)
             SELECT account_id, 'lease' FROM account RETURNING room_id, account_id),
         message AS (
-            INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+            INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
             SELECT room_id, 'sent', account_id, now(), 'Attached is the signed lease.', true FROM room
             RETURNING message_id)
         INSERT INTO goals.todo_evidence (todo_id, kind, source, line, agent)
