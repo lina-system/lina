@@ -544,8 +544,15 @@ public final class CaptureService: @unchecked Sendable {
             // does not count: the text had stood long enough by then.
             if let since = current.doubt.since, since.timeIntervalSince(current.lastKeyAt) < Self.burstPause,
                environment.now().timeIntervalSince(since) < Self.tickInterval { return }
-            // The text has stood for a whole pause since the last key.
-            if current.keys.isEmpty { live?.doubt = .none }
+            // The text has stood for a whole pause since the last key. A shortcut or click after the pause
+            // may still open another document, so its own doubt stays for what is typed next.
+            if current.keys.isEmpty {
+                if case .other(let at, _) = current.doubt, environment.now().timeIntervalSince(at) < Self.tickInterval {
+                    live?.doubt = .other(at, isBehind: false)
+                } else {
+                    live?.doubt = .none
+                }
+            }
         }
         endBurst(readAgain: readAgain)
     }

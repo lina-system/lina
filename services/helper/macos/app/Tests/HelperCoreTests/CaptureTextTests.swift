@@ -722,6 +722,30 @@ final class CaptureTextTests: XCTestCase {
         }
     }
 
+    func testALetterTypedAfterAClickJustAfterThePauseIsNotRecordedUnderTheTitleBeforeIt() throws {
+        for clicks in [true, false] {
+            let field = FakeField(1), name = "click: \(clicks)"
+            let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, "Alice") }
+            rig.type("o", in: field)
+            rig.key(field, "")
+            for _ in 0..<3 { rig.advance(0.5) }
+            rig.advance(0.4)
+            // The pause is over, and the owner opens the group just before the next tick.
+            rig.elapse(0.4)
+            if clicks { rig.tap.post(.leftMouseDown) } else { rig.tap.post(.keyDown, flags: .maskCommand) }
+            rig.settle()
+            rig.advance(0.1)
+            // The empty field already belongs to the group, whose title comes later.
+            rig.type("s", in: field)
+            rig.rename(field, "Alice, Bob")
+            rig.type("ecret plan", in: field)
+            rig.advance(2)
+            XCTAssertEqual(rig.texts, ["ecret plan"], name)
+            XCTAssertEqual(typedTitles(rig), [.known("Alice, Bob")], name)
+            XCTAssertEqual(rig.service.status()["dropped"], .object(["text_unverified": .number(1)]), name)
+        }
+    }
+
     func testRepeatedClicksDoNotDelayTheHandOverWithoutEnd() throws {
         let field = FakeField(1)
         let rig = try CaptureRig(home: makeTempDir(), field: field)
