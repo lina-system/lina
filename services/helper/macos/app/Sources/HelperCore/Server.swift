@@ -135,7 +135,7 @@ public final class HelperServer: @unchecked Sendable {
             request = decoded
             try outbox?.cleanup()
             let policy = cua?.checkPolicy() ?? Policy.load(path: configuration.policyPath)
-            response = dispatcher.dispatch(decoded, policy: policy)
+            response = dispatcher.dispatch(decoded, policy: policy) { Transport.isClosed(fd) }
         } catch let error as HelperError { response = .failure(id: request?.id ?? "", error) }
         catch { response = .failure(id: request?.id ?? "", HelperError(.internalError, "request failed")) }
         do {

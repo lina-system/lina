@@ -507,7 +507,7 @@ pub fn api(core: &Core) -> &str {
     core.agents.strip_suffix("/agents").unwrap()
 }
 pub fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(crate::support::client_headers("web"))
         .build()
@@ -587,7 +587,16 @@ pub async fn talk_item(core: &Core, id: Uuid, msg: &str) -> Vec<(String, Value)>
     talk_to(url, json!([{"type": "text", "text": msg}])).await
 }
 pub async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
-    let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
+    talk_with(req_api(reqwest::Method::POST, url), parts).await
+}
+/// Writes in `agent`'s chat from the owner's registered device.
+pub async fn owner_talk(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
+    let url = format!("{}/{agent}/talk", core.agents);
+    let q = req_api(reqwest::Method::POST, url).header("x-forwarded-for", OWNER_ADDRESS);
+    talk_with(q, json!([{"type": "text", "text": msg}])).await
+}
+async fn talk_with(q: reqwest::RequestBuilder, parts: Value) -> Vec<(String, Value)> {
+    let r = send(q.json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");
@@ -736,12 +745,18 @@ pub fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    lina_core::artifacts::sha256(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    base16ct::lower::encode_string(&lina_core::artifacts::sha256(bytes))
 }
 pub fn owner_core(db: &Database, m: &Magpie, tag: &str, driver_on: bool) -> Core {
+    owner_core_with(db, m, tag, driver_on, &[])
+}
+pub fn owner_core_with(
+    db: &Database,
+    m: &Magpie,
+    tag: &str,
+    driver_on: bool,
+    more: &[&str],
+) -> Core {
     let dir = temp_dir(&format!("{tag}-{}", process::id()));
     let owner = owner_args(&dir);
     let mut args = if driver_on {
@@ -750,6 +765,7 @@ pub fn owner_core(db: &Database, m: &Magpie, tag: &str, driver_on: bool) -> Core
         Vec::new()
     };
     args.extend(owner.iter().map(String::as_str));
+    args.extend(more);
     Core::start_with_args(db, m, &args)
 }
 pub fn stand_in_engine(home: &Path) -> PathBuf {

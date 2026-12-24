@@ -1,7 +1,8 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Address, Lookup, Version, VersionSource } from "../../../client/src/data/desk-versions";
-import type { DeskFile, Source, WriteResult } from "../../../client/src/data/source";
+import type { DeskFile, WriteResult } from "../../../client/src/data/source";
+import type { Store } from "../../../client/src/data/store";
 import { previewOf, sizeLabel } from "../../../client/src/model/desk";
 import { dateClock } from "../../../client/src/time";
 import { useApp } from "../ui/parts";
@@ -40,11 +41,11 @@ function LatestFile({ blob, name }: { blob: Blob; name: string }) {
 export function DeskVersions(props: FileProps) {
   const { store } = useApp();
   const { file, repo, path, download } = props, api = store.source.deskVersions;
-  if (api && file?.ok && file.etag) return <VersionPanel key={JSON.stringify([repo, path])} {...props} file={file} etag={file.etag} api={api} source={store.source} />;
+  if (api && file?.ok && file.etag) return <VersionPanel key={JSON.stringify([repo, path])} {...props} file={file} etag={file.etag} api={api} store={store} />;
   return download ? <div class="file-actions">{download(FILE_WORDS.download)}</div> : null;
 }
 
-type VersionProps = FileProps & { file: Loaded; etag: string; api: VersionSource; source: Source };
+type VersionProps = FileProps & { file: Loaded; etag: string; api: VersionSource; store: Store };
 
 function versionName(path: string, number: number) {
   const name = path.slice(path.lastIndexOf("/") + 1), dot = name.lastIndexOf(".");
@@ -52,7 +53,7 @@ function versionName(path: string, number: number) {
   return `${name.slice(0, at)}-${REPORT_WORD.version(number)}${name.slice(at)}`;
 }
 
-export function VersionPanel({ repo, path, file, etag, api, source, lookup, onChanged, download: current }: VersionProps) {
+export function VersionPanel({ repo, path, file, etag, api, store, lookup, onChanged, download: current }: VersionProps) {
   const [panel, setPanel] = useState<Panel>({ kind: "closed" }), [versions, setVersions] = useState<readonly Version[] | "failed" | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), row = useRef<HTMLDivElement>(null);
   const address = { repo, path }, preview = previewOf(path), text = preview === "text" || preview === "markdown";
@@ -75,7 +76,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   }
   async function compare(editing: Extract<Panel, { kind: "editing" }>) {
     setBusy(true);
-    const latest = await source.deskFile(repo, path);
+    const latest = await store.source.deskFile(repo, path);
     const content = latest.ok ? await readContent(latest, text) : null;
     setBusy(false);
     if (latest.ok && latest.etag && content !== null) show({ ...editing, conflict: { kind: "latest", etag: latest.etag, content } });
@@ -84,7 +85,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   async function write(request: () => Promise<WriteResult<unknown>>) {
     setBusy(true);
     setError("");
-    const result = await request();
+    const result = await store.write(request, { refresh: false });
     if (result.ok) {
       show({ kind: "closed" });
       onChanged();
@@ -162,7 +163,7 @@ function Editor({ name, panel, busy, setPanel, cancel, retry, save }: {
         : typeof conflict.content === "string" ? <><p>{V.current}</p><pre class="desk-text">{conflict.content}</pre></>
         : <LatestFile name={name} blob={conflict.content} />}
     </div>}
-    {draft.kind === "text" ? <label>{V.mine}<textarea disabled={busy} rows={10} value={draft.value} data-saved={draft.original.replace(/\r\n?/g, "\n")} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></label> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
+    {draft.kind === "text" ? <label>{V.mine}<textarea disabled={busy} rows={10} value={draft.value} data-saved={draft.original.replace(/\r\n?/g, "\n")} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></label> : <p data-unsaved>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
     <div class="file-actions">
       <button type="button" class="is-main" disabled={busy || unchanged || conflict?.kind === "unread"} onClick={submit}>{conflict ? V.saveOver : W.save}</button>
       <button type="button" disabled={busy} onClick={cancel}>{W.cancel}</button>

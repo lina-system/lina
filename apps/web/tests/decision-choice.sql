@@ -24,7 +24,7 @@ FROM d;
 
 INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
 VALUES (gen_random_uuid(), 'mock', 'app', 'You are mock.')
-ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING;
+ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING;
 
 INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts, native)
 SELECT 'core:mock:50800000000040008000000000000509', 'core', 'mock', conversation_id::text, conversation_id, 'assistant', 'agent', '',

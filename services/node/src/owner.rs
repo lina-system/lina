@@ -47,6 +47,8 @@ const RESERVED_LABELS: [&str; 5] = [
     NODE_LABEL,
     CLAIM_GEN_LABEL,
 ];
+/// Container runtimes a run may create objects in.
+pub const OCI_RUNTIMES: [&str; 2] = ["docker", "podman"];
 const OCI_BINARIES: [&str; 4] = ["docker", "podman", "docker-compose", "podman-compose"];
 
 #[derive(Debug, thiserror::Error)]
@@ -70,7 +72,7 @@ pub enum OwnerError {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     Container,
@@ -115,12 +117,7 @@ impl fmt::Display for ObjectKind {
 pub fn node_id_for_folder(node_folder: &Path) -> String {
     let canonical = fs::canonicalize(node_folder).unwrap_or_else(|_| node_folder.to_path_buf());
     let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
-    let mut out = String::with_capacity(32);
-    for byte in &digest[..16] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
+    base16ct::lower::encode_string(&digest[..16])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +237,10 @@ pub struct LedgerEntry {
     pub cleanup_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<ProcessIdentity>,
+    /// Path or `PATH` name of the container runtime that holds the object, or that mounted a warm
+    /// layer's folder. Absent for other kinds and in entries older than lina#2344.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -265,7 +266,18 @@ impl Ledger {
         id: impl Into<String>,
         owner: &Owner,
     ) -> Result<LedgerEntry, OwnerError> {
-        self.record_full(kind, id, owner, 0, None)
+        self.record_full(kind, id, owner, 0, None, None)
+    }
+
+    /// Appends an entry that only `runtime` can check and remove, and fsyncs before returning.
+    pub fn record_in_runtime(
+        &self,
+        kind: ObjectKind,
+        id: impl Into<String>,
+        owner: &Owner,
+        runtime: &Path,
+    ) -> Result<LedgerEntry, OwnerError> {
+        self.record_full(kind, id, owner, 0, None, Some(runtime))
     }
 
     /// Appends a sized resource entry and fsyncs both the ledger file and its parent directory.
@@ -276,7 +288,7 @@ impl Ledger {
         owner: &Owner,
         bytes: u64,
     ) -> Result<LedgerEntry, OwnerError> {
-        self.record_full(kind, id, owner, bytes, None)
+        self.record_full(kind, id, owner, bytes, None, None)
     }
 
     /// Appends a native child process identity entry and fsyncs before returning.
@@ -286,7 +298,7 @@ impl Ledger {
         owner: &Owner,
         process: ProcessIdentity,
     ) -> Result<LedgerEntry, OwnerError> {
-        self.record_full(ObjectKind::Process, id, owner, 0, Some(process))
+        self.record_full(ObjectKind::Process, id, owner, 0, Some(process), None)
     }
 
     fn record_full(
@@ -296,6 +308,7 @@ impl Ledger {
         owner: &Owner,
         bytes: u64,
         process: Option<ProcessIdentity>,
+        runtime: Option<&Path>,
     ) -> Result<LedgerEntry, OwnerError> {
         let entry = LedgerEntry {
             kind,
@@ -309,6 +322,7 @@ impl Ledger {
             reclaimed_bytes: 0,
             cleanup_error: None,
             process,
+            runtime: runtime.map(Path::to_path_buf),
         };
         self.append_synced(&entry)?;
         Ok(entry)
@@ -331,8 +345,14 @@ impl Ledger {
             .open(&self.path)
             .map_err(OwnerError::Ledger)?;
         file.lock().map_err(OwnerError::Ledger)?;
-        file.write_all(&line).map_err(OwnerError::Ledger)?;
-        file.sync_all().map_err(OwnerError::Ledger)?;
+        let len = file.metadata().map_err(OwnerError::Ledger)?.len();
+        if let Err(err) = file.write_all(&line).and_then(|()| file.sync_all()) {
+            // Half a line, as a full disk leaves it, would make the whole ledger unreadable.
+            return Err(OwnerError::Ledger(match file.set_len(len) {
+                Ok(()) => err,
+                Err(undo) => io::Error::other(format!("{err}; ledger not restored: {undo}")),
+            }));
+        }
         sync_dir(parent).map_err(OwnerError::Ledger)?;
         let _ = file.unlock();
         Ok(())
@@ -362,10 +382,7 @@ impl Ledger {
                 out.push(b'\n');
             }
         }
-        file.seek(SeekFrom::Start(0))?;
-        file.set_len(0)?;
-        file.write_all(&out)?;
-        file.sync_all()?;
+        rewrite_or_restore(&mut file, &text, &out)?;
         let _ = file.unlock();
         Ok(())
     }
@@ -453,13 +470,26 @@ impl Ledger {
                 out.push(b'\n');
             }
         }
-        file.seek(SeekFrom::Start(0))?;
-        file.set_len(0)?;
-        file.write_all(&out)?;
-        file.sync_all()?;
+        rewrite_or_restore(&mut file, &text, &out)?;
         let _ = file.unlock();
         Ok(())
     }
+}
+
+/// Replaces the ledger's text, putting `old` back when the disk does not take `new` in full.
+fn rewrite_or_restore(file: &mut File, old: &str, new: &[u8]) -> io::Result<()> {
+    let mut put = |bytes: &[u8]| {
+        file.seek(SeekFrom::Start(0))?;
+        file.set_len(0)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    let Err(err) = put(new) else {
+        return Ok(());
+    };
+    put(old.as_bytes())
+        .map_err(|undo| io::Error::other(format!("{err}; ledger not restored: {undo}")))?;
+    Err(err)
 }
 
 /// The run folders this process is creating or removing. A second node process on the same node folder would take these
@@ -742,7 +772,7 @@ impl ObjectSpec {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
     pub binary: PathBuf,
 }
@@ -849,7 +879,7 @@ impl Runtime {
             argv = pin_container_argv(argv, &image_id);
         }
 
-        let entry = ledger.record(kind, id.clone(), owner)?;
+        let entry = ledger.record_in_runtime(kind, id.clone(), owner, &self.binary)?;
         crash_seam(kind.crash_stage());
         after_ledger(&entry)?;
 
@@ -975,6 +1005,10 @@ struct LedgerRequest {
     token: String,
     kind: ObjectKind,
     id: String,
+    /// One of [`OCI_RUNTIMES`]. The sweep runs what the ledger names, outside the run's confinement,
+    /// so a run may name a runtime but never a path.
+    #[serde(default)]
+    runtime: String,
     #[serde(default)]
     required_volumes: Vec<String>,
     #[serde(default)]
@@ -1181,6 +1215,12 @@ async fn handle_ledger_conn(
                             req.kind
                         )),
                     }
+                } else if !OCI_RUNTIMES.contains(&req.runtime.as_str()) {
+                    LedgerResponse {
+                        ok: false,
+                        unlabelled: false,
+                        error: Some(format!("unknown container runtime {:?}", req.runtime)),
+                    }
                 } else {
                     let missing_vol = {
                         let vols = owned_volumes
@@ -1203,7 +1243,12 @@ async fn handle_ledger_conn(
                         let kind = req.kind;
                         let id = req.id;
                         let recorded = tokio::task::spawn_blocking(move || {
-                            Ledger::in_folder(&node_folder).record(kind, id, &owner)
+                            Ledger::in_folder(&node_folder).record_in_runtime(
+                                kind,
+                                id,
+                                &owner,
+                                Path::new(&req.runtime),
+                            )
                         })
                         .await;
                         match recorded {
@@ -1304,6 +1349,7 @@ fn send_ledger_ipc(endpoint: &str, req: &LedgerRequest) -> Result<(), OwnerError
 fn record_via_ipc(
     endpoint: &str,
     token: &str,
+    runtime: &Path,
     kind: ObjectKind,
     id: &str,
     required_volumes: &[String],
@@ -1312,6 +1358,11 @@ fn record_via_ipc(
         token: token.to_owned(),
         kind,
         id: id.to_owned(),
+        runtime: runtime
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
         required_volumes: required_volumes.to_vec(),
         confirm_volume: false,
     };
@@ -1323,6 +1374,7 @@ fn confirm_volume_via_ipc(endpoint: &str, token: &str, id: &str) -> Result<(), O
         token: token.to_owned(),
         kind: ObjectKind::Volume,
         id: id.to_owned(),
+        runtime: String::new(),
         required_volumes: Vec::new(),
         confirm_volume: true,
     };
@@ -1577,6 +1629,7 @@ pub fn exec_oci_wrap(
     record_via_ipc(
         ledger_endpoint,
         ledger_token,
+        real_bin,
         kind,
         &id,
         &mounts.named_volumes,
@@ -2241,6 +2294,7 @@ fn status_code(status: std::process::ExitStatus) -> u8 {
         .unwrap_or(1)
 }
 
+/// The first program called `name` on `path_var`. A link is not followed: the ledger takes a runtime's name from this path.
 pub fn find_on_path(path_var: &std::ffi::OsStr, name: &str, skip_dir: &Path) -> Option<PathBuf> {
     let skip = fs::canonicalize(skip_dir).unwrap_or_else(|_| skip_dir.to_path_buf());
     for dir in env::split_paths(path_var) {
@@ -2248,12 +2302,12 @@ pub fn find_on_path(path_var: &std::ffi::OsStr, name: &str, skip_dir: &Path) -> 
         if resolved_dir == skip {
             continue;
         }
-        let candidate = dir.join(name);
+        let candidate = resolved_dir.join(name);
         if let Ok(meta) = fs::metadata(&candidate)
             && meta.is_file()
             && (meta.permissions().mode() & 0o111) != 0
         {
-            return Some(fs::canonicalize(&candidate).unwrap_or(candidate));
+            return Some(candidate);
         }
     }
     None
@@ -2363,8 +2417,65 @@ pub(crate) mod tests {
         assert!(Ledger::in_folder(node).read_all().unwrap().is_empty());
     }
 
+    #[test]
+    fn a_write_the_disk_refuses_leaves_the_ledger_as_it_was() {
+        const FOLDER: &str = "LINA_TEST_FULL_LEDGER";
+        let Some(folder) = env::var_os(FOLDER) else {
+            // The file size limit stands in for a full disk. It holds for a whole process, so a child takes it.
+            let folder = env::temp_dir().join(format!("lina-owner-full-{}", Uuid::new_v4()));
+            let child = Command::new("/bin/sh")
+                .args(["-c", r#"trap "" XFSZ; ulimit -f 8; exec "$0" "$@""#])
+                .arg(env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("owner::tests::a_write_the_disk_refuses_leaves_the_ledger_as_it_was")
+                .env(FOLDER, &folder)
+                .output()
+                .unwrap();
+            let _ = fs::remove_dir_all(&folder);
+            assert!(
+                child.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        };
+        let ledger = Ledger::in_folder(Path::new(&folder));
+        let owner = test_owner();
+        let recorded: Vec<_> = (0..3)
+            .map(|_| ledger.record(ObjectKind::Volume, "scratch", &owner))
+            .collect::<Result<_, _>>()
+            .expect("entries below the limit");
+        // Each refused write is larger than the limit by itself: macOS measures a write from the position of the open
+        // file, which is 0 after every open, so small appends never reach the limit there.
+        let large = "x".repeat(16 * 1024);
+        let refused = ledger.record(ObjectKind::Volume, large.as_str(), &owner);
+        assert!(
+            matches!(&refused, Err(OwnerError::Ledger(e)) if e.kind() == io::ErrorKind::FileTooLarge),
+            "the append was not refused by the limit"
+        );
+        let before = ledger.read_all().expect("ledger after a refused append");
+        assert_eq!(before, recorded);
+        let grow = |entry: &mut LedgerEntry| {
+            entry.cleanup_error = Some(large.clone());
+            true
+        };
+        let refused = ledger.mutate_entries(grow).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::FileTooLarge);
+        let after = ledger.read_all().expect("ledger after a refused rewrite");
+        assert_eq!(after, before);
+    }
+
     fn strs(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_node_folder_keeps_its_known_id() {
+        assert_eq!(
+            node_id_for_folder(Path::new("/")),
+            "8a5edab282632443219e051e4ade2d1d"
+        );
     }
 
     // A child writes the script: a parallel test that forks while this process holds it open for writing would carry
@@ -2773,6 +2884,7 @@ pub(crate) mod tests {
             record_via_ipc(
                 &ep,
                 &tok,
+                Path::new("docker"),
                 ObjectKind::Container,
                 "c-unowned",
                 &["scratch".to_owned()],
@@ -2792,7 +2904,14 @@ pub(crate) mod tests {
         let ep = endpoint.clone();
         let tok = token.clone();
         tokio::task::spawn_blocking(move || {
-            record_via_ipc(&ep, &tok, ObjectKind::Volume, "scratch", &[])
+            record_via_ipc(
+                &ep,
+                &tok,
+                Path::new("docker"),
+                ObjectKind::Volume,
+                "scratch",
+                &[],
+            )
         })
         .await
         .unwrap()
@@ -2805,6 +2924,7 @@ pub(crate) mod tests {
             record_via_ipc(
                 &ep,
                 &tok,
+                Path::new("docker"),
                 ObjectKind::Container,
                 "c-unconfirmed",
                 &["scratch".to_owned()],
@@ -2830,6 +2950,7 @@ pub(crate) mod tests {
             record_via_ipc(
                 &ep,
                 &tok,
+                Path::new("docker"),
                 ObjectKind::Container,
                 "c-owned",
                 &["scratch".to_owned()],

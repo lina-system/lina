@@ -90,10 +90,19 @@ const DONE: &str = concat!(
     changed_at!(),
     ", wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
-      AND NOT EXISTS (SELECT FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
+      AND NOT EXISTS (SELECT FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned'
+                      AND goals.step_skipped(t.task_id) IS NULL)
       AND NOT EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
                       WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))"
 );
+const UNFINISHED: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still planned'
+    FROM goals.tasks WHERE goal_id = $1 AND state = 'planned' AND goals.step_skipped(task_id) IS NULL
+    UNION ALL
+    SELECT t.n, r.attempt, 'run ' || r.attempt || ' of task ' || t.n || ' (' || t.title || ') is ' || r.state
+        || ' and has no verdict'
+    FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    WHERE t.goal_id = $1 AND r.state NOT IN ('proven', 'accepted', 'rejected', 'cancelled')
+    ORDER BY 1, 2";
 const HAND_BACK: &str = "UPDATE goals.tasks t SET state = 'done', state_at = now(), line = g.line
     FROM goals.goals g WHERE g.goal_id = $1 AND t.task_id = g.task_id AND t.state = 'planned'
     RETURNING t.task_id, t.goal_id";
@@ -124,6 +133,20 @@ const UNDO: &str = concat!(
     ",
         wake_tries = 0, wakes = 0
     WHERE goal_id = $1"
+);
+/// Only an ended goal with news since: a write on an open goal would give it a new handoff scope and cancel a handoff in
+/// progress. The mark is the time of the news and the failed runs it shows, not the time of the opening: a failure that
+/// waits for the lock meanwhile is not among those runs, so it stays news.
+const SEEN: &str = concat!(
+    "UPDATE goals.goals SET seen_at = seen.at, seen_runs = seen.runs
+    FROM (SELECT g.goal_id, news.at, coalesce(failed.runs, '{}') AS runs
+        FROM goals.goals g CROSS JOIN LATERAL (",
+    super::board::last_failures!(),
+    ") failed CROSS JOIN LATERAL (",
+    super::board::news!(),
+    ") news
+        WHERE g.goal_id = $1 AND g.state IN ('done', 'stopped') AND news.unseen) seen
+    WHERE goals.goal_id = seen.goal_id"
 );
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
 /// A linked goal (`task_id` set) reports to the goal that handed it the part, never to the person, whatever its task's state.
@@ -739,6 +762,14 @@ pub async fn goal_done_rechecked(
     end(tx, goal, line, "", worked, failed).await
 }
 
+/// The planned tasks and the undecided runs that keep the goal open, one line each. A skipped task keeps nothing open.
+pub(crate) async fn unfinished(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Vec<String>, StoreError> {
+    query_map(tx, UNFINISHED, &[&goal.0], |row| row.get(2)).await
+}
+
 /// A replacement carries the obligation forward even if it too gets dropped. A done task whose proof stands on a
 /// corrected method or target is as open as a dropped one.
 pub(crate) async fn uncovered(
@@ -827,6 +858,7 @@ async fn end(
         let parent_task = TaskId(row.get(0));
         super::ledger::sync_request_evidence_for_linked_goal(tx, parent_task, goal).await?;
         emit(tx, Kind::Task, parent_task.0, Some(row.get(1))).await?;
+        super::steps::bind_inputs(tx, GoalId(row.get(1))).await?;
     }
     if why != "person" {
         record_goal_end_outgoing(tx, goal, false).await?;
@@ -1014,6 +1046,16 @@ pub async fn goal_undo_done(tx: &Transaction<'_>, goal: GoalId) -> Result<Undone
     super::ledger::restore_after_undo_done(tx, goal, done_at).await?;
     event(tx, Kind::Goal, goal.0).await?;
     Ok(Undone::Open)
+}
+
+/// Records that the person opened a goal (lina#384), `false` when no goal has this id. It is no change of the goal's
+/// work, so it leaves `changed_at` and `wake_tries` alone; a second opening without news writes nothing and appends no
+/// event.
+pub async fn goal_seen(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    Ok(
+        lock_exec_event(tx, SEEN, &[&goal.0], Kind::Goal, goal.0).await?
+            || goal_known(tx, goal).await?,
+    )
 }
 
 pub struct GoalFolder {

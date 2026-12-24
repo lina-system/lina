@@ -1,6 +1,7 @@
 ---
 name: scopechk
 description: "Check whether an item falls inside a target's existing scope, as the target's own written sources define it; it never sets or narrows the scope of a piece of work. Use before a skill, script, module, rule, feature, doc section, or file is added to, moved into, promoted into, merged into, or upstreamed to a suite, repository, plugin, package, or document, and when someone asks whether X is in scope for Y, whether X belongs in Y, or which of several homes should own X."
+session-note: "Check if an item is in a target's written scope. (범위에 들어가는지 확인)"
 ---
 
 Check whether an item falls inside a target's existing scope before it lands there.

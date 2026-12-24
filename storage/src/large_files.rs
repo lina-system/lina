@@ -74,7 +74,7 @@ impl FromStr for Sha256 {
 
 impl fmt::Display for Sha256 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
+        f.write_str(&base16ct::lower::encode_string(&self.0))
     }
 }
 
@@ -355,7 +355,7 @@ impl LargeFiles {
         key_id: String,
         secret: String,
     ) -> Self {
-        let client = Client::builder()
+        let client = crate::http_client::builder()
             .timeout(CALL_LIMIT)
             .build()
             .expect("a client with a time limit builds");
@@ -643,7 +643,7 @@ impl BuiltIn {
 
     fn signature(&self, method: &str, bucket: Bucket, sha256: &Sha256, query: &str) -> String {
         let signed = format!("{method}\n{}\n{sha256}\n{query}", bucket.folder());
-        hex(&hmac(&self.key, &signed))
+        base16ct::lower::encode_string(&hmac(&self.key, &signed))
     }
 
     pub fn address(
@@ -829,10 +829,6 @@ fn encode(text: &str) -> String {
         .collect()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn hmac(key: &[u8], data: &str) -> Vec<u8> {
     let mut mac =
         Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
@@ -901,14 +897,14 @@ fn presign(
     );
     let to_sign = format!(
         "AWS4-HMAC-SHA256\n{time}\n{scope}\n{}",
-        hex(&sha2::Sha256::digest(req.as_bytes()))
+        base16ct::lower::encode_string(&sha2::Sha256::digest(req.as_bytes()))
     );
     let sk = [date.as_str(), &key.region, "s3", "aws4_request"]
         .iter()
         .fold(format!("AWS4{}", key.secret).into_bytes(), |k, part| {
             hmac(&k, part)
         });
-    let sig = hex(&hmac(&sk, &to_sign));
+    let sig = base16ct::lower::encode_string(&hmac(&sk, &to_sign));
     url.set_query(Some(&format!("{query}&X-Amz-Signature={sig}")));
     url
 }
@@ -953,6 +949,18 @@ mod tests {
             let unsigned = Url::parse(&unsigned[..unsigned.len() - 1]).unwrap();
             assert_eq!(presign(method, unsigned, headers, &key(region), now).as_str(), signed, "{method}");
         }
+    }
+
+    #[test]
+    fn an_address_names_and_signs_the_known_sha256_of_its_bytes() {
+        let sha = sha_of(b"test");
+        assert_eq!(sha.to_string(), SHA);
+        let store = BuiltIn { root: PathBuf::new(), key: [7; 32] };
+        let now = DateTime::from_timestamp(1_764_734_706, 0).unwrap();
+        assert_eq!(
+            store.address(Bucket::Files, &sha, &Transfer::Put { size: 4 }, now),
+            format!("{STREAMED}files/{SHA}?expires=1764738306&size=4&signature=49d96df7c08c89f037dd18d1afa76287bf8316494c31093c45cc273771302184")
+        );
     }
 
     #[test]

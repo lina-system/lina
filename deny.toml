@@ -30,7 +30,8 @@ skip = [
     "rand_core",
     "syn",
     "wasi",
-    "windows-sys",
+    # 2026-12-24: tokio 1.55 needs 0.101, parking_lot_core and windows-sys 0.61 still need 0.2. Windows only.
+    "windows-link",
 ]
 
 [sources]

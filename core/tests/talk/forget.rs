@@ -2491,6 +2491,68 @@ async fn forget_in_alpha_revalidates_inflight_beta_search_before_delivery() {
     .await;
     lacks! { &stored; FACT_GONE };
     has! { &stored; FACT_KEPT };
+    let verdicts = db_col::<String>(
+        &db,
+        "SELECT kind FROM permissions.decisions WHERE evidence ->> 'call' = 'call_search_inflight'",
+    )
+    .await;
+    assert_eq!(verdicts, ["allowed"], "the search run again keeps its verdict");
+}
+
+#[tokio::test]
+async fn a_search_whose_memory_freshness_cannot_be_read_stores_why_it_did_not_run() {
+    let (resume, gate) = std::sync::mpsc::channel();
+    let paused = Reply::PausedCall(
+        "call_unverified".into(),
+        "search".into(),
+        r#"{"query": "jasper"}"#.into(),
+        gate,
+    );
+    let (db, m, core) = start_alpha(
+        "talk_forget_unverified",
+        rs! { paused, says("I could not look it up.") },
+    );
+    // The turn has read the mark for its request, so the next read is the one before the search. Only that one fails.
+    let fail_next_read = async {
+        until_requests(&m, 1).await;
+        db_batch(
+            &db,
+            "ALTER FUNCTION memory.forget_mark() RENAME TO forget_mark_read;
+             CREATE SEQUENCE memory.mark_reads;
+             CREATE FUNCTION memory.forget_mark()
+                 RETURNS TABLE (forget_count bigint, max_forget_id bigint, shared_count bigint, shared_mark bigint)
+                 LANGUAGE plpgsql SECURITY DEFINER AS $$
+             BEGIN
+                 IF nextval('memory.mark_reads') = 1 THEN
+                     RAISE EXCEPTION 'simulated freshness read failure';
+                 END IF;
+                 RETURN QUERY SELECT * FROM memory.forget_mark_read();
+             END $$;
+             GRANT EXECUTE ON FUNCTION memory.forget_mark() TO lina_app;",
+        )
+        .await;
+        resume.send(()).unwrap();
+    };
+    let (frames, ()) = tokio::join!(say(&core, "Search jasper."), fail_next_read);
+    done(&frames);
+    has! { &result(&m, "call_unverified"); "Could not verify memory freshness" };
+    let stored = db_rows(
+        &db,
+        "SELECT evidence ->> 'rule', decision_id FROM permissions.decisions WHERE evidence ->> 'call' = 'call_unverified'",
+    )
+    .await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].get::<_, String>(0), "policy.block.memory_unverified");
+    assert_eq!(
+        db_cnt(&db, "talk.tool_calls WHERE call_id = 'call_unverified'").await,
+        0
+    );
+    let shown: Vec<Value> = arr(&hist(&core).await["messages"])
+        .iter()
+        .flat_map(|m| m["tools"].as_array().cloned().unwrap_or_default())
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["decision"], stored[0].get::<_, i64>(1));
 }
 
 #[tokio::test]
@@ -4710,6 +4772,64 @@ async fn forget_concurrent_summary_propagation_does_not_deadlock() {
     )
     .await;
     lacks! { &m3_after; FACT_A, FACT_B };
+}
+
+#[tokio::test]
+async fn forget_the_line_an_opened_result_quotes_as_today_and_not_the_one_between() {
+    const FIRST: &str = "The delivery is on Monday.";
+    const LAST: &str = "The delivery is on Wednesday.";
+    let db = alpha_db("talk_forget_quoted_today");
+    page(&db, PAGE, "*", "").await;
+    let last = line(&db, PAGE, "agent", LAST).await;
+    let between = line(&db, PAGE, "agent", "The delivery is on Tuesday.").await;
+    let first = line(&db, PAGE, "agent", FIRST).await;
+    for (old, new) in [(first, between), (between, last)] {
+        db_exec(
+            &db,
+            "UPDATE memory.lines SET state = 'replaced', replaced_by = $2 WHERE line_id = $1",
+            &[&old, &new],
+        )
+        .await;
+    }
+    let [first, between, last] = [first, between, last].map(|id| format!("line:{id}"));
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open", open {"ref": &first}), says("Wednesday."),
+            rcall!("call_forget_between", forget {"refs": [&between]}), says("Forgotten."),
+            rcall!("call_forget_last", forget {"refs": [&last]}), says("Forgotten."),
+        },
+    );
+    // The result the engine stored, and the one the next request sends.
+    let kept = async || -> [Value; 2] {
+        let stored: String = q1(
+            &db,
+            "SELECT content FROM talk.messages WHERE role = 'tool' AND tool_call_id = 'call_open'",
+            &[],
+        )
+        .await;
+        let sent = m.requests().last().unwrap().clone();
+        [
+            serde_json::from_str(&stored).unwrap(),
+            res(&sent, "call_open"),
+        ]
+    };
+
+    say_ok(&core, "When is the delivery?").await;
+    say_ok(&core, &format!("Forget {between}.")).await;
+    for opened in kept().await {
+        assert_eq!(
+            (&opened["current"], &opened["now"]),
+            (&json!(last), &json!(LAST))
+        );
+    }
+    say_ok(&core, &format!("Forget {last}.")).await;
+    for opened in kept().await {
+        assert_eq!(
+            (&opened["text"], &opened["now"]),
+            (&json!(FIRST), &json!("This item was forgotten."))
+        );
+    }
 }
 
 #[tokio::test]

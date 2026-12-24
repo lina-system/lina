@@ -18,8 +18,8 @@ const LIBRARY_NOTE: &str = "[LINA skills]\n\nThe library skills a worker is give
                             line. These are the names a task in plan may carry: a name that is not here is refused, \
                             and no run is made. This list stands in for skills_list, \
                             which this session does not have.\n";
-const NOTE_DESCRIPTION: usize = 60;
-/// Scalar-character cap on the skills index note (all 107 bundled skills fit with headroom).
+const NOTE_DESCRIPTION: usize = 100;
+/// Scalar-character cap on the skills index note (the bundled skills a conversation can see fit with headroom).
 pub const SKILLS_NOTE_CAP: usize = 10_000;
 const KEPT: &[&str] = &[
     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "SHELL", "PWD",
@@ -28,6 +28,8 @@ const KEPT_PREFIXES: &[&str] = &["LD_", "LINA_", "PI_"];
 
 pub struct Skill {
     pub description: String,
+    /// What the conversation note says instead of the description.
+    pub session_note: Option<String>,
     pub dir: PathBuf,
     pub name: String,
     pub required: Vec<Required>,
@@ -54,6 +56,8 @@ struct Frontmatter {
     #[serde(default)]
     required_environment_variables: Vec<Variable>,
     roles: Option<Vec<String>>,
+    #[serde(rename = "session-note")]
+    session_note: Option<String>,
     #[serde(rename = "disable-model-invocation", default)]
     person_only: bool,
 }
@@ -89,13 +93,7 @@ pub fn version(dir: &Path) -> String {
             hasher.update(bytes);
         }
     }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
+    base16ct::lower::encode_string(&hasher.finalize())
 }
 
 fn collect_files(dir: &Path, rel: &Path, out: &mut Vec<String>) {
@@ -265,9 +263,10 @@ fn read(dir: PathBuf) -> Skill {
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| dir_name(&dir));
     let roles = front.as_ref().and_then(marked_roles);
-    let (description, vars) = front.map_or_else(Default::default, |f| {
+    let (description, session_note, vars) = front.map_or_else(Default::default, |f| {
         (
             f.description.unwrap_or_default(),
+            f.session_note,
             f.required_environment_variables,
         )
     });
@@ -280,6 +279,7 @@ fn read(dir: PathBuf) -> Skill {
         .partition(|v| settable(&v.name));
     Skill {
         description,
+        session_note,
         dir,
         name,
         required,
@@ -437,7 +437,7 @@ fn one_line(text: &str) -> String {
 }
 
 fn line(skill: &Skill) -> String {
-    let desc = one_line(&skill.description);
+    let desc = one_line(skill.session_note.as_deref().unwrap_or(&skill.description));
     if desc.is_empty() {
         return format!("- {}", skill.name);
     }
@@ -450,7 +450,24 @@ fn line(skill: &Skill) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::settable;
+    use std::fs;
+
+    use uuid::Uuid;
+
+    use super::{settable, version};
+
+    #[test]
+    fn a_skill_folder_keeps_its_known_version() {
+        let dir = std::env::temp_dir().join(format!("lina-skill-version-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "steps\n").unwrap();
+        let found = version(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            found,
+            "8ed3dcb01c9557c767386e6be3b2bfbdf4cb14388ed622db4cd7e9c2e0f55d35"
+        );
+    }
 
     #[test]
     fn a_shell_name_no_command_depends_on_is_settable_and_nothing_else_is() {

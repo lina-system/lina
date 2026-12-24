@@ -320,6 +320,12 @@ async fn a_server_taken_off_the_list_is_refused_at_the_next_call_of_a_running_tu
     };
     has! { &answer("before"); "look: before" };
     has! { &answer("after"); "no longer has the MCP server 'fixture'" };
+    let verdicts = db_col::<String>(
+        &db,
+        "SELECT evidence ->> 'rule' FROM permissions.decisions WHERE evidence ->> 'call' = 'after'",
+    )
+    .await;
+    assert_eq!(verdicts, ["policy.block.mcp_removed"]);
     has! { &answer("kept"); "look: kept" };
 }
 
@@ -337,6 +343,43 @@ async fn lost_registration_reply_checks_the_saved_connection() {
 #[tokio::test]
 async fn a_saved_registration_recovers_its_failed_chat_write_once() {
     registration_chat("mcp_followup", RegistrationCase::ChatWriteFailed).await;
+}
+
+#[tokio::test]
+async fn an_unreadable_grant_of_a_chat_connection_does_not_stop_the_core() {
+    let db = alpha_db("mcp_broken_grant");
+    let home = mcp_home("mcp_broken_grant", json!({}));
+    let grants = home.join("mcp-tokens/grants");
+    fs::create_dir_all(&grants).unwrap();
+    let key = |route: &str| json!({"agent": "alpha", "route": route, "account": "default", "registration": uuid::Uuid::new_v4()});
+    let (broken, left) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let left_key = key("left");
+    let index = json!({"entries": [
+        {"key": key("broken"), "grant_id": broken},
+        {"key": left_key, "grant_id": left},
+    ]});
+    fs::write(grants.join("index.json"), index.to_string()).unwrap();
+    fs::write(
+        grants.join(format!("{broken}.json")),
+        json!({"grant_id": broken, "key": "invented-token"}).to_string(),
+    )
+    .unwrap();
+    let left_file = grants.join(format!("{left}.json"));
+    let record = json!({
+        "grant_id": left, "key": left_key, "upstream_url": "https://example.test/mcp",
+        "generation": 1, "tokens": {"access_token": "invented-access"}, "active": true,
+    });
+    fs::write(&left_file, record.to_string()).unwrap();
+
+    let m = scripted_turns(rs! { says("Hello.") });
+    let core = core_at(&db, &m, &home);
+    core.logged("mcp server 'broken' of agent 'alpha' is broken")
+        .await;
+    assert!(!core.stderr().join("\n").contains("invented-"));
+    done(&say(&core, "Hello.").await);
+    // The grant after it is still checked: nobody has that connection any more.
+    let left: Value = serde_json::from_slice(&fs::read(&left_file).unwrap()).unwrap();
+    assert_eq!(left["active"], false);
 }
 
 // The deferred trigger marks just the registration transaction. Drop its COMMIT reply
@@ -467,7 +510,8 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     let db = alpha_db(name);
     db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
     let dir = home(name);
-    let args = owner_args(&dir);
+    let mut args = owner_args(&dir);
+    args.extend(crate::passkey::FLAG.map(str::to_owned));
     let config = dir.join("mcp.json");
     let mut existing: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
     existing["mcpServers"]["work"] =
@@ -1173,13 +1217,12 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     assert_eq!(cards.len(), 1);
     let fresh = vs(&cards[0], "id");
     assert_ne!(fresh, id);
-    auth(&restarted, &format!("/goals/items/{fresh}/answer"))
-        .json(&json!({"option":"approve"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+    // The agent hears of the new connection after an approve signed with a passkey too (lina#84).
+    let passkey = crate::passkey::turned_on(&restarted).await;
+    let card = uuid::Uuid::parse_str(fresh).unwrap();
+    let signed = crate::passkey::sign(&restarted, &passkey, card).await;
+    let (status, said) = crate::passkey::approve(&restarted, card, Some(&signed)).await;
+    assert_eq!(status, 200, "{said}");
     ended_turns(&db, ids.len() + 7).await;
     assert_eq!(
         db_cnt(
@@ -1199,4 +1242,44 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     );
     assert_eq!(calls.load(SeqCst), 1);
     server.abort();
+}
+
+#[tokio::test]
+async fn a_server_url_in_the_agents_question_is_not_one_the_owner_gave() {
+    use crate::server::{OWNER_ADDRESS, owner_args};
+    let name = "mcp_url_in_question";
+    let db = alpha_db(name);
+    let connect = json!({"action": "connect", "url": "https://mcp.invalid/mcp", "route": "fixture", "account": "default"});
+    let m = scripted_turns(rs! {
+        call1("find", "tool_search", json!({"query": "mcp_connection"})), says("Ready."),
+        call1("connect", "mcp_connection", connect), says("I need the address from you."),
+    });
+    let dir = home(name);
+    let args = owner_args(&dir);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::launch(&db, &m, &[("LINA_HOME", dir.to_str().unwrap())], &args);
+    say_ok(&core, "Get ready.").await;
+
+    let conversation: String = db_one(&db, "SELECT conversation_id::text FROM talk.turns").await;
+    let key = format!("question:{conversation}:clarify:ab12");
+    let options = ["yes".to_owned(), "no".to_owned()];
+    let asks = "May I connect https://mcp.invalid/mcp now?";
+    let card = open_todo(&db, "alpha", asks, Some(&key), &options).await;
+    let answered = client()
+        .post(format!("{}/goals/items/{card}/answer", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .json(&json!({"option": "yes"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 200);
+
+    let refusal = until("the connection to be refused", || async {
+        let sent = m.requests();
+        let mut told = sent.iter().flat_map(|request| results(&request.body));
+        told.find(|(id, _)| id == "connect").map(|(_, words)| words)
+    })
+    .await;
+    has!(&refusal; "Give the exact server URL directly on an owner device.");
 }

@@ -58,7 +58,12 @@ static CONDITIONS: LazyLock<String> = LazyLock::new(|| {
             'access_sha256', encode(sha256(convert_to(jsonb_build_array(
                 ARRAY(SELECT DISTINCT p FROM jsonb_array_elements_text(t.needs #> '{{joined,permissions}}') p ORDER BY p),
                 ARRAY(SELECT DISTINCT s FROM jsonb_array_elements(t.secrets) s ORDER BY s)
-            )::text, 'UTF8')), 'hex')) AS fingerprint,
+            )::text, 'UTF8')), 'hex'))
+            || coalesce((SELECT jsonb_build_object('inputs_sha256', encode(sha256(convert_to(
+                    jsonb_agg(jsonb_build_array(i.after_n, a.name, encode(a.sha256, 'hex')) ORDER BY i.after_n, a.name)::text,
+                    'UTF8')), 'hex'))
+                FROM goals.step_inputs i JOIN goals.artifacts a ON a.run_id = i.source_run
+                WHERE i.task_id = t.task_id AND {} HAVING count(*) > 0), '{{}}') AS fingerprint,
         failed.fingerprint, failed.failure_kind
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     LEFT JOIN LATERAL (SELECT fingerprint, failure_kind FROM goals.runs WHERE task_id = t.task_id
@@ -66,13 +71,22 @@ static CONDITIONS: LazyLock<String> = LazyLock::new(|| {
     WHERE t.task_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND (t.branch_holder = 'run' OR ($3 = 'person' AND t.handed_head IS NOT NULL))
       AND NOT EXISTS (SELECT FROM goals.runs WHERE task_id = t.task_id AND state IN ('queued','running','checking','unverified'))",
-        super::answers::GIVEN_SHA256
+        super::answers::GIVEN_SHA256,
+        super::steps::takes_files!()
     )
 });
 const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint, branch_n, pin,
-        kit_origin, private_kit_id, private_kit_version, private_kit_hash)
+        kit_origin, private_kit_id, private_kit_version, private_kit_hash, plan_version, definition, definition_why)
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5, $6,
-        t.branch_n, g.pinned_node_id, $9, $10, $11, $12
+        t.branch_n, g.pinned_node_id, $9, $10, $11, $12,
+        (SELECT max(version) FROM goals.plan_versions v WHERE v.goal_id = g.goal_id),
+        CASE WHEN NOT starts_with($3, t.brief) THEN 'revised'
+             WHEN t.needs ? 'replaces' THEN 'replacement' ELSE 'saved' END,
+        CASE WHEN NOT starts_with($3, t.brief)
+                 THEN format('the saved definition of task %s with the brief revised for a retry', t.n)
+             WHEN t.needs ? 'replaces'
+                 THEN format('the saved definition of task %s, which replaced task %s', t.n, t.needs ->> 'replaces')
+             ELSE format('the saved definition of task %s, which nothing has replaced', t.n) END
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $2 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND (t.branch_holder = 'run' OR ($4 = 'person' AND t.handed_head IS NOT NULL))
@@ -162,7 +176,8 @@ fn queued_match() -> String {
 }
 
 /// Eligibility comes before node preference (lina#1245): a run's `pin` holds it for `PIN_HOLD`
-/// only while the pinned node is active and eligible to take this run.
+/// only while the pinned node is active and eligible to take this run. A node that gets no new work is eligible only
+/// for a run that has started.
 /// A refused start advances `state_at`, but the resume window still starts at the quota reset.
 pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
     let pinned_fit = machine_can_take(
@@ -172,7 +187,11 @@ pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
         &format!("{run}.tool"),
         &format!("{task}.needs->'joined'"),
     );
-    let pinned_eligible = nodes::active_node_exists_sql(&format!("{run}.pin"), &pinned_fit);
+    let takes = nodes::takes_new_work_sql("pinned.facts");
+    let pinned_eligible = nodes::active_node_exists_sql(
+        &format!("{run}.pin"),
+        &format!("({run}.started_runtime IS NOT NULL OR {takes}) AND {pinned_fit}"),
+    );
     format!(
         "({run}.pin IS NULL OR {run}.pin = {node} OR {run}.requeue_from = {run}.pin
             OR coalesce({run}.limit_until, {run}.state_at) <= now() - {PIN_HOLD}
@@ -637,7 +656,7 @@ const NOT_HANDED: &str =
 
 const LOST: &str = "lost";
 const ROUNDS: &str = "round_limit";
-const STOPPED_BY_PERSON: &str = "stopped by the person";
+pub(super) const STOPPED_BY_PERSON: &str = "stopped by the person";
 const BRANCH_TAKEN: &str = "the person took the branch over";
 
 /// The code of a cause the core itself writes on a run, or None when `cause` is any other text. An agent's verdict can hold
@@ -862,6 +881,7 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
         && let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await?
     {
         emit(tx, Kind::Task, task.0, Some(goal)).await?;
+        super::steps::bind_inputs(tx, GoalId(goal)).await?;
     }
     if matches!(entered.state, State::Proven | State::Accepted) {
         super::ledger::sync_request_evidence_for_run(tx, run).await?;
@@ -873,6 +893,7 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
             .await?
             .get(0);
         super::ledger::record_progress_for_goal(tx, GoalId(goal_id)).await?;
+        super::access::reopen_requests(tx, GoalId(goal_id)).await?;
     }
     Ok(true)
 }
@@ -926,6 +947,7 @@ pub async fn run_queue(
         | Admission::SkillsUnavailable
         | Admission::Awaiting
         | Admission::Held
+        | Admission::Blocked(_)
         | Admission::Unavailable => None,
     })
 }
@@ -939,6 +961,8 @@ pub(crate) enum Admission {
     Awaiting,
     /// Waits for the person's words on a vault item it names (crate::goals::grounds).
     Held,
+    /// The plan keeps the step from starting, for this reason (crate::goals::steps).
+    Blocked(String),
     Unavailable,
 }
 
@@ -962,9 +986,15 @@ pub(crate) async fn queue_attempt_with_kit(
     if super::drive::task_held(tx, task).await? {
         return Ok(Admission::Awaiting);
     }
+    if let Some(why) = super::steps::blocked(tx, task, new.started_by).await? {
+        return Ok(Admission::Blocked(why));
+    }
     // A task that names vault items is queued only on the person's own words for them (lina#572).
-    if !super::grounds::clear(tx, task).await? {
+    if !super::grounds::clear(tx, task, false).await? {
         return Ok(Admission::Held);
+    }
+    if super::steps::asked_for(new.started_by) {
+        super::steps::rebind_inputs(tx, task).await?;
     }
     let Some(row) = tx
         .query_opt(
@@ -1025,6 +1055,7 @@ pub(crate) async fn queue_attempt_with_kit(
     else {
         return Ok(Admission::Unavailable);
     };
+    super::steps::keep_inputs(tx, run).await?;
     if previous.is_some() && let Some(todo) = query_opt_col(tx,
         "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND state = 'open' AND task_id = $2", &[&key, &task.0]).await? {
         goals::todo_close(tx, TodoId(todo), None, EndedBy::Core, None).await?;
@@ -1132,11 +1163,11 @@ pub(crate) async fn take_with_contacts(
     free_gpus: &[u32],
     hold: Duration,
     lease: Duration,
-    reports: Option<(&nodes::Contacts, Option<&Fleet>)>,
+    reports: Option<(&nodes::Contacts, Option<&Fleet>, &str)>,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let free = indexes(free_gpus);
-    let times = nodes::last_polls(tx, reports.map(|(contacts, _)| contacts)).await?;
+    let times = nodes::last_polls(tx, reports.map(|(contacts, ..)| contacts)).await?;
     let Some(row) = tx
         .query_opt(
             open_sql(),
@@ -1170,9 +1201,9 @@ pub(crate) async fn take_with_contacts(
         lease,
         Some(next),
         Availability {
-            fleet: reports.and_then(|(_, fleet)| fleet),
+            fleet: reports.and_then(|(_, fleet, _)| fleet),
             skills: true,
-            build: crate::VERSION,
+            build: reports.map_or(crate::VERSION, |(.., build)| build),
         },
     )
     .await
@@ -1202,7 +1233,7 @@ async fn candidates(
                 &only,
                 &skills,
                 &build,
-                &(build == crate::VERSION),
+                &nodes::window::takes(build),
                 &fleet.is_some(),
                 &machine.0,
             ],
@@ -1215,6 +1246,19 @@ async fn candidates(
         _ => None,
     };
     Ok((candidates, placement))
+}
+
+/// Whether the node is not given the task's queued run now. The run can have waited long: for a node, a usage limit or a
+/// drained one. What it needs may be gone.
+pub(crate) async fn held_queued(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    machine: MachineId,
+) -> Result<bool, StoreError> {
+    Ok(super::drive::task_held(tx, task).await?
+        || super::steps::run_held(tx, task).await?
+        || super::access::run_held(tx, task, machine).await?
+        || !super::grounds::clear(tx, task, true).await?)
 }
 
 pub(crate) async fn claim_queued(
@@ -1239,7 +1283,7 @@ pub(crate) async fn claim_queued(
             continue;
         }
         let task = TaskId(candidate.get(1));
-        if super::drive::task_held(tx, task).await? {
+        if held_queued(tx, task, machine).await? {
             continue;
         }
         let selected;
@@ -1385,6 +1429,7 @@ async fn queue_again(tx: &Transaction<'_>, lost: &Lapsed) -> Result<Option<RunId
             | Admission::SkillsUnavailable
             | Admission::Awaiting
             | Admission::Held
+            | Admission::Blocked(_)
             | Admission::Unavailable => None,
         },
     )
@@ -1827,6 +1872,15 @@ pub(crate) async fn run_check_opt(
     check: Check<'_>,
     at: Option<SystemTime>,
 ) -> Result<bool, StoreError> {
+    // A run waits out its review window with outputs that were compared before, so its input is asked about again under
+    // the lock that a correction takes too.
+    let outdated = if matches!(check, Check::Proven | Check::ProvenOn(_)) {
+        lock(tx).await?;
+        super::steps::outdated(tx, run).await?
+    } else {
+        None
+    };
+    let check = outdated.as_deref().map_or(check, Check::Rejected);
     let (enters, cause, by, outcome) = match check {
         Check::Proven => (State::Proven, None, Some(CORE), "proven"),
         Check::ProvenOn(c) => (State::Proven, Some(c), Some(CORE), "proven"),
@@ -1834,7 +1888,6 @@ pub(crate) async fn run_check_opt(
         Check::Unverified(c) => (State::Unverified, Some(c), None, "unverified"),
     };
     if enters == State::Proven {
-        lock(tx).await?;
         let unknown_end = tx
             .query_opt(
                 "SELECT 1 FROM goals.end_reports WHERE run_id = $1 AND state = 'unknown'",
