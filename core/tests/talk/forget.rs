@@ -5274,6 +5274,8 @@ async fn forget_channel_message_reaches_earlier_search_open_ask_and_expand_resul
             "/tests/fixtures/channels/two-channels.jsonl"
         ),
     ]);
+    // The refiner is done with this backlog, so it takes no scripted reply.
+    db_batch(&db, "UPDATE channels.messages SET history_read = true").await;
     let id: i64 = q1(
         &db,
         "SELECT message_id FROM channels.messages WHERE text = $1",
@@ -5363,6 +5365,8 @@ async fn forget_channel_message_scrubs_earlier_search_and_open_results() {
             "/tests/fixtures/channels/two-channels.jsonl"
         ),
     ]);
+    // The refiner is done with this backlog, so it takes no scripted reply.
+    db_batch(&db, "UPDATE channels.messages SET history_read = true").await;
     let id: i64 = q1(
         &db,
         "SELECT message_id FROM channels.messages WHERE text = $1",
