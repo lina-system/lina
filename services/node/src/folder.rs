@@ -1324,6 +1324,38 @@ exec "$REAL_GIT" "$@"
         }
     }
 
+    #[test]
+    fn the_look_at_what_git_tracks_keeps_the_time_of_the_index() {
+        const ROOT: &str = "LINA_TEST_TRACKS";
+        // The node finds git on its own PATH, so its part runs in a child whose `git` keeps the index it is given.
+        if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
+            let log = File::create(root.join("log")).unwrap();
+            write_after(&root.join("work"), &[after_file(1, "notes.md")], Some(&root.join("node")), &log).unwrap();
+            return;
+        }
+        let temp = TempDir::new("tracks-time");
+        let (root, bin) = (temp.path(), temp.path().join("bin"));
+        let work = root.join("work");
+        write(&work.join("a.md"), "one\n");
+        git_init(&work);
+        git_at(&work, &["add", "a.md"]);
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        File::options().write(true).open(work.join(".git/index")).unwrap().set_modified(then).unwrap();
+        fs::create_dir(&bin).unwrap();
+        script(&bin, "git", "#!/bin/sh\n[ ! -f .git/index ] || cp -p .git/index \"$LINA_TEST_TRACKS/seen\"\nPATH=$REAL_PATH exec git \"$@\"\n");
+        let path = std::env::var_os("PATH").unwrap();
+        let node = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "folder::tests::the_look_at_what_git_tracks_keeps_the_time_of_the_index"])
+            .env(ROOT, root)
+            .env("PATH", std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap())
+            .env("REAL_PATH", &path)
+            .output()
+            .unwrap();
+        assert!(node.status.success(), "set-up: {}", String::from_utf8_lossy(&node.stdout));
+        let seen = fs::metadata(root.join("seen")).expect("set-up: git was given no index").modified().unwrap();
+        assert_eq!(seen, then, "git was given an index with a new time");
+    }
+
     #[tokio::test]
     async fn a_run_starts_in_a_new_folder_when_its_work_folder_is_a_link() {
         let temp = TempDir::new("work-link");
@@ -1538,38 +1570,6 @@ exec "$REAL_GIT" "$@"
         assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "another commit in the submodule is seen");
         git_at(&folder.work, &["add", "part"]);
         assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "a staged commit of the submodule is seen");
-    }
-
-    #[test]
-    fn the_look_at_what_git_tracks_keeps_the_time_of_the_index() {
-        const ROOT: &str = "LINA_TEST_TRACKS";
-        // The node finds git on its own PATH, so its part runs in a child whose `git` keeps the index it is given.
-        if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
-            let log = File::create(root.join("log")).unwrap();
-            write_after(&root.join("work"), &[after_file(1, "notes.md")], Some(&root.join("node")), &log).unwrap();
-            return;
-        }
-        let temp = TempDir::new("tracks-time");
-        let (root, bin) = (temp.path(), temp.path().join("bin"));
-        let work = root.join("work");
-        write(&work.join("a.md"), "one\n");
-        git_init(&work);
-        git_at(&work, &["add", "a.md"]);
-        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        File::options().write(true).open(work.join(".git/index")).unwrap().set_modified(then).unwrap();
-        fs::create_dir(&bin).unwrap();
-        script(&bin, "git", "#!/bin/sh\n[ ! -f .git/index ] || cp -p .git/index \"$LINA_TEST_TRACKS/seen\"\nPATH=$REAL_PATH exec git \"$@\"\n");
-        let path = std::env::var_os("PATH").unwrap();
-        let node = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "folder::tests::the_look_at_what_git_tracks_keeps_the_time_of_the_index"])
-            .env(ROOT, root)
-            .env("PATH", std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap())
-            .env("REAL_PATH", &path)
-            .output()
-            .unwrap();
-        assert!(node.status.success(), "set-up: {}", String::from_utf8_lossy(&node.stdout));
-        let seen = fs::metadata(root.join("seen")).expect("set-up: git was given no index").modified().unwrap();
-        assert_eq!(seen, then, "git was given an index with a new time");
     }
 
     /// Changes `name` from "one" to "two" as if within the second in which git put it in the index: its time and size
