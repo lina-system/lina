@@ -739,6 +739,43 @@ async fn a_stop_is_heard_while_a_yes_is_given_back() {
     assert_eq!(unused(&kept).await, 0, "a stop ends the yes");
 }
 
+/// A read of the new engine's call fails after the stop, so the turn ends as failed and not as stopped.
+#[tokio::test]
+async fn a_stopped_turn_that_then_fails_gives_no_yes_back() {
+    let (kept, _) = Kept::approved("kept_twice_stop_fail").await;
+    let c = &kept.c;
+    let list = kept.file("list");
+    let then = [
+        json!({"type": "wait", "file": list}),
+        tool_call("c1", "work_list", json!({})),
+        json!({"type": "wait", "for": "stop"}),
+        json!({"type": "wait", "file": kept.file("never")}),
+    ];
+    let (talking, goals) = asked_twice(&kept, &then).await;
+    let marks = owner_client(&c.database).await;
+    marks
+        .batch_execute("BEGIN; LOCK TABLE memory.shared_forget_marks IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    fs::write(&list, "").unwrap();
+    kept.blocked(&["advisory", "relation", "transactionid"])
+        .await;
+    kept.stop().await;
+    c.owner
+        .execute(
+            "SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'relation'",
+            &[],
+        )
+        .await
+        .unwrap();
+    talking.await.unwrap();
+    marks.batch_execute("ROLLBACK").await.unwrap();
+    goals.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(kept.ran(APPROVED), 0);
+    assert_eq!(unused(&kept).await, 0, "a stop ends the yes");
+}
+
 #[tokio::test]
 async fn a_turn_that_ends_while_a_yes_is_given_back_still_gives_it_back() {
     let (kept, _) = Kept::approved("kept_twice_end").await;

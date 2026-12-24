@@ -993,13 +993,14 @@ pub async fn run(
                 closed_asks: Vec::new(),
                 dropped: Vec::new(),
                 told: HashSet::new(),
+                stopped: false,
             };
             let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
                 (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
                 (ended, _) => ended,
             };
-            // A stop also ends what the person allowed in the turn.
-            if !matches!(ended, Ended::Stopped) {
+            // A stop also ends what the person allowed in the turn, even when the turn fails after it.
+            if !c.stopped && !matches!(ended, Ended::Stopped) {
                 host.give_back(|call| !c.told.contains(call)).await;
             }
             if c.setup.kind == Kind::App {
@@ -2393,6 +2394,8 @@ struct Conversing<'a, 's> {
     dropped: Vec<Answer>,
     /// The calls whose verdict went to an engine, which may have run them.
     told: HashSet<String>,
+    /// The person stopped the turn while it ran.
+    stopped: bool,
 }
 
 fn now_millis() -> u64 {
@@ -2444,6 +2447,7 @@ impl<'a> Conversing<'a, '_> {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
                     // A stop also ends what the person allowed in the turn.
+                    self.stopped = true;
                     undoing.clear();
                     if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
                     self.stop_turn(&mut length, &mut course);
