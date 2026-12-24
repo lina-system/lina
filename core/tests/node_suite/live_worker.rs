@@ -24,6 +24,9 @@ mod hand_back;
 mod read_cycles;
 #[path = "resume.rs"]
 mod resume;
+#[cfg(target_os = "linux")]
+#[path = "worker_left.rs"]
+mod worker_left;
 
 const MODEL: &str = "model-a";
 const BRIEF: &str = "Count the lemons in the orchard notes and keep the label brief-proof-1.";
