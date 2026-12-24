@@ -88,7 +88,13 @@ import { executeReadUrl, fetchReadUrl, parseReadUrlTarget, type ReadUrlEntry } f
 import { kReadOriginals, type ReadOriginal, type WithReadOriginals } from "./details/read-originals";
 import { earlierCalls, type FileTouchingTool, fileOrder } from "./earlier-calls";
 import { approvalDirectoryKey } from "./approval-cache";
-import { approvalTargetKey, approvalTargetNamesFile, isApprovalPublicUrl } from "./approval-targets";
+import {
+	approvalContainerKeys,
+	approvalTargetKeys,
+	approvalTargetNamesFile,
+	isApprovalPublicUrl,
+} from "./approval-targets";
+import { assertTargetsJudged, judgedCall } from "./judged-targets";
 import { resolveArtifactSpillThreshold, resolveInlineByteCapBudget, resolveOutputMaxColumns } from "./output-meta";
 import {
 	delimitedPathParts,
@@ -1263,13 +1269,15 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			// only from inside this machine or network, so it is gated like a file.
 			if (isApprovalPublicUrl(selectorless)) return undefined;
 		}
-		const key = approvalTargetKey(this.session.cwd, selectorless);
-		if (key === undefined) return undefined;
+		const keys = approvalTargetKeys(this.session.cwd, selectorless);
+		if (keys.length === 0) return undefined;
 		// A directory read lists that folder itself, so it keys as the folder grant: approving it
 		// covers the folder's own entries, and a parent folder's grant never authorizes reading a
 		// subfolder's contents.
-		if (path.isAbsolute(key) && !approvalTargetNamesFile(key)) return [approvalDirectoryKey(key)];
-		return [key];
+		const named = keys.map(key =>
+			path.isAbsolute(key) && !approvalTargetNamesFile(key) ? approvalDirectoryKey(key) : key,
+		);
+		return [...named, ...approvalContainerKeys(this.session.cwd, selectorless, true)];
 	}
 	/**
 	 * The file or folder this read looks at, keyed as {@link approvalCacheTargets} keys it; none for one web URL;
@@ -1926,6 +1934,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		onUpdate?: AgentToolUpdateCallback<ReadToolDetails>,
 		toolContext?: AgentToolContext,
 	): Promise<AgentToolResult<ReadToolDetails>> {
+		const judged = judgedCall(this.session, toolCallId);
 		// Beside an earlier call that may change files (a `bash` before this read in the same message), wait for it
 		// so the read returns the file as it left it. The model sees the batch's results only after every call ends,
 		// so waiting costs no turn latency. A single web fetch reads nothing an earlier call could change.
@@ -1933,6 +1942,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			? undefined
 			: earlierCalls(toolContext, signal, fileOrder("read", this.touchedFiles(params)));
 		if (earlier) await earlier;
+		assertTargetsJudged(judged);
 		const inner = await this.#executeInner(toolCallId, params, signal, onUpdate, toolContext);
 		const innerDetails = inner.details as ReadDetailsWithWindow | undefined;
 		const list = innerDetails?.[kReadList];

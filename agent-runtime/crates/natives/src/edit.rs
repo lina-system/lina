@@ -93,6 +93,8 @@ pub struct EditPolicy {
 	/// Plain-path roots writable in plan mode.
 	pub plan_writable_roots:  Vec<String>,
 	pub home_dir:             String,
+	/// A missing path may stand for the one file below `cwd` it is a suffix of.
+	pub recover_missing:      bool,
 	/// The payload is a verbatim custom-format string, not JSON.
 	pub raw_input:            bool,
 }
@@ -211,6 +213,9 @@ pub struct EditWriteResponse {
 pub struct EditApplyRequest {
 	pub lsp_batch_id: Option<String>,
 	pub lsp_flush:    bool,
+	/// Canonical paths of the files this call was judged by; any other file is
+	/// refused before it is read. Absent when no host judged the call.
+	pub judged:       Option<Vec<String>>,
 }
 
 /// One file's apply outcome.
@@ -410,8 +415,9 @@ struct Pass {
 
 struct Shared {
 	session:     Arc<napi::tokio::sync::Mutex<Session>>,
-	/// Working directory missing paths are recovered under.
-	cwd:         PathBuf,
+	/// Working directory missing paths are recovered under; `None` recovers
+	/// none.
+	recover_in:  Option<PathBuf>,
 	queue:       parking_lot::Mutex<Vec<ArgOp>>,
 	/// Stops the preview pump; set by both `close` and `apply`.
 	closed:      AtomicBool,
@@ -608,11 +614,18 @@ async fn recover_one(cwd: &Path, authored: &str) -> Option<Resolved> {
 	Some(Resolved { location: cwd.join(&display).into(), display })
 }
 
-/// [`recover_one`] for every path, paired with its answer.
-async fn recover_all(cwd: &Path, paths: Vec<String>) -> Vec<(String, Option<Resolved>)> {
+/// [`recover_one`] for every path, paired with its answer: none without a
+/// folder to search.
+async fn recover_all(
+	recover_in: Option<&Path>,
+	paths: Vec<String>,
+) -> Vec<(String, Option<Resolved>)> {
 	let mut answers = Vec::with_capacity(paths.len());
 	for authored in paths {
-		let answer = recover_one(cwd, &authored).await;
+		let answer = match recover_in {
+			Some(cwd) => recover_one(cwd, &authored).await,
+			None => None,
+		};
 		answers.push((authored, answer));
 	}
 	answers
@@ -660,15 +673,16 @@ impl EditSession {
 		                      | undefined | null")]
 		resolve_url: Option<ResolverCallback>,
 	) -> Result<Self> {
+		let recover = policy.recover_missing;
 		let config = policy.into_config()?;
 		let (wake, rx) = flume::bounded::<()>(1);
-		let cwd = config.policy.cwd.clone();
+		let recover_in = recover.then(|| config.policy.cwd.clone());
 		let shared = Arc::new(Shared {
 			session: Arc::new(napi::tokio::sync::Mutex::new(Session::new(
 				config,
 				store.inner.clone(),
 			))),
-			cwd,
+			recover_in,
 			queue: parking_lot::Mutex::new(Vec::new()),
 			closed: AtomicBool::new(false),
 			applying: AtomicBool::new(false),
@@ -714,6 +728,7 @@ impl EditSession {
 		let shared = Arc::clone(&self.shared);
 		let mut session = shared.session.lock().await;
 		shared.drain_into(&mut session);
+		session.set_judged(request.judged);
 		let writer = TsfnWriter { tsfn: writer };
 		let request =
 			ApplyRequest { lsp_batch_id: request.lsp_batch_id, lsp_flush: request.lsp_flush };
@@ -739,7 +754,7 @@ impl EditSession {
 			let mut missing = session.apply_recovery_misses();
 			missing.retain(|authored| recovered.insert(authored.clone()));
 			if !missing.is_empty() {
-				for (authored, answer) in recover_all(&shared.cwd, missing).await {
+				for (authored, answer) in recover_all(shared.recover_in.as_deref(), missing).await {
 					session.provide_recovery(authored, answer);
 				}
 				continue;
@@ -890,7 +905,7 @@ async fn settled_preview(shared: &Arc<Shared>) -> Option<PreviewBatch> {
 				url_answers.push((url, resolution));
 			}
 		}
-		let path_answers = recover_all(&shared.cwd, paths).await;
+		let path_answers = recover_all(shared.recover_in.as_deref(), paths).await;
 		let mut session = shared.session.lock().await;
 		if shared.stop_previewing(&mut session) {
 			return None;
@@ -1317,7 +1332,7 @@ mod tests {
 				config,
 				store::EditStore::new(),
 			))),
-			cwd: cwd.to_path_buf(),
+			recover_in: Some(cwd.to_path_buf()),
 			queue: parking_lot::Mutex::new(Vec::new()),
 			closed: AtomicBool::new(false),
 			applying: AtomicBool::new(false),
