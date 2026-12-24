@@ -25,7 +25,7 @@ use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed, reported};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::answers;
-use crate::folder::{Folder, Prepared, written};
+use crate::folder::{Dir, Folder, Prepared};
 use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
 use crate::outbound;
 use crate::owner::Ledger;
@@ -63,6 +63,7 @@ pub(super) struct Session {
 
 /// The run's `PROGRESS.md` and what the activity last carried of it (lina#165).
 struct Progress {
+    task: Dir,
     work: PathBuf,
     warm: bool,
     sent: Option<Sent>,
@@ -71,6 +72,7 @@ struct Progress {
 impl Progress {
     fn new(folder: &Folder, warm: bool) -> io::Result<Self> {
         Ok(Self {
+            task: folder.task().at("")?,
             work: slot::absolute_mount_path(&folder.work),
             warm,
             sent: None,
@@ -79,7 +81,8 @@ impl Progress {
 
     /// The file as it is now, or `None` when there is none to send.
     fn read(&self) -> Option<Sent> {
-        let file = written(&self.work, progress::FILE).ok()??;
+        let work = self.task.folder("work").ok()??;
+        let file = work.written(progress::FILE).ok()??;
         let mut text = Vec::new();
         file.take(progress::LIMIT as u64 + 1)
             .read_to_end(&mut text)
