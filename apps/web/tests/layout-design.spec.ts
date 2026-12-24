@@ -89,7 +89,7 @@ test.describe("accent fill contrast", () => {
 test.describe("drawn design", () => {
   test.use({ serviceWorkers: "block" });
   const monitor = "#/talk/ag-1/automations/00000000-0000-4000-8000-0000000a0003";
-  for (const hash of ["#/talk/ag-1", monitor, "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/models", "#/settings/advanced", "#/nodes"]) {
+  for (const hash of ["#/talk/ag-1", monitor, "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/advanced", "#/nodes"]) {
     test(`every corner on ${hash} is square or one of the radii`, async ({ page }) => {
       await gotoSynthetic(page, hash, hash === monitor ? "&cards=demo" : "");
       if (hash === monitor) {
@@ -113,9 +113,9 @@ test.describe("drawn design", () => {
     });
   }
 
-  // Each page waits for the rows that arrive with a later read; the model rows hold the selects the app draws itself.
+  // Each page waits for the rows that arrive with a later read; the access rows hold the selects the app draws itself.
   // Beside the settings menu a second line stands 3px under the title, between 12px of padding; a row of selects keeps 60px.
-  for (const [hash, late, count] of [["#/settings", "index-history", 8], ["#/settings/models", "model-use-goal", 6], ["#/settings/devices", "row", 5], ["#/settings/history", "history-row", 4], ["#/settings/advanced", "runner-access", 6]] as const) {
+  for (const [hash, late, count] of [["#/settings", "index-history", 8], ["#/settings/devices", "row", 5], ["#/settings/history", "history-row", 4], ["#/settings/advanced", "runner-access", 6]] as const) {
     test(`a settings row is at least 52 px tall on ${hash}, and one with a second line about 60 px`, async ({ page }) => {
       await gotoSynthetic(page, hash);
       await expect(page.getByTestId(late).first()).toBeVisible();
@@ -151,6 +151,14 @@ test.describe("drawn design", () => {
       const tops = await Promise.all([0, 1].map(async (at) => (await columns.nth(at).locator(card).first().boundingBox())!.y));
       expect(Math.abs(tops[0] - tops[1]), hash).toBeLessThanOrEqual(0.5);
     }
+  });
+
+  test("the totals beside the nodes start level with the title of the list", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoSynthetic(page, "#/nodes");
+    const title = (await page.locator(".nodes .settings-head").boundingBox())!, total = (await page.getByTestId("nodes-summary").locator("> div").first().boundingBox())!;
+    expect(total.x).toBeGreaterThan(title.x + title.width);
+    expect(Math.abs(total.y - title.y)).toBeLessThanOrEqual(0.5);
   });
 
   test("the page links its manifest and touch icon and asks to open as an app", async ({ page, request }) => {

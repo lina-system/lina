@@ -13,7 +13,6 @@ const views = {
     feed: 'feed/0',
     'feed-share': 'feed/0',
     settings: 'settings',
-    'settings-models': 'settings/models',
     'settings-pair': 'settings/pair-qr',
     nodes: 'nodes',
     node: 'nodes/1',

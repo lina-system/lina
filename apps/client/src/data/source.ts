@@ -1,4 +1,4 @@
-import type { DndState, DndStatus, ModelUsesPatch, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, Paired, PairingRemoved, PairingStarted, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
+import type { DndState, DndStatus, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, Paired, PairingRemoved, PairingStarted, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 import type { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
@@ -84,7 +84,6 @@ export interface Source {
   agentSettings(agent: string): Promise<ReadResult<AgentSettings>>;
   patchAgent(agent: string, patch: AgentChange): Promise<WriteResult<AgentCard>>;
   putDnd(state: DndState): Promise<WriteResult<DndStatus>>;
-  patchModelUses(patch: ModelUsesPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
   startCodexDevice(name: string): Promise<WriteResult<CodexDeviceRequest>>;

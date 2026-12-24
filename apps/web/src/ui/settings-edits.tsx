@@ -13,7 +13,11 @@ export const ROLLBACK_KEY = "rollback";
 export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false }>) =>
   result.status === 429 ? W.errTooMany : (result.detail ?? W.writeFailed);
 
-interface Edit { readonly id: number; readonly key: string; readonly patch: SettingsPatch; readonly held?: boolean; }
+/** A change that builds on the saved value is worked out again whenever that value is read again. */
+type Change = SettingsPatch | ((saved: Settings) => SettingsPatch);
+interface Edit { readonly id: number; readonly key: string; readonly patch: Change; readonly held?: boolean; }
+const patchOn = (saved: Settings, patch: Change) => (typeof patch === "function" ? patch(saved) : patch);
+const withEdits = (saved: Settings, edits: readonly Edit[]) => edits.reduce((s, { patch }) => mergePatch(s, patchOn(s, patch)), saved);
 
 /** Changes that lost to another window's save, kept until the person saves them again or takes what is saved. */
 export interface HeldEdits { readonly mine: readonly SettingsChange[]; readonly elsewhere: readonly SettingsChange[]; }
@@ -71,7 +75,7 @@ export class SettingsEdits {
   get held(): HeldEdits | null {
     const saved = this.view?.settings;
     if (!this.lost || !saved) return null;
-    const mine = diffFields(saved, this.lost.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), saved));
+    const mine = diffFields(saved, withEdits(saved, this.lost.edits));
     if (mine.length) return { mine, elsewhere: diffSettings(this.lost.before, saved) };
     // Nothing differs any more: kept, it would come back with the next change made elsewhere.
     if (this.store.status("settings") === "ok") this.lost = null;
@@ -85,20 +89,20 @@ export class SettingsEdits {
   }
   dropHeld(): void { this.lost = null; this.notify(); }
 
-  settings(): Settings { return this.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), this.view?.settings ?? {}); }
+  settings(): Settings { return withEdits(this.view?.settings ?? {}, this.edits); }
   error(key: string) { return this.errors.get(key)?.line; }
   /** The setting the core named when it refused the value itself, as in `worker.default_runner: …`. */
   refusedPath(key: string) { return this.errors.get(key)?.path; }
   dismiss(key: string): void { this.errors.delete(key); this.notify(); }
 
-  change(key: string, patch: SettingsPatch, held = false): void {
+  change(key: string, patch: Change, held = false): void {
     if (!this.writable) return;
     const edit: Edit = { id: this.nextId++, key, patch, held };
     if (this.lost) { const edits = this.lost.edits.filter((each) => each.key !== key); this.lost = edits.length ? { ...this.lost, edits } : null; }
     this.edits.push(edit); this.errors.delete(key); this.notify();
-    void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patch, rev), { refresh: false }), () => {
+    void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patchOn(this.view?.settings ?? {}, patch), rev), { refresh: false }), () => {
       this.edits = this.edits.filter((e) => e.id !== edit.id);
-      this.basisSettings = mergePatch(this.basisSettings, patch);
+      this.basisSettings = mergePatch(this.basisSettings, patchOn(this.basisSettings, patch));
     });
   }
 

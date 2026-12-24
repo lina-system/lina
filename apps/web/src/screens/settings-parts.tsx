@@ -1,4 +1,4 @@
-import type { ComponentChildren } from "preact";
+import { Fragment, type ComponentChildren } from "preact";
 import { href } from "../router";
 import { CheckIcon, LockIcon } from "../ui/icons";
 import { Disclosure, ErrorLine, Link, useApp } from "../ui/parts";
@@ -20,12 +20,15 @@ export function Group({ title, label, aside, error, testid, cards = false, title
   );
 }
 
-export const Lines = ({ title, sub }: { title: string; sub?: string | null }) => <span class="lines"><span class="title wrap-line">{title}</span>{sub ? <span class="sub wrap-line">{sub}</span> : null}</span>;
+/** Several facts in one line: it breaks between them, never inside one that fits. */
+type Sub = string | readonly string[] | null;
+const Parts = ({ parts }: { parts: readonly string[] }) => <>{parts.map((part, index) => <Fragment key={index}>{index ? " " : null}<span class="whole">{index < parts.length - 1 ? part + SEP.trimEnd() : part}</span></Fragment>)}</>;
+export const Lines = ({ title, sub }: { title: string; sub?: Sub }) => <span class="lines"><span class="title wrap-line">{title}</span>{sub?.length ? <span class="sub wrap-line">{typeof sub === "string" ? sub : <Parts parts={sub} />}</span> : null}</span>;
 
-type Row = { title: string; sub?: string | null; lead?: ComponentChildren; value?: string; valueTone?: string; pill?: PillState; error?: string; to?: string; locked?: boolean; readOnly?: boolean; control?: ComponentChildren; testid?: string };
+type Row = { title: string; sub?: Sub; lead?: ComponentChildren; value?: string; valueTone?: string; pill?: PillState; error?: string; to?: string; locked?: boolean; readOnly?: boolean; control?: ComponentChildren; testid?: string };
 /** `locked` closes the way in. `readOnly` keeps it open and marks that nothing behind it can be changed here. */
 export function SettingRow({ title, sub, lead, value, valueTone, pill, error, to, locked = false, readOnly = false, control, testid = "row" }: Row) {
-  const { selected } = useApp(), label = [title, sub, value, pill?.text].filter(Boolean).join(SEP);
+  const { selected } = useApp(), label = [title, sub, value, pill?.text].flat().filter(Boolean).join(SEP);
   const body = <>{lead}<Lines title={title} sub={sub} />{value ? <span class={valueTone ? `settings-value ${valueTone}` : "settings-value one-line"}>{value}</span> : null}{pill ? <Pill {...pill} /> : null}</>;
   return (
     <li class={`row settings-row${control ? " has-control" : ""}${readOnly ? " is-read-only" : ""}`} data-testid={testid}>
@@ -44,15 +47,13 @@ export function SwitchRow({ title, label = title, on, disabled, onChange, error,
   return <SettingRow to={to} lead={lead} title={title} sub={sub} error={error} control={control} />;
 }
 
-type Choice = { title: string; meta?: string; detail?: string; tone?: string; pill?: PillState; mark?: "check" | "radio"; chosen: boolean; disabled: boolean; onChoose: () => void };
-export function ChoiceRow({ title, meta, detail, tone = "", pill, mark = "check", chosen, disabled, onChoose }: Choice) {
+type Choice = { title: string; detail?: string; mark?: "check" | "radio"; chosen: boolean; disabled: boolean; onChoose: () => void };
+export function ChoiceRow({ title, detail, mark = "check", chosen, disabled, onChoose }: Choice) {
   return (
     <li class="row settings-row" data-testid="choice">
       <button type="button" role="radio" class="row-button settings-choice" aria-checked={chosen} aria-label={[title, detail].filter(Boolean).join(SEP)} disabled={disabled} onClick={() => (chosen ? undefined : onChoose())}>
         {mark === "radio" ? <span class="settings-radio" aria-hidden="true" /> : null}
-        <span class="lines"><span class="title wrap-line">{title}</span>{detail ? <span class={`settings-value ${tone}`}>{detail}</span> : null}</span>
-        {meta ? <span class="settings-meta" aria-hidden="true">{meta}</span> : null}
-        {pill ? <span aria-hidden="true"><Pill {...pill} /></span> : null}
+        <span class="lines"><span class="title wrap-line">{title}</span>{detail ? <span class="settings-value">{detail}</span> : null}</span>
         {mark === "check" ? <span class="settings-check" aria-hidden="true">{chosen ? <CheckIcon /> : null}</span> : null}
       </button>
     </li>

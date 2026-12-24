@@ -7,7 +7,7 @@ import { SEP, W } from "../../../../client/src/words";
 import { DriveIcon, FileIcon, LaptopIcon, NodeIcon, RetryIcon, ServerIcon } from "../../ui/icons";
 import { back, openPage } from "../../router";
 import { ErrorLine, Link, useApp } from "../../ui/parts";
-import { NodeActions, roomLine, roomState } from "../nodes";
+import { NodeActions, nodeCap, roomParts, roomState } from "../nodes";
 import { Group, Lines, pageHref, Pill, SettingRow, SwitchRow } from "../settings-parts";
 import { MachineToolRow } from "./machine-tools";
 import { PairSheet } from "./pair-sheet";
@@ -68,7 +68,7 @@ function Room({ name, live }: { name: string; live: NonNullable<RecordNode["live
   return (
     <section class="settings-group settings-card settings-room" aria-label={S.room} data-testid="device-room">
       <span class="settings-room-icon"><ServerIcon /></span>
-      <Lines title={name} sub={roomLine(live)} />
+      <Lines title={name} sub={roomParts(live)} />
       <Pill text={roomState(live)} tone={live.disk_mib === 0 || live.pressure !== "ok" ? "waiting" : "done"} />
     </section>
   );
@@ -93,7 +93,7 @@ export function DevicePage({ name }: { name: string }) {
   const offline = row?.connected === false && <Notice tone="error" title={`${name} ${W.offline}`} detail={[node?.seenAt && S.lastSeen(ago(Math.max(0, now - node.seenAt))), S.noNewWork].filter(Boolean).join(SEP)} testid="device-offline" />;
   // A renewed node turns pending: the actions keep their place so the new code's sheet stays open.
   return <>{wide ? null : offline}<Columns
-    main={row ? <MachineSettings row={row} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
+    main={row ? <MachineSettings row={row} live={node?.live} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
     aside={<>
       {wide ? offline : null}
       {node ? <NodeActions node={node} locked={locked} /> : null}
@@ -102,7 +102,7 @@ export function DevicePage({ name }: { name: string }) {
   /></>;
 }
 
-function MachineSettings({ row }: { row: DeviceRow }) {
+function MachineSettings({ row, live }: { row: DeviceRow; live: RecordNode["live"] }) {
   const { edits, locked } = useSettings(), name = row.name;
   const key = (f: string) => `device:${name}:${f}`, save = (f: string, fields: SettingsPatch) => edits.change(key(f), { devices: { nodes: { [name]: fields } } }), device = row.device;
   const flag = (f: "off" | "no_repo" | "fast", title: string, on: boolean, patch: (next: boolean) => SettingsPatch) => <SwitchRow title={title} on={on} disabled={locked} onChange={(next) => save(f, patch(next))} error={edits.error(key(f))} />;
@@ -111,6 +111,7 @@ function MachineSettings({ row }: { row: DeviceRow }) {
     <>
       <Group title={W.assignment}>
         {flag("off", W.takesWork, device.off !== true, (on) => ({ off: on ? null : true }))}
+        {row.role === "work" && <SettingRow title={W.nodeLoad} value={`${row.running} / ${nodeCap(row, live)}`} testid="node-load" />}
         <li class="row settings-row has-control" data-testid="row">
           <span class="row-body"><span class="lines"><span class="title">{W.concurrency}</span></span></span>
           <span class="settings-controls settings-stepper" role="group" aria-label={W.concurrency}><button type="button" class="text-button" aria-label={W.fewer(W.concurrency)} disabled={locked || cap <= CAP_MIN} onClick={() => save(capK, { [capK]: cap - 1 })}>−</button><span class="settings-stepper-value"><strong data-testid="stepper-value">{cap}</strong><span class="sub">{S.unit.work}</span></span><button type="button" class="text-button" aria-label={W.moreOf(W.concurrency)} disabled={locked || cap >= CAP_MAX} onClick={() => save(capK, { [capK]: cap + 1 })}>+</button></span>
