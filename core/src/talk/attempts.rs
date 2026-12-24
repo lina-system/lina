@@ -19,7 +19,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 /// retries, back to the first; then `chain` every message that retries any of those (two retries of one message sent
 /// together are one instruction). `{seed}` picks the messages the chain starts from.
 macro_rules! chain {
-    ($seed:literal, $select:literal) => {
+    ($seed:literal) => {
         concat!(
             "WITH RECURSIVE up AS (
         SELECT m.message_id, m.native FROM talk.messages m WHERE m.agent_id = $1 AND ",
@@ -33,7 +33,15 @@ macro_rules! chain {
         UNION
         SELECT d.message_id, d.turn_id, d.native FROM talk.messages d JOIN chain c ON (d.native ->> 'retry_of')::bigint = c.message_id
         WHERE d.agent_id = $1 AND d.role = 'user' AND d.speaker = 'owner')
-    ",
+    "
+        )
+    };
+}
+/// The turns `$select` picks that read a message of the chain.
+macro_rules! readers {
+    ($seed:literal, $select:literal) => {
+        concat!(
+            chain!($seed),
             $select,
             "
         AND (t.turn_id IN (SELECT turn_id FROM chain)
@@ -44,14 +52,19 @@ macro_rules! chain {
     };
 }
 /// The turns of conversation `$3` that read the instruction turn `$2` reads, other than `$2`.
-const EARLIER: &str = chain!(
+const EARLIER: &str = readers!(
     "m.role = 'user' AND m.speaker = 'owner' AND (m.turn_id = $2 OR m.native ->> 'told' = $2::text)",
     "SELECT t.turn_id FROM talk.turns t WHERE t.agent_id = $1 AND t.turn_id <> $2 AND t.conversation_id = $3"
 );
 /// The turns that read the instruction of message `$2`, each with its conversation.
-const READERS: &str = chain!(
+const READERS: &str = readers!(
     "m.message_id = $2",
     "SELECT t.turn_id, t.conversation_id FROM talk.turns t WHERE t.agent_id = $1"
+);
+/// The messages that are one instruction with message `$2`, itself among them.
+const SAME: &str = concat!(
+    chain!("m.message_id = $2"),
+    "SELECT m.uid FROM talk.messages m JOIN chain USING (message_id)"
 );
 /// The conversation's turns since its last one that finished, which ended before they finished themselves.
 const UNFINISHED: &str = "SELECT t.turn_id FROM talk.turns t
@@ -113,6 +126,16 @@ pub(crate) async fn earlier(
     let rows = tx
         .query(EARLIER, &[&agent.as_str(), &turn, &conversation])
         .await?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+/// The uids of the messages that are one instruction with `message`, itself among them.
+pub(crate) async fn same(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    message: i64,
+) -> Result<Vec<String>, StoreError> {
+    let rows = tx.query(SAME, &[&agent.as_str(), &message]).await?;
     Ok(rows.iter().map(|r| r.get(0)).collect())
 }
 

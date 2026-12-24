@@ -938,9 +938,16 @@ pub(crate) async fn insert_message(
         Said::Owner(input) => {
             // The item the message was written on, as `pointing` names it.
             let item = native.as_ref().and_then(|n| n.pointer("/ref/id")?.as_str());
+            let retried = native.as_ref().and_then(|n| n.get("retry_of")?.as_i64());
+            let earlier = match retried {
+                Some(message) => attempts::same(tx, &turn.agent, message).await?,
+                None => Vec::new(),
+            };
             let typed = input.typed();
             let said = follow_up::Said {
+                uid,
                 item,
+                earlier: &earlier,
                 typed: &typed,
                 words: input.words(),
             };
