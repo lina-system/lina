@@ -165,7 +165,7 @@ test("a chat opened again says nothing of the agent's turn until its history is 
   await act(async () => navigate({ name: "talk", id: "ag-1" }));
   working = true;
   await act(async () => navigate(parse("#/talk/ag-2/me")));
-  expect((await now()).queryByRole("group", { name: "지금 하는 일" })).toBeNull();
+  await waitFor(async () => expect((await now()).queryByRole("group", { name: "지금 하는 일" })).toBeNull());
   again.open();
   expect((await (await now()).findByRole("group", { name: "지금 하는 일" })).textContent).toBe("답하는 중");
 });
