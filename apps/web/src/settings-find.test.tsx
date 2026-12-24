@@ -241,10 +241,16 @@ describe("the models are fixed on the service side", () => {
       ["the fallback", { worker: { models: { fallback: "openai/model-d" } } }, "대체 모델 바뀜"],
       ["a mode's default", { worker: { models: { defaults: { code: "openai/model-d" } } } }, "code 기본 모델 바뀜"],
       ["a use", { model_uses: { goal: { model: "openai/model-d" } } }, "목표 모델 바뀜"],
+      ["the judge", { model_uses: { judge: { model: "openai/model-d" } } }, "답장 확인 모델 바뀜"],
     ])("a history line says that %s changed and names no model", (_, patch, words) => {
       const before = currentSettings(scene.settings), after = mergePatch(before, patch), changes = diffFields(before, after);
       expect(changesLine({ rev: "r9", base: "r8", at: 0, by: { kind: "cli", principal: "", device: "" }, changes }, after)).toBe(words);
       for (const values of [changedValues(changes, after), undoValues(changes, after)]) expect(values).toEqual([{ label: words, from: "", to: "" }]);
+    });
+
+    test("the judge's first effort is told apart from a subagent's", () => {
+      const settings = currentSettings(scene.settings), changes = [{ path: "model_uses.judge.reasoning_effort", from: null, to: "low" }];
+      expect(changedValues(changes, settings)).toEqual([{ label: `답장 확인 ${W.effort}`, from: W.defaultValue, to: W.effortWord.low }]);
     });
 
     test.each([true, false])("the search finds a runner by its tool, its key and never by its model (wide %s)", async (wide) => {
@@ -974,15 +980,87 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     ["a limit without a figure beside a used-up one", (quota) => { Object.assign(quota.quota![0].accounts[0].windows[0], { left: 0 }); Object.assign(quota.quota![0].accounts[0].windows[1], { left: null, resetAt: null }); }, ["Claude", "가장 적은 한도 · 다 씀 · 2일 후", 0]],
     ["unavailable", (quota) => { quota.quota![0].accounts[0].unavailable = true; }, ["Claude", unknown, null]],
     ["an amount below one percent", (quota) => { quota.quota![0].accounts[0].windows[1].left = 0.4; }, ["Claude", "가장 적은 한도 · 남은 양 1% · 2일 후", 0.4]],
-    ["a reset that has passed", (quota) => { for (const limit of quota.quota![0].accounts[0].windows) limit.resetAt = at - 60; }, ["Claude", "가장 적은 한도 · 남은 양 40%", 40]],
+    ["a reset that has passed", (quota) => { for (const limit of quota.quota![0].accounts[0].windows) limit.resetAt = at - 60; }, ["Claude", unknown, null]],
     ["paused by its state alone", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "paused", paused: false }); }, ["Claude", none, null, "계정 1 일시 중지됨"]],
-    // The core is about to send this state, which the contract does not list yet.
-    ["an account the core cannot judge", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "unknown", paused: false }); }, ["Claude", unknown, null]],
+    ["an account the core cannot judge", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "unknown", paused: false }); }, ["Claude", `${unknown} · 방금 측정 · 가장 적은 한도 · 남은 양 40%`, null]],
     ["an account in a state the app has no word for", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "resting" }); }, ["Claude", unknown, null]],
     ["paused by its mark alone", (quota) => { quota.quota![0].accounts[0].paused = true; }, ["Claude", none, null, "계정 1 일시 중지됨"]],
     ["an answer with an error", (quota) => { quota.errors = [{ source: "magpie", message: "no answer" }]; }, ["Claude", unknown, null]],
   ])("%s is counted for what it says", async (_, edit, row) => {
     expect(read(await openAccounts(sourceWith({ anthropic: [[[28, 2 * DAY], [60, 2 * DAY]]] }, [], edit)))).toEqual([row]);
+  });
+
+  describe("an account whose state is not known", () => {
+    type Sent = NonNullable<Quota["quota"]>[number]["accounts"][number];
+    /** The first service's account `n` as the core sends it, with `windows` over its own. */
+    const send = (quota: Quota, n: number, account: Partial<Sent>, ...windows: Partial<Sent["windows"][number]>[]) => {
+      const sent = quota.quota![0].accounts[n];
+      Object.assign(sent, account);
+      windows.forEach((fields, index) => Object.assign(sent.windows[index], fields));
+    };
+    const UNREAD = { percent: 0, left: 100, resetAt: null, notReadSince: at - HOUR, readAt: at - 9 * HOUR };
+    const show = async (accounts: Account[], edit: (quota: Quota) => void) => {
+      const view = await openAccounts(sourceWith({ anthropic: accounts }, [], edit)), [row] = read(view);
+      // Neither the warning nor the look of a current amount.
+      for (const value of list(view).querySelectorAll(".settings-value")) if (value.textContent!.startsWith(unknown)) expect(value.className).toBe("settings-value is-grey");
+      expect(list(view).innerHTML).not.toContain("secret");
+      view.unmount();
+      return row;
+    };
+
+    test("its last amount says when it was measured and that the state now is not known", async () => {
+      expect(await show([[[28, 2 * DAY], [60, 2 * DAY]]], (quota) => send(quota, 0, { state: "unknown" }, { readAt: at - 9 * HOUR }, { readAt: at - 7 * HOUR }))).toEqual(["Claude", "확인 못 함 · 7시간 전 측정 · 가장 적은 한도 · 남은 양 40%", null]);
+      expect(await show([[[100, 2 * DAY]]], (quota) => send(quota, 0, { state: "unknown" }, { readAt: at - 7 * HOUR }))).toEqual(["Claude", "확인 못 함 · 7시간 전 측정 · 다 씀", null]);
+    });
+
+    test("an amount without the time of its reading says that this time is not known", async () => {
+      expect(await show([[[28, 2 * DAY]]], (quota) => send(quota, 0, { state: "unknown" }, { readAt: null }))).toEqual(["Claude", "확인 못 함 · 측정 시각 모름 · 남은 양 72%", null]);
+    });
+
+    test.each(["ok", "unknown"] as const)("a limit that started again unread shows no amount (state %s)", async (state) => {
+      expect(await show([[[0]]], (quota) => send(quota, 0, { state }, UNREAD))).toEqual(["Claude", unknown, null]);
+      expect(await show([[[0], [60, 2 * DAY]]], (quota) => send(quota, 0, { state }, UNREAD))).toEqual(["Claude", unknown, null]);
+      expect(await show([[[0]], [[60, 2 * DAY]]], (quota) => send(quota, 0, { state }, UNREAD))).toEqual(["Claude", "남은 양 40% · 2일 후", 40, "계정 1 확인 못 함"]);
+    });
+
+    test("an account without a measurement shows no amount, beside one that has a last amount too", async () => {
+      expect(await show([[]], (quota) => send(quota, 0, { state: "unknown" }))).toEqual(["Claude", unknown, null]);
+      expect(await show([[], [[28, 2 * DAY]]], (quota) => { send(quota, 0, { state: "unknown" }); send(quota, 1, { state: "unknown" }, { readAt: at - 7 * HOUR }); })).toEqual(["Claude", unknown, null, "계정 2 확인 못 함 · 7시간 전 측정 · 남은 양 72%"]);
+    });
+
+    test.each(["ok", "unknown"] as const)("an amount from before a reset that has passed is not shown (state %s)", async (state) => {
+      const before = { resetAt: at - 60, readAt: at - 4 * HOUR };
+      expect(await show([[[28, DAY]]], (quota) => send(quota, 0, { state }, before))).toEqual(["Claude", unknown, null]);
+      expect(await show([[[100, DAY]]], (quota) => send(quota, 0, { state }, before))).toEqual(["Claude", unknown, null]);
+    });
+
+    test("a usable account speaks for the service, and last amounts alone give it none", async () => {
+      const last = { readAt: at - 7 * HOUR };
+      expect(await show([[[10, 2 * DAY]], [[28, 2 * DAY]]], (quota) => send(quota, 0, { state: "unknown" }, last))).toEqual(["Claude", "남은 양 72% · 2일 후", 72, "계정 1 확인 못 함 · 7시간 전 측정 · 남은 양 90%"]);
+      expect(await show([[[10, 2 * DAY]], [[100, 2 * DAY]]], (quota) => send(quota, 0, { state: "unknown" }, last))).toEqual(["Claude", unknown, null, "계정 1 확인 못 함 · 7시간 전 측정 · 남은 양 90%", "계정 2 다 씀 · 2일 후"]);
+      expect(await show([[[10, 2 * DAY]], [[28, 2 * DAY]]], (quota) => { send(quota, 0, { state: "unknown" }, last); send(quota, 1, { state: "unknown" }, last); })).toEqual(["Claude", unknown, null, "계정 1 확인 못 함 · 7시간 전 측정 · 남은 양 90%", "계정 2 확인 못 함 · 7시간 전 측정 · 남은 양 72%"]);
+    });
+  });
+
+  test.each([["behind", 6], ["ahead", -6]])("times count from the core's clock while the device's is hours %s", async (_, hours) => {
+    const core = at + hours * HOUR;
+    const view = await openAccounts(sourceWith({ anthropic: [[[60, 0]]], openai: [[[60, 0]]], xai: [[[60, 0]]] }, [], (quota) => {
+      quota.at = core;
+      const [passed, unknownNow, current] = quota.quota!.map(({ accounts }) => accounts[0]);
+      passed.windows[0].resetAt = core - HOUR;
+      Object.assign(unknownNow, { state: "unknown" }); Object.assign(unknownNow.windows[0], { resetAt: core + DAY, readAt: core - 7 * HOUR });
+      current.windows[0].resetAt = core + 2 * HOUR;
+    }));
+    expect(read(view)).toEqual([["ChatGPT", unknown, null], ["Claude", "확인 못 함 · 7시간 전 측정 · 남은 양 40%", null], ["Grok", "남은 양 40% · 2시간 후", 40]]);
+  });
+
+  test("an amount goes when its reset passes while the page is open", async () => {
+    const view = await openAccounts(sourceWith({ anthropic: [[[60, 2 * HOUR]]] }));
+    expect(read(view)).toEqual([["Claude", "남은 양 40% · 2시간 후", 40]]);
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => now() + 3 * HOUR * 1000);
+    act(() => view.store.notify());
+    expect(read(view)).toEqual([["Claude", unknown, null]]);
   });
 
   test("a service is out while every model of it is, whatever its accounts read, and only by a good read", async () => {
@@ -999,6 +1077,42 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     const source = sourceWith(services, models);
     failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
     expect(read(await openAccounts(source))).toEqual([["ChatGPT", "남은 양 72% · 2일 후", 72], ["Claude", "남은 양 72% · 2일 후", 72, "계정 2 확인 못 함"]]);
+  });
+
+  const before = "확인 못 함 · 7시간 전 측정 · 다 씀", fiveHour: Account = [[28, 2 * DAY], [100, HOUR, true]];
+  type Service = NonNullable<Quota["quota"]>[number];
+  const unknownNow = ({ accounts }: Service, n = 0) => { accounts[n].state = "unknown"; accounts[n].windows[0].readAt = at - 7 * HOUR; };
+  test.each<[string, Account[], (service: Service) => void, Row]>([
+    ["an unknown account used up at its last reading", [[[100, 2 * DAY]]], (service) => unknownNow(service), ["Claude", before, null]],
+    ["two of them", [[[100, 2 * DAY]], [[100, 2 * DAY]]], (service) => { unknownNow(service, 0); unknownNow(service, 1); }, ["Claude", unknown, null, `계정 1 ${before}`, `계정 2 ${before}`]],
+    ["an unknown account whose reset has passed", [[[100, 2 * DAY]]], (service) => { unknownNow(service); service.accounts[0].windows[0].resetAt = at - 60; }, ["Claude", unknown, null]],
+    ["an account in order whose reset has passed", [[[100, 2 * DAY]]], ({ accounts }) => { accounts[0].windows[0].resetAt = at - 60; }, ["Claude", unknown, null]],
+    ["a five-hour limit whose reset has passed", [fiveHour], ({ accounts }) => { accounts[0].shortWindows[0].resetAt = at - 60; }, ["Claude", unknown, null]],
+    ["an unknown account beside a five-hour limit in force", [[[100, 2 * DAY]], fiveHour], (service) => unknownNow(service), ["Claude", unknown, null, `계정 1 ${before}`]],
+    ["a five-hour limit in force beside a paused account", ["paused", fiveHour], () => {}, ["Claude", "다 씀", null, "계정 1 일시 중지됨"]],
+    ["a five-hour limit in force beside a signed-out account", ["reauth", fiveHour], () => {}, ["Claude", "다 씀", null, "계정 1 로그인 필요"]],
+    ["a used-up five-hour limit without a reset", [[[28, 2 * DAY], [100, undefined, true]]], () => {}, ["Claude", "다 씀", null]],
+    ["a passed limit beside one still used up, and another account stopped", [[[100, 2 * DAY], [100, HOUR, true]], fiveHour], ({ accounts }) => { accounts[0].shortWindows[0].resetAt = at - 60; }, ["Claude", "다 씀", null, "계정 1 다 씀 · 2일 후"]],
+    ["only a paused account, used up at its last reading", [[[100, 2 * DAY]]], ({ accounts }) => { accounts[0].state = "paused"; }, ["Claude", none, null, "계정 1 일시 중지됨"]],
+    ["only a signed-out account, used up at its last reading", [[[100, 2 * DAY]]], ({ accounts }) => { accounts[0].state = "reauth"; }, ["Claude", none, null, "계정 1 로그인 필요"]],
+  ])("models out of quota tell nothing newer than the reading they come from: %s", async (_, accounts, edit, row) => {
+    const view = await openAccounts(sourceWith({ anthropic: accounts }, [model("anthropic", "out_of_quota", 0, 2 * DAY)], (quota) => edit(quota.quota![0])));
+    expect(read(view)).toEqual([row]);
+    expect(list(view).querySelector(".settings-value")!.classList.contains("is-red")).toBe(row[1] === "다 씀");
+  });
+
+  test("a service without an account whose models are all out is used up", async () => {
+    expect(read(await openAccounts(sourceWith({ anthropic: [[[28]]] }, [model("xai", "out_of_quota", 0, DAY)])))).toEqual([["Claude", "남은 양 72%", 72], ["Grok", "다 씀", null]]);
+  });
+
+  test("a failed read of the accounts does not turn an old reading into a stop now", async () => {
+    const source = sourceWith({ anthropic: [[[100, 2 * DAY]]] }, [model("anthropic", "out_of_quota", 0, 2 * DAY)], (quota) => unknownNow(quota.quota![0])), view = await openAccounts(source);
+    expect(read(view)).toEqual([["Claude", before, null]]);
+    failReads(source, "quota", { kind: "failed", offline: false, at: 1 });
+    await act(async () => { await view.store.invalidate([["quota"]]); });
+    await waitFor(() => expect(view.store.status("quota")).toBe("failed"));
+    expect(read(view)).toEqual([["Claude", unknown, null]]);
+    expect(list(view).querySelector(".settings-value")!.className).toBe("settings-value is-grey");
   });
 
   test("models read before a failed read claim nothing", async () => {

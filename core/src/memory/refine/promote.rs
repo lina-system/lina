@@ -193,11 +193,7 @@ impl Refiner for Promote {
         };
         // A forget locks a channel message and then the pages it confirmed. The role that runs a promotion may not lock
         // channel messages, so it takes the lock a forget takes first.
-        tx.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-            &[],
-        )
-        .await?;
+        tx.execute(crate::memory::forget::LOCK, &[]).await?;
         // A forget locks the message and then the page of each line it confirmed. Take them in the same order.
         let messages: Vec<i64> = confirms
             .iter()

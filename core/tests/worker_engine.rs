@@ -40,6 +40,7 @@ impl Drop for Task {
 fn open() -> Open {
     Open {
         system_prompt: "Check the report.".into(),
+        subagent_prompt: None,
         tools: vec![],
         models: vec![],
         model: "scripted".into(),
@@ -60,6 +61,7 @@ fn open() -> Open {
         browser: None,
         request_ids: false,
         async_jobs: false,
+        takes_over: false,
     }
 }
 

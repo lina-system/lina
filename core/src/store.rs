@@ -77,6 +77,11 @@ impl CoreLock {
         self.0.query(sql).await
     }
 
+    /// Whether a core serves the store `client` is connected to.
+    pub async fn is_held(client: &tokio_postgres::Client) -> Result<bool, StoreError> {
+        lina_storage::store::CoreLock::is_held(client).await
+    }
+
     pub async fn listen(&self) -> Result<watch::Receiver<()>, StoreError> {
         self.0.listen().await
     }

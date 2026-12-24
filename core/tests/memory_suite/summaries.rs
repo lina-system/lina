@@ -6,7 +6,7 @@ use lina_core::store::{AgentId, Store, StoreError};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use crate::magpie::{Embed, Magpie};
+use crate::magpie::{Embed, Magpie, Reply};
 use crate::server::Core;
 use crate::{open_conv, owner, set_agents, store, support};
 
@@ -160,6 +160,39 @@ async fn a_nightly_batch_does_not_ask_a_stopped_embedding_model() {
     ex! { o, "UPDATE public.routines SET next_due = now() WHERE job = 'nightly'" };
     core.logged("lina-core: the nightly batch ended: ").await;
     eq! { calls.load(Ordering::SeqCst), 1 };
+}
+
+#[tokio::test]
+async fn a_goal_conversation_is_summarised_without_its_digest_rows() {
+    let db = support::database("summaries_goal_digest");
+    set_agents(&db, &["a"]);
+    let o = owner(&db).await;
+    let c = open_conv(&o, "a", "goal").await;
+    // Over the refiner's backlog by the person's words alone, so a leaf covers the oldest turns.
+    let words = "Ask for the price of oak. ".repeat(1_200);
+    for _ in 0..6 {
+        let (seq, _, _) = turn_for(&o, "a", c, "owner", &words).await;
+        ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker, native)
+                   SELECT turn_id::text || '-d', 'agent', 'a', 'user', 'agent', 'STATUS DIGEST', 'x', now(), turn_id, 'gateway', '{\"digest\": {}}'
+                   FROM talk.turns WHERE conversation_id = $1 AND seq = $2", c, seq };
+    }
+    let magpie = Magpie::answering(|_| Reply::Stream(vec!["Oak was priced.".into()], None));
+    let _core = Core::start(&db, &magpie);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while cnt!(o, "memory.summaries") == 0 {
+        assert!(Instant::now() < deadline, "no summary was made");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let asked = magpie.requests();
+    let input = asked
+        .iter()
+        .map(|r| r.body["messages"][1]["content"].to_string())
+        .find(|text| text.contains("price of oak"))
+        .expect("the refiner asked for a summary");
+    assert!(!input.contains("STATUS DIGEST"));
+    let sources: Vec<bool> = rows! { o, "SELECT m.native ? 'digest' IS TRUE FROM memory.summary_inputs i
+    JOIN talk.messages m ON m.message_id::text = i.source_id WHERE i.source_kind = 'message'" };
+    ok! { !sources.is_empty() && !sources.contains(&true) };
 }
 
 fn collect_index_scans(plan: &serde_json::Value, out: &mut Vec<(String, String, String, u64)>) {

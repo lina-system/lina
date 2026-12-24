@@ -173,9 +173,9 @@ async fn talk(
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
-    let _ = app
-        .shared(async |tx| crate::outgoing::drop_for_agent_talk(tx, &agent).await)
-        .await;
+    if let Err(error) = crate::outgoing::drop_for_agent_talk(&app.services.store, &agent).await {
+        crate::store::report(&error);
+    }
     let target = Target {
         conversation: None,
         item: None,

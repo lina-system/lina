@@ -24,6 +24,9 @@ mod support;
 mod activity;
 #[path = "node_suite/acts.rs"]
 mod acts;
+#[cfg(target_os = "linux")]
+#[path = "node_suite/browser.rs"]
+mod browser;
 #[path = "node_suite/built_in_store.rs"]
 mod built_in_store;
 #[path = "node_suite/button.rs"]

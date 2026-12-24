@@ -129,6 +129,87 @@ async fn stop_at_hold(
     (db, m, core, second)
 }
 
+/// The stop locks the message and then waits for the events lock. The wake holds that lock and would tell the message.
+#[tokio::test]
+async fn stopping_a_message_while_a_wake_tells_it_settles_both() {
+    let words = "Skip the vendor in Busan.";
+    let half = Reply::Hold(vec!["Half of ".into(), "an answer".into()]);
+    let (db, _m, core) = start_alpha("talk_stop_told", rs! { half });
+    let (mut stream, mut body) = (send(&core, "alpha", words).await, String::new());
+    read(&mut stream, &mut body, Some("an answer")).await;
+    let (pool, alpha) = (
+        store(&db).await,
+        lina_core::store::AgentId::new("alpha"),
+    );
+    let session = uuid::Uuid::new_v4();
+    let goal = pool
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&session],
+            )
+            .await?;
+            lina_core::goals::goal_open(tx, &alpha, session, "Vendors", "Find five", None, None)
+                .await
+        })
+        .await
+        .unwrap();
+    let refer = format!(
+        "UPDATE talk.messages SET native = coalesce(native, '{{}}')
+             || '{{\"ref\": {{\"kind\": \"goal\", \"id\": \"{}\"}}}}' WHERE role = 'user'",
+        goal.0
+    );
+    db_batch(&db, &refer).await;
+    // Stops the wake at the goal's conversation, where it has the events lock and has yet to reach the message.
+    let row = owner(&db).await;
+    row.batch_execute(&format!(
+        "BEGIN; SELECT FROM talk.conversations WHERE conversation_id = '{session}' FOR KEY SHARE"
+    ))
+    .await
+    .unwrap();
+    let pid: i32 = row
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let waking = pool.scoped(&alpha, async |tx| {
+        lina_core::goals::test_admit_wake(tx, &alpha, session).await
+    });
+    let stopping = async {
+        let wake = format!(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE {pid} = ANY(pg_blocking_pids(pid)))"
+        );
+        until("the wake at the conversation", || async {
+            db_one::<bool>(&db, &wake).await.then_some(())
+        })
+        .await;
+        stop_204(&core).await;
+        // Other loops of the core may wait for the wake too. Only the stop has written messages.
+        let stop = format!(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity AS a JOIN pg_locks AS l ON l.pid = a.pid
+                 JOIN pg_stat_activity AS w ON w.pid = ANY(pg_blocking_pids(a.pid))
+             WHERE l.relation = 'talk.messages'::regclass AND l.mode = 'RowExclusiveLock'
+                 AND {pid} = ANY(pg_blocking_pids(w.pid)))"
+        );
+        until("the stop behind the wake", || async {
+            db_one::<bool>(&db, &stop).await.then_some(())
+        })
+        .await;
+        row.batch_execute("COMMIT").await.unwrap();
+    };
+    let (woken, ()) = tokio::join!(waking, stopping);
+    let woken = woken.unwrap();
+    read(&mut stream, &mut body, None).await;
+    let ended: String = db_one(
+        &db,
+        "SELECT t.state FROM talk.turns AS t JOIN talk.conversations AS c USING (conversation_id) WHERE c.kind = 'app'",
+    )
+    .await;
+    assert_eq!(ended, "interrupted");
+    assert!(!woken.contains(words), "{woken}");
+}
+
 #[tokio::test]
 async fn stop_stream_history_auth_and_idle() {
     // 1. Running + queued turn stopped; next turn gets partial reply + queued prompt.

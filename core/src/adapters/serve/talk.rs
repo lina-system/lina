@@ -23,6 +23,7 @@ use crate::goals::drive;
 use crate::panics;
 use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
+use crate::talk::awaiting::Owed;
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::Frame;
 use crate::talk::queued_edit::{self, DispatchState};
@@ -148,7 +149,10 @@ pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
             match job {
                 Job::Keep => keep(&app),
                 // The refine loop runs it, so no refiner runs twice at once.
-                Job::Nightly => app.night.notify_one(),
+                Job::Nightly => {
+                    app.night.notify_one();
+                    app.self_night.notify_one();
+                }
             }
         }
         let mut waiting = app.waiting.lock().await;
@@ -345,7 +349,7 @@ struct Ended {
     agent: AgentId,
     turn: Uuid,
     stream: UnboundedSender<Frame>,
-    owed: Option<bool>,
+    owed: Option<Owed>,
 }
 
 enum Open {
@@ -381,8 +385,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     }) => {
                         drop(waiting);
                         let owed =
-                            talk::awaiting::owed(&app.services.store, &agent, conversation, turn)
-                                .await;
+                            talk::awaiting::owed(&app.services, &agent, conversation, turn).await;
                         ended = Some(Ended {
                             agent,
                             turn,
@@ -397,8 +400,8 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                         agent,
                         turn,
                         stream: _open,
-                        owed: Some(true),
-                    }) => match more(&app, conversation, (agent, turn)).await {
+                        owed: Some(owed @ (Owed::Messages | Owed::Rest)),
+                    }) => match more(&app, conversation, (agent, turn), owed).await {
                         Some(next) => next,
                         None => {
                             waiting.remove(&conversation);
@@ -644,13 +647,18 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
     }
     // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
     app.services.refine.notify_one();
+    app.services.inner_life.notify_one();
     ended
 }
 
-/// The turn for the person's messages the turn that just ended left without a reply (lina#599), run with no client
-/// reading its frames.
-async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) -> Option<Waiting> {
-    let turn = talk::awaiting::extra(&app.services.store, &agent, conversation, ended).await?;
+/// The turn for what the turn that just ended left owed (lina#599, lina#179), run with no client reading its frames.
+async fn more(
+    app: &App,
+    conversation: Uuid,
+    (agent, ended): (AgentId, Uuid),
+    owed: Owed,
+) -> Option<Waiting> {
+    let turn = talk::awaiting::extra(&app.services, &agent, conversation, ended, owed).await?;
     let (frames, _) = mpsc::unbounded_channel();
     let stops = Stops {
         agent: app.stops.subscribe(),

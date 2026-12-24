@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{db_init, new_task, open_goal, owner, store};
 
-fn instant(text: &str) -> DateTime<Utc> {
+pub(super) fn instant(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).unwrap().to_utc()
 }
 
@@ -20,7 +20,7 @@ fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
 }
 
-fn time(text: &str) -> NaiveTime {
+pub(super) fn time(text: &str) -> NaiveTime {
     NaiveTime::parse_from_str(text, "%H:%M:%S").unwrap()
 }
 

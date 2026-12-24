@@ -22,6 +22,8 @@ mod corrections;
 mod dated_checks;
 #[path = "store_rules/decision_feedback.rs"]
 mod decision_feedback;
+#[path = "store_rules/display_rule.rs"]
+mod display_rule;
 #[path = "store_rules/feed.rs"]
 mod feed;
 #[path = "store_rules/figure_checks.rs"]
@@ -132,6 +134,12 @@ async fn agent(db: &support::Database, who: &str) -> Client {
 async fn open_owner(name: &str) -> (support::Database, Client) {
     let db = support::database(name);
     let o = connect(&db.owner_dsn()).await;
+    (db, o)
+}
+
+async fn open_world(name: &str) -> (support::Database, Client) {
+    let (db, o) = open_owner(name).await;
+    db.world_on();
     (db, o)
 }
 

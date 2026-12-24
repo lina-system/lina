@@ -36,7 +36,8 @@ impl Allowed {
         self.0
     }
 
-    #[cfg(test)]
+    /// For a test that calls a tool without a stored verdict.
+    #[cfg(any(test, feature = "test-tools"))]
     pub(crate) fn unrecorded() -> Self {
         Self(0)
     }

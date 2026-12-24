@@ -27,7 +27,8 @@ const CUT: &str = " [middle of the reply left out] ";
 const TOO_LONG: &str = "too long for the model";
 
 const PAST: &str = "t.seq > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
-    WHERE mark.refiner = 'person' AND mark.subject = t.conversation_id::text), 0)";
+    WHERE mark.refiner = 'person' AND mark.subject = t.conversation_id::text), 0)
+    AND NOT memory.message_withdrawn(t.message_id)";
 
 fn heard_sql() -> String {
     format!(
@@ -67,7 +68,8 @@ fn wait_sql() -> String {
 const LINE: &str = "SELECT memory.add_line(memory.page_of($1, $2), NULL, $3::text::date, $4, $5, subject_key => $6)
     WHERE NOT EXISTS (SELECT FROM memory.forgotten AS f
         WHERE f.kind = 'line' AND f.source_message_id = ANY($5)
-            AND f.content_sha256 = encode(sha256(convert_to(memory.fold($4), 'UTF8')), 'hex'))";
+            AND f.content_sha256 = encode(sha256(convert_to(memory.fold($4), 'UTF8')), 'hex'))
+        AND NOT memory.page_withdrawn($1, $2, $5)";
 const HELD: &str = "SELECT l.text FROM memory.lines AS l
     WHERE l.state IN ('current', 'contested')
         AND EXISTS (SELECT 1 FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))
@@ -95,7 +97,7 @@ message it comes from.
 unresolved.
 - Keep a lasting fact about a participant or two participants together. Set \"about\" to \"person\" for the person's \
 life, work, people, plans and preferences, or \"us\" for how this agent and the person work and speak together, \
-what they think of its answers and what they did together. For a fact clearly about another listed agent, use its \
+what they think of its answers, what they did together, and what they quarrelled about and how it ended. For a fact clearly about another listed agent, use its \
 exact id. For the ids \"person\" and \"us\", set \"about\" to {\"agent\":\"person\"} or {\"agent\":\"us\"} respectively. \
 A name alone does not identify an agent. A human who shares the name belongs under \"person\".
 - Leave out greetings, thanks, questions, common knowledge and talk about building, setting up or testing the \
@@ -306,6 +308,8 @@ impl Refiner for Person {
         batch: Batch,
         outcome: Outcome,
     ) -> Result<(), StoreError> {
+        // A line about the pair erases the stored sentence before it locks the messages it cites; a forget does the reverse.
+        crate::memory::forget::hold_off(tx).await?;
         let (lines, reason) = match outcome {
             Outcome::Drew(lines) => (lines, None),
             Outcome::Cut(lines) => (

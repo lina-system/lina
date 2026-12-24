@@ -39,6 +39,28 @@ paths:
       summary: Change only the named assignments, without moving goals, to-dos, grants or the person's time zone
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AssignmentsChange'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Assignments'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+  /settings/world:
+    get:
+      operationId: getWorldSwitch
+      summary: The owner's World switch and its version
+      responses:
+        '200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/WorldSwitch'}}}}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+    put:
+      operationId: putWorldSwitch
+      summary: Turn World on or off from an owner device
+      description: Send the ETag read last as If-Match. Turning World off withdraws the World work still open. Turning it on makes up for nothing that was missed. A change adds one to the version and appends one settings event.
+      parameters: [{$ref: '#/components/parameters/IfMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WorldSwitchChange'}}}}
+      responses:
+        '200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/WorldSwitch'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '412': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '428': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /responsibilities:
     get:
       operationId: listResponsibilities
@@ -60,6 +82,7 @@ paths:
 components:
   parameters:
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
+    IfMatch: {name: If-Match, in: header, required: true, schema: {type: string}}
   headers:
     ETag: {schema: {type: string}}
   responses:
@@ -100,6 +123,17 @@ components:
         todo_agent: {type: string, nullable: true, minLength: 1, description: Null takes the choice back.}
         watch_agent: {type: string, nullable: true, minLength: 1, description: Null leaves nobody watching.}
         timezone: {type: string, minLength: 1}
+    WorldSwitch:
+      type: object
+      additionalProperties: false
+      required: [enabled, version, changed_at, resumed_at, writable]
+      properties:
+        enabled: {type: boolean}
+        version: {type: integer, minimum: 1}
+        changed_at: {type: string, format: date-time}
+        resumed_at: {type: string, format: date-time, nullable: true, description: When World was last turned on. Nothing from before it is made up for.}
+        writable: {type: boolean, description: Whether this device may change the switch.}
+    WorldSwitchChange: {type: object, additionalProperties: false, required: [enabled], properties: {enabled: {type: boolean}}}
     ResponsibilityArea:
       type: object
       additionalProperties: false

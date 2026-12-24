@@ -511,9 +511,14 @@ impl Runner {
             env_vars,
         )
     }
-    /// Returns once the node has written a line that contains `text`.
-    pub async fn logged(&mut self, text: &str) {
-        while !self.log.recv().await.unwrap().contains(text) {}
+    /// The next line of the node that contains `text`, once it is written.
+    pub async fn logged(&mut self, text: &str) -> String {
+        loop {
+            let line = self.log.recv().await.unwrap();
+            if line.contains(text) {
+                return line;
+            }
+        }
     }
     pub fn pid(&self) -> u32 {
         self.child.id()

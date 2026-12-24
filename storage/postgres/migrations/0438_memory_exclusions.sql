@@ -1101,7 +1101,12 @@ BEGIN
     SET content = e.content,
         content_sha256 = encode(sha256(convert_to(e.content, 'UTF8')), 'hex'),
         tool_calls = e.tool_calls,
-        native = e.native
+        -- What a digest quotes is named by its distances from the end of the content (0431), and those move with the text.
+        native = CASE WHEN e.native ? 'quoted' AND m.content IS DISTINCT FROM e.content THEN jsonb_set(e.native, '{quoted}', (
+            SELECT coalesce(jsonb_agg(q || jsonb_build_object(
+                'from', char_length(talk.erase_in_text(right(m.content, (q ->> 'from')::integer), gone, marks)),
+                'to', char_length(talk.erase_in_text(right(m.content, (q ->> 'to')::integer), gone, marks)))), '[]')
+            FROM jsonb_array_elements(e.native -> 'quoted') AS q)) ELSE e.native END
     FROM (SELECT o.message_id, talk.erase_in_text(coalesce(o.content, ''), gone, marks) AS content,
               talk.erase_in_json(o.tool_calls, gone, marks, '^[.]type$') AS tool_calls, talk.erase_in_json(o.native, gone, marks, native_fixed) AS native
           FROM talk.messages AS o WHERE o.turn_id = ended.turn_id AND o.forgotten_at IS NULL OFFSET 0) AS e

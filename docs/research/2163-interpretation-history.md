@@ -7,7 +7,7 @@ This note compares two ways for an agent to answer "what do you think", "what di
 
 All histories are invented. No model is called and no product behaviour changes. The result is a proposal: the owner decides.
 
-Base commit: `c6a85b0fb`. Harness: [`core/tests/interpretation_history_research.rs`](../../core/tests/interpretation_history_research.rs).
+Base commit: `c6a85b0fb`. Harness: [`core/tests/interpretation_history_research.rs`](../../core/tests/interpretation_history_research.rs). #96 later removed the correction and withdrawal functions measured here, so the harness runs on a store migrated to just before that change.
 
 ## 1. Protocol (fixed before the first run)
 

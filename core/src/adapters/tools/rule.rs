@@ -7,6 +7,7 @@ use crate::memory::learn::findings;
 use crate::memory::terms::{self, TermEntry, TermInput, TermStatus};
 use crate::store::Transaction;
 use crate::talk::records;
+use crate::world::bonds::{self, DisplayReveal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -38,6 +39,7 @@ struct Args {
     context_goal: Option<String>,
     context_time: Option<String>,
     context_state: Option<String>,
+    feelings: Option<DisplayReveal>,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -62,6 +64,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "context_goal":{"type":"string","enum":["any","goal_running","no_goal"],"description":"For style corrections: when it holds relative to running goals."},
             "context_time":{"type":"string","enum":["any","morning","afternoon","evening","night"],"description":"For style corrections: time of day when it holds."},
             "context_state":{"type":"string","enum":["any","after_hard_day"],"description":"For style corrections: state when it holds."},
+            "feelings":{"type":"string","enum":["low","some","high"],"description":"For add or change with scope agent, only when the rule is about how openly you show your own feelings: how much of a feeling you show from now on. Give it again when you change such a rule."},
             "term":{"type":"object","description":"For action correct when the person corrects a term for a subject; keeps terminology scoped to this person and subject.",
                 "properties":{"avoid":{"type":"string"},"use":{"type":"string"},"subject":{"type":"string"}},"required":["use","subject"],"additionalProperties":false},
             "filter":{"type":"object","description":"For intake, give an item type and the source, person or room it applies to.",
@@ -418,6 +421,10 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             "The rule is too long for the briefing. Quote a shorter instruction."
         );
     }
+    ensure!(
+        args.feelings.is_none() || (!ending && scope.as_deref().unwrap_or("agent") == "agent"),
+        "How openly you show feelings is a rule of yours alone. Use add or change with scope agent."
+    );
     if !ending && args.card.is_some() && !args.reason.is_empty() {
         explain(tx, &args, &uid).await?;
     }
@@ -453,6 +460,9 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             &[&id, &version, &args.reason, &args.card],
         )
         .await?;
+    }
+    if let Some(reveal) = args.feelings {
+        bonds::set_feeling_rule(tx, id, reveal).await?;
     }
     let mut out = json!({"id":id,"version":version,"status":status,"scope":reply_scope});
     if let Some(goal_id) = place_ref.as_deref().and_then(|p| p.strip_prefix("goal:")) {

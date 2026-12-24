@@ -14,7 +14,7 @@ use crate::goals::agent_skills::{self, RecordedRunSkill, SkillSource};
 use crate::goals::check::record::{self, Evidence};
 use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
-use crate::goals::kit::{self, Verdict, operations, research};
+use crate::goals::kit::{self, Verdict, browser, operations, research};
 use crate::goals::private_kits::{self, PrivateKitVersion};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::run_skills::{Folder, Skills};
@@ -231,6 +231,8 @@ enum Rerun {
     Research,
     /// #1236: the operations kit's health check.
     Operations,
+    /// #540: the browser and computer kit's record check.
+    Browser,
 }
 
 impl Rerun {
@@ -241,6 +243,8 @@ impl Rerun {
             Some(Self::Research)
         } else if operations::asked(skills) {
             Some(Self::Operations)
+        } else if browser::asked(skills) {
+            Some(Self::Browser)
         } else {
             None
         }
@@ -250,6 +254,7 @@ impl Rerun {
         match self {
             Self::Research => research::checker(),
             Self::Operations => operations::checker(),
+            Self::Browser => browser::checker(),
         }
     }
 
@@ -261,6 +266,7 @@ impl Rerun {
             Self::Operations => operations::Config::from_settings(settings)
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
+            Self::Browser => Ok(()),
         }
     }
 
@@ -268,6 +274,7 @@ impl Rerun {
         match self {
             Self::Research => research::rerun(skills, uploaded, research::RERUN_LIMIT).await,
             Self::Operations => operations::rerun(skills, uploaded, operations::RERUN_LIMIT).await,
+            Self::Browser => browser::rerun(skills, uploaded, browser::RERUN_LIMIT).await,
         }
     }
 
@@ -289,6 +296,15 @@ impl Rerun {
                     "{} of {} healthy after the change",
                     counted(checks, "health check"),
                     counted(services, "service")
+                )
+            }
+            Self::Browser => {
+                let [reads, choices, changes] = browser::listed(file("record.json"));
+                format!(
+                    "{}, {} and {} settled",
+                    counted(reads, "read"),
+                    counted(choices, "choice"),
+                    counted(changes, "change")
                 )
             }
         }

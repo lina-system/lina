@@ -65,6 +65,13 @@ test("a browser call is asked about, then sent once to the host as the model wro
 	expect(calls).toEqual([{ path: `/v1/runs/${encodeURIComponent(RUN)}/call`, body: args }]);
 }, 90_000);
 
+test("a snapshot can name the revision it compares with, and reaches the host as written", async () => {
+	const args = { action: "snapshot", scope: "main", base_revision: "r3" };
+	const { asked } = await drive(args);
+	expect(asked[0]).toMatchObject({ tool: "browser", arguments: args, tier: "read" });
+	expect(calls.map(c => c.body)).toEqual([args]);
+}, 90_000);
+
 test("the host's text reaches the model, and is asked of the core as outside text", async () => {
 	answer = () => Response.json({ kind: "snapshot", text: "heading [ref=e1] Welcome" });
 	const { engine } = await drive({ action: "snapshot" });

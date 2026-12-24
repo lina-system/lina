@@ -1,7 +1,7 @@
 //! What the person asked LINA not to keep from now on (lina#2323).
 //!
 //! An exclusion stores the scope alone and binds every agent until the person releases it. The store withholds what the
-//! open turn states of it and erases that when the turn ends (`0415_memory_exclusions.sql`). This module decides whether
+//! open turn states of it and erases that when the turn ends (`0438_memory_exclusions.sql`). This module decides whether
 //! the person's message asks for an exclusion or its release, and never touches what was kept before.
 
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -94,6 +95,83 @@ static SENTENCE: LazyLock<Regex> =
 pub enum Change {
     Exclude,
     Release,
+}
+
+/// One exclusion as a restore repeats it (`withdrawals.json`). It names the detail and never its value.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Excluded {
+    holder: String,
+    scope: String,
+    excluded_at: String,
+    released_at: Option<String>,
+}
+
+impl Excluded {
+    fn same(&self, other: &Self) -> bool {
+        (&self.holder, &self.scope, &self.excluded_at)
+            == (&other.holder, &other.scope, &other.excluded_at)
+    }
+}
+
+const ALL: &str = r#"SELECT holder, scope, to_char(excluded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        to_char(released_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    FROM memory.exclusions ORDER BY exclusion_id"#;
+const RELEASED_SINCE: &str =
+    "UPDATE memory.exclusions SET released_at = $4::text::timestamptz
+    WHERE holder = $1 AND scope = $2 AND excluded_at = $3::text::timestamptz AND released_at IS NULL";
+const EXCLUDED_SINCE: &str = "INSERT INTO memory.exclusions (holder, scope, excluded_at)
+    SELECT $1, $2, $3::text::timestamptz WHERE NOT EXISTS (SELECT FROM memory.exclusions
+        WHERE holder = $1 AND scope = $2 AND excluded_at = $3::text::timestamptz)
+    ON CONFLICT DO NOTHING";
+
+/// Every exclusion, also a released one: a backup can hold it as active.
+pub(crate) async fn all(tx: &Transaction<'_>) -> Result<Vec<Excluded>, StoreError> {
+    let rows = tx.query(ALL, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| Excluded {
+            holder: row.get(0),
+            scope: row.get(1),
+            excluded_at: row.get(2),
+            released_at: row.get(3),
+        })
+        .collect())
+}
+
+/// Adds to `now` what only `kept` knows.
+pub(crate) fn keep(now: &mut Vec<Excluded>, kept: Vec<Excluded>) {
+    for one in kept {
+        match now.iter_mut().find(|own| own.same(&one)) {
+            Some(own) => own.released_at = own.released_at.take().or(one.released_at),
+            None => now.push(one),
+        }
+    }
+}
+
+/// Repeats in a restored store what it lacks of `entries`. Answers how many. The releases come first, because a detail
+/// excluded again after its release is active once.
+pub(crate) async fn again(tx: &Transaction<'_>, entries: &[Excluded]) -> Result<u64, StoreError> {
+    let mut applied = 0;
+    for one in entries.iter().filter(|one| one.released_at.is_some()) {
+        applied += tx
+            .execute(
+                RELEASED_SINCE,
+                &[&one.holder, &one.scope, &one.excluded_at, &one.released_at],
+            )
+            .await?;
+    }
+    for one in entries.iter().filter(|one| one.released_at.is_none()) {
+        applied += tx
+            .execute(EXCLUDED_SINCE, &[&one.holder, &one.scope, &one.excluded_at])
+            .await?;
+    }
+    Ok(applied)
+}
+
+/// Changes with every exclusion and every release.
+pub(crate) async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    let sql = "SELECT count(*) || ':' || count(released_at) FROM memory.exclusions";
+    Ok(tx.query_one(sql, &[]).await?.get(0))
 }
 
 pub async fn active(tx: &Transaction<'_>) -> Result<Value, StoreError> {

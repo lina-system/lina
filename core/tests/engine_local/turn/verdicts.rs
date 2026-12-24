@@ -717,6 +717,17 @@ async fn a_call_whose_verdict_cannot_be_stored_does_not_run() {
         )
         .await;
     assert_eq!(stored, ["policy.block.unrecorded"]);
+    // Where nothing holds the terminal, a command that may write runs on a copy unless the person approved it. The copy's
+    // verdict cannot be stored either, so the command asks, and the row of its card says that nothing was sent.
+    let (verdict, card) = if landlock::available() {
+        ("blocked policy.block.unrecorded", None)
+    } else {
+        (
+            "blocked approval.asked",
+            Some("make done not_sent approval"),
+        )
+    };
+    assert_eq!(self::stored(&c, "make").await, [verdict]);
 
     // The tool itself is never entered, and no row says the call was staged.
     let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
@@ -738,13 +749,17 @@ async fn a_call_whose_verdict_cannot_be_stored_does_not_run() {
     let (_, is_error) = host.tool_call(&serde_json::from_value(call).unwrap()).await;
     assert!(is_error);
     assert_eq!(ran.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        c.scalar::<i64>(
-            "SELECT count(*) FROM talk.tool_calls WHERE call_id = ANY($1)",
-            &[&vec!["note", "make", "todo", "effect"]]
+    let rows: Vec<String> = c
+        .col(
+            "SELECT concat_ws(' ', call_id, state, dispatch, question ->> 'kind')
+             FROM talk.tool_calls WHERE call_id = ANY($1) ORDER BY call_id",
+            &[&vec!["note", "make", "todo", "effect"]],
         )
-        .await,
-        0
-    );
+        .await;
+    assert_eq!(rows, Vec::from_iter(card));
+    let work = c.core.home.join("work").join(conversation.to_string());
+    assert!(work.is_dir());
+    assert!(!work.join("note.txt").exists());
+    assert!(!notes.exists());
     fs::remove_dir_all(dir).unwrap();
 }

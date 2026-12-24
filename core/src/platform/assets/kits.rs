@@ -474,6 +474,10 @@ pub fn bundled() -> &'static [Manifest] {
     static BUNDLED: LazyLock<Vec<Manifest>> = LazyLock::new(|| {
         [
             (
+                "browser",
+                include_str!("../../../../toolbox/kits/browser/manifest.yaml"),
+            ),
+            (
                 "code",
                 include_str!("../../../../toolbox/kits/code/manifest.yaml"),
             ),

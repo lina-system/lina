@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::private_kits::RunKitPin;
 use super::{
-    Claim, Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TaskNeeds, acts, decision_add,
-    emit, event, exec, exec_hit, lock, query_map, query_opt_col,
+    Claim, Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TaskNeeds, acts,
+    browser_profiles, decision_add, emit, event, exec, exec_hit, lock, query_map, query_opt_col,
 };
 use crate::goals::recovery::Cause;
 use crate::goals::run_result::{Outcome as ReportOutcome, RunResult};
@@ -26,6 +26,12 @@ pub(crate) mod wake;
 use placement::Fleet;
 
 pub(super) const CORE: &str = "core";
+
+/// How many runs a node or the core is working on.
+pub async fn running_runs(client: &tokio_postgres::Client) -> Result<i64, tokio_postgres::Error> {
+    let sql = "SELECT count(*) FROM goals.runs WHERE state IN ('running', 'checking')";
+    Ok(client.query_one(sql, &[]).await?.get(0))
+}
 
 const LIMIT: &str = "usage limit";
 /// The cause of a run the core stopped for writing no activity (crate::goals::stall).
@@ -155,6 +161,7 @@ fn queued_match() -> String {
     );
     let pin = pin_allows_claim("q", "t", "$1");
     let write = write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
+    let browser = browser_profiles::allows_claim_sql("t", "f.node_id", "f.facts");
     let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
@@ -169,6 +176,7 @@ fn queued_match() -> String {
           AND {fit}
           AND {pin}
           AND {write}
+          AND {browser}
           AND ($4::uuid IS NULL OR q.run_id = $4)
           AND ($5 OR cardinality(t.skills) = 0)
           AND {gpu_ready}"
@@ -177,7 +185,8 @@ fn queued_match() -> String {
 
 /// Eligibility comes before node preference (lina#1245): a run's `pin` holds it for `PIN_HOLD`
 /// only while the pinned node is active and eligible to take this run. A node that gets no new work is eligible only
-/// for a run that has started.
+/// for a run that has started. A browser profile is on one node, so a run that names one goes there whatever its goal is
+/// pinned to.
 /// A refused start advances `state_at`, but the resume window still starts at the quota reset.
 pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
     let pinned_fit = machine_can_take(
@@ -193,7 +202,7 @@ pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
         &format!("({run}.started_runtime IS NOT NULL OR {takes}) AND {pinned_fit}"),
     );
     format!(
-        "({run}.pin IS NULL OR {run}.pin = {node} OR {run}.requeue_from = {run}.pin
+        "({run}.pin IS NULL OR {run}.pin = {node} OR {run}.requeue_from = {run}.pin OR {task}.needs->'browser' IS NOT NULL
             OR coalesce({run}.limit_until, {run}.state_at) <= now() - {PIN_HOLD}
             OR NOT {pinned_eligible})"
     )
@@ -1331,6 +1340,7 @@ async fn granted(
     let Some(row) = row else { return Ok(None) };
     let (run, task, goal) = (RunId(row.get(0)), TaskId(row.get(2)), GoalId(row.get(5)));
     let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
+    browser_profiles::hold(tx, task, run, row.get("claim_generation")).await?;
     let answers = super::answers::task_answers(tx, task).await?;
     emit(tx, Kind::Run, run.0, Some(goal.0)).await?;
     Ok(Some(delivery(row, write, answers)))

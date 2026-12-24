@@ -704,6 +704,7 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
             .contains(&format!("{what} -> {ans}"))
     );
     reads(&g.store, g.goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
+    wait_asked(&g.magpie, "goal", 1).await;
     let ans_line = format!("-> {ans} (person)");
     assert_contains_all(
         &wake_msg(&g.magpie, 0),
@@ -1590,6 +1591,7 @@ async fn prepare_driver(
         stall: lina_core::goals::STALL,
         store: cs,
         preview_life: Duration::from_secs(1800),
+        public_url: None,
         screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,

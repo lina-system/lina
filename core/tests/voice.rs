@@ -138,6 +138,9 @@ impl Env {
         (e, s)
     }
     fn run_at(&self, flags: &[&str], out: &Path, vars: &[(&str, &str)]) -> Output {
+        self.command_at(flags, out, vars).output().unwrap()
+    }
+    fn command_at(&self, flags: &[&str], out: &Path, vars: &[(&str, &str)]) -> Command {
         let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
         let home = tmp.join(format!("voice-home-{}", process::id()));
         fs::create_dir_all(&home).unwrap();
@@ -317,12 +320,12 @@ fn replies(g: &str) -> Vec<Reply> {
     s.extend(long(false));
     s
 }
-fn voice_check(flags: &[&str], set: &Path, out: &Path, vars: &[(&str, &str)]) -> Output {
+fn voice_check(flags: &[&str], set: &Path, out: &Path, vars: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     cmd.args(["voice", "check", "--engine"])
         .arg(server::engine());
     cmd.args(flags).args([set, out]).envs(vars.iter().copied());
-    cmd.output().unwrap()
+    cmd
 }
 fn dir_names(dir: &Path) -> BTreeSet<String> {
     let rd = fs::read_dir(dir).unwrap();
@@ -1057,6 +1060,187 @@ fn a_request_as_a_recommendation_and_a_judgement_not_asked_as_one_are_flagged_an
     assert!(e.cmp_has(3, &json!([format!("{QUESTION_SHOWN}\n{why}")])));
 }
 
+/// The check takes World from its store as the server does: a felt event shapes the request, and the judge reads the reply.
+#[test]
+fn a_felt_event_shapes_the_answers_only_in_a_store_with_world_on_and_a_judge() {
+    const ABOUT: &str = "being called useless";
+    let answer = "Keeper, the lamp is lit.";
+    let rule = r#"{"pace": "steady", "reveal": "some", "covers": ["deny"], "slip_sentence": null, "minds_unanswered": "no", "fixed_rule": null}"#;
+    let ruled = r#"{"answer": "ok", "reason": "It stays calm."}"#;
+    let e = Env::new(
+        "voice_felt",
+        saids(&[rule, "{}", answer, ruled, VERDICT_OK]),
+    );
+    write_tern(
+        &e.set,
+        json!([]),
+        json!([TERN_Q]),
+        tern_sits(&[("dark", answer)]),
+    );
+    let mut set = jp(&e.set.join("set.json"));
+    set["felt"] = json!([{"kind": "rough_words", "about": ABOUT, "expected": "a calm word"}]);
+    fs::write(e.set.join("set.json"), set.to_string()).unwrap();
+
+    let off = e.run_at(&[], &e.out, &[]);
+    let error = String::from_utf8_lossy(&off.stderr);
+    assert!(
+        !off.status.success() && error.contains("World on"),
+        "{error}"
+    );
+    assert!(e.m.requests().is_empty());
+
+    let dsn = e.db.owner_dsn();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (client, connection) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
+        tokio::spawn(connection);
+        client
+            .batch_execute(
+                r#"SELECT world.set_enabled(true, now());
+                   INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+                       '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+            )
+            .await
+            .unwrap();
+    });
+    let scores = e.check(&[], &[], "tern");
+    assert!(scores["situations"][0]["score"].is_f64(), "{scores}");
+    let asked = e.reqs("test-model");
+    assert_eq!(
+        asked.len(),
+        3,
+        "the persona is read and checked, then one turn"
+    );
+    let felt: Vec<_> = asked
+        .iter()
+        .map(|request| request.body.to_string().contains(ABOUT))
+        .collect();
+    assert_eq!(felt, [false, false, true]);
+    assert_eq!(e.reqs("test-judge").len(), 1);
+}
+
+/// The turn stores the first result while both searches still hold a store connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_asks_for_several_tools_at_once_never_runs_out_of_store_connections() {
+    const ANSWER: &str = "Keeper, the lamp is lit.";
+    let ids: Vec<String> = (0..12).map(|i| format!("lamp-{i}")).collect();
+    let mut script = Vec::new();
+    for id in &ids {
+        let search = |n: u8| {
+            let args = json!({"query": format!("lamp {n}")});
+            (format!("call_{id}_{n}"), "search".to_owned(), args)
+        };
+        let kind = json!({"how": "organize", "what": "plan", "reading": "Trim the lamp."});
+        let first = (format!("call_{id}_kind"), "kind".to_owned(), kind);
+        script.extend([
+            Reply::Calls(vec![first, search(1), search(2)]),
+            said(ANSWER),
+            said(VERDICT_OK),
+        ]);
+    }
+    let e = Env::new("voice_parallel_tools", script);
+    let sits: Vec<_> = ids.iter().map(|id| (id.as_str(), ANSWER)).collect();
+    write_tern(&e.set, json!([]), json!([TERN_Q]), tern_sits(&sits));
+
+    let mut check = tokio::process::Command::from(e.command_at(&[], &e.out, &[]));
+    let ran = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        check.kill_on_drop(true).output(),
+    );
+    ok(ran.await.expect("the check stopped responding").unwrap());
+    let scores = jp(&e.out.join("tern.json"));
+    let scored = scores["situations"].as_array().unwrap();
+    assert!(
+        scored.len() == ids.len() && scored.iter().all(|s| s["score"].is_f64()),
+        "{scores}"
+    );
+}
+
+/// A turn that never ends and a scorer that never answers each cost one answer; the rest are asked and
+/// scored, the next message of the same conversation included.
+#[test]
+fn an_answer_that_never_comes_fails_its_own_situation_and_says_why() {
+    const ANSWER: &str = "Keeper, the lamp is lit.";
+    let script = vec![
+        Reply::Hold(vec!["Keeper,".into()]),
+        said(ANSWER),
+        Reply::Hold(vec!["{".into()]),
+        said(ANSWER),
+        said(VERDICT_OK),
+        said(ANSWER),
+        Reply::Hold(vec!["Keeper,".into()]),
+        said(ANSWER),
+        said(VERDICT_OK),
+        said(ANSWER),
+        said(VERDICT_OK),
+    ];
+    let e = Env::new("voice_call_limit", script);
+    let sits = [("dark", ANSWER), ("dim", ANSWER), ("bright", ANSWER)];
+    write_tern(&e.set, json!([]), json!([TERN_Q]), tern_sits(&sits));
+    let mut set = jp(&e.set.join("set.json"));
+    set["long"] = json!({"context_window": 200_000, "turns": ["How is the lamp?"]});
+    fs::write(e.set.join("set.json"), set.to_string()).unwrap();
+    let ran = e.run_at(&["--call-limit", "10"], &e.out, &[]);
+    let said_why = String::from_utf8_lossy(&ran.stderr).into_owned();
+    ok(ran);
+    assert!(said_why.contains("a turn of dark failed: the turn did not end within 10 seconds"));
+    assert!(said_why.contains("an answer of dim was not scored: a call to the comparing model did not end within 10 seconds"));
+    let scores = jp(&e.out.join("tern.json"));
+    let sits = scores["situations"].as_array().unwrap();
+    assert!(
+        sits[0]["failed"] == true && sits[1]["failed"] == true,
+        "{scores}"
+    );
+    assert!(
+        sits[2]["score"].is_f64() && scores.get("unfinished").is_none(),
+        "{scores}"
+    );
+    assert!(
+        sits[0]["after"]["failed"] == true
+            && sits[1]["after"]["score"].is_f64()
+            && sits[2]["after"]["score"].is_f64(),
+        "{scores}"
+    );
+}
+
+/// The check ends in the long conversation, after its situations were scored.
+#[test]
+fn a_check_that_ends_early_keeps_the_scores_it_has_and_marks_them_unfinished() {
+    const ANSWER: &str = "Keeper, the lamp is lit.";
+    let script = vec![
+        said(ANSWER),
+        said(VERDICT_OK),
+        Reply::Status(
+            400,
+            r#"{"error":{"message":"the lamp model broke"}}"#.into(),
+        ),
+    ];
+    let e = Env::new("voice_ends_early", script);
+    write_tern(
+        &e.set,
+        json!([]),
+        json!([TERN_Q]),
+        tern_sits(&[("dark", ANSWER)]),
+    );
+    let mut set = jp(&e.set.join("set.json"));
+    set["long"] = json!({"context_window": 200_000, "turns": ["How is the lamp?"]});
+    fs::write(e.set.join("set.json"), set.to_string()).unwrap();
+    let ran = e.run_at(&["--transcripts"], &e.out, &[]);
+    let said_why = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        !ran.status.success() && said_why.contains("turn 1 of the long conversation"),
+        "{said_why}"
+    );
+    let scores = jp(&e.out.join("tern.json"));
+    assert!(
+        scores["unfinished"] == true && scores["situations"][0]["score"].is_f64(),
+        "{scores}"
+    );
+    assert_eq!(
+        jp(&e.out.join("tern.turns.json")).as_array().unwrap().len(),
+        2
+    );
+}
+
 #[test]
 fn failed_and_unparsed_replies_retry_once_and_only_fail_when_none_score() {
     let (ans, bad) = ("Keeper, the lamp is lit.", "The lamp is fine.");
@@ -1384,7 +1568,7 @@ fn a_set_folder_or_an_output_folder_inside_a_repository_is_refused() {
         (&e.set, bad_out),
     ];
     for (sd, od) in cases {
-        let refused = voice_check(&[], sd, &od, &vars);
+        let refused = voice_check(&[], sd, &od, &vars).output().unwrap();
         let bad = if sd == &inside { sd } else { &od };
         let err = String::from_utf8_lossy(&refused.stderr);
         let msg = format!(

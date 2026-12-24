@@ -595,6 +595,16 @@ impl Database {
         self.store.sh(line);
     }
 
+    /// Turns the owner's World switch on, from before any time a test uses: a new store has World off and refuses new
+    /// World rows.
+    #[allow(dead_code)]
+    pub fn world_on(&self) {
+        self.sh(&format!(
+            "psql -qX -v ON_ERROR_STOP=1 -U lina -d {} -c \"SELECT world.set_enabled(true, '2000-01-01T00:00:00Z')\"",
+            self.name
+        ));
+    }
+
     /// Runs the lina-core binary with the owner's and the app's connection strings of this database; it must succeed.
     /// Returns what it printed. A real-model check runs with a gateway key of its own, which the binary does not get: it
     /// would look for the tests' models there.

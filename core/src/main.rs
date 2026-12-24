@@ -1,7 +1,10 @@
 #![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
 
 mod cli;
-use cli::{data_report, read_back, storage_backup, storage_check};
+use cli::storage_list;
+use cli::{
+    data_report, read_back, storage_backup, storage_check, storage_restore, storage_schedule,
+};
 
 use std::error::Error as _;
 use std::path::{Path, PathBuf};
@@ -11,6 +14,7 @@ use std::time::{Duration, SystemTime};
 use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
+use lina_core::backup;
 use lina_core::channels::{self, IntakeError};
 use lina_core::forge::Git;
 use lina_core::forge::ci::Ci;
@@ -30,17 +34,18 @@ use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, Secrets
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
-use lina_core::serve::{Core, Origin, Owner};
+use lina_core::serve::{Core, Origin, Owner, PublicUrl};
 use lina_core::settings::{self, SettingsWrite};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
 use lina_core::upkeep::backfill::{self, BackfillError};
 use lina_core::voice::{self, VoiceError};
+use lina_core::withdrawals;
 use lina_core::world::{agent, assignments, responsibilities};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
-use tokio_postgres::{Client, Config, NoTls};
+use tokio_postgres::{Client, Config, GenericClient, NoTls};
 use uuid::Uuid;
 
 const USAGE: &str = "usage: lina-core --version
@@ -49,7 +54,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>] [--color <#rrggbb>]
-                               [--mcp-servers <name,name>]
+                               [--mcp-servers <name,name>] [--self-refiner on|off]
        lina-core data lines
        lina-core data read-back --engine <lina-agent-runtime>
        lina-core data report <file> [--before <report>]
@@ -115,13 +120,20 @@ const USAGE: &str = "usage: lina-core --version
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--large-files-threshold <bytes>] [--lease <seconds>]
                        [--local-proxy <user id>]
                        [--owner-devices <a,b>] [--owner-login <login>] [--passkey-origin <origin>]
+                       [--public-url <https origin>]
                        [--screen-summaries <program>] [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
-                       [--tailscale <command>]
+                       [--store-container <name>] [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
+                                [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--learned-findings on|off] [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
+       lina-core storage list <folder>
+       lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store-container <name>]
+                                 [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
+       lina-core storage schedule [off | <folder> [--every daily|weekly] [--keep <days>]]
+       lina-core storage withdrawals <folder>
+       lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--learned-findings on|off] [--transcripts] [--secrets <vault>] [--call-limit <seconds>] <set folder> <output folder> [--all-tools on|off]
        lina-core voice blind prepare [--comparison model|state] [--seed <u64>] <set folder> <replies folder> <output folder>
        lina-core voice blind score <set folder> <replies folder> <key file> <scores file> <output folder>
        lina-core review validate <set folder>
@@ -223,6 +235,8 @@ enum Error {
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
+    Withdrawals(#[from] withdrawals::Error),
+    #[error(transparent)]
     HalfOwner(#[from] lina_core::serve::HalfOwner),
     #[error(transparent)]
     HalfSync(#[from] lina_core::forge::sync::HalfSync),
@@ -256,7 +270,7 @@ async fn owner_store() -> Result<ClientWrapper, Error> {
     Ok(ClientWrapper::new(c, t))
 }
 
-async fn query_strings(client: &Client, sql: &str) -> Result<Vec<String>, Error> {
+async fn query_strings(client: &impl GenericClient, sql: &str) -> Result<Vec<String>, Error> {
     Ok(client
         .query(sql, &[])
         .await?
@@ -265,7 +279,7 @@ async fn query_strings(client: &Client, sql: &str) -> Result<Vec<String>, Error>
         .collect())
 }
 
-async fn area_repos(client: &Client) -> Result<(Vec<String>, Vec<String>), Error> {
+async fn area_repos(client: &impl GenericClient) -> Result<(Vec<String>, Vec<String>), Error> {
     let current = query_strings(
         client,
         "SELECT DISTINCT area FROM goals.goals WHERE area IS NOT NULL",
@@ -380,10 +394,14 @@ async fn levels() -> agent::Levels {
         .map_or_else(|_| agent::Levels::default(), |l| agent::Levels::read(&l))
 }
 
-fn home() -> Result<PathBuf, Error> {
+fn set_home() -> Option<PathBuf> {
     env::var_os("LINA_HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
+}
+
+fn home() -> Result<PathBuf, Error> {
+    set_home()
         .or_else(|| env::home_dir().map(|h| h.join(".lina")))
         .ok_or(Error::Unset("LINA_HOME"))
 }
@@ -447,15 +465,16 @@ async fn end_engines() -> Result<(), Error> {
 async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut cors, mut engine, mut forge, mut lf_addr, mut lf_app) = (None, None, None, None, None);
     let mut app = None;
-    let (mut listen, mut secrets, mut spool) = (None, None, None);
+    let (mut listen, mut secrets, mut spool, mut lf_url) = (None, None, None, None);
     let mut screen_summaries = None;
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let mut threshold = Threshold::DEFAULT;
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
     let mut engine_limit = lina_core::serve::DEFAULT_ENGINE_LIMIT;
-    let mut store_pool = None;
+    let (mut store_pool, mut store_container) = (None, None);
     let mut preview_life = Duration::from_secs(30 * 60);
+    let mut public_url = None;
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
@@ -487,7 +506,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--forge-ci" => sync_ci = Some(value),
             "--goal-driver" => goal_driver = switch(value)?,
             "--hold" => hold = secs(value)?,
-            "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
+            "--large-files" => {
+                lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?);
+                lf_url = Some(value);
+            }
             "--large-files-app" => lf_app = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-region" => region = value,
             "--large-files-threshold" => threshold = value.parse()?,
@@ -505,11 +527,13 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--owner-login" => value.clone_into(&mut owner_login),
             "--passkey-origin" => passkey_site = Some(Site::parse(value).ok_or(Error::Usage)?),
             "--preview-life" => preview_life = secs(value)?,
+            "--public-url" => public_url = Some(PublicUrl::parse(value).ok_or(Error::Usage)?),
             "--screen-summaries" => screen_summaries = Some(value),
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
             "--stall-stop" => stall.stop = secs(value)?,
             "--stall-wake" => stall.wake = secs(value)?,
+            "--store-container" => store_container = Some(value.to_owned()),
             "--tailscale" => value.clone_into(&mut tailscale),
             "--ticket-life" => ticket_life = secs(value)?,
             "--tool-limit" => tool_limit = secs(value)?,
@@ -520,7 +544,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
-    const BACKGROUND_CONNECTIONS: usize = 12;
+    // The backup loop is not counted: it takes a connection for one short read or write, and nothing waits for it.
+    const BACKGROUND_CONNECTIONS: usize = 14;
     const MESSAGE_ADMISSION: usize = 1;
     // The outside copy runs in a loop of its own.
     let required_pool = usize::from(engine_limit.get())
@@ -667,6 +692,14 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         signal(SignalKind::interrupt())?,
     );
     println!("lina-core: listening on {}", listener.local_addr()?);
+    let launch = backup::Launch {
+        program: env::current_exe()?,
+        home: home.clone(),
+        forge: forge.map(str::to_owned),
+        store_container,
+        large_files: lf_url.map(|url| (url.to_owned(), region.to_owned())),
+    };
+    backup::run(store.clone(), owner_store.clone(), launch);
     let core = Core {
         app: app.map(PathBuf::from),
         cors,
@@ -690,6 +723,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         owner,
         owner_store,
         preview_life,
+        public_url,
         screen_summaries: screen_summaries.map(PathBuf::from),
         secrets,
         spool: spool.map(PathBuf::from),
@@ -905,6 +939,7 @@ async fn voice_check(args: &[&str]) -> Result<(), Error> {
     let (mut engine, mut vault_name, mut transcripts, mut all_tools) = (None, None, false, false);
     let mut briefing = lina_core::memory::briefing::Options::default();
     let mut learned_findings = lina_core::memory::learn::findings::delivery_enabled();
+    let mut call_limit = voice::CALL_LIMIT;
     let mut folders = Vec::new();
     let mut it = args.iter().copied();
     while let Some(arg) = it.next() {
@@ -932,6 +967,14 @@ async fn voice_check(args: &[&str]) -> Result<(), Error> {
                 briefing.caps = lina_core::memory::briefing::CardCaps::for_total(total);
             }
             "--secrets" => vault_name = Some(it.next().ok_or(Error::Usage)?),
+            "--call-limit" => {
+                let seconds: std::num::NonZeroU64 = it
+                    .next()
+                    .ok_or(Error::Usage)?
+                    .parse()
+                    .map_err(|_| Error::Usage)?;
+                call_limit = Duration::from_secs(seconds.get());
+            }
             "--engine" => engine = Some(it.next().ok_or(Error::Usage)?),
             other => folders.push(other),
         }
@@ -952,6 +995,7 @@ async fn voice_check(args: &[&str]) -> Result<(), Error> {
         engine: PathBuf::from(engine),
         home: home()?,
         tool_limit: DEFAULT_TOOL_LIMIT,
+        call_limit,
         all_tools,
         secrets,
         transcripts,
@@ -2130,6 +2174,20 @@ async fn intake_record(report: &Path) -> Result<(), Error> {
         .map_err(|e| Error::Storage(e.to_string()))
 }
 
+async fn storage_withdrawals(folder: &Path) -> Result<(), Error> {
+    // The sign-ins that were ended are known from there only, and the default folder can be another server's.
+    let home = set_home().ok_or(Error::Unset("LINA_HOME"))?;
+    let kept = withdrawals::sync(&mut owner_store().await?, folder, &home).await?;
+    println!(
+        "{} forgotten, {} exclusions and {} rooms left out, known through {}",
+        kept.forgotten.len(),
+        kept.excluded.len(),
+        kept.left_out.len(),
+        kept.through.format("%F %H:%M:%S UTC")
+    );
+    Ok(())
+}
+
 async fn channels_backfill() -> Result<(), Error> {
     let owner = OwnerStore::connect(owner_config()?, 1).await?;
     println!("lina-core: {}", backfill::import(&owner).await?);
@@ -2267,6 +2325,12 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["serve", flags @ ..] => serve(flags).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
+        ["storage", "list", folder] => storage_list(Path::new(folder)),
+        ["storage", "restore", folder, day, flags @ ..] => {
+            storage_restore::run(folder, day, flags).await
+        }
+        ["storage", "schedule", args @ ..] => storage_schedule::run(args).await,
+        ["storage", "withdrawals", folder] => storage_withdrawals(Path::new(folder)).await,
         ["goal", "receipt", id] => {
             let id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
             let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
@@ -2411,10 +2475,10 @@ mod tests {
             "dummy-engine".into(), pid_file.clone().into_os_string(),
         ];
         let open = Open {
-            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None,
-            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
+            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, takes_over: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();

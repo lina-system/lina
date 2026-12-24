@@ -511,6 +511,7 @@ mod tests {
             mcp_oauth: None,
             model: magpie,
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
+            inner_life: Notify::new(),
             refine: Notify::new(),
             running: Running::default(),
             secrets: None,

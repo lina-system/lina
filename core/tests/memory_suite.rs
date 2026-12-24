@@ -71,6 +71,8 @@ mod expand;
 mod forget;
 #[path = "memory_suite/history.rs"]
 mod history;
+#[path = "memory_suite/impact.rs"]
+mod impact;
 #[path = "memory_suite/learn.rs"]
 mod learn;
 #[path = "memory_suite/learn_findings.rs"]
@@ -87,6 +89,8 @@ mod pages;
 mod peer_learn;
 #[path = "memory_suite/person_grounding.rs"]
 mod person_grounding;
+#[path = "memory_suite/relationship_line.rs"]
+mod relationship_line;
 #[path = "memory_suite/routine_outputs.rs"]
 mod routine_outputs;
 #[path = "memory_suite/search.rs"]
@@ -97,6 +101,8 @@ mod search_forgotten;
 mod search_goals;
 #[path = "memory_suite/secrets_check.rs"]
 mod secrets_check;
+#[path = "memory_suite/self_refiner.rs"]
+mod self_refiner;
 #[path = "memory_suite/session_backfill.rs"]
 mod session_backfill;
 #[path = "memory_suite/session_lines.rs"]
@@ -107,12 +113,20 @@ mod source_dates;
 mod storage_backup;
 #[path = "memory_suite/storage_check.rs"]
 mod storage_check;
+#[path = "memory_suite/storage_restore.rs"]
+mod storage_restore;
+#[path = "memory_suite/storage_schedule.rs"]
+mod storage_schedule;
+#[path = "memory_suite/storage_set.rs"]
+mod storage_set;
 #[path = "memory_suite/store.rs"]
 mod store;
 #[path = "memory_suite/summaries.rs"]
 mod summaries;
 #[path = "memory_suite/extraction.rs"]
 mod turn_extraction;
+#[path = "memory_suite/withdrawal.rs"]
+mod withdrawal;
 
 #[allow(dead_code)]
 mod helpers {

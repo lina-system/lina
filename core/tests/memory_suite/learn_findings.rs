@@ -11,7 +11,6 @@ use lina_core::memory::learn::{
     StepOutcome, findings,
 };
 use lina_core::memory::{briefing, pages, reads};
-use lina_core::permissions::floor;
 use lina_core::store::AgentId;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -1144,6 +1143,94 @@ async fn a_review_that_states_an_excluded_detail_keeps_nothing_of_it() {
         ["excluded_detail", "excluded_detail", "pattern_kept"]
     );
     eq!(cnt!(o, "memory.lines WHERE text = 'The lift is slow.'"), 1);
+}
+
+#[tokio::test]
+async fn a_review_writes_no_line_from_a_result_whose_line_a_restore_replayed_as_forgotten() {
+    let db = db_init("learn_replayed", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&o, "alpha", "app").await;
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('acme-kb', '*', 'concept', 'Acme KB', '')"
+    );
+    let mut results = Vec::new();
+    for (uid, body) in [
+        ("r-1", "Acme ships 42."),
+        ("r-2", "42 left Acme."),
+        ("r-3", "Birch has a mill."),
+        ("r-4", "A mill is Birch's."),
+    ] {
+        let (_, source, span, key) = seed_source_span(&o, &s, "alpha", conv, uid, body, 0, 5).await;
+        results.push((source, span, key));
+    }
+    // As a restore leaves it: the forget of a line drawn from the first result has no order.
+    ex!(
+        o,
+        "INSERT INTO memory.forgotten (kind, target_key, agent_id, person_ref, source_keys)
+         SELECT 'line', 'line:0', '*', 'person:owner', ARRAY[i.key] FROM memory.extraction_input('source', $1) AS i",
+        results[0].0
+    );
+
+    let finding = |key: &str, text: &str, of: &[(i64, i64, String)]| {
+        let spans: Vec<i64> = of.iter().map(|(_, span, _)| *span).collect();
+        let finding = json!({
+            "finding_key": key,
+            "title": key,
+            "summary": "Seen twice.",
+            "spans": spans,
+            "knowledge": {"page_slug": "acme-kb", "at": "2026-02-01", "text": text}
+        });
+        reply("kept", "pattern_kept", "Seen twice.", Some(finding))
+    };
+    let (acme, birch) = (
+        "Every delivery by Acme is 42 units.",
+        "Birch runs one mill.",
+    );
+    let magpie = Magpie::start(vec![
+        finding("acme-units", acme, &results[..2]),
+        finding("birch-mill", birch, &results[2..]),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let agent = AgentId::new("alpha");
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_783_000_000);
+    let mut outcomes = Vec::new();
+    for (n, pair) in results.chunks(2).enumerate() {
+        for (m, (_, span, key)) in pair.iter().enumerate() {
+            let session = open_conv(&o, "alpha", "goal").await.to_string();
+            let (event, subject) = (format!("e-{n}-{m}"), format!("sub:{n}:{m}"));
+            add_ev_with_spans(
+                &s,
+                "alpha",
+                &event,
+                &session,
+                key,
+                &subject,
+                "Seen",
+                &[*span],
+            )
+            .await;
+        }
+        let StepOutcome::Settled(rec) = learn::step_at(&s, &gateway, &agent, t).await.unwrap()
+        else {
+            panic!("expected settle {n}");
+        };
+        eq!(rec.status, ReviewStatus::Kept);
+        let finding = rec.finding.unwrap();
+        outcomes.push(finding["knowledge_outcome"].as_str().unwrap().to_owned());
+        t += COOLDOWN;
+    }
+    eq!(
+        outcomes,
+        ["missing_span", "applied"],
+        "a review learns a forgotten line again"
+    );
+    let texts: Vec<String> = rows!(o, "SELECT text FROM memory.lines");
+    eq!(texts, [birch]);
 }
 
 #[tokio::test]
@@ -2329,8 +2416,8 @@ async fn proposal_card_serializes_with_concurrent_withdrawal() {
         unused_todo.0
     );
 
-    // Ordering B: card-creation tx locks prop_b first; concurrent withdrawal blocks on the row
-    // lock and retracts/scrubs the newly attached card once card creation commits.
+    // Ordering B: the card transaction comes first; the concurrent withdrawal waits for it and
+    // retracts/scrubs the newly attached card once card creation commits.
     crate::forget::insert_turn_msg(
         &o,
         conv3,
@@ -2345,101 +2432,33 @@ async fn proposal_card_serializes_with_concurrent_withdrawal() {
         o,
         "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:pcr-order-b'"
     );
-    let locked = std::sync::Arc::new(tokio::sync::Notify::new());
-    let release = std::sync::Arc::new(tokio::sync::Notify::new());
-    let card_store = s.clone();
-    let card_agent = agent.clone();
-    let locked_tx = locked.clone();
-    let release_tx = release.clone();
-    let card_task = tokio::spawn(async move {
-        card_store
-            .scoped(&card_agent, async |tx| {
-                let item = findings::lock_pending_public_proposal(tx, prop_b)
-                    .await?
-                    .expect("prop_b should lock while awaiting approval");
-                locked_tx.notify_one();
-                release_tx.notified().await;
-                let todo = goals::todo_open(
-                    tx,
-                    &card_agent,
-                    goals::NewTodo {
-                        goal: None,
-                        task: None,
-                        what: "Post a library proposal issue",
-                        why: "Approval floor test",
-                        recommend: "",
-                        material: &format!("title: {}\nbody: {}", item.title, item.body),
-                        once_key: Some(&format!("learn_proposal:{}", item.proposal_id)),
-                        options: &[],
-                        due: None,
-                        judgement: true,
-                        held: false,
-                        opened_by: goals::OpenedBy::Agent,
-                    },
-                )
-                .await?
-                .expect("todo should open");
-                goals::todo_approval(
-                    tx,
-                    todo,
-                    floor::POST_PUBLISH,
-                    &json!({
-                        "target": item.target_repo,
-                        "data": {
-                            "proposal_id": item.proposal_id,
-                            "finding_id": item.finding_id,
-                            "draft": {"repo": item.target_repo, "title": item.title, "body": item.body},
-                            "digest": "digest-b",
-                        },
-                    }),
-                )
-                .await?;
-                assert!(findings::attach_proposal_card(tx, item.proposal_id, todo.0).await?);
-                Ok(todo.0)
-            })
-            .await
-    });
-
-    locked.notified().await;
-    let forget_store = s.clone();
-    let forget_agent = agent.clone();
-    let forget_task = tokio::spawn(async move {
-        forget::run(
-            &forget_store,
-            None,
-            &forget_agent,
-            order_b,
-            &[TargetRef::Source(src3)],
-            Scope::Item,
-        )
-        .await
-    });
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let waiting: bool = q1!(
-            o,
-            "SELECT EXISTS (
-                SELECT 1 FROM pg_stat_activity
-                WHERE datname = current_database()
-                  AND wait_event_type = 'Lock'
-                  AND state = 'active'
-                  AND pid <> pg_backend_pid()
-            )"
-        );
-        if waiting {
-            break;
+    // Another session holds the proposal until the card and then the forget wait, so the card gets it first.
+    let holder = owner(&db).await;
+    batch!(holder, "BEGIN");
+    ex!(
+        holder,
+        "SELECT 1 FROM learning.proposals WHERE proposal_id = $1 FOR UPDATE",
+        prop_b
+    );
+    let targets = [TargetRef::Source(src3)];
+    let (opened, forgotten, ()) = tokio::join!(
+        goals::open_proposal_cards(&s),
+        async {
+            crate::impact::waiting(&o, 1).await;
+            forget::run(&s, None, &agent, order_b, &targets, Scope::Item).await
+        },
+        async {
+            crate::impact::waiting(&o, 2).await;
+            batch!(holder, "COMMIT");
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "forget::run did not block on learning.proposals row lock"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    release.notify_one();
-    let todo_b = card_task.await.unwrap().unwrap();
-    forget_task.await.unwrap().unwrap();
+    );
+    eq!(opened.unwrap(), 1);
+    forgotten.unwrap();
+    let todo_b: Uuid = q1!(
+        o,
+        "SELECT todo_id FROM goals.todos WHERE once_key = $1",
+        format!("learn_proposal:{prop_b}")
+    );
 
     eq!(goals::open_proposal_cards(&s).await.unwrap(), 0);
     let (pb_state, pb_title, pb_body): (String, String, String) = {

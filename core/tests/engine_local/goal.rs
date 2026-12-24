@@ -441,6 +441,14 @@ async fn a_running_goal_turn_is_said_the_persons_words_before_its_next_step() {
     )
     .await;
     assert_eq!(told, Some(turns[0].0.to_string()));
+
+    // The note is a copy of the words, so a forget of the message takes them out of it.
+    let forget =
+        "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE message_id = $1";
+    f.owner.execute(forget, &[&said]).await.unwrap();
+    let rows = f.rows(turns[0].0, "user").await;
+    let left = note.replace(words, "This item was forgotten.");
+    assert_eq!(rows.last(), Some(&left), "{rows:?}");
 }
 
 #[tokio::test]

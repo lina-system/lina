@@ -29,8 +29,10 @@ const NEVER: [&str; 5] = [
     "reflect",
 ];
 const ON_REQUEST: [&str; 3] = ["arena", "swarm", "interrogate"];
-/// The entry skills of the image, operations, research and transcribe kits.
-const OTHER_ENTRIES: [&str; 6] = [
+/// The entry skills of the browser, image, operations, research and transcribe kits.
+const OTHER_ENTRIES: [&str; 8] = [
+    "browser-work",
+    "computer-work",
     "image-generate",
     "image-rent-gpu",
     "image-judge",

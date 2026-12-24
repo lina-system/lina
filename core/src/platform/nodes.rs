@@ -8,6 +8,7 @@ pub mod outbound;
 mod probe;
 pub mod roster;
 pub(crate) mod window;
+pub(crate) mod withdrawn;
 
 pub use probe::{
     GivenProbe, PROBE_WAIT, ProbeError, ProbeId, ProbeOutcome, ProbeReport, probe, probe_ask,
@@ -103,7 +104,8 @@ const FAILING: &str = "WITH next AS (
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
 const REMOVE: &str = "UPDATE public.nodes
-    SET token_sha256 = NULL, seen_current = false, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
+    SET withdrawn_tokens = array_remove(array_append(withdrawn_tokens, token_sha256), NULL),
+        token_sha256 = NULL, seen_current = false, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
         join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
         removed_at = CASE WHEN $2 IS NULL THEN now() END
     WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
@@ -143,6 +145,9 @@ pub struct Facts {
     /// When true, the node runs on the machine that hosts the LINA server and watches the person's activity there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub beside_server: bool,
+    /// The node has a browser host and can hold signed-in browser profiles (lina#168).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
 }
 
 fn one_slot() -> u32 {
@@ -1299,6 +1304,27 @@ pub(crate) async fn takes_runs(
     let sql = format!("SELECT EXISTS (SELECT FROM {REGISTRY_FACTS} able WHERE node_id = $1)");
     Ok(tx.query_one(&sql, &[&machine.0]).await?.get(0))
 }
+
+/// Registry projection for placing a signed-in browser profile: the joined nodes that have a browser host and may take
+/// the runs that use it. A node kept for tasks that name its OS refuses most of them. Never a user computer: a profile
+/// does not live on the person's own device, and only the helper controls the screen there.
+pub(crate) const BROWSER_HOSTS: &str = concat!(
+    "(SELECT node_id, name, seen_at, facts FROM public.nodes n
+    WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND (facts->>'browser')::boolean
+        AND NOT os_only AND NOT coalesce((facts->>'os_only')::boolean, false) AND ",
+    takes_runs!("n"),
+    " AND NOT ",
+    in_roster!("n", "entry->'roles' ? 'user_computer'"),
+    ")"
+);
+
+/// Registry projection for telling what went with a removed node.
+macro_rules! removed_nodes {
+    () => {
+        "(SELECT node_id FROM public.nodes WHERE removed_at IS NOT NULL)"
+    };
+}
+pub(crate) use removed_nodes;
 
 /// Registry projection for naming any node, including removed ones.
 pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
