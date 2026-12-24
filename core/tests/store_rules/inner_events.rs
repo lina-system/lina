@@ -1202,6 +1202,65 @@ async fn a_reading_reaches_the_next_request_and_a_misreading_eases_it_once_and_t
     assert_eq!(kinds(&owner).await, events);
 }
 
+/// Bringing up one suggestion again adds nothing to it, however often. An acceptance leaves one event about what was
+/// accepted, and it settles no taste and no permission.
+#[tokio::test]
+async fn one_suggestion_brought_up_again_is_one_event_and_an_acceptance_settles_nothing_else() {
+    let (db, owner) = open_owner("inner_events_repeats").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let settled =
+        "SELECT (SELECT count(*) FROM world.tastes) + (SELECT count(*) FROM world.taste_evidence)
+        + (SELECT count(*) FROM permissions.decisions) + (SELECT count(*) FROM public.settings)";
+    let settled_before = count_of(&owner, settled, &[]).await;
+    let asked = |repeats: Value, kind: &str| {
+        answer(json!({"kind": kind, "about": "the early call", "repeats": repeats}))
+    };
+    let magpie = Magpie::start(vec![
+        asked(json!(null), "repeated_dislike"),
+        // The latest reading is listed first, so the second repeats the first through "r1", and the third the second.
+        asked(json!("r1"), "repeated_dislike"),
+        asked(json!("r1"), "repeated_dislike"),
+        asked(json!("r1"), "rough_words"),
+        answer(json!({"kind": "attending_to_liking", "about": "a walk on Sunday"})),
+    ]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    for (nth, text) in [
+        "Let us do the call at six again.",
+        "Six in the morning would still be good.",
+        "So, the call at six?",
+        "Six, or are you too lazy?",
+        "Fine, a walk on Sunday. Not the museum.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = t0 + TimeDelta::hours(nth as i64);
+        say(&owner, conversation, &format!("m{nth}"), text, at).await;
+        inner_events::pass(&store, &gateway, &alpha, at, CONFIG())
+            .await
+            .unwrap();
+    }
+    assert_eq!(magpie.requests().len(), 5);
+    let event = |kind: &str, key: &str| (kind.to_owned(), key.to_owned());
+    assert_eq!(
+        kinds(&owner).await,
+        [
+            event("repeated_dislike", "msg:m0"),
+            event("rough_words", "msg:m3"),
+            event("attending_to_liking", "msg:m4"),
+        ]
+    );
+    let notes = count_of(&owner, "SELECT count(*) FROM memory.inner_notes", &[]).await;
+    assert_eq!(notes, 5, "each message still has its own reading");
+    assert_eq!(count_of(&owner, settled, &[]).await, settled_before);
+}
+
 /// "I was joking" says nothing to an agent that has not read the remark yet, so it waits while the remark is tried again.
 #[tokio::test]
 async fn a_later_message_waits_while_an_earlier_one_is_tried_again() {

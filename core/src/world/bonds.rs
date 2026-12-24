@@ -1233,6 +1233,20 @@ pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<Apply
     })
 }
 
+/// The kind of one of the calling agent's own events that still counts.
+pub async fn kind_of(
+    tx: &Transaction<'_>,
+    entry_id: Uuid,
+) -> Result<Option<EventKind>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT kind FROM world.bond_events WHERE entry_id = $1 AND state = 'active'",
+            &[&entry_id],
+        )
+        .await?;
+    Ok(row.and_then(|r| EventKind::parse(r.get(0))))
+}
+
 /// Reads the calling agent's own stored persona text for appraisal context (never another agent).
 pub async fn read_persona(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
     let row = tx

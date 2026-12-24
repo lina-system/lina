@@ -114,6 +114,7 @@ Output raw JSON only with these exact keys and no extra keys:\n\
 - \"let_go_ids\": array of note_id UUIDs copied from input held_notes that are now let go\n\
 - \"admitted_ids\": array of note_id UUIDs copied from input held_notes or let_go_notes whose line the agent's own reply in event.reply says to the person\n\
 - \"corrects\": the ref of the entry in earlier_readings that the person now says was read wrongly, or null\n\
+- \"repeats\": the ref of the entry in earlier_readings whose suggestion or request the person brings up again, or null\n\
 - \"heavy_news\": boolean (true only when the person shared heavy news about their own life)\n\
 - \"reluctance\": boolean (true only when what must be said goes against what feels welcome)\n\n\
 Hard rules:\n\
@@ -122,6 +123,8 @@ Hard rules:\n\
 - A kind is something the person said in a message. An ended goal or a time that came has no kind; say only what the agent felt about it.\n\
 - Do not repeat or invent another agent's state, taste-derived world episodes, or goal/run data.\n\
 - Set corrects only when the person names or clearly points at that one earlier message (such as saying it was a joke); then kind is null. An apology is not a correction, and neither is a wish that the agent stop being upset.\n\
+- The same suggestion or request brought up again, in any wording, is one thing said once: set repeats to its first entry in the list. Something new about it is no repeat.\n\
+- When the person accepts a suggestion, that is about what they accepted and nothing more. about names only that part.\n\
 - Read the event in the agent's own way, but never state another time, place or outcome than the event gives. Leave out what it does not say.\n\
 - Silence, a late answer or few answers alone say nothing about what the person feels. The agent may miss the person or feel let down, but never conclude from it that the person dislikes the agent or does not want contact.\n\
 - Keep plain phrasing free of imperatives and cover/slip cues.\n\n\
@@ -150,6 +153,8 @@ pub struct AppraisalAnswer {
     #[serde(default)]
     pub corrects: Option<String>,
     #[serde(default)]
+    pub repeats: Option<String>,
+    #[serde(default)]
     pub heavy_news: bool,
     #[serde(default)]
     pub reluctance: bool,
@@ -168,6 +173,8 @@ pub struct ValidatedAppraisal {
     pub admitted_ids: Vec<Uuid>,
     /// The earlier message whose reading the person took back.
     pub corrects: Option<i64>,
+    /// The earlier message whose suggestion or request this one only brings up again.
+    pub repeats: Option<i64>,
     pub heavy_news: bool,
     pub reluctance: bool,
 }
@@ -245,6 +252,8 @@ pub enum DeriverError {
     InvalidAdmittedId,
     #[error("corrects names an entry that the request did not list")]
     UnknownCorrection,
+    #[error("repeats names an entry that the request did not list")]
+    UnknownRepeat,
     #[error("a correction carries no kind of its own")]
     CorrectionWithKind,
     #[error("record fact kind {0:?} must have source origin record_fact")]
@@ -363,7 +372,7 @@ pub fn is_excluded_native(native: &serde_json::Value) -> bool {
 }
 
 /// The fields of [`AppraisalAnswer`].
-const ANSWER_FIELDS: [&str; 11] = [
+const ANSWER_FIELDS: [&str; 12] = [
     "kind",
     "about",
     "expected",
@@ -373,6 +382,7 @@ const ANSWER_FIELDS: [&str; 11] = [
     "let_go_ids",
     "admitted_ids",
     "corrects",
+    "repeats",
     "heavy_news",
     "reluctance",
 ];
@@ -447,15 +457,14 @@ pub fn parse_and_validate_answer(
             return Err(DeriverError::InvalidAdmittedId);
         }
     }
+    let earlier = |name: String| named.earlier.get(name.trim()).copied();
     let corrects = answer
         .corrects
-        .map(|name| {
-            named
-                .earlier
-                .get(name.trim())
-                .copied()
-                .ok_or(DeriverError::UnknownCorrection)
-        })
+        .map(|name| earlier(name).ok_or(DeriverError::UnknownCorrection))
+        .transpose()?;
+    let repeats = answer
+        .repeats
+        .map(|name| earlier(name).ok_or(DeriverError::UnknownRepeat))
         .transpose()?;
     if corrects.is_some() && kind.is_some() {
         return Err(DeriverError::CorrectionWithKind);
@@ -471,6 +480,7 @@ pub fn parse_and_validate_answer(
         let_go_ids: let_go_ids.into_iter().collect(),
         admitted_ids: admitted_ids.into_iter().collect(),
         corrects,
+        repeats,
         heavy_news: answer.heavy_news,
         reluctance: answer.reluctance,
     })
@@ -1285,7 +1295,19 @@ pub async fn run_once(
                 }
             }
 
-            let bond_entry_id = if let Some(kind) = validated.kind
+            // Brought up again, a suggestion is still the one event it was. Another kind this time is an event of its own.
+            let counted = match validated.repeats {
+                Some(earlier) => inner_deriver::bond_entry_of(tx, person_id, earlier).await?,
+                None => None,
+            };
+            let counted = match counted {
+                Some(entry) if bonds::kind_of(tx, entry).await? == validated.kind => Some(entry),
+                _ => None,
+            };
+
+            let bond_entry_id = if counted.is_some() {
+                counted
+            } else if let Some(kind) = validated.kind
                 && let InnerSource::Message {
                     message_id,
                     revision,
@@ -1503,11 +1525,11 @@ mod tests {
             )
         };
         let named = read(&format!(
-            r#""kind":null,"admitted_ids":["{held_id}","{let_go_id}"],"corrects":"r1""#
+            r#""kind":null,"admitted_ids":["{held_id}","{let_go_id}"],"corrects":"r1","repeats":"r1""#
         ))
         .unwrap();
         assert_eq!(named.admitted_ids.len(), 2);
-        assert_eq!(named.corrects, Some(41));
+        assert_eq!((named.corrects, named.repeats), (Some(41), Some(41)));
         for bad in [
             format!(r#""kind":null,"admitted_ids":["{other_id}"]"#),
             format!(r#""kind":null,"admitted_ids":["{held_id}"],"let_go_ids":["{held_id}"]"#),
@@ -1517,6 +1539,10 @@ mod tests {
         assert!(matches!(
             read(r#""kind":null,"corrects":"r2""#),
             Err(DeriverError::UnknownCorrection)
+        ));
+        assert!(matches!(
+            read(r#""kind":"thanks","repeats":"r2""#),
+            Err(DeriverError::UnknownRepeat)
         ));
         assert!(matches!(
             read(r#""kind":"teasing","corrects":"r1""#),
