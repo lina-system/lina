@@ -278,30 +278,27 @@ fn resolve(git: &Dir, name: &str) -> Option<String> {
     None
 }
 
-/// Checks `git ls-files` in a seal so `core.fsmonitor` in the checkout never runs.
+/// Whether the checkout's commit or its index holds `path`. A worker can take any path off its index, so the index alone
+/// cannot say that a folder is not the repository's. What cannot be read counts as held, so no caller removes the folder
+/// or writes in its place. Git runs in a seal, so nothing the checkout's config names is started.
 pub fn tracks(node: &Path, work: &Path, path: &Path) -> io::Result<bool> {
-    let from = checkout_git(work)?;
-    let seal = Seal::init(node, from.as_ref())?;
-    if let Some(from) = from {
-        let to = Dir::open(seal.dir(), ".git")?;
-        copy_index(&from, &to, "index")?;
-        copy_shared_indexes(&from, &to)?;
+    let Some(from) = checkout_git(work)? else {
+        return Ok(true);
+    };
+    if from.regular("index")?.is_none() {
+        return Ok(true);
     }
-    let work_abs = fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf());
-    let out = seal
-        .git()
-        .arg("--work-tree")
-        .arg(work_abs)
-        .args(["ls-files", "-z", "--"])
-        .arg(path)
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+    let seal = Seal::of_git(node, Some(&from))?;
+    for list in [
+        &["ls-tree", "-z", "--full-tree", "HEAD"][..],
+        &["ls-files", "-z", "--"],
+    ] {
+        let out = seal.git().args(list).arg(path).output()?;
+        if !out.status.success() || !out.stdout.is_empty() {
+            return Ok(true);
+        }
     }
-    Ok(!out.stdout.is_empty())
+    Ok(false)
 }
 
 /// `name` may come from the worker's HEAD and lead anywhere.
