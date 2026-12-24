@@ -1,6 +1,6 @@
 import type { ComponentChildren, RefObject } from "preact";
 import { createPortal } from "preact/compat";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../../../client/src/api/client";
 import type { Source, TalkResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
@@ -523,7 +523,7 @@ export function TalkPreview({ agent, unseen = false }: { agent: string; unseen?:
     let live = true;
     const drop = queuePreviewRead(store.source, () => {
       const revision = outbox(store.source, agent).revision;
-      return store.source.agentTalkHistory(agent).then((result) => {
+      return store.readTalk(`agent:${agent}`).then((result) => {
         if (!live || result.kind !== "data" || outbox(store.source, agent).revision !== revision) return;
         const brokenOff = outbox(store.source, agent).turns.filter((t) => t.state === "failed").map((t) => t.message);
         const flight = historyFlight(result.data);
@@ -556,17 +556,18 @@ function historyFlight(history: AgentTalkHistory): HistoryFlight {
   return { streaming: !!first, opening: first?.id, waiting: history.awaiting_reset, failure, queued: history.messages.some((m) => m.role === "user" && m.state === "queued") };
 }
 
-export function keptLines(history: AgentTalkHistory): ThreadLine[] {
+/** `skipped` older messages left out of a stored copy keep their numbers, so a line has one key in the copy and in the full history. */
+export function keptLines(history: AgentTalkHistory, skipped = 0): ThreadLine[] {
   const lines = history.messages.map((m, index): ThreadLine => {
     const id = typeof m.id === "string" ? { id: m.id } : {};
-    if (m.answers) return { key: `h${index}`, mine: true, text: "", at: m.timestamp, state: "kept", ...id, ref: { kind: "item", id: m.answers } };
+    if (m.answers) return { key: `h${index + skipped}`, mine: true, text: "", at: m.timestamp, state: "kept", ...id, ref: { kind: "item", id: m.answers } };
     const words = m.role === "approval" ? m.words?.text ?? (m.target || W.approvalAsked) : m.content;
     const asked: Asked | null = m.question && (m.role === "clarify" || m.role === "approval") ? { approval: m.role === "approval", question: words, content: m.content, state: m.question.state, answer: m.question.answer } : null;
     const steps = m.role === "assistant" && m.tools?.length ? { steps: m.tools.map(keptStep) } : {};
     const label = m.role !== "user" && m.kind_label ? { label: m.kind_label } : {};
     const shown = m.role === "user" ? shownOfHistory(m) : [], attached = shown.length ? { attached: shown } : {};
     // A message to a goal keeps one key from send to history: its row holds the goal's button, and a redraw drops a press.
-    return { key: m.to_goal && m.id ? m.id : `h${index}`, mine: m.role === "user", text: m.role === "user" ? userText(m) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(m.to_goal ? { toGoal: true as const, outcome: m.outcome } : {}), ...(asked ? { asked } : {}), ...steps, ...label, ...attached };
+    return { key: m.to_goal && m.id ? m.id : `h${index + skipped}`, mine: m.role === "user", text: m.role === "user" ? userText(m) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(m.to_goal ? { toGoal: true as const, outcome: m.outcome } : {}), ...(asked ? { asked } : {}), ...steps, ...label, ...attached };
   });
   const carded = new Set(lines.flatMap((line, i) => (!history.messages[i].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
   const kept = lines.map((line, i) => {
@@ -1001,6 +1002,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const { model, store, wide, now: clockNow } = useApp(), drew = useContext(SeenCtx);
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null), [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false), [loaded, setLoaded] = useState(false);
+  const copy = useMemo(() => (message ? undefined : store.talkCopy(`agent:${agent}`)), [agent, store, message]);
+  const copyLines = useMemo(() => (copy ? keptLines(copy.history, copy.skipped) : null), [copy]), showsCopy = lines === null && copyLines !== null;
   const [error, setError] = useState<string | null>(null), [, redraw] = useState(0);
   const box = outbox(store.source, agent), { text, attached, afterThis, quote: quoted, replyTo, prior, priorTarget } = box.draft;
   const edit = (change: (draft: Draft) => Draft) => { box.draft = change(box.draft); redraw((c) => c + 1); };
@@ -1055,7 +1058,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const read = (first: boolean) => {
     const boxNow = outbox(store.source, agent), token = ++readSeq.current, number = ++boxNow.started, gen = opened.current;
     readAt.current = store.talkWindowChanges(agent);
-    return store.source.agentTalkHistory(agent).then((result) => {
+    return store.readTalk(`agent:${agent}`).then((result) => {
       if (gen !== opened.current || token < readApplied.current) return;
       if (message && (result.kind !== "data" || !hasMessage(result.data, agent, message))) {
         readApplied.current = token;
@@ -1066,7 +1069,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         setChecked(message); setLines([]); setHistoryError(true); setLoaded(false);
         return;
       }
-      if (result.kind !== "data") { if (first) { setLines((shown) => shown ?? []); if (result.kind === "failed") setHistoryError(true); } return; }
+      if (result.kind !== "data") { if (first) { const refused = result.kind !== "failed" || !result.offline; if (copy && refused) clearPreviews(store.source, agent); if (!copy || refused) setLines((shown) => shown ?? []); if (result.kind === "failed") setHistoryError(true); } return; }
       const kept = keptLines(result.data);
       if (boxNow.turns.some((t) => unsure(kept, number, t))) return;
       readApplied.current = token; setChecked(message); setHistoryError(false); setLoaded(true);
@@ -1227,7 +1230,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     onRemove: () => { setError(null); edit((draft) => ({ ...draft, quote: null })); },
     onCancel: () => { setError(null); restoreDraft(); },
   };
-  const ownDraft = drawsOwnDraft(box.turns), kept = (lines ?? []).filter((l) => !(ownDraft && l.draft));
+  const ownDraft = drawsOwnDraft(box.turns), kept = (lines ?? copyLines ?? []).filter((l) => !(ownDraft && l.draft));
   const all = withTurns(kept, box.applied, box.turns, stillPacing).lines.filter((l) => l.asked || l.mine || l.text || l.state === "streaming" || l.ref || l.draft || l.steps?.length || l.pace?.ready === false);
   const now = Date.now(), queue = arrivalsOf(all);
   if (pacing.current?.agent !== agent) { const openedPace = flush(queue, { shown: new Set(), at: now }, now); pacing.current = { agent, atOpen: openedPace.shown, paced: openedPace, queue }; }
@@ -1262,7 +1265,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
           <span class="talk-target-name one-line">{replyTo.text}</span>
           <button type="button" class="talk-target-clear" aria-label={W.cancelReply} onClick={() => edit(draft => ({ ...draft, replyTo: undefined }))}><TalkSvg d="M6 6l12 12M18 6L6 18" /></button>
         </p>
-      ) : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
+      ) : showsCopy ? null : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
+      {showsCopy ? <p class="doing-line" role="status" data-testid="talk-copy">{historyError ? W.talkCopyOnly : W.talkCopyFetching}</p> : null}
       {outcome?.kind === "todo" && outcome.todo.answer && <p class="sub" role="status">{outcome.title}{SEP}{answerLabel(outcome, outcome.todo.answer)}</p>}
       <ErrorLine line={error ?? (!owns && !streaming && !queued ? flight.failure : undefined)} />
       {wide ? null : <Glass radius={20} />}
@@ -1274,7 +1278,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       <div class="agent-talk-turns">
         {loading ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
           : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
-          : layout ? <Thread lines={shown} historyPending={lines === null} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} onReply={target || needsTarget || quoted ? undefined : reply} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
+          : layout ? <Thread lines={shown} historyPending={lines === null && !showsCopy} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} onReply={target || needsTarget || quoted ? undefined : reply} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
       <TalkControls jumpSlot={jumpSlot}>{layout?.approval}{composer}</TalkControls>
     </section>

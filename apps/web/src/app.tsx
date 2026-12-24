@@ -261,6 +261,8 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
     for (const n of paneNames) {
       if (previous.current[n] === keys[n] && saved[n] === undefined) delete mounted[n];
     }
+    // A conversation drawn from this device's copy has already gone to its own reading place.
+    if (mounted.main?.querySelector("[data-thread-key]")) delete mounted.main;
     restoreScroll(mounted, saved);
     previous.current = { ...keys };
   }, [keys.list, keys.detail, keys.main]);
@@ -397,7 +399,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   useEffect(() => push.tell(notices), [notices]);
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   useLayoutEffect(() => {
-    if (entry) { clearPreviews(store.source); clearGoalDrafts(store); }
+    if (entry) { if (kept === null) store.signOut(); clearPreviews(store.source); clearGoalDrafts(store); }
     else return startLive(store);
   }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);

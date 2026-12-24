@@ -1,9 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
-import { agentFinalOf, FINAL_LIMIT, finalItems, noticesBefore, type RouteName, type Routes } from "../api/client";
+import { agentFinalOf, FINAL_LIMIT, finalItems, noticesBefore, type AgentTalkHistory, type RouteName, type Routes } from "../api/client";
 import { WORK_ONLY } from "../../../web/src/mode";
 import type { ModelInput } from "../model";
-import { nowSeconds, type Source, type WriteResult } from "./source";
-import type { StoredCopy, StoredRoute, StoredSnapshot } from "./stored";
+import { nowSeconds, type ReadResult, type Source, type WriteResult } from "./source";
+import { storedTalk, type StoredCopy, type StoredRoute, type StoredSnapshot, type StoredTalk, type TalkAddress } from "./stored";
 
 type Status = "pending" | "ok" | "missing" | "failed";
 /** `asked` is the place in the order of reads of the one that gave this answer. */
@@ -45,7 +45,11 @@ export class Store {
   private readonly stored: StoredCopy | null;
   private cursor: string | null = null;
   private keptAt: { readonly cursor: string; readonly version: number } | null = null;
-  private refused = false;
+  private refused = false; private signedOut = false;
+  /** Goes up when a kept conversation can no longer be trusted: a read that began before keeps nothing. */
+  private talkEra = 0;
+  private readonly talksDue = new Set<TalkAddress>(); private readonly talkReads = new Map<TalkAddress, number>();
+  private readingTalks = false;
   private readonly talks = new Map<string, number>();
   private readonly runListeners = new Set<(ids?: ReadonlySet<string>) => void>();
   private readonly viewListeners = new Set<(urgent: boolean) => void>();
@@ -74,7 +78,7 @@ export class Store {
   }
 
   private keep(): void {
-    if (!this.stored || this.refused || this.denied || this.cursor === null) return;
+    if (!this.stored || this.signedOut || this.refused || this.denied || this.cursor === null) return;
     if (this.keptAt?.cursor === this.cursor && this.keptAt.version === this.version) return;
     for (const entry of this.entries.values()) if (entry.status === "failed" && entry.data !== undefined) return;
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
@@ -89,7 +93,59 @@ export class Store {
     this.keptAt = { cursor: this.cursor, version: this.version };
   }
 
-  private forget(): void { this.stored?.clear(); this.keptAt = null; this.refused = true; }
+  private forget(): void { this.stored?.clear(); this.keptAt = null; this.refused = true; this.talkEra += 1; this.talksDue.clear(); }
+  /** Nothing read before the next sign-in is kept on this device, also when its answer arrives late. */
+  signOut(): void { this.signedOut = true; this.forget(); }
+
+  talkCopy = (address: TalkAddress): StoredTalk | undefined => this.stored?.loadTalks()[address];
+
+  async readTalk(address: TalkAddress): Promise<ReadResult<AgentTalkHistory>> {
+    const era = this.talkEra, id = address.slice(address.indexOf(":") + 1);
+    this.talkReads.set(address, era);
+    const result = await (address.startsWith("goal:") ? this.source.itemTalkHistory(id) : this.source.agentTalkHistory(id));
+    if (!this.stored || this.signedOut) return result;
+    if (result.kind === "failed" && result.denied) this.forget();
+    else if (era !== this.talkEra) { if (!this.refused) this.talksAgain([address]); }
+    else if (result.kind === "data" || (result.kind === "failed" && !result.offline) || result.kind === "missing") {
+      const { [address]: _before, ...talks } = this.stored.loadTalks();
+      this.stored.saveTalks(result.kind === "data" && result.data.messages.length ? { ...talks, [address]: storedTalk(result.data, result.at) } : talks);
+    }
+    return result;
+  }
+
+  /**
+   * A message can be forgotten while this device is away, and nothing says so on return. Each time the core is reached,
+   * and when a conversation of these agents changes, its copy goes first and is read again.
+   */
+  talksDoubted(agents?: readonly string[]): void {
+    if (!this.stored) return;
+    this.talkEra += 1;
+    const kept = Object.entries(this.stored.loadTalks()) as [TalkAddress, StoredTalk][];
+    const doubted = kept.filter(([, talk]) => !agents || agents.includes(talk.history.agent));
+    if (doubted.length) this.stored.saveTalks(Object.fromEntries(kept.filter((each) => !doubted.includes(each))));
+    this.talksAgain(doubted.map(([address]) => address));
+  }
+
+  private talksAgain(addresses: readonly TalkAddress[]): void {
+    for (const address of addresses) this.talksDue.add(address);
+    if (this.talksDue.size && !this.readingTalks) void this.readTalksAgain();
+  }
+
+  private async readTalksAgain(): Promise<void> {
+    this.readingTalks = true;
+    await this.afterPaint();
+    for (const address of this.talksDue) {
+      // An open conversation has read itself on the same news.
+      if (this.talkReads.get(address) !== this.talkEra) {
+        const result = await this.readTalk(address);
+        // It stays due until the core is reached again.
+        if (result.kind === "failed" && result.offline) break;
+      }
+      this.talksDue.delete(address);
+    }
+    this.readingTalks = false;
+  }
+
   private key = (name: RouteName, id?: string) => (id === undefined ? name : `${name}:${id}`);
   private lists = (): Want => [["items"], ["items", finalItems(this.finalLimit)], ["agents"]];
   get<N extends RouteName>(name: N, id?: string): Routes[N] | undefined { return this.entries.get(this.key(name, id))?.data as Routes[N] | undefined; }
@@ -139,7 +195,7 @@ export class Store {
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }
   credentialRefused(): void { this.forget(); this.setDenied(true); }
   credentialTaken(): void { this.setDenied(false); }
-  replaceToken(): void { this.slowReadAt = null; this.credentialTaken(); }
+  replaceToken(): void { this.slowReadAt = null; this.signedOut = false; this.credentialTaken(); }
   private setDenied(denied: boolean): void { if (this.denied === denied) return; if (denied) this.forget(); this.denied = denied; this.notify(); }
   setLive(state: LiveState): void { if (this.live === state) return; this.live = state; this.notify(); }
   private queue(run: () => Promise<void>): Promise<void> { this.reading = this.reading.then(run, run); return this.reading; }

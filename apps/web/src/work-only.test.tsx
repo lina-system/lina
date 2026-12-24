@@ -80,7 +80,7 @@ describe("work-only mode", () => {
     vHome.unmount();
 
     const snapStore = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), {
-      stored: { load: () => ({ app: "test", cursor: "s.1", owner: "o", routes: { items: { data: { items: [] } }, agents: { data: { agents: [] } }, settings: { data: {} } } }), save() {}, clear() {} },
+      stored: { load: () => ({ app: "test", cursor: "s.1", owner: "o", routes: { items: { data: { items: [] } }, agents: { data: { agents: [] } }, settings: { data: {} } } }), save() {}, loadTalks: () => ({}), saveTalks() {}, clear() {} },
       afterPaint: async () => {},
     });
     expect([Boolean(snapStore.get("items")), Boolean(snapStore.get("agents")), snapStore.get("settings")]).toEqual([true, true, undefined]);

@@ -1,3 +1,4 @@
+import type { AgentTalkHistory } from "../api/client";
 import { WORK_ONLY } from "../../../web/src/mode";
 import { APP_BUILD } from "../../../web/src/version";
 import { HttpSource } from "./http-source";
@@ -6,13 +7,32 @@ import { readStorage, writeStorage } from "./storage";
 
 export interface StoredRoute { readonly data: unknown; readonly receivedAt?: number; }
 export interface StoredSnapshot { readonly cursor: string; readonly owner: string | null; readonly routes: Readonly<Record<string, StoredRoute>>; }
-export interface StoredCopy { load(): StoredSnapshot | null; save(snapshot: StoredSnapshot): void; clear(): void; }
+/** A conversation's address on this device: an agent's chat or a goal's thread. */
+export type TalkAddress = `agent:${string}` | `goal:${string}`;
+/** The newest messages of a conversation as the core last gave them; `skipped` counts the older ones left out. */
+export interface StoredTalk { readonly at: number; readonly skipped: number; readonly history: AgentTalkHistory; }
+export type StoredTalks = Readonly<Partial<Record<TalkAddress, StoredTalk>>>;
+export interface StoredCopy {
+  load(): StoredSnapshot | null; save(snapshot: StoredSnapshot): void;
+  loadTalks(): StoredTalks; saveTalks(talks: StoredTalks): void;
+  /** Drops the lists and the conversations. */
+  clear(): void;
+}
 export const STORED_FORMAT = 1;
-export const STORED_MAX_CHARS = 2_000_000;
+export const STORED_MAX_CHARS = 2_000_000, STORED_TALKS_MAX_CHARS = 1_000_000, STORED_TALK_MESSAGES = 200;
 export type StoredMode = "work" | "full";
 interface Kept extends StoredSnapshot { readonly format: number; readonly app: string; readonly mode?: StoredMode; }
+interface KeptTalks { readonly format: number; readonly app: string; readonly talks: StoredTalks; }
 export const storedMode = (workOnly: boolean = WORK_ONLY): StoredMode => (workOnly ? "work" : "full");
 export const storedKey = (origin: string, workOnly: boolean = WORK_ONLY) => `lina-app:stored:${origin}${workOnly ? ":work" : ""}`;
+export const storedTalksKey = (origin: string, workOnly: boolean = WORK_ONLY) => `${storedKey(origin, workOnly)}:talks`;
+
+export function storedTalk(history: AgentTalkHistory, at: number): StoredTalk {
+  const messages = history.messages.slice(-STORED_TALK_MESSAGES);
+  // A reply under way belongs to the moment it was read, so it is not kept.
+  return { at, skipped: history.messages.length - messages.length, history: { agent: history.agent, session_id: history.session_id, messages: messages.map(({ state, ...message }) => (state === "interrupted" ? { ...message, state } : message)) } };
+}
+
 export interface StoredOptions { readonly storage?: () => Pick<Storage, "getItem" | "setItem" | "removeItem">; readonly origin?: string; readonly app?: string; readonly workOnly?: boolean; }
 
 export function storedCopy(source: Source, options: StoredOptions = {}): StoredCopy | null {
@@ -20,7 +40,9 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
   const store = () => { try { return (options.storage ?? (() => window.localStorage))(); } catch { return null; } };
   const workOnly = options.workOnly ?? WORK_ONLY, mode = storedMode(workOnly);
   const key = storedKey(options.origin ?? window.location.origin, workOnly), app = options.app ?? APP_BUILD;
-  const clear = () => { writeStorage(key, null, store()); };
+  const talksKey = storedTalksKey(options.origin ?? window.location.origin, workOnly);
+  const clearTalks = () => { writeStorage(talksKey, null, store()); };
+  const clear = () => { writeStorage(key, null, store()); clearTalks(); };
   return {
     load() {
       let kept: Partial<Kept> | null;
@@ -32,7 +54,32 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
     },
     save(snapshot) {
       const text = JSON.stringify({ format: STORED_FORMAT, app, mode, ...snapshot } satisfies Kept);
-      if (text.length > STORED_MAX_CHARS || !writeStorage(key, text, store())) clear();
+      if (text.length <= STORED_MAX_CHARS) {
+        if (writeStorage(key, text, store())) return;
+        // The lists come before the conversations when the browser has no room for both.
+        clearTalks();
+        if (writeStorage(key, text, store())) return;
+      }
+      clear();
+    },
+    loadTalks() {
+      try {
+        const text = readStorage(talksKey, store()), kept = text === null ? null : (JSON.parse(text) as Partial<KeptTalks>);
+        if (kept?.format === STORED_FORMAT && kept.app === app && typeof kept.talks === "object" && kept.talks !== null) return kept.talks;
+        if (kept === null) return {};
+      } catch { /* Unreadable text is dropped below. */ }
+      clearTalks();
+      return {};
+    },
+    saveTalks(talks) {
+      const fits: [string, StoredTalk][] = [];
+      let room = STORED_TALKS_MAX_CHARS;
+      for (const [address, talk] of Object.entries(talks).sort((a, b) => b[1]!.at - a[1]!.at)) {
+        const size = JSON.stringify(talk).length;
+        if (size > room) continue;
+        room -= size; fits.push([address, talk!]);
+      }
+      if (!fits.length || !writeStorage(talksKey, JSON.stringify({ format: STORED_FORMAT, app, talks: Object.fromEntries(fits) } satisfies KeptTalks), store())) clearTalks();
     },
     clear,
   };
