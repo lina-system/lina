@@ -65,10 +65,15 @@ fn read_file(f: File, budget: &mut usize, given: &Given) -> Result<(Vec<u8>, boo
     Ok((data, m.mode() & 0o111 != 0))
 }
 
-fn checked_pointer(folder: &Folder, name: &str, given: &Given) -> Result<String, Failure> {
+fn checked_pointer(
+    folder: &Folder,
+    work: &Path,
+    name: &str,
+    given: &Given,
+) -> Result<String, Failure> {
     use sha2::{Digest, Sha256};
     let bad = Failure::LargeFileMismatch;
-    let target = fs::read_link(folder.work.join(name)).map_err(|_| bad)?;
+    let target = fs::read_link(work.join(name)).map_err(|_| bad)?;
     let digest = target.file_name().and_then(|s| s.to_str()).ok_or(bad)?;
     let sha256 = digest
         .parse::<lina_core::large_files::Sha256>()
@@ -114,12 +119,12 @@ async fn restore_large(
 ) -> Result<(), Failure> {
     let bad = Failure::LargeFileMismatch;
     let cache = &folder.shared()[1];
-    let work = Dir::open(&folder.work, "").map_err(|_| bad)?;
+    let (work, at) = folder.opened_work().map_err(|_| bad)?;
     for (name, text) in &pair.large {
         let pointer = Pointer::parse(text.as_bytes()).ok_or(bad)?;
         let path = Path::new(name);
         let target = cache.join(pointer.sha256.to_string());
-        if continued && fs::read_link(folder.work.join(path)).map_err(|_| bad)? != target {
+        if continued && fs::read_link(at.join(path)).map_err(|_| bad)? != target {
             return Err(bad);
         }
         crate::fetch::restore_cache(cache.parent().ok_or(bad)?, pointer, disk)
@@ -144,18 +149,19 @@ fn files(
     budget: &mut usize,
     large: &mut BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, SavedFile>, Failure> {
+    let (_work, at) = folder.opened_work().map_err(|_| Failure::Workspace)?;
     let mut names = BTreeSet::new();
-    inventory(&folder.work, Path::new(""), &mut names)?;
+    inventory(&at, Path::new(""), &mut names)?;
     for name in &names {
-        if name.starts_with("large/") && folder.work.join(name).is_symlink() {
-            large.insert(name.clone(), checked_pointer(folder, name, given)?);
+        if name.starts_with("large/") && at.join(name).is_symlink() {
+            large.insert(name.clone(), checked_pointer(folder, &at, name, given)?);
         }
     }
     names
         .into_iter()
         .filter(|name| !large.contains_key(name))
         .map(|name| {
-            let (bytes, executable) = read(&folder.work, &name, budget, given)?;
+            let (bytes, executable) = read(&at, &name, budget, given)?;
             if let Ok(s) = std::str::from_utf8(&bytes)
                 && redact::stored(s) != s
             {
@@ -175,7 +181,8 @@ fn files(
 }
 
 fn journal(folder: &Folder, given: &Given, budget: &mut usize) -> Result<String, Failure> {
-    let dir = folder.root.join(given.run.to_string());
+    let here = folder.here().map_err(|_| Failure::Journal)?;
+    let dir = here.join(given.run.to_string());
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err(Failure::MissingJournal);
     }
@@ -204,7 +211,9 @@ fn local_dir(folder: &Folder, given: &Given, account_tmp: Option<&Path>) -> Resu
     let run = given.run.to_string();
     let home = match account_tmp {
         Some(tmp) => Dir::open(tmp, "engine"),
-        None => Dir::open(&folder.root, Path::new(&run).join("home")),
+        None => folder
+            .here()
+            .and_then(|here| Dir::open(&here, Path::new(&run).join("home"))),
     };
     home.and_then(|dir| dir.at(Path::new("sessions").join(run).join("local")))
         .map_err(|_| Failure::SessionFiles)
@@ -332,7 +341,7 @@ fn materialize(
     {
         return Err(Failure::Workspace);
     }
-    let root = Dir::open(&folder.work, "").map_err(|_| Failure::Workspace)?;
+    let (root, _) = folder.opened_work().map_err(|_| Failure::Workspace)?;
     let mut obsolete = BTreeSet::new();
     for name in &pair.deleted {
         if !existing.contains(name) {
@@ -365,7 +374,10 @@ fn materialize(
             .and_then(|d| d.write_with(path.file_name().unwrap(), &file.bytes, mode))
             .map_err(|_| Failure::Workspace)?;
     }
-    let dir = Dir::open(&folder.root, pair.run.to_string()).map_err(|_| Failure::Journal)?;
+    let dir = folder
+        .here()
+        .and_then(|here| Dir::open(&here, pair.run.to_string()))
+        .map_err(|_| Failure::Journal)?;
     dir.sub("home").map_err(|_| Failure::Workspace)?;
     dir.write_with(
         "session.jsonl",
@@ -394,7 +406,8 @@ pub(super) async fn prepare(
             Ok(())
         };
     };
-    inventory(&folder.work, Path::new(""), before)?;
+    let (_work, at) = folder.opened_work().map_err(|_| Failure::Workspace)?;
+    inventory(&at, Path::new(""), before)?;
     let Some(save) = restore else { return Ok(()) };
     let revision = revision.ok_or(Failure::Confirmation)?;
     save.check(given.run).map_err(|_| Failure::Snapshot)?;

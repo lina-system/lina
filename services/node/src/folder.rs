@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
@@ -34,6 +34,9 @@ use crate::skills;
 
 pub const LOG: &str = "log.txt";
 pub const SECRETS: &str = "secrets";
+/// The folder in a task's folder for its old work folders, each under a name of its own. It goes only with the task's
+/// folder. The container of an external tool gets an empty folder in its place.
+pub const KEPT: &str = "kept-work";
 const OBJECT: &str = "--batch=%(objectname) %(objecttype) %(objectsize) %(rest)";
 
 /// What a clone leaves free on the disk of the node's folder when `tasks` is on another file system.
@@ -208,6 +211,18 @@ impl Dir {
             return Err(io::Error::other("the log was replaced while it was opened"));
         }
         Ok((log, read))
+    }
+
+    /// A path to this folder wherever it was moved since, for code that takes a path. It holds as long as this is open.
+    #[cfg(target_os = "linux")]
+    pub fn path(&self) -> io::Result<PathBuf> {
+        Ok(format!("/proc/self/fd/{}", self.0.as_raw_fd()).into())
+    }
+
+    /// The path this folder has now. A folder moved after this call is missed.
+    #[cfg(target_os = "macos")]
+    pub fn path(&self) -> io::Result<PathBuf> {
+        Ok(OsStr::from_bytes(at::getpath(&self.0)?.as_bytes()).into())
     }
 
     /// This folder as a file, to lock it. The lock is held until every copy of the descriptor is closed.
@@ -389,6 +404,8 @@ pub struct Folder {
 
 pub struct Checkout {
     node: PathBuf,
+    /// The task's folder, opened.
+    task: Dir,
     work: PathBuf,
     branch: String,
     /// Core-supplied URL; work/.git/config is tool-writable and untrusted.
@@ -405,6 +422,16 @@ pub struct Prepared {
 
 pub fn note(mut log: &File, line: impl Display) {
     let _ = writeln!(log, "lina-node: {line}");
+}
+
+/// The work folder in the opened folder of a task, and the path that names it as long as it is open. An error when
+/// anything else, such as a link, is there.
+fn work_in(task: &Dir) -> io::Result<(Dir, PathBuf)> {
+    let work = task
+        .folder("work")?
+        .ok_or_else(|| io::Error::other("work/ is no folder of the task"))?;
+    let at = work.path()?;
+    Ok((work, at))
 }
 
 /// Git in a folder of the node's own. A worker's checkout is no [`Seal`], so git cannot be started in one.
@@ -723,23 +750,64 @@ impl Folder {
         ]
     }
 
+    /// The path that names the task's folder as it was opened, for code that takes a path.
+    pub fn here(&self) -> io::Result<PathBuf> {
+        self.in_use.path()
+    }
+
+    /// See [`work_in`].
+    pub fn opened_work(&self) -> io::Result<(Dir, PathBuf)> {
+        work_in(&self.in_use)
+    }
+
+    /// The folder [`KEPT`], made when it is not there. A link in its place loses its name, as one at `work` does.
+    pub fn kept(&self) -> io::Result<Dir> {
+        if self.here()?.join(KEPT).is_symlink() {
+            self.in_use.unlink(KEPT)?;
+        }
+        self.in_use
+            .sub(KEPT)
+            .and_then(|kept| {
+                at::fchmod(&kept.0, Mode::from_raw_mode(0o700))?;
+                Ok(kept)
+            })
+            .map_err(|e| {
+                step(
+                    "opening kept-work, the folder for old files in the task's folder",
+                    e,
+                )
+            })
+    }
+
+    /// Moves the work folder, which can hold unsaved work, out of the way of a new clone, and says where to. When that
+    /// fails it stays where it is.
+    fn set_aside(&self) -> io::Result<PathBuf> {
+        let name = Uuid::new_v4().to_string();
+        at::renameat(&self.in_use.0, "work", &self.kept()?.0, &name)
+            .map_err(|e| step("setting the old work folder aside", e.into()))?;
+        Ok(Path::new(KEPT).join(name))
+    }
+
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
-        if self.work.is_symlink() {
+        if self.here()?.join("work").is_symlink() {
             note(
                 &self.log,
                 "the work folder was a link; the link is removed and the run starts in a new folder",
             );
-            Dir::open(&self.root, "")?.unlink("work")?;
+            self.in_use.unlink("work")?;
         }
-        let mut continued = self.work.exists();
+        // Opened once for the whole update, so that one swapped meanwhile is neither written nor removed.
+        let old = self.in_use.folder("work")?;
+        let mut continued = old.is_some();
         let checkout = match &given.repo {
             None => {
-                fs::create_dir_all(&self.work)?;
+                self.in_use.sub("work")?;
                 None
             }
             Some(repo) => {
                 let checkout = Checkout {
                     node: self.node.clone(),
+                    task: self.in_use.at("")?,
                     work: self.work.clone(),
                     excludes: Vec::new(),
                     branch: given
@@ -753,30 +821,33 @@ impl Folder {
                         &self.log,
                         "the run of a hand-back starts from a new clone of the person's branch",
                     );
-                    fs::remove_dir_all(&self.work)?;
+                    self.in_use.remove("work")?;
                     continued = false;
                 } else if continued && !checkout.on_branch()? {
                     note(
                         &self.log,
                         "the folder holds another branch of the task, the one before the person took it over; the run starts from a new clone",
                     );
-                    fs::remove_dir_all(&self.work)?;
+                    self.in_use.remove("work")?;
                     continued = false;
-                } else if continued
+                } else if let Some(old) = &old
                     && given.pinned.is_none()
-                    && !checkout.follows(&self.log).await?
+                    && !checkout.follows(old, &self.log).await?
                 {
+                    let kept = self.set_aside()?;
                     note(
                         &self.log,
-                        "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",
+                        format_args!(
+                            "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone, and the old work folder is {} in the task's folder",
+                            kept.display()
+                        ),
                     );
-                    fs::remove_dir_all(&self.work)?;
                     continued = false;
                 }
                 if !continued {
                     let new = Seal::for_clone(&self.node, given.task)?;
                     let dev = |path: &Path| fs::metadata(path).map(|found| found.dev());
-                    let elsewhere = dev(new.dir())? != dev(&self.root)?;
+                    let elsewhere = dev(new.dir())? != dev(&self.here()?)?;
                     let made = checkout.make(&new, given, &self.log);
                     if elsewhere {
                         while_room(|| disk::free(new.dir()), made).await?;
@@ -785,14 +856,15 @@ impl Folder {
                     }
                     // Across file systems this copies the checkout. The copy keeps the task locked when the run is
                     // stopped meanwhile, so that no later run meets it.
-                    let (work, held) = (self.work.clone(), self.held()?);
+                    let (task, held) = (self.in_use.at("")?, self.held()?);
                     tokio::task::spawn_blocking(move || {
                         let _held = held;
-                        new.hand_over(&work)
+                        new.hand_over(&task.path()?.join("work"))
                     })
                     .await
                     .map_err(io::Error::other)??;
                 }
+                let (_work, at) = self.opened_work()?;
                 if let Some(pin) = &given.pinned {
                     let base = pin
                         .checkout
@@ -803,7 +875,7 @@ impl Folder {
                         return Err(SetUp::Git("different checkout".into()));
                     }
                     if head != base {
-                        let seal = Seal::of(&self.node, &self.work)?;
+                        let seal = Seal::of(&self.node, &at)?;
                         git(
                             &seal,
                             &self.log,
@@ -813,14 +885,15 @@ impl Folder {
                         .await?;
                     }
                 }
-                exclude(&self.work, "/large/")?;
+                exclude(&at, "/large/")?;
                 Some(checkout)
             }
         };
         Ok((continued, checkout))
     }
     pub fn revision(&self) -> Result<String, SetUp> {
-        seal::sha(&self.work.join(".git"), "HEAD").ok_or_else(|| SetUp::Git("reading HEAD".into()))
+        let (_work, at) = self.opened_work()?;
+        seal::sha(&at.join(".git"), "HEAD").ok_or_else(|| SetUp::Git("reading HEAD".into()))
     }
     pub async fn prepare(
         &self,
@@ -833,12 +906,13 @@ impl Folder {
     ) -> Result<Prepared, SetUp> {
         // A resumed engine session replays the receipt of the step that wrote RESULT.md and need not write it
         // again, so only a new run starts without one.
+        let (_work, at) = self.opened_work()?;
         let resumed = continued && given.engine.as_ref().is_some_and(|engine| engine.resume);
         if !resumed {
-            let _ = disk::present(fs::remove_file(self.work.join("RESULT.md")))?;
+            let _ = disk::present(fs::remove_file(at.join("RESULT.md")))?;
         }
         let node = checkout.is_some().then_some(self.node.as_path());
-        write_after(&self.work, &given.after, node, &self.log)?;
+        write_after(&at, &given.after, node, &self.log)?;
         let mut brief = given
             .worker
             .as_ref()
@@ -848,7 +922,7 @@ impl Folder {
             if given.worker.is_none()
                 && let Some(skills) = &given.skills
             {
-                brief.push_str(&skills::render(&self.work, tool, skills, node)?);
+                brief.push_str(&skills::render(&at, tool, skills, node)?);
             }
             brief.push_str(&secrets::brief_note(&given.secrets));
             brief.push_str(&fetch::brief_note(
@@ -861,7 +935,7 @@ impl Folder {
             brief.push_str(&answers.brief_note());
         }
         if let Some(checkout) = &mut checkout {
-            checkout.excludes = Dir::open(&self.work, ".git/info")?
+            checkout.excludes = Dir::open(&at, ".git/info")?
                 .read("exclude")?
                 .unwrap_or_default();
         }
@@ -905,7 +979,8 @@ async fn while_room(
 impl Checkout {
     /// An error when it cannot be told, so that no caller takes that for another branch and removes the folder.
     fn on_branch(&self) -> Result<bool, SetUp> {
-        seal::on_branch(&self.work.join(".git"), &self.branch)
+        let (_work, at) = work_in(&self.task)?;
+        seal::on_branch(&at.join(".git"), &self.branch)
             .ok_or_else(|| SetUp::Git("reading the branch of the checkout".into()))
     }
 
@@ -950,25 +1025,30 @@ impl Checkout {
         Ok(())
     }
 
-    async fn follows(&self, log: &File) -> Result<bool, SetUp> {
-        let seal = sealed(&self.node, &self.work, &self.repo, log).await?;
+    /// Brings the checkout `work` to origin's branch. No when git refuses, or stopped halfway.
+    async fn follows(&self, work: &Dir, log: &File) -> Result<bool, SetUp> {
+        let at = work.path()?;
+        let seal = sealed(&self.node, &at, &self.repo, log).await?;
         git(&seal, log, "fetch", &["origin"]).await?;
         let remote = format!("refs/remotes/origin/{}", self.branch);
-        seal.land_fetch(&self.work)
+        seal.land_fetch(&at)
             .map_err(|e| step("landing the fetch", e))?;
         if seal::sha(&seal.git_dir(), &remote).is_none() {
             return Ok(true);
         }
+        let filters = required_filters(&seal).await?;
         // Git opens the `.gitattributes` files of the work tree, and one that is a pipe holds it for good.
-        match time::timeout(PUSH_LIMIT, merge_into(&seal, &self.work, log, &remote)).await {
+        match time::timeout(PUSH_LIMIT, merge_into(&seal, work, log, &filters, &remote)).await {
             Ok(Ok(())) => {}
-            Ok(Err(_)) => return Ok(false),
+            Ok(Err(SetUp::Git(_))) => return Ok(false),
+            // Git did not start, for example because its write limit could not be set.
+            Ok(Err(e)) => return Err(e),
             Err(_) => {
                 note(log, "git merge did not end; it is given up");
                 return Ok(false);
             }
         }
-        seal.land_branch(&self.work)
+        seal.land_branch(&at)
             .map_err(|e| step("landing the merge", e))?;
         Ok(true)
     }
@@ -980,7 +1060,9 @@ impl Checkout {
         secrets: &[Handed],
         may: impl AsyncFnOnce(&str) -> bool,
     ) -> Option<Leak> {
-        let seal = sealed(&self.node, &self.work, &self.repo, log)
+        // Opened anew for each push: a tool may put a folder of its own here, but a link is not followed.
+        let (_work, at) = work_in(&self.task).map_err(|e| note(log, e)).ok()?;
+        let seal = sealed(&self.node, &at, &self.repo, log)
             .await
             .map_err(|e| note(log, e))
             .ok()?;
@@ -1019,7 +1101,7 @@ impl Checkout {
             note(log, e);
             return None;
         }
-        if let Err(e) = seal.land_ref(&self.work, &format!("refs/remotes/origin/{}", self.branch)) {
+        if let Err(e) = seal.land_ref(&at, &format!("refs/remotes/origin/{}", self.branch)) {
             note(log, e);
         }
         None
@@ -1046,8 +1128,9 @@ impl Checkout {
     }
 
     pub fn pushed(&self) -> Option<String> {
+        let (_work, at) = work_in(&self.task).ok()?;
         seal::sha(
-            &self.work.join(".git"),
+            &at.join(".git"),
             &format!("refs/remotes/origin/{}", self.branch),
         )
     }
@@ -1289,16 +1372,80 @@ fn submodule_git(root: &Dir, at: &Path, folder: &Dir) -> io::Result<Option<Dir>>
     root.below(path)
 }
 
-async fn merge_into(seal: &Seal, work: &Path, log: &File, rev: &str) -> Result<(), SetUp> {
-    let work = fs::canonicalize(work)?;
-    let spawned = command(seal)
-        .arg("--work-tree")
-        .arg(work)
+/// Settings that make git stop when a filter program the person set up for it fails. Without them git leaves the file as
+/// the repository holds it and says that all is well.
+async fn required_filters(seal: &Seal) -> Result<Vec<OsString>, SetUp> {
+    let set = git_bytes(command(seal).args(["config", "--list", "-z"]))
+        .await
+        .ok_or_else(|| SetUp::Git("config".into()))?;
+    let mut programs = BTreeMap::new();
+    for entry in set.split(|byte| *byte == 0) {
+        let end = entry.iter().position(|byte| *byte == b'\n');
+        let (key, value) = entry.split_at(end.unwrap_or(entry.len()));
+        // A filter without a program that writes files is left alone: git would fail for want of one.
+        if let Some(key) = key.strip_prefix(b"filter.")
+            && let Some(name) = [&b".smudge"[..], b".process"]
+                .iter()
+                .find_map(|end| key.strip_suffix(*end))
+        {
+            programs.insert((name, key), value.len() > 1);
+        }
+    }
+    let names: BTreeSet<&[u8]> = programs
+        .into_iter()
+        .filter_map(|((name, _), set)| set.then_some(name))
+        .collect();
+    let settings = names.into_iter().map(|name| {
+        // Git would take the first `=` for the end of the setting's name.
+        if name.contains(&b'=') {
+            let name = OsStr::from_bytes(name);
+            return Err(io::Error::other(format!(
+                "the name of the git filter {name:?} holds an equals sign"
+            ))
+            .into());
+        }
+        Ok(OsStr::from_bytes(&[&b"filter."[..], name, b".required=true"].concat()).to_owned())
+    });
+    settings.collect()
+}
+
+/// Lets git write only into the work folder, its own folder and the log, and hands it the opened work folder. Git turns
+/// the folder's path into a name and goes there by that name, so a folder swapped just then could still lead it astray.
+/// Only the merge needs this. The fetch does not touch the work folder, and it may start a program that writes elsewhere.
+/// A machine without Landlock has no such limit, and neither has macOS.
+fn hold(git: &mut Command, seal: &Seal, work: &Dir, log: &File) -> io::Result<()> {
+    let log = PathBuf::from(format!("/proc/self/fd/{}", log.as_raw_fd()));
+    let limit = lina_core::wire::landlock::ruleset(&[&work.path()?, seal.dir(), &log])?;
+    let folder = work.0.as_raw_fd();
+    // SAFETY: only system calls without allocation between fork and exec. The folder is open until git was started.
+    unsafe {
+        git.pre_exec(move || {
+            rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(folder), rustix::io::FdFlags::empty())?;
+            limit.as_ref().map_or(Ok(()), |limit| limit.restrict())
+        });
+    }
+    Ok(())
+}
+
+async fn merge_into(
+    seal: &Seal,
+    work: &Dir,
+    log: &File,
+    filters: &[OsString],
+    rev: &str,
+) -> Result<(), SetUp> {
+    let mut git = command(seal);
+    for filter in filters {
+        git.arg("-c").arg(filter);
+    }
+    // A stash would lie in the seal, which goes after this.
+    git.args(["-c", "merge.autoStash=false", "--work-tree"])
+        .arg(work.path()?)
         .args(["merge", "--ff-only", rev])
         .stdout(log.try_clone()?)
-        .stderr(log.try_clone()?)
-        .spawn();
-    wait_git_logged(spawned, "merge").await
+        .stderr(log.try_clone()?);
+    hold(&mut git, seal, work, log)?;
+    wait_git_logged(git.spawn(), "merge").await
 }
 
 #[cfg(test)]

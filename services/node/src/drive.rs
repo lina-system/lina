@@ -40,7 +40,7 @@ use uuid::Uuid;
 use crate::answers::{self, Answers};
 use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
-use crate::folder::{Checkout, Dir, Folder, SetUp, note, written};
+use crate::folder::{Checkout, Dir, Folder, KEPT, SetUp, note, written};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
 use crate::measure::Samples;
 use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
@@ -1319,11 +1319,21 @@ async fn start(
         fs::create_dir_all(&run_home)?;
         seed_home(&run_home, tool, routed.as_ref())?;
         let (cmd_bin, bin_mount) = slot::container_binary(&binary);
+        // The tool gets the task's folder, but not the old files in it. The folder for them is made and covered in every
+        // run, so that no tool makes it.
+        folder.kept()?;
+        let nothing = run_temp.root.join("nothing");
+        fs::create_dir_all(&nothing)?;
         let mut mounts = vec![
             SlotMount {
                 source: task_root.clone(),
-                target: task_root,
+                target: task_root.clone(),
                 readonly: false,
+            },
+            SlotMount {
+                source: slot::absolute_mount_path(&nothing),
+                target: task_root.join(KEPT),
+                readonly: true,
             },
             SlotMount {
                 source: run_tmp.clone(),
