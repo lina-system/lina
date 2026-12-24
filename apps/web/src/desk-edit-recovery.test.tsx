@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
+import { SyntheticVersions } from "./data/synthetic-desk-versions";
 import { SyntheticSource } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { App } from "./app";
@@ -135,4 +136,64 @@ test("the editor numbers every line and counts the lines and bytes that a save w
   fireEvent.click(panel.getByRole("button", button("저장")));
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect((save.mock.calls[0][1] as Blob).size).toBe(7);
+});
+
+test.each([["desktop", true, 0], ["phone", false, 0], ["desktop", true, 412], ["desktop", true, 500]] as const)("a save under way holds the edit after a return, and its answer reaches the screen (%s, %s, refused with %i)", async (_, wide, status) => {
+  const { source, save, app, file, visitGoal } = await editing(wide), real = save.getMockImplementation() ?? SyntheticVersions.prototype.save.bind(source.deskVersions), [{ commit }] = await head(source);
+  let answer = () => {};
+  const asked = new Promise<void>((done) => { answer = done; });
+  save.mockImplementationOnce(async (...args) => { await asked; return status ? { ok: false, status, detail: null } : real(...args); });
+  fireEvent.click((await file()).getByRole("button", button("저장")));
+  await visitGoal();
+  if (status === 412) await real(take, new Blob(["their line"]), { kind: "edit", etag: commit });
+  await go(address);
+  const field = await (await file()).findByRole("textbox") as HTMLTextAreaElement;
+  await waitFor(() => expect(field.disabled).toBe(true));
+  await act(async () => answer());
+  const panel = await file();
+  if (status === 0) {
+    await app.findByRole("button", button("v4 현재"));
+    expect((await file()).queryByRole("textbox")).toBeNull();
+    await (await file()).findAllByText("my own line");
+  } else if (status === 412) {
+    await panel.findByText("their line");
+    expect(panel.getByLabelText<HTMLTextAreaElement>("내 초안").value).toBe("my own line");
+  } else {
+    await panel.findByText("저장하지 못함", { exact: false });
+    expect(panel.getByLabelText<HTMLTextAreaElement>("텍스트 편집").value).toBe("my own line");
+    fireEvent.click(panel.getByRole("button", button("저장")));
+    await app.findByRole("button", button("v4 현재"));
+  }
+  expect(hasUnsavedEdit(source)).toBe(status === 412);
+});
+
+test("an Edit press whose text arrives after a visit does not undo what was typed since", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), opened = await source.deskFile(take.repo, take.path);
+  if (!opened.ok || !opened.etag || opened.kind !== "bytes") throw new Error("no file");
+  let late = () => {};
+  const slow = Object.assign(new Blob(["slow"]), { arrayBuffer: () => new Promise<ArrayBuffer>((done) => { late = () => done(new TextEncoder().encode("slow").buffer as ArrayBuffer); }) });
+  const show = (blob: Blob) => render(<VersionPanel {...take} file={{ ...opened, blob }} etag={opened.etag!} source={source} api={source.deskVersions!} onChanged={vi.fn()} />);
+  fireEvent.click(show(slow).getByRole("button", button("편집")));
+  await waitFor(() => expect(late.length).toBe(0));
+  await act(async () => cleanup());
+  const panel = show(opened.blob);
+  fireEvent.click(panel.getByRole("button", button("편집")));
+  fireEvent.input(await panel.findByLabelText("텍스트 편집"), { target: { value: "typed later" } });
+  await act(async () => late());
+  expect(hasUnsavedEdit(source)).toBe(true);
+  await act(async () => cleanup());
+  expect(((await show(opened.blob).findByLabelText("텍스트 편집")) as HTMLTextAreaElement).value).toBe("typed later");
+});
+
+test("a text with CRLF line ends is unchanged once the typing is undone", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), opened = await source.deskFile(take.repo, take.path);
+  if (!opened.ok || !opened.etag || opened.kind !== "bytes") throw new Error("no file");
+  const panel = render(<VersionPanel {...take} file={{ ...opened, blob: new Blob(["a\r\nb\r\n"]) }} etag={opened.etag} source={source} api={source.deskVersions!} onChanged={vi.fn()} />);
+  fireEvent.click(panel.getByRole("button", button("편집")));
+  const field = await panel.findByLabelText("텍스트 편집");
+  fireEvent.input(field, { target: { value: "a\nb\nc" } });
+  expect(hasUnsavedEdit(source)).toBe(true);
+  fireEvent.input(field, { target: { value: "a\nb\n" } });
+  expect(hasUnsavedEdit(source)).toBe(false);
+  expect((panel.getByRole("button", button("저장")) as HTMLButtonElement).disabled).toBe(true);
 });

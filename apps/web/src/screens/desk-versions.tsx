@@ -31,7 +31,11 @@ function leftOpen(source: Source) {
 }
 /** An answer still under way keeps the old map, so it cannot bring an edit back for the next person. */
 export const clearFileEdits = (source: Source) => { LEFT.delete(source); };
-const isChanged = ({ draft }: Extract<Panel, { kind: "editing" }>) => draft.kind === "upload" || draft.original !== draft.value;
+/** A save or a restore under way, by what was open when it was sent, so that a panel opened again meanwhile waits for the same answer. */
+const SENT = new WeakMap<Panel, Promise<WriteResult<unknown>>>();
+/** A text field knows only LF, so line ends alone are no change. */
+const lines = (text: string) => text.replace(/\r\n/g, "\n");
+const isChanged = ({ draft }: Extract<Panel, { kind: "editing" }>) => draft.kind === "upload" || lines(draft.original) !== lines(draft.value);
 export const hasUnsavedEdit = (source: Source) => [...(LEFT.get(source)?.values() ?? [])].some((panel) => panel.kind === "editing" && isChanged(panel));
 
 /** A file is a draft while any result saved to it is one, and final once every one is. */
@@ -159,10 +163,13 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     })).then((steps) => { if (live) setChanges(new Map(steps.flat())); });
     return () => { live = false; };
   }, [api, repo, path, versions, counted]);
+  const here = useRef(true);
+  useEffect(() => () => { here.current = false; }, []);
   function show(next: Panel) { setPanel(next); setError(""); }
   async function edit() {
     setBusy(true);
     const value = await readContent(file, true);
+    if (!here.current) return;
     setBusy(false);
     if (typeof value !== "string") setError(W.readFailed());
     else show({ kind: "editing", etag, draft: { kind: "text", value, original: value } });
@@ -177,14 +184,21 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     else show({ ...editing, conflict: { kind: "unread" } });
   }
   async function write(request: () => Promise<WriteResult<unknown>>, stale: string = V.reopen) {
-    const sent = left.get(key);
+    const sent = left.get(key), answer = request();
+    if (sent) SENT.set(sent, answer);
+    return answered(answer, sent, stale);
+  }
+  async function answered(answer: Promise<WriteResult<unknown>>, sent: Panel | undefined, stale: string = V.reopen) {
     setBusy(true);
     setError("");
-    const result = await request();
+    const result = await answer;
+    if (sent) SENT.delete(sent);
     if (result.ok) {
-      if (left.get(key) === sent) show({ kind: "closed" });
+      if (left.get(key) === sent) left.delete(key);
+      if (!left.has(key)) show({ kind: "closed" });
       onChanged();
-    } else if (result.status === 412 || result.status === 409) {
+    } else if (!here.current) return;
+    else if (result.status === 412 || result.status === 409) {
       if (panel.kind === "editing") return compare(panel);
       show({ kind: "closed" });
       onChanged(stale);
@@ -206,7 +220,9 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   }
   // The file moved on while the edit was away: both texts show before anything can be saved.
   useEffect(() => {
-    if (panel.kind === "editing" && (panel.conflict?.kind === "latest" ? panel.conflict.etag : panel.etag) !== etag) void compare(panel, file);
+    const answer = SENT.get(panel);
+    if (answer) void answered(answer, panel);
+    else if (panel.kind === "editing" && (panel.conflict?.kind === "latest" ? panel.conflict.etag : panel.etag) !== etag) void compare(panel, file);
   }, []);
   const close = () => show({ kind: "closed" });
   // The API lists the newest first; a version's number counts from the oldest.
@@ -273,10 +289,10 @@ function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
   cancel: () => void; retry: () => void; save: (content: Blob, tag: string) => void;
 }) {
   const { draft, conflict } = panel, field = useRef<HTMLTextAreaElement>(null), id = useId();
-  const lines = draft.kind === "text" ? draft.value.split(/\r?\n/) : [];
+  const rows = draft.kind === "text" ? draft.value.split(/\r?\n/) : [];
   // The bar's Edit button leaves with the bar's actions, so the field takes the focus from it.
   useLayoutEffect(() => { if (focused) field.current?.focus({ preventScroll: true }); }, []);
-  const unchanged = draft.kind === "text" && draft.original === draft.value;
+  const unchanged = !isChanged(panel);
   const submit = () => {
     const value = draft.kind === "upload" ? draft.value : textBlob(draft);
     save(value, conflict?.kind === "latest" ? conflict.etag : panel.etag);
@@ -289,9 +305,9 @@ function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
         : <LatestFile name={name} blob={conflict.content} />}
     </div>}
     {draft.kind === "text" ? <div class="version-draft">
-      <label for={id}>{conflict ? V.mine : V.edit}</label><span data-testid="draft-size">{V.draftSize(lines.length, sizeLabel(textBlob(draft).size))}</span>
+      <label for={id}>{conflict ? V.mine : V.edit}</label><span data-testid="draft-size">{V.draftSize(rows.length, sizeLabel(textBlob(draft).size))}</span>
       {/* The same text under the field gives each line its number, also where a line wraps, and the box its height. */}
-      <div class="version-field"><ol aria-hidden="true">{lines.map((line, index) => <li key={index}>{line}</li>)}</ol>
+      <div class="version-field"><ol aria-hidden="true">{rows.map((line, index) => <li key={index}>{line}</li>)}</ol>
         <textarea id={id} ref={field} disabled={busy} spellcheck={false} value={draft.value} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></div>
     </div> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
     <div class="file-actions">

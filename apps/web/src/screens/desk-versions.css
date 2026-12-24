@@ -28,7 +28,7 @@
 .version-field:has(> textarea:focus-visible) { outline: var(--ring-width) solid var(--ring); outline-offset: -1px; }
 /* A phone keeps the body size: a smaller field makes its browser zoom in. */
 .is-framed .version-field > * { font-size: var(--t-sub); }
-.version-field > ol { counter-reset: line; list-style: none; background: linear-gradient(var(--bg-2), var(--bg-2)) left / 40px 100% no-repeat; }
+.version-field > ol { counter-reset: line; list-style: none; background: linear-gradient(var(--separator), var(--separator)) 40px 0 / var(--line) 100% no-repeat, linear-gradient(var(--bg-2), var(--bg-2)) left / 40px 100% no-repeat; }
 .version-field li { min-height: 28px; color: transparent; counter-increment: line; }
 .version-field li::before { content: counter(line); position: absolute; left: 0; width: 40px; color: var(--label-2); font-size: var(--t-meta); text-align: center; }
 /* A compare, line by line: what the newer version added on a tint, what it removed struck through. */
