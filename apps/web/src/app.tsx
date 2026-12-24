@@ -416,7 +416,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); actions.forget(); settingsEdits.forget(); };
   const signIn = (token: string) => {
-    if (!samePerson(token, kept)) clearDrafts();
+    if (!samePerson(token, kept)) { clearDrafts(); host.badge?.(0); }
     // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
     if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
       setKept(null);
@@ -440,7 +440,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     if (kept === null) { store.signOut(); clearDrafts(); }
   }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
-  useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
+  useEffect(() => { if (entry && readToken() === null) push.signedOut(); else if (!entry && push.state === "unknown") void push.start(); }, [entry, kept, push]);
   const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]);
   useEffect(() => { if (entry) outgoing.clear(); else void outgoing.update(); }, [outgoing, entry, store.version, store.outgoingChanges]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;

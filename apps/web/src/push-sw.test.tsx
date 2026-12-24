@@ -12,8 +12,8 @@ import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./dat
 import { foldReason } from "../../client/src/model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
 import { writeToken } from "../../client/src/data/token";
-import { base64UrlBytes, browserPushHost, Outgoing, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
-import { openProfile } from "./test/helpers";
+import { base64UrlBytes, browserPushHost, Outgoing, Push, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
+import { openApp, openGate, openProfile, settle, signedIn } from "./test/helpers";
 import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
 import { approvalOf } from "./fixtures/approvals";
@@ -504,6 +504,110 @@ describe("push notifications and bell notices", () => {
     fireEvent.click(vMany.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(vMany)).getByTestId("bell"));
     await waitFor(() => expect(linesM()[0]).toBe("비밀 정보 변경 · 배포 토큰"));
+  });
+});
+
+describe("push and the sign-in: the browser holds one subscription and one icon for all its windows (lina#177)", () => {
+  afterEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
+  const json = (body: object, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const hostOf = (manager: PushManagerLike, badge: PushHost["badge"] = null): PushHost => ({
+    ios: false, standalone: () => true, permission: () => "granted", requestPermission: async () => "granted", manager: async () => manager, close() {}, onOpen: () => () => {}, badge,
+  });
+  const as = (token: string, fetch: typeof globalThis.fetch) => { writeToken(token); const source = new HttpSource("web", { fetch }); source.signInAs(token); return source; };
+  const pushCore = (saves: Record<string, () => Promise<Response>>): typeof globalThis.fetch => async (url, init) =>
+    String(url).endsWith("/push/key") ? json({ version: 1, enabled: true, publicKey: SYNTHETIC_PUSH_KEY }) : saves[new Headers(init?.headers).get("X-Lina-Token")!]();
+  const saved = async () => json({ ok: true, id: "0", created: true });
+
+  test("forgetting the device ends its notifications, and the same token entered again finds them off", async () => {
+    const scene = new SyntheticSource(), manager = scene.pushManager;
+    await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
+    const view = await openApp("#/talk/ag-1", { source: signedIn(scene) as never, pushHost: hostOf(manager) });
+    await waitFor(() => expect(scene.push.subscriptions.size).toBe(1));
+    await go("#/settings/devices");
+    fireEvent.click(await view.findByTestId("forget-device"));
+    const entry = await view.findByTestId("token-entry");
+    await waitFor(async () => expect(await manager.getSubscription()).toBeNull());
+    fireEvent.input(entry.querySelector("input")!, { target: { value: "token-a" } });
+    await act(async () => { fireEvent.submit(entry); });
+    await go("#/settings/alerts");
+    await waitFor(() => expect(view.getByTestId("push-row").dataset.state).toBe("ready"));
+  });
+
+  test("a save refused after another window signed in leaves that sign-in's subscription", async () => {
+    const manager = new SyntheticPushManager(), gate = openGate();
+    const fetch = pushCore({ "token-a": async () => { await gate.promise; return json({ error: { code: "unauthorized" } }, 401); }, "token-b": saved });
+    const first = new Push(as("token-a", fetch), hostOf(manager), () => {});
+    await first.start();
+    const turning = first.turnOn();
+    await settle();
+    const second = new Push(as("token-b", fetch), hostOf(manager), () => {});
+    await second.start();
+    const held = await manager.getSubscription();
+    expect([second.state, held === null]).toEqual(["on", false]);
+    gate.open();
+    await turning;
+    expect(await manager.getSubscription()).toBe(held);
+  });
+
+  test("a save answered after the device was forgotten leaves no subscription behind", async () => {
+    const manager = new SyntheticPushManager(), gate = openGate();
+    const push = new Push(as("token-a", pushCore({ "token-a": async () => { await gate.promise; return saved(); } })), hostOf(manager), () => {});
+    await push.start();
+    const turning = push.turnOn();
+    await settle();
+    window.localStorage.clear();
+    push.signedOut();
+    gate.open();
+    await turning;
+    await settle();
+    expect([await manager.getSubscription(), push.state]).toEqual([null, "unknown"]);
+  });
+
+  test("a start answered after the device was forgotten does not show notifications as on", async () => {
+    const manager = new SyntheticPushManager(), gate = openGate();
+    await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
+    const push = new Push(as("token-a", pushCore({ "token-a": async () => { await gate.promise; return saved(); } })), hostOf(manager), () => {});
+    const starting = push.start();
+    await settle();
+    window.localStorage.clear();
+    push.signedOut();
+    gate.open();
+    await starting;
+    expect([await manager.getSubscription(), push.state]).toEqual([null, "unknown"]);
+  });
+
+  test("turning notifications off late leaves the subscription of the sign-in stored since", async () => {
+    const manager = new SyntheticPushManager(), gate = openGate(), core = pushCore({ "token-a": saved, "token-b": saved });
+    await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
+    const push = new Push(as("token-a", async (url, init) => {
+      if (String(url).endsWith("/remove")) { await gate.promise; return json({ ok: true, removed: true }); }
+      return core(url, init);
+    }), hostOf(manager), () => {});
+    await push.start();
+    expect(push.state).toBe("on");
+    const turning = push.turnOff();
+    await settle();
+    await new Push(as("token-b", core), hostOf(manager), () => {}).start();
+    const held = await manager.getSubscription();
+    gate.open();
+    await turning;
+    expect([held === null, await manager.getSubscription() === held, push.state]).toEqual([false, true, "ready"]);
+  });
+
+  test("a different token takes the old number off the icon before its own is read", async () => {
+    const icon = { number: 0 }, scene = new SyntheticSource();
+    scene.outgoing.now = 3;
+    const view = await openApp("#/talk/ag-1", { source: signedIn(scene) as never, restart: () => {}, pushHost: hostOf(scene.pushManager, (count) => { icon.number = count; }) });
+    await waitFor(() => expect(icon.number).toBe(3));
+    await act(async () => {
+      writeToken("token-c");
+      window.dispatchEvent(new StorageEvent("storage", { key: "lina-app:token", newValue: "token-c" }));
+    });
+    const entry = await view.findByTestId("token-entry");
+    expect(icon.number).toBe(3);
+    fireEvent.input(entry.querySelector("input")!, { target: { value: "token-b" } });
+    await act(async () => { fireEvent.submit(entry); });
+    expect(icon.number).toBe(0);
   });
 });
 
