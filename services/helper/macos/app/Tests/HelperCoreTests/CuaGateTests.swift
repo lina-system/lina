@@ -503,8 +503,9 @@ final class CuaGateTests: XCTestCase {
     private static let ownWindow = "hands.excluded_app: this window belongs to LINA; only the owner can act in it"
     private static let unknownTarget = "hands.excluded_app: the target window could not be determined"
     private static let freeCode = "hands.excluded_app: this tool can reach any window and is not allowed"
+    private static let foregroundPoint = "hands.excluded_app: a point in the foreground can hit any window; name the element by element_token with its pid, or use delivery_mode background"
     private static let auditErrors = [ownWindow: "hands.excluded_app", unknownTarget: "hands.excluded_app: unresolved",
-                                      freeCode: "hands.excluded_app: free code"]
+                                      freeCode: "hands.excluded_app: free code", foregroundPoint: "hands.excluded_app: foreground point"]
 
     /// Sends one line through a gate of its own and returns the reply, what the daemon received, and the log.
     private func ask(_ line: String, front: pid_t? = 900, lease: CuaInputLease = CuaInputLease()) throws
@@ -620,6 +621,27 @@ final class CuaGateTests: XCTestCase {
         for steps in [batch(#"{"return":{}}"#), batch(#"{"click":{"role":"button","name":"Save"},"expect":{"text":"Saved"}}"#),
                       batch(#"{"get_window_state":{}}"#), #"{"pid":900,"steps":[{"click":{"element_token":"s00000001:1"}}],"observe":{}}"#] {
             try assertForwarded(call("run_steps", steps), front: 700)
+        }
+    }
+
+    /// The point can lie outside the named window, or under another one.
+    func testAPointInTheForegroundIsRefused() throws {
+        let point = #""pid":900,"window_id":90,"x":1,"y":1"#, foreground = #""delivery_mode":"foreground""#
+        for name in ["click", "double_click", "right_click", "scroll", "type_text", "press_key", "hotkey"] {
+            try assertRefused(call(name, "{\(point),\(foreground)}"), Self.foregroundPoint)
+        }
+        try assertRefused(call("drag", #"{"pid":900,"window_id":90,"from_x":1,"from_y":1,"to_x":2,"to_y":2,"delivery_mode":"Foreground"}"#), Self.foregroundPoint)
+        try assertRefused(call("click", "{\(point),\"dispatch\":\"foreground\"}"), Self.foregroundPoint)
+        for steps in ["{\"steps\":[{\"click\":{\(point),\(foreground)}}]}", "{\(foreground),\"steps\":[{\"click\":{\(point)}}]}",
+                      "{\"foreground_fallback\":true,\"steps\":[{\"click\":{\(point)}}]}"] {
+            try assertRefused(call("run_steps", steps), Self.foregroundPoint)
+        }
+        let token = #""pid":900,"element_token":"s00000001:1""#
+        for line in [call("click", "{\(point)}"), call("click", "{\(point),\"delivery_mode\":\"background\"}"), call("click", "{\(token),\(foreground)}"),
+                     call("run_steps", "{\(foreground),\"steps\":[{\"click\":{\(token)}},{\"click\":{\(point),\"delivery_mode\":\"background\"}}]}"),
+                     // A point of the page, which the driver sends to the tab and not to the screen.
+                     call("browser_click", "{\"target_id\":\"t\",\"tab_id\":\"1\",\"x\":1,\"y\":1,\(foreground)}")] {
+            try assertForwarded(line)
         }
     }
 

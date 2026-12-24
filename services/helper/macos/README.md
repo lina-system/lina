@@ -65,6 +65,7 @@ Under `operate`, the gate at `run/cua.sock` refuses input aimed at a window of L
 | Names a `pid` or `window_id`, at any depth | Every one is checked. One of LINA's, or one whose owner cannot be verified, refuses the whole call. |
 | Names none | The window in front is checked. A pointer call for the whole screen (`scope: "desktop"`) and an `element_token` without a `pid` are refused. |
 | Names an app or a window title instead | Refused, also beside a `pid`: only the driver knows which window it finds. |
+| Acts on a point with `delivery_mode: "foreground"` | Refused for the pointer tools, and for text and keys sent with `x` and `y`: the point can lie outside the named window, or under another one. The `error` names what still works: the element by `element_token` with its `pid`, or the background, which is also the default. An app without readable elements therefore takes no foreground clicks by coordinates. |
 | `run_steps` (old name `run_actions`) | Every step is checked by the rules above before the first one runs. One step that is refused, or that the gate does not understand, refuses the whole call. |
 | `run_script`, `replay_trajectory`, and a `page` action that runs code or changes a browser setting | Always refused. |
 | `clipboard_write`, `launch_app`, `browser_prepare` without a target, and reads | Not checked: they put no input into a window. |
@@ -75,7 +76,7 @@ This does not protect LINA's windows fully:
 
 - LINA's web app in a browser is not recognised (lina#654).
 - A window can change between the check and the input, also between two steps.
-- With `delivery_mode: "foreground"` the driver uses the real pointer, which acts on whatever is at that point of the screen. The gate checks the window that the call names, not the point.
+- A foreground click on an `element_token` with modifier keys can use the real pointer at the centre of the element (a middle click, or a list item). Another window over it would take the click.
 - A LINA build signed with another identifier is not recognised.
 
 It also refuses input to an app that is not signed, or whose signature does not verify, such as some self-built apps: the gate cannot tell who owns their windows.

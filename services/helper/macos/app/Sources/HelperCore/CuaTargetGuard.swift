@@ -25,7 +25,7 @@ struct WindowOwners: Sendable {
 
 /// Fixed sentences: the audit log writes them as they are, so they never quote the request.
 enum CuaTargetRefusal: Error {
-    case ownWindow, unknownTarget, freeCode
+    case ownWindow, unknownTarget, freeCode, foregroundPoint
 
     /// Not the lease's 75: trying again does not help.
     static let exitCode = 77
@@ -34,6 +34,7 @@ enum CuaTargetRefusal: Error {
         case .ownWindow: "hands.excluded_app: this window belongs to LINA; only the owner can act in it"
         case .unknownTarget: "hands.excluded_app: the target window could not be determined"
         case .freeCode: "hands.excluded_app: this tool can reach any window and is not allowed"
+        case .foregroundPoint: "hands.excluded_app: a point in the foreground can hit any window; name the element by element_token with its pid, or use delivery_mode background"
         }
     }
     var auditError: String {
@@ -41,6 +42,7 @@ enum CuaTargetRefusal: Error {
         case .ownWindow: "hands.excluded_app"
         case .unknownTarget: "hands.excluded_app: unresolved"
         case .freeCode: "hands.excluded_app: free code"
+        case .foregroundPoint: "hands.excluded_app: foreground point"
         }
     }
 }
@@ -134,7 +136,8 @@ struct CuaTargetGuard: Sendable {
     private static func has(_ fields: [String: JSONValue], _ key: String) -> Bool { fields[key] ?? .null != .null }
 
     /// Whether the input goes to the window in front. Throws when it goes somewhere this process cannot tell.
-    private static func needsFront(_ tool: String, _ args: [String: JSONValue], _ target: Named) throws -> Bool {
+    private static func needsFront(_ tool: String, _ args: [String: JSONValue], _ target: Named, batch: [String: JSONValue] = [:]) throws -> Bool {
+        try refuseForegroundPoint(tool, args, batch: batch)
         let desktop = args["scope"] == .string("desktop") || args["target"]?.object?["kind"] == .string("desktop")
         // The pointer acts on whatever window is at that point of the screen.
         if desktop, pointerTools.contains(tool) { throw CuaTargetRefusal.unknownTarget }
@@ -143,10 +146,23 @@ struct CuaTargetGuard: Sendable {
         return desktop || !target.any
     }
 
-    private static func stepsNeedFront(_ args: [String: JSONValue]) throws -> Bool {
-        guard case .array(let steps) = args["steps"] else { throw CuaTargetRefusal.unknownTarget }
+    /// Provisional: the driver clicks a point in the foreground without checking that it lies inside the named window,
+    /// and another window can lie over it. A step takes the mode of its batch when it has none of its own.
+    private static func refuseForegroundPoint(_ tool: String, _ args: [String: JSONValue], batch: [String: JSONValue]) throws {
+        // With a point, the keyboard tools click there first.
+        guard pointerTools.contains(tool) || ["type_text", "type_text_chars", "press_key", "hotkey"].contains(tool),
+              ["x", "y", "from_x", "from_y", "to_x", "to_y"].contains(where: { has(args, $0) }) else { return }
+        let fallback = ![.null, .bool(false)].contains(batch["foreground_fallback"] ?? .null)
+        let mode = args["delivery_mode"] ?? args["dispatch"]
+            ?? (has(batch, "delivery_mode") ? batch["delivery_mode"] : fallback ? .string("foreground") : nil)
+        // Without a mode the driver stays in the background.
+        if mode?.string?.lowercased() == "foreground" { throw CuaTargetRefusal.foregroundPoint }
+    }
+
+    private static func stepsNeedFront(_ batch: [String: JSONValue]) throws -> Bool {
+        guard case .array(let steps) = batch["steps"] else { throw CuaTargetRefusal.unknownTarget }
         // A step without a target takes the one named last before it, by a check too.
-        var last = try named(args), front = false
+        var last = try named(batch), front = false
         for step in steps {
             guard let step = step.object else { throw CuaTargetRefusal.unknownTarget }
             if let check = step["wait_for"], check != .null { last = try named(inCheck: check) ?? last }
@@ -157,7 +173,7 @@ struct CuaTargetGuard: Sendable {
                 if ["role", "name", "label", "nth"].contains(where: { has(args, $0) }), !last.process {
                     throw CuaTargetRefusal.unknownTarget
                 }
-                if try needsFront(tool, args, last) { front = true }
+                if try needsFront(tool, args, last, batch: batch) { front = true }
             }
             let expected: [JSONValue] = switch step["expect"] ?? .null {
             case .null: []
