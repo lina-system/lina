@@ -340,7 +340,7 @@ async fn talk_turn_records_receipts_survives_restart_keeps_rule_words_and_hides_
 
 /// Reads of one named record of a kind the scan makes none of, each asked for a record nothing has, and the refusal it
 /// answers. None of them is keyed by an inner note.
-const NO_RECORD: [(&str, &str, u16); 12] = [
+const NO_RECORD: [(&str, &str, u16); 11] = [
     ("/goals/shell-runs/{id}", "/goals/shell-runs/{nil}", 404),
     ("/reports/{id}", "/reports/rep_0000000000ff", 404),
     (
@@ -357,7 +357,6 @@ const NO_RECORD: [(&str, &str, u16); 12] = [
     ("/forge/pulls/{id}", "/forge/pulls/{nil}", 404),
     ("/oauth/flows/{flow_id}", "/oauth/flows/{nil}", 404),
     ("/decisions/{id}", "/decisions/99999999", 404),
-    ("/scenarios/{id}", "/scenarios/none", 404),
     (
         "/nodes/{name}/sign-in/{ask}/prompt",
         "/nodes/box/sign-in/{nil}/prompt",
@@ -481,6 +480,10 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
         (
             "/goals/items/{item_id}/talk",
             format!("/goals/items/{goal}/talk"),
+        ),
+        (
+            "/scenarios/{id}",
+            "/scenarios/compare-contract-revisions".to_owned(),
         ),
         ("/settings/history/{rev}", "/settings/history/r1".to_owned()),
     ]);
