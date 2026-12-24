@@ -1127,9 +1127,9 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
     const STANDS: &str = "Recount the pantry jars every week.";
     const TITLE: &str = "Pantry shelf QX88214";
     const REFINED: &str = "Check QX88214 twice a month.";
-    const PARTIAL: &str = "Pantry shelf QX88214 by hand";
+    const PARTIAL: &str = "Pantry shelf by hand, QX88214";
     const LEFT: &str = "Pantry jars are counted by hand.";
-    let c = TurnCtx::with_env(
+    let mut c = TurnCtx::with_env(
         "learned_forget_quote",
         &[],
         |_| Vec::new(),
@@ -1311,6 +1311,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         )
         .await;
     assert_eq!(holding, 0, "a finding still holds the forgotten words");
+    start_again(&mut c);
     c.stand_in.next(&[
         tool_call("q_again", "search", json!({"query": "Pantry"})),
         tool_call("q_code", "search", json!({"query": "QX88214"})),
@@ -1741,6 +1742,14 @@ async fn read(c: &TurnCtx, turn: u64, calls: &[(&str, &str, Value)]) -> Vec<Stri
     results
 }
 
+/// Starts the core again. A search leaves out what its conversation was already shown, and a new core has shown nothing.
+fn start_again(c: &mut TurnCtx) {
+    c.core.terminate();
+    let flags = ["--engine", c.stand_in.script.to_str().unwrap()];
+    let vars = [("LINA_LEARNED_FINDINGS", "on")];
+    c.core = Core::launch(&c.database, &c.magpie, &vars, &flags);
+}
+
 async fn forget_refs(c: &TurnCtx, turn: u64, refs: &[&str]) {
     let call = format!("q_forget_{turn}");
     c.stand_in.next(&[
@@ -1781,7 +1790,7 @@ fn open_version(finding: Uuid, version: i32) -> Value {
 #[tokio::test]
 async fn forgetting_a_message_or_a_channel_message_cleans_a_finding_that_does_not_cite_it() {
     const SHARED: &str = "Walk to the spare shelf, then to the cellar key.";
-    let c = TurnCtx::with_env(
+    let mut c = TurnCtx::with_env(
         "learned_uncited",
         &[],
         |_| Vec::new(),
@@ -1982,6 +1991,7 @@ async fn forgetting_a_message_or_a_channel_message_cleans_a_finding_that_does_no
         )
         .await;
     assert_eq!(goals, "Swept the floor. Swept the floor.");
+    start_again(&mut c);
     let again = read(
         &c,
         4,
