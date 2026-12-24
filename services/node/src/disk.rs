@@ -161,7 +161,9 @@ impl Lock {
         // Shared, so two contenders never mistake each other for the holder.
         match file.try_lock_shared() {
             Ok(()) => file.unlock().map(|()| None),
-            Err(TryLockError::WouldBlock) => io::read_to_string(file).map(Some),
+            Err(TryLockError::WouldBlock) => {
+                io::read_to_string(io::Read::take(file, 256)).map(Some)
+            }
             Err(TryLockError::Error(e)) => Err(e),
         }
     }
@@ -475,6 +477,7 @@ mod tests {
                 let expected = format!("lock contention: the {name} is held by {by} (pid {})", process::id());
                 assert_eq!([busy(), busy()], [expected.clone(), expected]);
             }
+            assert!(lock.hold(root, &"x".repeat(9000)).is_ok_and(|_held| busy().len() < 400), "a record is read without a limit");
             // Release and a crash both leave the last record behind, unlocked.
             assert!(lock.record(root).exists());
             let unrecorded = lock.open(root).unwrap();
