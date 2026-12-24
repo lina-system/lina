@@ -260,7 +260,7 @@ async fn an_empty_folder_where_the_backups_were_is_not_written_to() {
     let owner = OwnerStore::connect(t.db.owner_dsn().parse().unwrap(), 1)
         .await
         .unwrap();
-    backup::keep_withdrawals(&t.s, &owner, &mut Disk::default(), &mut None)
+    backup::keep_withdrawals(&t.s, &owner, &t.dir, &mut Disk::default(), &mut None)
         .await
         .unwrap();
     backup::pass(

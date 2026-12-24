@@ -77,8 +77,11 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
     let partial = folder.join(format!("{today}.partial"));
 
-    let keeps_withdrawals = match env::var_os("LINA_HOME").filter(|h| !h.is_empty()) {
-        Some(home) => source.set(&PathBuf::from(home), folder, &partial).await?,
+    let home = env::var_os("LINA_HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let keeps_withdrawals = match &home {
+        Some(home) => source.set(home, folder, &partial).await?,
         None => {
             empty(&partial)?;
             source.dump(&partial, None).await?;
@@ -99,9 +102,9 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     to_disk(&partial)?;
     publish(folder, &partial, today)?;
     prune(folder, today, keep)?;
-    if keeps_withdrawals {
+    if let Some(home) = home.filter(|_| keeps_withdrawals) {
         // The set does not know what was withdrawn while it was taken.
-        withdrawals::sync(&mut owner_store().await?, folder).await?;
+        withdrawals::sync(&mut owner_store().await?, folder, &home).await?;
     }
     Ok(())
 }
@@ -201,7 +204,7 @@ impl Source<'_> {
         let current = MIGRATIONS.last().is_some_and(|(v, ..)| *v == schema);
         if current {
             // First, because it also refuses a folder that holds another installation's backups.
-            withdrawals::sync(&mut owner_store().await?, folder).await?;
+            withdrawals::sync(&mut owner_store().await?, folder, home).await?;
         }
         let earlier = storage_set::earlier(folder)?;
         let mut before = None;

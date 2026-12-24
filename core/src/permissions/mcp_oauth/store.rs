@@ -65,6 +65,13 @@ pub struct GrantRecord {
     pub active: bool,
 }
 
+/// A grant that was signed out, with its generation since then. A later sign-in has a higher one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedOut {
+    pub grant: GrantId,
+    pub generation: u64,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct GrantIndex {
     entries: Vec<IndexEntry>,
@@ -301,12 +308,90 @@ impl GrantStore {
 
     /// Marks a grant inactive on disk so it cannot be reused after restart.
     pub fn revoke(&self, grant_id: GrantId) -> io::Result<bool> {
-        let Some(mut record) = self.get_by_id(grant_id)? else {
+        let Some(record) = self.get_by_id(grant_id)? else {
             return Ok(false);
         };
+        self.end(grant_id, record, 0)?;
+        Ok(true)
+    }
+
+    /// Every grant that is signed out, and which files could not be read: a damaged one hides no other.
+    pub(crate) fn signed_out(&self) -> (Vec<SignedOut>, Vec<String>) {
+        let (mut found, mut unread) = (Vec::new(), Vec::new());
+        // Only the kind of an error: its text can quote the file.
+        let mut failed = |path: &Path, e: &io::Error| {
+            unread.push(format!("{}: {}", path.display(), e.kind()));
+        };
+        let entries = match fs::read_dir(&self.grants_dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    failed(&self.grants_dir, &e);
+                }
+                return (found, unread);
+            }
+        };
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(e) => {
+                    failed(&self.grants_dir, &e);
+                    continue;
+                }
+            };
+            let Some(grant) = path
+                .file_name()
+                .and_then(|name| name.to_str()?.strip_suffix(".json")?.parse().ok())
+            else {
+                continue;
+            };
+            match self.get_by_id(grant) {
+                Ok(Some(record)) if !record.active => found.push(SignedOut {
+                    grant,
+                    generation: record.generation,
+                }),
+                Ok(_) => {}
+                Err(e) => failed(&path, &e),
+            }
+        }
+        found.sort_by_key(|one| one.grant);
+        unread.sort();
+        (found, unread)
+    }
+
+    /// Signs these grants out again in files from before that. One that was signed in once more since has a higher
+    /// generation and stays. Answers how many were signed in.
+    pub(crate) fn sign_out_again(&self, ended: &[SignedOut]) -> io::Result<u64> {
+        let mut count = 0;
+        for one in ended {
+            let record = match self.get_by_id(one.grant) {
+                // No server can use a grant it cannot read.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    eprintln!(
+                        "lina-core: a sign-in that was ended is damaged: {}",
+                        one.grant
+                    );
+                    continue;
+                }
+                read => read?,
+            };
+            if let Some(record) = record
+                && record.generation <= one.generation
+                && (record.active || record.generation < one.generation)
+            {
+                count += u64::from(record.active);
+                self.end(one.grant, record, one.generation)?;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Empties the grant. Its generation is then higher than before and at least `generation`, so the next sign-in is
+    /// above every earlier end of this grant.
+    fn end(&self, grant_id: GrantId, mut record: GrantRecord, generation: u64) -> io::Result<()> {
         record.active = false;
         record.client_secret = None;
-        record.generation = record.generation.saturating_add(1);
+        record.generation = record.generation.saturating_add(1).max(generation);
         record.tokens = TokenPair {
             access_token: String::new(),
             refresh_token: None,
@@ -314,8 +399,7 @@ impl GrantStore {
         };
         let payload = serde_json::to_vec_pretty(&record)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.atomic_write_0600(&self.grant_path(grant_id), &payload)?;
-        Ok(true)
+        self.atomic_write_0600(&self.grant_path(grant_id), &payload)
     }
 
     fn grant_path(&self, grant_id: GrantId) -> PathBuf {

@@ -1909,7 +1909,7 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
 }
 
 async fn storage_withdrawals(folder: &Path) -> Result<(), Error> {
-    let kept = withdrawals::sync(&mut owner_store().await?, folder).await?;
+    let kept = withdrawals::sync(&mut owner_store().await?, folder, &home()?).await?;
     println!(
         "{} forgotten and {} rooms left out, known through {}",
         kept.forgotten.len(),

@@ -63,7 +63,7 @@ Everything is in `~/lina-server`, which is also `LINA_HOME`:
 | `lina-core`, `lina-node`, `lina-telegram`, `lina-agent-runtime` | The binaries of the archive. |
 | `apps/` | The web app's build, which `lina-core` serves. |
 | `skills/`, `store/`, `licenses/` | The skills shipped with Larnax, the store's Compose file and first-start script, and the licence files. |
-| `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional and the core does not make it: run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on. |
+| `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional: the core makes it for the first correction of an area page, or run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on before that. One that is lost [is not made again](../core/storage.md#current-storage-layout). |
 
 The store's data is in the Docker volume `lina-server-pgdata`.
 
@@ -135,9 +135,11 @@ needs no app and no account:
 
    A damaged or missing file ends the restore with exit `1` and a line that names it, and the store stays closed. Choose
    another day of `storage list`, or put the file back and run the same command again.
-4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Then start
-   `lina-server` and open a conversation. [Renew](../core/nodes.md#removing-a-node-or-replacing-its-token) each node whose
-   token you replaced after the backup, and invite each node that joined after it.
+4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Check the owner
+   devices in `LINA_SERVE_FLAGS` and `LINA_APP_TOKEN` there too: a device you took off the line, or a token you changed after
+   the backup, is back. Then start `lina-server` and open a conversation.
+   [Renew](../core/nodes.md#removing-a-node-or-replacing-its-token) each node whose token you replaced after the backup, and
+   invite each node that joined after it.
 5. When the old server is gone for good, run `lina-core storage backup` once with the same folder and
    `LINA_HOME` set. Until then the new
    server leaves that folder alone and says so in a to-do, so a drill cannot replace the backups of a server in use.

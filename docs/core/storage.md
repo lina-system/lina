@@ -23,7 +23,7 @@ The same pointer and size rules apply to both backends. The built-in store ignor
 ## Current storage layout
 
 - **Forge (`--forge <git url with {repo}>`).** The Forge is the Git repositories the core keeps and the pull requests it holds on them: one repository per Desk area, `inbox` (unsorted Desk intake), and `brain` (Brain markdown knowledge). `lina-core` runs it with `git` and the database and needs no other service. [Pointers and transfers](#pointers-and-transfers) says which files are Git blobs and which are pointers. Direct edits and restores on Desk and Brain are taken only from the owner's devices ([README.md](README.md#owner-client-gate)). A file's version is its git blob id: Desk and Brain reads return it as `ETag`, and a direct edit replaces a file only while it is still the version its writer read ([README.md](README.md)). Core code that writes one file for a person or a tool uses the same check (`Git::replace`, `Git::read_version` in `core/src/forge.rs`).
-- **When a repository is made.** The core makes `inbox` with `git init --bare` as it starts, and a Desk area's repository on the first write into it (a save, a restore, a large file, or a run's files committed for a goal in that area). It does so only when `--forge` is on the core's own machine (a `file://` URL or an absolute path). On any other Forge a missing repository stays missing: the write answers `502 missing_repository`, naming the repository, and an administrator creates it on the Forge. A repository the Forge refuses to make answers the same. Reads never make a repository, and the Desk skips an area whose repository is absent. `brain` stays optional and the core never makes it: create it on the Forge to turn the Brain on.
+- **When a repository is made.** The core makes `inbox` with `git init --bare` as it starts, and a Desk area's repository on the first write into it (a save, a restore, a large file, or a run's files committed for a goal in that area). It does so only when `--forge` is on the core's own machine (a `file://` URL or an absolute path). On any other Forge a missing repository stays missing: the write answers `502 missing_repository`, naming the repository, and an administrator creates it on the Forge. A repository the Forge refuses to make answers the same. Reads never make a repository, and the Desk skips an area whose repository is absent. `brain` is optional. The core makes it, on its own machine only, for the first correction of an area page when the store has never indexed a Brain. To turn the Brain on before that, create it on the Forge. A Brain that the store has indexed and that is gone is not made again: a write to it fails with the same missing-repository error until you put the repository back, for example from a [backup](#lina-core-storage-backup). To start over with an empty one instead, create it yourself with `git init --bare`.
 - **Branches, pull requests, checks, and reviews (`core/src/forge/pulls.rs`).** A code task whose repository is an area repository of the Forge ends as a pull request. The node pushes the run's branch, `lina/<task id>`, or `lina/<task id>-<n>` for a run after the person took the task over ([goals.md](goals.md#a-runs-branch-on-the-persons-mac)), and reports the pushed commit when the run ends. A take-over cancels the run being checked, so no check or verdict of it lands while the person holds the branch. The core then opens the task's pull request from that branch into the task's base branch, or into the repository's default branch when the task names none. A branch has one pull request: a later run on the same branch moves its head, and a branch of another name opens another pull request and leaves the earlier one as it was. The core runs its check hooks on the pushed commit, in this order, and stops at the first that fails:
   - `pushed`: the branch on the Forge is at the commit the run reported.
   - `changes`: the commit holds at least one commit the base does not, and, for a task that names `paths`, changes no file outside them since it left the base. Renames are not detected, so a moved file is held to its old path and its new one.
@@ -192,7 +192,7 @@ External storage needs only per-key permissions. The design works without object
 
 [`storage restore`](#lina-core-storage-restore) puts one set into a clean cluster and folder and opens the store last, after its contents are checked and the withdrawals made since the backup are applied.
 
-**Withdrawals.** A backup cannot know what the person forgot, left out or revoked after it was taken. `withdrawals.json` beside the sets holds what a restore needs to repeat those requests: ids, digests, the names and paths of forgotten pages and the keys of rooms, never the text of anything or a token. Revoked means paired devices with their push addresses, Desk allowances, tool servers, approvals, writes outside a task's folder that you allowed on a card, removed [nodes](nodes.md#removing-a-node-or-replacing-its-token) and node tokens that a renewal replaced. An approval or an allowed write that was used after the backup counts as revoked, so the restored server asks again before it repeats the act. One you gave again after you took it back stays in force if the backup has it. Only its owner can read it, and only its owner can open the `.withdrawals.lock` beside it. A lock file that is there already keeps the rights it has: close it with `chmod 600`. The core updates it within seconds of a change while a target is set, and each backup with `LINA_HOME` updates it before it starts and after it ends. A backup without `LINA_HOME` does not write it. A target that is away at that moment gets them at the next look. A restore needs the file: without it, or with another installation's, it stops.
+**Withdrawals.** A backup cannot know what the person forgot, left out or revoked after it was taken. `withdrawals.json` beside the sets holds what a restore needs to repeat those requests: ids, digests, the names and paths of forgotten pages and the keys of rooms, never the text of anything or a token. Revoked means paired devices with their push addresses, Desk allowances, tool servers, sign-ins to tool servers that you ended, approvals, writes outside a task's folder that you allowed on a card, removed [nodes](nodes.md#removing-a-node-or-replacing-its-token) and node tokens that a renewal replaced. An approval or an allowed write that was used after the backup counts as revoked, so the restored server asks again before it repeats the act. One you gave again after you took it back stays in force if the backup has it, but one given just while the core writes the list can be listed as ended: then the restored server asks you once more. Of an ended sign-in the list keeps the id of its grant and a counter that each sign-in raises, so a later sign-in that the backup has stays. The restored server is signed out of the others, and you sign in again there. Only its owner can read it, and only its owner can open the `.withdrawals.lock` beside it. A lock file that is there already keeps the rights it has: close it with `chmod 600`. The core updates it within seconds of a change while a target is set, within about a minute for an ended sign-in, and each backup with `LINA_HOME` updates it before it starts and after it ends. A backup without `LINA_HOME` does not write it. A target that is away at that moment gets them at the next look. A restore needs the file: without it, or with another installation's, it stops.
 
 Forgetting removes the database references and the file's reachable Brain history (#95). The core must record the affected bucket and hashes before removing the references. It checks for remaining references in that bucket while protecting concurrent reuse. It keeps shared objects and immediately deletes each unreferenced object, skipping the seven-day wait. If enumeration or deletion fails, the request stays pending for retry. An already absent object needs no further deletion.
 
@@ -242,9 +242,9 @@ find it there if the backup stops.
 
 An earlier set of the same day stays when the new one lacks something it has: the `manifest.json`, a repository, an
 installation file or one of the person's, or a file the store names that was not lost before. This compares names, not
-contents, so a file or a repository that is still there but was changed for the worse does not count. The earlier set stays as
-`<UTC date>.1`, the next one as `.2`, and the backup prints that name and exits `0`. That happens also when you removed the
-file on purpose. Restore the set with that name in place of the date. It goes when a later set of that day has all of this
+contents, so a file or a repository that is still there but was changed for the worse, or that you made again empty, does
+not count. The earlier set stays as `<UTC date>.1`, the next one as `.2`, and the backup prints that name and exits `0`.
+That happens also when you removed the file on purpose. Restore the set with that name in place of the date. It goes when a later set of that day has all of this
 again, and otherwise after the same days as every set.
 
 Only the user who runs the command can open the day's folder, also when others can open `<folder>`: a dump holds the whole store without its row security. This needs a disk with Unix permissions. Use a folder that only you can write, because an account that can write there can read or replace a backup while it is made, and run commands as you. Backups made before lina#2602 keep the permissions they had. Close them with `chmod -R go-rwx <folder>/20??-??-??*`, which also follows a link with such a name.
@@ -266,8 +266,8 @@ runs in Docker also needs `--store-container <name>` among the flags of `lina-co
 
 ## `lina-core storage withdrawals`
 
-`lina-core storage withdrawals <folder>` updates `withdrawals.json` from the running store (`LINA_STORE_OWNER_DSN`). Run it
-before you give up a store that still answers and has no schedule.
+`lina-core storage withdrawals <folder>` updates `withdrawals.json` from the running store (`LINA_STORE_OWNER_DSN`) and the
+sign-ins in its `LINA_HOME`. Run it with both set before you give up a store that still answers and has no schedule.
 
 ## `lina-core storage restore`
 
@@ -284,7 +284,8 @@ repository that is already there, and a set with a missing or damaged payload or
    `<database>_restoring`, a name no reader opens, with the database's grants and the settings of the roles and the database;
 2. compares every table's row count and digest, and every role, grant and rule, with the manifest;
 3. restores the repositories and files beside their places and compares refs and SHA-256 sums;
-4. applies pending migrations and the withdrawals made since the backup, to the database and the Brain repository;
+4. applies pending migrations and the withdrawals made since the backup, to the database, the Brain repository and the
+   files of the sign-ins to tool servers;
 5. checks every reference as `storage check` does;
 6. gives the files and repositories their names, waits until they are on the disk, and renames the database last.
 
@@ -310,6 +311,9 @@ A node you removed after the backup is removed in the restored store. A node who
 still listed but not joined, also when it had joined again with the new token, because the backup does not know that token.
 Run `lina-core node renew <name>` and join it again. A node that first joined after the backup is not in the restored store:
 invite it. The runs that a removed or replaced node had in progress at the backup are queued again.
+
+What you only said goes back with the store. If you told LINA after the backup not to use an item of the vault any more, the
+restored server does not know it: say it again.
 
 The restored server is not held: routines and notices that came due since the backup can run again when it starts (#587).
 

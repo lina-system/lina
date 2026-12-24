@@ -4,21 +4,44 @@
 use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use chrono::{Days, NaiveDate};
+use lina_core::forge::{Author, BRAIN, Change, Forge as _, ForgeError, Git};
+use lina_core::memory::pages::{self, AreaPageError, IndexError};
+use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::storage_restore::{FILM, Rig, sha, today};
-use crate::{cli_err, cli_ok, read_json};
+use crate::storage_restore::{FILM, Rig, sha};
+use crate::{cli_err, cli_ok, read_json, store};
 
 /// Runs what waits for another process, for a minute at most.
 fn within_a_minute<T: Send + 'static>(wait: impl FnOnce() -> T + Send + 'static) -> T {
     let (done, end) = mpsc::channel();
     std::thread::spawn(move || done.send(wait()));
     end.recv_timeout(Duration::from_secs(60)).unwrap()
+}
+
+/// A program that ends with the test when the test fails, and with it what it started: they are a process group.
+struct Started(Child);
+
+impl Started {
+    fn new(command: &mut Command) -> Self {
+        Self(command.process_group(0).spawn().unwrap())
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        // Once it was waited for, its number can be another's.
+        if let Ok(None) = self.0.try_wait() {
+            let _ = kill_process_group(Pid::from_child(&self.0), Signal::KILL);
+            let _ = self.0.wait();
+        }
+    }
 }
 
 /// `storage backup` with a `pg_dump` that runs `first` before the real one, once the backup has its snapshot.
@@ -38,9 +61,9 @@ fn list(r: &Rig) -> String {
     cli_ok(&r.storage(&["storage", "list", r.backups().to_str().unwrap()]))
 }
 
-/// Makes the set of today the one of yesterday.
+/// Makes the newest set the one of the day before.
 fn a_day_passes(r: &Rig) -> PathBuf {
-    let day: NaiveDate = today().parse().unwrap();
+    let day: NaiveDate = r.day().parse().unwrap();
     let earlier = r.backups().join((day - Days::new(1)).to_string());
     fs::rename(r.set(), &earlier).unwrap();
     earlier
@@ -60,29 +83,35 @@ async fn a_backup_waits_for_the_one_that_is_writing_the_same_folder() {
         held.display(),
         go.display()
     );
-    let mut first = backup_with(&r, &hold).spawn().unwrap();
+    let mut first = Started::new(&mut backup_with(&r, &hold));
     within_a_minute(move || fs::read(held).unwrap());
 
-    let mut second = r.backup_command().stderr(Stdio::piped()).spawn().unwrap();
-    let mut said = BufReader::new(second.stderr.take().unwrap());
+    let mut second = Started::new(r.backup_command().stderr(Stdio::piped()));
+    let mut said = BufReader::new(second.0.stderr.take().unwrap());
     let (line, _said) = within_a_minute(move || {
         let mut line = String::new();
         said.read_line(&mut line).unwrap();
         (line, said)
     });
     within_a_minute(move || fs::write(go, "go\n").unwrap());
-    let (first, second) = (first.wait().unwrap(), second.wait().unwrap());
+    let (first, second) = (first.0.wait().unwrap(), second.0.wait().unwrap());
     ok! { line.contains("this one starts after it"), "{line}" };
     ok! { first.success() && second.success() };
+    // One set for the day, or one for each day when midnight came between the two.
     let listed = list(&r);
-    ok! { listed.starts_with(&format!("{}\twhole: ", today())) && listed.lines().count() == 1, "{listed}" };
+    let whole = |line: &str| {
+        line.split_once('\t').is_some_and(|(day, holds)| {
+            day.parse::<NaiveDate>().is_ok() && holds.starts_with("whole: ")
+        })
+    };
+    ok! { !listed.is_empty() && listed.lines().all(whole), "{listed}" };
 }
 
 #[tokio::test]
 async fn a_stop_while_a_set_is_replaced_leaves_one_to_restore() {
     let r = Rig::new("set_replaced").await;
     cli_ok(&r.backup());
-    let beside = |end: &str| r.backups().join(format!("{}.{end}", today()));
+    let beside = |end: &str| r.backups().join(format!("{}.{end}", r.day()));
     let taken = || read_json(&r.set().join("manifest.json"))["database"]["taken_at"].clone();
     // The old set cannot be removed: the new one has its name before anything of the old one goes.
     let (first, stuck) = (taken(), "files/skills/standup");
@@ -90,9 +119,9 @@ async fn a_stop_while_a_set_is_replaced_leaves_one_to_restore() {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     };
     mode(r.set().join(stuck), 0o555);
-    cli_err(&r.backup());
+    cli_err(&r.same_day(|| r.backup()));
     ok! { taken() != first && !beside("partial").exists() };
-    ok! { list(&r).contains(&format!("{}\twhole: ", today())) };
+    ok! { list(&r).contains(&format!("{}\twhole: ", r.day())) };
     mode(beside("replaced").join(stuck), 0o755);
     fs::remove_dir_all(beside("replaced")).unwrap();
 
@@ -100,11 +129,12 @@ async fn a_stop_while_a_set_is_replaced_leaves_one_to_restore() {
     fs::rename(r.set(), beside("replaced")).unwrap();
     fs::create_dir(beside("partial")).unwrap();
     let listed = list(&r);
-    ok! { listed.contains(&format!("{}\twhole: ", today())), "{listed}" };
+    ok! { listed.contains(&format!("{}\twhole: ", r.day())), "{listed}" };
     cli_ok(&r.restore());
 
-    cli_ok(&r.backup());
-    cli_ok(&r.backup());
+    for _ in 0..2 {
+        cli_ok(&r.same_day(|| r.backup()));
+    }
     ok! { r.set().is_dir() && !beside("replaced").exists() && !beside("partial").exists() };
 }
 
@@ -193,7 +223,7 @@ async fn a_set_is_taken_again_when_a_file_it_names_goes_away_meanwhile() {
 async fn a_worse_backup_of_the_same_day_leaves_the_better_one() {
     let r = Rig::new("set_worse").await;
     let live = film(&r.dir.join("home"));
-    let kept = |n: u32| r.backups().join(format!("{}.{n}", today()));
+    let kept = |n: u32| r.backups().join(format!("{}.{n}", r.day()));
     let shown = || -> Vec<String> {
         list(&r)
             .lines()
@@ -202,16 +232,19 @@ async fn a_worse_backup_of_the_same_day_leaves_the_better_one() {
     };
     cli_ok(&r.backup());
     fs::remove_file(&live).unwrap();
-    let out = r.backup();
+    let out = r.same_day(|| r.backup());
     cli_ok(&out);
     let said = String::from_utf8_lossy(&out.stderr);
-    ok! { said.contains(&format!("it stays: restore it as {}.1", today())), "{said}" };
+    ok! { said.contains(&format!("it stays: restore it as {}.1", r.day())), "{said}" };
     eq! { fs::read(film(&kept(1).join("files"))).unwrap(), FILM };
 
     // The same loss again is no new one, and a set without LINA_HOME cannot be restored by the command.
-    cli_ok(&r.backup());
-    cli_ok(&r.backup_command().env_remove("LINA_HOME").output().unwrap());
-    let day = today();
+    cli_ok(&r.same_day(|| r.backup()));
+    cli_ok(&r.same_day(|| {
+        let mut bare = r.backup_command();
+        bare.env_remove("LINA_HOME").output().unwrap()
+    }));
+    let day = r.day();
     eq! { shown(), [format!("{day}.1\twhole"), format!("{day}.2\twhole but for 1 files that were already lost"), format!("{day}\tdatabase and repositories only")] };
     cli_ok(&r.restore_set(&format!("{day}.1")));
     eq! { fs::read(film(&r.new_home())).unwrap(), FILM };
@@ -220,32 +253,32 @@ async fn a_worse_backup_of_the_same_day_leaves_the_better_one() {
     fs::remove_dir_all(kept(2)).unwrap();
     fs::remove_dir_all(r.set()).unwrap();
     fs::rename(kept(1), r.backups().join(format!("{day}.replaced"))).unwrap();
-    cli_ok(&r.backup());
+    cli_ok(&r.same_day(|| r.backup()));
     eq! { fs::read(film(&kept(1).join("files"))).unwrap(), FILM };
 
     // Once a set has it all again, the others are not needed.
     fs::write(&live, FILM).unwrap();
     fs::set_permissions(&live, fs::Permissions::from_mode(0o600)).unwrap();
-    cli_ok(&r.backup());
-    eq! { shown(), [format!("{day}\twhole")] };
+    cli_ok(&r.same_day(|| r.backup()));
+    eq! { shown(), [format!("{}\twhole", r.day())] };
 }
 
 #[tokio::test]
 async fn a_backup_without_a_repository_or_a_file_of_the_earlier_one_leaves_the_earlier_one() {
     let r = Rig::new("set_lacks").await;
     let (repo, away) = (r.dir.join("repos/brain.git"), r.dir.join("away"));
-    let kept = |n: u32| r.backups().join(format!("{}.{n}", today()));
+    let kept = |n: u32| r.backups().join(format!("{}.{n}", r.day()));
     let names = || {
         let found = fs::read_dir(r.backups()).unwrap();
         let mut names: Vec<_> = found
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.starts_with(&today()))
+            .filter(|name| name.starts_with(&r.day()))
             .collect();
         names.sort();
         names
     };
     let backup = || {
-        let out = r.backup();
+        let out = r.same_day(|| r.backup());
         cli_ok(&out);
         String::from_utf8(out.stdout).unwrap()
     };
@@ -266,30 +299,65 @@ async fn a_backup_without_a_repository_or_a_file_of_the_earlier_one_leaves_the_e
     eq! { backup(), "" };
     fs::rename(&away, &repo).unwrap();
     eq! { backup(), "" };
-    eq! { names(), [today()] };
+    eq! { names(), [r.day()] };
 
     // Each backup names it until it is back, and the set that has it stays.
     fs::rename(&repo, &away).unwrap();
     for _ in 0..2 {
         eq! { backup(), lost };
-        eq! { names(), [today(), format!("{}.1", today())] };
+        eq! { names(), [r.day(), format!("{}.1", r.day())] };
         ok! { kept(1).join("brain.bundle").is_file() };
     }
     let listed = list(&r);
     ok! { listed.contains("\twhole but for 1 files or repositories that were already lost: "), "{listed}" };
     fs::rename(&away, &repo).unwrap();
     eq! { backup(), "" };
-    eq! { names(), [today()] };
+    eq! { names(), [r.day()] };
 
     // The store does not name an installation file, so that it is gone is no loss to tell of.
     let skill = "skills/standup/SKILL.md";
     fs::remove_file(r.dir.join("home").join(skill)).unwrap();
     for _ in 0..2 {
         eq! { backup(), "" };
-        eq! { names(), [today(), format!("{}.1", today())] };
+        eq! { names(), [r.day(), format!("{}.1", r.day())] };
         ok! { kept(1).join("files").join(skill).is_file() };
     }
     fs::write(r.dir.join("home").join(skill), "stand up").unwrap();
     eq! { backup(), "" };
-    eq! { names(), [today()] };
+    eq! { names(), [r.day()] };
+}
+
+#[tokio::test]
+async fn a_lost_brain_is_not_made_again_and_the_set_that_has_it_stays() {
+    let r = Rig::new("set_lost_brain").await;
+    let (s, forge) = (store(&r.db, 1).await, Git::new(&r.forge(), &r.dir));
+    pages::sync(&s, &forge).await.unwrap();
+    cli_ok(&r.backup());
+    let repo = r.dir.join("repos/brain.git");
+    fs::remove_dir_all(&repo).unwrap();
+
+    let correct = async || {
+        let (day, said) = ("2026-12-21", "see the film");
+        let written = pages::append_area_line(&s, &forge, "Films", day, "alpha:film", said).await;
+        match written {
+            Err(AreaPageError::Index(IndexError::Forge(error))) => Some(error),
+            _ => None,
+        }
+    };
+    let missing = |error: Option<ForgeError>| matches!(error, Some(ForgeError::NoRepository(name)) if name == BRAIN);
+    ok! { missing(correct().await) && !repo.exists() };
+    let page = [("films.md".to_owned(), b"A page.".to_vec())];
+    let write = Change::Write(&page);
+    let written = forge.commit(BRAIN, write, &Author::core(), "A page").await;
+    ok! { missing(written.err()) && !repo.exists() };
+
+    let out = r.same_day(|| r.backup());
+    eq! { cli_ok(&out), "lost\trepository\tbrain\n" };
+    let kept = r.backups().join(format!("{}.1", r.day()));
+    ok! { kept.join("brain.bundle").is_file() && !r.set().join("brain.bundle").exists() };
+
+    // Forgetting a refined page takes the mark of the index with it, which nothing can write again now.
+    ex! { r.c, "DELETE FROM memory.refine_marks WHERE refiner = 'index'" };
+    ex! { r.c, "INSERT INTO memory.forgotten (kind, target_key, page_id, agent_id, person_ref) VALUES ('refinement', '1', 1, '*', 'person:owner')" };
+    ok! { missing(correct().await) && !repo.exists() };
 }

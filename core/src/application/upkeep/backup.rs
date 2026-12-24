@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::withdrawals;
 use crate::goals::cards::{self, Backup};
+use crate::permissions::withdrawn::signed_out;
 use crate::settings::{self, BackupPlan};
 use crate::store::{OwnerStore, Store, StoreError, Transaction};
 
@@ -156,7 +157,7 @@ pub(super) fn oldest_dump(folder: &Path) -> io::Result<Option<NaiveDate>> {
 /// Takes the backups that come due and keeps the withdrawals beside them, each in its own task: a long backup or a disk
 /// that hangs in one never holds up the other.
 pub fn run(store: Store, owner: OwnerStore, launch: Launch) {
-    tokio::spawn(withdrawals_kept(store.clone(), owner));
+    tokio::spawn(withdrawals_kept(store.clone(), owner, launch.home.clone()));
     tokio::spawn(backups(store, launch));
 }
 
@@ -177,8 +178,9 @@ async fn backups(store: Store, launch: Launch) {
     }
 }
 
-/// Looks when the store changes, and every minute for a change another program made or a folder that was away.
-async fn withdrawals_kept(store: Store, owner: OwnerStore) {
+/// Looks when the store changes, and every minute for a change another program made, a sign-in that was ended, which is
+/// only in a file, or a folder that was away.
+async fn withdrawals_kept(store: Store, owner: OwnerStore, home: PathBuf) {
     let (mut changed, mut every) = (store.subscribe(), look_every());
     let (mut kept, mut disk) = (None, Disk::default());
     loop {
@@ -190,28 +192,31 @@ async fn withdrawals_kept(store: Store, owner: OwnerStore) {
                 changed.mark_unchanged();
             }
         }
-        if let Err(error) = keep_withdrawals(&store, &owner, &mut disk, &mut kept).await {
+        if let Err(error) = keep_withdrawals(&store, &owner, &home, &mut disk, &mut kept).await {
             eprintln!("lina-core: the backup folder's withdrawals are not up to date: {error}");
         }
     }
 }
 
-/// Writes the store's withdrawals beside the backups when there is one that `kept`, the last mark written, lacks.
+/// Writes the withdrawals of the store and of `home` beside the backups when there is one that `kept`, the last mark
+/// written, lacks.
 pub async fn keep_withdrawals(
     store: &Store,
     owner: &OwnerStore,
+    home: &Path,
     disk: &mut Disk,
     kept: &mut Option<(PathBuf, String)>,
 ) -> Result<(), withdrawals::Error> {
     let Some(plan) = store.shared_quiet(settings::backup).await? else {
         return Ok(());
     };
+    let (ended, unread) = signed_out(home);
     let mark = {
         let mut client = owner.client().await?;
         let tx = client.transaction().await?;
         let mark = withdrawals::mark(&tx).await?;
         tx.commit().await?;
-        (plan.target.clone(), mark)
+        (plan.target.clone(), format!("{mark} {ended:?} {unread:?}"))
     };
     if kept.as_ref() == Some(&mark) {
         return Ok(());
@@ -230,10 +235,11 @@ pub async fn keep_withdrawals(
     };
     let beside = beside?;
     // The owner's connections are few: none waits for the disk.
-    let now = beside.gather(&mut *owner.client().await?).await;
+    let now = beside.gather(&mut *owner.client().await?, ended).await;
     let written = disk.ask(&plan.target, move || beside.write(&now?)).await;
     if let Some(written) = written {
         written?;
+        withdrawals::report_unread(&unread);
         *kept = Some(mark);
     }
     Ok(())

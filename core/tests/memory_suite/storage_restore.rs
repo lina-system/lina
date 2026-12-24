@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use lina_core::artifacts;
 use lina_core::backup::{self, Disk};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
@@ -15,6 +15,7 @@ use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
 use lina_core::nodes::{self, INVITE_LIFE, NodeChange};
+use lina_core::permissions::mcp_oauth::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::withdrawals;
@@ -114,8 +115,48 @@ impl Rig {
     pub fn backups(&self) -> PathBuf {
         self.dir.join("backups")
     }
+    /// The names in the backup folder that begin with a day, each with that day.
+    fn days(&self) -> Vec<(String, String)> {
+        let Ok(found) = fs::read_dir(self.backups()) else {
+            return Vec::new();
+        };
+        found
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter_map(|name| {
+                let day = name.split('.').next()?.to_owned();
+                day.parse::<NaiveDate>().ok().map(|_| (day, name))
+            })
+            .collect()
+    }
+    /// The day of the newest set, as the backup named it: the clock can be past midnight since.
+    pub fn day(&self) -> String {
+        self.days().into_iter().max().unwrap().0
+    }
     pub fn set(&self) -> PathBuf {
-        self.backups().join(today())
+        self.backups().join(self.day())
+    }
+    /// Runs a backup that shares its day with the newest set there. When midnight passes first, the sets of that day
+    /// become sets of the new one, and the backup runs once more in place of the one that was alone there.
+    pub fn same_day(&self, backup: impl Fn() -> Output) -> Output {
+        let had = self.days().into_iter().max();
+        let out = backup();
+        let (Some((had, _)), now) = (had, self.day()) else {
+            return out;
+        };
+        if had == now {
+            return out;
+        }
+        let at = |name: &str| self.backups().join(name);
+        for (_, name) in self.days().iter().filter(|(day, _)| *day == now) {
+            fs::remove_dir_all(at(name)).unwrap();
+        }
+        for (_, name) in self.days().iter().filter(|(day, _)| *day == had) {
+            fs::rename(at(name), at(&name.replace(&had, &now))).unwrap();
+        }
+        self.same_day(backup)
+    }
+    pub fn forge(&self) -> String {
+        format!("file://{}/repos/{{repo}}.git", self.dir.display())
     }
     pub fn new_home(&self) -> PathBuf {
         self.dir.join("new-home")
@@ -133,7 +174,7 @@ impl Rig {
         self.command(args).output().unwrap()
     }
     pub fn backup_command(&self) -> Command {
-        let forge = format!("file://{}/repos/{{repo}}.git", self.dir.display());
+        let forge = self.forge();
         let folder = self.backups();
         self.command(&[
             "storage",
@@ -169,7 +210,7 @@ impl Rig {
         self.restore_command(day).output().unwrap()
     }
     pub fn restore(&self) -> Output {
-        self.restore_set(&today())
+        self.restore_set(&self.day())
     }
     /// A restore that runs `first` when it starts to fill the database.
     fn restore_after(&self, first: &str) -> Command {
@@ -179,7 +220,7 @@ impl Rig {
         let script = format!("#!/bin/sh\nPATH='{path}'\n{first}\nexec pg_restore \"$@\"\n");
         fs::write(&tool, script).unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut command = self.restore_command(&today());
+        let mut command = self.restore_command(&self.day());
         command.env("PATH", format!("{}:{path}", bin.display()));
         command
     }
@@ -215,12 +256,6 @@ impl Drop for Rig {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
-}
-
-pub(super) fn today() -> String {
-    DateTime::<Utc>::from(SystemTime::now())
-        .date_naive()
-        .to_string()
 }
 
 /// The reporting role and the database as [`a_restore_into_a_clean_cluster_brings_the_whole_installation_back`] sets
@@ -283,7 +318,7 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     ok! { accessed.len() == 8 && accessed.contains(&"connect r2225_group false".to_owned()), "{accessed:?}" };
     cli_ok(&r.backup());
     let listed = cli_ok(&r.storage(&["storage", "list", r.backups().to_str().unwrap()]));
-    ok! { listed.starts_with(&format!("{}\twhole: ", today())) && listed.lines().count() == 1, "{listed}" };
+    ok! { listed.starts_with(&format!("{}\twhole: ", r.day())) && listed.lines().count() == 1, "{listed}" };
     let before = counts(&r.c).await;
 
     cli_ok(&r.restore());
@@ -538,10 +573,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     let mut r = Rig::new("restore_withdrawn").await;
     let s = store(&r.db, 2).await;
     let alpha = AgentId::new("alpha");
-    let brain = Git::new(
-        &format!("file://{}/repos/{{repo}}.git", r.dir.display()),
-        &r.dir,
-    );
+    let brain = Git::new(&r.forge(), &r.dir);
     let page = |title: &str| {
         format!("---\ntype: person\ntitle: {title}\n---\n\nWhat {title} said.\n").into_bytes()
     };
@@ -740,7 +772,7 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
         .unwrap();
     let (mut disk, mut kept) = (Disk::default(), None);
     let mut listed = async || {
-        backup::keep_withdrawals(&s, &owner, &mut disk, &mut kept)
+        backup::keep_withdrawals(&s, &owner, &r.dir.join("home"), &mut disk, &mut kept)
             .await
             .unwrap();
         fs::read_to_string(folder.join("withdrawals.json")).unwrap()
@@ -919,7 +951,7 @@ async fn a_write_that_was_taken_back_or_used_after_the_backup_is_not_allowed_in_
     let (mut disk, mut kept) = (Disk::default(), None);
     let list = folder.join("withdrawals.json");
     let mut listed = async |card: Uuid| {
-        backup::keep_withdrawals(&s, &owner, &mut disk, &mut kept)
+        backup::keep_withdrawals(&s, &owner, &r.dir.join("home"), &mut disk, &mut kept)
             .await
             .unwrap();
         let text = fs::read_to_string(&list).unwrap();
@@ -955,4 +987,95 @@ async fn a_write_that_was_taken_back_or_used_after_the_backup_is_not_allowed_in_
     let allowed: Vec<String> = rows! { c, "SELECT t.title FROM permissions.write_grants JOIN goals.tasks AS t USING (task_id)
     WHERE granted_at IS NOT NULL AND run_id IS NULL ORDER BY 1" };
     eq! { allowed, ["again", "same"] };
+}
+
+#[tokio::test]
+async fn a_tool_server_signed_out_after_the_backup_is_signed_out_in_the_restored_files() {
+    let r = Rig::new("restore_signed_out").await;
+    let s = store(&r.db, 2).await;
+    let (home, folder) = (r.dir.join("home"), r.backups());
+    let grants = GrantStore::new(home.clone());
+    let sign_in = |account: &str, generation| -> GrantId {
+        let key = GrantKey::new("alpha", "mail", account);
+        let grant_id = grants.ensure_grant_id(&key).unwrap();
+        let record = GrantRecord {
+            grant_id,
+            key,
+            upstream_url: "https://mail.example.invalid".into(),
+            token_endpoint: None,
+            client_id: None,
+            client_secret: Some("synthetic-secret".into()),
+            generation,
+            tokens: TokenPair {
+                access_token: "synthetic-access".into(),
+                refresh_token: Some("synthetic-refresh".into()),
+                expires_at: None,
+            },
+            active: true,
+        };
+        grants.commit(&record).unwrap();
+        grant_id
+    };
+    let (left, again, same) = (sign_in("left", 3), sign_in("again", 1), sign_in("same", 1));
+    fs::create_dir(&folder).unwrap();
+    cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
+
+    let owner = OwnerStore::connect(r.db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    let (mut disk, mut kept) = (Disk::default(), None);
+    let list = folder.join("withdrawals.json");
+    let mut listed = async || {
+        backup::keep_withdrawals(&s, &owner, &home, &mut disk, &mut kept)
+            .await
+            .unwrap();
+        let mut ended: Vec<(String, u64)> = read_json(&list)["revoked"]["signed_out"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| {
+                let grant = one["grant"].as_str().unwrap().to_owned();
+                (grant, one["generation"].as_u64().unwrap())
+            })
+            .collect();
+        ended.sort_by_key(|(_, generation)| *generation);
+        ended
+    };
+    ok! { listed().await.is_empty() };
+    // Signed out and in again before the backup.
+    ok! { grants.revoke(again).unwrap() };
+    eq! { listed().await, [(again.to_string(), 2)] };
+    eq! { sign_in("again", 3), again };
+    cli_ok(&r.backup());
+    // Its tokens are renewed some times, and then the person signs out.
+    eq! { sign_in("left", 7), left };
+    ok! { grants.revoke(left).unwrap() };
+    let both = [(again.to_string(), 2), (left.to_string(), 8)];
+    eq! { listed().await, both };
+
+    // What the list has stays when the files are damaged or gone.
+    let files = grants.grants_dir().to_owned();
+    fs::write(files.join(format!("{left}.json")), "{\"grant_id\": \"synth").unwrap();
+    eq! { listed().await, both };
+    fs::rename(&files, r.dir.join("away")).unwrap();
+    eq! { listed().await, both };
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    eq! { listed().await, both };
+    let text = fs::read_to_string(&list).unwrap();
+    ok! { !text.contains("synthetic-") && !text.contains("mail.example"), "{text}" };
+
+    let said = cli_ok(&r.restore());
+    ok! { said.contains(" 1 access revoked"), "{said}" };
+    let restored = GrantStore::new(r.new_home());
+    let now = |grant| restored.get_by_id(grant).unwrap().unwrap();
+    // The next sign-in must be above every end the list has.
+    eq! { (now(left).active, now(left).generation), (false, 8) };
+    let file = restored.grants_dir().join(format!("{left}.json"));
+    ok! { !fs::read_to_string(&file).unwrap().contains("synthetic-") };
+    eq! { fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600 };
+    for (grant, generation) in [(again, 3), (same, 1)] {
+        let grant = now(grant);
+        eq! { (grant.active, grant.generation), (true, generation) };
+        eq! { grant.tokens.access_token, "synthetic-access" };
+    }
 }

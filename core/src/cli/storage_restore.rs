@@ -425,7 +425,10 @@ impl Restore<'_> {
         let mut file = File::create(&partial)?;
         file.write_all(&json)?;
         file.sync_all()?;
-        Ok(fs::rename(partial, self.stage().join(MADE))?)
+        let list = self.stage().join(MADE);
+        fs::rename(partial, &list)?;
+        // What the list allows happens after this, so a power loss must not bring the earlier one back.
+        Ok(name_to_disk(&list)?)
     }
 
     async fn restore_database(&self, server: &Client) -> Result<(), Error> {
@@ -549,7 +552,7 @@ impl Restore<'_> {
         Ok(())
     }
 
-    /// Applies the withdrawals made since the backup, to the database and to the Brain repository.
+    /// Applies the withdrawals made since the backup, to the database, to the Brain repository and to `files`.
     async fn reconcile(&self, files: &Path) -> Result<(), Error> {
         let (client, task) = pg_connect(self.at(&self.staging)).await?;
         let mut client = ClientWrapper::new(client, task);
@@ -566,6 +569,7 @@ impl Restore<'_> {
             client.execute(sql, &[&withdrawals.installation]).await?;
         }
         let applied = withdrawals.apply(&mut client).await?;
+        let signed_out = withdrawals.sign_out(files)?;
         if self
             .manifest
             .repositories
@@ -587,7 +591,7 @@ impl Restore<'_> {
             "withdrawals since the backup: {} forgotten, {} rooms left out, {} access revoked, known through {}",
             applied.forgotten,
             applied.left_out,
-            applied.revoked,
+            applied.revoked + signed_out,
             withdrawals.through.format("%F %H:%M:%S UTC")
         );
         Ok(())

@@ -1,6 +1,8 @@
 //! Access taken back after a backup was made (lina#1584): kept beside the backups by id, and taken back again in a
 //! restored store before anyone reads it.
 
+use std::io;
+use std::path::Path;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +10,8 @@ use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::mcp_oauth::GrantStore;
+pub use super::mcp_oauth::store::SignedOut;
 use crate::store::{StoreError, Transaction};
 
 /// Paired devices that were removed, allowances on Desk files and tool servers that were revoked, and approvals of one
@@ -24,6 +28,9 @@ pub struct Revoked {
     /// approve the same card again later, and that approval stays.
     #[serde(default)]
     pub writes: Vec<Value>,
+    /// The sign-ins to tool servers that were ended. The store does not know them: they are files of `LINA_HOME`.
+    #[serde(default)]
+    pub signed_out: Vec<SignedOut>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -88,6 +95,7 @@ pub(crate) async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
 pub(crate) async fn revoked(
     tx: &Transaction<'_>,
     since: SystemTime,
+    signed_out: Vec<SignedOut>,
 ) -> Result<Revoked, StoreError> {
     let ids = async |sql| -> Result<Vec<Uuid>, StoreError> {
         Ok(tx.query(sql, &[]).await?.iter().map(|r| r.get(0)).collect())
@@ -106,7 +114,28 @@ pub(crate) async fn revoked(
         mcp_registrations: ids(MCP).await?,
         approvals: values(tx.query(APPROVALS, &[&since]).await?),
         writes: values(tx.query(WRITES, &[]).await?),
+        signed_out,
     })
+}
+
+/// The sign-ins that `home` says were ended, and which of its files could not be read.
+pub(crate) fn signed_out(home: &Path) -> (Vec<SignedOut>, Vec<String>) {
+    GrantStore::new(home.to_owned()).signed_out()
+}
+
+/// Adds what an earlier list knows: a file can be lost, damaged or from before the end.
+pub(crate) fn keep_signed_out(now: &mut Vec<SignedOut>, kept: Vec<SignedOut>) {
+    for one in kept {
+        match now.iter_mut().find(|n| n.grant == one.grant) {
+            Some(known) => known.generation = known.generation.max(one.generation),
+            None => now.push(one),
+        }
+    }
+}
+
+/// Ends the sign-ins again in the restored files of `home`. Answers how many were in force.
+pub(crate) fn sign_out_again(home: &Path, revoked: &Revoked) -> io::Result<u64> {
+    GrantStore::new(home.to_owned()).sign_out_again(&revoked.signed_out)
 }
 
 fn values(rows: Vec<tokio_postgres::Row>) -> Vec<Value> {

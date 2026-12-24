@@ -22,7 +22,7 @@ use crate::memory::forget::ForgetError;
 use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::memory::keep::channels::{self, Room};
 use crate::permissions::PairingId;
-use crate::permissions::withdrawn::{self as access, Revoked, revoke_again, revoked};
+use crate::permissions::withdrawn::{self as access, Revoked, SignedOut, revoke_again, revoked};
 use crate::platform::nodes::withdrawn::{self as nodes, Nodes};
 use crate::store::{StoreError, Transaction};
 
@@ -135,11 +135,24 @@ pub fn read(folder: &Path) -> Result<Option<Withdrawals>, Error> {
 
 /// Brings the folder's withdrawals up to the store's. One that only the folder knows stays, because a store restored
 /// by hand from an earlier backup lacks it. What every dump in the folder already holds is dropped.
-pub async fn sync(client: &mut ClientWrapper, folder: &Path) -> Result<Withdrawals, Error> {
+/// `home` is the `LINA_HOME` of that store.
+pub async fn sync(
+    client: &mut ClientWrapper,
+    folder: &Path,
+    home: &Path,
+) -> Result<Withdrawals, Error> {
     let beside = open(folder)?;
-    let now = beside.gather(client).await?;
+    let (signed_out, unread) = access::signed_out(home);
+    let now = beside.gather(client, signed_out).await?;
     beside.write(&now)?;
+    report_unread(&unread);
     Ok(now)
+}
+
+pub(super) fn report_unread(files: &[String]) {
+    for file in files {
+        eprintln!("lina-core: whether this sign-in was ended is not known: {file}");
+    }
 }
 
 /// Read the store only after this: of two writers, the later one then always knows what the earlier one wrote.
@@ -160,7 +173,12 @@ pub(super) fn open(folder: &Path) -> Result<Beside, Error> {
 }
 
 impl Beside {
-    pub(super) async fn gather(&self, client: &mut ClientWrapper) -> Result<Withdrawals, Error> {
+    /// `signed_out` is from the files of `LINA_HOME`, read before the transaction.
+    pub(super) async fn gather(
+        &self,
+        client: &mut ClientWrapper,
+        signed_out: Vec<SignedOut>,
+    ) -> Result<Withdrawals, Error> {
         let tx = client
             .build_transaction()
             .isolation_level(IsolationLevel::RepeatableRead)
@@ -197,7 +215,7 @@ impl Beside {
                 .collect(),
             forgotten: withdrawn::ledger(&tx, since.into()).await?,
             left_out: channels::left_out(&tx).await?,
-            revoked: revoked(&tx, since.into()).await?,
+            revoked: revoked(&tx, since.into(), signed_out).await?,
             nodes: nodes::withdrawn(&tx).await?,
         };
         if let Some(kept) = self.kept.clone() {
@@ -278,9 +296,16 @@ impl Withdrawals {
         union(&mut self.revoked.approvals, approvals);
         let writes = access::writes_kept(tx, kept.revoked.writes).await?;
         self.revoked.writes.extend(writes);
+        access::keep_signed_out(&mut self.revoked.signed_out, kept.revoked.signed_out);
         union(&mut self.nodes.removed, kept.nodes.removed);
         union(&mut self.nodes.tokens_sha256, kept.nodes.tokens_sha256);
         Ok(())
+    }
+
+    /// Ends in the restored files of `home` the sign-ins that were ended since. Answers how many.
+    pub fn sign_out(&self, home: &Path) -> Result<u64, Error> {
+        access::sign_out_again(home, &self.revoked)
+            .map_err(|e| Error::Refused(format!("the sign-in to a tool server: {e}")))
     }
 
     /// Applies to a restored store what it lacks, all of it or nothing. `client` is the store owner's connection. The
