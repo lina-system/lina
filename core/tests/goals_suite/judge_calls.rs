@@ -116,6 +116,7 @@ async fn only_sent_judge_requests_leave_one_row_even_when_late() {
 #[tokio::test]
 async fn a_reply_no_judge_checked_in_time_is_held_back_not_sent_on_the_default() {
     let db = db_init("judge_unchecked_reply", &["alpha"]);
+    db.world_on();
     let raw = |text: &str| Reply::Stream(vec![text.to_owned()], None);
     let (_release, gate) = mpsc::channel();
     let unchecked = [
