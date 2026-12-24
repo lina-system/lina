@@ -764,7 +764,7 @@ async fn custom_check_script_output_is_never_passed_to_the_person_when_the_model
 }
 
 #[tokio::test]
-async fn builtin_check_reports_once_across_restart_and_respects_off_and_dnd() {
+async fn builtin_check_reports_once_across_restart_and_respects_off() {
     let (db, owner, engine, model) = fixture("check_builtin_restart").await;
     db.lina_core(&[
         "routine",

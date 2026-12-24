@@ -616,7 +616,8 @@ async fn a_goals_since_moves_on_after_a_change_the_driver_waited_for() {
     // The core's notifier waits on this lock too, and stays there, so the second waiter is the driver.
     until("the driver did not reach the lock", async || {
         let waits = "SELECT count(*) FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%public.events%'";
+            WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%public.events%'
+            AND query NOT LIKE '%/* dispatch */%'";
         q1::<i64>(&s, waits, &[]).await > 1
     })
     .await;
@@ -1580,7 +1581,8 @@ async fn release_lock_update(owner: &Client, start: oneshot::Sender<()>, sql: &s
     let un = "SELECT pg_advisory_unlock(hashtextextended('public.events', 0))";
     owner.execute(lk, &[]).await.unwrap();
     start.send(()).unwrap();
-    let q = "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    let q = "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+        AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%'))";
     let blocked = async || owner.query_one(q, &[]).await.unwrap().get::<_, bool>(0);
     until("driver did not block on events::LOCK", blocked).await;
     owner.execute(sql, &[&goal.0]).await.unwrap();
@@ -1638,7 +1640,7 @@ async fn a_replaced_conversation_cannot_take_the_goals_final_turn() {
     start.send(()).unwrap();
     // Both the driver and the run activity notifier wait on the writer.
     until("driver did not reach the writer", async || {
-        owner.query_one("SELECT count(*) >= 2 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))", &[]).await.unwrap().get::<_,bool>(0)
+        owner.query_one("SELECT count(*) >= 2 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%')", &[]).await.unwrap().get::<_,bool>(0)
     }).await;
     owner
         .execute(
@@ -1715,7 +1717,8 @@ async fn an_answer_given_while_a_pass_waits_on_drive_lock_gets_three_tries_in_al
     owner.execute(lk, &[]).await.unwrap();
     start.send(()).unwrap();
     // The run activity notifier waits on the lock too, so the pass is one of two waiters.
-    let q = "SELECT count(*) >= 2 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+    let q = "SELECT count(*) >= 2 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+        AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%')";
     let both = async || owner.query_one(q, &[]).await.unwrap().get::<_, bool>(0);
     until("the pass did not wait on events::LOCK", both).await;
     let answer = "UPDATE goals.todos SET state = 'done', answer = 'Lisbon', ended_by = 'person', state_at = now()

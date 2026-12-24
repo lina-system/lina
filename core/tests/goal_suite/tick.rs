@@ -2631,13 +2631,9 @@ async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_t
     )
     .await;
 
-    // Enable DND to confirm reports go through the same outgoing record and respect DND.
+    // Turn notifications off to confirm reports go through the same outgoing record and respect the switch.
     shared(&s, async |tx| {
-        let dnd = lina_core::outgoing::DndState {
-            enabled: true,
-            ..Default::default()
-        };
-        lina_core::outgoing::write_dnd(tx, &dnd, &json!({"by": "test"}), now, "UTC")
+        lina_core::outgoing::write_notifications_enabled(tx, false, &json!({"by": "test"}), now)
             .await
             .unwrap();
         Ok(())
@@ -2702,30 +2698,18 @@ async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_t
         assert!(row.get::<_, String>(3).starts_with("routine-report:"));
     }
     let dispatch = shared(&restarted, async |tx| {
-        lina_core::outgoing::dispatch_due(tx, due, "UTC", None).await
+        lina_core::outgoing::dispatch_due(tx, due, "UTC").await
     })
     .await;
-    assert!(dispatch.dnd_active);
-    let released_reports = dispatch
-        .released
-        .iter()
-        .filter(|r| match r {
-            lina_core::outgoing::Released::Single { row, .. } => row
-                .once_key
-                .as_deref()
-                .is_some_and(|k| k.starts_with("routine-report:")),
-            _ => false,
-        })
-        .count();
-    assert_eq!(released_reports, 0);
-    let report_held = query(
+    assert!(dispatch.released.is_empty(), "{dispatch:?}");
+    let silenced = query(
         &restarted,
-        "SELECT count(*) FROM public.outgoing WHERE once_key LIKE 'routine-report:%' AND state = 'held'",
+        "SELECT count(*) FROM public.outgoing WHERE once_key LIKE 'routine-report:%' AND state = 'dropped'",
         &[],
     )
     .await[0]
         .get::<_, i64>(0);
-    assert_eq!(report_held, 4);
+    assert_eq!(silenced, 4);
 
     let core_msgs: i64 = sq1(
         &restarted,
@@ -3768,11 +3752,10 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
     // Race two ticks at the agreed time and sweep outgoing dispatch while notifications are off.
     assert_eq!(race(&s, agreed).await, 0); // builtin check writes directly without a model turn
     let batch = shared(&s, async |tx| {
-        outgoing::dispatch_due(tx, agreed, "UTC", None).await
+        outgoing::dispatch_due(tx, agreed, "UTC").await
     })
     .await;
     assert!(batch.released.is_empty(), "{batch:?}");
-    assert!(batch.held.is_empty(), "{batch:?}");
 
     let msgs: Vec<String> = scol1(
         &s,
@@ -3800,7 +3783,7 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
         )
         .await
         .expect("notifications re-enabled");
-        outgoing::dispatch_due(tx, later, "UTC", None).await
+        outgoing::dispatch_due(tx, later, "UTC").await
     })
     .await;
     assert!(reenabled_batch.released.is_empty(), "{reenabled_batch:?}");
@@ -4750,7 +4733,7 @@ async fn reenabling_notifications_drops_overdue_waiting_follow_up_and_keeps_futu
     // Firing the overdue follow-up later must not resurrect or emit a catch-up alert.
     assert_eq!(tick(&s, reenable_at).await.turns.len(), 1);
     let batch = shared(&s, async |tx| {
-        outgoing::dispatch_due(tx, instant("2030-01-01T18:00:00Z"), "UTC", None).await
+        outgoing::dispatch_due(tx, instant("2030-01-01T18:00:00Z"), "UTC").await
     })
     .await;
     assert!(

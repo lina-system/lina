@@ -278,16 +278,6 @@ paths:
       operationId: routeWorkSettings
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RouteRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RouteView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
-  /settings/dnd:
-    get:
-      operationId: getDnd
-      description: Read the single do-not-disturb state that every notification delivery follows.
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
-    put:
-      operationId: putDnd
-      description: Update the single do-not-disturb state and append one settings event on change.
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DndState'}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/InvalidSettings'}, '500': {$ref: '#/components/responses/StoreError'}}
   /outgoing/released:
     get:
       operationId: listReleasedOutgoing
@@ -325,12 +315,12 @@ paths:
   /outgoing/badge:
     get:
       operationId: getOutgoingBadge
-      description: Count open now-class outgoing notifications excluding reach_out.
+      description: Count the open now items for the app icon, excluding reach_out. A question, an approval or a hand-over counts until it is answered, withdrawn or closed, whether or not it was opened; any other item counts until it is seen.
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/OutgoingBadge'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /outgoing/seen:
     post:
       operationId: markOutgoingSeen
-      description: Drop unsent pending or held outgoing rows for an item the person opened.
+      description: Drop the unsent outgoing notifications of an item the person opened and withdraw its sent ones. An open now item still counts in /outgoing/badge until it is answered.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SeenRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SeenResult'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /push/key:
@@ -795,7 +785,6 @@ components:
           type: object
           description: Per-person day-start hours (0-23), keyed by person id. One person's hour does not change another's day.
           additionalProperties: {type: integer, minimum: 0, maximum: 23}
-        dnd: {$ref: '#/components/schemas/DndState'}
         notifications:
           type: object
           additionalProperties: false
@@ -972,13 +961,14 @@ components:
       type: object
       additionalProperties: false
       required: [v, type, tag, kind, target, at, title, body, navigate]
-      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, navigate: {type: string, pattern: '^#/'}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 1}}
+      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, navigate: {type: string, pattern: '^#/'}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 0}}
       # `worded`: the title is the core's words for an approval (lina#323), shown as written. `recommend`: a question's
       # recommended option, shown under the title. `navigate` (lina#33): the app's address of what the push is about,
       # relative to the app's scope, which the device resolves into the absolute address it opens: `#/talk/<agent>?card=<id>`
       # for a to-do's or a goal's card in its agent's chat, `#/talk/<agent>/reports/<id>` for a report, and
-      # `#/todos?at=first`, the first row of what waits on the person, for a push with no item of its own.
-    CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
+      # `#/todos?at=first`, the first row of what waits on the person, for a push with no item of its own. `badge`, on a
+      # show and a close alike: the number for the app icon, zero for none.
+    CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}, badge: {type: integer, minimum: 0}}}
     ChannelCoverage:
       type: object
       additionalProperties: false
@@ -1105,29 +1095,6 @@ components:
         status: {type: string, enum: [failed]}
         code: {type: string}
     ChannelIntakeResult: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOkResult'}, {$ref: '#/components/schemas/ChannelIntakeFailedResult'}]}
-    DndState:
-      type: object
-      additionalProperties: false
-      properties:
-        enabled: {type: boolean}
-        until: {type: string, format: date-time, nullable: true}
-        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
-        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
-        zone: {type: string, nullable: true}
-        override_until_next_window: {type: string, format: date-time, nullable: true}
-    DndStatus:
-      type: object
-      additionalProperties: false
-      required: [active, enabled]
-      properties:
-        active: {type: boolean}
-        enabled: {type: boolean}
-        until: {type: string, format: date-time}
-        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
-        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
-        zone: {type: string}
-        override_until_next_window: {type: string, format: date-time}
-        ends_at: {type: string, format: date-time}
     OutgoingAttention:
       type: object
       additionalProperties: false
@@ -1156,7 +1123,7 @@ components:
         deliver_after_rfc3339: {type: string, format: date-time}
         sent_at_rfc3339: {type: string, format: date-time}
         once_key: {type: string, nullable: true}
-        delivery_kind: {type: string, enum: [single, dnd_summary, later_digest]}
+        delivery_kind: {type: string, enum: [single, later_digest]}
         delivery_tag: {type: string, nullable: true}
     ReleasedOutgoingView:
       type: object
