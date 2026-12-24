@@ -152,7 +152,9 @@ describe("MCP tools/call progress updates", () => {
 			};
 		});
 		const next = withSteps([{ progress: 2, message: "retry" }]);
-		const { texts } = await collect(new MCPTool(first, definition, async () => next));
+		// A call that ran far enough to report progress is only sent again when the tool allows it.
+		const repeatable = { ...definition, annotations: { readOnlyHint: true } };
+		const { texts } = await collect(new MCPTool(first, repeatable, async () => next));
 		expect(texts).toEqual(["initial", "retry"]);
 	});
 

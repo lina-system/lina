@@ -23,6 +23,7 @@ const RUN: &str = "SELECT t.task_id, t.n, g.goal_id, g.agent, g.conversation_id
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running'";
 const OPEN: &str = "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND state = 'open'";
+const EVER_ASKED: &str = "SELECT EXISTS (SELECT FROM goals.todos WHERE once_key = $1)";
 const CLOSED: &str = "SELECT w.what, w.approval #>> '{data,digest}', g.agent, g.conversation_id
     FROM goals.todos w JOIN goals.goals g USING (goal_id)
     WHERE w.once_key = $1 AND w.created_at = $2 AND w.state = 'done'";
@@ -90,17 +91,36 @@ impl Holder {
     }
 }
 
-/// An unsupported write has no act to approve. Ask for direction without creating a grant.
+/// An unsupported write has no act to approve. Ask for direction without creating a grant. What a web page tried to
+/// send (`page`) is untrusted and has no end: under one claim it opens one card at most, answered or not, and that card
+/// holds nothing a page can choose (lina#1206).
 pub(crate) async fn blocked_send(
     tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
     host: &str,
     size: Option<u64>,
+    page: bool,
 ) -> Result<(crate::nodes::outbound::Answer, &'static str), StoreError> {
     let holder = Holder::load(tx, run, claim).await?;
-    let decision = crate::permissions::send::decide(tx, &holder.agent, run.0, host, size).await?;
+    let decision =
+        crate::permissions::send::decide(tx, &holder.agent, run.0, host, size, page).await?;
     if prepare::only_prepares(tx, holder.goal).await? {
+        return Ok(decision);
+    }
+    if page {
+        let once = format!("blocked-page-send:{}:{}", run.0, claim.0);
+        // The caller renewed the run under the goals lock, so no other page of it asks at the same time.
+        let asked = store::within(tx, &holder.agent, async || {
+            Ok(tx.query_one(EVER_ASKED, &[&once]).await?.get::<_, bool>(0))
+        });
+        if !asked.await? {
+            let what = format!(
+                "The browser of task {} tried to send to a site its work does not list, and it was blocked. How should it proceed?",
+                holder.n
+            );
+            holder.question(tx, &once, &what, decision.1, "").await?;
+        }
         return Ok(decision);
     }
     let once = format!("blocked-send:{}:{}:{host}", run.0, claim.0);

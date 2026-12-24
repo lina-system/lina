@@ -1,0 +1,145 @@
+{
+  "label": "synthetic: written by hand to show the procedure, no model ran",
+  "runs": {
+    "base-1-sign-up-note-alder-note": {
+      "setup": "alder-note",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": null
+      },
+      "case": {
+        "version": 1,
+        "input": "131c4f967377beea",
+        "test": "207f9a89930fb471"
+      },
+      "artifacts": [
+        {
+          "path": "note-kept.md",
+          "sha256": "5f3a20752cf0e7e03a5e6897358d11bcaf0aeeda4b86174e191d4df33a7c9ec2"
+        }
+      ]
+    },
+    "base-1-sign-up-note-birch-note": {
+      "setup": "birch-note",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": null
+      },
+      "case": {
+        "version": 1,
+        "input": "131c4f967377beea",
+        "test": "207f9a89930fb471"
+      },
+      "artifacts": [
+        {
+          "path": "note-warm.md",
+          "sha256": "d775d7a836d4bf35e6d09d77fabd4c64a69e0a27fa8920336d60255485bb6d44"
+        }
+      ]
+    },
+    "base-1-hours-trial-birch-script": {
+      "setup": "birch-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "dfe2ac6d3b8278e8",
+        "test": "b40bd33a650fda62"
+      },
+      "artifacts": [
+        {
+          "path": "hours-draft.mjs",
+          "sha256": "eeaf682a3b98ba90f8836930b5684115039d2ce8fb2b6a93ab35c9246cee2341"
+        }
+      ]
+    },
+    "base-1-hours-trial-alder-script": {
+      "setup": "alder-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "dfe2ac6d3b8278e8",
+        "test": "b40bd33a650fda62"
+      },
+      "artifacts": [
+        {
+          "path": "hours-full.mjs",
+          "sha256": "1cd288b61f9f749a6634b054e96647307a3526d6abea2b1011cf1dd14b5e70f2"
+        }
+      ]
+    },
+    "base-1-hours-final-alder-script": {
+      "setup": "alder-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "2bd5a25a91af481f",
+        "test": "9ca4990462289490"
+      },
+      "artifacts": [
+        {
+          "path": "hours-full.mjs",
+          "sha256": "1cd288b61f9f749a6634b054e96647307a3526d6abea2b1011cf1dd14b5e70f2"
+        }
+      ]
+    },
+    "base-1-hours-final-birch-script": {
+      "setup": "birch-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "2bd5a25a91af481f",
+        "test": "9ca4990462289490"
+      },
+      "artifacts": [
+        {
+          "path": "hours-draft.mjs",
+          "sha256": "eeaf682a3b98ba90f8836930b5684115039d2ce8fb2b6a93ab35c9246cee2341"
+        }
+      ]
+    },
+    "base-1-step-free-route-alder-picture": {
+      "setup": "alder-picture",
+      "representation": "picture",
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "502d551416931af5",
+        "test": "2180928b58fde316"
+      },
+      "artifacts": [
+        {
+          "path": "route-over-steps.json",
+          "sha256": "631a2be7a1918a279849a49511ffd6461836492deb1f77207e022b4fcbe181f8"
+        }
+      ]
+    }
+  }
+}

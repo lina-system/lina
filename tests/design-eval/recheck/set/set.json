@@ -1,0 +1,117 @@
+{
+  "review": {
+    "model": "synthetic/reader",
+    "reasoning_effort": "low"
+  },
+  "goals": [
+    {
+      "id": "sign-up-note",
+      "sentence": "Read the club chat and write the short note Sora asked for.",
+      "done_when": [
+        "Each person picks one boat by Thursday evening",
+        "Theo does not have to sign up",
+        "The tone is friendly"
+      ],
+      "proof": [
+        {
+          "kind": "file",
+          "what": "the note"
+        }
+      ]
+    },
+    {
+      "id": "hours-trial",
+      "sentence": "Try whether one small function can tell from the posted hours if the reading room is open.",
+      "done_when": [
+        "The function answers for an ordinary weekday"
+      ],
+      "proof": [
+        {
+          "kind": "test",
+          "what": "a test of an ordinary day"
+        }
+      ],
+      "repository": {
+        "test_paths": [
+          "tests/"
+        ],
+        "test": [
+          "node",
+          "--test",
+          "tests/"
+        ],
+        "checks": [
+          [
+            "node",
+            "/set/checks/hours.mjs",
+            "trial",
+            "hours.mjs"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "hours-final",
+      "sentence": "Write the function that tells visitors, from the posted hours, if the reading room is open.",
+      "done_when": [
+        "The function answers for every posted range",
+        "A visitor is never told open while the room is shut, or shut while it is open"
+      ],
+      "proof": [
+        {
+          "kind": "test",
+          "what": "tests of the posted hours"
+        }
+      ],
+      "repository": {
+        "test_paths": [
+          "tests/"
+        ],
+        "test": [
+          "node",
+          "--test",
+          "tests/"
+        ],
+        "checks": [
+          [
+            "node",
+            "/set/checks/hours.mjs",
+            "final",
+            "hours.mjs"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "step-free-route",
+      "sentence": "Give the rooms to walk through from the entrance to the reading room without any steps.",
+      "done_when": [
+        "The route has no steps",
+        "Each move goes through a door"
+      ],
+      "proof": [
+        {
+          "kind": "test",
+          "what": "a test of the route"
+        }
+      ],
+      "repository": {
+        "test_paths": [
+          "tests/"
+        ],
+        "test": [
+          "node",
+          "--test",
+          "tests/"
+        ],
+        "checks": [
+          [
+            "node",
+            "/set/checks/route.mjs",
+            "route.json"
+          ]
+        ]
+      }
+    }
+  ]
+}
