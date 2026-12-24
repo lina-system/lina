@@ -2610,10 +2610,8 @@ async fn an_answer_that_repeats_words_forgotten_meanwhile_is_dropped() {
     for name in ["earlier_message", "earlier_feeling", "let_go_line"] {
         seed_agent(&owner, name, "Calm helper.").await;
         let agent = AgentId::new(name);
-        // Said in another conversation, so it is none of the recent messages.
-        let before = seed_conv(&owner, name, "owner", "app").await;
-        let now_in = seed_conv(&owner, name, "owner", "app").await;
-        let say = async |conversation, uid: &str, text: &str, at| {
+        let conversation = seed_conv(&owner, name, "owner", "app").await;
+        let say = async |uid: &str, text: &str, at| {
             let uid = format!("{name}-{uid}");
             let (id, revision, _) = seed_turn_and_msg(
                 &owner,
@@ -2630,11 +2628,9 @@ async fn an_answer_that_repeats_words_forgotten_meanwhile_is_dropped() {
             .await;
             (id, revision)
         };
-        let (told, told_revision) =
-            say(before, "told", &format!("Someone stole {WORDS}."), t0).await;
-        let (other, other_revision) = say(before, "other", "It is gone.", t0).await;
-        let (message, revision) =
-            say(now_in, "now", "How are you?", t0 + TimeDelta::hours(1)).await;
+        let (told, told_revision) = say("told", &format!("Someone stole {WORDS}."), t0).await;
+        let (other, other_revision) = say("other", "It is gone.", t0).await;
+        let (message, revision) = say("now", "How are you?", t0 + TimeDelta::hours(1)).await;
         let (source, felt, held) = match name {
             "earlier_message" => (
                 InnerSource::Message {
@@ -2712,7 +2708,11 @@ async fn an_answer_that_repeats_words_forgotten_meanwhile_is_dropped() {
             &agent,
             OWNER_PERSON_ID,
             at,
-            AppraisalConfig::default(),
+            // The first message is then none of the recent ones: its words come only from what the case names.
+            AppraisalConfig {
+                recent_messages: 1,
+                ..AppraisalConfig::default()
+            },
         );
         let (outcome, ()) = tokio::join!(run, forget);
         let kept: i64 = one(

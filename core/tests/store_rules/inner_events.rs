@@ -1248,6 +1248,7 @@ async fn heavy_news_stays_for_twelve_hours_whatever_a_later_note_says() {
     let alpha = AgentId::new("alpha");
     let t0 = ts("2026-12-07T10:00:00Z");
     world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
     for (minute, felt, facts) in [(0, "sad for them", true), (2, "calm again", false)] {
         store
             .scoped(&alpha, async |tx| {

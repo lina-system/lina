@@ -772,7 +772,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .partition(|(table, _)| stays.contains_key(table));
     ok! {
         made.get("world.engine_state") == Some(&1)
-            && made.get("world.bond_kinds") == Some(&17)
+            && made.get("world.bond_kinds") == Some(&19)
             && made.iter().all(|(table, &rows)| {
                 matches!(table.as_str(), "world.engine_state" | "world.bond_kinds") || rows == 0
             }),
@@ -1667,7 +1667,7 @@ async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_ta
     eq! { agents_after, agents_before };
 
     let kinds_count: i64 = q1! { c, "SELECT count(*) FROM world.bond_kinds" };
-    eq! { kinds_count, 17 };
+    eq! { kinds_count, 19 };
 
     let rls_tables: Vec<(String, bool)> = rows! { c, "SELECT n.nspname || '.' || c.relname, c.relrowsecurity
         FROM pg_class AS c
@@ -1742,7 +1742,8 @@ async fn the_unanswered_first_message_migration_keeps_readings_and_events_and_le
         VALUES ('alpha', 'no_answer', 'none', 'record_fact', 'question', '2026-12-01', '2026-12-01T10:00:00Z');" };
     let rows = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(a) - 'minds_unanswered_first') FROM world.agents AS a),
         (SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b), (SELECT jsonb_agg(to_jsonb(e)) FROM world.bond_events AS e),
-        (SELECT jsonb_agg(to_jsonb(k) ORDER BY kind) FROM world.bond_kinds AS k WHERE kind <> 'first_message_unanswered'))";
+        (SELECT jsonb_agg(to_jsonb(k) ORDER BY kind) FROM world.bond_kinds AS k
+         WHERE kind NOT IN ('first_message_unanswered', 'misreading_cleared', 'absence_after_first_message')))";
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
@@ -1809,8 +1810,7 @@ async fn the_kept_notes_migration_keeps_every_row_and_lets_an_old_note_outlive_i
             ('claimed', 'held', NULL, NULL, NULL, gen_random_uuid(), now())
         ) AS k (key, state, released, admitted, reply, claim, claimed);" };
     // Admitted, held, held and claimed, released, withdrawn.
-    let notes =
-        "SELECT jsonb_agg(to_jsonb(n) ORDER BY state, source_kind) FROM memory.inner_notes AS n";
+    let notes = "SELECT jsonb_agg(to_jsonb(n) - 'heavy_news' - 'reluctance' ORDER BY state, source_kind) FROM memory.inner_notes AS n";
     let before: Value = q1! { c, notes };
 
     store.migrate("lina");
