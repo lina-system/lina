@@ -510,9 +510,9 @@ components:
         key: {type: string}
         percent: {type: number}
         left: {type: number}
-        readAt: {type: number, nullable: true, description: 'When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. A window that has started again since then has notReadSince. Null when the gateway names no time, or one ahead of the core''s clock.'}
-        notReadSince: {type: number, nullable: true, description: 'When the window started again, in Unix seconds, if the gateway has not read it since: percent is then 0 by assumption, not a reading. Null when percent is what the gateway read.'}
-        resetAt: {type: number, nullable: true}
+        readAt: {type: number, nullable: true, description: 'When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. The window can have started again since then: see notReadSince and resetAt. Null when the gateway names no time, or one ahead of the core''s clock.'}
+        notReadSince: {type: number, nullable: true, description: 'When the window started again, in Unix seconds, if the gateway has not read it since: percent is then 0 by assumption, not a reading. Null when the gateway does not mark the window. It does not mark every one: when resetAt has passed, the window has started again all the same and percent is from before.'}
+        resetAt: {type: number, nullable: true, description: 'When the window starts again, in Unix seconds, as the gateway told it with the reading, so it can have passed. Null when the gateway names no time, and beside notReadSince.'}
         ratePerHour: {type: number, nullable: true, description: Always null. Read ratePerHour5h and ratePerHour7d.}
         ratePerHour5h: {type: number, nullable: true, description: 'Percent per hour over the last 5 hours, measured over the spanHours5h hours up to the last sample.'}
         ratePerHour7d: {type: number, nullable: true, description: 'Percent per hour over the last 7 days, measured over the spanHours7d hours up to the last sample.'}
@@ -530,8 +530,8 @@ components:
         plan: {type: string}
         paused: {type: boolean, description: 'True when the gateway lists the account as off: the person turned it off or paused it, or its provider is off. It can be true beside the state reauth. False means on, or not known: with the state unknown, or when the gateway''s accounts could not be read.'}
         active: {type: boolean}
-        state: {type: string, enum: [ok, paused, reauth, unknown], description: 'The first that holds. reauth: the time the sign-in ends has passed; the gateway tells that time only for a Claude account, and only until it marks the sign-in as gone itself. paused: the gateway lists the account as off. ok: it is listed as on, and its last reading did not fail and is at most 5 hours old. unknown: none of these can be told, because the gateway does not list the account, its accounts could not be read, or the last reading failed, is older than 5 hours or has no time. Any other account that needs a new sign-in is not named as such: it is unknown once a reading fails or is older than 5 hours, and can be ok until then.'}
-        unavailable: {type: boolean}
+        state: {type: string, enum: [ok, paused, reauth, unknown], description: 'The first that holds. reauth: the time the sign-in ends has passed; the gateway tells that time only for a Claude account, and only until it marks the sign-in as gone itself. paused: the gateway lists the account as off. ok: it is listed as on, and its last reading did not fail, is served as a reading of its own and is at most 5 hours old by the gateway''s clock; when that clock is ahead, readAt can be null. unknown: none of these can be told, because the gateway does not list the account, its accounts could not be read, the last reading failed, is older than 5 hours or has no time, or the gateway serves an older reading in place of a new one, as it does after a restart. An unknown account still has every window the gateway serves, with its percent and readAt. Any other account that needs a new sign-in is not named as such: it is unknown once a reading fails or is older than 5 hours, and can be ok until then.'}
+        unavailable: {type: boolean, description: 'True when the gateway serves no window of the account that the core can read, for example after a refused sign-in: there is then no last percent to show.'}
         windows: {type: array, items: {$ref: '#/components/schemas/QuotaWindow'}}
         shortWindows: {type: array, items: {$ref: '#/components/schemas/QuotaWindow'}, description: 'The five-hour windows, which stop a model but are not drawn among the windows.'}
         mainWindow: {type: string, nullable: true}
@@ -541,7 +541,7 @@ components:
       required: [service, percent, ratePerHour, ratePerHour5h, ratePerHour7d, spanHours5h, spanHours7d, accounts]
       properties:
         service: {type: string}
-        percent: {type: number, nullable: true, description: The average over the accounts' main windows.}
+        percent: {type: number, nullable: true, description: 'The average over the accounts'' main windows, whatever the state of the account. A window with notReadSince counts as 0.'}
         ratePerHour: {type: number, nullable: true, description: Always null. Read ratePerHour5h and ratePerHour7d.}
         ratePerHour5h: {type: number, nullable: true, description: The average 5-hour rate of the accounts' main windows whose rate is known.}
         ratePerHour7d: {type: number, nullable: true, description: The average 7-day rate of the accounts' main windows whose rate is known.}

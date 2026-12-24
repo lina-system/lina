@@ -199,7 +199,7 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
         {"provider": "claude", "name": "main", "windows": [
             {"name": "5 hours", "used": 12, "resetsAt": "2027-01-01T05:00:00Z"},
             {"name": "7 days", "remaining": 60},
-            {"name": "30 days", "used": 0, "notReadSince": "2026-01-01T05:00:00Z"},
+            {"name": "30 days", "used": 0, "notReadSince": "2026-01-01T05:00:00Z", "resetsAt": "2999-01-01T00:00:00Z"},
             {"name": "Odd", "used": 0, "notReadSince": "soon"},
             {"name": "Told", "used": 0, "text": true},
             {"name": "Free", "used": 0, "unlimited": true},
@@ -251,15 +251,15 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
     let windows = view["quota"][1]["accounts"][0]["windows"]
         .as_array()
         .unwrap();
-    let marks: Vec<(&Value, &Value)> = windows
+    let marks: Vec<(&Value, &Value, &Value)> = windows
         .iter()
-        .map(|w| (&w["key"], &w["notReadSince"]))
+        .map(|w| (&w["key"], &w["notReadSince"], &w["resetAt"]))
         .collect();
     assert_eq!(
         marks,
         [
-            (&json!("weekly"), &Value::Null),
-            (&json!("monthly"), &json!(1_767_243_600.0))
+            (&json!("weekly"), &Value::Null, &Value::Null),
+            (&json!("monthly"), &json!(1_767_243_600.0), &Value::Null)
         ]
     );
 }
@@ -504,7 +504,7 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
     let time = |hours: i64| (now + TimeDelta::hours(hours)).to_rfc3339();
     let read = time(-1);
     vec![
-        ("on", json!({"readAt": read}), Some(true), "ok", false),
+        ("on", json!({"readAt": time(-4)}), Some(true), "ok", false),
         (
             "sign-in ends later",
             json!({"readAt": read, "signInEnds": time(24)}),
@@ -530,6 +530,13 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
         (
             "sign-in ended",
             json!({"readAt": read, "signInEnds": time(-1)}),
+            Some(true),
+            "reauth",
+            false,
+        ),
+        (
+            "sign-in ended and unread",
+            json!({"error": "no answer", "signInEnds": time(-1)}),
             Some(true),
             "reauth",
             false,

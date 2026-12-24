@@ -439,7 +439,8 @@ fn account(card: &Value) -> Account {
                     .any(|p| p.trim().to_lowercase() == FIVE_HOURS),
             key,
             percent,
-            reset: unix_time(&w["resetsAt"]),
+            // The gateway may still work out a reset for such a window, from the seconds that were left at its last reading.
+            reset: unix_time(&w["resetsAt"]).filter(|_| not_read_since.is_none()),
             not_read_since,
         });
     }

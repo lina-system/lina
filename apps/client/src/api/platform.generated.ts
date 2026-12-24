@@ -1376,17 +1376,18 @@ export interface components {
             /** @description The five-hour windows, which stop a model but are not drawn among the windows. */
             shortWindows: components["schemas"]["QuotaWindow"][];
             /**
-             * @description The first that holds. reauth: the time the sign-in ends has passed; the gateway tells that time only for a Claude account, and only until it marks the sign-in as gone itself. paused: the gateway lists the account as off. ok: it is listed as on, and its last reading did not fail and is at most 5 hours old. unknown: none of these can be told, because the gateway does not list the account, its accounts could not be read, or the last reading failed, is older than 5 hours or has no time. Any other account that needs a new sign-in is not named as such: it is unknown once a reading fails or is older than 5 hours, and can be ok until then.
+             * @description The first that holds. reauth: the time the sign-in ends has passed; the gateway tells that time only for a Claude account, and only until it marks the sign-in as gone itself. paused: the gateway lists the account as off. ok: it is listed as on, and its last reading did not fail, is served as a reading of its own and is at most 5 hours old by the gateway's clock; when that clock is ahead, readAt can be null. unknown: none of these can be told, because the gateway does not list the account, its accounts could not be read, the last reading failed, is older than 5 hours or has no time, or the gateway serves an older reading in place of a new one, as it does after a restart. An unknown account still has every window the gateway serves, with its percent and readAt. Any other account that needs a new sign-in is not named as such: it is unknown once a reading fails or is older than 5 hours, and can be ok until then.
              * @enum {string}
              */
             state: "ok" | "paused" | "reauth" | "unknown";
+            /** @description True when the gateway serves no window of the account that the core can read, for example after a refused sign-in: there is then no last percent to show. */
             unavailable: boolean;
             warn: boolean;
             windows: components["schemas"]["QuotaWindow"][];
         };
         QuotaService: {
             accounts: components["schemas"]["QuotaAccount"][];
-            /** @description The average over the accounts' main windows. */
+            /** @description The average over the accounts' main windows, whatever the state of the account. A window with notReadSince counts as 0. */
             percent: number | null;
             /** @description Always null. Read ratePerHour5h and ratePerHour7d. */
             ratePerHour: number | null;
@@ -1410,7 +1411,7 @@ export interface components {
         QuotaWindow: {
             key: string;
             left: number;
-            /** @description When the window started again, in Unix seconds, if the gateway has not read it since: percent is then 0 by assumption, not a reading. Null when percent is what the gateway read. */
+            /** @description When the window started again, in Unix seconds, if the gateway has not read it since: percent is then 0 by assumption, not a reading. Null when the gateway does not mark the window. It does not mark every one: when resetAt has passed, the window has started again all the same and percent is from before. */
             notReadSince: number | null;
             percent: number;
             /** @description Always null. Read ratePerHour5h and ratePerHour7d. */
@@ -1419,8 +1420,9 @@ export interface components {
             ratePerHour5h: number | null;
             /** @description Percent per hour over the last 7 days, measured over the spanHours7d hours up to the last sample. */
             ratePerHour7d: number | null;
-            /** @description When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. A window that has started again since then has notReadSince. Null when the gateway names no time, or one ahead of the core's clock. */
+            /** @description When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. The window can have started again since then: see notReadSince and resetAt. Null when the gateway names no time, or one ahead of the core's clock. */
             readAt: number | null;
+            /** @description When the window starts again, in Unix seconds, as the gateway told it with the reading, so it can have passed. Null when the gateway names no time, and beside notReadSince. */
             resetAt: number | null;
             /** @description Whether the window is used up before resetAt at the 5-hour rate, which covers spanHours5h. The use is counted on from readAt, or from now when that is null. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full. */
             runsOut5h: boolean | null;
