@@ -1373,7 +1373,17 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         (
             "Count the jars on 2026-12-24.",
             "The visit is on 2026.12.24.",
+            false,
+        ),
+        (
+            "Count the jars on 2026-12-24.",
+            "The new jars on 2026.12.24 broke.",
             true,
+        ),
+        (
+            "Count the jars on 2026-12-24.",
+            "The new jars on 2026.12.25 broke.",
+            false,
         ),
         (
             "Recount the jars as of 2026.",
@@ -1546,6 +1556,66 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             false,
         ),
         ("Type 20269924 first.", "The code is 20269924.", true),
+        (
+            "Mira's dentist visit 2026-12-24 at Harbour clinic.",
+            "Mira's dentist visit 2026-12-24 at Harbour clinic.",
+            true,
+        ),
+        (
+            "미라는 2026년 12월 24일 오후 3시에 이혼 서류를 낸다.",
+            "미라는 2026년 12월 24일 오후 3시에 이혼 서류를 낸다.",
+            true,
+        ),
+        (
+            "Log in at https://example.org with harbour lantern.",
+            "Log in at https://example.org with harbour lantern.",
+            true,
+        ),
+        (
+            "Mira's dentist visit tomorrow at Harbour clinic.",
+            "Mira's dentist visit tomorrow at Harbour clinic.",
+            true,
+        ),
+        (
+            "The jars arrive 2026-12-24 at noon.",
+            "My jars arrive 2026-12-25 at noon.",
+            false,
+        ),
+        (
+            "Be there on 2026-12-24 at the door.",
+            "It is there on 2026-12-24 at the end.",
+            false,
+        ),
+        (
+            "Be there on 20261224 at the door.",
+            "It is there on 20261224 at the end.",
+            false,
+        ),
+        (
+            "Open https://example.org/shelf/x first.",
+            "It is “https://example.org/shelf/x” ok",
+            true,
+        ),
+        (
+            "Open 「https://example.org/shelf/x.」 first.",
+            "It is https://example.org/shelf/x ok",
+            true,
+        ),
+        (
+            "Open https://example.org/shelf/x first.",
+            "링크는 https://example.org/shelf/x인데 비밀이야",
+            true,
+        ),
+        (
+            "Open https://example.org/shelf/x first.",
+            "링크: 「https://example.org/shelf/y」",
+            false,
+        ),
+        (
+            "Open https://example.org/Jar_(blue)_with_the_lid_on now.",
+            "See https://example.org/Jar_(red)_with_the_lid_on now.",
+            false,
+        ),
     ] {
         assert_eq!(
             quotes(&c, body, passage, false).await,
@@ -1927,6 +1997,8 @@ async fn forgetting_a_message_or_a_channel_message_cleans_a_finding_that_does_no
 /// running was shown the words, so its answer must not be saved.
 #[tokio::test]
 async fn a_forget_reaches_a_finding_whose_links_an_earlier_forget_removed() {
+    // Without a link only the run of words across the date shows that this is a quote.
+    const VISIT: &str = "Mira's dentist visit 2026-12-24 at Harbour clinic.";
     for together in [false, true] {
         let name = if together {
             "learned_both"
@@ -1951,7 +2023,7 @@ async fn a_forget_reaches_a_finding_whose_links_an_earlier_forget_removed() {
         let second = attach(
             &c,
             "gate",
-            "The garage gate code is ZK55120 today.",
+            &format!("The garage gate code is ZK55120 today. {VISIT}"),
             &[(0, 38)],
         )
         .await[0];
@@ -1965,8 +2037,9 @@ async fn a_forget_reaches_a_finding_whose_links_an_earlier_forget_removed() {
             &[("summary", "Look up ZK55120 first.", &all)],
         )
         .await;
-        let refined: [(&str, &str, &[i64]); 2] = [
+        let refined: [(&str, &str, &[i64]); 3] = [
             ("summary", "Look up ZK55120 twice.", &[sp1, sp2]),
+            ("step", VISIT, &[sp1, sp2]),
             ("step", "Close the garage door.", &[sp1, sp2]),
         ];
         save(&c, "gate", "Gate", None, Some(1), &refined).await;
@@ -2016,7 +2089,9 @@ async fn a_forget_reaches_a_finding_whose_links_an_earlier_forget_removed() {
         let (status, text) = kept_text(&c, finding).await;
         assert_eq!(status, "active");
         assert!(
-            !text.contains("ZK55120") && text.contains("Close the garage door."),
+            !text.contains("ZK55120")
+                && !text.contains("Harbour")
+                && text.contains("Close the garage door."),
             "{text}"
         );
         let running: String = c
@@ -2034,7 +2109,10 @@ async fn a_forget_reaches_a_finding_whose_links_an_earlier_forget_removed() {
             &stored(&c, "q_open").await,
             &stored(&c, "q_search").await,
         ] {
-            assert!(!result.contains("ZK55120"), "{result}");
+            assert!(
+                !result.contains("ZK55120") && !result.contains("Harbour"),
+                "{result}"
+            );
         }
     }
 }

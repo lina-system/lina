@@ -720,15 +720,17 @@ BEGIN
 END $$;
 
 -- The marks in each of *texts*, by its position. Two texts that share a mark share a quote. A mark is
--- - three or five words in a row, unless all of them are very common (written with a leading space, as every run is);
--- - a whole web address or file path. No run of words goes into or across one, so a shared site or folder is no quote;
+-- - three or five words in a row, unless all of them are very common (written with a leading space, as every run is). A
+--   whole web address or file path is one word in a run, so two pages of one site are two words. A date is one word too,
+--   and its time is left out. Both count as very common, so a shared site or day among common words is no quote;
+-- - a whole web address or file path;
 -- - a code or number of four or more characters. A number in groups of three counts without its separators: 45,000 is
 --   45000. So does every stretch of two to six neighbouring groups of digits with 9 to 15 digits together, and a whole
 --   row from nine digits: 2024 010 1234 5678 holds 010-1234-5678. Four digits that read as a year do not count; 2,026 is
 --   an amount. Of a hyphenated code each part that is a code itself counts too (AB-12 in AB-12-CD), and each also
 --   without its hyphens. A code inside an address or path is written with a leading slash, and matches only the same
 --   code outside of one.
--- A date with its time stands alone, as year, month and day; a compact one (20261224) is no mark.
+-- A date is no mark of its own, with separators (2026-12-24, 2026년 12월 24일) or compact (20261224).
 -- Without *wanted* the texts are kept ones, and every run of one or two words is added. With *wanted*, the marks of the
 -- kept texts, the texts are forgotten ones: only wanted marks are returned, and one or two words count as a whole.
 -- A *strong* mark is unmistakable: five words, an address or path (not a site alone), a number of five or more digits,
@@ -749,37 +751,51 @@ CREATE FUNCTION memory.quote_marks(texts text[], wanted text[] DEFAULT NULL)
             'am|pm|st|nd|rd|th|s|ms|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|days?|weeks?|months?|years?|old|'
             || 'mm|cm|km|ft|in|mg|g|kg|lbs?|ml|l|kb|mb|gb|tb|p|px|x|k|w|kw|kwh|usd|eur|krw|won' AS unit,
             -- With a scheme or www, a host with a path, a drive, from the root or home, or relative with an extension.
-            replace(replace('(?:[a-z][a-z0-9+.-]*://|www[.])C+|(?:[a-z0-9-]+[.])+[a-z]{2,}(?::[0-9]+)?/C*|\m[a-z]:[\\/]C+|'
-                || '(?<![^\s("''\[<:=,])(?:/N/|~/|[.]{1,2}/)C+|N(?:/N)+[.][a-z][a-z0-9]{0,4}(?![a-z0-9])',
-                'C', '[^\s<>"''\x60|)\]]'), 'N', '[^\s<>"''\x60|)\]/\\]+') AS address,
+            -- Curly and Korean quotation marks and brackets, and full-width punctuation, end it; so does ")" without its "(".
+            replace(replace(replace('(?:[a-z][a-z0-9+.-]*://|www[.])C+|(?:[a-z0-9-]+[.])+[a-z]{2,}(?::[0-9]+)?/C*|'
+                || '\m[a-z]:[\\/]C+|(?<![^\s("''\[<:=,Q])(?:/N/|~/|[.]{1,2}/)C+|N(?:/N)+[.][a-z][a-z0-9]{0,4}(?![a-z0-9])',
+                'C', '(?:[^\s<>"''\x60|)\]Q]|[(][^\s<>"''\x60|()\]Q]*[)])'), 'N', '[^\s<>"''\x60|)\]/\\Q]+'),
+                'Q', '“”„‘’‚«»‹›「」『』｢｣《》〈〉【】〔〕（）［］。、，！？；：') AS address,
             '(?<![a-z0-9-])((?:19|20)[0-9]{2})(?:[-./]|년) ?([01]?[0-9])(?:[-./]|월) ?([0-3]?[0-9])(?:일|(?![0-9]))'
             || '(?:(?:t| |, )?(?:오전 ?|오후 ?)?[0-2]?[0-9](?::[0-5][0-9](?::[0-5][0-9](?:[.,][0-9]+)?)?|시(?: ?[0-5]?[0-9]분)?)'
             || '(?:z| ?[+-][0-9]{2}:?[0-9]{2})?)?(?![a-z0-9-])' AS dated,
             '(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])' AS compact
     ), folded AS MATERIALIZED (
-        SELECT t.at, memory.fold(t.body) AS line FROM unnest(texts) WITH ORDINALITY AS t(body, at)
+        SELECT t.at, translate(memory.fold(t.body), E'\x01\x02', '  ') AS line FROM unnest(texts) WITH ORDINALITY AS t(body, at)
     ), forms AS (
-        SELECT address, dated, '^(?:(?:19|20)[0-9]{2}|' || compact || '(?:t[0-9]{4}(?:[0-9]{2})?z?|[0-9]{6})?)$' AS dates,
+        SELECT address, dated, '^' || compact || '(?:t[0-9]{4}(?:[0-9]{2})?z?|[0-9]{6})?$' AS stamp, '^(?:19|20)[0-9]{2}$' AS year,
             '^[0-9]+(?:' || unit || ')?(?:-(?:[0-9]+(?:' || unit || ')?|' || unit || '))*$' AS amount,
             replace(replace('^(?:W-)*(?:W?N|NW)(?:-W)*$', 'W', '(?:[a-z]{3,}|' || common || '|' || unit || ')'),
                 'N', '(?:[0-9]{1,2}|(?:19|20)[0-9]{2}|' || compact || ')') AS worded
         FROM lists
     ), addresses AS MATERIALIZED (
-        SELECT folded.at, m[1] AS line FROM folded, forms, regexp_matches(line, address, 'g') AS m WHERE line ~ '[/\\]|www[.]'
+        -- http://www.example.org/a/ is example.org/a, and a Korean particle after an address is not part of it.
+        SELECT folded.at, nth, m[1] AS line, regexp_replace(rtrim(m[1], './,;:!?*_…'),
+            '^[a-z][a-z0-9+.-]*://(?:www[.])?|^www[.]|(?<=[a-z0-9])(?:[을를이가은는의도와과로야]|에|에서|에는|으로|부터|까지|이고|이야|입니다|이에요'
+            || '|예요|인데|인데요|이라|이라고|라고|이며|이랑|랑|하고)$', '', 'g') AS name
+        FROM folded, forms, regexp_matches(line, address, 'g') WITH ORDINALITY AS found(m, nth) WHERE line ~ '[/\\]|www[.]'
     ), rest AS MATERIALIZED (
-        -- What is left, with \x01 where no run of words or digits goes on.
+        -- What is left: \x01 stands for the next address, and a date is one word that starts with \x02. No digits join across.
         SELECT folded.at, regexp_replace(CASE WHEN line ~ '[/\\]|www[.]' THEN regexp_replace(line, address, E' \x01 ', 'g')
-            ELSE line END, dated, E' \x01 \\1 \\2 \\3 \x01 ', 'g') AS line
+            ELSE line END, dated, E' \x02\\1\x02\\2\x02\\3 ', 'g') AS line
         FROM folded, forms
     ), plain AS MATERIALIZED (
-        SELECT rest.at, btrim(regexp_replace(line, '[^[:alnum:]\x01]+', ' ', 'g')) AS said FROM rest
+        SELECT rest.at, btrim(regexp_replace(line, '[^[:alnum:]\x01\x02]+', ' ', 'g')) AS said FROM rest
+    ), tokens AS MATERIALIZED (
+        SELECT plain.at, w.n, w.word FROM plain, string_to_table(said, ' ') WITH ORDINALITY AS w(word, n)
+    ), named AS (
+        SELECT tokens.at, n, word, starts_with(word, E'\x02') OR word ~ stamp
+            OR word IN (SELECT string_to_table(common, '|') FROM lists) AS common
+        FROM tokens, forms WHERE word <> E'\x01'
+        UNION ALL
+        SELECT place.at, n, name, true
+        FROM (SELECT tokens.at, n, row_number() OVER (PARTITION BY tokens.at ORDER BY n) AS nth FROM tokens WHERE word = E'\x01') AS place
+            JOIN addresses USING (at, nth)
     ), words AS (
-        SELECT plain.at, w.n, w.word, w.word IN (SELECT string_to_table(common, '|') FROM lists) AS common
-        FROM plain, string_to_table(said, ' ') WITH ORDINALITY AS w(word, n)
-        WHERE CASE WHEN wanted IS NULL THEN w.word <> E'\x01'
-            ELSE w.word IN (SELECT string_to_table(btrim(want), ' ') FROM unnest(wanted) AS want) END
+        SELECT * FROM named
+        WHERE wanted IS NULL OR word IN (SELECT string_to_table(btrim(want), ' ') FROM unnest(wanted) AS want)
     ), runs AS (
-        SELECT words.at, word AS one, lead(word) OVER ahead AS two, lead(word, 2) OVER ahead AS three,
+        SELECT words.at, n, word AS one, lead(word) OVER ahead AS two, lead(word, 2) OVER ahead AS three,
             lead(word, 3) OVER ahead AS four, lead(word, 4) OVER ahead AS five, lead(n) OVER ahead = n + 1 AS two_run,
             lead(n, 2) OVER ahead = n + 2 AS three_run, lead(n, 4) OVER ahead = n + 4 AS five_run,
             common AS one_common, common AND lead(common) OVER ahead AS two_common,
@@ -797,20 +813,17 @@ CREATE FUNCTION memory.quote_marks(texts text[], wanted text[] DEFAULT NULL)
         UNION ALL
         SELECT runs.at, concat_ws(' ', '', one, two), false FROM runs WHERE wanted IS NULL AND two_run AND NOT two_common
         UNION ALL
-        SELECT plain.at, ' ' || said, false FROM plain WHERE wanted IS NOT NULL AND said ~ '^[^ \x01]+(?: [^ \x01]+)?$'
+        SELECT runs.at, concat_ws(' ', '', one, CASE WHEN two_run THEN two END), false FROM runs JOIN plain USING (at)
+        WHERE wanted IS NOT NULL AND n = 1 AND said ~ CASE WHEN two_run THEN '^[^ ]+ [^ ]+$' ELSE '^[^ ]+$' END
         UNION ALL
-        -- http://www.example.org/a/ is example.org/a, and a Korean particle after an address is not part of it.
-        SELECT whole.at, whole.name, whole.name ~ '[/\\?]'
-        FROM addresses, LATERAL (SELECT addresses.at, regexp_replace(rtrim(line, './,;:!?*_…'),
-            '^[a-z][a-z0-9+.-]*://(?:www[.])?|^www[.]|(?<=[a-z0-9])(?:[을를이가은는의도와과로야]|에|에서|에는|으로|부터|까지|이고|이야|입니다|이에요)$',
-            '', 'g')) AS whole(at, name)
+        SELECT addresses.at, name, name ~ '[/\\?]' FROM addresses
     ), lines AS (
         SELECT rest.at, line, false AS inside FROM rest
         UNION ALL
         SELECT addresses.at, line, true FROM addresses
     ), codes AS (
         SELECT lines.at, inside, m[1] AS code, m[1] AS mark
-        FROM lines, forms, regexp_matches(line, '([a-z0-9]*[0-9][a-z0-9]*)', 'g') AS m WHERE m[1] !~ dates
+        FROM lines, forms, regexp_matches(line, '([a-z0-9]*[0-9][a-z0-9]*)', 'g') AS m WHERE m[1] !~ year AND m[1] !~ stamp
         UNION ALL
         SELECT lines.at, inside, m[1], form
         FROM lines, regexp_matches(line, '([a-z0-9]+(?:-[a-z0-9]+)+)', 'g') AS m, unnest(ARRAY[m[1], translate(m[1], '-', '')]) AS form
