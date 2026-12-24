@@ -623,7 +623,7 @@ async fn system_with_tastes(
     let mut rendered = if options.place == briefing::Place::None {
         briefing::Briefing::default()
     } else {
-        briefing::render_with(tx, agent, row.get("timezone"), options.caps).await?
+        briefing::render_with(tx, agent, row.get("own_timezone"), options.caps).await?
     };
     if options.place != briefing::Place::None
         && let Some(style_block) = crate::memory::style::frozen_block(tx, "owner").await?

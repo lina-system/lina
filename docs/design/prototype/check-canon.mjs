@@ -49,11 +49,11 @@ for (const phone of [false, true]) {
   let maxActions = 0
   const approved = new Set(
     run(
-      `[...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art))]`,
+      `[brandSymbol(),...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art))]`,
     ),
   )
   const paths = run(
-    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign','talk/'+i+'/state','talk/'+i+'/routines']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign','talk/'+i+'/state','talk/'+i+'/routines']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -121,7 +121,8 @@ for (const phone of [false, true]) {
       check('goals', tree)
       assert.deepEqual(
         [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
-        [...top, 'settings', 'nodes'],
+        // The brand symbol goes home too, above the five destinations.
+        ['home', 'home', 'feed', 'desk', 'search', 'settings'],
       )
       onlyInProfile(rail, 'rail')
       assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)
@@ -134,7 +135,10 @@ for (const phone of [false, true]) {
       assert.doesNotMatch(rail, /data-(?:do="talk|g="(?:owner|reset))/)
       assert.equal((rail.match(/class="face"/g) || []).length, 1, 'rail faces')
       assert.doesNotMatch(tree, /data-g="(?:pin|close|open)"/)
-      assert.match(rail, /data-g="width"[^>]+aria-expanded="true"/)
+      // The list folds from its own head. To-dos open from the row above the agents.
+      assert.doesNotMatch(rail, /data-g="width"/)
+      assert.match(tree, /<h2>홈<\/h2><button type="button" data-g="width"[^>]+aria-expanded="true"/)
+      assert.equal((tree.match(/data-do="go:todo"/g) || []).length, 1)
     }
     if (phone && !m4) {
       const goalsPage = run(`current=parse('home');screen(current)`)
@@ -164,6 +168,10 @@ for (const phone of [false, true]) {
   assert.match(run(`notifyAll=false;profileRows()`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
   assert.doesNotMatch(run(`notifyAll=null;notifyWhy='읽기 실패';profileRows()`), /role="switch"|aria-checked|켜짐|꺼짐/)
   run(`notifyAll=true;notifyWhy=''`)
+  const unreadPush = run(`pushOn=null;settingPages.alerts[1]()+settingPages.alerts[2]()`)
+  assert.match(unreadPush, /알림 설정을 읽지 못함[^]*disabled[^]*class="switch unknown"/)
+  assert.doesNotMatch(unreadPush, /role="switch"|aria-checked|켜짐|꺼짐/)
+  run('pushOn=true')
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.

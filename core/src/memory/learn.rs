@@ -1110,7 +1110,7 @@ async fn claim_review(tx: &Transaction<'_>, now: SystemTime) -> Result<ClaimStat
     }
 
     let ctx = load_review_context(tx, &ordered).await?;
-    let fixed_rules = briefing::rules(tx, Some(&spec.timezone)).await?;
+    let fixed_rules = briefing::rules(tx, Some(&spec.own_timezone)).await?;
     let rules_digest = rules_hash(&fixed_rules);
     let (input, shown, shown_ids) = build_input_with_context(&fixed_rules, &ordered, &ctx);
     if shown.len() < 2 || independent_pair(&shown).is_none() {
@@ -1199,7 +1199,7 @@ async fn claim_review(tx: &Transaction<'_>, now: SystemTime) -> Result<ClaimStat
         review_id,
         model_name: spec.name,
         model_effort: spec.effort,
-        timezone: spec.timezone,
+        timezone: spec.own_timezone,
         rules_digest,
         input,
         shown,
@@ -1278,7 +1278,7 @@ async fn settle_review(
     // is no change of the rules.
     let timezone = records::agent(tx, agent)
         .await?
-        .map_or_else(|| prepared.timezone.clone(), |row| row.get("timezone"));
+        .map_or_else(|| prepared.timezone.clone(), |row| row.get("own_timezone"));
     let current_rules = briefing::rules(tx, Some(&timezone)).await?;
     let current_digest = rules_hash(&current_rules);
 

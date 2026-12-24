@@ -205,7 +205,7 @@ test("a monitor's page opens from its agent's chat and Back returns to the same 
   expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
 });
 
-test("desktop keeps the goal list through agent switches; only the menu fold hides it", async ({ page }) => {
+test("desktop keeps the goal list through agent switches; its own button folds it to a strip of faces", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#goal/1");
   const board = page.locator("#goal-board");
@@ -223,18 +223,23 @@ test("desktop keeps the goal list through agent switches; only the menu fold hid
   await expect(page).toHaveURL(origin + "#talk/0");
   expect(await page.evaluate(() => history.length)).toBe(visits);
   await button(page, "이든 목표만 보기").click();
-  await button(page, "내 결정 1").click();
+  await expect(board.locator(".g-row")).toHaveCount(1);
   await button(page, "이든 대화").click();
   await expect(button(page, "이든 필터 해제")).toHaveAttribute("aria-pressed", "true");
-  await expect(button(page, "내 결정 1")).toHaveAttribute("aria-pressed", "true");
   await button(page, "전체 에이전트").click();
-  await button(page, "전체 8").click();
   await expect(button(page, "모아 펼치기")).toBeVisible();
-  await button(page, "메뉴 접기").click();
+  await button(page, "목표 목록 접기").click();
   await expect(button(page, proof)).toHaveCount(0);
   await page.reload();
   await expect(button(page, proof)).toHaveCount(0);
-  await button(page, "메뉴 펼치기").click();
+  // The strip still opens each agent's conversation and the to-dos, and opening one keeps it folded.
+  await button(page, "모아 대화 · 목표 2").click();
+  await expect(page).toHaveURL(origin + "#talk/2");
+  await expect(board.locator(".g-cell.active")).toHaveAccessibleName("모아 대화 · 목표 2");
+  await button(page, "내 할 일 6").click();
+  await expect(page).toHaveURL(origin + "#todo");
+  await expect(board.locator(".g-strip")).toBeVisible();
+  await button(page, "목표 목록 펼치기").click();
   await button(page, proof).click();
   await expect(input(page, "겨울호 원고 교정")).toHaveValue("교정 초안");
   const reply = page.locator("#app .turn .reply-mark").first();
@@ -250,6 +255,27 @@ test("desktop keeps the goal list through agent switches; only the menu fold hid
   await page.keyboard.up("Space");
   await expect(page.locator(".g-lit")).toHaveCount(0);
   await expect(page).toHaveURL(origin + "#goal/1");
+});
+
+test("desktop rail holds five destinations; the Feed holds its timeline, Nodes and Scenarios open from the person's menu", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
+  await page.goto(origin + "#desk");
+  const rail = page.locator("#goal-board .g-mini"), names = ["홈", "피드", "데스크", "검색", "설정"];
+  await expect(rail.getByRole("button").first()).toHaveAccessibleName("LINA 홈");
+  await expect(rail.locator("nav button")).toHaveCount(names.length);
+  for (const [i, name] of names.entries()) await expect(rail.locator("nav button").nth(i)).toHaveAccessibleName(name);
+  await button(page, "피드").click();
+  await expect(button(page, "타임라인")).toHaveAttribute("aria-pressed", "true");
+  await button(page, "아티클").click();
+  await expect(button(page, "아티클")).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(origin + "#feed");
+  await page.goto(origin + "#world");
+  await expect(rail.locator("nav button.active")).toHaveAccessibleName("피드");
+  for (const [name, hash] of [["노드", "#nodes"], ["시나리오", "#scenario"]]) {
+    await rail.locator('[data-do="profile"]').click();
+    await page.locator("#profile-menu").getByRole("button", { name, exact: true }).click();
+    await expect(page).toHaveURL(origin + hash);
+  }
 });
 
 test("phone navigates one page at a time and restores the filtered visit", async ({ page }) => {
@@ -306,7 +332,7 @@ test("phone navigates one page at a time and restores the filtered visit", async
 test("phone Back climbs one level after sibling visits and nothing rises from the bottom", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) > 900, "Phone navigation");
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(origin + "#desk");
+  await page.goto(origin + "#todo");
   for (const name of ["리나 대화", "이든 대화", "모아 대화", "하루 대화"]) await button(page, name).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page).toHaveURL(origin + "#talk/3");
@@ -415,7 +441,6 @@ test("small screens keep a single menu, readable dates and the active goal while
 test("Feed opens on its timeline, keeps the chosen list beside an article and publishes a post", async ({ page }) => {
   const wide = (page.viewportSize()?.width ?? 0) > 900;
   await page.goto(origin + "#feed");
-  // The desktop menu has a 타임라인 of its own.
   await expect(page.locator("#app").getByRole("button", { name: "타임라인", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#app .reader")).toHaveCount(0);
   await expect(page.locator("#app .shared")).toHaveCount(6);
@@ -457,4 +482,69 @@ test("Feed opens on its timeline, keeps the chosen list beside an article and pu
   await expect(page).toHaveURL(origin + "#feed");
   await expect(page.locator("#app .post").first()).toContainText("창가의 기타");
   await expect(page.locator("#app .shared")).toHaveCount(6);
+});
+
+// Two window sizes set in a row can reach the page as one, so wait until it has handled this one.
+async function resizeTo(page: Page, width: number) {
+  await page.evaluate((next) => {
+    Object.assign(window, { resized: new Promise<void>((done) => window.addEventListener("resize", function seen() {
+      if (innerWidth !== next) return;
+      window.removeEventListener("resize", seen);
+      done();
+    })) });
+  }, width);
+  await page.setViewportSize({ width, height: 900 });
+  await page.evaluate(() => (window as unknown as { resized: Promise<void> }).resized);
+}
+
+test("the chat keeps 360 px beside the agent's panel, and a narrow window folds the goal list until the panel closes", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop layout");
+  await page.goto(origin + "#talk/0/state");
+  const chat = page.locator("#app .workspace"), panel = page.locator(".agent-panel"), list = page.locator("#goal-board .g-tree"), strip = page.locator("#goal-board .g-strip");
+  for (const width of [901, 1042, 1043, 1100, 1121, 1161, 1440, 1626]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(width > 1042 ? list : strip, String(width)).toBeVisible();
+    // Crossing a layout width draws the page again, so an element can be replaced between two reads.
+    await expect.poll(async () => (await chat.boundingBox())?.width ?? 0, String(width)).toBeGreaterThanOrEqual(360);
+    await expect.poll(async () => (await panel.boundingBox())?.width ?? 0, String(width)).toBeGreaterThanOrEqual(320);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), String(width)).toBe(0);
+  }
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await button(page, "목표 목록 펼치기").click();
+  await expect(list).toBeVisible();
+  await expect(panel).toBeVisible();
+  await button(page, "목표 목록 접기").click();
+  await expect(strip).toBeVisible();
+  await button(page, "목표 목록 펼치기").click();
+  await expect(list).toBeVisible();
+  await resizeTo(page, 1100);
+  await resizeTo(page, 1024);
+  await expect(strip).toBeVisible();
+  await page.goto(origin + "#talk/0");
+  await expect(list).toBeVisible();
+});
+
+test("every page header is as high as the goal list's, and the menu marks Settings on a node page", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop layout");
+  for (const [route, count] of [["talk/0/state", 2], ["compose", 1], ["settings", 2], ["nodes", 2]] as const) {
+    await page.goto(origin + "#" + route);
+    const headers = page.locator("#app header:visible");
+    await expect(headers, route).toHaveCount(count);
+    expect(await headers.evaluateAll((all) => all.map((each) => each.getBoundingClientRect().height)), route).toEqual(Array(count).fill(60));
+  }
+  await expect(page.locator(".g-mini nav .active")).toHaveAccessibleName("설정");
+});
+
+test("holding Space previews a goal in a list unfolded beside the panel while the kept choice is folded", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop layout");
+  await page.goto(origin + "#talk/0/state");
+  await button(page, "목표 목록 접기").click();
+  await resizeTo(page, 1024);
+  await button(page, "목표 목록 펼치기").click();
+  await page.locator("#goal-board .g-item button").first().focus();
+  await page.keyboard.down("Space");
+  await expect(page.locator(".g-detail.g-held")).toBeVisible();
+  await page.keyboard.up("Space");
+  await expect(page.locator(".g-detail.g-held")).toHaveCount(0);
+  await expect(page).toHaveURL(origin + "#talk/0/state");
 });

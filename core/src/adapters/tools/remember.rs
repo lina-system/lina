@@ -5,6 +5,7 @@ use crate::goals;
 use crate::memory::{admission, trust};
 use crate::permissions::redact;
 use crate::store::{AgentId, Transaction};
+use crate::world::agent;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -12,7 +13,6 @@ const BUDGET: usize = 2_000;
 const MAX_CHARS: usize = 300;
 const MAX_SUBJECT_KEY_CHARS: usize = 80;
 
-const AGENT_TZ: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const PAGE: &str = "SELECT memory.page_of($1, $2)";
 const REMEMBER: &str =
     "SELECT outcome, line_id FROM memory.remember_line($1, $2::text::date, $3, $4, $5, $6, $7)";
@@ -124,13 +124,7 @@ async fn remember(
             (format!("agent:{id}"), false)
         }
     };
-    let Some(tz): Option<String> = tx
-        .query_opt(AGENT_TZ, &[&ctx.agent.as_str()])
-        .await?
-        .map(|r| r.get(0))
-    else {
-        return Err(err("This turn holds no message of the person's to keep a line from.").into());
-    };
+    let tz = agent::turn_zone(tx, &ctx.agent).await?;
     let (source, date, content) = crate::talk::queries::remember_source_message(tx, ctx.turn, &tz)
         .await?
         .ok_or_else(|| err("This turn holds no message of the person's to keep a line from."))?;

@@ -18,7 +18,7 @@ import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
 import { approvalOf } from "./fixtures/approvals";
 import { REPORT_IDS } from "./fixtures/reports";
-import { PUSH_LINE, PUSH_RECOMMEND, SEP } from "../../client/src/words";
+import { PUSH_LINE, PUSH_RECOMMEND, SEP, W } from "../../client/src/words";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -81,6 +81,39 @@ async function openPush(source: SyntheticSource, host: PushHost) {
 }
 
 describe("push notifications and bell notices", () => {
+  test("a push key that could not be read claims neither on nor off, and the next start shows the true state", async () => {
+    const source = new SyntheticSource(), dev = browser(), failed = { kind: "failed", offline: false, at: 1 } as const;
+    vi.spyOn(source, "pushKey").mockResolvedValueOnce(failed).mockResolvedValueOnce(failed);
+    const { view, row } = await openPush(source, dev.host), control = () => within(row()).getByTestId<HTMLButtonElement>("push-switch");
+    await waitFor(() => expect(row().dataset.state).toBe("unknown"));
+    expect([control().textContent, control().disabled, within(row()).getByTestId("push-line").textContent]).toEqual([W.pushRow, true, W.pushUnknown]);
+    expect(row().querySelector("[role=switch], [role=checkbox], [aria-checked], [aria-pressed]")).toBeNull();
+    view.unmount();
+    const index = await open(new SyntheticSource(), dev.host, "#/settings");
+    await waitFor(() => expect(index.getByTestId("index-alerts").textContent).toBe(`${W.bell}${W.pushRow} ${W.switchOff}`));
+    index.unmount();
+    const unread = await open(source, dev.host, "#/settings");
+    await waitFor(() => expect(unread.getByTestId("index-alerts").textContent).toBe(`${W.bell}${W.pushUnknown}`));
+    unread.unmount();
+    const again = await openPush(new SyntheticSource(), dev.host);
+    await waitFor(() => expect(again.row().dataset.state).toBe("ready"));
+    expect([again.toggle().disabled, again.toggle().getAttribute("aria-checked")]).toEqual([false, "false"]);
+  });
+
+  test("nothing claims a state while the push key is still being read", async () => {
+    const source = new SyntheticSource(), dev = browser(), key = await source.pushKey();
+    let answer = () => {};
+    vi.spyOn(source, "pushKey").mockReturnValue(new Promise((resolve) => { answer = () => resolve(key); }));
+    const view = await open(source, dev.host, "#/settings"), line = () => view.getByTestId("index-alerts").textContent;
+    await waitFor(() => expect(source.pushKey).toHaveBeenCalled());
+    expect(line()).toBe(W.bell);
+    fireEvent.click(within(view.getByTestId("index-alerts")).getByRole("link"));
+    const page = await view.findByTestId("setting-page");
+    expect([page.dataset.page, within(page).queryByTestId("push-switch"), page.querySelector("[role=switch]")]).toEqual(["alerts", null, null]);
+    await act(async () => { answer(); });
+    await waitFor(() => expect(within(page).getByRole("switch", { name: W.pushRow }).getAttribute("aria-checked")).toBe("false"));
+  });
+
   test("push row states across platform/permission/core and toggle lifecycle + validation", async () => {
     const offOut = await openPush(new SyntheticSource({ pushOff: true }), browser().host);
     expect([offOut.row().dataset.state, within(offOut.row()).getByTestId("push-line").textContent]).toEqual(["off", "코어에서 꺼짐"]);
@@ -106,7 +139,7 @@ describe("push notifications and bell notices", () => {
     for (const [dev, state, line] of [
       [browser({ manager: null }), "unsupported", "이 브라우저는 받을 수 없음"],
       [browser({ permission: null }), "unsupported", "이 브라우저는 받을 수 없음"],
-      [browser({ permission: "denied" }), "blocked", "브라우저에서 알림 차단됨"],
+      [browser({ permission: "denied" }), "blocked", "알림 차단됨 · 기기나 브라우저 설정에서 허용 필요"],
     ] as const) {
       const { view, row, toggle } = await openPush(new SyntheticSource(), dev.host);
       await waitFor(() => expect(row().dataset.state).toBe(state));
@@ -625,9 +658,9 @@ describe("push and the sign-in: the browser holds one subscription and one icon 
   });
 
   test("a different token takes the old number off the icon before its own is read", async () => {
-    const icon = { number: 0 }, scene = new SyntheticSource();
+    const icon = { number: 0 }, atRestart: number[] = [], scene = new SyntheticSource();
     scene.outgoing.now = 3;
-    const view = await openApp("#/talk/ag-1", { source: signedIn(scene) as never, restart: () => {}, pushHost: hostOf(scene.pushManager, (count) => { icon.number = count; }) });
+    const view = await openApp("#/talk/ag-1", { source: signedIn(scene) as never, restart: () => { atRestart.push(icon.number); }, pushHost: hostOf(scene.pushManager, (count) => { icon.number = count; }) });
     await waitFor(() => expect(icon.number).toBe(3));
     await act(async () => {
       writeToken("token-c");
@@ -637,7 +670,7 @@ describe("push and the sign-in: the browser holds one subscription and one icon 
     expect(icon.number).toBe(3);
     fireEvent.input(entry.querySelector("input")!, { target: { value: "token-b" } });
     await act(async () => { fireEvent.submit(entry); });
-    expect(icon.number).toBe(0);
+    await waitFor(() => expect(atRestart).toEqual([0]));
   });
 });
 

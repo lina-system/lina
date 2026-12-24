@@ -152,7 +152,7 @@ function Records({ agent }: { agent: string }) {
         <Row item={{ kind: "activity" }} icon={<ActivityIcon />} title={W.activity} line={turn ?? undefined} />
         <Row item={{ kind: "automations" }} icon={<Glyph name="repeat" />} title={AUTOMATION.title} line={automationLine(store.status("automations", agent), store.get("automations", agent)?.automations ?? [])} />
         <Row item={{ kind: "notebook" }} icon={<NoteIcon />} title={W.notebook} line={notebook} alone />
-        <Row item={{ kind: "agent-settings" }} icon={<SlidersIcon />} title={W.agentSettings} line={[W.agentName, W.faceColor, W.model, W.timezone].join(SEP)} alone />
+        <Row item={{ kind: "agent-settings" }} icon={<SlidersIcon />} title={W.agentSettings} line={[W.agentName, W.faceColor, W.effort, W.timezone].join(SEP)} alone />
       </ul>
     </section>
   );

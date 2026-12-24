@@ -538,6 +538,76 @@ async fn a_node_frozen_past_its_lease_hands_in_the_work_with_its_files() {
     }
 }
 
+const COMMITS: &str = "echo once >> work-count; until test -f proceed; do sleep 0.1; done; rm proceed; printf 'result: done\\nstands: It is written.\\nnext: Read it.\\n' > RESULT.md; git add work-count; git commit -qm done";
+
+/// A real node behind a relay, with a code run at work until `proceed` is written to the returned folder.
+async fn committing(h: &Harness) -> (Relay, lina_node::Runner, TaskId, RunId, PathBuf) {
+    let (_, token) = h.join("worker").await;
+    let opts = TaskOpts {
+        kind: TaskKind::Code {
+            repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+            base: None,
+        },
+        brief: COMMITS,
+        ..Default::default()
+    };
+    let (_, task, run) = h.queue_one("work", opts).await;
+    let (relay, url) = Relay::start(&h.core).await;
+    let runner = lina_node::Runner::start_at(&h.dir("worker"), &url, &token, 1, &h.bin, &[]);
+    let work = h.task_dir("worker", task).join("work");
+    eventually("worker did not start", async || {
+        work.join("work-count").is_file().then_some(())
+    })
+    .await;
+    (relay, runner, task, run, work)
+}
+
+#[tokio::test]
+async fn a_commit_made_while_the_core_is_away_is_pushed_before_the_run_is_reported() {
+    let h = Harness::new("away_push").await;
+    let (relay, _runner, task, run, work) = committing(&h).await;
+    relay.refuse(&["/"]);
+    fs::write(work.join("proceed"), b"").unwrap();
+    relay.answered("push", StatusCode::BAD_GATEWAY).await;
+    expire_lease(&h, run).await;
+    relay.refuse(&[]);
+    let (.., head) = h.reaches(run, "unverified").await;
+    let branch = format!("lina/{}", task.0);
+    let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &branch);
+    assert!(head.is_some() && head == pushed, "{head:?} {pushed:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("work-count")).unwrap(),
+        "once\n"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_wait_for_the_last_push() {
+    let h = Harness::new("stop_last_push").await;
+    let (relay, _runner, task, run, work) = committing(&h).await;
+    relay.refuse(&["/push"]);
+    fs::write(work.join("proceed"), b"").unwrap();
+    relay.answered("push", StatusCode::BAD_GATEWAY).await;
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    eventually("the node did not end the run", async || {
+        h.shared(async |tx| {
+            let sql = "SELECT exit_confirmed FROM goals.runs WHERE run_id=$1";
+            Ok(tx
+                .query_one(sql, &[&run.0])
+                .await?
+                .get::<_, Option<bool>>(0))
+        })
+        .await
+        .filter(|confirmed| *confirmed)
+    })
+    .await;
+    let seen = relay.seen.lock().unwrap().clone();
+    assert!(!seen.iter().any(|(n, _)| n == "end-report"), "{seen:?}");
+    let branch = format!("lina/{}", task.0);
+    let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &branch);
+    assert_eq!(pushed, None);
+}
+
 #[tokio::test]
 async fn a_restarted_node_delivers_its_saved_end_after_the_lease_expired() {
     let mut h = Harness::new("saved_end_after_lease").await;
