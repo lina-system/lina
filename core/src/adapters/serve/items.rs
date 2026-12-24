@@ -949,7 +949,7 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
     Ok(Json(item))
 }
 
-/// The person opened a goal (lina#384). Like `reopen` it takes no owner device: it grants nothing.
+/// The person opened a goal (lina#384). It takes no owner device: it grants nothing.
 async fn seen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("goal"))?;
     let mut item = app
