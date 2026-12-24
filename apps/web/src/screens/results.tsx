@@ -6,7 +6,7 @@ import type { DeskFile } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
 import { resultTasks, runLink } from "../../../client/src/model/card";
 import { kindLabel, previewOf, sizeLabel } from "../../../client/src/model/desk";
-import { back, currentPath, defaultListFor, href, linkClick, navigate } from "../router";
+import { back, currentPath, defaultListFor, href, navigate } from "../router";
 import { PictureStage, usePictureKeys, type StepControl } from "../report/pictures";
 import { ReportCard } from "../report/viewer";
 import { CloseIcon, FileIcon, FolderIcon } from "../ui/icons";
@@ -18,6 +18,7 @@ import { fetchContent, readFailure, useAddress, type Content } from "./desk-medi
 import { FrameClose, Header } from "./details";
 import { DownloadIcon, RetryIcon } from "./desk-icons";
 import { ResultFace } from "./desk-revision";
+import { openCurrent } from "./desk-versions";
 import { useResultSource } from "./file-context";
 import { GoalSourceLinks } from "./goal-sources";
 
@@ -259,7 +260,7 @@ function RunPictures({ run, path, agent, images, head = true }: { run: string; p
       </div> : content ? <StagePicture content={content} name={name} onBroken={() => setBroken(true)} /> : <p class="picture-wait" role="status">{W.loading}</p>}
     </PictureStage>
     {origin && file?.ok && <footer class="file-actions file-foot">
-      <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={linkClick} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
+      <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={(event) => openCurrent(event, store.source, origin.lookup.repo, origin.lookup.path)} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
     </footer>}
   </>;
   if (framed) return <article class="detail desk-file run-pictures is-framed" data-testid="screen-file" ref={viewer} tabIndex={-1}>

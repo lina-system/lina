@@ -1,9 +1,12 @@
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { DeskTree } from "../../client/src/api/client";
 import type { DeskFile } from "../../client/src/data/source";
 import { FILE_WORDS, REPORT_WORD, VIEW_WORD, W } from "../../client/src/words";
+import { SyntheticVersions } from "./data/synthetic-desk-versions";
 import { SyntheticSource } from "./data/synthetic-source";
 import { readingMinutes } from "./report/reading";
+import { navigate } from "./router";
 import { openApp } from "./test/helpers";
 
 beforeEach(() => vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} }));
@@ -44,6 +47,30 @@ test("the arrow keys and thumbnails step between a run's pictures, and Escape gi
   fireEvent.keyDown(window, { key: "Escape" });
   await view.findByTestId("item-results");
   await waitFor(() => expect(document.activeElement?.textContent).toContain("one.png"));
+});
+
+test("a picture's way to its Desk file shows the current file, not a compare left open there", async () => {
+  const { source, at } = scene(), file = { repo: "inbox", path: "G9/one.png" }, run = at("").split("/").at(-2)!;
+  const versions = new SyntheticVersions({ "inbox/G9/one.png": ["delivered", "newer"] }, () => 1_766_000_000), commit = versions.first(file.repo, file.path)!.commit;
+  Object.assign(source, { deskVersions: versions });
+  const read = source.read.bind(source);
+  source.read = (async (name, id) => {
+    const got = await read(name, id);
+    if (name !== "desk" || got.kind !== "data") return got;
+    const tree = structuredClone(got.data) as DeskTree;
+    tree.inbox.entries.push({ ...tree.inbox.entries.find((entry) => entry.kind === "file")!, path: file.path });
+    return { ...got, data: tree };
+  }) as SyntheticSource["read"];
+  source.deskFile = async () => ({ ...picture("one.png"), etag: '"2"' });
+  source.deskLookup = async () => ({ kind: "data", at: 1, data: { ...file, goals: ["G9"], tasks: [], runs: [run], artifacts: [{ ...file, goal: "G9", task: "k-204", run, kind: "final", commit }] } });
+  const view = await openApp("#/desk/inbox/G9/one.png", { source });
+  fireEvent.click(await view.findByRole("button", { name: "v1" }));
+  await waitFor(() => expect(view.getByRole("button", { name: "v1" }).getAttribute("aria-pressed")).toBe("true"));
+  act(() => navigate(at("one.png")));
+  const link = await view.findByTestId("file-open-desk");
+  await act(async () => { fireEvent.click(link); });
+  await waitFor(() => expect(view.getByRole("button", { name: "v2 현재" }).getAttribute("aria-pressed")).toBe("true"));
+  expect(view.getByRole("button", { name: "v1" }).getAttribute("aria-pressed")).toBe("false");
 });
 
 test("a picture whose file is gone names the file, reads it again on request and leads to the picture before it", async () => {
