@@ -680,7 +680,7 @@ components:
       required: [passed, reason, elapsed_ms]
       properties:
         passed: {type: boolean}
-        reason: {type: string, nullable: true, pattern: '^[a-z0-9_:.-]{1,64}$', description: 'Null exactly when passed. missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout.'}
+        reason: {type: string, nullable: true, pattern: '^[a-z0-9_:.-]{1,64}$', description: 'Null exactly when passed. missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup, check_network or timeout.'}
         elapsed_ms: {type: integer, minimum: 0, maximum: 4294967295}
     Given:
       type: object

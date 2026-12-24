@@ -525,7 +525,7 @@ components:
           required: [result, reason, elapsed_ms]
           properties:
             result: {type: string, enum: [failed]}
-            reason: {type: string, description: 'missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout.'}
+            reason: {type: string, description: 'missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup, check_network or timeout.'}
             elapsed_ms: {type: integer, minimum: 0}
         - type: object
           additionalProperties: false
