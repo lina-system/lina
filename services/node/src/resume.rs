@@ -458,7 +458,10 @@ pub(super) async fn take_over(
         .filter(|_| workspace.0)
         .map(|save| save.pair.workspace_head.clone());
     if restore.is_some() {
-        folder.keep_work(given.run)?;
+        folder.set_aside(
+            &folder.opened_work()?,
+            "the run goes back to its saved revision",
+        )?;
     }
     if left() {
         let aside = folder
@@ -865,7 +868,8 @@ mod tests {
         claims.restored(&node, 4, &saved).await;
         assert!(!node.work.join("later").exists());
         // One claim is stopped between its two moves, and the next one right after its clone.
-        node.keep_work(claims.run).unwrap();
+        node.set_aside(&node.opened_work().unwrap(), "stopped")
+            .unwrap();
         node.checkout(&claims.given(5, Some(&saved))).await.unwrap();
         claims.restored(&node, 6, &saved).await;
     }
@@ -898,8 +902,13 @@ mod tests {
         assert!(!node.work.join("uncommitted").exists());
         let aside = node.root.join(format!("{}.before-2", claims.run));
         assert!(aside.join("session.jsonl").exists());
+        let kept = node.kept().unwrap().names().unwrap();
+        let [kept] = &kept[..] else {
+            panic!("not one old work folder: {kept:?}")
+        };
+        let kept = node.root.join(crate::folder::KEPT).join(kept);
         assert_eq!(
-            fs::read_to_string(aside.join("work/uncommitted")).unwrap(),
+            fs::read_to_string(kept.join("uncommitted")).unwrap(),
             "kept"
         );
     }

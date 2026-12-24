@@ -469,7 +469,10 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
     let dir = h.task_dir("machine", task);
     assert_eq!(fs::read(dir.join("work/items")).unwrap(), b"13");
     // What the evicted claim did after the saved revision stays beside the restored folder.
-    assert_eq!(fs::read(left.join("work/items")).unwrap(), b"12");
+    let mut kept = fs::read_dir(dir.join("kept-work")).unwrap();
+    let old_work = kept.next().unwrap().unwrap().path();
+    assert_eq!(fs::read(old_work.join("items")).unwrap(), b"12");
+    assert!(kept.next().is_none(), "more than one old work folder");
     let old = fs::read_to_string(left.join("session.jsonl")).unwrap();
     assert!(old.contains("two-output"));
     acknowledged(&old);

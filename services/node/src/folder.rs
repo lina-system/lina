@@ -825,7 +825,7 @@ impl Folder {
 
     /// Moves the work folder `old`, which can hold unsaved work, out of the way of a new clone. When that fails it stays
     /// where it is. The log says `why`, and where the folder is now.
-    fn set_aside(&self, old: &Dir, why: &str) -> io::Result<()> {
+    pub(crate) fn set_aside(&self, old: &Dir, why: &str) -> io::Result<()> {
         let (kept, name) = (self.kept()?, Uuid::new_v4().to_string());
         at::renameat(&self.in_use.0, "work", &kept.0, &name)
             .map_err(|e| step("setting the old work folder aside", e.into()))?;
@@ -858,14 +858,6 @@ impl Folder {
     pub(crate) fn hold(&self, given: &Given) -> io::Result<()> {
         let generation = given.claim_generation.to_string();
         self.in_use.write(holder(given.run), generation.as_bytes())
-    }
-
-    /// Sets the work folder aside for `resume::take_over`, which then clones the run's saved revision.
-    pub(crate) fn keep_work(&self, _run: Uuid) -> io::Result<()> {
-        self.set_aside(
-            &self.opened_work()?,
-            "the run goes back to its saved revision",
-        )
     }
 
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
