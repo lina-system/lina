@@ -30,12 +30,18 @@ const GIT: [(&str, &str); 6] = [
 pub const STAND_IN: &str = r#"#!/bin/sh
 echo "args: $*"
 events=
+# The text of one stream-json message, without a Perl module: a slim container image has no JSON::PP.
+words='sub words {
+  my ($text) = $_[0] =~ /"content":"((?:[^"\\]++|\\.)*+)"/ or die "no content: $_[0]";
+  my %named = (n => "\n", t => "\t", r => "\r", b => "\b", f => "\f");
+  $text =~ s{\\(?:u(.{4})|(.))}{defined $1 ? chr hex $1 : $named{$2} // $2}ge;
+  $text
+}'
 case " $* " in
   *" --input-format "*)
     events=1
     IFS= read -r first
-    brief=$(printf '%s\n' "$first" |
-      perl -MJSON::PP -e 'binmode STDOUT, ":utf8"; print decode_json(scalar <STDIN>)->{message}{content}')
+    brief=$(printf '%s\n' "$first" | perl -e "$words"' print words(scalar <STDIN>)') || exit 1
     ;;
   *) brief=$(cat) ;;
 esac
@@ -54,17 +60,22 @@ script=${brief#*"$nl$nl"}
 script=${script%%Rules of this run:*}
 if [ -n "$events" ]; then
   exec 3<&0
-  perl -MJSON::PP -e '
+  perl -e "$words"'
     while (my $line = <STDIN>) {
-      (my $words = decode_json($line)->{message}{content}) =~ s/\n/ /g;
-      open my $notes, ">>:utf8", "../notes.txt" or die;
-      print $notes "$words\n";
+      (my $said = words($line)) =~ s/\n/ /g;
+      open my $notes, ">>", "../notes.txt" or die;
+      print $notes "$said\n";
     }' <&3 &
   reader=$!
-  said=$0.said.$$
+  # Not beside the tool: a container mounts that file alone, in a folder its user cannot write.
+  said=$TMPDIR/stand-in.said.$$
   : > "$said"
-  exec 4< "$said"
-  perl -MJSON::PP -e '
+  exec 4< "$said" 5>> "$said"
+  # What the script says can hold a secret, so it has no name a killed run could leave behind. The empty file that takes
+  # the name tells the relay, by going away, that the script has ended.
+  rm "$said"
+  : > "$said"
+  perl -e '
     my ($said, $ended) = ("");
     until ($ended) {
       $ended = !-e $ARGV[0];
@@ -73,11 +84,15 @@ if [ -n "$events" ]; then
     }
     syswrite STDOUT, "\n" if $said =~ /[^\n]\z/;
     my $last = (grep { /\S/ } split /\n/, $said)[-1] // "done";
+    # Bytes that are no UTF-8 become Latin-1 characters, so the line is always valid.
     utf8::decode($last);
-    syswrite STDOUT, encode_json({type => "result", subtype => "success", result => $last}) . "\n";
-  ' "$said" <&4 3<&- 4<&- &
+    utf8::encode($last);
+    $last =~ s/(["\\])/\\$1/g;
+    $last =~ s/([\x00-\x1f])/sprintf "\\u%04x", ord $1/ge;
+    syswrite STDOUT, qq({"type":"result","subtype":"success","result":"$last"}\n);
+  ' "$said" <&4 3<&- 4<&- 5>&- &
   relay=$!
-  (set -e; eval "$script") < /dev/null >> "$said" 2>&1 3<&- 4<&-
+  (set -e; eval "$script") < /dev/null >&5 2>&1 3<&- 4<&- 5>&-
   status=$?
   rm "$said"
   wait "$relay"
@@ -233,7 +248,7 @@ impl Gate {
             idle: watch::Sender::new(()),
             poll: std::sync::Mutex::new(None),
             core: base(core).to_owned(),
-            client: reqwest::Client::new(),
+            client: lina_core::http_client::new(),
             open: watch::Sender::new(false),
             waiting: watch::Sender::new(false),
             pause_after: std::sync::Mutex::new(None),
@@ -373,9 +388,12 @@ async fn pass(
     let mut request = p
         .client
         .post(format!("{}{}", p.core, uri.path()))
-        .header(AUTHORIZATION, &headers[AUTHORIZATION])
         .header(CONTENT_TYPE, "application/json")
         .body(body);
+    // A join has no token yet.
+    if let Some(token) = headers.get(AUTHORIZATION) {
+        request = request.header(AUTHORIZATION, token);
+    }
     if let Some(claim) = headers.get("x-lina-claim") {
         request = request.header("x-lina-claim", claim);
     }

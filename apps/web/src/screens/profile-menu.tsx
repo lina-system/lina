@@ -1,12 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { back, href, linkClick, openPage } from "../router";
 import { chooseTheme, useTheme } from "../theme";
-import { BackIcon, BellIcon, ChevronIcon, CloseIcon, NodeIcon, QuietIcon, SlidersIcon } from "../ui/icons";
+import { BackIcon, BellIcon, ChevronIcon, CloseIcon, NodeIcon, SlidersIcon } from "../ui/icons";
 import { Disclosure, onBackdrop, PersonMark, personName, useApp, useResize } from "../ui/parts";
 import { PhonePage } from "../ui/phone-page";
 import { SEP, W } from "../../../client/src/words";
 import { NoticeList, useNotices } from "./bell";
-import { DndSwitch, useDndStatus } from "./dnd";
+import { NotificationSwitch } from "./notification-switch";
 import "./profile-menu.css";
 
 const GAP = 8;
@@ -38,24 +38,24 @@ function ThemeSwitch() {
   );
 }
 
-function ProfileRows({ dnd, onRead, onClose }: { dnd: ReturnType<typeof useDndStatus>; onRead: () => void; onClose: () => void }) {
+function ProfileRows({ onRead, onClose }: { onRead: () => void; onClose: () => void }) {
   const { store } = useApp(), unread = store.get("notices")?.unread;
   return <>
     <button type="button" class="profile-row" onClick={onRead} data-focus data-testid="bell"><BellIcon /><span>{W.bell}</span>{unread ? <small data-testid="bell-unread">{W.unread(unread)}</small> : null}<ChevronIcon /></button>
-    <DndSwitch dnd={dnd} />
+    <NotificationSwitch />
     <ThemeSwitch />
     <a class="profile-row" href={href({ name: "settings" })} onClick={(e) => { onClose(); linkClick(e); }} data-testid="profile-settings"><SlidersIcon /><span>{W.settings}</span><ChevronIcon /></a>
   </>;
 }
 
-function Menu({ opener, dnd, onClose }: { opener: HTMLElement; dnd: ReturnType<typeof useDndStatus>; onClose: () => void }) {
+function Menu({ opener, onClose }: { opener: HTMLElement; onClose: () => void }) {
   const { store } = useApp(), ref = useRef<HTMLDialogElement>(null), [reading, setReading] = useState(false), wasReading = useRef(false);
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => { dialog.close(); opener.focus({ preventScroll: true }); };
   }, [opener]);
-  // Opening lands on the do-not-disturb switch. The notices land on their way back, and leaving them returns to their row.
+  // Opening lands on the notification switch. The notices land on their way back, and leaving them returns to their row.
   useLayoutEffect(() => {
     const menu = ref.current!, marked = menu.querySelector<HTMLElement>("[data-focus]");
     (reading || wasReading.current ? marked : menu.querySelector<HTMLElement>("[role=switch]:not(:disabled)") ?? marked)?.focus({ preventScroll: true });
@@ -73,34 +73,33 @@ function Menu({ opener, dnd, onClose }: { opener: HTMLElement; dnd: ReturnType<t
       {reading ? <Notices onBack={() => setReading(false)} onClose={onClose} /> : (
         <>
           <div class="profile-top"><span class="profile-me"><PersonMark /><span class="one-line">{personName(store)}</span></span><button type="button" class="tool" aria-label={`${W.profile} ${W.close}`} onClick={onClose} data-testid="profile-close"><CloseIcon /></button></div>
-          <ProfileRows dnd={dnd} onRead={() => setReading(true)} onClose={onClose} />
+          <ProfileRows onRead={() => setReading(true)} onClose={onClose} />
         </>
       )}
     </dialog>
   );
 }
 
-/** Do-not-disturb and the scheme are set only in this menu; its button marks do-not-disturb only while it is on. */
+/** The owner's row and the scheme on Me, with the menu and the notices the row opens. The notification switch stands only in the menu. */
 export function ProfileMenu() {
-  const { store, wide, page } = useApp(), [open, setOpen] = useState(false), opener = useRef<HTMLButtonElement>(null), dnd = useDndStatus();
-  const name = personName(store), unread = store.get("notices")?.unread, quiet = dnd.value?.active === true;
+  const { store, wide, page } = useApp(), [open, setOpen] = useState(false), opener = useRef<HTMLButtonElement>(null);
+  const name = personName(store), unread = store.get("notices")?.unread;
   return (
     <>
       <div class="me-controls group-card">
         <button ref={opener} type="button" class="person-face profile-row" data-testid="person" title={name} aria-haspopup={wide ? "dialog" : undefined} aria-expanded={wide ? open : undefined} onClick={() => wide ? setOpen(true) : openPage("profile")}
-          aria-label={[`${name} ${W.profile}`, unread ? W.unread(unread) : "", quiet ? `${W.dnd} ${W.dndOn}` : ""].filter(Boolean).join(SEP)}>
+          aria-label={[`${name} ${W.profile}`, unread ? W.unread(unread) : ""].filter(Boolean).join(SEP)}>
           <span class="one-line">{name}</span>
           <span class="person-mark"><PersonMark />{unread ? <span class="person-unread" aria-hidden="true" /> : null}</span>
-          {quiet ? <span class="person-quiet" aria-hidden="true" data-testid="dnd-mark"><QuietIcon /></span> : null}
           <Disclosure />
         </button>
-        {!open && !page && <><DndSwitch dnd={dnd} /><ThemeSwitch /></>}
+        {!open && !page && <ThemeSwitch />}
       </div>
-      {wide && open && opener.current ? <Menu opener={opener.current} dnd={dnd} onClose={() => setOpen(false)} /> : null}
+      {wide && open && opener.current ? <Menu opener={opener.current} onClose={() => setOpen(false)} /> : null}
       {page === "notices" ? <Notices onBack={back} onClose={() => setOpen(false)} /> : page === "profile" ? (
         <PhonePage title={W.profile} testid="profile-menu" closeId="profile-close">
           <div class="profile-top"><span class="profile-me"><PersonMark /><span class="one-line">{name}</span></span></div>
-          <ProfileRows dnd={dnd} onRead={() => openPage("notices")} onClose={() => setOpen(false)} />
+          <ProfileRows onRead={() => openPage("notices")} onClose={() => setOpen(false)} />
         </PhonePage>
       ) : null}
     </>

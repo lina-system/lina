@@ -23,6 +23,7 @@ use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
 use lina_core::nodes;
+use lina_core::panics;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
@@ -100,6 +101,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--large-files-threshold <bytes>] [--lease <seconds>]
+                       [--local-proxy <user id>]
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
@@ -273,9 +275,6 @@ fn switch(value: &str) -> Result<bool, Error> {
         _ => Err(Error::Usage),
     }
 }
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 fn large_files(
     address: Option<Address>,
@@ -396,6 +395,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
+    let mut local_proxy = None;
     let mut cache_lives = Vec::new();
     let (mut sync_url, mut sync_repos) = (None, Vec::new());
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
@@ -432,6 +432,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)?;
             }
             "--listen" => listen = Some(value),
+            "--local-proxy" => local_proxy = Some(value.parse().map_err(|_| Error::Usage)?),
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
             "--preview-life" => preview_life = secs(value)?,
@@ -464,7 +465,26 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         return Err(Error::Usage);
     }
     let local = owner_login.is_empty() && owner_devices.is_empty();
-    let owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    let mut owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    if let Some(id) = local_proxy {
+        owner = owner.with_local_proxy(id);
+    }
+    if !local {
+        match owner.proxy_user() {
+            Some(_) if !cfg!(target_os = "linux") => eprintln!(
+                "lina-core: every local program may name an owner device: this system does not show who sent a request (--local-proxy)"
+            ),
+            Some(id) => eprintln!(
+                "lina-core: only a local proxy of user id {id} may name an owner device (--local-proxy)"
+            ),
+            None if cfg!(target_os = "linux") => eprintln!(
+                "lina-core: no local proxy may name an owner device: give its user id with --local-proxy"
+            ),
+            None => eprintln!(
+                "lina-core: no local proxy may name an owner device: this system does not show who sent a request, so --local-proxy takes only the core's own user id and then every local program is believed"
+            ),
+        }
+    }
     let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
@@ -514,7 +534,19 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)
             })?,
     );
+    panics::record_in(&home);
     let lock = CoreLock::take(&dsn).await?;
+    // Read under the lock, so a second core that is refused the store does not take the record from the one that runs.
+    match panics::last(&home) {
+        Ok(None) => {}
+        Ok(Some(panicked)) => {
+            eprintln!("lina-core: the last run ended on {panicked}");
+            if let Err(error) = panics::clear(&home) {
+                eprintln!("lina-core: the record of the last panic was not removed: {error}");
+            }
+        }
+        Err(error) => eprintln!("lina-core: the record of the last panic was not read: {error}"),
+    }
     let queue = lock.listen().await?;
     let mut lost = std::pin::pin!(lock.lost());
     let startup = async {
@@ -2050,20 +2082,9 @@ async fn run(args: &[&str]) -> Result<(), Error> {
     }
 }
 
-// Tokio can unwind a single task while the service keeps answering requests.
-fn abort_on_panic() {
-    let report = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        report(info);
-        std::process::abort();
-    }));
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
-    if !cfg!(debug_assertions) {
-        abort_on_panic();
-    }
+    panics::abort_on_panic();
     let args: Option<Vec<String>> = env::args_os()
         .skip(1)
         .map(|a| a.into_string().ok())
@@ -2112,24 +2133,6 @@ mod tests {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
     use super::{Error, account, serve_until_stop};
-
-    #[tokio::test]
-    async fn a_panicking_task_aborts_the_core() {
-        use std::os::unix::process::ExitStatusExt;
-        const CHILD: &str = "LINA_TEST_PANIC_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            super::abort_on_panic();
-            let _ = tokio::spawn(async { panic!("background task failed") }).await;
-            return;
-        }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::a_panicking_task_aborts_the_core", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&child.stderr).contains("background task failed"));
-        assert_eq!(child.status.signal(), Some(Signal::ABORT.as_raw()));
-    }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 

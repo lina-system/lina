@@ -220,7 +220,7 @@ async fn say_as(core: &Core, client: &str, text: &str) -> Vec<Frame> {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-lina-token", crate::server::TOKEN.parse().unwrap());
     headers.insert("x-lina-client", client.parse().unwrap());
-    let http = reqwest::Client::builder()
+    let http = lina_core::http_client::builder()
         .no_proxy()
         .default_headers(headers)
         .build()

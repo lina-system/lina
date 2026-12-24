@@ -1064,19 +1064,22 @@ async fn cancel_during_extraction_and_startup_busy_volume_holds_capacity_until_r
 #[tokio::test]
 async fn preview_requests_through_claim_expiry_return_404_and_never_restart_listener() {
     let h = Harness::with_args("reclaim_preview_expiry", &["--lease", "60"]).await;
-    let client = reqwest::Client::builder()
+    let client = lina_core::http_client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
     let base = lina_node::base(&h.core).to_owned();
     let scratch = Scratch::new("reclaim_preview_expiry_srv");
     let starts_file = scratch.0.join("listener.starts");
+    // Killing the node leaves the run's processes, so the shell ends its own server. It also stops
+    // waiting when `scratch` is gone: the task folder may go before the shell sees `../stop`.
     let brief = format!(
         "echo start >> '{starts}'\n\
          mkdir -p \"site$LINA_PREVIEW_BASE\"\n\
          echo '<p>live</p>' > \"site${{LINA_PREVIEW_BASE}}index.html\"\n\
          python3 -m http.server \"$LINA_PREVIEW_PORT\" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &\n\
-         until [ -e ../stop ]; do sleep 0.1; done\n",
+         while [ -e '{starts}' ] && [ ! -e ../stop ]; do sleep 0.1; done\n\
+         kill $!\n",
         starts = starts_file.display(),
     );
     let (_, task, run) = h
@@ -1238,7 +1241,7 @@ async fn cleanup_report_over_authenticated_poll_cannot_submit_run_result() {
             },
         )
         .await;
-    let client = reqwest::Client::new();
+    let client = lina_core::http_client::new();
     let base = lina_node::base(&h.core).to_owned();
     let facts = crate::facts();
 

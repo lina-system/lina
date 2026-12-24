@@ -5,6 +5,7 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -124,6 +125,33 @@ fn redact_outcome(mut outcome: EditOutcome) -> EditOutcome {
     outcome
 }
 
+/// Runs the end of an edit detached, so a client that disconnects after the commit still releases the waiting turn.
+/// A replay releases it as well: the client repeats a request when the first answer was lost.
+async fn release(
+    app: Arc<App>,
+    agent: AgentId,
+    message: String,
+    end: impl Future<Output = Result<EditOutcome, EditError>> + Send + 'static,
+) -> JsonRes<EditOutcome> {
+    tokio::spawn(async move {
+        let outcome = end.await.map_err(|err| edit_refusal(&agent, err))?;
+        if let EditOutcome::Saved { content, .. } = &outcome {
+            super::talk::update_queued_content(&app, &message, content).await;
+        }
+        app.edit_released.send_modify(|n| *n += 1);
+        Ok(Json(redact_outcome(outcome)))
+    })
+    .await
+    .map_err(|error| {
+        eprintln!("lina-core: a queued edit failed: {error}");
+        Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "queued_edit_failed",
+            "the queued edit failed",
+        )
+    })?
+}
+
 async fn hold(
     State(app): AppState,
     Path((agent, message)): Path<(String, String)>,
@@ -167,7 +195,9 @@ async fn save(
             .await
             .map_err(|err| edit_refusal(&agent, err))?
         {
-            SaveCheck::Replayed(outcome) => return Ok(Json(redact_outcome(outcome))),
+            SaveCheck::Replayed(outcome) => {
+                return release(app, agent, message, std::future::ready(Ok(outcome))).await;
+            }
             SaveCheck::Ready { conversation_kind } => conversation_kind,
         };
     let names_view = |part: &Sent| {
@@ -194,29 +224,23 @@ async fn save(
         workdir,
         window,
     };
-    let (mut input, _pin) = Input::take(client, request.parts, &scope, &app.large_files)
+    let (mut input, pin) = Input::take(client, request.parts, &scope, &app.large_files)
         .await
         .map_err(refusal)?;
     input.owner_device = device.is_some();
-    let outcome = queued_edit::save(
-        &app.services.store,
-        &agent,
-        &message,
-        &request.edit_id,
-        &input,
-    )
+    let (store, owner, uid) = (Arc::clone(&app), agent.clone(), message.clone());
+    release(app, agent, message, async move {
+        let _pin = pin;
+        queued_edit::save(
+            &store.services.store,
+            &owner,
+            &uid,
+            &request.edit_id,
+            &input,
+        )
+        .await
+    })
     .await
-    .map_err(|err| edit_refusal(&agent, err))?;
-    if let EditOutcome::Saved {
-        content,
-        replayed: false,
-        ..
-    } = &outcome
-    {
-        super::talk::update_queued_content(&app, &message, content).await;
-        app.edit_released.send_modify(|n| *n += 1);
-    }
-    Ok(Json(redact_outcome(outcome)))
 }
 
 async fn cancel(
@@ -229,17 +253,9 @@ async fn cancel(
     let request: CancelRequest = serde_json::from_slice(&body)
         .map_err(|_| invalid_body("the body is {\"edit_id\": \"...\"}"))?;
     validate_edit_id(&request.edit_id)?;
-    let outcome = queued_edit::cancel(&app.services.store, &agent, &message, &request.edit_id)
-        .await
-        .map_err(|err| edit_refusal(&agent, err))?;
-    if matches!(
-        outcome,
-        EditOutcome::Cancelled {
-            replayed: false,
-            ..
-        }
-    ) {
-        app.edit_released.send_modify(|n| *n += 1);
-    }
-    Ok(Json(redact_outcome(outcome)))
+    let (store, owner, uid) = (Arc::clone(&app), agent.clone(), message.clone());
+    release(app, agent, message, async move {
+        queued_edit::cancel(&store.services.store, &owner, &uid, &request.edit_id).await
+    })
+    .await
 }
