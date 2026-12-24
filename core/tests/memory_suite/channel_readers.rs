@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use lina_core::memory::keep::channels::{ChannelAttachment, ChannelMessage, ingest};
 use lina_core::memory::keep::passes;
 use lina_core::memory::readers::{self, Endpoints, NODE, ReaderState};
-use lina_core::permissions::secrets::{Field, Secret, Secrets as _, StandIn, Vault};
+use lina_core::permissions::secrets::{Account, Field, Op, Secret, Secrets as _, StandIn, Vault};
 use lina_core::settings::{SettingsEdit, SettingsWrite, settings_revision, settings_write};
 use lina_core::store::{OwnerStore, Store};
 use serde_json::{Value, json};
@@ -421,7 +421,7 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
 #[derive(Clone)]
 struct MailMock {
     calls: Arc<Mutex<Vec<RecordedCall>>>,
-    revoked: Arc<Mutex<bool>>,
+    refusal: Arc<Mutex<Option<StatusCode>>>,
 }
 
 fn handle_mail(
@@ -440,12 +440,9 @@ fn handle_mail(
         path: uri.path().to_owned(),
         query: uri.query().map(str::to_owned),
     });
-    if *state.revoked.lock().unwrap() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(json!({"error": {"code": 401}})),
-        )
-            .into_response();
+    if let Some(status) = *state.refusal.lock().unwrap() {
+        let body = json!({"error": {"code": status.as_u16()}});
+        return (status, axum::Json(body)).into_response();
     }
     if auth.as_deref() != Some("Bearer mail-oauth-token-12345") {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -544,7 +541,7 @@ async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_a
     let vault = vault_with(&[("Mail Reader", "credential", "mail-oauth-token-12345")]).await;
     let mock = MailMock {
         calls: Arc::new(Mutex::new(Vec::new())),
-        revoked: Arc::new(Mutex::new(false)),
+        refusal: Arc::default(),
     };
     let base = start_mock(mock.clone(), handle_mail).await;
     let endpoints = Endpoints {
@@ -631,7 +628,7 @@ async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_a
     }
 
     // Revoked grant records sign_in_refused and holds.
-    *mock.revoked.lock().unwrap() = true;
+    *mock.refusal.lock().unwrap() = Some(StatusCode::UNAUTHORIZED);
     let r3 = readers::run_once(
         &s,
         &os,
@@ -665,17 +662,28 @@ async fn only_a_sign_in_the_account_stopped_taking_is_an_alert() {
     let empty = vault_with(&[]).await;
     let mock = MailMock {
         calls: Arc::default(),
-        revoked: Arc::new(Mutex::new(true)),
+        refusal: Arc::new(Mutex::new(Some(StatusCode::UNAUTHORIZED))),
     };
-    let endpoints = Endpoints {
+    let answers = Endpoints {
         mail: start_mock(mock.clone(), handle_mail).await,
         ..Endpoints::default()
     };
+    // It takes each connection and closes it without an answer.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = Endpoints {
+        mail: format!("http://{}", listener.local_addr().unwrap()),
+        ..Endpoints::default()
+    };
+    tokio::spawn(async move {
+        loop {
+            drop(listener.accept().await.unwrap());
+        }
+    });
     let mut state = ReaderState::default();
     let mut now = ts("2026-12-01T10:00:00Z");
-    let mut pass = async |vault: Option<&Vault>| {
+    let mut pass_at = async |vault: Option<&Vault>, endpoints: &Endpoints| {
         now += chrono::Duration::minutes(10);
-        let report = readers::run_once(&s, &os, vault, &endpoints, &mut state, now).await;
+        let report = readers::run_once(&s, &os, vault, endpoints, &mut state, now).await;
         lina_core::memory::channel_notices(&s, now).await;
         report[0].error_code
     };
@@ -687,26 +695,64 @@ async fn only_a_sign_in_the_account_stopped_taking_is_an_alert() {
         )
     };
     let lift = async || passes::lift(&c, "mail", NODE).await.unwrap();
+    let refuse = |status| *mock.refusal.lock().unwrap() = status;
 
     // It never worked, so nothing shows that a working sign-in stopped.
-    eq! { pass(Some(&vault)).await, Some("sign_in_refused") };
+    eq! { pass_at(Some(&vault), &answers).await, Some("sign_in_refused") };
     eq! { told().await, (1, vec![]) };
     lift().await;
-    *mock.revoked.lock().unwrap() = false;
-    eq! { pass(Some(&vault)).await, None };
+    refuse(None);
+    eq! { pass_at(Some(&vault), &answers).await, None };
 
-    // With no credential to send, no account was asked. The channel is held all the same.
-    for (n, without) in [None, Some(&empty)].into_iter().enumerate() {
-        eq! { pass(without).await, Some("credential_missing") };
-        eq! { told().await, (2 + i64::try_from(n).unwrap(), vec![]) };
+    // With no credential to send, no account was asked. A grant and a limit say nothing of the sign-in. The channel is
+    // held all the same.
+    let holds = [
+        (None, None, "credential_missing"),
+        (Some(&empty), None, "credential_missing"),
+        (Some(&vault), Some(StatusCode::FORBIDDEN), "grant_refused"),
+        (
+            Some(&vault),
+            Some(StatusCode::TOO_MANY_REQUESTS),
+            "rate_limited",
+        ),
+    ];
+    let mut held = 1;
+    for (vault_then, status, code) in holds {
+        refuse(status);
+        eq! { pass_at(vault_then, &answers).await, Some(code) };
+        held += 1;
+        eq! { told().await, (held, vec![]), "{code}" };
         lift().await;
-        eq! { pass(Some(&vault)).await, None };
+        refuse(None);
+        eq! { pass_at(Some(&vault), &answers).await, None };
     }
 
-    *mock.revoked.lock().unwrap() = true;
-    eq! { pass(Some(&vault)).await, Some("sign_in_refused") };
+    // A service or a vault that cannot be reached refused nothing, and the next pass tries again.
+    let account = Account {
+        vault: "tests".to_owned(),
+        token: Secret::from("no-such-token".to_owned()),
+    };
+    let away = Vault::Op(Op::new(
+        account,
+        "/nonexistent".into(),
+        "/nonexistent".into(),
+    ));
+    refuse(Some(StatusCode::SERVICE_UNAVAILABLE));
+    for (vault, endpoints, code) in [
+        (&vault, &silent, "network_error"),
+        (&vault, &answers, "http_error"),
+        (&away, &answers, "vault_error"),
+    ] {
+        eq! { pass_at(Some(vault), endpoints).await, Some(code) };
+        eq! { told().await, (held, vec![]), "{code}" };
+    }
+    refuse(None);
+    eq! { pass_at(Some(&vault), &answers).await, None };
+
+    refuse(Some(StatusCode::UNAUTHORIZED));
+    eq! { pass_at(Some(&vault), &answers).await, Some("sign_in_refused") };
     let (notices, alerts) = told().await;
-    eq! { notices, 4 };
+    eq! { notices, held + 1 };
     eq! { alerts, ["mail on core refused the reader: sign in refused. Reading stops until you lift the hold."] };
 }
 
