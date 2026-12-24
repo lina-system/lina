@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::memory::reads::{self, InnerNote};
-use lina_core::world::bonds::{self, BondEventInput, EventKind};
+use lina_core::world::bonds::{
+    self, BondEventInput, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, EventKind,
+};
 use lina_core::world::context::system_clock;
 use lina_core::{goals, skills, views};
 use uuid::Uuid;
@@ -17,12 +19,16 @@ use crate::awaiting::{FEELING_LIVE, judged};
 #[path = "../contract/desk.rs"]
 mod desk;
 
-/// One word of each private thing [`feel`] stores: what the mood is about, and the note's three texts.
-pub(crate) const PRIVATE: [&str; 4] = [
+/// One word of each private thing [`feel`] stores: what the mood is about, the note's three texts, how the agent shows a
+/// feeling, and how much of this one shows.
+pub(crate) const PRIVATE: [&str; 7] = [
     "sentinelmood",
     "sentinelfelt",
     "sentinelunsaid",
     "sentinelheld",
+    "Usually reveals",
+    "display_reveal",
+    "current feeling shows",
 ];
 
 async fn note(db: &Database, key: &str, felt: &str, held: &str) -> Uuid {
@@ -51,9 +57,17 @@ pub(crate) async fn feel(db: &Database) -> Uuid {
         BondEventInput::deriver_reading(EventKind::RoughWords, "reads-ep", now.date_naive(), now);
     event.about_phrase = Some("a sentinelmood remark".to_owned());
     event.expected_phrase = Some("calm feedback".to_owned());
+    let rule = DisplayRule {
+        pace: None,
+        reveal: DisplayReveal::Low,
+        covers: vec![CoverWay::TurnBackToWork],
+        slip_sentence: None,
+        source: DisplayRuleSource::Persona,
+    };
     store(db)
         .await
         .scoped(&AgentId::new("alpha"), async |tx| {
+            bonds::set_display_rule(tx, &rule).await.unwrap();
             bonds::apply(tx, &event).await.unwrap();
             Ok(())
         })
@@ -565,7 +579,7 @@ async fn a_money_card_the_turn_of_its_answer_and_the_other_judge_question_get_no
     done(&say(&core, "Book the hall.").await);
 
     let sent = turn_requests(&m, 2).await;
-    has! { sys(&sent[0]); "sentinelmood", "sentinelfelt", "sentinelheld" };
+    has! { sys(&sent[0]); "sentinelmood", "sentinelfelt", "sentinelheld", "Usually reveals", "current feeling shows" };
 
     let cards = on_person(&core).await;
     assert_eq!(cards.len(), 1, "{cards:?}");

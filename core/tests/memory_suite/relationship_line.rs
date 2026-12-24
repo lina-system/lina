@@ -11,6 +11,7 @@ use lina_core::application::relationship_line;
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::{Person, Refiner};
 use lina_core::store::{AgentId, Store};
+use lina_core::world::bonds::{self, BondEventInput, EventKind};
 use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -91,8 +92,28 @@ async fn an_ended_quarrel_is_one_line_of_the_pairs_memory_and_none_of_world() {
     let kept: Vec<String> = rows! { o, "SELECT l.text FROM memory.lines AS l JOIN memory.pages AS p ON p.slug = l.page_slug
     WHERE p.person = 'owner' AND p.agent_id = 'a' AND l.state = 'current'" };
     assert_eq!(kept, [QUARREL]);
+    // The hurt names the message it came from. World keeps its two short phrases and none of what the message said.
+    let said: (i64, String) = o
+        .query_one(
+            "SELECT message_id, message_id::text || ':' || xmin::text FROM talk.messages WHERE uid = 'quarrel-0'",
+            &[],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    let now = chrono::Utc::now();
+    let mut hurt =
+        BondEventInput::deriver_reading(EventKind::RoughWords, "quarrel", now.date_naive(), now);
+    hurt.message_id = Some(said.0);
+    hurt.source_revision = Some(said.1);
+    hurt.about_phrase = Some("a sharp word in the evening".to_owned());
+    hurt.expected_phrase = Some("a calmer tone".to_owned());
+    sc!(&s, "a", |tx| {
+        bonds::apply(tx, &hurt).await.unwrap();
+        Ok(())
+    });
     let world: String = q1!(o, WORLD);
-    assert!(world.contains("agent_id"), "the dump reads World");
+    assert!(world.contains("a sharp word in the evening") && world.contains("a calmer tone"));
     assert!(!world.to_lowercase().contains("backup"));
 }
 

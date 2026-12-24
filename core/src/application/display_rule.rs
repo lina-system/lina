@@ -26,8 +26,9 @@ when the persona has none
 - \"minds_unanswered\": \"yes\" only when the persona gives a clear sign that it bothers this agent when a message it \
 sent first gets no answer, otherwise \"no\"
 - \"fixed_rule\": null, unless a line under <rules> is about how strongly this agent feels or how much it shows. Then \
-an object with \"reveal\" (as above, or null when the rules leave it alone), \"covers\" (as above, or null) and \
-\"strength_cap\" (the strongest a mood may start: \"mild\", \"moderate\" or \"strong\", or null)
+an object with \"reveal\" (as above, or null when the rules leave it alone), \"covers\" (as above, or null), \
+\"strength_cap\" (the strongest a mood may start: \"mild\", \"moderate\" or \"strong\", or null) and \"stronger\" (true \
+only when a rule asks for stronger feelings, otherwise false)
 
 Read pace, reveal, covers, slip_sentence and minds_unanswered from the persona alone. Put what the rules change only \
 in fixed_rule.";
@@ -56,6 +57,7 @@ struct FixedRule {
     reveal: Option<DisplayReveal>,
     covers: Option<Vec<CoverWay>>,
     strength_cap: Option<MoodStrength>,
+    stronger: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,11 +106,15 @@ struct Effective {
     rule: DisplayRule,
     strength_cap: Option<MoodStrength>,
     minds_unanswered_first: bool,
+    moods_start_stronger: bool,
 }
 
 fn effective(raw: &str, input: &Input) -> Result<Effective, String> {
     let answer: Answer = serde_json::from_str(raw.trim()).map_err(|e| e.to_string())?;
-    let slip_sentence = answer.slip_sentence.filter(|s| !s.trim().is_empty());
+    let slip_sentence = answer
+        .slip_sentence
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     if let Some(slip) = &slip_sentence
         && !bonds::validate_slip_sentence(&input.source.persona, slip)
     {
@@ -121,6 +127,7 @@ fn effective(raw: &str, input: &Input) -> Result<Effective, String> {
         reveal: None,
         covers: None,
         strength_cap: None,
+        stronger: false,
     });
     let source = if fixed.reveal.is_some() || fixed.covers.is_some() {
         DisplayRuleSource::FixedRule
@@ -137,6 +144,7 @@ fn effective(raw: &str, input: &Input) -> Result<Effective, String> {
     Ok(Effective {
         rule,
         strength_cap: fixed.strength_cap,
+        moods_start_stronger: fixed.stronger,
         minds_unanswered_first: answer.minds_unanswered == YesNo::Yes,
     })
 }
@@ -188,6 +196,7 @@ pub async fn read(
                 &read.rule,
                 read.strength_cap,
                 read.minds_unanswered_first,
+                read.moods_start_stronger,
             )
             .await
         })

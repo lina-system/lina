@@ -93,7 +93,7 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
     let rows = owner
         .query(
             "SELECT kind, definition, source_origin, direction, initial_mood, initial_strength,
-                    habituation_window_days, recovery_pace_days, is_easing, counts_for_affection,
+                    habituation_window_days, is_easing, counts_for_affection,
                     sets_acknowledged
              FROM world.bond_kinds
              ORDER BY kind",
@@ -117,10 +117,9 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
             spec.initial_strength.map(|s| s.as_str())
         );
         assert_eq!(row.get::<_, i32>(6), spec.habituation_window_days);
-        assert_eq!(row.get::<_, i32>(7), spec.recovery_pace_days);
-        assert_eq!(row.get::<_, bool>(8), spec.is_easing);
-        assert_eq!(row.get::<_, bool>(9), spec.counts_for_affection);
-        assert_eq!(row.get::<_, bool>(10), spec.sets_acknowledged);
+        assert_eq!(row.get::<_, bool>(7), spec.is_easing);
+        assert_eq!(row.get::<_, bool>(8), spec.counts_for_affection);
+        assert_eq!(row.get::<_, bool>(9), spec.sets_acknowledged);
     }
     let inadmissible: i64 = one(
         &owner,
@@ -147,6 +146,29 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
         "found numeric columns: {numeric_cols:?}"
     );
 
+    // Whole numbers are references and the row's revision, nothing else.
+    let whole_numbers = q2::<String, String>(
+        &owner,
+        "SELECT table_name, column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'world'
+           AND table_name IN ('bonds', 'bond_events')
+           AND data_type IN ('integer', 'bigint')
+         ORDER BY 1, 2",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        whole_numbers,
+        [
+            ("bond_events", "message_id"),
+            ("bond_events", "taste_id"),
+            ("bonds", "mood_message_id"),
+            ("bonds", "revision"),
+        ]
+        .map(|(table, column)| (table.to_owned(), column.to_owned()))
+    );
+
     // 3. Direct lina_app DML on world.bonds, world.bond_events, and world.bond_kinds is refused.
     let alpha = agent(&db, "alpha").await;
     refused!(
@@ -157,7 +179,7 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
             "DELETE FROM world.bonds;";
             "INSERT INTO world.bond_events (agent_id, person_id, kind, direction, source_origin, episode_key, observed_on, occurred_at) VALUES ('alpha', 'owner', 'thanks', 'up', 'deriver_reading', 'e1', '2026-12-20', now());";
             "DELETE FROM world.bond_events;";
-            "INSERT INTO world.bond_kinds (kind, definition, source_origin, direction, habituation_window_days, recovery_pace_days, is_easing, counts_for_affection, sets_acknowledged) VALUES ('other_agent_post', 'bad', 'deriver_reading', 'none', 1, 1, false, false, false);";
+            "INSERT INTO world.bond_kinds (kind, definition, source_origin, direction, habituation_window_days, is_easing, counts_for_affection, sets_acknowledged) VALUES ('other_agent_post', 'bad', 'deriver_reading', 'none', 1, false, false, false);";
     );
 
     // 4. Per-agent RLS isolates alpha's bond and event rows from beta.
@@ -1106,7 +1128,7 @@ async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
         };
         store
             .scoped(agent, async |tx| {
-                bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds).await
+                bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds, false).await
             })
             .await
             .unwrap();

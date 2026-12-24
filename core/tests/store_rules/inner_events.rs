@@ -177,7 +177,7 @@ async fn set_minds(store: &Store, agent: &AgentId, minds: bool) {
     };
     store
         .scoped(agent, async |tx| {
-            bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds).await
+            bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds, false).await
         })
         .await
         .unwrap();

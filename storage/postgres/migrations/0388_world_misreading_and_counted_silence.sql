@@ -7,14 +7,14 @@
 
 INSERT INTO world.bond_kinds (
     kind, definition, source_origin, direction, initial_mood, initial_strength,
-    habituation_window_days, recovery_pace_days, is_easing, counts_for_affection, sets_acknowledged
+    habituation_window_days, is_easing, counts_for_affection, sets_acknowledged
 ) VALUES
     ('absence_after_first_message',
      'The long-absence threshold passed in a silence that holds a message the agent sent first; recorded as an observed fact only.',
-     'record_fact', 'none', 'lonely', 'mild', 7, 14, false, false, false),
+     'record_fact', 'none', 'lonely', 'mild', 7, false, false, false),
     ('misreading_cleared',
      'The person said that one earlier message was read wrongly; recorded once for that message.',
-     'record_fact', 'ease', NULL, NULL, 2, 3, true, false, false);
+     'record_fact', 'ease', NULL, NULL, 2, true, false, false);
 
 CREATE OR REPLACE FUNCTION world.bond_recompute(
     p_agent_id text,
@@ -78,7 +78,7 @@ BEGIN
 
     FOR v_ev IN
         SELECT e.entry_id, e.kind, e.observed_on, e.occurred_at, e.message_id,
-               e.source_revision, e.turn_id, e.strength_cap, e.source_origin,
+               e.source_revision, e.turn_id, e.strength_cap, e.strength_raised, e.source_origin,
                k.direction, k.initial_mood, k.initial_strength,
                k.habituation_window_days, k.is_easing, k.counts_for_affection,
                k.sets_acknowledged
@@ -142,6 +142,10 @@ BEGIN
         -- 3. Mood-starting event with per-kind habituation and fixed-rule strength cap.
         ELSIF v_ev.initial_mood IS NOT NULL THEN
             v_start_rank := world.bond_strength_rank(v_ev.initial_strength);
+            -- Raised before a repeat weakens it, so a repeat still starts below the first time.
+            IF v_ev.strength_raised THEN
+                v_start_rank := least(3, v_start_rank + 1);
+            END IF;
             IF v_last_kind_at ? v_ev.kind THEN
                 v_prev_kind_at := (v_last_kind_at ->> v_ev.kind)::timestamptz;
                 IF v_ev.occurred_at - v_prev_kind_at < make_interval(days => v_ev.habituation_window_days) THEN

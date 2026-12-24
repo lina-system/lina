@@ -309,7 +309,8 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
     batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
         INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
         VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'It waits on it.', 'agent', now())") };
-    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' FROM goals.todos w";
+    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' - 'external_ref' - 'external_state' - 'external_revision'
+        - 'milestone' - 'labels' - 'import_key' - 'import_due' FROM goals.todos w";
     let before: Value = q1! { c, row };
     old.migrate("lina");
     let after: Value = q1! { c, row };
@@ -340,6 +341,30 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
     })
     .await;
     eq! { item_read(&migrated, OPEN_TODO).await, item_read(&fresh, todo.unwrap().0).await };
+}
+
+#[tokio::test]
+async fn the_external_items_migration_keeps_to_dos_and_numbers_tasks_by_their_first_pull_request() {
+    let (store, c) = store_below(&number_of("_goal_external_items.sql")).await;
+    batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO goals.todos (todo_id, keeper, what, once_key, opened_by, shown_at) VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'stuck:a', 'agent', now());
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Yard', 'd');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            SELECT ('00000000-0000-0000-0000-000000000b0' || n)::uuid, '00000000-0000-0000-0000-0000000000a1', n, 'Task ' || n, 'w', 'other', 'b' FROM generate_series(1, 4) n;
+        INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head, opened_at)
+            SELECT gen_random_uuid(), ('00000000-0000-0000-0000-000000000b0' || n)::uuid, repo, branch, 'main', 'h', at::timestamptz
+            FROM (VALUES (1, 'album', 'late', '2026-01-03'), (2, 'album', 'early', '2026-01-01'), (1, 'album', 'later', '2026-01-04'),
+                         (3, 'site', 'only', '2026-01-02')) AS p (n, repo, branch, at)") };
+    let row = "SELECT to_jsonb(w) FROM goals.todos w";
+    let before: Value = q1! { c, row };
+    store.migrate("lina");
+    let after: Value = q1! { c, row };
+    for (field, value) in before.as_object().unwrap() {
+        eq! { &after[field], value, "{field}" };
+    }
+    let numbers: Vec<(String, i32, i32)> = rows! { c, "SELECT i.repo, i.number, t.n FROM goals.forge_issues i JOIN goals.tasks t USING (task_id) ORDER BY 1, 2" => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { numbers, [("album".to_owned(), 1, 2), ("album".to_owned(), 2, 1), ("site".to_owned(), 1, 3)] };
 }
 
 #[tokio::test]
@@ -1561,7 +1586,7 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
 
     store.migrate("lina");
 
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first') ORDER BY agent_id) FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first' - 'moods_start_stronger') ORDER BY agent_id) FROM world.agents AS a" };
     let person_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p)) FROM world.person AS p" };
     eq! { agents_after, agents_before };
     eq! { person_after, person_before };
@@ -1593,7 +1618,7 @@ async fn the_world_friendships_migration_keeps_existing_world_rows_and_protects_
 
     store.migrate("lina");
 
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first') ORDER BY agent_id) FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first' - 'moods_start_stronger') ORDER BY agent_id) FROM world.agents AS a" };
     let events_after: Value =
         q1! { c, "SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events AS e" };
     eq! { agents_after, agents_before };
@@ -1663,7 +1688,7 @@ async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_ta
 
     store.migrate("lina");
 
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first') ORDER BY agent_id) FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first' - 'moods_start_stronger') ORDER BY agent_id) FROM world.agents AS a" };
     eq! { agents_after, agents_before };
 
     let kinds_count: i64 = q1! { c, "SELECT count(*) FROM world.bond_kinds" };
@@ -1701,7 +1726,7 @@ async fn the_live_mood_migrations_keep_existing_display_rules_and_bonds() {
 
     store.migrate("lina");
 
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first') FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first' - 'moods_start_stronger') FROM world.agents AS a" };
     let bonds_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b" };
     let memory_after: Value = q1! { c, memory };
     eq! { agents_after, agents_before };
@@ -1740,9 +1765,9 @@ async fn the_unanswered_first_message_migration_keeps_readings_and_events_and_le
         VALUES ('alpha', 'owner', 'warm', 'hurt', 'mild', 'sharp remark');
     INSERT INTO world.bond_events (agent_id, kind, direction, source_origin, episode_key, observed_on, occurred_at)
         VALUES ('alpha', 'no_answer', 'none', 'record_fact', 'question', '2026-12-01', '2026-12-01T10:00:00Z');" };
-    let rows = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(a) - 'minds_unanswered_first') FROM world.agents AS a),
-        (SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b), (SELECT jsonb_agg(to_jsonb(e)) FROM world.bond_events AS e),
-        (SELECT jsonb_agg(to_jsonb(k) ORDER BY kind) FROM world.bond_kinds AS k
+    let rows = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(a) - 'minds_unanswered_first' - 'moods_start_stronger') FROM world.agents AS a),
+        (SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b), (SELECT jsonb_agg(to_jsonb(e) - 'strength_raised') FROM world.bond_events AS e),
+        (SELECT jsonb_agg(to_jsonb(k) - 'recovery_pace_days' ORDER BY kind) FROM world.bond_kinds AS k
          WHERE kind NOT IN ('first_message_unanswered', 'misreading_cleared', 'absence_after_first_message')))";
     let before: Value = q1! { c, rows };
 
@@ -1750,8 +1775,9 @@ async fn the_unanswered_first_message_migration_keeps_readings_and_events_and_le
 
     let after: Value = q1! { c, rows };
     eq! { after, before };
-    let minds: bool = q1! { c, "SELECT minds_unanswered_first FROM world.agents" };
-    eq! { minds, false };
+    let changed: bool = q1! { c, "SELECT minds_unanswered_first OR moods_start_stronger
+    OR EXISTS (SELECT 1 FROM world.bond_events WHERE strength_raised) FROM world.agents" };
+    eq! { changed, false };
 }
 
 #[tokio::test]
@@ -2082,7 +2108,7 @@ async fn the_memory_inner_notes_migration_preserves_existing_rows_and_forces_rls
     store.migrate("lina");
 
     let msg_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first') FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first' - 'moods_start_stronger') FROM world.agents AS a" };
     eq! { msg_after, msg_before };
     eq! { agents_after, agents_before };
     let (rls, forced): (bool, bool) = c
