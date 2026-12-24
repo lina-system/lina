@@ -6,6 +6,8 @@
 mod episodes;
 mod persona;
 
+pub(super) use persona::{Stated, Values, stated};
+
 use tokio::sync::Notify;
 
 use crate::memory::refine::{self, Night};

@@ -1879,6 +1879,7 @@ async fn forget_concurrent_batch_lines_do_not_deadlock() {
 #[tokio::test]
 async fn forget_of_two_messages_takes_no_bond_lock_while_it_waits_for_a_message() {
     let db = db_init("forget_bond_lock", &["a"]);
+    db.world_on();
     let c = owner(&db).await;
     let s = store(&db, 2).await;
     let agent = AgentId::new("a");

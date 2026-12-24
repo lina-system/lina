@@ -306,6 +306,8 @@ impl Refiner for Person {
         batch: Batch,
         outcome: Outcome,
     ) -> Result<(), StoreError> {
+        // A line about the pair erases the stored sentence before it locks the messages it cites; a forget does the reverse.
+        crate::memory::forget::hold_off(tx).await?;
         let (lines, reason) = match outcome {
             Outcome::Drew(lines) => (lines, None),
             Outcome::Cut(lines) => (

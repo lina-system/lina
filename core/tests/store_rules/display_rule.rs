@@ -1,6 +1,7 @@
 //! The `self` reading of an agent's display rule (lina#179): from its own persona and its own fixed rules, asked again
 //! only when one of them changes.
 
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use lina_core::application::display_rule::{self, Reading};
@@ -11,7 +12,7 @@ use lina_core::world::bonds::{
     self, BondEventInput, BondState, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource,
     EventKind, MoodPace, MoodStrength, OWNER_PERSON_ID,
 };
-use lina_mock_magpie::{Magpie, Reply};
+use lina_mock_magpie::{Magpie, Reply, Request};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -86,6 +87,16 @@ fn answer(reveal: &str, covers: &[&str], slip: Option<&str>, fixed: Value) -> Re
     Reply::Stream(vec![said.to_string()], None)
 }
 
+/// The answer to which values a sentence of the persona states.
+fn stated(values: Value) -> Reply {
+    Reply::Stream(vec![values.to_string()], None)
+}
+
+fn asks_what_is_stated(request: &Request) -> bool {
+    let system = request.body["messages"][0]["content"].as_str().unwrap();
+    system.starts_with("You check a reading")
+}
+
 async fn state(store: &Store, agent: &AgentId) -> BondState {
     store
         .scoped(agent, async |tx| {
@@ -106,7 +117,9 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
     let more = json!({"reveal": "high", "covers": null, "strength_cap": "mild", "stronger": false});
     let magpie = Magpie::start(vec![
         answer("low", &["turn_back_to_work"], Some(slip), Value::Null),
+        stated(json!({})),
         answer("high", &["show_it"], None, Value::Null),
+        stated(json!({})),
         answer("low", &["turn_back_to_work"], Some(slip), more),
         answer("low", &["turn_back_to_work"], Some(slip), Value::Null),
     ]);
@@ -161,7 +174,7 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
     )
     .await;
     assert_eq!(read(&mina).await, Reading::NotDue);
-    assert_eq!(magpie.requests().len(), 2);
+    assert_eq!(magpie.requests().len(), 4);
 
     let id = Uuid::new_v4();
     rule(
@@ -217,7 +230,7 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
     assert!(without_rule.contains("Current feeling is mildly hurt."));
     assert!(without_rule.contains("Usually reveals little of a held feeling."));
     assert!(without_rule.contains("How much of the current feeling shows: barely."));
-    assert_eq!(magpie.requests().len(), 4);
+    assert_eq!(magpie.requests().len(), 6);
 }
 
 /// "Feel things more strongly" raises what a mood starts with by one word, a cap has the last word, and both end with
@@ -225,12 +238,8 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
 #[tokio::test]
 async fn a_fixed_rule_makes_new_moods_stronger_or_milder() {
     use MoodStrength::{Mild, Moderate, Strong};
-    let (db, owner) = open_owner("display_rule_strength").await;
+    let (db, owner) = open_world("display_rule_strength").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
-    owner
-        .execute("SELECT world.set_enabled(true, now())", &[])
-        .await
-        .unwrap();
     // The starts of a promise put off (mild in the table), of advice passed over (moderate) and of rough words (strong).
     for (name, cap, stronger, starts) in [
         ("plain", None, false, [Mild, Moderate, Strong]),
@@ -261,6 +270,7 @@ async fn a_fixed_rule_makes_new_moods_stronger_or_milder() {
                 json!({"reveal": null, "covers": null, "strength_cap": cap, "stronger": stronger});
             let magpie = Magpie::start(vec![
                 answer("some", &[], None, fixed),
+                stated(json!({})),
                 answer("some", &[], None, Value::Null),
             ]);
             let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
@@ -354,6 +364,7 @@ async fn a_reading_that_rewords_the_persona_or_invents_a_rule_is_refused_and_ask
             json!({"reveal": "high", "covers": null, "strength_cap": null, "stronger": false}),
         ),
         answer("low", &["deny"], None, Value::Null),
+        stated(json!({})),
     ]);
     let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
     let mut refusals = Refusals::default();
@@ -389,7 +400,13 @@ async fn only_a_clear_yes_from_the_persona_makes_silence_after_a_first_message_m
         });
         Reply::Stream(vec![said.to_string()], None)
     };
-    let magpie = Magpie::start(vec![says("perhaps"), says("yes"), says("no")]);
+    let magpie = Magpie::start(vec![
+        says("perhaps"),
+        says("yes"),
+        stated(json!({})),
+        says("no"),
+        stated(json!({})),
+    ]);
     let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
     let mut refusals = Refusals::default();
     let mut read = async || {
@@ -491,7 +508,13 @@ async fn an_error_of_the_store_for_one_agent_leaves_the_others_their_reading() {
         )
         .await
         .unwrap();
-    let magpie = Magpie::answering(|_| answer("low", &["deny"], None, Value::Null));
+    let magpie = Magpie::answering(|request| {
+        if asks_what_is_stated(request) {
+            stated(json!({}))
+        } else {
+            answer("low", &["deny"], None, Value::Null)
+        }
+    });
     let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
     let mut refusals = Refusals::default();
     inner_life::pass(&store, &gateway, &mut refusals)
@@ -502,4 +525,107 @@ async fn an_error_of_the_store_for_one_agent_leaves_the_others_their_reading() {
         .await
         .unwrap();
     assert_eq!(count_of(&owner, READ, &[]).await, 2);
+}
+
+const QUIET: &str = "Mina shows almost nothing of what Mina feels. Mina keeps the archive.";
+
+fn quiet() -> Value {
+    json!({"reveal": {"value": "low", "sentence": "Mina shows almost nothing of what Mina feels."}})
+}
+
+/// A value a sentence of the persona states wins over the reading, and the person's rule wins over both. What the persona
+/// states is asked once, not again when only a rule changes.
+#[tokio::test]
+async fn a_value_the_persona_states_wins_over_the_reading_and_is_asked_once() {
+    let (db, owner) = open_owner("display_rule_stated").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    seed(&owner, "mina", QUIET).await;
+    owner
+        .execute("SELECT world.set_enabled(true, now())", &[])
+        .await
+        .unwrap();
+    let mina = AgentId::new("mina");
+    let more = json!({"reveal": "high", "covers": null, "strength_cap": null, "stronger": false});
+    let magpie = Magpie::start(vec![
+        answer("high", &["deny"], None, Value::Null),
+        stated(quiet()),
+        answer("high", &["show_it"], None, more),
+        answer("high", &["show_it"], None, Value::Null),
+    ]);
+    let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
+    let mut refusals = Refusals::default();
+    let mut read = async || {
+        display_rule::read(&store, &gateway, &mina, &mut refusals)
+            .await
+            .unwrap()
+    };
+    let shown = async || {
+        let rule = state(&store, &mina).await.display_rule.unwrap();
+        (rule.reveal, rule.covers)
+    };
+
+    assert_eq!(read().await, Reading::Stored);
+    assert_eq!(shown().await, (DisplayReveal::Low, vec![CoverWay::Deny]));
+    assert_eq!(read().await, Reading::NotDue);
+    assert_eq!(magpie.requests().len(), 2);
+
+    let id = Uuid::new_v4();
+    let words = "You may show a little more.";
+    rule(&store, &mina, id, "agent", words, "active").await;
+    assert_eq!(read().await, Reading::Stored);
+    assert_eq!(shown().await, (DisplayReveal::High, vec![CoverWay::ShowIt]));
+    rule(&store, &mina, id, "agent", words, "ended").await;
+    assert_eq!(read().await, Reading::Stored);
+    assert_eq!(shown().await, (DisplayReveal::Low, vec![CoverWay::ShowIt]));
+    assert_eq!(magpie.requests().len(), 4);
+}
+
+#[tokio::test]
+async fn a_stated_value_stands_while_nothing_says_what_the_changed_persona_states() {
+    let (db, owner) = open_owner("display_rule_unchecked").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    seed(&owner, "mina", QUIET).await;
+    owner
+        .execute("SELECT world.set_enabled(true, now())", &[])
+        .await
+        .unwrap();
+    let mina = AgentId::new("mina");
+    let checking = Arc::new(Mutex::new("stated"));
+    let answers = checking.clone();
+    let magpie = Magpie::answering(move |request| {
+        let system = request.body["messages"][0]["content"].as_str().unwrap();
+        if system.starts_with("You read an agent's persona") {
+            return answer("high", &["deny"], None, Value::Null);
+        }
+        match *answers.lock().unwrap() {
+            "stated" => stated(quiet()),
+            "unreadable" => Reply::Stream(vec!["I cannot say.".to_owned()], None),
+            _ => Reply::Status(404, "{}".to_owned()),
+        }
+    });
+    let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
+    let mut refusals = Refusals::default();
+    let mut read = async || {
+        display_rule::read(&store, &gateway, &mina, &mut refusals)
+            .await
+            .unwrap()
+    };
+    let reveal = async || state(&store, &mina).await.display_rule.unwrap().reveal;
+
+    assert_eq!(read().await, Reading::Stored);
+    owner
+        .execute(
+            "UPDATE world.agents SET persona = persona || ' Mina likes tea.'",
+            &[],
+        )
+        .await
+        .unwrap();
+    for check in ["unreadable", "failed"] {
+        *checking.lock().unwrap() = check;
+        assert!(matches!(read().await, Reading::Refused(_)), "{check}");
+        assert_eq!(reveal().await, DisplayReveal::Low, "{check}");
+    }
+    *checking.lock().unwrap() = "stated";
+    assert_eq!(read().await, Reading::Stored);
+    assert_eq!(reveal().await, DisplayReveal::Low);
 }
