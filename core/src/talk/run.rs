@@ -8,9 +8,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, future, iter, mem};
 
 use chrono::NaiveDate;
-use futures_util::StreamExt as _;
-use futures_util::future::BoxFuture;
-use futures_util::stream::FuturesUnordered;
+use futures_util::future::{BoxFuture, FutureExt as _};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -20,6 +18,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::calls::{self, Calls};
 use super::point::{self, Pointer, PointerKind};
 use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutputs, TurnContext};
 use super::repeats::{self, Repeats};
@@ -125,7 +124,8 @@ enum Course {
     Stopping(Instant),
 }
 
-type Cover<'a> = BoxFuture<'a, Result<bool, StoreError>>;
+type Covered = Result<bool, StoreError>;
+type Cover<'a> = calls::Cover<'a, Covered>;
 type Heard = Result<Option<String>, StoreError>;
 type ForgetMark = (i64, i64, i64, i64);
 type PendingToolMark = (String, ForgetMark, bool);
@@ -136,8 +136,26 @@ type PendingAnswer = (
     Heard,
     Result<Option<(HashMap<String, String>, ForgetMark)>, Failure>,
     Result<bool, Failure>,
-    Option<(String, ForgetMark)>,
+    Memory,
 );
+
+/// What an answer holds of the memory, which a forget can overtake.
+enum Memory {
+    /// The answer of a call that does not read it.
+    Unread,
+    /// A search/open result that is an error, so it holds nothing.
+    Failed,
+    Validated(Validated),
+}
+
+/// A search/open result as its last check found it.
+struct Validated {
+    call: String,
+    mark: ForgetMark,
+    subagent: bool,
+    /// Its hits count as seen once it is delivered.
+    search: PendingSearch,
+}
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
 
@@ -181,9 +199,9 @@ enum Length<'a> {
 }
 
 impl Length<'_> {
-    async fn covered(&mut self) -> Result<bool, StoreError> {
+    async fn covered(&mut self) -> Covered {
         match self {
-            Self::Covering { cover, .. } | Self::Refused { cover, .. } => cover.await,
+            Self::Covering { cover, .. } | Self::Refused { cover, .. } => cover.ended().await,
             Self::Idle | Self::Long | Self::Holding => future::pending().await,
         }
     }
@@ -335,6 +353,34 @@ enum Answer {
         /// Held until the answer is sent or dropped, for the asks that wait on it (`Conversing::closed_asks`).
         open: watch::Receiver<()>,
     },
+}
+
+impl Answer {
+    /// Takes the place of a search/open result that a forget overtook.
+    fn racy(id: String, note: Option<String>) -> Self {
+        Self::Result {
+            hold: true,
+            hard_hold: true,
+            gate: false,
+            id,
+            text: format!(r#"{{"error":"{RACY_TOOL_NOTE}"}}"#),
+            is_error: true,
+            note,
+        }
+    }
+
+    /// Takes the place of a search/open result whose freshness the store could not tell.
+    fn unverified(id: String, note: Option<String>) -> Self {
+        Self::Result {
+            hold: true,
+            hard_hold: true,
+            gate: false,
+            id,
+            text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
+            is_error: true,
+            note,
+        }
+    }
 }
 
 /// What the count of repeats lets a call do.
@@ -989,6 +1035,7 @@ pub async fn run(
                 pending_tool_marks: HashMap::new(),
                 held_tool_marks: Vec::new(),
                 racy_held_tools: Vec::new(),
+                generation: 0,
                 asks: Arc::new(watch::Sender::new(())),
                 closed_asks: Vec::new(),
                 dropped: Vec::new(),
@@ -2067,6 +2114,39 @@ async fn load_tool_digests_and_mark(
     .map_err(Failure::store)
 }
 
+/// Makes the checks of an answer again that had to wait for the loop, so what changed meanwhile counts too.
+async fn check_again(
+    services: &Services,
+    turn: &Turn,
+    world: WorldRecheck,
+    (answer, heard, digests, stale_world, memory): PendingAnswer,
+) -> PendingAnswer {
+    let stale_world = match stale_world {
+        Ok(false) => world.check(services, turn).await,
+        known => known,
+    };
+    let digests = match digests {
+        Ok(Some(_)) => load_tool_digests_and_mark(&services.store, turn)
+            .await
+            .map(Some),
+        known => known,
+    };
+    let overtaken = matches!((&digests, &memory),
+        (Ok(Some((_, now))), Memory::Validated(checked)) if *now != checked.mark);
+    let unverified = digests.is_err() && !matches!(memory, Memory::Unread);
+    match answer {
+        Answer::Result { id, note, .. } if overtaken => {
+            let answer = Answer::racy(id, note);
+            (answer, heard, digests, stale_world, Memory::Failed)
+        }
+        Answer::Result { id, note, .. } if unverified => {
+            let answer = Answer::unverified(id, note);
+            (answer, heard, Ok(None), stale_world, Memory::Failed)
+        }
+        answer => (answer, heard, digests, stale_world, memory),
+    }
+}
+
 async fn load_tool_digests(
     store: &crate::store::Store,
     turn: &Turn,
@@ -2204,6 +2284,13 @@ async fn scrub_racy_tool_result(
     scrub_session_lines: bool,
 ) -> Result<(), Failure> {
     turn.scoped(store, async |tx| {
+        // A forget holds this lock from before its first message row to its end, so neither ever waits for the other
+        // half way. The events lock would not do: a forget locks the rows of a pass before it takes that one.
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+            &[],
+        )
+        .await?;
         scrub_racy_tool_result_in_tx(
             tx,
             turn.agent.as_str(),
@@ -2385,8 +2472,10 @@ struct Conversing<'a, 's> {
     held_tool_marks: Vec<HeldToolMark>,
     /// Buffered search/open results invalidated before commit; must be discarded or scrubbed.
     racy_held_tools: Vec<RacyHeldTool>,
-    /// Each answer still being made carries this. [`Self::close_asks`] starts another, and an answer that carries one
-    /// closed before is not sent: a new engine counts its `c`/`a` IDs from 1 again. A verdict also holds a receiver.
+    /// Counts up with [`Self::close_asks`]. An answer to a call of an earlier one is not sent: a new engine counts its
+    /// `c`/`a` IDs from 1 again.
+    generation: u32,
+    /// Each verdict of this generation holds a receiver until it is sent or dropped.
     asks: Arc<watch::Sender<()>>,
     /// The closed ones with a verdict still being made. A new ask waits for them, as each may give a yes back.
     closed_asks: Vec<Arc<watch::Sender<()>>>,
@@ -2411,11 +2500,32 @@ fn line_is_user_message(line: &str) -> bool {
 }
 
 impl<'a> Conversing<'a, '_> {
-    async fn converse(
+    /// Runs the turn's loop, and its tool calls beside it, so they go on whatever the loop waits for.
+    async fn converse(&mut self, host: &Host<'_>, stop: impl Future<Output = ()>) -> Ended {
+        let answers = Calls::new();
+        let stop = stop.shared();
+        let stopped = stop.clone();
+        let calls_end = async move {
+            stopped.await;
+            tokio::time::sleep(SETTLE).await;
+        };
+        let person_stop = stop.clone();
+        let turn = self.listen(host, &answers, stop);
+        let ended = answers.during(calls_end, turn).await;
+        // Also a stop that the loop did not hear while it waited for something.
+        self.stopped = person_stop.now_or_never().is_some();
+        ended
+    }
+
+    async fn listen<'h>(
         &mut self,
-        host: &Host<'_>,
+        host: &'h Host<'h>,
+        answers: &Calls<'h, PendingAnswer, Covered>,
         mut stop: impl Future<Output = ()> + Unpin,
-    ) -> Ended {
+    ) -> Ended
+    where
+        'a: 'h,
+    {
         let (mut course, mut pending) = (Course::Running, 1u32);
         let mut pushes = self.services.steers.pushes();
         let mut bg_pushes = self.services.background.subscribe();
@@ -2423,10 +2533,6 @@ impl<'a> Conversing<'a, '_> {
             self.sent_background
                 .extend(self.setup.background_ids.iter().copied());
         }
-        let mut answers: FuturesUnordered<BoxFuture<'_, (Arc<watch::Sender<()>>, PendingAnswer)>> =
-            FuturesUnordered::new();
-        // Beside `answers`: one of those can hold the lock that this waits for.
-        let mut undoing: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
         let mut init_length = Length::Idle;
         match self.steers(&host.tools, false, &mut init_length).await {
             Ok(Steered {
@@ -2441,14 +2547,14 @@ impl<'a> Conversing<'a, '_> {
         let (mut again, mut length, mut held_waiting_for_answers) =
             (None::<Instant>, init_length, false);
         loop {
+            answers.asked_by(self.generation);
             if !self.dropped.is_empty() {
-                undoing.push(self.give_back(host));
+                answers.undo(self.give_back(host));
             }
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
                     // A stop also ends what the person allowed in the turn.
-                    self.stopped = true;
-                    undoing.clear();
+                    answers.end_undoing();
                     if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
                     self.stop_turn(&mut length, &mut course);
                 }
@@ -2464,7 +2570,7 @@ impl<'a> Conversing<'a, '_> {
                         if refused || reopened { length = Length::Idle; }
                         if again.take().is_some() || refused { retries.tried = 0; }
                     }
-                    Ok(Steered { kept, .. }) => self.send_kept(host, &mut answers, &mut length, kept),
+                    Ok(Steered { kept, .. }) => self.send_kept(host, answers, &mut length, kept),
                     Err(failure) => return Ended::Failed(failure),
                 },
                 Ok(()) = bg_pushes.changed(), if course == Course::Running && self.setup.kind == Kind::App => {
@@ -2482,7 +2588,7 @@ impl<'a> Conversing<'a, '_> {
                     match mem::replace(&mut length, Length::Idle) {
                         Length::Covering { kept, .. } => {
                             if due && again.is_none() { self.handle.hold(); length = Length::Holding; }
-                            self.send_kept(host, &mut answers, &mut length, kept);
+                            self.send_kept(host, answers, &mut length, kept);
                         }
                         Length::Refused { outcome, .. } => {
                             let end = settled(course, outcome, retries.heard);
@@ -2494,18 +2600,17 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                Some(()) = undoing.next() => {}
-                Some((asked, (mut answer, heard, digests, stale_world, validated_mark))) = answers.next() => {
-                    // What a late answer read is for an engine that is gone. Only the person's words it heard still count.
-                    let late = !Arc::ptr_eq(&asked, &self.asks);
-                    let (digests, stale_world, validated_mark) = if late {
-                        (Ok(None), Ok(false), None)
+                (answer, waited, replaced) = answers.next() => {
+                    let answer = if waited {
+                        check_again(self.services, self.turn, self.world_recheck(), answer).await
                     } else {
-                        (digests, stale_world, validated_mark)
+                        answer
                     };
                     // All store checks (steers, World slot, tool digests, and final forget_mark
-                    // for search/open) completed inside the answer future so no DB await occurs
-                    // between the final freshness validation and `deliver`.
+                    // for search/open) completed inside the answer future, or above for an answer
+                    // that waited, so no DB await occurs between the final freshness validation
+                    // and `deliver`.
+                    let (mut answer, heard, digests, stale_world, memory) = answer;
                     let stale_tools = match digests {
                         Ok(Some((current, mark))) => {
                             self.check_tool_digests(current) || self.held_marks_stale(mark)
@@ -2546,24 +2651,40 @@ impl<'a> Conversing<'a, '_> {
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
-                    if let Some((call_id, mark)) = validated_mark {
-                        let gated = matches!(&answer, Answer::Result { hold: false, .. });
-                        if gated
-                            && let Answer::Result { gate, .. } = &mut answer
-                        {
-                            *gate = true;
-                        }
-                        if let Answer::Result { id, .. } = &answer {
-                            self.pending_tool_marks
-                                .insert(call_id, (id.clone(), mark, gated));
+                    // A replaced engine writes no line of its result, and its hits stay unseen.
+                    if let Memory::Validated(Validated { call: call_id, mark, subagent, search }) = memory
+                        && !replaced
+                    {
+                        search.commit();
+                        if !subagent {
+                            let gated = matches!(&answer, Answer::Result { hold: false, .. });
+                            if gated
+                                && let Answer::Result { gate, .. } = &mut answer
+                            {
+                                *gate = true;
+                            }
+                            if let Answer::Result { id, .. } = &answer {
+                                self.pending_tool_marks
+                                    .insert(call_id, (id.clone(), mark, gated));
+                            }
                         }
                     }
-                    if !late {
+                    if replaced {
+                        // Only the hold of the answer still counts: the engine that asked reads nothing more, and the next
+                        // one could have a call of its own under this id.
+                        let (Answer::Result { hold, hard_hold, .. } | Answer::Verdict { hold, hard_hold, .. }) = &answer;
+                        self.hold_for(*hold, *hard_hold);
+                        if course == Course::Running {
+                            self.dropped.push(answer);
+                        }
+                    } else if waited && !matches!(length, Length::Covering { .. }) {
+                        // What let a call run can have been taken back in that time.
+                        self.send_kept(host, answers, &mut length, vec![answer]);
+                    } else {
                         self.deliver(answer, &mut length);
-                    } else if course == Course::Running {
-                        self.dropped.push(answer);
                     }
-                    if held_waiting_for_answers && answers.is_empty() {
+                    // A turn that is stopping gets no new engine.
+                    if course == Course::Running && held_waiting_for_answers && answers.is_empty() {
                         held_waiting_for_answers = false;
                         match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
                             Ok(n) => pending = n,
@@ -2583,7 +2704,7 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
-                                self.push_answer(&mut answers, &mut length, async move {
+                                self.push_answer(answers, &mut length, async move {
                                     Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
@@ -2593,7 +2714,7 @@ impl<'a> Conversing<'a, '_> {
                                         .then(|| (host.tools.recall(), call.call.clone())),
                                 );
                                 self.push_revalidated_answer(
-                                    &mut answers,
+                                    answers,
                                     &mut length,
                                     host,
                                     call,
@@ -2603,7 +2724,7 @@ impl<'a> Conversing<'a, '_> {
                             }
                             Gate::Open(note) => {
                                 let hold_for_term = self.setup.term_slot_sent.is_some();
-                                self.push_answer(&mut answers, &mut length, async move {
+                                self.push_answer(answers, &mut length, async move {
                                     let (text, is_error) = host.tool_call(&call).await;
                                     // Hold after rule(end) or rule(correct) commits a scoped term
                                     // change so the continuation drops or replaces it without
@@ -2628,7 +2749,7 @@ impl<'a> Conversing<'a, '_> {
                             Gate::Shut { reason, ends } => {
                                 let answer = Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
-                                    self.push_answer(&mut answers, &mut length, async move { answer });
+                                    self.push_answer(answers, &mut length, async move { answer });
                                 }
                             }
                         }
@@ -2646,7 +2767,7 @@ impl<'a> Conversing<'a, '_> {
                         let gate = if ask.search && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
                         let (earlier, open) = (self.closed_asks.clone(), self.asks.subscribe());
                         match gate {
-                            Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
+                            Gate::Open(note) => self.push_answer(answers, &mut length, async move {
                                 for asks in earlier {
                                     asks.closed().await;
                                 }
@@ -2661,7 +2782,7 @@ impl<'a> Conversing<'a, '_> {
                             Gate::Shut { reason, ends } => {
                                 let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None, again: None, open };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
-                                    self.push_answer(&mut answers, &mut length, async move { answer });
+                                    self.push_answer(answers, &mut length, async move { answer });
                                 }
                             }
                         }
@@ -2843,7 +2964,7 @@ impl<'a> Conversing<'a, '_> {
                                         Err(ended) => return ended,
                                     }
                                 } else {
-                                    length = Length::Refused { cover: self.cover(), outcome };
+                                    length = Length::Refused { cover: self.cover(answers), outcome };
                                 }
                             } else {
                                 let end = settled(course, outcome, retries.heard);
@@ -2948,7 +3069,7 @@ impl<'a> Conversing<'a, '_> {
     fn send_kept<'h>(
         &mut self,
         host: &'h Host<'h>,
-        answers: &mut FuturesUnordered<BoxFuture<'h, (Arc<watch::Sender<()>>, PendingAnswer)>>,
+        answers: &Calls<'h, PendingAnswer, Covered>,
         length: &mut Length<'h>,
         kept: Vec<Answer>,
     ) where
@@ -2987,6 +3108,14 @@ impl<'a> Conversing<'a, '_> {
         kept.into_iter().for_each(|a| self.answer(a));
     }
 
+    fn hold_for(&self, hold: bool, hard_hold: bool) {
+        if hard_hold {
+            self.handle.hold_now();
+        } else if hold {
+            self.handle.hold();
+        }
+    }
+
     fn deliver(&mut self, answer: Answer, length: &mut Length<'_>) {
         match length {
             Length::Covering { kept, .. } => kept.push(answer),
@@ -2997,6 +3126,7 @@ impl<'a> Conversing<'a, '_> {
     /// No engine reads an answer to an ask made so far: it settled over them, or it was ended. What a summary kept of them
     /// was never sent, so a call it had allowed did not start.
     fn close_asks(&mut self, length: &mut Length<'_>) {
+        self.generation += 1;
         let closed = mem::replace(&mut self.asks, Arc::new(watch::Sender::new(())));
         self.closed_asks.push(closed);
         self.closed_asks.retain(|asks| asks.receiver_count() > 0);
@@ -3148,17 +3278,16 @@ impl<'a> Conversing<'a, '_> {
 
     fn push_answer(
         &self,
-        answers: &mut FuturesUnordered<BoxFuture<'a, (Arc<watch::Sender<()>>, PendingAnswer)>>,
+        answers: &Calls<'a, PendingAnswer, Covered>,
         length: &mut Length<'a>,
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
-        let asked = Arc::clone(&self.asks);
         if matches!(length, Length::Long) && self.setup.kind == Kind::Goal {
             self.handle.hold();
             *length = Length::Holding;
         } else if matches!(length, Length::Long) {
             *length = Length::Covering {
-                cover: self.cover(),
+                cover: self.cover(answers),
                 kept: Vec::new(),
             };
         }
@@ -3172,14 +3301,14 @@ impl<'a> Conversing<'a, '_> {
             let digests = load_tool_digests_and_mark(&services.store, turn)
                 .await
                 .map(Some);
-            (asked, (answer, heard, digests, stale_world, None))
+            (answer, heard, digests, stale_world, Memory::Unread)
         }));
     }
 
     fn push_revalidated_answer<'h>(
         &self,
-        answers: &mut FuturesUnordered<BoxFuture<'h, (Arc<watch::Sender<()>>, PendingAnswer)>>,
-        length: &mut Length<'a>,
+        answers: &Calls<'h, PendingAnswer, Covered>,
+        length: &mut Length<'h>,
         host: &'h Host<'h>,
         call: frame::Call,
         note: Option<String>,
@@ -3192,26 +3321,17 @@ impl<'a> Conversing<'a, '_> {
             *length = Length::Holding;
         } else if matches!(length, Length::Long) {
             *length = Length::Covering {
-                cover: self.cover(),
+                cover: self.cover(answers),
                 kept: Vec::new(),
             };
         }
         let tz = (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone());
         let world_recheck = self.world_recheck();
         let (services, turn) = (self.services, self.turn);
-        let asked = Arc::clone(&self.asks);
-        let answer = async move {
+        answers.push(Box::pin(async move {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
-                let answer = Answer::Result {
-                    hold: true,
-                    hard_hold: true,
-                    gate: false,
-                    id: call.id,
-                    text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
-                    is_error: true,
-                    note,
-                };
-                return (answer, Ok(None), Ok(None), Ok(false), None);
+                let answer = Answer::unverified(call.id, note);
+                return (answer, Ok(None), Ok(None), Ok(false), Memory::Failed);
             };
             let (mut text, mut is_error) = host.tool_call(&call).await;
             let heard = hear(services, turn, tz).await;
@@ -3223,23 +3343,20 @@ impl<'a> Conversing<'a, '_> {
                 last_stale_world = world_recheck.check(services, turn).await;
                 let Ok((digests, after)) = load_tool_digests_and_mark(&services.store, turn).await
                 else {
-                    let answer = Answer::Result {
-                        hold: true,
-                        hard_hold: true,
-                        gate: false,
-                        id: call.id,
-                        text: r#"{"error":"Could not verify memory freshness; try again."}"#
-                            .to_owned(),
-                        is_error: true,
-                        note,
-                    };
-                    return (answer, heard, Ok(None), last_stale_world, None);
+                    let answer = Answer::unverified(call.id, note);
+                    return (answer, heard, Ok(None), last_stale_world, Memory::Failed);
                 };
                 if after == before {
-                    if !is_error {
-                        pending.commit();
-                    }
-                    let validated = (!is_error && !call.subagent).then_some((call.call, after));
+                    let memory = if is_error {
+                        Memory::Failed
+                    } else {
+                        Memory::Validated(Validated {
+                            call: call.call,
+                            mark: after,
+                            subagent: call.subagent,
+                            search: pending,
+                        })
+                    };
                     let answer = Answer::Result {
                         hold: false,
                         hard_hold: false,
@@ -3254,7 +3371,7 @@ impl<'a> Conversing<'a, '_> {
                         heard,
                         Ok(Some((digests, after))),
                         last_stale_world,
-                        validated,
+                        memory,
                     );
                 }
                 last_digests = Some((digests, after));
@@ -3263,18 +3380,15 @@ impl<'a> Conversing<'a, '_> {
                 before = after;
                 (text, is_error) = host.tool_call(&call).await;
             }
-            let answer = Answer::Result {
-                hold: true,
-                hard_hold: true,
-                gate: false,
-                id: call.id,
-                text: format!(r#"{{"error":"{RACY_TOOL_NOTE}"}}"#),
-                is_error: true,
-                note,
-            };
-            (answer, heard, Ok(last_digests), last_stale_world, None)
-        };
-        answers.push(Box::pin(async move { (asked, answer.await) }));
+            let answer = Answer::racy(call.id, note);
+            (
+                answer,
+                heard,
+                Ok(last_digests),
+                last_stale_world,
+                Memory::Failed,
+            )
+        }));
     }
 
     async fn reopen(
@@ -3317,11 +3431,7 @@ impl<'a> Conversing<'a, '_> {
             } => {
                 // Hold before the result unblocks the next request (after a committed forget or
                 // World-slot invalidation before a tool continuation), then reopen from the saved result.
-                if hard_hold {
-                    self.handle.hold_now();
-                } else if hold {
-                    self.handle.hold();
-                }
+                self.hold_for(hold, hard_hold);
                 if gate {
                     self.handle.tool_result_gated(id, text, is_error, note);
                 } else {
@@ -3338,11 +3448,7 @@ impl<'a> Conversing<'a, '_> {
                 again: _,
                 open,
             } => {
-                if hard_hold {
-                    self.handle.hold_now();
-                } else if hold {
-                    self.handle.hold();
-                }
+                self.hold_for(hold, hard_hold);
                 self.stream
                     .verdict(&call, matches!(verdict, frame::Verdict::Allow));
                 self.handle.verdict(id, verdict, note);
@@ -3352,12 +3458,15 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    fn cover(&self) -> Cover<'a> {
+    fn cover<'h>(&self, answers: &Calls<'h, PendingAnswer, Covered>) -> Cover<'h>
+    where
+        'a: 'h,
+    {
         let (services, turn, window) = (self.services, self.turn, i64::from(self.setup.window));
-        Box::pin(async move {
+        answers.cover(Box::pin(async move {
             compact::cover(services, turn, window).await?;
             compact::due(services, turn).await
-        })
+        }))
     }
 
     fn has_held_output(&self) -> bool {
