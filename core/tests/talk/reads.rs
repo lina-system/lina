@@ -621,6 +621,7 @@ async fn what_the_appraisal_reads_from_a_stored_turn_reaches_the_servers_next_re
     let sent = turn_requests(&m, 2).await;
     lacks(sys(&sent[0]), &PRIVATE);
     has! { sys(&sent[1]); "Current feeling is strongly hurt.", "sentinelmood", "sentinelfelt", "sentinelheld" };
+    lacks! { sys(&sent[1]); "sentinelunsaid" };
 }
 
 /// A decision about money is the one request of that kind the code tells apart: a judgement card, and the turn its
