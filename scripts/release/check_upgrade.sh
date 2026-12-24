@@ -140,6 +140,10 @@ remove_device() {
     db "UPDATE permissions.pairings SET removed_at = now(), token_sha256 = NULL WHERE name = 'check-upgrade'" >/dev/null
 }
 
+passkeys() {
+    db "SELECT count(*) FROM permissions.passkeys WHERE removed_at IS NULL AND name = 'check-upgrade'"
+}
+
 owner_core() {
     LINA_HOME=$root LINA_STORE_OWNER_DSN=$(setting LINA_STORE_OWNER_DSN) "$root/lina-core" "$@"
 }
@@ -578,12 +582,15 @@ else
     owner_core keep channels leave-out talk t-check r-one >/dev/null
 fi
 
+db "INSERT INTO permissions.passkeys (credential_id, public_key, name, registered_by) VALUES ('\\x01', decode(repeat('00', 65), 'hex'), 'check-upgrade', '{}')" >/dev/null
+[[ $(passkeys) == 1 ]] || fail "the store does not hold the passkey"
 install_from "$tmp/later" >"$tmp/list.out" 2>&1 || fail "the upgrade from a release that keeps the list failed"
 list_restore=$(printed "Restore it" "$tmp/list.out")
 list=$(dirname "$(printed Backup "$tmp/list.out")")/withdrawals.json
 person set --name After
 owner_core keep channels leave-out talk t-check r-two >/dev/null
 remove_device
+db "UPDATE permissions.passkeys SET removed_at = now() WHERE name = 'check-upgrade'" >/dev/null
 # Without a Brain repository a removal from it stays open, which must neither stop the way back nor be lost.
 db "INSERT INTO memory.pending_repo_purges (kind, agent_id) VALUES ('sync', 'lina')" >/dev/null
 [[ $(rooms kettle) == 0 && -s $list ]] || fail "the second room is still there, or no list lies beside the backup"
@@ -608,7 +615,7 @@ RESTORE=failed PATH=$tmp/unrestored:$PATH refused "$list_restore" "could not be 
 if RESTORE=cut PATH=$tmp/unrestored:$PATH bash -c "$list_restore" >"$tmp/restore.out" 2>&1; then
     fail "the restore was not cut short"
 fi
-[[ $(rooms kettle) == 1 && $(devices) == 1 ]] || fail "the restore was not cut short before it applied the list"
+[[ $(rooms kettle) == 1 && $(devices) == 1 && $(passkeys) == 1 ]] || fail "the restore was not cut short before it applied the list"
 if systemctl --user start lina-server 2>"$tmp/start.out"; then
     fail "the server starts on a store that holds what was forgotten"
 fi
@@ -617,7 +624,7 @@ if bash -c "$old_restore" >"$tmp/refused.out" 2>&1; then
 fi
 grep -qF "$list_restore" "$tmp/refused.out" || fail "that restore does not name the one to finish first"
 bash -c "$list_restore" >"$tmp/restore.out" 2>&1 || fail "the way back to a release that applies the list failed"
-[[ $(person show) == *Before* && $(rooms kettle) == 0 && $(rooms heron) == 0 && $(devices) == 0 ]] || fail "the restored store is not the one of the backup without what was withdrawn since: $(person show), $(rooms kettle), $(rooms heron), $(devices)"
+[[ $(person show) == *Before* && $(rooms kettle) == 0 && $(rooms heron) == 0 && $(devices) == 0 && $(passkeys) == 0 ]] || fail "the restored store is not the one of the backup without what was withdrawn since: $(person show), $(rooms kettle), $(rooms heron), $(devices), $(passkeys)"
 heard || fail "the restored store lost what was said"
 [[ $("$root/lina-core" --version) == "$new_version" && $(systemctl --user is-active lina-server) == active && $(asides) == 0 ]] || fail "the way back did not end with the server of $new_version"
 systemctl --user is-enabled --quiet lina-server || fail "after a restore the server no longer starts with the machine"
