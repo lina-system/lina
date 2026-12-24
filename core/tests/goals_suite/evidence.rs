@@ -1,7 +1,10 @@
 use std::fs;
 
-use lina_core::goals::{self as cg, Answer, Answered, EndedBy, NewTodo, OpenedBy, Source, TodoId};
-use lina_core::store::Store;
+use lina_core::goals::{
+    self as cg, Answer, Answered, EndedBy, External, ExternalState, NewTodo, OpenedBy, Source,
+    TodoId,
+};
+use lina_core::store::{AgentId, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tokio_postgres::error::SqlState;
@@ -111,6 +114,28 @@ async fn ends(s: &Store, todo: TodoId, by: EndedBy) -> bool {
 
 async fn checks(s: &Store, todo: TodoId) -> Answered {
     sh! { s, |tx| cg::todo_answer(tx, todo, Answer::Text("")).await }
+}
+
+#[tokio::test]
+async fn a_source_that_closes_its_item_leaves_a_to_do_with_evidence_to_the_person() {
+    let db = db_init("evidence_import", &["alpha"]);
+    mails(&db, "evidence_import");
+    let s = store(&db, 1).await;
+    let alpha = AgentId::new("alpha");
+    let import = async |revision: i64, state: ExternalState| -> (TodoId, bool) {
+        let external = External {
+            once_key: Some("yard:1"),
+            revision: Some(revision),
+            state: Some(state),
+            ..Default::default()
+        };
+        sh! { &s, |tx| cg::todo_import(tx, &alpha, new_todo(None, None, "File the expense report"), external).await }
+    };
+    let (todo, _) = import(1, ExternalState::Open).await;
+    let approved = mail(&db, "approved").await;
+    attach(&db, todo, "approval_mail", approved).await.unwrap();
+    eq! { import(2, ExternalState::Closed).await, (todo, false) };
+    eq! { row(&s, todo).await, open(Some(("approval_mail", approved))) };
 }
 
 #[tokio::test]
