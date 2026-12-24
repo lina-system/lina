@@ -39,7 +39,7 @@ export function useHistory(saved: Saved | null): readonly [History, () => void, 
         if (compared.kind === "failed" && compared.denied) { setAgain(false); return store.credentialRefused(); }
         if (compared.kind !== "data") return place({ at: -1, older: at > 0, failure: failureOf(compared) });
         if (!compared.data.diff) return place({ at, older: at > 0 });
-        if (!at) setRead({ saved, versions, place: { at: -1, older: true } });
+        if (!at) setRead((was) => ({ saved, versions, place: { at: -1, older: true, failure: was?.saved === saved ? was.place.failure : undefined } }));
       }
       place({ at: -1, older: true });
     })();
@@ -54,13 +54,19 @@ export function RevisionPanel({ saved, versions, place: { at, failure }, readAga
   saved: Saved | null; versions: History; place: Place; readAgain: () => void; reading: boolean; download?: (label: ComponentChildren) => ComponentChildren; frame?: Frame; preview: ComponentChildren; newest: ComponentChildren; toCurrent: boolean;
 }) {
   const { store } = useApp(), api = store.source.deskVersions, [comparing, setComparing] = useState(false);
-  if (!saved) return frame ? <>{frame.bar(null)}{frame.body(<>{null}{preview}</>)}</> : <>{null}{preview}</>;
+  // The same elements stand around the preview alone and beside the newest version: a new parent would restart it.
+  const sides = (names?: readonly [string, string]) => <div class={names && "version-pair"} data-testid={names && "version-pair"}>
+    <div role={names && "figure"} aria-label={names?.[0]}>{names && <p class="version-side">{names[0]}</p>}{preview}</div>
+    {names && <div role="figure" aria-label={names[1]}><p class="version-side">{names[1]}</p>{newest}</div>}
+  </div>;
+  if (!saved) return frame ? <>{frame.bar(null)}{frame.body(<>{null}{sides()}</>)}</> : <>{null}{sides()}</>;
   const { repo, path, commit } = saved, listed = Array.isArray(versions) ? versions : [];
   const shown = listed[at], number = listed.length - at, message = shown && ownMessage(shown, path);
   const kind = previewOf(path), text = kind === "text" || kind === "markdown", current = { name: "file", repo, path } as const;
+  const comparable = Boolean(api && kind) && listed.length > 0 && at !== 0, open = comparable && comparing, name = shown ? REPORT_WORD.version(number) : V.shown;
   const actions = <div class="file-actions">
     {toCurrent && <a class="is-main" href={href(current)} onClick={linkClick}>{REPORT_WORD.newest}</a>}
-    {api && listed.length > 0 && at !== 0 && <button type="button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}>{comparing ? V.closeCompare : V.compareCurrent}</button>}
+    {comparable && <button type="button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}>{comparing ? V.closeCompare : V.compareCurrent}</button>}
     {download?.(<>{frame && <DownloadIcon />}{shown ? V.downloadOf(number) : V.downloadShown}</>)}
   </div>;
   const section = <section class="desk-versions" aria-label={V.label}>
@@ -70,13 +76,10 @@ export function RevisionPanel({ saved, versions, place: { at, failure }, readAga
     </div>
     {message && <p class="version-note">{message}</p>}
     {!frame && actions}
-    {api && comparing && text && listed.length > 0 && <Diff key={`${commit} ${listed[0].commit}`} api={api} file={{ repo, path }} from={commit} to={listed[0].commit} label={`${shown ? REPORT_WORD.version(number) : V.shown} → ${REPORT_WORD.version(listed.length)}`} head={frame && path.slice(path.lastIndexOf("/") + 1)} />}
+    {api && open && text && <Diff key={`${commit} ${listed[0].commit}`} api={api} file={{ repo, path }} from={commit} to={listed[0].commit} label={`${name} → ${REPORT_WORD.version(listed.length)}`} head={frame && path.slice(path.lastIndexOf("/") + 1)} />}
   </section>;
   // What has no lines to compare stands beside the file as it is now.
-  const pair = comparing && !text && <div class="version-pair" data-testid="version-pair">
-    <figure><figcaption>{shown ? REPORT_WORD.version(number) : V.shown}</figcaption>{preview}</figure><figure><figcaption>{REPORT_WORD.currentVersion(listed.length)}</figcaption>{newest}</figure>
-  </div>;
-  const body = <>{section}{pair || (!comparing && preview)}</>;
+  const body = <>{section}{open && text ? null : sides(open ? [name, REPORT_WORD.currentVersion(listed.length)] : undefined)}</>;
   return frame ? <>{frame.bar(actions)}{frame.body(body)}</> : body;
 }
 

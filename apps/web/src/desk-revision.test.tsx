@@ -229,9 +229,58 @@ test("an earlier image stands beside the current one to compare, each under its 
   const [, first] = await commits(source, image), reads = vi.spyOn(source, "deskFile").mockImplementation(async (_repo, _path, commit) => ({ ok: true, kind: "large", size: 9, url: `/pictures/${commit ? "old" : "new"}.png` }));
   const app = await openApp(href({ name: "file", ...image, commit: first }), { source }), file = within(await app.findByTestId("screen-file"));
   fireEvent.click(await file.findByRole("button", button("현재 버전과 비교")));
-  const [older, newer] = [...(await file.findByTestId("version-pair")).querySelectorAll("figure")];
+  const [older, newer] = [...(await file.findByTestId("version-pair")).querySelectorAll("[role=figure]")];
   await waitFor(() => expect(newer.querySelector("img")?.getAttribute("src")).toContain("new.png"));
   expect(older.querySelector("img")?.getAttribute("src")).toContain("old.png");
-  expect([older, newer].map((el) => el.querySelector("figcaption")!.textContent)).toEqual(["v1", "v2 현재"]);
+  expect([older, newer].map((el) => el.firstElementChild!.textContent)).toEqual(["v1", "v2 현재"]);
   expect(reads.mock.calls).toEqual([[image.repo, image.path, first], [image.repo, image.path]]);
+});
+
+/** The first version of a file of any kind, with a newer one after it. */
+async function earlier(path: string) {
+  const source = new SyntheticSource({ deskVersions: true }), file = { repo: "studio", path };
+  Object.assign(source, { deskVersions: new SyntheticVersions({ [`studio/${path}`]: ["old", "new"] }, () => Math.floor(Date.now() / 1000)) });
+  const [, first] = await commits(source, file);
+  vi.spyOn(source, "deskFile").mockImplementation(async (_repo, _path, commit) => ({ ok: true, kind: "large", size: 9, url: `/files/${commit ? "old" : "new"}` }));
+  return within(await (await openApp(href({ name: "file", ...file, commit: first }), { source })).findByTestId("screen-file"));
+}
+
+test("a sound goes on playing while its version is compared and after the compare is closed", async () => {
+  const file = await earlier("notes/mix/take.mp3"), compare = await file.findByRole("button", button("현재 버전과 비교"));
+  const player = await waitFor(() => { const audio = document.querySelector("[data-testid=screen-file] audio") as HTMLAudioElement | null; expect(audio).not.toBeNull(); return audio!; });
+  fireEvent.click(compare);
+  await file.findByTestId("version-pair");
+  expect(player.isConnected).toBe(true);
+  fireEvent.click(file.getByRole("button", button("비교 닫기")));
+  expect(file.queryByTestId("version-pair")).toBeNull();
+  expect(player.isConnected).toBe(true);
+});
+
+test("a file without a preview offers no compare", async () => {
+  const file = await earlier("notes/mix/take.bin");
+  await file.findByTestId("version-line");
+  expect(file.queryByRole("button", button("현재 버전과 비교"))).toBeNull();
+});
+
+test("a compare opened before the version proves to be the newest gives its text back", async () => {
+  const { asked, file } = await unlisted();
+  fireEvent.click(await file.findByRole("button", button("현재 버전과 비교")));
+  await waitFor(() => expect(file.queryByText("take text")).toBeNull());
+  await act(async () => asked[0].answer(data("")));
+  await file.findByText("take text");
+});
+
+test("a retry keeps its line and the focus until every compare has answered", async () => {
+  const { asked, file } = await unlisted();
+  await act(async () => asked[0].answer(data("changed")));
+  await waitFor(() => expect(asked).toHaveLength(2));
+  await act(async () => asked[1].answer({ kind: "failed", offline: false, at: 1 }));
+  const retry = await file.findByRole("button", button("다시 시도"));
+  retry.focus();
+  fireEvent.click(retry);
+  await waitFor(() => expect(asked).toHaveLength(3));
+  await act(async () => asked[2].answer(data("changed")));
+  await waitFor(() => expect(asked).toHaveLength(4));
+  expect(retry.isConnected).toBe(true);
+  expect(document.activeElement).toBe(retry);
 });

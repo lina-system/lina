@@ -243,7 +243,7 @@
 }
 .desk-file-bar .empty { padding: 0; }
 .desk-file-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--inset); padding: 20px 28px 32px; }
-.desk-file-body > * { margin: 0; }
+.desk-file-body > *, .desk-file-body .desk-preview { margin: 0; }
 .desk-body-head { display: flex; gap: 8px; }
 .is-framed .desk-preview > .empty { padding-inline: 0; }
 .desk-failure-mark, .desk-failure > .text-button > .icon { display: none; }
