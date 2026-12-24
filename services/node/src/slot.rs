@@ -910,8 +910,8 @@ where
 
     if query_runtime && let Some(rt) = runtime {
         // A failed listing is reported and skipped: the ledger still names what this node recorded.
-        // It cannot tell who owns a name now, so a name a live assignment recorded stays, and the
-        // stale entry waits for a listing that works.
+        // It cannot show who owns a name now, so the stale entry and its object stay until no live
+        // assignment has recorded that name.
         let mut listed = |kind: ObjectKind,
                           stale: &mut BTreeMap<String, (Uuid, i64, i64, u64)>,
                           rows: Result<Vec<_>, String>| {
@@ -2632,7 +2632,7 @@ esac
         }
 
         fn record(&self, kind: ObjectKind, name: &str, claim_gen: i64) {
-            let owner = Owner::new(self.run, None, self.now + 3600)
+            let owner = Owner::new(self.run, Some(self.run), self.now + 3600)
                 .unwrap()
                 .with_node(node_id_for_folder(self.temp.path()))
                 .with_claim_generation(claim_gen);
@@ -2699,7 +2699,11 @@ esac
     fn names_kept_during_a_failed_listing_are_removed_once_nobody_owns_them() {
         for order in [[1, 2], [2, 1]] {
             let shared = SharedNames::new(order);
-            shared.sweep(Some(2));
+            let (_, removals) = shared.sweep(Some(2));
+            assert_eq!(
+                removals, [""; 0],
+                "ledger order {order:?}: a failed listing must keep the live names"
+            );
             fs::remove_file(shared.temp.path().join("down")).unwrap();
 
             // The listing works again while the attempt still runs.
