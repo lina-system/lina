@@ -927,15 +927,28 @@ async fn a_wake_whose_engine_cannot_start_is_not_queued_again() {
 
 #[tokio::test]
 async fn a_finding_given_to_a_stopped_turn_waits_for_the_next_message() {
-    finding_of_a_stopped_turn("stopped_turn", false).await;
+    finding_of_a_stopped_turn("stopped_turn", Rebuild::Never).await;
 }
 
 #[tokio::test]
 async fn a_finding_is_given_again_when_the_session_that_held_it_is_rebuilt() {
-    finding_of_a_stopped_turn("stopped_rebuilt", true).await;
+    finding_of_a_stopped_turn("stopped_rebuilt", Rebuild::BeforeTheTurn).await;
 }
 
-async fn finding_of_a_stopped_turn(name: &str, rebuilt: bool) {
+#[tokio::test]
+async fn a_finding_taken_over_is_given_again_when_the_session_is_rebuilt_during_the_turn() {
+    finding_of_a_stopped_turn("stopped_reopened", Rebuild::DuringTheTurn).await;
+}
+
+/// When the session that holds the finding is rebuilt, seen from the turn after the stopped one.
+#[derive(PartialEq)]
+enum Rebuild {
+    Never,
+    BeforeTheTurn,
+    DuringTheTurn,
+}
+
+async fn finding_of_a_stopped_turn(name: &str, rebuild: Rebuild) {
     let stand_in = StandIn::new("engine-bg", name);
     let (db, _magpie, core, store) = start_server(name, &stand_in).await;
     db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
@@ -1046,16 +1059,42 @@ async fn finding_of_a_stopped_turn(name: &str, rebuilt: bool) {
     .await;
     assert_eq!(kept, 1, "the next turn reads the finding");
     let answer = answer_frame("a3", Some(1), "Here is the finding.");
-    let third = if rebuilt {
-        forget_session(&owner).await;
-        say(json!([{"type": "wait", "for": "background_result"}, answer]))
-    } else {
-        // The refused request ends after the core has sent what it had for the engine.
-        say(json!([
-            {"type": "detach_task", "id": "d2", "call": "c3", "label": "x", "task": "", "context": ""},
-            {"type": "wait", "for": "detach_accepted"},
-            answer,
-        ]))
+    let reopen = stand_in.home.join("reopen");
+    // The refused request ends after the core has sent what it had for the engine.
+    let refused = json!({"type": "detach_task", "id": "d2", "call": "c3", "label": "x", "task": "", "context": ""});
+    let accepted = json!({"type": "wait", "for": "detach_accepted"});
+    let third = match rebuild {
+        Rebuild::Never => say(json!([refused, accepted, answer])),
+        Rebuild::BeforeTheTurn => {
+            forget_session(&owner).await;
+            say(json!([{"type": "wait", "for": "background_result"}, answer]))
+        }
+        Rebuild::DuringTheTurn => {
+            let third = say(json!([
+                opening_line(),
+                refused,
+                accepted,
+                {"type": "wait", "file": reopen.to_str().unwrap()},
+                {"type": "held"},
+                {"type": "wait", "for": "stop"},
+            ]));
+            wait_until("the third turn runs", async || {
+                (stand_in.of("detach_accepted").len() == 2).then_some(())
+            })
+            .await;
+            assert_eq!(stand_in.of("background_result").len(), 1, "taken over");
+            // What forgetting a message does while the turn runs. The next engine takes these frames.
+            owner
+                .execute(
+                    "UPDATE talk.conversations SET stale = true WHERE agent_id = 'alpha'",
+                    &[],
+                )
+                .await
+                .unwrap();
+            stand_in.next(&[json!({"type": "wait", "for": "background_result"}), answer]);
+            std::fs::write(&reopen, "go").unwrap();
+            third
+        }
     };
     tokio::time::timeout(super::WAIT, third)
         .await
@@ -1068,7 +1107,7 @@ async fn finding_of_a_stopped_turn(name: &str, rebuilt: bool) {
     .await;
     assert_eq!(
         stand_in.of("background_result").len(),
-        1 + usize::from(rebuilt)
+        1 + usize::from(rebuild != Rebuild::Never)
     );
 }
 

@@ -1021,6 +1021,7 @@ pub async fn run(
                 deferred_read_lines: Vec::new(),
                 held_background: Vec::new(),
                 carried_background: Vec::new(),
+                adopted_background: Vec::new(),
                 replacement: None,
                 sent_background: HashSet::new(),
                 server_access: host.servers.clone(),
@@ -2454,6 +2455,8 @@ struct Conversing<'a, 's> {
     held_background: Vec<(Vec<Uuid>, u64)>,
     /// Delivery receipts whose lines are in the session. They count once the turn completes: a failed reply told nobody.
     carried_background: Vec<(Vec<Uuid>, u64)>,
+    /// Those of `carried_background` that an earlier turn was given, so their lines are not among this turn's own.
+    adopted_background: Vec<Uuid>,
     replacement: Option<String>,
     sent_background: HashSet<Uuid>,
     server_access: BTreeMap<String, Access>,
@@ -3463,12 +3466,22 @@ impl<'a> Conversing<'a, '_> {
             return Ok(self.setup.goal_lines != before);
         }
         self.setup.tool_digests = None;
-        let Some(placed) = compact::place_running(self.services, self.turn, self.base)
-            .await
-            .map_err(Failure::store)?
+        let Some(placed) = compact::place_running(
+            self.services,
+            self.turn,
+            self.base,
+            &self.adopted_background,
+        )
+        .await
+        .map_err(Failure::store)?
         else {
             return Ok(false);
         };
+        let kept = |id: &Uuid| !placed.released.contains(id);
+        self.adopted_background.retain(kept);
+        for (ids, _) in &mut self.carried_background {
+            ids.retain(kept);
+        }
         self.setup.prompt = placed.prompt;
         self.setup.prompt_rules = placed.rules;
         self.base = placed.base;
@@ -3552,6 +3565,7 @@ impl<'a> Conversing<'a, '_> {
         {
             Ok(ids) => {
                 self.sent_background.extend(ids.iter().copied());
+                self.adopted_background.clone_from(&ids);
                 self.carried_background.push((ids, now_millis()));
             }
             Err(err) => crate::store::report(&err),

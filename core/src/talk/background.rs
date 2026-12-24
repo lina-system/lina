@@ -682,21 +682,26 @@ pub(super) async fn mark_carried(
 }
 
 const RELEASE: &str = "UPDATE talk.background_jobs AS j SET delivery_turn_id = NULL
-    WHERE j.conversation_id = $1 AND j.delivery_turn_id <> $2 AND j.state = 'queued'
+    WHERE j.conversation_id = $1 AND (j.delivery_turn_id <> $2 OR j.job_id = ANY($3)) AND j.state = 'queued'
         AND NOT EXISTS (
             SELECT 1 FROM talk.messages AS m JOIN talk.turns AS t ON t.turn_id = m.turn_id
-            WHERE t.conversation_id = j.conversation_id AND m.native -> 'background_ids' ? j.job_id::text)";
+            WHERE t.conversation_id = j.conversation_id AND m.native -> 'background_ids' ? j.job_id::text)
+    RETURNING j.job_id";
 
-/// Gives back the findings that earlier turns carried without completing, when the session is rebuilt before `turn_id`.
+/// Gives back the findings that earlier turns carried without completing, when the session is rebuilt before `turn_id`
+/// or during it; `adopted` are those the turn has already taken over (see [`adopt_carried`]). Returns what it gave back.
 /// The rebuilt session comes from the messages, so a finding given during a turn is gone from it. One that opened a wake
 /// is in that wake's message. It is not given back: failing wakes could otherwise release each other's without end.
 pub(super) async fn release_carried(
     tx: &Transaction<'_>,
     conversation_id: Uuid,
     turn_id: Uuid,
-) -> Result<(), StoreError> {
-    tx.execute(RELEASE, &[&conversation_id, &turn_id]).await?;
-    Ok(())
+    adopted: &[Uuid],
+) -> Result<Vec<Uuid>, StoreError> {
+    let rows = tx
+        .query(RELEASE, &[&conversation_id, &turn_id, &adopted])
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 /// Takes over the findings that an earlier turn carried without completing. Its lines, also those of a wake whose
