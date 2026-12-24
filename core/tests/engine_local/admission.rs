@@ -709,12 +709,27 @@ async fn a_goals_turn_out_of_rounds_ends_beside_a_forgotten_message_the_goal_rea
         .await
         .unwrap();
 
+    // The driver's pass takes the forget's lock and then the events' lock. So the forget waits for its message, with its
+    // own lock taken, before the events' lock is held here: a pass in between would keep the forget from coming this far.
+    let holder = owner_client(&db).await;
+    holder
+        .batch_execute("BEGIN; SELECT FROM talk.messages WHERE uid = 'alpha:complete' FOR UPDATE")
+        .await
+        .unwrap();
     let (pid, forget) = forgetting(&db, asking).await;
+    let forget = tokio::spawn(forget);
+    let at_message = "SELECT EXISTS (SELECT FROM pg_locks WHERE pid = $1 AND NOT granted AND locktype <> 'advisory')";
+    wait_until("the forget never waited for its message", async || {
+        scalar::<bool>(&owner, at_message, &[&pid])
+            .await
+            .then_some(())
+    })
+    .await;
     owner
         .batch_execute(&format!("BEGIN; {EVENTS_LOCK}"))
         .await
         .unwrap();
-    let forget = tokio::spawn(forget);
+    holder.batch_execute("COMMIT").await.unwrap();
     waits_for_events(&owner, pid).await;
     owner
         .batch_execute("SELECT pg_advisory_unlock(1089)")
