@@ -114,6 +114,12 @@ test('two different pictures can end a request for inspiration, and each has to 
   writeFileSync(join(copied.dir, 'artifacts/copy/drawer.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
   assert.equal((await checkStudy(copied.file)).alternatives[1].sameAs, shipped.alternatives[0].id);
 
+  // So does one without a picture that follows a working version with one.
+  const plain = studyWith(comparing([picture('first'), { id: 'plain', approach: 'A copy.', dir: 'artifacts/plain' }]));
+  for (const id of ['first', 'plain']) cpSync(artifact('follow'), join(plain.dir, 'artifacts', id), { recursive: true });
+  writeFileSync(join(plain.dir, 'artifacts/first/drawer.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  assert.equal((await checkStudy(plain.file)).alternatives[1].sameAs, 'first');
+
   // Two pictures beside artifacts that stand still are two pictures.
   const mockups = studyWith(comparing([picture('left'), picture('right')]));
   for (const id of ['left', 'right']) {
