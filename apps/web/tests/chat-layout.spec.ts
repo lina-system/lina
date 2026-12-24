@@ -671,6 +671,8 @@ test.describe("conversation surfaces", () => {
   for (const colorScheme of ["light", "dark"] as const) {
     test(`${colorScheme}: transcript cards stand apart from the page and message bubbles`, async ({ page }) => {
       await page.emulateMedia({ colorScheme });
+      // The scene's messages are minutes old: shortly after midnight a date line would part the two cards.
+      await page.clock.setFixedTime(new Date(2026, 11, 20, 12));
       await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
       const chat = page.getByTestId("agent-talk");
       await expect(chat.locator(".talk-card .is-question").first()).toBeVisible();
