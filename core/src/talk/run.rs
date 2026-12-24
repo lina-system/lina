@@ -2508,6 +2508,7 @@ impl<'a> Conversing<'a, '_> {
             }
             Err(failure) => return Ended::Failed(failure),
         }
+        self.adopt_background().await;
         self.push_background().await;
         let mut retries = Retries::default();
         let (mut again, mut length, mut held_waiting_for_answers) =
@@ -3534,6 +3535,27 @@ impl<'a> Conversing<'a, '_> {
         }
         self.retry(without_images);
         Ok(1)
+    }
+
+    /// Findings the session already holds from a turn that did not complete.
+    async fn adopt_background(&mut self) {
+        if self.setup.kind != Kind::App {
+            return;
+        }
+        match super::background::adopt_carried(
+            &self.services.store,
+            &self.turn.agent,
+            self.turn.conversation,
+            self.turn.id,
+        )
+        .await
+        {
+            Ok(ids) => {
+                self.sent_background.extend(ids.iter().copied());
+                self.carried_background.push((ids, now_millis()));
+            }
+            Err(err) => crate::store::report(&err),
+        }
     }
 
     async fn push_background(&mut self) {

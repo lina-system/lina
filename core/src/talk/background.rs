@@ -578,7 +578,7 @@ pub async fn pending_conversations(store: &Store) -> Result<Vec<(AgentId, Uuid)>
     Ok(ready)
 }
 
-/// Loads eligible queued notifications for one conversation in enqueue order.
+/// Loads the eligible queued notifications of one conversation that no turn has carried yet, in enqueue order.
 pub async fn pending_for_conversation(
     store: &Store,
     agent: &AgentId,
@@ -592,7 +592,7 @@ pub async fn pending_for_conversation(
                  JOIN talk.conversations c
                    ON c.conversation_id = j.conversation_id AND c.agent_id = j.agent_id
                  WHERE j.conversation_id = $1 AND j.agent_id = $2
-                   AND j.state = 'queued' AND {ELIGIBLE_PREDICATE}
+                   AND j.state = 'queued' AND j.delivery_turn_id IS NULL AND {ELIGIBLE_PREDICATE}
                  ORDER BY j.queued_at, j.created_at, j.job_id"
             );
             let rows = tx.query(&sql, &[&conversation_id, &agent.as_str()]).await?;
@@ -681,6 +681,32 @@ pub(super) async fn mark_carried(
         .await
 }
 
+/// Takes over the findings that an earlier turn carried without completing. Its lines, also those of a wake whose
+/// engine never started, are in the session `turn_id` reads, so they are not sent again and count once it completes.
+pub(super) async fn adopt_carried(
+    store: &Store,
+    agent: &AgentId,
+    conversation_id: Uuid,
+    turn_id: Uuid,
+) -> Result<Vec<Uuid>, StoreError> {
+    store
+        .scoped(agent, async |tx| {
+            let sql = format!(
+                "UPDATE talk.background_jobs j SET delivery_turn_id = $3
+                 FROM talk.conversations c
+                 WHERE j.conversation_id = c.conversation_id AND j.agent_id = c.agent_id
+                   AND j.conversation_id = $1 AND j.agent_id = $2 AND j.state = 'queued'
+                   AND j.delivery_turn_id <> $3 AND {ELIGIBLE_PREDICATE}
+                 RETURNING j.job_id"
+            );
+            let rows = tx
+                .query(&sql, &[&conversation_id, &agent.as_str(), &turn_id])
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+        .await
+}
+
 /// Reads one stored job record for inspection and tests.
 pub async fn job(
     store: &Store,
@@ -730,8 +756,8 @@ fn format_wake_text(items: &[BackgroundItem]) -> String {
 }
 
 /// Queues a single quiet wake turn coalescing all eligible queued notifications for an idle
-/// conversation. Returns `None` if a turn is already queued/running, nothing is eligible, or an earlier turn carried
-/// every eligible notification: what failed would most likely fail again, so the next ordinary turn delivers those.
+/// conversation. Returns `None` if a turn is already queued/running or nothing is eligible. A notification that an
+/// earlier turn carried wakes nothing: what failed would most likely fail again, and the next turn adopts it.
 pub(crate) async fn wake_turn(
     services: &Services,
     agent: &AgentId,
@@ -756,20 +782,16 @@ pub(crate) async fn wake_turn(
                 return Ok(None);
             };
             let sql = format!(
-                "SELECT j.job_id, j.label, j.result_text, j.error_text, j.observed_at, j.queued_at,
-                        j.delivery_turn_id
+                "SELECT j.job_id, j.label, j.result_text, j.error_text, j.observed_at, j.queued_at
                  FROM talk.background_jobs j
                  JOIN talk.conversations c
                    ON c.conversation_id = j.conversation_id AND c.agent_id = j.agent_id
                  WHERE j.conversation_id = $1 AND j.agent_id = $2
-                   AND j.state = 'queued' AND {ELIGIBLE_PREDICATE}
+                   AND j.state = 'queued' AND j.delivery_turn_id IS NULL AND {ELIGIBLE_PREDICATE}
                  ORDER BY j.queued_at, j.created_at, j.job_id"
             );
             let rows = tx.query(&sql, &[&conversation_id, &agent.as_str()]).await?;
-            if rows
-                .iter()
-                .all(|row| row.get::<_, Option<Uuid>>("delivery_turn_id").is_some())
-            {
+            if rows.is_empty() {
                 return Ok(None);
             }
             let items: Vec<BackgroundItem> = rows

@@ -678,6 +678,11 @@ async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
     })
     .await;
 
+    wait_until("the wake turn's engine has its opening", async || {
+        (stand_in.of("say").len() == 2).then_some(())
+    })
+    .await;
+
     // Release the real detached subagent while the wake turn is running; it uses core's real
     // `services.background` notifier and must reach the active wake turn without duplicating j1.
     std::fs::write(&release_file, "go").unwrap();
@@ -737,6 +742,16 @@ async fn found(store: &Store, agent: &AgentId, (conv, turn): (Uuid, Uuid), call:
     job
 }
 
+/// How often the session the next turn reads holds the finding.
+async fn in_session(owner: &tokio_postgres::Client, agent: &AgentId) -> i64 {
+    scalar(
+        owner,
+        "SELECT count(*) FROM talk.session_lines WHERE agent_id = $1 AND line LIKE '%Finding one.%'",
+        &[&agent.as_str()],
+    )
+    .await
+}
+
 async fn turns(owner: &tokio_postgres::Client, agent: &AgentId, state: &str) -> i64 {
     scalar(
         owner,
@@ -774,9 +789,12 @@ async fn a_finding_whose_wake_fails_is_delivered_once_by_the_next_message() {
     .await;
     let rec = background::job(&store, &agent, job).await.unwrap().unwrap();
     assert_eq!(rec.state, "queued", "a failed reply delivered nothing");
+    assert_eq!(in_session(&owner, &agent).await, 1);
 
+    // The refused request ends after the core has sent what it had for the engine.
     stand_in.next(&[
-        json!({"type": "wait", "for": "background_result"}),
+        json!({"type": "detach_task", "id": "d1", "call": "c2", "label": "x", "task": "", "context": ""}),
+        json!({"type": "wait", "for": "detach_accepted"}),
         answer_frame("a1", Some(1), "Here is the finding."),
     ]);
     let stream = send_talk(&core, "What did you find?").await;
@@ -793,8 +811,46 @@ async fn a_finding_whose_wake_fails_is_delivered_once_by_the_next_message() {
     )
     .await;
     assert_eq!(rec.delivery_turn_id, Some(last));
-    assert_eq!(stand_in.of("background_result").len(), 1);
+    assert_eq!(
+        stand_in.of("background_result").len(),
+        0,
+        "the finding in the session is not given again"
+    );
     assert_eq!(turns(&owner, &agent, "failed").await, 1);
+}
+
+#[tokio::test]
+async fn a_message_that_needs_a_retry_still_delivers_a_failed_wakes_finding() {
+    let stand_in = StandIn::new("engine-bg", "wake-fails-retry");
+    let (db, _magpie, core, store) = start_server("wake_fails_retry", &stand_in).await;
+    let owner = owner_client(&db).await;
+    let agent = AgentId::new("alpha");
+    let idle = idle_conversation(&owner, &agent).await;
+    stand_in.next(&[
+        opening_line(),
+        json!({"type": "settled", "says": 1, "outcome": "failed",
+            "error": {"message": "no key for the model", "model_call": false}}),
+    ]);
+    let job = found(&store, &agent, idle, "c1").await;
+    wait_until("the wake fails", async || {
+        (turns(&owner, &agent, "failed").await == 1).then_some(())
+    })
+    .await;
+
+    let script = json!([
+        [{"type": "settled", "says": 1, "outcome": "failed",
+            "error": {"message": "busy", "status": 503, "retry_after_ms": 10, "model_call": true}}],
+        [answer_frame("a1", Some(1), "Here is the finding."),
+            {"type": "settled", "says": 1, "outcome": "completed"}],
+    ]);
+    let stream = send_talk(&core, &format!("script:{script}")).await;
+    assert!(stream.contains("event: run.completed"), "{stream}");
+    assert_eq!(stand_in.of("retry").len(), 1);
+    wait_until("the finding is delivered", async || {
+        let rec = background::job(&store, &agent, job).await.unwrap()?;
+        (rec.state == "delivered").then_some(())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -826,11 +882,13 @@ async fn a_wake_whose_engine_cannot_start_is_not_queued_again() {
         assert_eq!(turns(&owner, &agent, "failed").await, 1, "round {round}");
     }
 
+    assert_eq!(
+        in_session(&owner, &agent).await,
+        1,
+        "the next turn reads it"
+    );
     mode(0o755);
-    stand_in.next(&[
-        json!({"type": "wait", "for": "background_result"}),
-        answer_frame("a1", Some(1), "Here is the finding."),
-    ]);
+    stand_in.next(&[answer_frame("a1", Some(1), "Here is the finding.")]);
     let stream = send_talk(&core, "What did you find?").await;
     assert!(stream.contains("event: run.completed"), "{stream}");
     wait_until("the finding is delivered", async || {
@@ -938,13 +996,10 @@ async fn a_finding_given_to_a_stopped_turn_waits_for_the_next_message() {
         assert_eq!(total, 2, "a stop is not followed by a wake, round {round}");
     }
 
-    let third = say(json!([
-        {"type": "wait", "for": "background_result"},
-        answer_frame("a3", Some(1), "Here is the finding."),
-    ]));
+    let third = say(json!([answer_frame("a3", Some(1), "Here is the finding.")]));
     tokio::time::timeout(super::WAIT, third)
         .await
-        .expect("the next message is given the finding")
+        .expect("the next message is answered")
         .unwrap();
     wait_until("the finding is delivered", async || {
         let rec = background::job(&store, &agent, job).await.unwrap()?;
