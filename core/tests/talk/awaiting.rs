@@ -219,10 +219,7 @@ fn of_a_turn(request: &Request) -> bool {
 }
 
 /// The agent's answers in order, and what the judge answers at each point it is asked about.
-fn judged_by(
-    replies: Vec<Reply>,
-    mut judge: impl FnMut(&str) -> Reply + Send + 'static,
-) -> Magpie {
+fn judged_by(replies: Vec<Reply>, mut judge: impl FnMut(&str) -> Reply + Send + 'static) -> Magpie {
     let mut replies = replies.into_iter();
     Magpie::answering(move |request| match judged(request) {
         Some((point, _)) => judge(&point),
@@ -443,7 +440,10 @@ async fn what_a_withheld_turn_carried_comes_with_the_next_message() {
             panic!("{name}: {told:?}");
         };
         for again in [withheld, answered] {
-            assert!(again.contains(owed), "{name}: {owed} is not owed in {again}");
+            assert!(
+                again.contains(owed),
+                "{name}: {owed} is not owed in {again}"
+            );
             lacks! { again; "Leave this one." };
         }
         has! { answered; "> And now?" };
@@ -484,7 +484,10 @@ async fn a_part_carried_before_comes_again_when_the_turn_that_completed_it_is_wi
     assert_eq!(stored(&db).await.0, states);
     let told = told_in_turns(&m);
     let last = told.last().unwrap();
-    assert!(last.contains(PART), "carried before: {PART} is not owed in {last}");
+    assert!(
+        last.contains(PART),
+        "carried before: {PART} is not owed in {last}"
+    );
 }
 
 #[tokio::test]
@@ -500,7 +503,11 @@ async fn what_a_turn_the_person_stopped_carried_does_not_come_again() {
         let mut replies = first;
         replies.extend(rs! { Reply::Hold(vec!["Half of B".into()]), says("Fine.") });
         let m = judged_by(replies, |point| {
-            ruling(if point == "more_owed" { "settled" } else { "ok" })
+            ruling(if point == "more_owed" {
+                "settled"
+            } else {
+                "ok"
+            })
         });
         let core = Core::start(&db, &m);
         done(&say(&core, "Do A and B.").await);
@@ -516,6 +523,10 @@ async fn what_a_turn_the_person_stopped_carried_does_not_come_again() {
         .await;
         done(&say(&core, "Something else.").await);
         lacks! { told_in_turns(&m).last().unwrap(); carried };
-        assert_eq!(stored(&db).await.0, ["complete", "interrupted", "complete"], "{name}");
+        assert_eq!(
+            stored(&db).await.0,
+            ["complete", "interrupted", "complete"],
+            "{name}"
+        );
     }
 }
