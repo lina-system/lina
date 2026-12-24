@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res};
+use crate::goals::{self, TodoId};
 use crate::permissions::mcp_oauth::registration::registered;
 use crate::permissions::mcp_oauth::relay::{
     CompleteFlowRequest, CompleteFlowResponse, RedirectMode, RelayError, SERVER_CALLBACK, SIGN_IN,
@@ -53,12 +54,16 @@ async fn sign_in(
     Path(registration_id): Path<String>,
 ) -> Res<Redirect> {
     let id = parse_id(&registration_id, "unknown_connection")?;
-    let key = app
-        .shared(async |tx| registered(tx, id).await)
+    let gone = || Refusal::not_found("unknown_connection", "This connection no longer exists.");
+    // Row security shows a registration only to its own agent, which is the keeper of the card that approved it.
+    let agent = app
+        .shared(async |tx| goals::todo_keeper(tx, TodoId(id)).await)
         .await?
-        .ok_or_else(|| {
-            Refusal::not_found("unknown_connection", "This connection no longer exists.")
-        })?;
+        .ok_or_else(gone)?;
+    let key = app
+        .scoped(&agent, async |tx| registered(tx, id).await)
+        .await?
+        .ok_or_else(gone)?;
     let req = StartFlowRequest {
         agent: key.agent,
         route: key.route,
