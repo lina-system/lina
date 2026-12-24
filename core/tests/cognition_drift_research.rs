@@ -10,9 +10,16 @@
 //! - No temperament axis or numeric threshold is fixed as product contract; all
 //!   starting temperament profiles are descriptive prose and all verdicts separate
 //!   structural pass/fail invariants from reported counts.
-//! - Relationship-state cases requiring unimplemented `world.bonds` / `world.bond_events`
-//!   (#179), inner layer (#567), and inner deriver (#568) are explicitly flagged
-//!   as deferred / `NOT RUN` against production tables.
+//! - `store_rules/relationship_cases.rs` replays the seed's relationship cases on the real
+//!   `world.bonds` / `world.bond_events` (#179) in a throwaway database. `BondState` below is the
+//!   in-memory baseline written before those tables existed; where they differ, the store counts.
+//! - The inner layer (#567) and inner deriver (#568) choose an event's kind with a model and are
+//!   not run here.
+
+#[path = "store_rules/relationship_cases.rs"]
+mod relationship_cases;
+#[allow(dead_code, reason = "standalone test uses a subset of support helpers")]
+mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -2317,8 +2324,8 @@ fn one_year_seed_nine_agents_and_separate_five_year_cases() {
         reports.push(report);
     }
 
-    // Both no-change (`bram`, `jori`), single-relationship (`cora`, `elin`, `finn`, `ivo`),
-    // and cross-relationship (`davi`, `gale`, `hana`) trajectories pass equally.
+    // Both no-change (`bram`, `jori`), single-relationship (`cora`, `elin`, `finn`, `gale`, `hana`,
+    // `ivo`), and cross-relationship (`davi`) trajectories pass equally.
     assert!(
         reports
             .iter()

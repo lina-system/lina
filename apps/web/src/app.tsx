@@ -7,6 +7,7 @@ import { nextSeen, readSeen, writeSeen } from "./data/seen";
 import { nowSeconds } from "../../client/src/data/source";
 import { useClock, useStore, type Store, type Want } from "../../client/src/data/store";
 import { forgetToken, readToken } from "../../client/src/data/token";
+import { clearKeptDrafts } from "./kept-drafts";
 import { WORK_ONLY } from "./mode";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
 import { sideToUpdate } from "../../client/src/model/core-version";
@@ -31,7 +32,7 @@ import { ResultScreen } from "./screens/results";
 import { NodesScreen } from "./screens/nodes";
 import { SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { SidePanel } from "./screens/side-panel";
-import { AgentTalk, clearPreviews, TalkHead, TalkPanelButton } from "./screens/talk";
+import { AgentTalk, claimKeptWords, clearPreviews, clearTalkDrafts, TalkHead, TalkPanelButton } from "./screens/talk";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
 import { slideMotion } from "./stack-motion";
@@ -45,6 +46,7 @@ import { Ctx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
 import { PushCtx, usePushFor } from "./ui/push-row";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
+import { UpdateOffer } from "./ui/update-offer";
 import { FEED_WORD, REPORT_WORD, SEP, W, VIEW_WORD, WORK_GROUP } from "../../client/src/words";
 
 export const WIDE_QUERY = "(min-width: 900px)";
@@ -208,6 +210,7 @@ export function Toast() {
   return (
     <div class="toast-slot" aria-live="polite">
       {toast ? <div class="toast" role="status" data-testid="toast" key={toast.id}><span>{toast.text}</span>{toast.onUndo ? <button type="button" class="toast-undo" onClick={() => actions.undoToast()}>{W.undo}</button> : null}</div> : null}
+      <UpdateOffer covered={toast !== null} />
     </div>
   );
 }
@@ -370,7 +373,15 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   );
 }
 
-export function App({ store, pushHost, label = null }: { store: Store; pushHost?: PushHost; label?: AppLabel | null }) {
+/**
+ * Whether unsent words outlast a change of token. The core names no person to compare, so for now only the same token
+ * counts as the same person (lina#832).
+ */
+const samePerson = (token: string, kept: string | null) => token === kept;
+
+const reload = () => window.location.reload();
+
+export function App({ store, pushHost, label = null, restart = reload }: { store: Store; pushHost?: PushHost; label?: AppLabel | null; restart?: () => void }) {
   const host = useMemo(() => pushHost ?? browserPushHost(), []), version = useStore(store), tick = useClock(), now = Math.max(tick, nowSeconds()), wide = useWide();
   const nav = useNav(), minute = Math.floor(now / 60), actions = useActionsFor(store, (m) => host.close(m)), settingsEdits = useSettingsEditsFor(store, actions), [seen, setSeen] = useState(readSeen);
   const goals = useGoalNavigation(), roomy = wide;
@@ -396,10 +407,38 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   latest.current = model;
   const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true })), notices = store.get("notices")?.notices;
   useEffect(() => push.tell(notices), [notices]);
-  const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  const [kept, setKept] = useState<string | null>(() => {
+    if (!(store.source instanceof HttpSource)) return null;
+    const token = readToken();
+    if (token !== null) store.source.signInAs(token);
+    claimKeptWords();
+    return token;
+  }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); actions.forget(); settingsEdits.forget(); };
+  const signIn = (token: string) => {
+    if (!samePerson(token, kept)) clearDrafts();
+    // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
+    if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
+      setKept(null);
+      return restart();
+    }
+    claimKeptWords();
+    setKept(token);
+  };
+  // Another window signed in or out: for anyone else this one asks for the token again, and its drafts are cleared.
+  useEffect(() => {
+    const changed = () => {
+      const token = readToken();
+      if (token === null || !samePerson(token, kept)) setKept(null);
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [kept]);
   useLayoutEffect(() => {
-    if (entry) { clearPreviews(store.source); clearGoalDrafts(store); clearViewDrafts(); }
-    else return startLive(store);
+    if (!entry) return startLive(store);
+    clearPreviews(store.source);
+    clearViewDrafts();
+    if (kept === null) clearDrafts();
   }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
@@ -421,11 +460,11 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   if (isFrame(nav.route)) stood.current = { base: href(base), hash: nav.hash };
   else if (stood.current && stood.current.base !== nav.hash) stood.current = null;
   const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
-  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); setKept(null); } : null;
+  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); setKept(null); void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error)); } : null;
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
-  if (entry) return <TokenEntry store={store} onKept={setKept} />;
+  if (entry) return <TokenEntry store={store} onKept={signIn} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>
       {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
