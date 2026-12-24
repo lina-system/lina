@@ -16,6 +16,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::memory::briefing;
+use crate::memory::forget;
 use crate::memory::refine;
 use crate::model::{Magpie, Purpose};
 use crate::permissions::floor;
@@ -1263,6 +1264,8 @@ async fn settle_review(
     answer: Result<String, crate::model::ModelError>,
     now: SystemTime,
 ) -> Result<Option<ReviewRecord>, StoreError> {
+    // A forget either commits first and withdraws this review, or waits and then cleans what is saved here.
+    forget::lock(tx).await?;
     if tx
         .query_opt(
             HOLD_QUEUE,

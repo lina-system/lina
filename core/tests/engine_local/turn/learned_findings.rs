@@ -1393,6 +1393,9 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             "나는 할 수 있다 하고 말했다.",
             false,
         ),
+        ("Use no more than ten jars.", "No", false),
+        ("그것은 네 접시다.", "네", false),
+        ("Rinse no jars.", "No jars", true),
     ] {
         assert_eq!(
             quotes(&c, body, passage, true).await,
@@ -1424,6 +1427,32 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         ("Count at 10am.", "Lunch at 10am", false),
         ("Plan a 10-day count.", "A 10-day trip", false),
         ("Count on 2026-12-24.", "Home on 2026-12-24.", false),
+        ("Prefer a 5-star hotel.", "A 5-star place", false),
+        ("Take the top-10 list.", "In the top-10", false),
+        ("Sign in with 2-factor.", "Lost my 2-factor", false),
+        ("Use a 3-bedroom plan.", "A 3-bedroom flat", false),
+        ("Plan for mid-2026.", "Moving in mid-2026", false),
+        ("Buy a 30-inch rack.", "A 30-inch screen", false),
+        (
+            "At the end of the day write it down.",
+            "We met at the end of the day.",
+            false,
+        ),
+        ("Type VK60318 first.", "The code is VK60318.", true),
+        ("Type TB99871 first.", "The code is TB99871.", true),
+        ("Type AB-12-CD first.", "The code is AB-12-CD.", true),
+        ("Type KX-4821 first.", "The code is KX-4821.", true),
+        (
+            "Pay with 4111 1111 1111 1111.",
+            "Card 4111111111111111",
+            true,
+        ),
+        (
+            "Call 01012345678 first.",
+            "My number is 010 1234 5678.",
+            true,
+        ),
+        ("Compare 2024 2025 2026.", "Taxes for 2024 2025 2026", false),
     ] {
         assert_eq!(
             quotes(&c, body, passage, false).await,
@@ -1436,9 +1465,9 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
 /// Whether a finding's text counts as a quote of a forgotten one, compared as memory.clean_quoting_findings does.
 async fn quotes(c: &TurnCtx, body: &str, passage: &str, linked: bool) -> bool {
     c.scalar(
-        "SELECT memory.quotes($1, ARRAY(
-             SELECT mark FROM memory.quote_marks(ARRAY[$2::text], ARRAY(SELECT mark FROM memory.quote_marks(ARRAY[$1::text])))
-             WHERE $3 OR strong))",
+        "SELECT EXISTS (
+             SELECT FROM memory.quote_marks(ARRAY[$2::text], ARRAY(SELECT mark FROM memory.quote_marks(ARRAY[$1::text])))
+             WHERE $3 OR strong)",
         &[&body, &passage, &linked],
     )
     .await
@@ -1655,7 +1684,37 @@ async fn forgetting_a_message_or_a_channel_message_cleans_a_finding_that_does_no
             ("step", step, &cited),
             ("step", "Write the total down.", &cited),
         ];
-        findings.push(save(&c, key, "Count", Some(review), None, &passages).await);
+        let finding = save(&c, key, "Count", Some(review), None, &passages).await;
+        // Only the first proposal and offer repeat the words. The review keeps them after a line break.
+        let (said, body) = match text == noted {
+            true => ("Type this:\nMN70031", "Look up MN70031."),
+            false => ("Count first.", "Count twice."),
+        };
+        let record = json!({"finding_id": finding, "version": 1, "steps": [said]});
+        c.owner
+            .execute(
+                "UPDATE learning.reviews SET finding = $2 WHERE review_id = $1",
+                &[&review, &record],
+            )
+            .await
+            .unwrap();
+        c.owner
+            .execute(
+                "INSERT INTO learning.proposals (agent_id, finding_id, kind, target_repo, title, body, needs_card, state)
+                 VALUES ('alpha', $1, 'branch_pr', 'example/shelf', 'Count', $2, false, 'open')",
+                &[&finding, &body],
+            )
+            .await
+            .unwrap();
+        c.owner
+            .execute(
+                "INSERT INTO learning.custom_skill_offers (agent_id, finding_id, finding_version, name, summary)
+                 VALUES ('alpha', $1, 1, 'Count', $2)",
+                &[&finding, &body],
+            )
+            .await
+            .unwrap();
+        findings.push(finding);
     }
     let other = save(
         &c,
@@ -1698,6 +1757,33 @@ async fn forgetting_a_message_or_a_channel_message_cleans_a_finding_that_does_no
         assert!(words.iter().all(|word| !text.contains(word)), "{text}");
         assert!(text.contains("Write the total down."), "{text}");
     }
+    for (finding, proposal, offer) in [
+        (findings[0], "withdrawn ", "withdrawn "),
+        (findings[1], "open Count twice.", "offered Count twice."),
+    ] {
+        let row = c
+            .owner
+            .query_one(
+                "SELECT p.state || ' ' || p.body, o.state || ' ' || o.summary
+                 FROM learning.proposals AS p JOIN learning.custom_skill_offers AS o USING (finding_id)
+                 WHERE finding_id = $1",
+                &[&finding],
+            )
+            .await
+            .unwrap();
+        let states: (&str, &str) = (row.get(0), row.get(1));
+        assert_eq!(states, (proposal, offer));
+    }
+    let recorded: i64 = c
+        .scalar(
+            "SELECT count(*) FROM learning.reviews AS r WHERE to_jsonb(r)::text LIKE '%MN70031%'",
+            &[],
+        )
+        .await;
+    assert_eq!(
+        recorded, 0,
+        "a review record still holds the forgotten words"
+    );
     let again = read(
         &c,
         4,
@@ -1769,6 +1855,7 @@ async fn a_forget_reaches_a_finding_whose_links_an_earlier_forget_removed() {
         ];
         save(&c, "gate", "Gate", None, Some(1), &refined).await;
         let calls = [
+            ("q_first", "open", open_version(finding, 1)),
             ("q_open", "open", open_version(finding, 2)),
             ("q_search", "search", json!({"query": "garage"})),
         ];
@@ -1827,10 +1914,67 @@ async fn a_forget_reaches_a_finding_whose_links_an_earlier_forget_removed() {
         let again = read(&c, 4, &[("q_again", "search", json!({"query": "garage"}))]).await;
         for result in [
             &again[0],
+            &stored(&c, "q_first").await,
             &stored(&c, "q_open").await,
             &stored(&c, "q_search").await,
         ] {
             assert!(!result.contains("ZK55120"), "{result}");
+        }
+    }
+}
+
+/// One request names two messages, in either order. A step cites both, so the first forget removes it from the finding,
+/// and only the earlier results still hold the words of the second message: a code, and three words in a row.
+#[tokio::test]
+async fn the_order_of_two_forgets_does_not_change_what_earlier_results_keep() {
+    let c = TurnCtx::with_env(
+        "learned_order",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (_, sp1, sp2) = seed_finding_with(&c, "base-note", "Base totals", "Count twice.").await;
+    for (turn, code, order) in [
+        (1, "TB99871", ["plates", "door"]),
+        (3, "RV44120", ["door", "plates"]),
+    ] {
+        let name = |what: &str| format!("{what}-{turn}");
+        let plates = format!("Plates are washed on Friday, round {turn}.");
+        let door = format!("A garage latch sticks. Its code is {code}.");
+        let mut both = attach(&c, &name("plates"), &plates, &[(0, 37)]).await;
+        both.extend(attach(&c, &name("door"), &door, &[(0, 42)]).await);
+        let open = format!("Open it with {code}.");
+        let passages: [(&str, &str, &[i64]); 3] = [
+            ("summary", "Close the shed at night.", &[sp1, sp2]),
+            ("step", &open, &both),
+            ("step", "Lift a garage latch slowly.", &both),
+        ];
+        let finding = save(&c, &name("shed"), "Shed", None, None, &passages).await;
+        let (opened, found) = (name("q_open"), name("q_search"));
+        let calls = [
+            (&*opened, "open", open_version(finding, 1)),
+            (&*found, "search", json!({"query": "shed"})),
+        ];
+        for result in read(&c, turn, &calls).await {
+            assert!(
+                result.contains(code) && result.contains("garage latch"),
+                "{result}"
+            );
+        }
+
+        let refs = order.map(|what| format!("msg:alpha:{}", name(what)));
+        forget_refs(&c, turn + 1, &[&refs[0], &refs[1]]).await;
+
+        let (status, text) = kept_text(&c, finding).await;
+        assert_eq!(status, "active");
+        assert!(text.contains("Close the shed at night."), "{text}");
+        for (call, ..) in &calls {
+            let result = stored(&c, call).await;
+            assert!(
+                !result.contains(code) && !result.contains("garage latch"),
+                "{order:?}: {result}"
+            );
         }
     }
 }
@@ -1893,7 +2037,8 @@ async fn a_short_or_common_forgotten_text_leaves_a_finding_alone() {
 }
 
 /// A step that quotes the forgotten passage cites another passage of the same source. With the step gone that source no
-/// longer counts, so a finding with one other source is withdrawn and one with two stays.
+/// longer counts, so a finding with one other source is withdrawn and one with two stays. A passage that only overlaps a
+/// deleted one, not the forgotten one, is still there and counts.
 #[tokio::test]
 async fn forgetting_a_passage_counts_only_the_sources_that_are_left() {
     let c = TurnCtx::with_env(
@@ -1960,6 +2105,27 @@ async fn forgetting_a_passage_counts_only_the_sources_that_are_left() {
             "{result}"
         );
     }
+
+    let chain = attach(
+        &c,
+        "chain",
+        "Alpha beta gamma delta epsilon zeta. Middle words sit here, then the tail.",
+        &[(0, 34), (24, 62), (50, 74)],
+    )
+    .await;
+    let cited = [chain[2], sp1];
+    let passages: [(&str, &str, &[i64]); 2] = [
+        ("summary", "Wipe the tray.", &cited),
+        ("step", "Middle words sit here.", &cited),
+    ];
+    let tray = save(&c, "tray", "Tray", None, None, &passages).await;
+    forget_refs(&c, 4, &[&format!("span:{}", chain[0])]).await;
+    let (status, text) = kept_text(&c, tray).await;
+    assert_eq!(status, "active");
+    assert!(
+        text.contains("Wipe the tray.") && text.contains("Middle words sit here."),
+        "{text}"
+    );
 }
 
 /// An owner's edit can leave a finding with too few sources. Nothing was forgotten, so earlier results stay (lina#2505).
