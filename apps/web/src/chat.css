@@ -219,7 +219,7 @@
 .talk-send:disabled { background: var(--fill); color: var(--label-2); }
 .talk-send svg { width: 18px; height: 18px; }
 .talk-jump svg { width: 20px; height: 20px; }
-.mark-person { --dot: var(--agent-4); border-radius: var(--r-round); }
+.mark-person { border-radius: var(--r-round); background: var(--fill); color: var(--label); }
 .talk-stop { background: var(--fill); color: var(--label); }
 .talk-stop svg { width: 14px; height: 14px; }
 .talk-after { flex: none; align-self: center; padding: 8px; border-radius: var(--r-ctl); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); white-space: nowrap; }

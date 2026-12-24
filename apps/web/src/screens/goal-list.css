@@ -19,7 +19,7 @@
 .app-sidebar, .destinations { display: flex; align-items: center; }
 .app-sidebar[data-mode=rail] { --rail-box: 42px; --rail-item: clamp(34px, (100dvh - 122px) / 7, 42px); flex-direction: column; width: var(--rail-width); overflow-y: auto; scrollbar-width: none; padding-block: 10px 0; }
 .app-sidebar[data-mode=rail] .destinations { flex-direction: column; flex: 1; gap: 6px; }
-.app-sidebar[data-mode=rail] button { position: relative; display: grid; place-items: center; flex: none; width: var(--rail-box); height: var(--rail-item); min-height: 0; border-radius: var(--r-box); color: var(--label-2); transition: background-color var(--motion); }
+.app-sidebar[data-mode=rail] button { position: relative; display: grid; place-items: center; flex: none; width: var(--rail-box); height: var(--rail-item); min-height: 0; border-radius: var(--r-box); color: inherit; transition: background-color var(--motion); }
 .app-sidebar[data-mode=rail] button:hover { background: var(--hover); }
 .app-sidebar[data-mode=rail] :is(button[aria-current], .open-search[aria-expanded=true]) { background: var(--flat-select); color: var(--flat-ink); }
 [data-look=rail-b] .app-sidebar[data-mode=rail] button[aria-current]::before { content: ""; position: absolute; left: calc(-1 * var(--gap)); width: 3px; height: 50%; border-radius: var(--r-pill); background: currentColor; }
@@ -70,7 +70,7 @@
 .app-sidebar[data-mode=bar] .open-search { width: var(--bar-height); color: var(--label); }
 
 .goal-list { --fold-width: 28px; --face: 24px; --trunk: 19px; --words: 58px; --row-start: 52px; display: flex; flex-direction: column; min-width: 0; background: var(--bg); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
-.split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--separator); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--pane-divider); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .goal-list :is(a, button) { color: inherit; border-radius: var(--r-row); }
 .goal-list button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 34px; color: var(--label-2); }
 .goals-head, .goal-filters, .goal-agent, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
@@ -103,10 +103,9 @@
 
 .home-todos { display: flex; align-items: center; flex: none; gap: 10px; min-height: 40px; margin: 8px 8px 0; padding-inline: 12px; font-weight: var(--w-row); transition: background-color var(--motion); }
 .goal-list .home-todos, .goal-row { border-radius: var(--r-ctl); }
-.home-todos .icon { width: 18px; height: 18px; color: var(--label-2); }
-.home-todos small { margin-left: auto; color: var(--label-2); font-size: var(--t-meta); font-variant-numeric: tabular-nums; font-weight: var(--w-strong); }
+.home-todos .icon { width: 18px; height: 18px; }
+.home-todos small { margin-left: auto; font-size: var(--t-meta); font-variant-numeric: tabular-nums; font-weight: var(--w-strong); }
 .home-todos[aria-current] > .icon { color: inherit; }
-.home-todos[aria-current] > small { color: var(--accent); }
 .stack .home-todos { position: sticky; top: 0; z-index: 1; min-height: var(--touch-min); margin: 0; padding-inline: var(--inset); background: var(--bg); }
 .goal-list .home-todos[aria-current], .goal-agent:has([aria-current]) { color: var(--flat-ink); background: var(--flat-select); }
 .goal-filters { flex: none; gap: 4px; padding: var(--control-gap) var(--inset) 0; overflow-x: auto; scrollbar-width: none; }
@@ -132,13 +131,14 @@
 .goal-list .goal-agent a { display: grid; grid-template-columns: auto minmax(0, 1fr); flex: 1; min-width: 0; gap: 6px 8px; padding: 7px 0 7px 1px; }
 .goal-list .goal-agent .mark { width: var(--face); height: var(--face); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .goal-agent-title { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--face); }
-.goal-agent-name, .goal-agent-state { color: var(--label); }
+.goal-agent-name { color: var(--label); }
+.goal-agent-state { color: var(--label-2); }
 .goal-agent-name { flex: 0 1 auto; font-size: var(--t-body); font-weight: var(--w-strong); }
 .goal-agent-state { flex: none; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .goal-agent small { margin-left: auto; }
 .goal-agent .talk-preview-line { position: relative; grid-column: 2; margin-left: -8px; }
 .goal-agent .talk-unseen { position: absolute; z-index: 1; top: calc(var(--lh-sub) / 2); left: calc(var(--trunk) - var(--words)); transform: translate(-50%, -50%); }
-.goal-agent [aria-current] .talk-preview { color: inherit; }
+.goal-agent [aria-current] :is(.goal-agent-state, .talk-preview) { color: inherit; }
 /* One line runs down from the agent's arrow and turns into each of its goals. */
 .goal-agent:has([aria-expanded=true]):has(+ .goal-branch > *)::after { content: ""; position: absolute; top: 32px; bottom: 0; left: var(--trunk); border-left: var(--line) solid var(--separator); pointer-events: none; }
 .goal-branch { padding-top: 2px; }

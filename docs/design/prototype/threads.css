@@ -75,7 +75,7 @@ body:has(#goal-board) .workspace > header {
 }
 .g-mini button {
   padding: 0;
-  color: var(--label-2);
+  color: var(--label);
   width: 42px;
   height: 42px;
   min-height: 42px;
@@ -104,6 +104,9 @@ body:has(#goal-board) .workspace > header {
 }
 .g-end {
   margin-top: auto;
+}
+.g-end button:last-child .face {
+  filter: grayscale(1);
 }
 .g-mini .face {
   width: 30px;
@@ -264,7 +267,7 @@ body:has(#goal-board) .workspace > header {
 #goal-layer .g-mine small,
 .g-mine small {
   background: none;
-  color: var(--label-2);
+  color: inherit;
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -368,6 +371,7 @@ body:has(#goal-board) .workspace > header {
   display: flex;
   align-items: center;
   gap: 8px;
+  color: var(--label-2);
   font-style: normal;
   font-size: 13px;
   font-weight: 400;
@@ -392,7 +396,7 @@ body:has(#goal-board) .workspace > header {
   line-height: 1.45;
   color: var(--label-2);
 }
-.active .g-last {
+.active :is(.g-state, .g-last) {
   color: inherit;
 }
 .g-chat .face,

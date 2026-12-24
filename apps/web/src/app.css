@@ -700,7 +700,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .report-diagram-svg svg { display: block; width: 100% !important; max-width: none !important; height: auto; }
 .report-diagram-wait { margin: 0; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); color: var(--label-2); }
 .talk-panes:has(> .side-panel) { grid-template-columns: minmax(360px, 1fr) var(--inspector, 380px); }
-.side-panel { position: relative; display: flex; flex-direction: column; padding: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); border-left: var(--line) solid var(--separator); }
+.side-panel { position: relative; display: flex; flex-direction: column; padding: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); border-left: var(--line) solid var(--pane-divider); }
 .side-resize { position: sticky; float: left; top: 0; z-index: 3; width: 8px; height: 100%; margin-right: -8px; margin-bottom: -100vh; min-height: 100vh; cursor: col-resize; touch-action: none; }
 .side-resize:hover, .side-resize:focus-visible { outline: none; box-shadow: none; background: color-mix(in srgb, var(--accent) 30%, transparent); }
 .token-entry { display: flex; flex-direction: column; gap: var(--gap); width: 100%; max-width: 420px; height: 100%; margin-inline: auto; padding: var(--inset); }
