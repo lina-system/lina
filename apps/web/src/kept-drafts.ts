@@ -28,6 +28,8 @@ function accountOf(source: Source): string | null {
 // A key starts with the time it was made, so what a closed tab left behind can be told by its age.
 const DATABASE = "lina-app", DRAFTS = "drafts", TAB_KEY = "lina-app:kept-drafts", LEFT_BEHIND_MS = 7 * 24 * 60 * 60 * 1000;
 const NEW_PAGE_MS = 15_000;
+// The time of a clearing that has not finished. It stays until one does, so that a page that starts later goes on with it.
+const CLEARING_KEY = "lina-app:drafts-clearing", CLEARING_MS = 3_000;
 
 async function inDrafts<T>(run: (drafts: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const opening = indexedDB.open(DATABASE, 1);
@@ -60,8 +62,10 @@ function heldBy(store: Store): ReloadHeld | null {
 /** Reloads the page with every unsent draft kept for the next start of the sign-in this page has. It returns only when the page stays, with the reason. */
 export async function reloadKeepingDrafts(store: Store, token: string | null): Promise<ReloadHeld> {
   // Named only now: windows that start together may each name the same sign-in, and the last name stays. The drafts here
-  // are not those of a sign-in another window stored since, so they go under a name that nobody has.
+  // are not those of a sign-in another window stored since, so they have no account and are not kept.
   const key = `${Date.now()}:${newMessageId()}`, account = readToken() === token ? accountOf(store.source) : "";
+  // Asked inside the change itself: one that begins before the name is cleared is followed by the clearing of all drafts.
+  const stands = () => account === "synthetic" || (readStorage(ACCOUNT_KEY) === account && readToken() === token);
   let kept: string | null = null, held = heldBy(store);
   try {
     if (account === null) throw new Error("local storage refused the account's name");
@@ -69,7 +73,7 @@ export async function reloadKeepingDrafts(store: Store, token: string | null): P
     while (held === null) {
       const drafts = JSON.stringify({ format: FORMAT, account, chats: keptChats(store), goals: keptGoalDrafts(store) } satisfies KeptDrafts);
       if (drafts !== kept) {
-        await inDrafts((all) => all.put(drafts, key));
+        await inDrafts((all): IDBRequest => (stands() ? all.put(drafts, key) : all.delete(key)));
         kept = drafts;
       } else if (!document.body.inert) {
         // The next page may take seconds to come, and no save follows this one. Leaving the field ends an open Hangul
@@ -117,15 +121,31 @@ export function restoreDrafts(store: Store, drafts: KeptDrafts): void {
 export async function dropRestoredDrafts(restored: boolean): Promise<void> {
   const key = restored ? readStorage(TAB_KEY, storageOf("session")) : null;
   if (restored) writeStorage(TAB_KEY, null, storageOf("session"));
+  const due = readStorage(CLEARING_KEY);
+  if (due !== null) await clearUntil(due);
   await inDrafts((all) => {
     if (key !== null) all.delete(key);
     return all.delete(IDBKeyRange.upperBound(String(Date.now() - LEFT_BEHIND_MS)));
   });
 }
 
-/** For a device that is forgotten or gets another token: no tab's kept drafts stay on it, and a save still under way is nobody's. */
+/** Leaves what was kept after `due`: a late clearing must not take the drafts of whoever signed in since. */
+async function clearUntil(due: string): Promise<void> {
+  await inDrafts((all) => all.delete(IDBKeyRange.upperBound(`${due};`)));
+  if (readStorage(CLEARING_KEY) === due) writeStorage(CLEARING_KEY, null);
+}
+
+/**
+ * For a device that is forgotten or gets another token: no tab's kept drafts stay on it, and a save still under way is nobody's.
+ * It rejects when the database fails or does not answer in time. Nobody is given the drafts then either, since their account
+ * has lost its name, and every start of the app tries again to remove them.
+ */
 export async function clearKeptDrafts(): Promise<void> {
+  const due = String(Date.now());
+  writeStorage(CLEARING_KEY, due);
   writeStorage(ACCOUNT_KEY, null);
   writeStorage(TAB_KEY, null, storageOf("session"));
-  await inDrafts((all) => all.clear());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("the drafts' database did not answer in time")), CLEARING_MS); });
+  try { await Promise.race([clearUntil(due), late]); } finally { clearTimeout(timer); }
 }

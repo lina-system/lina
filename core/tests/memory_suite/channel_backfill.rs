@@ -213,6 +213,7 @@ async fn a_served_core_without_a_spool_runs_one_import_at_a_time_itself() {
         model: lina_core::model::Magpie::new(&model.base_url(), "synthetic-magpie-key").unwrap(),
         owner: serve::Owner::local(),
         owner_store: owner_store.clone(),
+        screen_summaries: None,
         secrets: None,
         spool: None,
         stall: lina_core::goals::STALL,

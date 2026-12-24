@@ -1,6 +1,6 @@
 BEGIN;
 INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-VALUES (gen_random_uuid(), 'mock', 'app', 'Test') ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING;
+VALUES (gen_random_uuid(), 'mock', 'app', 'Test') ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING;
 
 WITH sessions AS (
   INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)

@@ -2480,8 +2480,8 @@ async fn forget_during_presend_commit_serializes_with_held_tool_result() {
         )
         .await
     });
-    // Give alpha time either to commit immediately (bug on base) or block on the scrub lock (fixed).
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // The turn's end holds the scrub lock and has yet to take the events' lock: alpha waits for the first without the second.
+    wait_for_lock(2).await;
 
     locker
         .execute("SELECT pg_advisory_unlock($1)", &[&PAUSE_KEY])
@@ -2490,6 +2490,15 @@ async fn forget_during_presend_commit_serializes_with_held_tool_result() {
     beta_task.await.unwrap();
     let out = alpha_task.await.unwrap().expect("alpha forget failed");
     assert_eq!(out.forgotten, vec![format!("line:{gone_id}")]);
+    let ended: String = own
+        .query_one(
+            "SELECT state FROM talk.turns WHERE turn_id = $1",
+            &[&turn.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(ended, "complete", "the turn's end lost to the forget");
 
     let leaked_msgs: i64 = own
         .query_one(
@@ -3436,4 +3445,328 @@ async fn a_stop_while_a_paused_turn_awaits_an_answer_ends_it_as_stopped() {
 async fn the_limit_on_repeats_ends_a_paused_turn_that_awaits_an_answer() {
     let state = stop_while_an_answer_is_awaited("turn_paused_limit", false).await;
     assert_eq!(state, "failed");
+}
+
+/// The tool result of a running turn that a forget has overtaken is scrubbed late, on its own. A second forget then
+/// removes what the result quotes, or the result itself.
+#[tokio::test]
+async fn a_late_scrub_and_a_forget_of_the_same_tool_result_both_go_through() {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    const GATE: i64 = 177_306;
+    const FACT: &str = "Rowan keeps cobalt coins in the vault.";
+    for name in ["scrub_quoted_line", "scrub_quoted_message", "scrub_itself"] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let gate = owner(&db).await;
+        let turn = seed_turn_for(&own, "beta").await;
+        own.batch_execute(
+            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('page-cobalt', '*', 'concept', 'Vault', '')",
+        )
+        .await
+        .unwrap();
+        let line = async |text: &str| -> i64 {
+            let sql = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, who)
+                VALUES ('*', 'page-cobalt', '2026-11-20', 'owner', $1, 'person:owner') RETURNING line_id";
+            own.query_one(sql, &[&text]).await.unwrap().get(0)
+        };
+        let (gone, other) = (line(FACT).await, line("Rowan likes rain.").await);
+
+        // The person's orders come in another conversation of the same agent.
+        let conversation = Uuid::new_v4();
+        own.execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'beta', 'goal', 'sys')",
+            &[&conversation],
+        )
+        .await
+        .unwrap();
+        own.batch_execute(&format!(
+            "WITH said AS (INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                VALUES (gen_random_uuid(), 'beta', '{conversation}', 'complete', 'test-model', 'medium') RETURNING turn_id)
+             INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+                SELECT 'beta:fact', 'agent', 'beta', turn_id, 'user', 'owner', 'person:owner', 'agent', '{FACT}', md5('{FACT}'), now() FROM said"
+        ))
+        .await
+        .unwrap();
+        let forget = async |target: TargetRef| {
+            let asking = Uuid::new_v4();
+            own.execute(
+                "UPDATE talk.turns SET state = 'complete' WHERE conversation_id = $1",
+                &[&conversation],
+            )
+            .await
+            .unwrap();
+            own.execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, 'beta', $2, 'running', 'test-model', 'medium')",
+                &[&asking, &conversation],
+            )
+            .await
+            .unwrap();
+            own.execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+                 VALUES ($1, 'agent', 'beta', $2, 'user', 'owner', 'person:owner', 'agent', $3, md5($3), now())",
+                &[&asking.to_string(), &asking, &format!("Forget {}", target.display())],
+            )
+            .await
+            .unwrap();
+            let store = Store::connect(&db.app_dsn(), 1).await.unwrap();
+            let pid: i32 = store
+                .shared(async |tx| Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0)))
+                .await
+                .unwrap();
+            let task = tokio::spawn(async move {
+                forget::run(
+                    &store,
+                    None,
+                    &AgentId::new("beta"),
+                    asking,
+                    &[target],
+                    Scope::Item,
+                )
+                .await
+                .map(|out| out.forgotten.len())
+                .map_err(|error| format!("{error:?}"))
+            });
+            (pid, task)
+        };
+        let until = async |what: &str, sql: String| {
+            let deadline = Instant::now() + WAIT;
+            while !own.query_one(&sql, &[]).await.unwrap().get::<_, bool>(0) {
+                assert!(Instant::now() < deadline, "{name}: {what}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+
+        // Stops the scrub before it locks a row. A forget updates messages too, but from inside a function.
+        own.batch_execute(&format!(
+            "CREATE FUNCTION public.stop_scrub() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF ltrim(current_query()) LIKE 'UPDATE talk.messages%role = ''tool''%' THEN
+                     PERFORM pg_advisory_lock_shared({GATE});
+                     PERFORM pg_advisory_unlock_shared({GATE});
+                 END IF;
+                 RETURN NULL;
+             END $$;
+             CREATE TRIGGER stop_scrub BEFORE UPDATE ON talk.messages
+                 FOR EACH STATEMENT EXECUTE FUNCTION public.stop_scrub();"
+        ))
+        .await
+        .unwrap();
+        gate.execute("SELECT pg_advisory_lock($1)", &[&GATE])
+            .await
+            .unwrap();
+        let gate_pid: i32 = gate
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+
+        let result = json!({"hits": [
+            {"ref": format!("line:{gone}"), "kind": "line", "excerpt": FACT},
+            {"ref": "msg:beta:fact", "kind": "msg", "excerpt": FACT}
+        ]});
+        let late = json!({"type": "message", "id": "t-cobalt", "message": {
+            "role": "toolResult", "toolCallId": "s1", "toolName": "search", "isError": false,
+            "content": [{"type": "text", "text": result.to_string()}]}});
+        let eng = ScriptedEngine::new(
+            name,
+            json!([
+                [
+                    {"type": "line", "line": user_line("u1", "search cobalt")},
+                    {"type": "line", "line": assistant_line("a1", 100, "Checking vault notes.")},
+                    {"type": "tool_call", "id": "s1", "call": "s1", "tool": "search", "arguments": {"query": "cobalt"}},
+                    {"type": "wait_tool_result"},
+                    {"type": "wait_file", "file": "go"},
+                    {"type": "line", "line": late.to_string()},
+                    {"type": "wait_frame", "frame": {"type": "hold"}, "file": "hold"},
+                    {"type": "held"},
+                    {"type": "sleep_forever"}
+                ],
+                [
+                    {"type": "line", "line": assistant_line("a2", 101, "Read again.")},
+                    {"type": "settled", "says": 1, "outcome": "completed"}
+                ]
+            ]),
+        );
+        let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+        let svc = services(store, eng.dir.join("home"), Arc::new(Disabled));
+        let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let running = clone_turn(&turn);
+        let running = tokio::spawn(async move {
+            talk::test_run_turn(&svc, &engine, running, tx, std::future::pending()).await;
+        });
+        let delivered = Instant::now() + WAIT;
+        while !eng.path("tool-s1.json").exists() {
+            assert!(Instant::now() < delivered, "{name}: no tool result");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Any forget between the result and its line makes the core scrub the line's message.
+        let (_, first) = forget(TargetRef::Line(other)).await;
+        assert_eq!(first.await.unwrap(), Ok(1), "{name}");
+        fs::write(eng.path("go"), "").unwrap();
+        let scrubbing = "FROM pg_stat_activity WHERE datname = current_database()
+            AND ltrim(query) LIKE 'UPDATE talk.messages%role = ''tool''%' AND cardinality(pg_blocking_pids(pid)) > 0";
+        until(
+            "the late line was not scrubbed",
+            format!(
+                "SELECT EXISTS (SELECT {scrubbing} AND {gate_pid} = ANY(pg_blocking_pids(pid)))"
+            ),
+        )
+        .await;
+
+        let uid: String = own
+            .query_one(
+                "SELECT uid FROM talk.messages WHERE turn_id = $1 AND role = 'tool'",
+                &[&turn.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let target = match name {
+            "scrub_quoted_line" => TargetRef::Line(gone),
+            "scrub_quoted_message" => TargetRef::Message("beta:fact".into()),
+            _ => TargetRef::Message(uid.clone()),
+        };
+        let locker = owner(&db).await;
+        locker
+            .batch_execute(
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))",
+            )
+            .await
+            .unwrap();
+        let (pid, second) = forget(target).await;
+        until(
+            "the forget never waited",
+            format!("SELECT cardinality(pg_blocking_pids({pid})) > 0"),
+        )
+        .await;
+        gate.execute("SELECT pg_advisory_unlock($1)", &[&GATE])
+            .await
+            .unwrap();
+        until(
+            "the scrub never waited",
+            format!(
+                "SELECT EXISTS (SELECT {scrubbing} AND NOT {gate_pid} = ANY(pg_blocking_pids(pid)))"
+            ),
+        )
+        .await;
+        locker.batch_execute("COMMIT").await.unwrap();
+
+        assert_eq!(second.await.unwrap(), Ok(1), "{name}");
+        running.await.unwrap();
+        let row = own
+            .query_one(
+                "SELECT t.state, m.content FROM talk.turns AS t JOIN talk.messages AS m USING (turn_id) WHERE m.uid = $1",
+                &[&uid],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, &str>(0), "complete", "{name}");
+        assert!(!row.get::<_, &str>(1).contains(FACT), "{name}");
+        let lines: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1 AND strpos(line, $2) > 0",
+                &[&turn.conversation, &FACT],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(lines, 0, "{name}: the session lines keep the text");
+    }
+}
+
+#[tokio::test]
+async fn a_held_answer_and_a_message_to_the_same_chat_both_go_through() {
+    use lina_core::intake::{self, IntakeConfig, IntakeRequest, Source};
+    const TEXT: &str = "Please also look at the lemon tree.";
+    for (name, message_first) in [("held_end_second", true), ("held_end_first", false)] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let turn = seed_turn(&own).await;
+        let eng = ScriptedEngine::new(
+            name,
+            json!([[
+                {"type": "line", "line": user_line("u1", "hello")},
+                {"type": "line", "line": assistant_line("a1", 100, "Good morning.")},
+                {"type": "touch", "file": "held"},
+                {"type": "wait_file", "file": "release"},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]]),
+        );
+        let boundary = Arc::new(ScriptedBoundary::new(
+            vec![CheckOutcome::Pass],
+            SafePath::HoldBack,
+        ));
+        let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+        let svc = services(store.clone(), eng.dir.join("home"), boundary);
+        let (running, _stop) = run_turn(&svc, &eng, &turn);
+        eng.wait_for("held").await;
+
+        let request = IntakeRequest {
+            request_key: Uuid::new_v4().to_string(),
+            agent: AGENT.into(),
+            source: Source::Owner,
+            sender: "owner".into(),
+            text: TEXT.into(),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        };
+        let message = async move {
+            intake::receive(&store, &request, &IntakeConfig::default())
+                .await
+                .map(drop)
+                .map_err(|error| format!("{error:?}"))
+        };
+        let waiting = async |sides: i64| {
+            let sql = format!(
+                "SELECT count(*) = {sides} FROM pg_locks JOIN pg_database AS d ON d.oid = database
+                 WHERE datname = current_database() AND NOT granted AND locktype = 'advisory'
+                    AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('public.events', 0)"
+            );
+            until(&own, &sql, "a side never waited for the events' lock").await;
+        };
+
+        // Both queue up behind the events' lock before either gets it.
+        let locker = owner(&db).await;
+        locker
+            .batch_execute(
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))",
+            )
+            .await
+            .unwrap();
+        let message = if message_first {
+            let message = tokio::spawn(message);
+            waiting(1).await;
+            eng.touch("release");
+            message
+        } else {
+            eng.touch("release");
+            waiting(1).await;
+            tokio::spawn(message)
+        };
+        waiting(2).await;
+        locker.batch_execute("COMMIT").await.unwrap();
+
+        assert_eq!(message.await.unwrap(), Ok(()), "{name}");
+        running.await.unwrap();
+        let ended = snapshot(&own, &svc, &turn).await;
+        assert_eq!(ended.turn_state, "complete", "{name}");
+        assert_eq!(ended.assistant_messages, 1, "{name}");
+        let queued: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.turns JOIN talk.messages USING (turn_id)
+                 WHERE talk.turns.conversation_id = $1 AND state = 'queued' AND strpos(content, $2) > 0",
+                &[&turn.conversation, &TEXT],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(queued, 1, "{name}");
+    }
 }

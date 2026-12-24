@@ -134,7 +134,12 @@ jobs:
 
       - name: Released store migrations are immutable
         run: |
-          git fetch --no-tags --depth=2 origin 'refs/tags/v*:refs/tags/v*'
+          # A Forge candidate's repository can keep them where a push starts no Release (docs/core/storage.md).
+          from=refs/tags
+          if [[ "$GITHUB_REF_NAME" == lina-checks-* ]] && git ls-remote --exit-code origin 'refs/lina/tags/v*' > /dev/null; then
+            from=refs/lina/tags
+          fi
+          git fetch --no-tags --depth=2 origin "$from/v*:refs/tags/v*"
           python3 scripts/ci/check_release_migrations.py
 
       - name: Agent-facing text is short and names files that exist
@@ -551,7 +556,12 @@ jobs:
           command: python3 -m venv "$RUNNER_TEMP/test-venv" && "$RUNNER_TEMP/test-venv/bin/pip" install --quiet pytest==9.1.1 ruamel.yaml==0.18.16
 
       - name: Fetch release tags
-        run: git fetch --no-tags --depth=1 origin 'refs/tags/v*:refs/tags/v*'
+        run: |
+          from=refs/tags
+          if [[ "$GITHUB_REF_NAME" == lina-checks-* ]] && git ls-remote --exit-code origin 'refs/lina/tags/v*' > /dev/null; then
+            from=refs/lina/tags
+          fi
+          git fetch --no-tags --depth=1 origin "$from/v*:refs/tags/v*"
 
       - name: Run tests/ci
         run: '"$RUNNER_TEMP/test-venv/bin/python" -m pytest tests/ci -q'

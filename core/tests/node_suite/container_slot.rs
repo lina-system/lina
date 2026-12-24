@@ -475,8 +475,7 @@ fn fake_container_runtime_preserves_claim_generation_across_sweep() {
     // assignment must not be treated as a legacy gen-0 container by sweep.
     let report = super::slot::sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &super::slot::OciRuntimes::only(&runtime),
         &|r, g| r == run && g == 1,
         &super::reclaim::OsProcessTable,
         now,
@@ -551,6 +550,63 @@ async fn a_runs_answers_folder_is_mounted_read_only_in_its_own_container_and_the
         let other = runs[1 - i].1;
         assert!(!create_line.contains(&other.0.to_string()), "{create_line}");
     }
+}
+
+/// An old work folder with unsaved files is kept in `kept-work` of its task folder. The container of an external tool
+/// gets the whole task folder, so an empty folder covers that one, whether there are old files or not.
+#[tokio::test]
+async fn an_external_tools_container_gets_an_empty_folder_over_the_old_files_of_its_task() {
+    let h = Harness::with_args("slot_kept", &["--lease", LEASE]).await;
+    let scratch = Scratch::new("slot_kept_rt");
+    let log_file = scratch.0.join("rt.log");
+    let rt_bin = fake_container_runtime(&scratch.0, &scratch.0.join("rt_state"), &log_file);
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+    let (_, token) = h.join("slot-kept-box").await;
+    let flags = [
+        "--container-image",
+        "lina-slot:test",
+        "--container-runtime",
+        &rt_str,
+    ];
+    let _runner = h.runner("slot-kept-node", &token, 1, &flags);
+    let node_dir = h.dir("slot-kept-node");
+    let opts = TaskOpts {
+        kind: TaskKind::Other { doer: None },
+        done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+        brief: READ_ANSWERS,
+        ..Default::default()
+    };
+    let (_, task, run) = h.queue_one("Cover old files", opts).await;
+    wait_proven(&h, &node_dir, run, task).await;
+
+    let task = fs::canonicalize(node_dir.join(format!("tasks/{}", task.0))).unwrap();
+    let log = fs::read_to_string(&log_file).unwrap();
+    let create_line = log
+        .lines()
+        .find(|l| l.starts_with("create ") && l.contains(&container_name(run.0)))
+        .expect("create invocation recorded");
+    let mounts: Vec<&str> = create_line
+        .split(' ')
+        .filter(|part| part.starts_with("type=bind,"))
+        .collect();
+    let own = format!("type=bind,source={0},target={0}", task.display());
+    let own = mounts
+        .iter()
+        .position(|mount| *mount == own)
+        .expect("the task folder is mounted");
+    let target = format!(",target={}/kept-work,readonly", task.display());
+    let cover = mounts
+        .iter()
+        .position(|mount| mount.ends_with(&target))
+        .unwrap_or_else(|| panic!("nothing covers the old files: {mounts:?}"));
+    assert!(own < cover, "{mounts:?}");
+    let runs = fs::canonicalize(node_dir.join("runs")).unwrap();
+    let runs = format!(
+        "type=bind,source={}/",
+        runs.join(run.0.to_string()).display()
+    );
+    assert!(mounts[cover].starts_with(&runs), "{mounts:?}");
+    assert_eq!(fs::read_dir(task.join("kept-work")).unwrap().count(), 0);
 }
 
 async fn wait_proven(
@@ -1364,6 +1420,70 @@ mod real_linux_container {
         fs::write(node_dir.join(format!("tasks/{}/stop", task_a.0)), "").unwrap();
         let (cause, exit_code, _, _) = h.reaches(run_a, "proven").await;
         assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    }
+
+    /// A tool in a real container neither reads nor changes the old files kept for its task, and cannot make their folder
+    /// itself when there are none.
+    #[tokio::test]
+    async fn real_linux_container_run_cannot_reach_the_old_files_of_its_task() {
+        let test = "real_linux_container_run_cannot_reach_the_old_files_of_its_task";
+        let Some((runtime, image)) = real_slot(test, &["sh"]) else {
+            return;
+        };
+        let rt_str = runtime.to_string_lossy().into_owned();
+        let h = Harness::with_args("real_slot_kept", &["--lease", LEASE]).await;
+        let scratch = Scratch::new("real_slot_kept_bin");
+        let bin = lina_node::stand_in(&scratch.0);
+        let node_dir = h.dir("kept-node");
+        let (_, token) = h.join("kept-box").await;
+        let probe = "k=../kept-work\n\
+            t() { what=$1; shift; \"$@\" > /dev/null 2>&1 && echo \"allowed: $what\" >> notes.md; }\n\
+            echo \"container $(cat /etc/hostname)\" > notes.md\n\
+            t read cat $k/old/plan.md\n\
+            t list sh -c \"ls -A $k | grep .\"\n\
+            t 'make the folder' mkdir $k\n\
+            t 'make a file' touch $k/new\n\
+            t 'make a folder in it' mkdir $k/new\n\
+            t write sh -c \"echo forged > $k/old/plan.md\"\n\
+            t 'rename a copy' mv $k/old ../moved\n\
+            t 'remove a copy' rm -r $k/old\n\
+            t 'rename the folder' mv $k ../moved\n\
+            t 'remove the folder' rmdir $k\n\
+            printf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md\n";
+        let mut runs = Vec::new();
+        for title in ["No old files", "Old files"] {
+            let opts = TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+                brief: probe,
+                ..Default::default()
+            };
+            let (_, task, run) = h.queue_one(title, opts).await;
+            runs.push((node_dir.join(format!("tasks/{}", task.0)), run));
+        }
+        let plan = runs[1].0.join("kept-work/old/plan.md");
+        fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        fs::write(&plan, "unsaved\n").unwrap();
+        let flags = [
+            "--container-image",
+            image.as_str(),
+            "--container-runtime",
+            rt_str.as_str(),
+        ];
+        let _runner = Runner::start(&node_dir, &h.core, &token, 1, &bin, &flags);
+        for (task, run) in &runs {
+            let (cause, exit_code, _, _) = h.reaches(*run, "proven").await;
+            assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+            let notes = fs::read_to_string(task.join("work/notes.md")).unwrap();
+            assert!(!notes.contains("allowed:"), "{notes}");
+            let line = format!("{test}: image {image}, run {}, {notes}", run.0);
+            io::stderr().write_all(line.as_bytes()).unwrap();
+        }
+        assert_eq!(
+            fs::read_dir(runs[0].0.join("kept-work")).unwrap().count(),
+            0
+        );
+        assert_eq!(fs::read_to_string(&plan).unwrap(), "unsaved\n");
     }
 
     /// lina#2083: Docker 29 leaves the Volumes key out of an image that declares none. The slot still starts from such

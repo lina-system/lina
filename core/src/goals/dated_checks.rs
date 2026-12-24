@@ -11,7 +11,7 @@ use serde_json::json;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::drive::{scoped_or, shared_or};
+use super::drive::{lock_quotes, scoped_or, shared_or};
 use super::session;
 use super::{GoalId, Kind, NewTodo, OpenedBy, TodoId, event, lock};
 use crate::memory::sources;
@@ -391,6 +391,7 @@ async fn enter_one(
     check_id: Uuid,
     today: NaiveDate,
 ) -> Result<Option<Turn>, StoreError> {
+    lock_quotes(tx).await?;
     lock(tx).await?;
     let today_s = today.to_string();
     let Some(row) = tx.query_opt(LOCK_DUE, &[&check_id, &today_s]).await? else {

@@ -1,6 +1,7 @@
 ---
 name: detool
 description: "Make durable artifacts portable by replacing incidental stack, vendor, model, CLI, path, quota, or harness nouns with the mechanism they mean, while keeping provenance, runbooks, and tool-subject claims concrete."
+session-note: "Replace vendor, tool or model names with what they do. (특정 도구 이름 빼고 일반화)"
 ---
 Remove incidental tool coupling from artifacts meant to outlive the stack that wrote them.
 
