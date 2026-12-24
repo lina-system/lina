@@ -32,7 +32,7 @@ export function nextPaint(): Promise<void> {
 }
 
 export class Store {
-  version = 0; refreshes = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting";
+  version = 0; refreshes = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting"; connections = 0; writing = 0;
   boardFailed = false; denied = false; catchingUp = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
@@ -218,7 +218,11 @@ export class Store {
   credentialTaken(): void { this.setDenied(false); }
   replaceToken(): void { this.slowReadAt = null; this.credentialTaken(); }
   private setDenied(denied: boolean): void { if (this.denied === denied) return; if (denied) this.forget(); this.denied = denied; this.notify(); }
-  setLive(state: LiveState): void { if (this.live === state) return; this.live = state; this.notify(); }
+  /** A connection that is back before `live` turned down leaves it open, so each one is counted too. */
+  setLive(state: LiveState): void {
+    if (state === "open") this.connections += 1; else if (this.live === state) return;
+    this.live = state; this.notify();
+  }
   private queue(run: () => Promise<void>): Promise<void> { this.reading = this.reading.then(run, run); return this.reading; }
 
   private async fetchRoutes(routes: Want, notifyWhenUnchanged = true, keepAfter = false): Promise<boolean> {
@@ -306,7 +310,9 @@ export class Store {
   }
 
   async write<T>(send: (source: Source) => Promise<WriteResult<T>>, options: { refresh?: boolean } = {}): Promise<WriteResult<T>> {
-    const result = await send(this.source);
+    let result: WriteResult<T>;
+    this.writing += 1;
+    try { result = await send(this.source); } finally { this.writing -= 1; }
     if (result.ok && options.refresh !== false) await this.refresh();
     return result;
   }

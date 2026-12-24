@@ -4,6 +4,7 @@ import { APP_BUILD } from "../../../web/src/version";
 import { HttpSource } from "./http-source";
 import type { Source } from "./source";
 import { readStorage, writeStorage } from "./storage";
+import { SIGN_IN_KEY } from "./token";
 
 export interface StoredRoute { readonly data: unknown; readonly receivedAt?: number; }
 export interface StoredSnapshot { readonly cursor: string; readonly owner: string | null; readonly routes: Readonly<Record<string, StoredRoute>>; }
@@ -23,8 +24,8 @@ export interface StoredCopy {
 export const STORED_FORMAT = 1;
 export const STORED_MAX_CHARS = 2_000_000, STORED_TALKS_MAX_CHARS = 1_000_000, STORED_TALK_MESSAGES = 200;
 export type StoredMode = "work" | "full";
-interface Kept extends StoredSnapshot { readonly format: number; readonly app: string; readonly mode?: StoredMode; }
-interface KeptTalks { readonly format: number; readonly app: string; readonly talks: StoredTalks; }
+interface Kept extends StoredSnapshot { readonly format: number; readonly app: string; readonly mode?: StoredMode; readonly signIn?: string | null; }
+interface KeptTalks { readonly format: number; readonly app: string; readonly signIn?: string | null; readonly talks: StoredTalks; }
 export const storedMode = (workOnly: boolean = WORK_ONLY): StoredMode => (workOnly ? "work" : "full");
 export const storedKey = (origin: string, workOnly: boolean = WORK_ONLY) => `lina-app:stored:${origin}${workOnly ? ":work" : ""}`;
 export const storedTalksKey = (origin: string, workOnly: boolean = WORK_ONLY) => `${storedKey(origin, workOnly)}:talks`;
@@ -46,17 +47,21 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
   const clearTalks = () => { writeStorage(talksKey, null, store()); };
   const markKey = `${key}:mark`;
   const clear = () => { writeStorage(key, null, store()); clearTalks(); writeStorage(markKey, `${Date.now()}:${Math.random()}`, store()); };
+  // The copy belongs to the sign-in it was read under; nobody else is shown it (lina#2459).
+  const signIn = () => readStorage(SIGN_IN_KEY, store());
   return {
     load() {
       let kept: Partial<Kept> | null;
       try { const text = readStorage(key, store()); kept = text === null ? null : (JSON.parse(text) as Partial<Kept>); } catch { clear(); return null; }
       if (kept === null) return null;
+      if (!source.current || (kept.signIn ?? null) !== signIn()) { clear(); return null; }
       const keptMode: StoredMode = kept.mode === "work" ? "work" : "full";
       if (kept.format !== STORED_FORMAT || kept.app !== app || keptMode !== mode || typeof kept.cursor !== "string" || typeof kept.routes !== "object" || kept.routes === null) { clear(); return null; }
       return { cursor: kept.cursor, owner: typeof kept.owner === "string" ? kept.owner : null, routes: kept.routes };
     },
     save(snapshot) {
-      const text = JSON.stringify({ format: STORED_FORMAT, app, mode, ...snapshot } satisfies Kept);
+      if (!source.current) return;
+      const text = JSON.stringify({ format: STORED_FORMAT, app, mode, signIn: signIn(), ...snapshot } satisfies Kept);
       if (text.length <= STORED_MAX_CHARS) {
         if (writeStorage(key, text, store())) return;
         // The lists come before the conversations when the browser has no room for both.
@@ -66,15 +71,18 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       clear();
     },
     loadTalks() {
+      // A window whose sign-in was replaced leaves the copy to the one stored now.
+      if (!source.current) return {};
       try {
         const text = readStorage(talksKey, store()), kept = text === null ? null : (JSON.parse(text) as Partial<KeptTalks>);
-        if (kept?.format === STORED_FORMAT && kept.app === app && typeof kept.talks === "object" && kept.talks !== null) return kept.talks;
+        if (kept?.format === STORED_FORMAT && kept.app === app && (kept.signIn ?? null) === signIn() && typeof kept.talks === "object" && kept.talks !== null) return kept.talks;
         if (kept === null) return {};
       } catch { /* Unreadable text is dropped below. */ }
       clearTalks();
       return {};
     },
     saveTalks(talks) {
+      if (!source.current) return;
       const fits: [string, StoredTalk][] = [];
       let room = STORED_TALKS_MAX_CHARS;
       for (const [address, talk] of Object.entries(talks).sort((a, b) => b[1]!.at - a[1]!.at)) {
@@ -82,7 +90,7 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
         if (size > room) continue;
         room -= size; fits.push([address, talk!]);
       }
-      if (!fits.length || !writeStorage(talksKey, JSON.stringify({ format: STORED_FORMAT, app, talks: Object.fromEntries(fits) } satisfies KeptTalks), store())) clearTalks();
+      if (!fits.length || !writeStorage(talksKey, JSON.stringify({ format: STORED_FORMAT, app, signIn: signIn(), talks: Object.fromEntries(fits) } satisfies KeptTalks), store())) clearTalks();
     },
     clear,
     mark: () => readStorage(markKey, store()),
