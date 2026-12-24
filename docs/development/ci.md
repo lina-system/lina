@@ -190,7 +190,7 @@ The following checks stay in effect throughout the switch.
 
 `scripts/ci/check_domain_boundaries.py` holds the core domain rules of [ARCHITECTURE.md](../ARCHITECTURE.md#shared-contracts) in `lina-core`:
 
-- **Directions.** Production code under `core/src/<domain>` names another domain (`crate::<domain>::…`) only along an arrow: `talk` uses `goals`, `memory`, `world` and `permissions`; `goals` uses `memory`, `world` and `permissions`; `memory` and `world` use `permissions`. `world → permissions` has no arrow in the diagram; it is allowed because every risky call passes `permissions` first.
+- **Directions.** Production code under `core/src/<domain>` names another domain (`crate::<domain>::…`) only along an arrow: `talk` uses `goals`, `memory`, `world`, `permissions` and `channels`; `goals` uses `memory`, `world` and `permissions`; `memory` uses `permissions`, `channels` and `capture`; `world` uses `permissions`; `channels` uses `talk`, `memory` and `permissions`; `capture` uses `memory` and `permissions`. `world → permissions` has no arrow in the diagram; it is allowed because every risky call passes `permissions` first.
 - **Schemas.** An SQL string in a domain's production code names tables, views and functions of its own schema and `public` only, also along an arrow, and the check tells reads, writes and function calls apart.
 - **Platform modules.** A shared-platform module that holds its own tables (`PLATFORM` in the script: `core/src/scheduler`, owning `public.routines` and `public.fires`, and the node registry `core/src/nodes.rs`, owning `public.nodes` and `public.node_asks`) is bound by no arrow and calls any domain's code, but its SQL names no domain's tables, and no other module's SQL names its tables. It adds no directions for platform code.
 - **Table placement.** Not in this script: `memory_suite::migrate` runs every migration on a real store and requires the event stream, model ledger, settings, push, scheduler and node tables in `public`. Only Postgres knows which statements of a migration ran.
@@ -199,7 +199,8 @@ A crossing is known by its file, its rule and its target (a `crate::` path or a 
 
 Not checked, and why:
 
-- Code outside the five domain modules (`tools`, `serve`, `wire`, `forge`, `voice` and the rest) names domain tables directly. ARCHITECTURE.md gives these modules no direction yet.
+- Code outside the domain modules (`tools`, `serve`, `wire`, `forge`, `voice` and the rest) names domain tables directly. ARCHITECTURE.md gives these modules no direction yet.
+- What a domain reaches through a name re-exported in `core/src/lib.rs`, or through `application` and `adapters`. Only a direct `crate::<domain>` path counts.
 - Database function bodies. A function moved with `ALTER FUNCTION … SET SCHEMA` keeps its old text, so only a migrated database holds its final body.
 - Whether a migration statement ran. SQL strings are matched against everything a migration creates, renames or moves into a domain schema, read from the migration text whether or not it ran. A name that never existed only widens that list; the list only tells SQL from prose such as `talk.md`.
 - SQL assembled at run time, and test code (`#[cfg(test)]` items, `tests.rs`, `tests/` folders). The core sets no `search_path`, so its SQL names every schema.
