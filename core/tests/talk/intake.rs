@@ -480,7 +480,7 @@ async fn receipt(db: &Database, key: &str) -> (String, bool) {
     (row.get(0), row.get(1))
 }
 
-async fn stop_reply(core: &Core, message: &str) {
+async fn stop_status(core: &Core, message: &str) -> u16 {
     let resp = client()
         .post(format!("{}/alpha/talk/stop", core.agents))
         .query(&[("message_id", message)])
@@ -488,7 +488,26 @@ async fn stop_reply(core: &Core, message: &str) {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 204);
+    resp.status().as_u16()
+}
+
+async fn stop_reply(core: &Core, message: &str) {
+    assert_eq!(stop_status(core, message).await, 204);
+}
+
+/// Holds the turn in this state, so it cannot settle until the transaction ends.
+async fn hold_turn(own: &Client, state: &str) {
+    let lock = format!("BEGIN; SELECT 1 FROM talk.turns WHERE state = '{state}' FOR UPDATE");
+    own.batch_execute(&lock).await.unwrap();
+}
+
+/// Waits until the core tries to settle the turn `hold_turn` holds.
+async fn settling(own: &Client) {
+    let q = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    until("the held turn to settle", || async {
+        own.query_one(q, &[]).await.unwrap().get::<_, bool>(0).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -523,11 +542,11 @@ async fn an_agent_message_queued_behind_a_turn_is_read_once_after_a_restart() {
 
 #[tokio::test]
 async fn an_agent_message_the_person_stopped_stays_stopped_when_the_core_dies() {
-    // While `held`, the running turn cannot settle, so the core dies with the stopped message still queued.
-    for (name, targeted, held) in [
-        ("talk_intake_stop_all", false, true),
-        ("talk_intake_stop_reply", true, true),
-        ("talk_intake_stop_free", false, false),
+    // The turn in state `held` cannot settle, so the core dies with the stopped message still queued.
+    for (name, targeted, held, first) in [
+        ("talk_intake_stop_all", false, "running", "running"),
+        ("talk_intake_stop_reply", true, "running", "running"),
+        ("talk_intake_stop_settled", false, "queued", "interrupted"),
     ] {
         let r = rs! {
             Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
@@ -540,34 +559,114 @@ async fn an_agent_message_the_person_stopped_stays_stopped_when_the_core_dies() 
         read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
         queue_note(&db, &core, "stopped", "Stopped by the person").await;
         let own = owner(&db).await;
-        if held {
-            let lock = "BEGIN; SELECT 1 FROM talk.turns WHERE state = 'running' FOR UPDATE";
-            own.batch_execute(lock).await.unwrap();
-        }
+        hold_turn(&own, held).await;
         if targeted {
             stop_reply(&core, vs(&frames(&body)[0].data, "message_id")).await;
         } else {
             assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
         }
-        if held {
-            queue_note(&db, &core, "later", "Sent after the stop").await;
-        }
+        queue_note(&db, &core, "later", "Sent after the stop").await;
+        settling(&own).await;
         drop(core);
-        if held {
-            assert_eq!(stored(&db).await.0, ["running", "queued", "queued"], "{name}");
-            own.batch_execute("ROLLBACK").await.unwrap();
-        }
+        assert_eq!(stored(&db).await.0, [first, "queued", "queued"], "{name}");
+        own.batch_execute("ROLLBACK").await.unwrap();
 
         let _core = Core::start(&db, &m);
         // Only the message that came after the stop is delivered.
-        let expected: &[&str] = if held {
-            &["interrupted", "interrupted", "complete"]
-        } else {
-            &["interrupted", "interrupted"]
-        };
-        assert_eq!(ended_turns(&db, expected.len()).await, expected, "{name}");
+        let expected = ["interrupted", "interrupted", "complete"];
+        assert_eq!(ended_turns(&db, 3).await, expected, "{name}");
         assert!(!receipt(&db, "stopped").await.1, "{name}");
     }
+}
+
+/// Stops one reply twice with a message from beta in between, and kills the core while the turn in state `held`
+/// cannot settle. When `refused`, the store does not take the first stop.
+async fn stop_twice(name: &str, held: &str, first: &str, refused: bool) {
+    let r = rs! {
+        Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
+        says("Handled."),
+        says("Handled."),
+    };
+    let (db, m, core) = start_alpha(name, r);
+    let (mut open_stream, mut body) =
+        (send(&core, "alpha", "First owner question.").await, String::new());
+    read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
+    let opened = frames(&body);
+    let target = vs(&opened[0].data, "message_id");
+    queue_note(&db, &core, "stopped", "Stopped by the person").await;
+    let own = owner(&db).await;
+    if refused {
+        own.batch_execute(
+            "CREATE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 IF NOT pg_try_advisory_xact_lock(1090) THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$;
+             CREATE TRIGGER refuse BEFORE UPDATE ON talk.messages FOR EACH ROW
+                 WHEN (NEW.speaker IS DISTINCT FROM 'owner' AND NEW.native ? 'carried') EXECUTE FUNCTION public.refuse();
+             SELECT pg_advisory_lock(1090);",
+        )
+        .await
+        .unwrap();
+    }
+    hold_turn(&own, held).await;
+    assert_eq!(stop_status(&core, target).await, if refused { 500 } else { 204 }, "{name}");
+    queue_note(&db, &core, "later", "Sent after the stop").await;
+    settling(&own).await;
+    if refused {
+        own.batch_execute("SELECT pg_advisory_unlock(1090)").await.unwrap();
+    }
+    stop_reply(&core, target).await;
+    drop(core);
+    assert_eq!(stored(&db).await.0, [first, "queued", "queued"], "{name}");
+    own.batch_execute("ROLLBACK").await.unwrap();
+
+    let _core = Core::start(&db, &m);
+    let states = ended_turns(&db, 3).await;
+    assert!(
+        receipt(&db, "later").await.1,
+        "{name}: the message sent after the first stop was never read: {states:?}"
+    );
+    assert_eq!(states, ["interrupted", "interrupted", "complete"], "{name}");
+    assert!(!receipt(&db, "stopped").await.1, "{name}");
+}
+
+#[tokio::test]
+async fn a_repeated_stop_leaves_a_later_agent_message_to_the_restart() {
+    stop_twice("talk_intake_stop_again", "running", "running", false).await;
+}
+
+#[tokio::test]
+async fn a_stop_the_store_refused_is_stored_by_its_retry_as_of_the_first() {
+    stop_twice("talk_intake_stop_retry", "running", "running", true).await;
+    // The stopped reply has settled and the stopped turn behind it is about to.
+    stop_twice("talk_intake_stop_retry_late", "queued", "interrupted", true).await;
+}
+
+#[tokio::test]
+async fn a_stop_that_names_a_reply_a_restart_ended_leaves_a_queued_agent_message_to_the_next() {
+    let r = rs! {
+        Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
+        Reply::Hold(vec!["Reading ".into(), "one...".into()]),
+        says("Handled."),
+    };
+    let (db, m, core) = start_alpha("talk_intake_stop_restarted", r);
+    let (mut open_stream, mut body) =
+        (send(&core, "alpha", "First owner question.").await, String::new());
+    read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
+    queue_note(&db, &core, "one", "Note one").await;
+    queue_note(&db, &core, "two", "Note two").await;
+    drop(core);
+    let core = Core::start(&db, &m);
+    until_requests(&m, 2).await;
+    stop_reply(&core, vs(&frames(&body)[0].data, "message_id")).await;
+    assert_eq!(stored(&db).await.0, ["interrupted", "running", "queued"]);
+    drop(core);
+
+    let _core = Core::start(&db, &m);
+    let states = ended_turns(&db, 3).await;
+    assert!(
+        receipt(&db, "two").await.1,
+        "the message the stale stop did not reach was never read: {states:?}"
+    );
+    assert_eq!(states, ["interrupted", "interrupted", "complete"]);
 }
 
 #[tokio::test]

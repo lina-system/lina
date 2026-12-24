@@ -68,6 +68,9 @@ pub(crate) struct Replies(std::sync::Mutex<HashMap<Uuid, Reply>>);
 
 struct Reply {
     opening: Option<(AgentId, String)>,
+    /// The opener a stop consumed and when, until the next reply begins: a repeated stop can still be stored, but
+    /// reaches no turn queued after the first.
+    stopped: Option<((AgentId, String), std::time::Instant)>,
     stops: broadcast::Sender<()>,
 }
 
@@ -79,6 +82,7 @@ impl Replies {
             .entry(conversation)
             .or_insert_with(|| Reply {
                 opening: None,
+                stopped: None,
                 stops: broadcast::Sender::new(1),
             })
             .stops
@@ -91,6 +95,7 @@ impl Replies {
         if stops.conversation.is_empty() {
             let visible = turn.reset_for.as_ref().unwrap_or(&turn.message);
             reply.opening = Some((turn.agent.clone(), visible.clone()));
+            reply.stopped = None;
         }
     }
 
@@ -99,19 +104,23 @@ impl Replies {
         replies.get_mut(&conversation).unwrap().opening = None;
     }
 
-    pub(crate) fn stop(&self, agent: &str, message: &str) {
+    /// Signals the conversation whose pending reply `message` opened, and returns it with the time of the signal. A
+    /// repeated stop signals nothing and returns the first time.
+    pub(crate) fn stop(&self, agent: &str, message: &str) -> Option<(Uuid, std::time::Instant)> {
+        let named = |(a, id): &(AgentId, String)| a.as_str() == agent && id == message;
         // Compare, consume and notify under the same lock as the change of opener.
-        for reply in self.0.lock().unwrap().values_mut() {
-            if reply
-                .opening
-                .as_ref()
-                .is_some_and(|(a, id)| a.as_str() == agent && id == message)
-            {
-                reply.opening = None;
+        for (conversation, reply) in self.0.lock().unwrap().iter_mut() {
+            if let Some(opening) = reply.opening.take_if(|opening| named(opening)) {
+                reply.stopped = Some((opening, std::time::Instant::now()));
                 let _ = reply.stops.send(());
-                break;
+            }
+            if let Some((opening, at)) = &reply.stopped
+                && named(opening)
+            {
+                return Some((*conversation, *at));
             }
         }
+        None
     }
 }
 
