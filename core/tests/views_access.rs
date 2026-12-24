@@ -440,6 +440,10 @@ async fn an_edit_made_outside_the_core_keeps_the_allowance() {
     outside.write(&other.path, b"[8]\n");
     outside.write("new.json", b"[9]\n");
     outside.commit();
+    // A new link is no file that went away.
+    outside.write(&notes.path, b"[2, 5]\n");
+    std::os::unix::fs::symlink("new.json", outside.0.join("link.json")).unwrap();
+    outside.commit();
     outside.push();
     assert_eq!(desk.may("beta", &notes).await, (true, true));
 

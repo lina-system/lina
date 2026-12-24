@@ -1228,9 +1228,9 @@ struct Step {
 /// because git records another file renamed over it as a change of the path, and leaves out a side branch that
 /// removed the file and put it back.
 async fn added(dir: &Path, path: &str) -> Result<String, ForgeError> {
-    // A merge is compared with each of its parents.
+    // A merge is compared with each of its parents. `-m` would leave that to the host's `log.diffMerges`.
     let raw = [
-        "-m",
+        "--diff-merges=separate",
         "--raw",
         "--no-renames",
         "--no-abbrev",
@@ -1336,7 +1336,7 @@ fn put_by(steps: Vec<Step>, path: &str) -> String {
                 match before.as_slice() {
                     [(was, by)] if step.parents.len() == 1 => {
                         let replaced = step.moved.iter().filter(|m| m.path != path).any(|m| {
-                            m.after.is_none()
+                            (m.before.is_some() && m.after.is_none())
                                 || m.before.as_ref() == Some(&content)
                                 || m.after.as_ref() == Some(was)
                         });
