@@ -390,18 +390,11 @@ async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach
             match case {
                 "pointed-at" => {
                     let here = meeting.arrived().await;
-                    own.execute(
-                        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role,
-                             speaker, scope, content, content_sha256, ts, native)
-                         VALUES ('alpha:item', 'agent', 'alpha', $1, $1, $2, 'user', 'owner', 'agent', 'This one.',
-                             'x', now(), '{\"ref\": {\"kind\": \"item\", \"id\": \"todo-1\"}}')",
-                        &[&turn.conversation.to_string(), &turn.id],
-                    )
-                    .await
-                    .unwrap();
-                    here.go().await;
+                    talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
                     // The model starts over without World state and reaches the same step again.
-                    meeting.arrived().await.go().await;
+                    let again = meeting.arrived().await;
+                    drop(here);
+                    again.go().await;
                 }
                 "switched-off" => {
                     let here = meeting.arrived().await;

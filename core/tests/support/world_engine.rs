@@ -35,6 +35,7 @@ attempt = len([name for name in os.listdir(here) if name.startswith("seen-")])
 seen = open(os.path.join(here, f"seen-{attempt}.jsonl"), "w")
 results = open(os.path.join(here, "results.jsonl"), "a")
 held = False
+says = 0
 unread = b""
 
 def waiting():
@@ -61,7 +62,7 @@ def drain():
     sys.exit(0)
 
 def receive():
-    global held
+    global held, says
     raw = readline()
     if not raw:
         sys.exit(0)
@@ -73,6 +74,9 @@ def receive():
         drain()
     if frame["type"] == "hold":
         held = True
+    # The core waits until each message it sent, also one into the running turn, is settled.
+    if frame["type"] in ("say", "retry"):
+        says += 1
     return frame
 
 def line(name, message):
@@ -205,7 +209,7 @@ for n, step in enumerate(plan["steps"]):
         send({"type": "settled", "says": 1, "outcome": "failed",
               "error": {"message": "the model refused the request", "status": 401, "model_call": True}})
         drain()
-send({"type": "settled", "says": 1, "outcome": "completed"})
+send({"type": "settled", "says": says, "outcome": "completed"})
 drain()
 "##;
 
