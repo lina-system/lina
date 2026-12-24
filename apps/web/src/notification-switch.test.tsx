@@ -6,7 +6,7 @@ import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { openApp, openGate, openProfile, setWide } from "./test/helpers";
 import { ROLLBACK_KEY, SettingsEdits } from "./ui/settings-edits";
-import { W } from "../../client/src/words";
+import { SEP, W } from "../../client/src/words";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); delete document.documentElement.dataset.theme; });
 
@@ -284,6 +284,68 @@ test.each([0, 504].flatMap((status) => ([
   });
   await act(() => edits.rollback());
   expect([note.mock.calls, edits.error(ROLLBACK_KEY)]).toEqual([said, undefined]);
+});
+
+test.each([0, 504].flatMap((status) => ([
+  [status, "landed", [[W.writeFailed]]], [status, "did not land", [[W.writeFailed]]], [status, "cannot be looked up", [[`${W.rollbackUnknown}${SEP}${W.writeFailed}`]]],
+] as const)))("a choice made while a rollback runs that gets no answer (%i) and %s is not lost in silence", async (status, outcome, said) => {
+  const source = new SyntheticSource(), rollback = source.rollbackSettings.bind(source), read = source.read.bind(source), view = await openApp("#/settings/history", { source }), note = vi.fn(), gate = openGate();
+  await view.findByTestId("settings-history");
+  const edits = new SettingsEdits(view.store, { note }, () => {}), write = vi.spyOn(source, "patchSettings");
+  vi.spyOn(source, "rollbackSettings").mockImplementationOnce(async (revision) => {
+    await gate.promise;
+    if (outcome === "landed") await rollback(revision);
+    else source.settingsWrittenElsewhere();
+    if (outcome === "cannot be looked up") source.read = (async (name, id) => name === "settingsHistory" ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+    return { ok: false, status, detail: null };
+  });
+  const done = edits.rollback();
+  edits.change("notifications", { notifications: { enabled: false } });
+  await act(async () => { gate.open(); await done; });
+  expect([note.mock.calls, write.mock.calls.length, edits.error(ROLLBACK_KEY)]).toEqual([said, 0, undefined]);
+});
+
+test("a rollback that landed is found behind many later changes", async () => {
+  const source = new SyntheticSource(), rollback = source.rollbackSettings.bind(source), view = await openApp("#/settings/history", { source }), note = vi.fn();
+  await view.findByTestId("settings-history");
+  const edits = new SettingsEdits(view.store, { note }, () => {});
+  vi.spyOn(source, "rollbackSettings").mockImplementationOnce(async (revision) => { await rollback(revision); for (let n = 0; n < 6; n += 1) source.settingsWrittenElsewhere(); return { ok: false, status: 0, detail: null }; });
+  await act(() => edits.rollback());
+  expect([note.mock.calls, edits.error(ROLLBACK_KEY)]).toEqual([[], undefined]);
+});
+
+test("a rollback that the history already shows as landed leaves no error over settings read before it", async () => {
+  const source = new SyntheticSource(), rollback = source.rollbackSettings.bind(source), read = source.read.bind(source), view = await openApp("#/settings/history", { source }), note = vi.fn();
+  await view.findByTestId("settings-history");
+  const edits = new SettingsEdits(view.store, { note }, () => {}), before = await read("settings");
+  vi.spyOn(source, "rollbackSettings").mockImplementationOnce(async (revision) => {
+    await rollback(revision);
+    source.read = (async (name, id) => name === "settings" ? before : read(name, id)) as SyntheticSource["read"];
+    return { ok: false, status: 0, detail: null };
+  });
+  await act(() => edits.rollback());
+  expect([note.mock.calls, edits.error(ROLLBACK_KEY)]).toEqual([[], undefined]);
+});
+
+test("a rollback the core refused is said, also when another window rolled back first", async () => {
+  const source = new SyntheticSource(), rollback = source.rollbackSettings.bind(source), view = await openApp("#/settings/history", { source }), note = vi.fn();
+  await view.findByTestId("settings-history");
+  const edits = new SettingsEdits(view.store, { note }, () => {});
+  vi.spyOn(source, "rollbackSettings").mockImplementationOnce(async (revision) => { await rollback(revision); return { ok: false, status: 422, detail: "refused" }; });
+  await act(() => edits.rollback());
+  expect(note.mock.calls).toEqual([["refused"]]);
+});
+
+test.each(PLACES)("on %s, a refusal stops being announced once the switch loses the focus to nothing", async (place) => {
+  const source = new SyntheticSource();
+  vi.spyOn(source, "patchSettings").mockResolvedValueOnce({ ok: false, status: 0, detail: null });
+  const { view, toggle } = await openSwitch(source, place), at = placed(view, place);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  toggle.focus();
+  fireEvent.click(toggle);
+  await at.findByRole("alert");
+  await act(async () => toggle.blur());
+  expect([at.getByText(W.writeFailed).getAttribute("role"), at.queryByRole("alert")]).toEqual([null, null]);
 });
 
 test.each([[true, W.writeFailed], [false, W.rollbackUnknown]])("a rollback without an answer on unchanged settings, read again: %s", async (readable, said) => {

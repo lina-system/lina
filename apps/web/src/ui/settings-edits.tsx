@@ -5,7 +5,7 @@ import { SETTINGS_REVISED } from "../../../client/src/data/live";
 import type { WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
 import { diffSettings, mergePatch } from "../../../client/src/model/settings";
-import { W } from "../../../client/src/words";
+import { SEP, W } from "../../../client/src/words";
 import type { Actions } from "./actions";
 import { needContext } from "./parts";
 
@@ -82,24 +82,23 @@ export class SettingsEdits {
       const asked = this.edits, revisions = new Set([revision]);
       let text = settingsError(result);
       this.errors.set(key, { text, revisions }); await this.dropQueued();
-      // A newer state already hides the reason, so it is said once instead, unless the save landed. For choices that state shows it, for a rollback the history.
-      const now = this.view?.settings ?? {};
-      let landed = key !== ROLLBACK_KEY && diffSettings(now, asked.reduce<Settings>((s, e) => mergePatch(s, e.patch), now)).length === 0;
+      // The state read since then shows whether the choices are saved, and the history whether a rollback landed.
+      const now = this.view?.settings ?? {}, held = diffSettings(now, asked.reduce<Settings>((s, e) => mergePatch(s, e.patch), now)).length === 0;
       if (key === ROLLBACK_KEY && (result.status === 0 || result.status === 504)) {
-        const found = this.rolledBack(revision);
-        landed = found === true;
-        if (found === null) this.errors.set(key, { text: text = W.rollbackUnknown, revisions });
+        const landed = this.rolledBack(revision);
+        if (landed) { this.errors.delete(key); if (!held) this.actions.note(text); return; }
+        if (landed === null) this.errors.set(key, { text: text = held ? W.rollbackUnknown : [W.rollbackUnknown, text].join(SEP), revisions });
       }
-      if (!landed && this.view && this.view.revision.id !== revision) this.actions.note(text);
+      // A newer state already hides the reason, so it is said once instead, unless that state holds every choice.
+      if (!(held && key !== ROLLBACK_KEY) && this.view && this.view.revision.id !== revision) this.actions.note(text);
     }
   }
 
   /** Whether the write that followed `revision` was a rollback; null when what was read does not say. */
   private rolledBack(revision: string): boolean | null {
-    if (this.store.status("settings") !== "ok") return null;
-    if (this.view?.revision.id === revision) return false;
     const next = this.store.get("settingsHistory", SETTINGS_HISTORY.all)?.revisions.find(({ base }) => base === revision);
-    return next ? Boolean(next.rollback_of) : null;
+    if (next) return Boolean(next.rollback_of);
+    return this.store.status("settings") === "ok" && this.view?.revision.id === revision ? false : null;
   }
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
   private async stale(): Promise<void> { await this.dropQueued(); this.actions.note(W.settingsStale); }
