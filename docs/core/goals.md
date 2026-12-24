@@ -129,7 +129,7 @@ A task passes its repository address on: it stands in the brief, in the Git sett
 - **Refused:** a URL with a password, a user, a query or a fragment.
 - **Allowed:** `git@host:owner/name.git`, `ssh://git@host/owner/name.git` (its user is only a name), a plain `https://` URL, and a plain path, also one with `?` or `#` in a folder's name.
 - **A new task:** `plan` refuses the whole call and says why.
-- **A task saved before:** the core offers its run to no node, and a node refuses it as well, before it makes a checkout or gets the brief. The run ends `unverified`, its `line` tells the person why in one sentence, and it is not offered again. The run of a [hand-back](#a-runs-branch-on-the-persons-mac) is `cancelled` with the same reason, and the branch stays the person's. Plan the task again with a plain address (`replaces`). Files that earlier runs left on a node, such as an old checkout, may still hold the sign-in until the node removes them, so change that password or token.
+- **A task saved before:** the core offers its run to no node, and a node refuses it as well, before it makes a checkout or gets the brief. The run ends `unverified`, its `line` tells the person why in one sentence, and it is not offered again. The run of a [hand-back](#a-runs-branch-on-the-persons-mac) is `cancelled` with the same reason, and the branch stays the person's. Plan the task again with a plain address (`replaces`). Files that earlier runs left on a node, such as an old checkout or one in `kept-work/`, may still hold the sign-in until the node removes them, and the saved task in the core's store keeps it. So change that password or token.
 - **The Forge:** when the address given as `--forge` holds a sign-in itself, code tasks on its repositories are refused too. Give a plain address and sign the core in to Git.
 
 No refusal repeats any part of the address. The rule sees only a URL: a sign-in written into a path or an address without `://` is not found. Git takes `user:token@host/path` for an SSH address, so it cannot sign in that way, but the text still stands in the brief.
@@ -263,11 +263,12 @@ Any other failed run in an open goal is not listed, since the goal's agent takes
 `failure.line` says why the goal waits and is never empty. The first of these that applies is shown:
 
 1. A run lost with its node reads as lost.
-2. A run whose result says `blocked` gives the reason in that result (`stands`).
-3. A rejected run gives its recorded `failure_kind` in the core's words.
-4. An unverified run gives what the core found wrong with its proof, if a proof is why.
-5. The goal's line, and for a goal its agent stopped with nothing failed the reason given for the stop when it has no line.
-6. The recorded failure of the run, or the limit the goal stopped at, in the core's words.
+2. A run whose [repository address](#a-sign-in-in-the-repository-address) was refused says that the address holds a sign-in and that the node is to be signed in to Git instead.
+3. A run whose result says `blocked` gives the reason in that result (`stands`).
+4. A rejected run gives its recorded `failure_kind` in the core's words.
+5. An unverified run gives what the core found wrong with its proof, if a proof is why.
+6. The goal's line, and for a goal its agent stopped with nothing failed the reason given for the stop when it has no line.
+7. The recorded failure of the run, or the limit the goal stopped at, in the core's words.
 
 The progress line of a failed run and a success it claims are never shown as the reason.
 
