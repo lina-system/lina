@@ -733,17 +733,21 @@ async fn only_a_sign_in_the_account_stopped_taking_is_an_alert() {
         "/nonexistent".into(),
         "/nonexistent".into(),
     ));
-    refuse(Some(StatusCode::SERVICE_UNAVAILABLE));
-    for (vault, endpoints, code) in [
+    for (vault_then, endpoints, code) in [
         (&vault, &closed, "network_error"),
         (&vault, &answers, "http_error"),
         (&away, &answers, "vault_error"),
     ] {
-        eq! { pass_at(Some(vault), endpoints).await, Some(code) };
+        refuse(Some(StatusCode::SERVICE_UNAVAILABLE));
+        eq! { pass_at(Some(vault_then), endpoints).await, Some(code) };
         eq! { told().await, (held, vec![]), "{code}" };
+        let notices: i64 =
+            q1! { c, "SELECT count(*) FROM talk.notices WHERE data ->> 'code' = $1", code };
+        eq! { notices, 1, "{code}" };
+        // Only a failure after a good pass is told, so without one the next code would show nothing.
+        refuse(None);
+        eq! { pass_at(Some(&vault), &answers).await, None };
     }
-    refuse(None);
-    eq! { pass_at(Some(&vault), &answers).await, None };
 
     refuse(Some(StatusCode::UNAUTHORIZED));
     eq! { pass_at(Some(&vault), &answers).await, Some("sign_in_refused") };
