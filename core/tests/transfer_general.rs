@@ -20,6 +20,7 @@ use lina_core::goals::{GoalTitle, handoff};
 use server::{OWNER_ADDRESS, owner_args};
 use uuid::Uuid;
 const FINAL: &str = "The date check passed in notes.md. The preference, its evidence and the next step remain open.";
+const HANDOFF: &str = "Accepted handoff data";
 const DATA: [&str; 8] = [
     "Plan the afternoon snack table.",
     "Use the small meeting room instead.",
@@ -84,6 +85,7 @@ enum Case {
     GoalRule,
     RestrictedAfter,
     LimitedAfter,
+    Waiting,
 }
 
 type Active = (goals::RunId, goals::Claim);
@@ -543,6 +545,31 @@ async fn verify_overlap(admin: &Client, goal: Uuid, mode: Case, shown: &Value) {
     );
 }
 
+/// Forgets a shared line from another conversation of alpha's, one that has no engine.
+async fn forget_line(db: &Database, line: i64) {
+    let own = owner(db).await;
+    let (conv, turn) = (Uuid::new_v4(), Uuid::new_v4());
+    own.execute("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'goal', 'x')", &[&conv]).await.unwrap();
+    own.execute("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES ($1, 'alpha', $2, 'running', 'x', 'low')", &[&turn, &conv]).await.unwrap();
+    let order: i64 = own.query_one("INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+        VALUES ('order:' || $1::text, 'agent', 'alpha', $1::text, $1::text, $2, 'user', 'owner', 'owner', 'agent', 'Forget it.', 'x', now()) RETURNING message_id", &[&conv.to_string(), &turn]).await.unwrap().get(0);
+    own.batch_execute(
+        "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+    )
+    .await
+    .unwrap();
+    let outcome: String = own
+        .query_one(
+            "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+            &[&line, &order],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    own.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(outcome, "forgotten");
+}
+
 async fn exercise(name: &str, mode: Case) {
     let db = alpha_db(name);
     db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
@@ -621,6 +648,12 @@ async fn exercise(name: &str, mode: Case) {
         {
             remembered = true;
             return call1("return_scope", "remember", json!({"text":RETURN_SCOPE}));
+        }
+        if mode == Case::Waiting
+            && sys(r).contains(HANDOFF)
+            && r.body["messages"].as_array().unwrap().last().unwrap()["role"] != "tool"
+        {
+            return call1("call_dock", "open", json!({"ref":"line:900000"}));
         }
         if n < DATA.len() * 2 {
             let k = n / 2;
@@ -1320,6 +1353,38 @@ async fn exercise(name: &str, mode: Case) {
             );
         }
     }
+    if mode == Case::Waiting {
+        // The goal waits on an open of a line of another page while the line of one accepted item is forgotten.
+        admin.batch_execute("INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('dock', '*', 'concept', 'Dock', '');
+            INSERT INTO memory.lines (line_id, agent_id, page_slug, at, grade, text) OVERRIDING SYSTEM VALUE
+            VALUES (900000, '*', 'dock', '2026-11-20', 'agent', 'Birch oars hang by the dock.');
+            BEGIN; SELECT FROM memory.lines WHERE line_id = 900000 FOR UPDATE").await.unwrap();
+        let turn = async {
+            let response = client().post(format!("{}/goals/items/{goal}/talk", api(&core)))
+                .header("x-lina-token", TOKEN).header("x-forwarded-for", OWNER_ADDRESS)
+                .json(&json!({"parts":[{"type":"text","text":"Check what we can use."}],"id":Uuid::new_v4()}))
+                .send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            done(&frames(&whole(response).await));
+        };
+        let forgotten = async {
+            common::until("the open waits", async || {
+                q1::<i64>(&db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory.reads%'", &[]).await > 0
+            })
+            .await;
+            forget_line(&db, ids[2]).await;
+            admin.batch_execute("COMMIT").await.unwrap();
+        };
+        tokio::join!(turn, forgotten);
+        let calls = model.requests();
+        let sent: Vec<_> = calls.iter().filter(|r| sys(r).contains(HANDOFF)).collect();
+        let (first, last) = (sys(sent[0]), sent.last().unwrap());
+        let (before, items) = first.split_once(HANDOFF).unwrap();
+        assert!(!before.contains(DATA[2]) && items.contains(DATA[2]));
+        assert!(last.body.to_string().contains("Birch oars"));
+        assert!(!last.body.to_string().contains(DATA[2]), "{}", sys(last));
+        assert!(sys(last).contains(DATA[4]));
+    }
     if let Some(card) = stale_card {
         check_late_card(&s, active.unwrap(), card, &draft).await;
     }
@@ -1709,6 +1774,10 @@ async fn after() {
     exercise("transfer_after", Case::After).await;
 }
 
+#[tokio::test]
+async fn a_forgotten_item_leaves_the_running_goal() {
+    exercise("transfer_waiting", Case::Waiting).await;
+}
 #[tokio::test]
 async fn words() {
     exercise("transfer_words", Case::Words).await;

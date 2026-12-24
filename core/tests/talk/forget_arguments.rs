@@ -293,6 +293,51 @@ async fn a_forget_beside_a_slower_call_of_the_batch_empties_the_call_in_the_next
     has! { &pair(next, "call_dock").1; "Birch oars" };
 }
 
+/// The core checks the call ahead when the forgotten line is in nothing it can compare yet: the result that names it is
+/// not stored. The check of that result must still see the forget.
+#[tokio::test]
+async fn a_forget_seen_at_the_call_ahead_still_counts_for_a_result_stored_after_it() {
+    const KEPT: &str = "Rowan keeps coral whistles in the shed.";
+    let (db, _, _) = start_agents("talk_forget_args_ahead", &["alpha", "beta"], vec![]);
+    let dock = dock(&db).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcalls! {
+                "call_dock" => open {"ref": &dock};
+                "call_keep" => remember {"text": KEPT};
+            },
+            says("Checked."),
+        },
+    );
+    let (result, line) = (owner(&db).await, owner(&db).await);
+    result.batch_execute(HOLD_RESULT).await.unwrap();
+    line.batch_execute(HOLD_DOCK).await.unwrap();
+    let said = "I keep coral whistles in the shed. Keep that and check the dock.";
+    let (mut resp, mut body) = (send(&core, "beta", said).await, String::new());
+    until("the line", || async {
+        let kept = "memory.lines WHERE text = 'Rowan keeps coral whistles in the shed.'";
+        (db_cnt(&db, kept).await > 0).then_some(())
+    })
+    .await;
+    open_waits(&db).await;
+    forget_as(&owner(&db).await, "alpha", LINE, KEPT).await;
+    line.batch_execute("COMMIT").await.unwrap();
+    // The core streams the end of a call after it checked the call's line.
+    read(&mut resp, &mut body, Some("event: tool.completed")).await;
+    until("the result to wait", || async {
+        (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+    })
+    .await;
+    result.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
+    read(&mut resp, &mut body, None).await;
+    done(&frames(&body));
+    let next = &m.requests()[1];
+    has! { &pair(next, "call_dock").1; "Birch oars" };
+    emptied(next, "call_keep");
+    gone_from_calls(&db, next, KEPT).await;
+}
+
 /// The turn stores the remember result while its own forget, in the same batch, is unfinished and holds the lock the
 /// result waits for. The order can say nothing beside the forget, or forget refuses it, so this remember keeps nothing.
 #[tokio::test]
@@ -337,8 +382,8 @@ async fn a_forget_of_the_same_batch_finishes_while_the_remember_result_waits_for
     has! { &pair(next, "call_forget").1; "forgotten" };
 }
 
-/// Something was forgotten since the engine began, so the remember result starts it again. The turn must not wait then
-/// for the row of its conversation: a forget of its own can hold it, and only the turn moves that call on. Here the test
+/// Something was forgotten since the engine began, so the core compares what the turn sends when the remember result
+/// arrives. Nothing the turn sends changed, so it goes on. It must not wait then for the row of its conversation: a forget of its own can hold it, and only the turn moves that call on. Here the test
 /// holds the row, and the other call of the batch shows whether the turn still moves.
 #[tokio::test]
 async fn a_remember_result_after_a_forget_does_not_wait_for_the_conversation() {
