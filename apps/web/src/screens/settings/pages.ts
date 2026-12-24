@@ -4,7 +4,7 @@ import { runnerName } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { usageWords as U } from "../../../../client/src/usage-words";
 import { W } from "../../../../client/src/words";
-import type { Route } from "../../router";
+import { pageParts, type Route } from "../../router";
 import { BellIcon, BotIcon, ChartIcon, CpuIcon, HistoryIcon, LaptopIcon, PlugIcon, ServerIcon, SlidersIcon } from "../../ui/icons";
 
 export const PAGES = { alerts: W.bell, agents: W.agents, accounts: S.accounts, usage: U.page, connections: U.connections, devices: W.machine, history: W.history, advanced: W.advanced };
@@ -20,9 +20,6 @@ export const PAGE_ICON: Readonly<Record<MenuPage, () => JSX.Element>> = {
 };
 const PARENT: Readonly<Record<string, Page>> = { "default-runner": "advanced", runner: "advanced", device: "devices", agent: "agents" };
 const PAGE_TITLE: Readonly<Record<string, string>> = { ...PAGES, "default-runner": W.defaultRunner, agent: W.agentSettings };
-
-// A node's name may hold a slash, so everything after `device/` is the name.
-export const pageParts = (page: string): string[] => (page.startsWith("device/") ? ["device", page.slice("device/".length)] : page.split("/"));
 
 export function settingTitle(page: string, settings?: Settings, names?: ReadonlyMap<string, string>): string {
   const [kind, name, field] = pageParts(page);

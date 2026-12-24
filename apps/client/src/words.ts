@@ -172,7 +172,7 @@ export const W = {
   connected: "연결됨", statusOnly: "상태만 보기", concurrency: "동시 작업",
   fewer: (what: string) => `${what} 줄이기`, moreOf: (what: string) => `${what} 늘리기`,
   repoWork: "저장소 작업", fastMachine: "빠른 머신",
-  quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.round(left)}%`, reset].filter(Boolean).join(SEP),
+  quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.max(1, Math.round(left))}%`, reset].filter(Boolean).join(SEP),
   usedUp: "다 씀", quotaUnknown: "확인 못 함",
   modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`,
   history: "기록", changes: "바꾼 기록",
