@@ -2298,25 +2298,13 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn stopped_unaccepted_preparation_while_full_repolls_immediately() {
-        use axum::{Json, Router, routing::post};
-        let dir = test_support::TempDir::new("stop-unaccepted-repoll");
-        let run = Uuid::new_v4();
-        let claim = Uuid::new_v4();
-        let server = Router::new().route(
-            "/api/lina/node/poll",
-            post(move || async move {
-                Json(serde_json::json!({
-                    "prepare": null,
-                    "protected": "unknown",
-                    "run": null,
-                    "stop": [run],
-                    "notes": [],
-                    "lease": 90.0,
-                }))
-            }),
-        );
+    /// A node that holds `run` and polls `server`.
+    async fn runner(
+        folder: &Path,
+        server: axum::Router,
+        run: Uuid,
+        claim: Uuid,
+    ) -> (Runner, oneshot::Receiver<()>, JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let core = Core::new(
             &format!("http://{}", listener.local_addr().unwrap()),
@@ -2324,14 +2312,14 @@ mod tests {
         )
         .unwrap();
         let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-        let (stop, mut stopped) = oneshot::channel();
+        let (stop, stopped) = oneshot::channel();
         let (notes_tx, _) = mpsc::unbounded_channel();
         let (reported, _) = mpsc::unbounded_channel();
         let (tool_notes, _) = mpsc::unbounded_channel();
-        let mut runner = Runner {
+        let runner = Runner {
             no_room: Arc::default(),
             pressure: pressure::Monitor::default(),
-            folder: dir.path().to_owned(),
+            folder: folder.to_owned(),
             policy: None,
             live: None,
             check: None,
@@ -2367,7 +2355,7 @@ mod tests {
                     notes: notes_tx,
                 },
             )]),
-            exits: outbox::Exits::open(dir.path(), None, None).unwrap(),
+            exits: outbox::Exits::open(folder, None, None).unwrap(),
             batches: Vec::new(),
             full: false,
             drives: HashMap::new(),
@@ -2375,6 +2363,85 @@ mod tests {
             reported,
             notes: tool_notes,
         };
+        (runner, stopped, serving)
+    }
+
+    #[tokio::test]
+    async fn a_node_that_takes_no_run_for_a_while_still_sends_a_report_the_core_takes() {
+        use axum::{Json, Router, routing::post};
+        let dir = test_support::TempDir::new("pause-report");
+        let (run, claim) = (Uuid::new_v4(), Uuid::new_v4());
+        let (sent, mut polls) = mpsc::unbounded_channel();
+        let server = Router::new().route(
+            "/api/lina/node/poll",
+            post(move |Json(poll): Json<serde_json::Value>| async move {
+                sent.send(poll).unwrap();
+                Json(serde_json::json!({
+                    "prepare": null, "protected": "unknown", "run": null, "stop": [], "notes": [], "lease": 90.0,
+                }))
+            }),
+        );
+        let (mut runner, _stopped, serving) = runner(dir.path(), server, run, claim).await;
+        runner.policy = Some(capacity::Policy::default());
+        let measured = |pressure, free: u32| Live {
+            warm: Vec::new(),
+            avail_memory_mib: free.into(),
+            avail_cpus: free.into(),
+            free_gpus: Vec::new(),
+            pressure,
+            build_runs: 0,
+            unrealized_memory_mib: 0,
+            disk_mib: None,
+            cap: None,
+            idle_memory_mib: None,
+        };
+        for cause in ["a full disk", "a cleanup that failed"] {
+            if cause == "a full disk" {
+                let until = std::time::Instant::now() + Duration::from_secs(600);
+                *runner.no_room.lock().unwrap() = Some(until);
+            } else {
+                *runner.no_room.lock().unwrap() = None;
+                let hold = ReclaimingHold { _workspace: None, charge: None, gpu: None, blocks_admission: true };
+                runner.reclaiming_holds.lock().unwrap().insert((Uuid::new_v4(), 1), hold);
+            }
+            for (level, free, told) in [
+                (Pressure::Ok, 8, Pressure::Backpressure),
+                (Pressure::Drain, 0, Pressure::Drain),
+            ] {
+                runner.pressure.measured = Some(measured(level, free));
+                let room = runner.available_room().await;
+                runner.poll_once(room).await;
+                let poll = polls.recv().await.unwrap();
+                let live: Live = serde_json::from_value(poll["live"].clone()).unwrap();
+                assert_eq!(poll["room"], 0);
+                assert_eq!(poll["claims"][0]["run"], serde_json::json!(run), "set-up: no run is held");
+                assert!(live.is_valid(), "the core refuses the poll after {cause}, so the held run loses its lease");
+                assert_eq!(live.pressure, told, "the core is told another level after {cause}");
+            }
+        }
+        serving.abort();
+    }
+
+    #[tokio::test]
+    async fn stopped_unaccepted_preparation_while_full_repolls_immediately() {
+        use axum::{Json, Router, routing::post};
+        let dir = test_support::TempDir::new("stop-unaccepted-repoll");
+        let run = Uuid::new_v4();
+        let claim = Uuid::new_v4();
+        let server = Router::new().route(
+            "/api/lina/node/poll",
+            post(move || async move {
+                Json(serde_json::json!({
+                    "prepare": null,
+                    "protected": "unknown",
+                    "run": null,
+                    "stop": [run],
+                    "notes": [],
+                    "lease": 90.0,
+                }))
+            }),
+        );
+        let (mut runner, mut stopped, serving) = runner(dir.path(), server, run, claim).await;
         let (wait, epoch) = drain_poll(&mut runner).await;
         assert!(runner.held.is_empty());
         assert!(stopped.try_recv().is_ok());
