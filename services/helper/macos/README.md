@@ -81,7 +81,8 @@ Under `operate`, the gate at `cua.sock` refuses input aimed at a window of an ex
 | Sends text or keys with `x` and `y` in the foreground | Refused for the same reason: they click that point first. Without a point they work in the foreground. |
 | `run_steps` (old name `run_actions`) | Every step is checked by the rules above before the first one runs. One step that is refused, or that the gate does not understand, refuses the whole call. A step counts as aimed only at the target it names itself or at the `pid` or `window_id` of the batch, never at that of an earlier step. So put the `pid` on the batch when steps have only an `element_token`, or a `role` or `name`. |
 | `run_script`, `replay_trajectory`, and a `page` action that runs code or changes a browser setting | Always refused. |
-| `clipboard_write`, `launch_app`, `browser_prepare` without a target | Not checked by these rules: they put no input into a window. `launch_app` is checked by its `bundle_id`. |
+| `browser_prepare` with a `strategy` | Attaches to a browser that runs, so it must name its `pid` or `window_id`. |
+| `clipboard_write`, `launch_app`, `browser_prepare` without a target or `strategy` | Not checked by these rules: they put no input into a window. `launch_app` is checked by its `bundle_id`. |
 
 Such a refusal has `exit_code` 77 and an `error` that starts with `hands.excluded_app`. The audit log gets one entry with the tool, the reason and at most `pid` and `window_id`. A request that repeats a JSON key or writes an id as `1.0`, and the stream methods `packed_mcp_stream` and `mcp_envelope_stream`, are refused without an exit code. `args` of `session_begin` are dropped.
 

@@ -98,8 +98,10 @@ struct CuaTargetGuard: Sendable {
         case "browser_pointer" where args["action"] == .string("drag") && args["input_route"] != .string("dom_event"):
             throw CuaTargetRefusal.browserDrag
         case "clipboard_write", "launch_app": return // They put no input into a window.
-        // Starts a browser of the driver's own.
-        case "browser_prepare" where !["pid", "window_id", "target"].contains(where: { Self.has(args, $0) }): return
+        case "browser_prepare" where !["pid", "window_id", "target"].contains(where: { Self.has(args, $0) }):
+            // Without a strategy it starts a browser of the driver's own. A strategy attaches to a browser that runs, so it must name it.
+            guard !Self.has(args, "strategy") else { throw CuaTargetRefusal.unknownTarget }
+            return
         case "run_script", "replay_trajectory": throw CuaTargetRefusal.freeCode
         case "page" where !Self.pageActions.contains(args["action"]?.string ?? ""): throw CuaTargetRefusal.freeCode
         default: break

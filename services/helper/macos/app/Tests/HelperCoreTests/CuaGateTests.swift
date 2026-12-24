@@ -949,4 +949,14 @@ final class CuaGateTests: XCTestCase {
                               #""name":"Editor""#, #""future_field":1"#].map { call("launch_app", "{\"bundle_id\":\"com.example.editor\",\($0)}") },
                              "launch_app takes only")
     }
+
+    func testBrowserPrepareNamesTheBrowserItAttachesTo() throws {
+        for strategy in [#"{"kind":"existing_profile"}"#, #""existing_profile""#, #"{"kind":"future"}"#] {
+            try assertAllRefused([call("browser_prepare", "{\"strategy\":\(strategy)}"),
+                                  call("browser_prepare", "{\"strategy\":\(strategy),\"allow_launch\":true,\"profile\":{\"mode\":\"isolated_new\"}}")],
+                                 "could not be determined", exitCode: .number(77))
+        }
+        try assertAllRefused([call("browser_prepare", #"{"strategy":{"kind":"existing_profile"},"pid":500,"window_id":61}"#)],
+                             "is excluded from screen control", exitCode: .number(77))
+    }
 }
