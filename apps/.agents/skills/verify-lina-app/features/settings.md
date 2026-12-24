@@ -16,6 +16,8 @@ On a wide window Settings keeps `설정 메뉴` at the left, with `설정 검색
 
 Settings opens one page at a time. On a phone, Back before the title returns to the parent page. A wide window shows it, with the path over the page, only on a page under another one, such as a device or `기본 모델`. `알림` holds the push switch. The push switch is always drawn. Where it cannot be turned on it is disabled, with the reason in one short line. On `모델` the goal and subagent rows allow an owner device to choose a model and effort, and one `저장` under them sends every change. The embedding row has no control. Usage shows totals and agent rows for three periods. Connections show only names and status. On `기록`, `한 단계 되돌리기` asks in a dialog on a wide window and in its own row on a phone, and names each value that would go back. `취소` or Escape leaves the settings as they are. `기본 모델` and a runner's `모델` are radio cards. A runner that is off cannot become the default. A device that is not in the list shows `찾을 수 없음` with `다시 시도` and `기기 목록`. On a read-only device a lock marks each index row whose page has controls it may not use, which is every page but `알림` and `사용량`. The page still opens, with its sign-in form and `노드 추가` off. A runner that could not be switched off names the default model as the reason only when the core does. An offline device says `새 작업을 받지 못함`, above its settings on a phone. When an edited field of an agent changed elsewhere, the first `저장` names the saved value and only a second one replaces it. On `고급` each assignment rule has `삭제`, every rule but the first has `위로`, and a new rule is added on the same page.
 
+The app supports a core of its own release, whatever build of it runs. With a core of an older release a banner under the head of every screen, in the full app and the work-only build, shows `코어 업데이트 필요`, and with a newer one `앱 업데이트 필요`. On a phone, a page that opens over a screen, such as an agent's page or the post composer, covers the banner until the page closes. A core whose version is not read yet or is no LINA version shows neither.
+
 ## Sub-features
 
 - `find` checks a synonym, the path and scope of a result, the empty result and Escape.
@@ -24,6 +26,7 @@ Settings opens one page at a time. On a phone, Back before the title returns to 
 - `models` checks the gateway, choices and read-only embedding name.
 - `thinking` checks that the runner keeps its model when thinking is set to none or maximum.
 - `usage` checks totals and the connections group.
+- `core-version` checks the notice that names which side to update.
 
 ## How to get to it (user POV)
 
@@ -39,6 +42,7 @@ Preconditions: disposable synthetic instance, full app.
 - **Find.** On `설정` type `커넥터` into `설정 검색`. Check that a result opens `#/settings/connections` and reads its path. Type a word nothing matches and check `settings-none`. Press Escape and check that the field is empty and the page is still `설정`.
 - **Models and usage.** Open `모델`, `사용량` and `연결` in turn, from the menu on a wide window and with Back to `설정` between pages on a phone. Check the goal choices, read-only embedding name, totals and connections at both widths.
 - **Thinking.** Open `#/settings/runner/claude/effort`. Choose `없음`, then `최대`. Check each choice stays selected. Use Back before the title to return to the runner and check that it shows `model-a` and `최대`.
+- **Core version.** Add `&core=0.0.1-alpha.1.1` to the query and open `#/settings/advanced`: `코어 업데이트 필요` shows. With `&core=0.99.0`, `앱 업데이트 필요` shows. With a nightly of the app's own release, or `&core=unknown`, neither shows.
 
 ## Gotchas
 

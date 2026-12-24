@@ -144,6 +144,7 @@ function content(route) {
     case 'scenario':
       return id === 'studio' ? studio() : scenarios(id)
     case 'talk': {
+      if (sub === 'monitor') return monitorPage(id)
       const pick = route.pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
       return pick ? `<div class="page">${references(pick)}</div>` : sub ? runChat(runs[sub]) : conversation()
     }
@@ -163,7 +164,7 @@ function screen(route) {
     page = route.page
     const list = page === 'home'
     const title = list ? '목표' : '연결 보기'
-    return `<section class="workspace"><header>${list ? phoneMenu() : btn('back', icon('back'), 'square', '뒤로')}<h1 class="grow">${title}</h1></header><main><div class="${list ? 'phone-goals' : 'phone-links'}">${list ? goalSidebar.tree() : goalSidebar.connections(route.id)}</div></main></section>`
+    return `<section class="workspace"><header>${list ? phoneMenu() : btn('back', icon('back'), 'square', '뒤로')}<h1 class="grow">${title}</h1></header>${coreNotice}<main><div class="${list ? 'phone-goals' : 'phone-links'}">${list ? goalSidebar.tree() : goalSidebar.connections(route.id)}</div></main></section>`
   }
   if (route.page === 'goal') {
     page = 'goal'
@@ -180,13 +181,13 @@ function screen(route) {
         : sub === 'share'
           ? '공유'
           : p === 'talk'
-          ? { assign: '목표 지정', attach: '파일 추가' }[talkPick] || names[id]
+          ? { assign: '목표 지정', attach: '파일 추가', monitor: '반복 작업' }[talkPick || sub] || names[id]
           : id === 'studio'
             ? '스튜디오'
             : large
               ? labels[p]
               : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p] || labels[p]
-  const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick ? composer(route) : ''
+  const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick && sub !== 'monitor' ? composer(route) : ''
   // Only the M4 menu is a root of its own; otherwise the phone menu is a page under home.
   const root = p === 'menu' && m4,
     showBack = mobile.matches || (!large && p !== 'talk') || sub || pick
@@ -195,7 +196,7 @@ function screen(route) {
     return (m4 ? `<aside>${menu()}</aside>` : '') + `<section class="workspace set-workspace">${content(route)}</section>`
   return (
     (m4 && !mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
-    `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
+    `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}${coreNotice}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
   )
 }
 function copyLink(key) {

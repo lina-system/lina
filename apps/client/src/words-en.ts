@@ -47,7 +47,7 @@ export const en: WordFile = {
     mcpLogin: "Sign in to a service", mcpDefault: "Default account", mcpRoute: "Server name", mcpAccount: "Account", callback: "Callback URL", openLogin: "Sign in in the browser", badCallback: "Wrong callback URL", nextLogin: "Sign in another way", loggedIn: "Signed in", signOutMcp: "Sign out", finishLogin: "Finish sign-in",
     appToken: "App token", appTokenUnkept: "This browser cannot keep it", appTokenRefused: "Token refused",
     lensNoToken: "No app token", lensTokenRefused: "App token refused", lensNoAgent: "No agent", enter: "Enter",
-    thisDevice: "This device", versionGroup: "Version", appVersion: "App", coreVersion: "Core", forgetDevice: "Forget on this device",
+    thisDevice: "This device", versionGroup: "Version", appVersion: "App", coreVersion: "Core", updateNeeded: { app: "App update needed", core: "Core update needed" }, forgetDevice: "Forget on this device",
     due: "Due date", done: "Done", notDone: "Not done", agents: "Agents", goals: "Goals", sidebar: "Menu", wordmark: "LINA", workOnlyName: "LINA Work",
     activity: "Activity", search: "Search", searchNone: "No results", searchClear: "Clear search", panel: "Panel", resize: "Resize", sheetTaller: "Full height", sheetShorter: "Half height", back: "Back", ask: "Question",
     dueOverdue: "Overdue", dueToday: "Today", dueWeek: "This week", agentGoals: "Goals", why: "Why", follows: "Follows", decided: "Decision",
