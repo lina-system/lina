@@ -90,7 +90,7 @@ const common = {
     back()
   },
   unassign: () => oneShotGoals.delete(composerKey()),
-  unreply: () => replyTargets.delete(replyKey()),
+  unreply: () => replyTargets.delete(conversationKey()),
   cite: () => composerAttachments().push('“' + agents[agent][2] + '”'),
   detach: (i) => composerAttachments().splice(i, 1),
   wait: () => (pinned = !pinned),
@@ -358,7 +358,7 @@ document.addEventListener('click', (e) => {
   if (k === 'dismiss') return
   if (k === 'note') return $('#note' + i).focus()
   if (k === 'replyTo') {
-    replyTargets.set(replyKey(), e.target.closest('.turn').querySelector('p').textContent.split('\n')[0])
+    replyTargets.set(conversationKey(), e.target.closest('.turn').querySelector('p').textContent.split('\n')[0])
     refresh()
     return host.querySelector('textarea').focus({ preventScroll: true })
   }
