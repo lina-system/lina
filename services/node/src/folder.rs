@@ -1351,6 +1351,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_look_at_the_checkout_does_not_rest_on_its_index() {
+        changes_are_seen_whatever_the_index_says("").await;
+    }
+
+    #[tokio::test]
+    async fn a_look_at_a_submodule_does_not_rest_on_its_index() {
+        changes_are_seen_whatever_the_index_says("part").await;
+    }
+
+    async fn changes_are_seen_whatever_the_index_says(changed: &str) {
+        let mut missed = Vec::new();
+        for claim in ["none", "assumed", "skipped", "later"] {
+            let temp = TempDir::new("index-claims");
+            let root = temp.path();
+            let (origin, part) = (root.join("origin"), root.join("origin/part"));
+            for (dir, all) in [(&part, &["a.md"][..]), (&origin, &["a.md", "part"])] {
+                write(&dir.join("a.md"), "one\n");
+                git_at(dir, &["init", "-q", "-b", "main"]);
+                git_at(dir, &[&["add"][..], all].concat());
+                git_at(dir, &["commit", "-qm", "one"]);
+            }
+            let given: Given = serde_json::from_value(serde_json::json!({
+                "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+            }))
+            .unwrap();
+            let folder = Folder::open(&root.join("node"), given.task).unwrap();
+            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            git_at(&folder.work, &["clone", "-q", part.to_str().unwrap(), "part"]);
+            assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "{claim}: clean before the change");
+            let dir = folder.work.join(changed);
+            match claim {
+                "assumed" => drop(git_at(&dir, &["update-index", "--assume-unchanged", "a.md"])),
+                "skipped" => drop(git_at(&dir, &["update-index", "--skip-worktree", "a.md"])),
+                _ => {}
+            }
+            if claim == "later" {
+                change_in_the_second_of_the_index(&dir, "a.md");
+                let index = File::options().write(true).open(dir.join(".git/index")).unwrap();
+                index.set_modified(std::time::SystemTime::now()).unwrap();
+            } else {
+                write(&dir.join("a.md"), "one, and more\n");
+            }
+            if checkout.clean_at_push(&folder.log).await.unwrap() { missed.push(claim); }
+        }
+        assert!(missed.is_empty(), "unsaved work in {changed:?} is taken for clean: {missed:?}");
+    }
+
+    #[tokio::test]
     async fn relative_checkout_and_index_formats() {
         let temp = TempDir::new("rel");
         let abs = fs::canonicalize(temp.path()).unwrap();
