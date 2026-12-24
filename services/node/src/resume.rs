@@ -119,12 +119,18 @@ async fn restore_large(
 ) -> Result<(), Failure> {
     let bad = Failure::LargeFileMismatch;
     let cache = &folder.shared()[1];
-    let (work, at) = folder.opened_work().map_err(|_| bad)?;
+    let work = folder.opened_work().map_err(|_| bad)?;
     for (name, text) in &pair.large {
         let pointer = Pointer::parse(text.as_bytes()).ok_or(bad)?;
         let path = Path::new(name);
         let target = cache.join(pointer.sha256.to_string());
-        if continued && fs::read_link(at.join(path)).map_err(|_| bad)? != target {
+        if continued
+            && work
+                .path()
+                .and_then(|at| fs::read_link(at.join(path)))
+                .map_err(|_| bad)?
+                != target
+        {
             return Err(bad);
         }
         crate::fetch::restore_cache(cache.parent().ok_or(bad)?, pointer, disk)
@@ -149,7 +155,8 @@ fn files(
     budget: &mut usize,
     large: &mut BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, SavedFile>, Failure> {
-    let (_work, at) = folder.opened_work().map_err(|_| Failure::Workspace)?;
+    let work = folder.opened_work().map_err(|_| Failure::Workspace)?;
+    let at = work.path().map_err(|_| Failure::Workspace)?;
     let mut names = BTreeSet::new();
     inventory(&at, Path::new(""), &mut names)?;
     for name in &names {
@@ -181,15 +188,14 @@ fn files(
 }
 
 fn journal(folder: &Folder, given: &Given, budget: &mut usize) -> Result<String, Failure> {
-    let here = folder.here().map_err(|_| Failure::Journal)?;
-    let dir = here.join(given.run.to_string());
-    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+    let dir = folder.task().folder(given.run.to_string());
+    let dir = dir.ok().flatten().ok_or(Failure::MissingJournal)?;
+    if !dir.kind("session.jsonl").is_ok_and(|kind| kind.is_some()) {
         return Err(Failure::MissingJournal);
     }
-    if !dir.join("session.jsonl").exists() {
-        return Err(Failure::MissingJournal);
-    }
-    let (bytes, _) = read(&dir, "session.jsonl", budget, given).map_err(|_| Failure::Journal)?;
+    let file = dir.regular("session.jsonl").ok().flatten();
+    let (bytes, _) =
+        read_file(file.ok_or(Failure::Journal)?, budget, given).map_err(|_| Failure::Journal)?;
     String::from_utf8(bytes).map_err(|_| Failure::Journal)
 }
 
@@ -211,9 +217,7 @@ fn local_dir(folder: &Folder, given: &Given, account_tmp: Option<&Path>) -> Resu
     let run = given.run.to_string();
     let home = match account_tmp {
         Some(tmp) => Dir::open(tmp, "engine"),
-        None => folder
-            .here()
-            .and_then(|here| Dir::open(&here, Path::new(&run).join("home"))),
+        None => folder.task().at(Path::new(&run).join("home")),
     };
     home.and_then(|dir| dir.at(Path::new("sessions").join(run).join("local")))
         .map_err(|_| Failure::SessionFiles)
@@ -341,7 +345,7 @@ fn materialize(
     {
         return Err(Failure::Workspace);
     }
-    let (root, _) = folder.opened_work().map_err(|_| Failure::Workspace)?;
+    let root = folder.opened_work().map_err(|_| Failure::Workspace)?;
     let mut obsolete = BTreeSet::new();
     for name in &pair.deleted {
         if !existing.contains(name) {
@@ -375,8 +379,8 @@ fn materialize(
             .map_err(|_| Failure::Workspace)?;
     }
     let dir = folder
-        .here()
-        .and_then(|here| Dir::open(&here, pair.run.to_string()))
+        .task()
+        .sub(pair.run.to_string())
         .map_err(|_| Failure::Journal)?;
     dir.sub("home").map_err(|_| Failure::Workspace)?;
     dir.write_with(
@@ -406,8 +410,12 @@ pub(super) async fn prepare(
             Ok(())
         };
     };
-    let (_work, at) = folder.opened_work().map_err(|_| Failure::Workspace)?;
-    inventory(&at, Path::new(""), before)?;
+    let work = folder.opened_work().map_err(|_| Failure::Workspace)?;
+    inventory(
+        &work.path().map_err(|_| Failure::Workspace)?,
+        Path::new(""),
+        before,
+    )?;
     let Some(save) = restore else { return Ok(()) };
     let revision = revision.ok_or(Failure::Confirmation)?;
     save.check(given.run).map_err(|_| Failure::Snapshot)?;

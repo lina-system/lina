@@ -133,8 +133,9 @@ pub fn render(
     }
     if checkout.is_some() {
         // Exclude rendered names individually so repo-owned `lina-*` skills remain visible to git.
+        let opened = Dir::open(work, "")?;
         for name in &names {
-            folder::exclude(work, &format!("/{relative}/{name}/"))?;
+            folder::exclude(&opened, &format!("/{relative}/{name}/"))?;
         }
     }
     Ok(format!(

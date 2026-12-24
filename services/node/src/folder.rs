@@ -214,12 +214,13 @@ impl Dir {
     }
 
     /// A path to this folder wherever it was moved since, for code that takes a path. It holds as long as this is open.
+    /// On macOS it is only the path of the moment, so ask for it right before its use, never before an await.
     #[cfg(target_os = "linux")]
     pub fn path(&self) -> io::Result<PathBuf> {
         Ok(format!("/proc/self/fd/{}", self.0.as_raw_fd()).into())
     }
 
-    /// The path this folder has now. A folder moved after this call is missed.
+    /// The path this folder has now. It misses a later move, so ask for it right before its use, never before an await.
     #[cfg(target_os = "macos")]
     pub fn path(&self) -> io::Result<PathBuf> {
         Ok(OsStr::from_bytes(at::getpath(&self.0)?.as_bytes()).into())
@@ -315,6 +316,24 @@ impl Dir {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// What is at `name` itself, or `None` when nothing is.
+    pub fn kind(&self, name: impl AsRef<OsStr>) -> io::Result<Option<at::FileType>> {
+        match at::statat(&self.0, name.as_ref(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(found) => Ok(Some(at::FileType::from_raw_mode(found.st_mode))),
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether `name` is the folder `opened`, not another one or a link.
+    fn holds(&self, name: &str, opened: &Self) -> io::Result<bool> {
+        let (here, opened) = (
+            at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?,
+            at::fstat(&opened.0)?,
+        );
+        Ok((here.st_dev, here.st_ino) == (opened.st_dev, opened.st_ino))
     }
 
     pub fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
@@ -424,14 +443,18 @@ pub fn note(mut log: &File, line: impl Display) {
     let _ = writeln!(log, "lina-node: {line}");
 }
 
-/// The work folder in the opened folder of a task, and the path that names it as long as it is open. An error when
-/// anything else, such as a link, is there.
-fn work_in(task: &Dir) -> io::Result<(Dir, PathBuf)> {
-    let work = task
-        .folder("work")?
-        .ok_or_else(|| io::Error::other("work/ is no folder of the task"))?;
-    let at = work.path()?;
-    Ok((work, at))
+/// The work folder in the opened folder of a task. An error when anything else, such as a link, is there.
+fn work_in(task: &Dir) -> io::Result<Dir> {
+    task.folder("work")?
+        .ok_or_else(|| io::Error::other("work/ is no folder of the task"))
+}
+
+/// The number of a branch of `task`: 0 for `lina/<task>`, and `n` for `lina/<task>-<n>`.
+fn branch_number(task: Uuid, branch: &str) -> Option<u32> {
+    match branch.strip_prefix(&format!("lina/{task}"))? {
+        "" => Some(0),
+        rest => rest.strip_prefix('-')?.parse().ok(),
+    }
 }
 
 /// Git in a folder of the node's own. A worker's checkout is no [`Seal`], so git cannot be started in one.
@@ -615,8 +638,8 @@ fn parse_object_header(header: &[u8]) -> Option<(u64, String)> {
     Some((size, file))
 }
 
-pub(crate) fn exclude(work: &Path, line: &str) -> io::Result<()> {
-    let info = Dir::open(work, ".git/info")?;
+pub(crate) fn exclude(work: &Dir, line: &str) -> io::Result<()> {
+    let info = work.at(".git/info")?;
     let mut text = info.read("exclude")?.unwrap_or_default();
     if text.split(|&b| b == b'\n').any(|k| k == line.as_bytes()) {
         return Ok(());
@@ -750,19 +773,19 @@ impl Folder {
         ]
     }
 
-    /// The path that names the task's folder as it was opened, for code that takes a path.
-    pub fn here(&self) -> io::Result<PathBuf> {
-        self.in_use.path()
+    /// The task's folder, as it was opened.
+    pub fn task(&self) -> &Dir {
+        &self.in_use
     }
 
     /// See [`work_in`].
-    pub fn opened_work(&self) -> io::Result<(Dir, PathBuf)> {
+    pub fn opened_work(&self) -> io::Result<Dir> {
         work_in(&self.in_use)
     }
 
     /// The folder [`KEPT`], made when it is not there. A link in its place loses its name, as one at `work` does.
     pub fn kept(&self) -> io::Result<Dir> {
-        if self.here()?.join(KEPT).is_symlink() {
+        if self.in_use.kind(KEPT)? == Some(at::FileType::Symlink) {
             self.in_use.unlink(KEPT)?;
         }
         self.in_use
@@ -779,17 +802,35 @@ impl Folder {
             })
     }
 
-    /// Moves the work folder, which can hold unsaved work, out of the way of a new clone, and says where to. When that
-    /// fails it stays where it is.
-    fn set_aside(&self) -> io::Result<PathBuf> {
-        let name = Uuid::new_v4().to_string();
-        at::renameat(&self.in_use.0, "work", &self.kept()?.0, &name)
+    /// Moves the work folder `old`, which can hold unsaved work, out of the way of a new clone. When that fails it stays
+    /// where it is. The log says `why`, and where the folder is now.
+    fn set_aside(&self, old: &Dir, why: &str) -> io::Result<()> {
+        let (kept, name) = (self.kept()?, Uuid::new_v4().to_string());
+        at::renameat(&self.in_use.0, "work", &kept.0, &name)
             .map_err(|e| step("setting the old work folder aside", e.into()))?;
-        Ok(Path::new(KEPT).join(name))
+        let at = Path::new(KEPT).join(&name);
+        let at = at.display();
+        // A tool on the host can put something else at `work` at any time.
+        if kept.holds(&name, old).unwrap_or(false) {
+            note(
+                &self.log,
+                format_args!(
+                    "{why}; the run starts from a new clone, and the old work folder is {at} in the task's folder"
+                ),
+            );
+        } else {
+            note(
+                &self.log,
+                format_args!(
+                    "{why}; the run starts from a new clone. Something else stood at work/ and is now {at} in the task's folder. The old work folder, with any unsaved files, was moved by something else, and the node does not know where to"
+                ),
+            );
+        }
+        Ok(())
     }
 
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
-        if self.here()?.join("work").is_symlink() {
+        if self.in_use.kind("work")? == Some(at::FileType::Symlink) {
             note(
                 &self.log,
                 "the work folder was a link; the link is removed and the run starts in a new folder",
@@ -823,31 +864,34 @@ impl Folder {
                     );
                     self.in_use.remove("work")?;
                     continued = false;
-                } else if continued && !checkout.on_branch()? {
-                    note(
-                        &self.log,
-                        "the folder holds another branch of the task, the one before the person took it over; the run starts from a new clone",
-                    );
-                    self.in_use.remove("work")?;
+                } else if let Some(old) = &old
+                    && !checkout.on_branch()?
+                {
+                    if checkout.on_earlier_branch(given.task)? {
+                        note(
+                            &self.log,
+                            "the folder holds another branch of the task, the one before the person took it over; the run starts from a new clone",
+                        );
+                        self.in_use.remove("work")?;
+                    } else {
+                        // A run was stopped during a rebase, or its worker went to a branch of its own.
+                        self.set_aside(old, "the folder is on no branch of the task")?;
+                    }
                     continued = false;
                 } else if let Some(old) = &old
                     && given.pinned.is_none()
                     && !checkout.follows(old, &self.log).await?
                 {
-                    let kept = self.set_aside()?;
-                    note(
-                        &self.log,
-                        format_args!(
-                            "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone, and the old work folder is {} in the task's folder",
-                            kept.display()
-                        ),
-                    );
+                    self.set_aside(
+                        old,
+                        "origin's branch of the task moved where this folder cannot follow",
+                    )?;
                     continued = false;
                 }
                 if !continued {
                     let new = Seal::for_clone(&self.node, given.task)?;
-                    let dev = |path: &Path| fs::metadata(path).map(|found| found.dev());
-                    let elsewhere = dev(new.dir())? != dev(&self.here()?)?;
+                    let elsewhere =
+                        fs::metadata(new.dir())?.dev() != self.in_use.file()?.metadata()?.dev();
                     let made = checkout.make(&new, given, &self.log);
                     if elsewhere {
                         while_room(|| disk::free(new.dir()), made).await?;
@@ -864,7 +908,7 @@ impl Folder {
                     .await
                     .map_err(io::Error::other)??;
                 }
-                let (_work, at) = self.opened_work()?;
+                let work = self.opened_work()?;
                 if let Some(pin) = &given.pinned {
                     let base = pin
                         .checkout
@@ -875,7 +919,7 @@ impl Folder {
                         return Err(SetUp::Git("different checkout".into()));
                     }
                     if head != base {
-                        let seal = Seal::of(&self.node, &at)?;
+                        let seal = Seal::of(&self.node, &work.path()?)?;
                         git(
                             &seal,
                             &self.log,
@@ -885,15 +929,16 @@ impl Folder {
                         .await?;
                     }
                 }
-                exclude(&at, "/large/")?;
+                exclude(&work, "/large/")?;
                 Some(checkout)
             }
         };
         Ok((continued, checkout))
     }
     pub fn revision(&self) -> Result<String, SetUp> {
-        let (_work, at) = self.opened_work()?;
-        seal::sha(&at.join(".git"), "HEAD").ok_or_else(|| SetUp::Git("reading HEAD".into()))
+        let work = self.opened_work()?;
+        seal::sha(&work.path()?.join(".git"), "HEAD")
+            .ok_or_else(|| SetUp::Git("reading HEAD".into()))
     }
     pub async fn prepare(
         &self,
@@ -906,13 +951,13 @@ impl Folder {
     ) -> Result<Prepared, SetUp> {
         // A resumed engine session replays the receipt of the step that wrote RESULT.md and need not write it
         // again, so only a new run starts without one.
-        let (_work, at) = self.opened_work()?;
+        let work = self.opened_work()?;
         let resumed = continued && given.engine.as_ref().is_some_and(|engine| engine.resume);
         if !resumed {
-            let _ = disk::present(fs::remove_file(at.join("RESULT.md")))?;
+            let _ = disk::present(work.unlink("RESULT.md"))?;
         }
         let node = checkout.is_some().then_some(self.node.as_path());
-        write_after(&at, &given.after, node, &self.log)?;
+        write_after(&work.path()?, &given.after, node, &self.log)?;
         let mut brief = given
             .worker
             .as_ref()
@@ -922,7 +967,7 @@ impl Folder {
             if given.worker.is_none()
                 && let Some(skills) = &given.skills
             {
-                brief.push_str(&skills::render(&at, tool, skills, node)?);
+                brief.push_str(&skills::render(&work.path()?, tool, skills, node)?);
             }
             brief.push_str(&secrets::brief_note(&given.secrets));
             brief.push_str(&fetch::brief_note(
@@ -935,9 +980,7 @@ impl Folder {
             brief.push_str(&answers.brief_note());
         }
         if let Some(checkout) = &mut checkout {
-            checkout.excludes = Dir::open(&at, ".git/info")?
-                .read("exclude")?
-                .unwrap_or_default();
+            checkout.excludes = work.at(".git/info")?.read("exclude")?.unwrap_or_default();
         }
         if self.in_use.folder("brief.md")?.is_some() {
             self.in_use.remove("brief.md")?;
@@ -979,9 +1022,19 @@ async fn while_room(
 impl Checkout {
     /// An error when it cannot be told, so that no caller takes that for another branch and removes the folder.
     fn on_branch(&self) -> Result<bool, SetUp> {
-        let (_work, at) = work_in(&self.task)?;
-        seal::on_branch(&at.join(".git"), &self.branch)
+        let work = work_in(&self.task)?;
+        seal::on_branch(&work.path()?.join(".git"), &self.branch)
             .ok_or_else(|| SetUp::Git("reading the branch of the checkout".into()))
+    }
+
+    /// Whether the checkout stands on the task's branch from before a person took the task over. The core counts these
+    /// branches up. Any other branch, and no branch at all, can hold work that is nowhere else.
+    fn on_earlier_branch(&self, task: Uuid) -> io::Result<bool> {
+        let head = seal::head_branch(&work_in(&self.task)?.path()?.join(".git"));
+        let earlier = head.and_then(|head| branch_number(task, &head));
+        Ok(earlier.is_some_and(|earlier| {
+            branch_number(task, &self.branch).is_some_and(|now| earlier < now)
+        }))
     }
 
     async fn make(&self, into: &Seal, given: &Given, log: &File) -> Result<(), SetUp> {
@@ -1027,18 +1080,17 @@ impl Checkout {
 
     /// Brings the checkout `work` to origin's branch. No when git refuses, or stopped halfway.
     async fn follows(&self, work: &Dir, log: &File) -> Result<bool, SetUp> {
-        let at = work.path()?;
-        let seal = sealed(&self.node, &at, &self.repo, log).await?;
+        let seal = sealed(&self.node, &work.path()?, &self.repo, log).await?;
         git(&seal, log, "fetch", &["origin"]).await?;
         let remote = format!("refs/remotes/origin/{}", self.branch);
-        seal.land_fetch(&at)
+        seal.land_fetch(work)
             .map_err(|e| step("landing the fetch", e))?;
         if seal::sha(&seal.git_dir(), &remote).is_none() {
             return Ok(true);
         }
-        let filters = required_filters(&seal).await?;
+        heed_filters(&seal, log).await?;
         // Git opens the `.gitattributes` files of the work tree, and one that is a pipe holds it for good.
-        match time::timeout(PUSH_LIMIT, merge_into(&seal, work, log, &filters, &remote)).await {
+        match time::timeout(PUSH_LIMIT, merge_into(&seal, work, log, &remote)).await {
             Ok(Ok(())) => {}
             Ok(Err(SetUp::Git(_))) => return Ok(false),
             // Git did not start, for example because its write limit could not be set.
@@ -1048,7 +1100,7 @@ impl Checkout {
                 return Ok(false);
             }
         }
-        seal.land_branch(&at)
+        seal.land_branch(work)
             .map_err(|e| step("landing the merge", e))?;
         Ok(true)
     }
@@ -1061,7 +1113,8 @@ impl Checkout {
         may: impl AsyncFnOnce(&str) -> bool,
     ) -> Option<Leak> {
         // Opened anew for each push: a tool may put a folder of its own here, but a link is not followed.
-        let (_work, at) = work_in(&self.task).map_err(|e| note(log, e)).ok()?;
+        let work = work_in(&self.task).map_err(|e| note(log, e)).ok()?;
+        let at = work.path().map_err(|e| note(log, e)).ok()?;
         let seal = sealed(&self.node, &at, &self.repo, log)
             .await
             .map_err(|e| note(log, e))
@@ -1101,7 +1154,7 @@ impl Checkout {
             note(log, e);
             return None;
         }
-        if let Err(e) = seal.land_ref(&at, &format!("refs/remotes/origin/{}", self.branch)) {
+        if let Err(e) = seal.land_ref(&work, &format!("refs/remotes/origin/{}", self.branch)) {
             note(log, e);
         }
         None
@@ -1128,9 +1181,9 @@ impl Checkout {
     }
 
     pub fn pushed(&self) -> Option<String> {
-        let (_work, at) = work_in(&self.task).ok()?;
+        let work = work_in(&self.task).ok()?;
         seal::sha(
-            &at.join(".git"),
+            &work.path().ok()?.join(".git"),
             &format!("refs/remotes/origin/{}", self.branch),
         )
     }
@@ -1372,41 +1425,54 @@ fn submodule_git(root: &Dir, at: &Path, folder: &Dir) -> io::Result<Option<Dir>>
     root.below(path)
 }
 
-/// Settings that make git stop when a filter program the person set up for it fails. Without them git leaves the file as
+/// Makes git stop, in this seal, when a filter program the person set up for it fails. Otherwise git leaves the file as
 /// the repository holds it and says that all is well.
-async fn required_filters(seal: &Seal) -> Result<Vec<OsString>, SetUp> {
+async fn heed_filters(seal: &Seal, log: &File) -> Result<(), SetUp> {
     let set = git_bytes(command(seal).args(["config", "--list", "-z"]))
         .await
         .ok_or_else(|| SetUp::Git("config".into()))?;
-    let mut programs = BTreeMap::new();
+    let mut programs: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     for entry in set.split(|byte| *byte == 0) {
-        let end = entry.iter().position(|byte| *byte == b'\n');
-        let (key, value) = entry.split_at(end.unwrap_or(entry.len()));
-        // A filter without a program that writes files is left alone: git would fail for want of one.
-        if let Some(key) = key.strip_prefix(b"filter.")
-            && let Some(name) = [&b".smudge"[..], b".process"]
-                .iter()
-                .find_map(|end| key.strip_suffix(*end))
+        if !entry.starts_with(b"filter.") {
+            continue;
+        }
+        let entry = str::from_utf8(entry)
+            .map_err(|_| io::Error::other("the settings of a git filter are not UTF-8"))?;
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        if let Some((name, way)) = key
+            .strip_prefix("filter.")
+            .and_then(|key| key.rsplit_once('.'))
         {
-            programs.insert((name, key), value.len() > 1);
+            let ways = programs.entry(name.to_owned()).or_default();
+            // The last value counts, and an empty one switches the program off.
+            if value.is_empty() {
+                ways.remove(way)
+            } else {
+                ways.insert(way)
+            };
         }
     }
-    let names: BTreeSet<&[u8]> = programs
-        .into_iter()
-        .filter_map(|((name, _), set)| set.then_some(name))
-        .collect();
-    let settings = names.into_iter().map(|name| {
-        // Git would take the first `=` for the end of the setting's name.
-        if name.contains(&b'=') {
-            let name = OsStr::from_bytes(name);
-            return Err(io::Error::other(format!(
-                "the name of the git filter {name:?} holds an equals sign"
-            ))
-            .into());
+    for (name, ways) in programs {
+        if !ways.contains("smudge") && !ways.contains("process") {
+            continue;
         }
-        Ok(OsStr::from_bytes(&[&b"filter."[..], name, b".required=true"].concat()).to_owned())
-    });
-    settings.collect()
+        // The seal's own settings take any name, and its git is used for this update only.
+        let set = async |way: &str, value: &str| {
+            git(
+                seal,
+                log,
+                "config",
+                &[&format!("filter.{name}.{way}"), value],
+            )
+            .await
+        };
+        set("required", "true").await?;
+        // Git wants a required filter to read files back too. Without a program for that it takes them as they are.
+        if !ways.contains("clean") && !ways.contains("process") {
+            set("clean", "cat").await?;
+        }
+    }
+    Ok(())
 }
 
 /// Lets git write only into the work folder, its own folder and the log, and hands it the opened work folder. Git turns
@@ -1427,21 +1493,13 @@ fn hold(git: &mut Command, seal: &Seal, work: &Dir, log: &File) -> io::Result<()
     Ok(())
 }
 
-async fn merge_into(
-    seal: &Seal,
-    work: &Dir,
-    log: &File,
-    filters: &[OsString],
-    rev: &str,
-) -> Result<(), SetUp> {
+async fn merge_into(seal: &Seal, work: &Dir, log: &File, rev: &str) -> Result<(), SetUp> {
     let mut git = command(seal);
-    for filter in filters {
-        git.arg("-c").arg(filter);
-    }
     // A stash would lie in the seal, which goes after this.
     git.args(["-c", "merge.autoStash=false", "--work-tree"])
         .arg(work.path()?)
-        .args(["merge", "--ff-only", rev])
+        // An ignored file is not committed either, and git would write over it without a word.
+        .args(["merge", "--ff-only", "--no-overwrite-ignore", rev])
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?);
     hold(&mut git, seal, work, log)?;
@@ -1931,8 +1989,9 @@ exec "$REAL_GIT" "$@"
         fs::create_dir_all(w.join("large")).unwrap();
         symlink("/elsewhere/files/clip", w.join("large/clip.mp4")).unwrap();
         assert!(git_at(w, &["status", "--porcelain"]).contains("large/"));
-        exclude(w, "/large/").unwrap();
-        exclude(w, "/large/").unwrap();
+        let open = |work: &Path| Dir::open(work, "").unwrap();
+        exclude(&open(w), "/large/").unwrap();
+        exclude(&open(w), "/large/").unwrap();
         assert_eq!(git_at(w, &["status", "--porcelain"]), "");
         assert_eq!(fs::read_to_string(w.join(".git/info/exclude")).unwrap().matches("/large/").count(), 1);
 
@@ -1943,7 +2002,7 @@ exec "$REAL_GIT" "$@"
         symlink(&outside, one.join(".git/info")).unwrap();
         fs::create_dir_all(two.join(".git/info")).unwrap();
         symlink(outside.join("exclude"), two.join(".git/info/exclude")).unwrap();
-        assert!(exclude(&one, "/large/").is_err() && exclude(&two, "/large/").is_err());
+        assert!(exclude(&open(&one), "/large/").is_err() && exclude(&open(&two), "/large/").is_err());
         assert_eq!(fs::read_to_string(outside.join("exclude")).unwrap(), "mine\n");
     }
 
