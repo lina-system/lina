@@ -150,8 +150,8 @@ export function serviceOf(provider: string): string {
 
 type QuotaService = NonNullable<Routes["quota"]["quota"]>[number];
 export interface QuotaAmount { readonly left: number; readonly resetAt: number | null; readonly lowest: boolean; }
-/** `none` is a service of which every account is paused or signed out. */
-export type QuotaState = QuotaAmount | "unknown" | "paused" | "reauth" | "none";
+/** `none` is a service of which every account is paused or signed out, `stopped` one that only its models tell is used up. */
+export type QuotaState = QuotaAmount | "stopped" | "unknown" | "paused" | "reauth" | "none";
 export interface ServiceQuota { readonly service: string; readonly name: string; readonly state: QuotaState; readonly accounts: readonly { readonly number: number; readonly state: QuotaState }[]; }
 
 // Of equal amounts the earliest known reset counts, as in the core's own choice.
@@ -180,9 +180,9 @@ export function serviceQuotas(view: Routes["quota"] | undefined, read: boolean, 
   const missing = (view?.missing ?? []).filter((service) => listed(service).length).map((service) => ({ service, accounts: [] }));
   return [...(view?.quota ?? []), ...missing].map(({ service, accounts }) => {
     const all = read ? accounts.map((account) => ({ number: account.number, state: accountState(account) })) : [], own = listed(service);
-    // The core counts a five-hour limit for a model and leaves it out of the accounts, so only the models tell that work is stopped.
-    const stopped = own.length > 0 && own.every(({ state }) => state === "out_of_quota");
-    const state = stopped ? { left: 0, resetAt: [...own].sort(sooner)[0].resetAt, lowest: false } : serviceState(all.map((account) => account.state));
+    const reported = serviceState(all.map((account) => account.state)), usedUp = isAmount(reported) && reported.left <= 0;
+    // The core counts a five-hour limit for a model and leaves it out of the accounts (lina#654), so a stop only the models tell has no figure to show.
+    const state = !usedUp && own.length > 0 && own.every(({ state }) => state === "out_of_quota") ? "stopped" : reported;
     return { service, name: serviceName(service), state, accounts: all.filter((account) => (isAmount(account.state) ? account.state.left <= 0 : account.state !== "unknown" || (state !== "unknown" && all.length > 1))) };
   });
 }

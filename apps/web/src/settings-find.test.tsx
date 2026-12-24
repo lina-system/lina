@@ -782,7 +782,7 @@ describe.each([true, false])("warnings on the settings (wide %s)", (wide) => {
       tool.unmount();
     }
     const accounts = await openAt("#/settings/accounts");
-    expect((await accounts.findAllByTestId("service-quota")).map((row) => [".title", ".settings-value"].map((part) => row.querySelector(part)?.textContent))).toEqual([["Claude", "다 씀 · 5시간 후"], ["ChatGPT", "확인 못 함"]]);
+    expect((await accounts.findAllByTestId("service-quota")).map((row) => [".title", ".settings-value"].map((part) => row.querySelector(part)?.textContent))).toEqual([["Claude", "다 씀"], ["ChatGPT", "확인 못 함"]]);
   });
 
   test("what the settings read itself warns of is shown, three lines and the number of the rest", async () => {
@@ -914,11 +914,27 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     const services: Record<string, Account[]> = { anthropic: [[[28, 2 * DAY]], [[10, HOUR, true]]], openai: [[[28, 2 * DAY]]] };
     const models = [model("claude", "out_of_quota", 0, 5 * HOUR), model("anthropic", "out_of_quota", 0, 2 * HOUR), model("openai", "out_of_quota", 0, HOUR), model("codex", "ok", 72)];
     const view = await openAccounts(sourceWith(services, models));
-    expect(read(view)).toEqual([["ChatGPT", "남은 양 72% · 2일 후", 72], ["Claude", "다 씀 · 2시간 후", 0, "계정 2 확인 못 함"]]);
+    expect(read(view)).toEqual([["ChatGPT", "남은 양 72% · 2일 후", 72], ["Claude", "다 씀", null, "계정 2 확인 못 함"]]);
+    expect(list(view).textContent).not.toMatch(/[25]시간 후/);
     view.unmount();
+    // Only a limit that /quota itself reports as used up has a reset to show.
+    const reported = await openAccounts(sourceWith({ anthropic: [[[100, 2 * DAY]]], google: [[[10, HOUR, true]]] }, [model("anthropic", "out_of_quota", 0, 5 * HOUR), model("google", "out_of_quota", 0, 5 * HOUR)]));
+    expect(read(reported)).toEqual([["Claude", "다 씀 · 2일 후", 0, "계정 1 다 씀 · 2일 후"], ["Gemini", "다 씀", null]]);
+    reported.unmount();
     const source = sourceWith(services, models);
     failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
     expect(read(await openAccounts(source))).toEqual([["ChatGPT", "남은 양 72% · 2일 후", 72], ["Claude", "남은 양 72% · 2일 후", 72, "계정 2 확인 못 함"]]);
+  });
+
+  test("an account the core calls ok is never said to be fine or connected, on the page, in a label or in the index", async () => {
+    const services: Record<string, Account[]> = { anthropic: [[[28]], []], openai: [[[10, HOUR, true]]] }, fine = /정상|연결|사용 중|사용 가능|문제 없음|\bok\b/i;
+    const view = await openAccounts(sourceWith(services));
+    expect(read(view)).toEqual([["ChatGPT", unknown, null], ["Claude", "남은 양 72%", 72, "계정 2 확인 못 함"]]);
+    expect(list(view).innerHTML).not.toMatch(fine);
+    view.unmount();
+    const index = await openApp("#/settings", { source: sourceWith(services), wide });
+    await waitFor(() => expect(index.getByTestId("index-accounts").textContent).toBe(`${S.accounts}ChatGPT, Claude`));
+    expect(index.getByTestId("index-accounts").innerHTML).not.toMatch(fine);
   });
 
   test("a known service without an account is shown, as not known, only when a model of it is listed", async () => {

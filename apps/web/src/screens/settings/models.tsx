@@ -14,13 +14,14 @@ const LOW = 50;
 export function Remaining() {
   const { now } = useSettings(), { quotas, listRead } = useQuotas();
   const text = (state: QuotaState, own = false) => {
+    if (state === "stopped") return W.usedUp;
     if (state === "unknown") return W.quotaUnknown;
     if (state === "none") return S.noUsableAccount;
     if (state === "paused" || state === "reauth") return S.accountState[state];
     const reset = state.resetAt === null ? null : until(state.resetAt - now);
     return [!own && state.lowest && S.lowest, state.left > 0 ? W.quotaLeft(state.left, reset) : [W.usedUp, reset].filter(Boolean).join(SEP)].filter(Boolean).join(SEP);
   };
-  const tone = (state: QuotaState) => (typeof state === "object" ? (state.left > 0 ? "" : "is-red") : state === "reauth" ? "is-red" : "is-grey");
+  const tone = (state: QuotaState) => (typeof state === "object" ? (state.left > 0 ? "" : "is-red") : state === "reauth" || state === "stopped" ? "is-red" : "is-grey");
   return (
     <Group title={S.remaining} testid="settings-remaining">
       {!quotas.length && <SettingRow title={listRead === "ok" ? W.empty : listRead === "pending" ? W.loading : W.readFailed()} />}
