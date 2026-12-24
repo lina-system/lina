@@ -427,9 +427,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let vedit = |request: &str| json!({"id": vid, "source": "items", "base": vbase, "request_id": request, "change": {"add": {"values": {"title": "Contract draft", "state": "waiting"}}}});
     let (stdout, stderr) = (out.join("stdout"), out.join("stderr"));
     let hi = || stream_reply("Hello.");
-    let mut rs = vec![hi(), hi(), quotas(), usage()];
-    rs.extend([models(), models(), quotas(), hi()]);
+    let mut rs = vec![hi(), hi(), usage()];
+    rs.extend([models(), models(), hi()]);
     let magpie = Magpie::start(rs);
+    magpie.quotas(quotas());
     let mut cmd = server::command(&database, &magpie);
     seq! {
         cmd.args(server::owner_args(&out)).args(["--passkey-origin", PASSKEY_ORIGIN]).args(["--forge", &forge.url, "--hold", "0", "--large-files", &large_files]);
