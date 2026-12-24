@@ -63,7 +63,8 @@ const READ: &str =
 /// Aliases target so subquery scans the full table, including same-`at` notices.
 const READ_THROUGH: &str = "UPDATE talk.notices AS notice SET read_at = now()
     WHERE notice.read_at IS NULL
-      AND notice.at <= (SELECT cursor.at FROM talk.notices AS cursor WHERE cursor.notice_id = $1)";
+      AND notice.at <= (SELECT cursor.at FROM talk.notices AS cursor WHERE cursor.notice_id = $1)
+    RETURNING notice.notice_id::text";
 const KNOWN: &str = "SELECT FROM talk.notices WHERE notice_id = $1";
 const DESK_SAVED: &str = "UPDATE talk.notices SET read_at = now()
     WHERE kind = 'desk_failing' AND data ->> 'run' = $1 AND read_at IS NULL RETURNING notice_id";
@@ -307,14 +308,8 @@ pub async fn notice_say(
     lock_exec_event(tx, SAY, &[&notice.0, &sentence], notice.0).await
 }
 
-async fn mark_read(
-    tx: &Transaction<'_>,
-    sql: &str,
-    notice: NoticeId,
-) -> Result<NoticeRead, StoreError> {
-    if lock_exec_event(tx, sql, &[&notice.0], notice.0).await? {
-        return Ok(NoticeRead::Marked);
-    }
+/// Why reading `notice` marked nothing.
+async fn known(tx: &Transaction<'_>, notice: NoticeId) -> Result<NoticeRead, StoreError> {
     Ok(if tx.query_opt(KNOWN, &[&notice.0]).await?.is_some() {
         NoticeRead::Already
     } else {
@@ -323,11 +318,11 @@ async fn mark_read(
 }
 
 pub async fn notice_read(tx: &Transaction<'_>, notice: NoticeId) -> Result<NoticeRead, StoreError> {
-    let res = mark_read(tx, READ, notice).await?;
-    if res == NoticeRead::Marked {
-        outgoing::drop_for_item(tx, "notice", &notice.0.to_string()).await?;
+    if !lock_exec_event(tx, READ, &[&notice.0], notice.0).await? {
+        return known(tx, notice).await;
     }
-    Ok(res)
+    outgoing::seen_for_items(tx, "notice", &[&notice.0.to_string()]).await?;
+    Ok(NoticeRead::Marked)
 }
 
 /// A run's files reached the Desk, so the notice that said they had not is closed without the person (lina#581).
@@ -345,7 +340,15 @@ pub async fn notices_read_through(
     tx: &Transaction<'_>,
     notice: NoticeId,
 ) -> Result<NoticeRead, StoreError> {
-    mark_read(tx, READ_THROUGH, notice).await
+    lock(tx).await?;
+    let read = tx.query(READ_THROUGH, &[&notice.0]).await?;
+    if read.is_empty() {
+        return known(tx, notice).await;
+    }
+    event(tx, notice.0).await?;
+    let ids: Vec<&str> = read.iter().map(|row| row.get(0)).collect();
+    outgoing::seen_for_items(tx, "notice", &ids).await?;
+    Ok(NoticeRead::Marked)
 }
 
 macro_rules! notice_obj {

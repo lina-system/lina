@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! One budget and one durable queue for turn sources, kept messages and channel messages.
 
 use std::time::{Duration, SystemTime};
@@ -9,10 +10,12 @@ use uuid::Uuid;
 
 use super::reads;
 
+use crate::channels::records as channel;
 use crate::memory::learn;
-use crate::memory::refine::{self, ModelSpec, Refiner};
+use crate::memory::refine::{self, ModelSpec, ReadServed, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
 use crate::quoted::{self, Quoted};
+use crate::settings::ExtractionDayWindow;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::records::KEPT;
 
@@ -39,18 +42,11 @@ static NEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     )
 });
 
-const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text, n.date, n.origin FROM memory.channel_extract_next($1) AS n";
-
-macro_rules! line {
-    ($add:literal, $source:literal) => {
-        concat!(
-            "SELECT page.slug, ",
-            $add,
-            "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ",
-            $source,
-            ", subject_key => $5) FROM memory.extraction_page('person', $1, $6, $4) AS page(slug)"
-        )
-    };
+fn line(add: &str, source: &str) -> String {
+    format!(
+        "SELECT page.slug, {add}(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, {source}, \
+         subject_key => $5) FROM memory.extraction_page('person', $1, $6, $4) AS page(slug)"
+    )
 }
 
 const RULES: &str = "You read one message from an outside source (a messenger, mail or a document) for a personal \
@@ -70,6 +66,8 @@ pub enum Extract {
 enum Source {
     Kept,
     Channel,
+    /// A channel message from before its account was connected.
+    History,
     Original {
         cited: Vec<i64>,
         kept: Vec<String>,
@@ -82,7 +80,7 @@ impl Source {
     fn key(&self) -> &'static str {
         match self {
             Self::Kept => "kept",
-            Self::Channel => "channel",
+            Self::Channel | Self::History => "channel",
             Self::Original { .. } => "source",
         }
     }
@@ -120,6 +118,8 @@ pub enum Outcome {
 
 const CLAIM: &str = "UPDATE memory.extraction_jobs SET claim = $3, due_at = now() + interval '10 minutes'
     WHERE kind = $1 AND item = $2 AND outcome IS NULL AND due_at <= now() RETURNING shortened, invalid";
+/// Calls the refiner may make in one local day, retries included.
+pub(crate) const DAILY_CALLS: i64 = 2000;
 const TAKE_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtext('memory.extraction_calls'))";
 const TAKE: &str = "WITH used AS (
         SELECT CASE
@@ -147,13 +147,13 @@ const RETRY: &str = "UPDATE memory.extraction_jobs SET claim = NULL,
     shortened = shortened OR $3, invalid = invalid + $4, failures = failures + $5,
     due_at = now() + CASE WHEN $5 = 0 THEN interval '0' ELSE interval '1 minute' * power(5, failures) END,
     outcome = CASE WHEN failures + $5 >= 5 THEN 'failed' END WHERE kind = $1 AND item = $2 RETURNING outcome IS NOT NULL";
-const BUDGET_EXHAUSTED: &str = "SELECT CASE
+const CALLS_USED: &str = "SELECT (CASE
         WHEN $4::bool THEN (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz)
         ELSE greatest(
             (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz),
             coalesce((SELECT calls FROM memory.extraction_calls WHERE day = $1::text::date), 0)
         )
-    END >= 2000";
+    END)::bigint";
 const SOURCE_WAIT: &str = "SELECT extract(epoch FROM min(
         CASE WHEN $3::bool THEN greatest(j.due_at, $1::timestamptz)
              ELSE j.due_at END
@@ -172,14 +172,40 @@ const ITEM_WAIT: &str = "SELECT extract(epoch FROM (
     WHERE kind = $1 AND item = $2 AND outcome IS NULL
         AND (due_at > coalesce($5::timestamptz, now()) OR $4::bool)";
 
-pub(super) async fn due_wait(store: &Store, opened: Option<SystemTime>) -> Option<Duration> {
+async fn calls_used(tx: &Transaction<'_>, window: &ExtractionDayWindow) -> Result<i64, StoreError> {
+    Ok(tx
+        .query_one(
+            CALLS_USED,
+            &[
+                &window.day,
+                &window.window_start,
+                &window.next_start,
+                &window.legacy_carried,
+            ],
+        )
+        .await?
+        .get(0))
+}
+
+/// What is left of today's calls, with the day of `zone`.
+pub(crate) async fn calls_left(tx: &Transaction<'_>, zone: &str) -> Result<i64, StoreError> {
+    let (now, zone) = (crate::outgoing::now_utc(), crate::day::parse_zone(zone));
+    let window = crate::settings::extraction_day_window(tx, now, zone).await?;
+    Ok(DAILY_CALLS - calls_used(tx, &window).await?)
+}
+
+pub(super) async fn due_wait(
+    store: &Store,
+    read_served: ReadServed,
+    opened: Option<SystemTime>,
+) -> Option<Duration> {
     let agents = store
-        .shared(async |tx| refine::served_rows(tx).await)
+        .shared(async |tx| read_served(tx).await)
         .await
         .map_err(|e| store::report(&e))
         .ok()?;
     let mut soonest: Option<f64> = None;
-    for agent in &agents {
+    for (agent, _) in &agents {
         match store
             .scoped(agent, async |tx| {
                 let Some((_, model)) = refine::current_agent(tx).await? else {
@@ -188,23 +214,16 @@ pub(super) async fn due_wait(store: &Store, opened: Option<SystemTime>) -> Optio
                 let now = crate::outgoing::now_utc();
                 let tz = crate::day::parse_zone(&model.timezone);
                 let window = crate::settings::extraction_day_window(tx, now, tz).await?;
-                let exhausted: bool = tx
-                    .query_one(
-                        BUDGET_EXHAUSTED,
-                        &[
-                            &window.day,
-                            &window.window_start,
-                            &window.next_start,
-                            &window.legacy_carried,
-                        ],
-                    )
-                    .await?
-                    .get(0);
+                let exhausted = calls_used(tx, &window).await? >= DAILY_CALLS;
                 let mut wait: Option<f64> = tx
                     .query_one(SOURCE_WAIT, &[&window.next_start, &opened, &exhausted])
                     .await?
                     .try_get(0)?;
-                for (kind, sql) in [("kept", NEXT.as_str()), ("channel", CHANNEL_NEXT)] {
+                for (kind, sql) in [
+                    ("kept", NEXT.as_str()),
+                    ("channel", channel::EXTRACT_NEXT),
+                    ("channel", channel::EXTRACT_HISTORY_NEXT),
+                ] {
                     if let Some(row) = tx.query_opt(sql, &[&model.timezone]).await? {
                         let id: i64 = row.get(0);
                         if let Some(secs) = tx
@@ -243,31 +262,44 @@ async fn candidate(
     if !cited {
         for (source, sql) in [
             (Source::Kept, NEXT.as_str()),
-            (Source::Channel, CHANNEL_NEXT),
+            (Source::Channel, channel::EXTRACT_NEXT),
         ] {
-            if let Some(row) = tx.query_opt(sql, &[&zone]).await? {
-                let id: i64 = row.get(0);
-                tx.execute("INSERT INTO memory.extraction_jobs (kind, item, agent_id) VALUES ($1, $2, '*') ON CONFLICT DO NOTHING", &[&source.key(), &id]).await?;
-                if tx.query_opt("SELECT 1 FROM memory.extraction_jobs WHERE kind = $1 AND item = $2 AND outcome IS NULL AND due_at <= now() FOR UPDATE SKIP LOCKED", &[&source.key(), &id]).await?.is_some() {
-                    return Ok(Some((source, row)));
-                }
+            if let Some(row) = message(tx, zone, &source, sql).await? {
+                return Ok(Some((source, row)));
             }
         }
     }
-    Ok(tx
-        .query_opt(reads::NEXT, &[&zone, &cited])
-        .await?
-        .map(|row| {
-            (
-                Source::Original {
-                    cited: row.get(5),
-                    kept: row.get(6),
-                    prior: row.get(7),
-                    masked: row.get(8),
-                },
-                row,
-            )
-        }))
+    if let Some(row) = tx.query_opt(reads::NEXT, &[&zone, &cited]).await? {
+        let source = Source::Original {
+            cited: row.get(5),
+            kept: row.get(6),
+            prior: row.get(7),
+            masked: row.get(8),
+        };
+        return Ok(Some((source, row)));
+    }
+    if cited {
+        return Ok(None);
+    }
+    // Last, so a long history holds back nothing new.
+    let row = message(tx, zone, &Source::History, channel::EXTRACT_HISTORY_NEXT).await?;
+    Ok(row.map(|row| (Source::History, row)))
+}
+
+/// The next message `sql` names, when its job is due and no other worker holds it.
+async fn message(
+    tx: &Transaction<'_>,
+    zone: &str,
+    source: &Source,
+    sql: &str,
+) -> Result<Option<Row>, StoreError> {
+    let Some(row) = tx.query_opt(sql, &[&zone]).await? else {
+        return Ok(None);
+    };
+    let id: i64 = row.get(0);
+    tx.execute("INSERT INTO memory.extraction_jobs (kind, item, agent_id) VALUES ($1, $2, '*') ON CONFLICT DO NOTHING", &[&source.key(), &id]).await?;
+    let due = tx.query_opt("SELECT 1 FROM memory.extraction_jobs WHERE kind = $1 AND item = $2 AND outcome IS NULL AND due_at <= now() FOR UPDATE SKIP LOCKED", &[&source.key(), &id]).await?;
+    Ok(due.map(|_| row))
 }
 
 impl Refiner for Extract {
@@ -423,22 +455,31 @@ impl Refiner for Extract {
                 )
                 .await?
                 .is_some(),
-            Source::Kept | Source::Channel => {
+            Source::Kept | Source::Channel | Source::History => {
                 tx.execute(
                     "SELECT memory.lock_extraction_message($1, $2, $3)",
                     &[&key, &batch.id, &batch.claim],
                 )
                 .await?;
-                let sql = if matches!(batch.source, Source::Kept) {
-                    NEXT.as_str()
-                } else {
-                    CHANNEL_NEXT
+                let next = match batch.source {
+                    Source::Kept => Some(NEXT.as_str()),
+                    Source::Channel => Some(channel::EXTRACT_NEXT),
+                    _ => None,
                 };
-                tx.query_opt(sql, &[&batch.model.timezone])
-                    .await?
-                    .is_some_and(|row| {
-                        row.get::<_, i64>(0) == batch.id && row.get::<_, String>(2) == batch.text
-                    })
+                match next {
+                    Some(sql) => tx
+                        .query_opt(sql, &[&batch.model.timezone])
+                        .await?
+                        .is_some_and(|row| {
+                            row.get::<_, i64>(0) == batch.id
+                                && row.get::<_, String>(2) == batch.text
+                        }),
+                    // The import can store a newer message meanwhile, so this asks for the message itself.
+                    None => tx
+                        .query_opt(channel::HISTORY_UNREAD, &[&batch.id, &batch.text])
+                        .await?
+                        .is_some(),
+                }
             }
         };
         if tx
@@ -490,13 +531,13 @@ impl Refiner for Extract {
             }
             Outcome::Line(item) => {
                 let sql = match batch.source {
-                    Source::Kept => line!("memory.add_line", "ARRAY[$4::bigint]"),
-                    Source::Channel => line!("memory.add_channel_line", "$4::bigint"),
+                    Source::Kept => line("memory.add_line", "ARRAY[$4::bigint]"),
+                    Source::Channel | Source::History => line(channel::ADD_LINE, "$4::bigint"),
                     Source::Original { .. } => unreachable!(),
                 };
                 let row = tx
                     .query_opt(
-                        sql,
+                        &sql,
                         &[
                             &item.who,
                             &item.when.to_string(),
@@ -522,7 +563,7 @@ impl Refiner for Extract {
                             )
                             .await?;
                         }
-                        Source::Channel => {
+                        Source::Channel | Source::History => {
                             learn::record_channel_page_change(
                                 tx,
                                 batch.id,
@@ -563,6 +604,10 @@ impl Refiner for Extract {
             Source::Kept => refine::set_mark(tx, Self::NAME, "*", &batch.id.to_string()).await,
             Source::Channel => {
                 refine::set_mark(tx, Self::NAME, "channel", &batch.id.to_string()).await
+            }
+            Source::History => {
+                tx.execute(channel::HISTORY_DONE, &[&batch.id]).await?;
+                Ok(())
             }
             Source::Original { .. } => Ok(()),
         }

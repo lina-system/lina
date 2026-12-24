@@ -5,8 +5,9 @@ paths:
   /join:
     post:
       operationId: nodeJoin
+      description: Send the node's version as build. A node more than one release behind the core, or ahead of it, gets 426 and its code stays unused. A node one release behind joins and gets no new work until it is upgraded. A request without build joins, and the first poll decides.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JoinRequest'}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/JoinAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/JoinAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '426': {$ref: '#/components/responses/NodeVersion'}, '500': {$ref: '#/components/responses/StoreError'}}
   /kept:
     get:
       operationId: nodeListKeptCopies
@@ -65,7 +66,7 @@ paths:
     post:
       operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '426': {$ref: '#/components/responses/NodeVersion'}, '500': {$ref: '#/components/responses/StoreError'}}
   /wait:
     post:
       operationId: nodeWait
@@ -218,10 +219,10 @@ paths:
       description: |
         The engine's chat requests, relayed to the gateway while the claim holds the running `lina-engine` run. Send the run's claim as `Authorization: Bearer <claim>`; send no node token. The core checks the claim before it reads the body, and again every 10 seconds of a long answer, which it breaks off when the claim stops holding the run.
         The engine sets each `Given.engine.models[]` entry's `base_url` to `<core>/api/lina/node/runs/<run>/model` and its `api_key` to the claim. The core adds its own gateway address, key and session id: it forwards no header, address or key of the request, and the gateway's key is never sent to a node.
-        The core relays only streamed requests of a model that `Given.engine.models` names, with the fields of the engine's chat requests (a field it does not know answers 422); it adds `stream_options.include_usage`. It does not record usage: the node reports each request on `/runs/{run}/usage`. A run has at most `engine.subagents.at_once + 2` requests open.
+        The core relays only streamed requests of a model that `Given.engine.models` names, with the fields of the engine's chat requests (a field it does not know answers 422); it adds `stream_options.include_usage`. The node reports the usage of each engine request on `/runs/{run}/usage`; the core records what the gateway gave only for a request that gets no report. A run has at most `engine.subagents.at_once + 2` requests open.
         A refusal of the core's credential (a 401 or 403, or words of a refused sign-in, even on a 429) answers 502 with code model_authentication and none of the gateway's words, so the node reports authentication and does not wait for a reset. Otherwise the gateway's 429 stays 429 with its `Retry-After`; its 400, 413 and 422 stay as they are with its message; everything else answers 502.
         When the gateway answered a refused request, `error.gateway` holds its own `status`, and its `code` only when that is `model_not_found`, `account_limit` or `content_filter`. It is for the request's usage report, and for one action: a subagent's request answered `404` with `model_not_found` is not sent again to the same model. Every other retry goes by the core's own status and code. An error without `gateway` is the core's own.
-        An engine may name the request: `x-lina-request`, a UUID new for each HTTP request, and `x-lina-request-by`, one of `run`, `subagent` and `summary`. Send both or neither; the gateway is sent neither. A request that names none, such as one of an external agent, is named by the core as the run's own, and is kept and counted the same way. The core keeps a named request with the run until `/runs/{run}/usage` reports that `request_id`, for the same model. When the run ends without that report, a request the core saw go out becomes one row of the model ledger with no token count: answered when the gateway ended its answer, else failed with no failure kind, with the model id the answer's first event named when it named one, and with the gateway's status when it refused; one the core did not see go out is counted nowhere. Neither is sent again.
+        An engine may name the request: `x-lina-request`, a UUID new for each HTTP request, and `x-lina-request-by`, one of `run`, `subagent` and `summary`. Send both or neither; the gateway is sent neither. A request that names none, such as one of an external agent, is named by the core as the run's own, and is kept and counted the same way. The core keeps a named request with the run until `/runs/{run}/usage` reports that `request_id`, for the same model. When the run ends without that report, a request the core saw go out becomes one row of the model ledger: answered when the gateway ended its answer, else failed with no failure kind, with the last usage the answer gave (for a failed row, only when that was the request's total and not a count so far) or no token count when it gave none, with the model id the answer's first event named when it named one, and with the gateway's status when it refused; one the core did not see go out is counted nowhere. Neither is sent again.
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       security: [{runClaim: []}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [model, messages, stream], properties: {model: {type: string}, messages: {type: array, minItems: 1, items: {type: object}}, stream: {type: boolean, enum: [true]}, tools: {type: array, items: {type: object}}, reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}, max_tokens: {type: integer, minimum: 0}, max_completion_tokens: {type: integer, minimum: 0}}, additionalProperties: true}}}}
@@ -305,6 +306,27 @@ paths:
         '409': {description: Request closed, expired or assigned to another node}
         '400': {description: Invalid outcome or unexpected field}
         '500': {$ref: '#/components/responses/StoreError'}
+  /machine-reports:
+    get:
+      operationId: nodeMachinesToCheck
+      description: The machines whose roster entries name this node in read_by, for its read-only checks. host is the address, the network name or, with neither, the name of the entry.
+      responses:
+        '200': {content: {application/json: {schema: {type: array, items: {type: object, additionalProperties: false, required: [name, host], properties: {name: {type: string}, host: {type: string}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /machine-reports/{name}:
+    put:
+      operationId: nodeMachineReport
+      description: Hand in the read-only check this node made of a machine whose roster entry names it in read_by. The report changes the shown status and never makes the machine a node.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [ok, line], properties: {ok: {type: boolean}, line: {type: string, maxLength: 500}}}}}}
+      responses:
+        '204': {description: Recorded}
+        '400': {description: Unexpected field or a line over 500 characters}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: The entry does not name this node}
+        '404': {description: No machine has this name}
+        '500': {$ref: '#/components/responses/StoreError'}
   /probes/{probe}/end:
     post:
       operationId: nodeProbeEnd
@@ -366,6 +388,11 @@ paths:
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: ask, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAnswer'}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '413': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /large-files:
+    get:
+      operationId: nodeLargeFileThreshold
+      description: The large-file threshold this core was installed with. The node reads it at each try to hand in a file, since a restarted core can have another one. A core from before this route answers 404 and takes 8388608.
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/LargeFileThreshold'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}}
   /large-files/{sha256}:
     get:
       operationId: nodeLargeFile
@@ -377,6 +404,7 @@ components:
   responses:
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    NodeVersion: {description: 'Code node_version: the node is more than one release behind the core, or ahead of it. The message says which side to upgrade. A regular poll that still holds claims is answered 200 without new work instead, so its runs finish.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     LargeFilesError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     InvalidActivity: {description: 'Code invalid_activity: the rows do not continue the seq numbers without a gap, or the batch has the wrong shape. Nothing was stored.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StaleClaim: {description: 'Code stale_claim: the claim no longer holds the run.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
@@ -468,7 +496,7 @@ components:
         size: {type: integer, minimum: 0}
         sha256: {type: string}
         bytes: {type: string, format: byte}
-    JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
+    JoinRequest: {type: object, required: [code], properties: {code: {type: string}, build: {type: string, description: The version the node reports.}}}
     JoinAnswer: {type: object, required: [node, token], properties: {node: {type: string, format: uuid}, token: {type: string}}}
     StartedRuntime:
       type: object
@@ -518,7 +546,7 @@ components:
         - required: [room]
         - required: [live]
       properties:
-        build: {type: string, description: Node build offered for new work.}
+        build: {type: string, description: 'Version of the node. One release behind the core, the poll is answered 200 and offers no new work, only runs that started on this version. A regular poll without it is refused as from a node too old to report one.'}
         accepts_wait: {type: boolean, default: false, description: Request a queue epoch when offering capacity.}
         accepts_device_sign_in: {type: boolean, default: false}
         accepts_sign_in: {type: boolean, default: false}
@@ -675,7 +703,7 @@ components:
       required: [passed, reason, elapsed_ms]
       properties:
         passed: {type: boolean}
-        reason: {type: string, nullable: true, pattern: '^[a-z0-9_:.-]{1,64}$', description: 'Null exactly when passed. missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout.'}
+        reason: {type: string, nullable: true, pattern: '^[a-z0-9_:.-]{1,64}$', description: 'Null exactly when passed. missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup, check_network or timeout.'}
         elapsed_ms: {type: integer, minimum: 0, maximum: 4294967295}
     Given:
       type: object
@@ -728,6 +756,7 @@ components:
       properties:
         host: {type: string, description: 'The destination origin: scheme, host and port, such as https://api.example.com:443.'}
         size: {type: integer, minimum: 0, nullable: true, description: 'The bytes of the request body; null when the gate cannot count them before sending.'}
+        page: {type: boolean, default: false, description: 'A page of the run''s browser sends, not the run''s own work (lina#1206). The core then opens at most one question under a claim, and its text names no host. A core that does not read the field refuses the send all the same.'}
     SendAnswer:
       type: object
       required: [answer, reason]
@@ -996,6 +1025,7 @@ components:
     PreviewAsk: {type: object, required: [ask, method, path, headers, body], properties: {ask: {type: string, format: uuid}, method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE]}, path: {type: string}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
     PreviewAnswer: {type: object, required: [status, headers, body], properties: {status: {type: integer, minimum: 200, maximum: 599}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
     PreviewHeaders: {type: array, items: {type: array, minItems: 2, maxItems: 2, items: {type: string}}}
+    LargeFileThreshold: {type: object, required: [pointer_threshold], properties: {pointer_threshold: {type: integer, format: int64, minimum: 1048576, maximum: 14680064, description: 'Bytes. A file of this size or less goes to PUT /runs/{run}/artifacts/{name}, and a larger one to POST /runs/{run}/large-artifacts/{name}.'}}}
     LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
     Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no node token to either.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
     Download: {type: object, required: [url, expires_at], properties: {url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file. Send no node token to either.'}, expires_at: {type: integer}}}

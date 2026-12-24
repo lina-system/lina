@@ -250,6 +250,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/board": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What waits on the person across all agents, what is under way and what ended (lina#384), in the order to show it. The core decides the groups and the order; a client sorts nothing again. An item is in one group at most. */
+        get: operations["getBoard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items": {
         parameters: {
             query?: never;
@@ -259,6 +276,7 @@ export interface paths {
         };
         get: operations["listItems"];
         put?: never;
+        /** @description Adds a to-do of the person, or keeps an item of an external tracker as one (lina#1138). With a `once_key` the agent already holds, whatever the state of its to-do, no second one is made: a higher `external_revision` replaces the text, `due`, `external_ref`, `external_state`, `milestone` and `labels` with what this request says, a field left out being empty, and any other request changes nothing. Both answer 200 with the to-do as it is. Name `agent` in every import: a key belongs to one agent, and without a name that is the agent that keeps the person's to-dos at that time, so the same key opens a second to-do after they choose another. A `once_key` is stored and returned as sent, so put no secret in it. A due day moved in LINA stays, and so does an end by the person. The to-do ends when `external_state` turns `closed` and opens again when it turns `open`; a to-do with evidence is left to the person. 400 `invalid_external` for a value out of bounds or an `external_revision` without a `once_key`. */
         post: operations["addItem"];
         delete?: never;
         options?: never;
@@ -291,7 +309,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. */
+        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. Only an owner device can answer one: any other caller gets 403 `not_owner_device`. While the setting `approvals.passkey` is on, an answer to an approval card other than `reject` also needs `passkey`, which signed a challenge issued for this item with purpose approve: without it the answer is 403 `passkey_required`, and with one that does not hold 403 `passkey_invalid`. A core started without `--passkey-origin` answers 409 `no_passkey_origin`. The card stays open. While the setting is off, `passkey` is ignored. */
         post: operations["answerItem"];
         delete?: never;
         options?: never;
@@ -348,6 +366,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/{id}/forge-issue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner device only. Gives a code task its issue number in its Forge repository, or keeps the one it has: a task keeps one number through retries, other branches and a change of agent, and a number is never given out again. The task's first pull request numbers it too. A field left out stays as it is and an empty one is cleared. 409 `not_on_forge` when the task's repository is not an area repository of the Forge. */
+        post: operations["numberForgeIssue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items/{id}/hand-back": {
         parameters: {
             query?: never;
@@ -365,6 +400,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/{id}/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person puts an open question on hold (`hold: true`) or lifts the hold (`hold: false`), from an owner device (lina#607). While it is on hold the question never goes ahead on its recommendation: only an answer, lifting the hold, or the agent asking it as a judgement ends it. If the person stops the turn that asked, the question is withdrawn, also when it is on hold. A lifted question that still has a recommendation waits again from then, and one its goal's session had gone ahead on goes ahead again. Other cards of the same decision keep their own hold. Asking for what already stands changes nothing. 409 not_holdable when the to-do is not open or does not go ahead by itself: an approval, a judgement, a matching of accounts, or a to-do with no recommendation. */
+        post: operations["holdQuestion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items/{id}/reopen": {
         parameters: {
             query?: never;
@@ -374,7 +426,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Opens an ended to-do again and takes its answer back. Reopening an approval card, or a question that names an act, also takes back a yes that was not used yet, so only an owner device may do it (403 not_owner_device). */
         post: operations["reopenItem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/items/{id}/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person opened this goal (lina#384). A done or stopped goal they had not opened since it ended, or since a run of it failed after that, leaves the board. For any other goal nothing is written and the answer is the same. 404 unknown_item when no goal has this id, also for the id of a task or a to-do. */
+        post: operations["markGoalSeen"];
         delete?: never;
         options?: never;
         head?: never;
@@ -886,6 +956,7 @@ export interface components {
             /** Format: int64 */
             decision_id?: number;
             option: string;
+            passkey?: components["schemas"]["PasskeyAssertion"];
             revision?: string;
             target?: string;
         } | {
@@ -921,6 +992,49 @@ export interface components {
             repo: string;
             runs: string[];
             tasks: string[];
+        };
+        Board: {
+            /** @description Goals that were done in the last 7 days and that the person has not opened since, newest end first. A goal that failed or was stopped is never here, and neither is a goal the person ended or a part handed to another agent. */
+            done: components["schemas"]["GoalItem"][];
+            /** @description Open to-dos an agent put to the person, and goals that failed or stopped and wait for the person. Earliest due date first, then those without one, longest waiting first. */
+            needs_me: components["schemas"]["BoardWait"][];
+            /** @description Open to-dos of the person's own. Earliest due date first, then those without one, oldest first. */
+            own: components["schemas"]["TodoItem"][];
+            /** @description Goals with a run queued, running or checking, in the order they were opened. */
+            working: components["schemas"]["BoardWork"][];
+        };
+        BoardFailure: {
+            /** @description Why the goal waits. A run lost with its node says so, and a run whose result says it is blocked gives the reason in that result. Any other rejected run gives the failure the core recorded, in the words of the core. An unverified run gives what the core found wrong with its proof, if a proof is why. Without any of these it is the line of the goal, else the failure or the limit the core recorded, or the reason its agent gave for the stop. The progress line of a failed run and a success it claims are never here. */
+            line: string;
+            /** Format: uuid */
+            run: string | null;
+            /**
+             * Format: uuid
+             * @description The task of the failed run; null when the goal stopped and no run failed.
+             */
+            task: string | null;
+        };
+        BoardWait: {
+            /** @description Why a goal waits; null for a to-do. */
+            failure: (components["schemas"]["BoardFailure"] | null) | null;
+            item: components["schemas"]["Item"];
+            /**
+             * Format: int64
+             * @description When the wait began, in Unix seconds. A question held back at first waits from when it was shown, and a stopped goal from its stop or its newest failure, whichever is later.
+             */
+            waiting_since: number;
+        };
+        BoardWork: {
+            item: components["schemas"]["GoalItem"];
+            /** @description The line of that run, else the line of the goal. */
+            line: string;
+            /**
+             * Format: uuid
+             * @description The run under way: a running one before a checking one before a queued one, then the newest.
+             */
+            run: string;
+            /** Format: uuid */
+            task: string;
         };
         /** @description A full commit id, never an abbreviation. */
         CommitId: string;
@@ -1203,6 +1317,31 @@ export interface components {
             /** @enum {string} */
             status?: "already_present" | "unsure";
         };
+        /** @description The issue of a code task in its Forge repository (lina#1138). The number belongs to the repository and is not the task's number in its goal. The state is the task's own: open while it is planned. */
+        ForgeIssue: {
+            external_ref: string | null;
+            labels: string[];
+            milestone: string | null;
+            number: number;
+            /** @description The numbered tasks of the goal that this one comes after or replaces. */
+            relationships: {
+                /** @enum {string} */
+                kind: "after" | "replaces";
+                number: number;
+                repo: string;
+                /** Format: uuid */
+                task: string;
+            }[];
+            repo: string;
+            /** @enum {string} */
+            state: "open" | "closed";
+        };
+        ForgeIssueEdit: {
+            /** @description Where the earlier history of the work is, such as an issue of another tracker. It is a link only: the state there never changes this issue. */
+            external_ref?: string | null;
+            labels?: string[] | null;
+            milestone?: string | null;
+        };
         GoalItem: {
             agent: string;
             /** Format: uuid */
@@ -1246,7 +1385,7 @@ export interface components {
                     result: string | null;
                 } | null;
                 /**
-                 * @description Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task's last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person's own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.
+                 * @description Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task's last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person's own date, in their time zone or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.
                  * @enum {string|null}
                  */
                 flag: "limit" | "stopped" | "stuck" | "overdue" | "check_left" | null;
@@ -1297,13 +1436,18 @@ export interface components {
                 tasks_verified: number | null;
                 waits: {
                     doer?: string;
-                    /** @enum {string} */
-                    kind: "running" | "queued" | "checks" | "to_start" | "handed" | "owner" | "todo";
+                    /**
+                     * @description `held` is a task the plan keeps from starting, a removed one that never runs, a task whose last run failed for want of a sign-in, a permission or a program, a task that needs the same access, or a task whose queued run waits for the person's answer to a to-do or their words on a vault item. `skipped` is a task whose condition, or that of a task it depends on, is false.
+                     * @enum {string}
+                     */
+                    kind: "running" | "queued" | "checks" | "to_start" | "held" | "skipped" | "handed" | "owner" | "todo";
                     node?: string;
                     task?: string;
                     todo?: string;
                     /** @description Scheduled usage limit reset in Unix seconds while the run waits. A `queued` entry without a `task` is the goal's own session waiting for the reset. */
                     until?: number;
+                    /** @description Why a `held` or `skipped` task does not start. */
+                    why?: string;
                 }[];
                 /** @description The run of each task that is running, or else the goal's last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run's chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is the one the task was handed. */
                 workers: {
@@ -1396,6 +1540,19 @@ export interface components {
             agent?: string;
             /** Format: date */
             due?: string | null;
+            /** @description The address of the item in its tracker or its key there. */
+            external_ref?: string | null;
+            /**
+             * Format: int64
+             * @description Orders the deliveries of one item, such as the time of its last change. For a source that does not order them, read the item there first and send the time of that read.
+             */
+            external_revision?: number | null;
+            /** @enum {string|null} */
+            external_state?: "open" | "closed" | null;
+            labels?: string[] | null;
+            milestone?: string | null;
+            /** @description Names the item among the ones its agent keeps. Build it from the connection, the tracker and the id of the object there, not from its title or number. It is never read as anything else. */
+            once_key?: string | null;
             text: string;
         };
         NewShellRun: {
@@ -1417,6 +1574,13 @@ export interface components {
             start_command: string | null;
             unconfirmed: string | null;
         } | null;
+        /** @description What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature. */
+        PasskeyAssertion: {
+            authenticator_data: string;
+            client_data: string;
+            credential_id: string;
+            signature: string;
+        };
         Prepared: {
             at: number;
             by: string;
@@ -1458,6 +1622,12 @@ export interface components {
             head: components["schemas"]["CommitId"];
             /** Format: uuid */
             id: string;
+            /** @description The task that owns the pull request and its issue number in the repository. Every pull request of a task names the same one. */
+            issue: {
+                number: number;
+                /** Format: uuid */
+                task: string;
+            };
             merges: components["schemas"]["PullRequestMerge"][];
             opened_at: number;
             repo: string;
@@ -1718,6 +1888,8 @@ export interface components {
                 /** @description Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable. */
                 delivery_check?: (components["schemas"]["DeliveryCheck"] | null) | null;
                 done_when: string;
+                /** @description Null when the task has no issue number on the Forge. */
+                forge_issue?: (components["schemas"]["ForgeIssue"] | null) | null;
                 n: number;
                 owner_branch: components["schemas"]["OwnerBranch"];
                 purpose: string | null;
@@ -1799,9 +1971,24 @@ export interface components {
                     kind: "approval_mail" | "sent_mail" | "approval_notice";
                     line: string;
                 };
+                /** @description The address of the item in its tracker or its key there, as the source gave it. Link it only when it is an http or https address. */
+                external_ref?: string;
+                /** Format: int64 */
+                external_revision?: number;
+                /**
+                 * @description The status in the tracker. It says nothing of a goal, a task or an approval here, and differs from the state of the to-do when the person ended it or opened it again.
+                 * @enum {string}
+                 */
+                external_state?: "open" | "closed";
                 judgement: boolean;
+                labels?: string[];
                 material: string;
+                milestone?: string;
                 note: string | null;
+                /** @description This open question is on hold (lina#607), so it does not go ahead on its recommendation. The person put it on hold, or it was asked while the same decision was on hold on another card. Absent when it is not on hold. */
+                on_hold?: boolean;
+                /** @description The `once_key` the item was imported with. This and the next five fields are absent when the item has none. */
+                once_key?: string;
                 /** @enum {string} */
                 opened_by: "person" | "agent";
                 options: string[];
@@ -2657,6 +2844,36 @@ export interface operations {
             502: components["responses"]["ForgeError"];
         };
     };
+    getBoard: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Board"];
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     listItems: {
         parameters: {
             query?: {
@@ -2711,6 +2928,14 @@ export interface operations {
             };
         };
         responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -2905,6 +3130,38 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    numberForgeIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ForgeIssueEdit"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+            502: components["responses"]["ErrorResponse"];
+        };
+    };
     handBackBranch: {
         parameters: {
             query?: never;
@@ -2937,6 +3194,39 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    holdQuestion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    hold: boolean;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     reopenItem: {
         parameters: {
             query?: never;
@@ -2957,8 +3247,33 @@ export interface operations {
                 };
             };
             401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    markGoalSeen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

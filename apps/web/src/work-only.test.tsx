@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("./mode", () => ({
@@ -21,13 +21,16 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { WORK_ONLY } from "./mode";
 import { buildModel } from "../../client/src/model";
 import { href, parse } from "./router";
+import { TOKEN_KEY } from "../../client/src/data/token";
+import { W } from "../../client/src/words";
+import { settle, signedIn, typeText } from "./test/helpers";
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} }));
   window.history.replaceState(null, "", "/app/#/");
 });
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 function spySource(source: SyntheticSource) {
   const reads: string[] = [];
@@ -59,7 +62,7 @@ describe("work-only mode", () => {
     const sStart = spySource(srcStart);
     const { view: vStart } = await openWork("", srcStart);
     expect([vStart.getByTestId("screen-todos") !== null, vStart.queryByTestId("screen-running"), window.location.hash]).toEqual([true, null, ""]);
-    expect(sStart.reads).toEqual(["items", "items:final:50", "agents", "notices", "items", "items:final:50", "agents", "notices"]);
+    expect(sStart.reads).toEqual(["items", "items:final:50", "agents", "notices", "status", "items", "items:final:50", "agents", "notices"]);
     expect(sStart.talks).toEqual([]);
     vStart.unmount();
 
@@ -80,7 +83,7 @@ describe("work-only mode", () => {
     vHome.unmount();
 
     const snapStore = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), {
-      stored: { load: () => ({ app: "test", cursor: "s.1", owner: "o", routes: { items: { data: { items: [] } }, agents: { data: { agents: [] } }, settings: { data: {} } } }), save() {}, clear() {} },
+      stored: { load: () => ({ app: "test", cursor: "s.1", owner: "o", routes: { items: { data: { items: [] } }, agents: { data: { agents: [] } }, settings: { data: {} } } }), save() {}, loadTalks: () => ({}), saveTalks() {}, mark: () => null, clear() {} },
       afterPaint: async () => {},
     });
     expect([Boolean(snapStore.get("items")), Boolean(snapStore.get("agents")), snapStore.get("settings")]).toEqual([true, true, undefined]);
@@ -122,6 +125,33 @@ describe("work-only mode", () => {
     fireEvent.click(view.getByTestId("todo-finished-toggle"));
     await openRow(await waitFor(() => view.getAllByTestId("finished-row")[0]));
   });
+});
+
+test("a typed answer still waiting for its undo never goes out once someone else signed in", async () => {
+  const core = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), answer = vi.spyOn(core, "answer");
+  const question = core.scene.rows.find((row) => row.id === "T2")!;
+  if (question.kind !== "todo") throw Error("missing question");
+  Object.assign(question.todo, { options: [], recommend: "" });
+  window.history.replaceState(null, "", "/app/#/items/T2");
+  const restart = vi.fn(), view = render(<App store={new Store(signedIn(core))} restart={restart} />);
+  const field = within(await view.findByTestId("decision-answer")).getByRole("textbox") as HTMLTextAreaElement;
+  typeText(field, "비밀 답");
+  fireEvent.submit(field.closest("form")!);
+  expect(await view.findByRole("button", { name: W.undo })).toBeTruthy();
+  localStorage.setItem(TOKEN_KEY, "token-b");
+  await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY, oldValue: "token-a", newValue: "token-b" })); });
+  fireEvent.input(await view.findByLabelText(W.appToken), { target: { value: "token-b" } });
+  fireEvent.click(view.getByRole("button", { name: W.enter }));
+  // Closing the page sends at once whatever still waits for its undo.
+  await act(async () => { window.dispatchEvent(new Event("pagehide")); await settle(); });
+  expect(answer).not.toHaveBeenCalled();
+  expect(restart).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).not.toContain("비밀 답");
+});
+
+test("the work-only build names the side to update too (lina#2047)", async () => {
+  const { view } = await openWork("#/todos", new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }));
+  await waitFor(() => expect(view.getByTestId("version-notice").textContent).toBe("코어 업데이트 필요"));
 });
 
 describe("the work-only bell", () => {

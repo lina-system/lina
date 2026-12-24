@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_postgres::Row;
+use uuid::Uuid;
 
 use super::{Ctx, Needs, Step, ToolErr, Tools, err, parse_args};
 use crate::store::{AgentId, Transaction};
@@ -32,7 +33,7 @@ const TODOS: &str = "SELECT i.item_id::text, i.title, w.options,
              i.item_id
     LIMIT 20";
 
-const GOALS: &str = "SELECT i.item_id::text, i.title, i.state, i.detail, i.line,
+const GOALS: &str = "SELECT i.item_id, i.title, i.state, i.detail, i.line,
         coalesce(a.name, i.agent), count(*) OVER ()
     FROM goals.items i
     LEFT JOIN world.agent_list a ON a.id = i.agent
@@ -108,7 +109,20 @@ async fn list(
         .query(GOALS, &[&agent.as_str(), &every, &done_days])
         .await?;
     let total_goals: i64 = goal_rows.first().map(|r| r.get(6)).unwrap_or(0);
-    let goals: Vec<String> = goal_rows.iter().map(|r| goal_line(r, every)).collect();
+    let ids: Vec<Uuid> = goal_rows.iter().map(|r| r.get(0)).collect();
+    let waiting = crate::goals::access::waiting(tx, &ids).await?;
+    let goals: Vec<String> = goal_rows
+        .iter()
+        .zip(ids)
+        .map(|(row, id)| {
+            let mut detail = row.get(3);
+            // A stuck goal has none (goals.items).
+            if row.get::<_, &str>(2) != "stuck" {
+                waiting.tell(id, &mut detail);
+            }
+            goal_line(row, id, &detail, every)
+        })
+        .collect();
     let owned_runs = crate::goals::ledger::lead_runs(tx, agent).await?;
     let runs: Vec<Value> = owned_runs
         .into_iter()
@@ -182,10 +196,9 @@ fn todo_line(row: &Row, me: &AgentId) -> String {
     out
 }
 
-fn goal_line(row: &Row, every: bool) -> String {
-    let (id, title, state, line, keeper): (String, String, String, String, String) =
-        (row.get(0), row.get(1), row.get(2), row.get(4), row.get(5));
-    let detail: Vec<String> = row.get(3);
+fn goal_line(row: &Row, id: Uuid, detail: &[String], every: bool) -> String {
+    let (title, state, line, keeper): (String, String, String, String) =
+        (row.get(1), row.get(2), row.get(4), row.get(5));
     let (id_mark, state_mark) = (format!(" (goal {id}"), format!("): {state}"));
     let keeper_mark = if every {
         format!(", kept by {keeper}")

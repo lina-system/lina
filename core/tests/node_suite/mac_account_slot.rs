@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use lina_core::goals::{self, TaskKind};
 use rustix::process::{Pid, test_kill_process};
@@ -14,6 +14,7 @@ use super::lina_node::{self, Runner, Scratch};
 use super::mac_slot::{MacAccountConfig, MacAccountSlot, account_name, sweep_once};
 use super::owner::{Ledger, ObjectKind, Owner, node_id_for_folder, prepare_run_temp};
 use super::slot::unix_now;
+use super::upkeep::{CLEAN_ONLY, HOST_CREDENTIAL};
 use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 fn pid_alive(raw: i32) -> bool {
@@ -293,6 +294,53 @@ async fn mac_account_slot_reclaims_detached_process_and_home_on_exit_and_stop() 
     .await;
 }
 
+/// lina#2037: the program that launches an account slot hands on its own environment, so it holds no variable of the
+/// machine user when the run is an external agent's.
+#[tokio::test]
+async fn an_agent_in_an_account_slot_sees_no_variable_of_the_machine_user() {
+    // The helper's `kill` reads every process of the host, so a busy one gets more time than the short LEASE.
+    let h = Harness::with_args("mac_slot_agent", &["--lease", "30"]).await;
+    let scratch = Scratch::new("mac_slot_agent_helper");
+    let homes_dir = scratch.0.join("homes");
+    fs::create_dir_all(&homes_dir).unwrap();
+    let helper = fake_mac_helper(
+        &scratch.0,
+        &scratch.0.join("helper_state"),
+        &scratch.0.join("helper.log"),
+    );
+    let (_, token) = h.join("mac-agent-box").await;
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_node::install(&bin, "lina-pinned-stand-in", CLEAN_ONLY);
+    let _runner = Runner::start_with_agents(
+        &h.dir("mac-agent-node"),
+        lina_node::base(&h.core),
+        &token,
+        &bin,
+        &[
+            "--mac-account-slots",
+            "--mac-account-helper",
+            helper.to_str().unwrap(),
+            "--mac-account-home-root",
+            homes_dir.to_str().unwrap(),
+        ],
+        &["pinned-stand-in"],
+        &[HOST_CREDENTIAL],
+    );
+    let (_, _, run) = h
+        .queue_one(
+            "Mac slot agent",
+            TaskOpts {
+                tool: Some("pinned-stand-in"),
+                brief: "true",
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, exit_code, ..) = h.reaches(run, "unverified").await;
+    assert_eq!(exit_code, Some(0));
+}
+
 #[tokio::test]
 async fn mac_account_slot_reclaims_detached_process_and_home_after_node_sigkill_in_one_sweep() {
     let h = Harness::with_args("mac_slot_kill", &["--lease", LEASE]).await;
@@ -534,4 +582,97 @@ printf 'result: done\nstands: ok\nnext: none\nartifacts: git-check.txt\n\nDone.\
     assert_eq!(cause, "exit");
     assert_eq!(exit_code, Some(0));
     assert!(result.as_deref().unwrap_or_default().contains("Done."));
+}
+
+#[tokio::test]
+async fn a_teardown_longer_than_the_lease_renews_every_run_and_offers_no_room() {
+    const RESULT: &str = "echo ok > notes.md; printf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md";
+    let h = Harness::with_args("mac_slot_slow", &["--lease", LEASE]).await;
+    let scratch = Scratch::new("mac_slot_slow_helper");
+    let homes = scratch.0.join("homes");
+    fs::create_dir_all(&homes).unwrap();
+    let state = scratch.0.join("helper_state");
+    let inner = fake_mac_helper(&scratch.0, &state, &scratch.0.join("helper.log"));
+    // The sweep after a run kills again when the account is gone. Hold that kill until `open` exists, or the folder is
+    // gone because the test failed.
+    let (held, open) = (scratch.0.join("held"), scratch.0.join("open"));
+    let helper = scratch.0.join("slow-helper");
+    write_executable(
+        &helper,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = kill ] && [ ! -e '{state}'/\"$2\".acct ]; then\n  : > '{held}'\n  while [ -d '{state}' ] && [ ! -e '{open}' ]; do sleep 0.05; done\nfi\nexec '{inner}' \"$@\"\n",
+            state = state.display(),
+            held = held.display(),
+            open = open.display(),
+            inner = inner.display(),
+        ),
+    );
+    let queue = async |title: &str, brief: &str| {
+        let opts = TaskOpts {
+            kind: TaskKind::Other { doer: None },
+            done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+            brief,
+            ..Default::default()
+        };
+        h.queue_one(title, opts).await.2
+    };
+    let (started, proceed) = (scratch.0.join("started"), scratch.0.join("proceed"));
+    let long = format!(
+        ": > '{started}'; while [ -d '{state}' ] && [ ! -e '{proceed}' ]; do sleep 0.05; done; {RESULT}",
+        started = started.display(),
+        state = state.display(),
+        proceed = proceed.display(),
+    );
+    let working = queue("Long run", &long).await;
+    let (_, token) = h.join("mac-slow-box").await;
+    let _runner = h.runner(
+        "mac-slow-node",
+        &token,
+        3,
+        &[
+            "--mac-account-slots",
+            "--mac-account-helper",
+            helper.to_str().unwrap(),
+            "--mac-account-home-root",
+            homes.to_str().unwrap(),
+        ],
+    );
+    eventually("the long run did not start", async || {
+        started.is_file().then_some(())
+    })
+    .await;
+    // A run that ends without a result reports only after that sweep. A clean end is delivered before it.
+    let ended = queue("Failing run", "exit 3").await;
+    eventually("the teardown was not held", async || {
+        held.is_file().then_some(())
+    })
+    .await;
+
+    // A lease that ends two leases from now was renewed after one whole lease of the teardown.
+    let renewed = async || {
+        let now = SystemTime::now();
+        let past = now + 2 * Duration::from_secs(LEASE.parse().unwrap());
+        for run in [ended, working] {
+            eventually("the lease was not renewed during the teardown", async || {
+                h.shared(async |tx| {
+                    let sql = "SELECT coalesce(state = 'running' AND lease_until > $2, false) FROM goals.runs WHERE run_id = $1";
+                    Ok(tx.query_one(sql, &[&run.0, &past]).await?.get::<_, bool>(0))
+                })
+                .await
+                .then_some(())
+            })
+            .await;
+        }
+    };
+    renewed().await;
+    let waiting = queue("Waiting run", RESULT).await;
+    renewed().await;
+    assert_eq!(h.run_state(waiting).await, "queued");
+
+    fs::write(&open, "").unwrap();
+    let (_, exit_code, ..) = h.reaches(ended, "unverified").await;
+    assert_eq!(exit_code, Some(3));
+    h.reaches(waiting, "proven").await;
+    fs::write(&proceed, "").unwrap();
+    h.reaches(working, "proven").await;
 }

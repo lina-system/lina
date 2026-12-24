@@ -1,11 +1,12 @@
 use super::{App, AppState, Refusal, gate::Device, talk::routine_message};
-use crate::memory::{
+use crate::channels::{
+    intake, passes,
     readers::{
         mail::period::{Count, Mailbox},
         read_secret,
     },
-    routine_outputs::{self, Gap, Status},
 };
+use crate::memory::routine_outputs::{self, Gap, Status};
 use crate::scheduler::period::{self, Binding};
 use crate::store::{AgentId, StoreError, scope};
 use crate::talk::Turn;
@@ -127,7 +128,7 @@ async fn declare(
     let Ok(token) = read_secret(app.services.secrets.as_deref(), cfg).await else {
         return Ok(false);
     };
-    let Ok(mail) = Mailbox::open(&app.mail_endpoint, &token, &cfg.shared_mailboxes).await else {
+    let Ok(mail) = Mailbox::open(&app.mail_endpoint, &token).await else {
         return Ok(false);
     };
     let account = mail.account().to_owned();
@@ -156,14 +157,7 @@ async fn excluded(
     c: &impl tokio_postgres::GenericClient,
     b: &Binding,
 ) -> Result<HashSet<String>, StoreError> {
-    Ok(c.query(
-        "SELECT key FROM memory.channel_rooms WHERE account_id=$1 AND left_out",
-        &[&b.account_id],
-    )
-    .await?
-    .into_iter()
-    .map(|r| r.get(0))
-    .collect())
+    Ok(intake::left_out(c, b.account_id).await?)
 }
 
 async fn link_report(
@@ -181,26 +175,23 @@ async fn link_report(
     let Some(found) = crate::talk::notice::mail_failing_notice(tx, notice).await? else {
         return Ok(());
     };
+    let Some((held_at, held_code)) = passes::told_mail_hold(&**tx, &at, &found).await? else {
+        return Ok(());
+    };
     let sql = "INSERT INTO public.mail_report_questions(turn_id,binding_id,notice_id,held_at,code,settings_rev)
-                SELECT f.turn_id,b.id,$3::uuid,p.held_at,p.failed_code,(SELECT max(rev) FROM public.settings)
+                SELECT f.turn_id,b.id,$3::uuid,$4::timestamptz,$6::text,(SELECT max(rev) FROM public.settings)
                 FROM public.fires f JOIN memory.routine_bindings b USING(routine_id)
-                JOIN memory.channel_passes p ON p.channel='mail' AND p.node='core' AND p.told
-                WHERE f.turn_id=$1 AND ((f.dispatch='queued' AND p.failed_code=$5) OR (f.dispatch IS NULL AND $5 IS NULL)) AND b.revision=$2 AND b.output='mail_count'
-                AND p.held_at=$4::text::timestamptz AND $6::timestamptz>=p.held_at
-                AND $7::text=p.failed_code AND $8::text=p.node AND $9::text=p.channel
-                AND (f.routine_revision=b.revision OR (f.routine_revision IS NULL AND $10::jsonb=to_jsonb(b.revision)))";
+                WHERE f.turn_id=$1 AND ((f.dispatch='queued' AND $6::text=$5) OR (f.dispatch IS NULL AND $5 IS NULL)) AND b.revision=$2 AND b.output='mail_count'
+                AND (f.routine_revision=b.revision OR (f.routine_revision IS NULL AND $7::jsonb=to_jsonb(b.revision)))";
     tx.execute(
         sql,
         &[
             &turn.id,
             &binding.schedule.revision,
             &notice,
-            &at,
+            &held_at,
             &code,
-            &found.at,
-            &found.code,
-            &found.machine,
-            &found.channel,
+            &held_code,
             &manual_revision,
         ],
     )
@@ -273,7 +264,7 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
     let Ok(token) = read_secret(app.services.secrets.as_deref(), cfg).await else {
         return Ok(Status::Held);
     };
-    let result = match Mailbox::open(&app.mail_endpoint, &token, &cfg.shared_mailboxes).await {
+    let result = match Mailbox::open(&app.mail_endpoint, &token).await {
         Ok(mail) if mail.account() != binding.account => return Ok(Status::Held),
         Ok(mail) => {
             mail.count(expected.start, expected.end, &rooms, &binding.progress)
@@ -352,8 +343,7 @@ pub(super) async fn recover(app: &App) -> Result<(), StoreError> {
             let Ok(token) = read_secret(app.services.secrets.as_deref(), cfg).await else {
                 break;
             };
-            let Ok(mail) = Mailbox::open(&app.mail_endpoint, &token, &cfg.shared_mailboxes).await
-            else {
+            let Ok(mail) = Mailbox::open(&app.mail_endpoint, &token).await else {
                 break;
             };
             if mail.account() != b.account {

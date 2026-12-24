@@ -1,5 +1,7 @@
 //! Stored one-shot approval grants in `permissions.call_grants`.
 
+use std::time::SystemTime;
+
 use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -7,6 +9,9 @@ use uuid::Uuid;
 use crate::permissions::ask::Act;
 use crate::permissions::ask::todo::{Key, Kind};
 use crate::permissions::decision;
+use crate::permissions::passkey::Method;
+use crate::permissions::policy::AllowRule;
+use crate::settings;
 use crate::store::{AgentId, StoreError, Transaction};
 
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +55,14 @@ pub struct CheckedGrant {
     pub allowed_decision_id: Option<i64>,
 }
 
+/// One use of a grant. A later answer or a later use of the same call has another time.
+#[derive(Clone, Debug)]
+pub struct Spent {
+    pub answer: Option<i64>,
+    version: String,
+    at: SystemTime,
+}
+
 // A card can be reopened. Its id and content version alone cannot identify an answer.
 pub async fn record(
     tx: &Transaction<'_>,
@@ -60,6 +73,37 @@ pub async fn record(
     Ok(tx.query_one("INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
         VALUES (public.lina_current_agent(), $1, 'approval_answer', 'card', $2, $3) RETURNING decision_id",
         &[&conv, &choice, &Json(evidence)]).await?.get(0))
+}
+
+/// Records the owner's answer on an approval card outside a chat, and names it on the grant the answer made, if any.
+pub(crate) async fn record_card(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    card: Uuid,
+    once_key: Option<&str>,
+    choice: &str,
+    by: Option<&Value>,
+    method: &Method,
+) -> Result<(), StoreError> {
+    let evidence =
+        method.record(json!({"card": card, "version": once_key, "by": by, "forget": false}));
+    let id: i64 = tx
+        .query_one(
+            "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+             VALUES ($1, (SELECT conversation_id FROM permissions.call_grants
+                 WHERE content_version = $2 AND used_at IS NULL AND revoked_at IS NULL),
+                 'approval_answer', 'card', $3, $4) RETURNING decision_id",
+            &[&agent.as_str(), &once_key, &choice, &Json(evidence)],
+        )
+        .await?
+        .get(0);
+    tx.execute(
+        "UPDATE permissions.call_grants SET answer_id = $2
+         WHERE content_version = $1 AND used_at IS NULL AND revoked_at IS NULL",
+        &[&once_key, &id],
+    )
+    .await?;
+    Ok(())
 }
 
 const GRANT: &str = "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary, answer_id)
@@ -82,9 +126,16 @@ const TAKE_WITH_ANSWER: &str = "UPDATE permissions.call_grants g SET used_at = c
             (d.evidence->'forget'='false'::jsonb AND $4 IS NULL) OR
             (d.evidence->'forget'='true'::jsonb AND d.decision_id=$4 AND d.evidence->'card'=to_jsonb($5::uuid)
               AND d.evidence->'request_turn'=to_jsonb($6::uuid) AND d.evidence #>> '{by,device}' IS NOT NULL
-              AND d.evidence->>'method'='button')
+              AND d.evidence->>'method' IN ('button','passkey'))
           )))
-    RETURNING g.answer_id";
+    RETURNING g.answer_id, g.used_at";
+
+const GIVE_BACK: &str = "UPDATE permissions.call_grants SET used_at = NULL
+    WHERE conversation_id = $1 AND content_version = $2 AND used_at = $3 AND answer_id IS NOT DISTINCT FROM $4";
+
+const STANDS: &str = "SELECT FROM permissions.call_grants
+    WHERE conversation_id = $1 AND content_version = $2 AND used_at = $3 AND answer_id IS NOT DISTINCT FROM $4
+      AND revoked_at IS NULL";
 
 const ANSWER_ROW: &str = "SELECT d.agent_id, d.conversation_id, d.kind, d.choice, d.evidence
      FROM permissions.decisions d
@@ -137,7 +188,7 @@ pub async fn take_with_answer(
     version: &str,
     summary: &str,
     expected: Option<ApprovalRef>,
-) -> Result<Option<Option<i64>>, StoreError> {
+) -> Result<Option<Spent>, StoreError> {
     Ok(tx
         .query_opt(
             TAKE_WITH_ANSWER,
@@ -151,7 +202,25 @@ pub async fn take_with_answer(
             ],
         )
         .await?
-        .map(|row| row.get(0)))
+        .map(|row| Spent {
+            answer: row.get(0),
+            version: version.to_owned(),
+            at: row.get(1),
+        }))
+}
+
+/// Undoes `spent`, for a call that was never let run. The grant keeps its age, and one revoked meanwhile stays so.
+pub(crate) async fn give_back(
+    tx: &Transaction<'_>,
+    conv: Uuid,
+    spent: &Spent,
+) -> Result<(), StoreError> {
+    tx.execute(
+        GIVE_BACK,
+        &[&conv, &spent.version, &spent.at, &spent.answer],
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn has_card_answer(
@@ -211,7 +280,7 @@ where
             "the answer did not approve the request",
         )));
     }
-    if evidence["method"].as_str() != Some("button") {
+    if !matches!(evidence["method"].as_str(), Some("button" | "passkey")) {
         return Ok(Err(GrantRefusal::Unauthenticated(
             "the approval was not given by an explicit owner action",
         )));
@@ -310,13 +379,12 @@ where
     {
         return Ok(Err(GrantRefusal::AlreadyUsed));
     }
-    let allowed_id = decision::allowed(
+    let allowed = decision::allowed(
         tx,
         check.agent,
         Some(check.conversation),
         &format!("{} {}", check.action, check.target),
-        "approval.grant",
-        "allowed by the owner's explicit approval on its card",
+        AllowRule::ApprovalGrant,
         json!({
             "card": check.card_id,
             "answer_id": check.answer_id,
@@ -325,13 +393,26 @@ where
             "revision": check.revision,
             "decision": check.decision_id,
         }),
+        None,
     )
     .await?;
     Ok(Ok(CheckedGrant {
         consumed: true,
         request_turn,
-        allowed_decision_id: Some(allowed_id),
+        allowed_decision_id: Some(allowed.id()),
     }))
+}
+
+/// Whether this one use was neither revoked nor replaced by a later answer.
+pub(crate) async fn stands(
+    tx: &Transaction<'_>,
+    conv: Uuid,
+    spent: &Spent,
+) -> Result<bool, StoreError> {
+    let found = tx
+        .query_opt(STANDS, &[&conv, &spent.version, &spent.at, &spent.answer])
+        .await?;
+    Ok(found.is_some())
 }
 
 pub async fn reopened(
@@ -340,10 +421,11 @@ pub async fn reopened(
     once_key: &str,
     summary: &str,
 ) -> Result<(), StoreError> {
+    // A used grant is revoked as well: its call may not have been let run yet, and then gives it back.
     tx.execute(
         "UPDATE permissions.call_grants g SET revoked_at=clock_timestamp()
         FROM permissions.decisions d WHERE d.decision_id=g.answer_id AND d.kind='approval_answer'
-          AND d.evidence->'card'=to_jsonb($1::uuid) AND g.used_at IS NULL AND g.revoked_at IS NULL",
+          AND d.evidence->'card'=to_jsonb($1::uuid) AND g.revoked_at IS NULL",
         &[&card],
     )
     .await?;
@@ -366,7 +448,7 @@ pub async fn reopened(
         tx.execute(
             "UPDATE permissions.call_grants SET revoked_at=clock_timestamp()
              WHERE conversation_id=$1 AND content_version=$2 AND summary=$3
-               AND answer_id IS NULL AND used_at IS NULL AND revoked_at IS NULL",
+               AND answer_id IS NULL AND revoked_at IS NULL",
             &[&conversation, &content_version, &summary],
         )
         .await?;
@@ -386,24 +468,40 @@ pub async fn interrupted(
     Ok(())
 }
 
-/// Only an explicit answer that closed a clarification can grant its named act.
+/// Takes back a yes to the act of this key: its question is asked again, or the owner now answers otherwise. A used one
+/// as well, as in [`reopened`].
+pub(crate) async fn revoke_act(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    key: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE permissions.call_grants SET revoked_at=clock_timestamp()
+         WHERE conversation_id=$1 AND content_version=$2 AND revoked_at IS NULL",
+        &[&conversation, &key],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Only an explicit answer that closed a clarification can grant its named act, and only from an owner device, as on an
+/// approval card. From any other client, and while an approval needs a passkey (lina#84), the answer counts, but the act
+/// asks on its own card. Any other answer from an owner device takes a yes to the act back.
 pub(crate) async fn grant_act(
     tx: &Transaction<'_>,
     agent: &AgentId,
-    key: Option<&Key>,
     answer: &str,
-    act: Option<Act>,
+    act: Option<(Uuid, Act)>,
+    owner_device: bool,
 ) -> Result<(), StoreError> {
-    if let Some(Key::Question {
-        kind: Kind::Clarify,
-        conversation,
-        secret: None,
-        ..
-    }) = key
-        && let Some(act) = act
-        && act.approves(answer)
-    {
-        grant(tx, agent, *conversation, &act.key, &act.what, None).await?;
+    let Some((conversation, act)) = act.filter(|_| owner_device) else {
+        return Ok(());
+    };
+    if !act.approves(answer) {
+        revoke_act(tx, conversation, &act.key).await
+    } else if settings::passkey_approvals(tx).await? {
+        Ok(())
+    } else {
+        grant(tx, agent, conversation, &act.key, &act.what, None).await
     }
-    Ok(())
 }

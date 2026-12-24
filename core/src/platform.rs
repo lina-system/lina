@@ -4,6 +4,7 @@ pub(crate) mod events;
 pub mod models;
 pub mod nodes;
 pub mod outgoing;
+pub mod panics;
 pub(crate) mod process;
 pub(crate) mod quoted;
 pub mod scheduler;

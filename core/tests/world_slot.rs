@@ -139,7 +139,8 @@ async fn private_world_state_stays_ephemeral_and_isolated_while_goal_gets_labell
     let app_conv = Uuid::new_v4();
     let base_prompt = store
         .scoped(&alpha, async |tx| {
-            let b = briefing::render(tx, &alpha).await?;
+            let timezone = lina_core::world::read::timezone(tx, &alpha).await?;
+            let b = briefing::render(tx, &alpha, timezone.as_deref()).await?;
             Ok(format!(
                 "BASE RULES\n\n{}\n\nAlpha speaks plainly.",
                 b.sections().join("\n\n")

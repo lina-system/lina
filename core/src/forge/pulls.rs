@@ -16,6 +16,8 @@ mod external;
 mod required;
 mod tests_diff;
 
+pub(super) use required::settled_outside;
+
 /// The commits the checks look at, fetched from the forge into one scratch repository.
 struct Work {
     dir: PathBuf,

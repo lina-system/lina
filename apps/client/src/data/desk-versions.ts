@@ -1,5 +1,6 @@
 import { BOARD_BASE, deskFilePath } from "../api/client";
 import type { components } from "../api/goals.generated";
+import type { components as Platform } from "../api/platform.generated";
 import type { ReadResult, WriteResult } from "./source";
 
 type Schema = components["schemas"];
@@ -20,7 +21,8 @@ export interface VersionSource {
 }
 
 const base = `${BOARD_BASE}/desk`;
-const inlineLimit = 8 * 1024 * 1024;
+/** What a core from before it published its threshold takes. */
+const olderCoreThreshold = 8 * 1024 * 1024;
 const failed = (status: number): WriteResult<never> => ({ ok: false, status, detail: null });
 
 export function versionSource(
@@ -37,8 +39,13 @@ export function versionSource(
       return request(url, { method, headers, body, credentials: "same-origin", redirect: "error" });
     }
     try {
+      const headers = authorize({});
+      if (!headers) return failed(401);
+      const published = await request(`${BOARD_BASE}/large-files`, { headers, credentials: "same-origin", redirect: "error" });
+      if (!published.ok && published.status !== 404) return failed(published.status);
+      const threshold = published.ok ? ((await published.json()) as Platform["schemas"]["LargeFileThreshold"]).pointer_threshold : olderCoreThreshold;
       let response: Response | undefined;
-      if (content.size > inlineLimit) {
+      if (content.size > threshold) {
         const hash = await crypto.subtle.digest("SHA-256", await content.arrayBuffer());
         const sha256 = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
         const ask = () => send(`${base}/large-file?${new URLSearchParams({ repo, path })}`, "POST", JSON.stringify({ sha256, size: content.size }));
