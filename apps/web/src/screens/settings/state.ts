@@ -22,3 +22,9 @@ export function runnerPatch(settings: Settings, name: string, fields: Partial<Re
   const listed = Boolean(settings.worker?.runners?.[name]);
   return { worker: { runners: { [name]: !listed && name === BUILTIN_RUNNER ? { type: BUILTIN_RUNNER, ...fields } : fields } } };
 }
+
+/** The time by the core's clock, which gives a node's times. This device's own clock may be wrong. */
+export function useCoreNow() {
+  const { now, store } = useSettings(), at = store.get("devices")?.at, readAt = store.receivedAt("devices");
+  return at === undefined || readAt === undefined ? now : at + Math.max(0, now - readAt);
+}

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { NODE_INVITE_CODE, SyntheticSource } from "./data/synthetic-source";
 import { machineRow } from "./fixtures/synthetic";
 import { joinStep } from "./screens/nodes";
@@ -377,16 +377,25 @@ describe("a node's state and measured facts", () => {
   });
 
   test.each([["behind", 3 * 3600], ["ahead of", -3 * 3600]])("on a device whose clock is %s the core's, a silent node's times are the core's", async (_, ahead) => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    onTestFinished(() => { vi.useRealTimers(); });
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source);
+    let failing = false;
     source.read = (async (name: "devices", id?: string) => {
+      if (name === "devices" && failing) return { kind: "failed", offline: false, at: Math.floor(Date.now() / 1000) };
       const result = await read(name, id);
       if (name !== "devices" || result.kind !== "data") return result;
-      const { at, nodes, ...rest } = result.data;
-      return { ...result, data: { ...rest, at: at + ahead, nodes: nodes.map((node) => ({ ...node, seenAt: node.seenAt && node.seenAt + ahead, ...(node.lastReport ? { lastReport: { ...node.lastReport, at: node.lastReport.at + ahead } } : {}) })) } };
+      const times = ["at", "since", "seenAt"], data = JSON.parse(JSON.stringify(result.data), (key, value) => times.includes(key) && typeof value === "number" ? value + ahead : value);
+      return { ...result, data };
     }) as typeof source.read;
     const { view } = await openNode("물레방아", source);
-    expect(view.getByTestId("node-status").textContent).toBe("연결 끊김 · 글결 시간 초과 · 마지막 확인 3시간 전");
-    expect(heads(view)).toEqual(["측정값마지막 값 3시간 전", "앱 권한마지막 값 3시간 전"]);
+    const said = () => [view.getByTestId("node-status").textContent, view.getByTestId("device-offline").textContent, ...heads(view), view.getAllByTestId("machine-tool")[0].closest(".settings-group")?.querySelector(".settings-head")?.textContent, view.getAllByTestId("machine-tool")[0].querySelector(".sub")?.textContent];
+    const expected = (silent: number) => [`연결 끊김 · 글결 시간 초과 · 마지막 확인 ${silent}시간 전`, expect.stringContaining(`마지막 확인 ${silent}시간 전`), `측정값마지막 값 ${silent}시간 전`, `앱 권한마지막 값 ${silent}시간 전`, `도구마지막 값 ${silent}시간 전`, `시간 초과 · ${silent + 1}시간 전 · 로그인 여부 미확인`];
+    expect(said()).toEqual(expected(3));
+    // Without a new answer the times go on from the last one.
+    failing = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_600_000); });
+    expect(said()).toEqual(expected(4));
   });
 
   test("a node that went silent reads its last report, not the present one", async () => {

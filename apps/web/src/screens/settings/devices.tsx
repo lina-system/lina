@@ -8,7 +8,7 @@ import { NodeActions, nodeCap, roomParts, roomPill, shortage, useFreshNodes } fr
 import { Group, Lines, pageHref, Parts, Pill, type PillState, SettingRow, SwitchRow } from "../settings-parts";
 import { MachineToolRow } from "./machine-tools";
 import { Columns, Facts, Notice } from "./parts";
-import { useSettings } from "./state";
+import { useCoreNow, useSettings } from "./state";
 
 const failingTools = (row: DeviceRow) => row.tools.filter((tool) => tool.state === "failing").map((tool) => tool.name);
 const deviceLink = (name: string) => <Link key={name} href={pageHref(`device/${name}`)}>{name}</Link>;
@@ -58,12 +58,6 @@ export const ThisDeviceGroup = () => {
 };
 
 type NodeProps = { row: DeviceRow | undefined; node: RecordNode };
-
-/** The time by the core's clock, which gives a node's times. This device's own clock may be wrong. */
-function useCoreNow() {
-  const { now, store } = useSettings(), at = store.get("devices")?.at, readAt = store.receivedAt("devices");
-  return at === undefined || readAt === undefined ? now : at + Math.max(0, now - readAt);
-}
 
 function Room({ row, node }: NodeProps) {
   const now = useCoreNow(), live = reportOf(row, node);
