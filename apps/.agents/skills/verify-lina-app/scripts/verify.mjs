@@ -1316,22 +1316,21 @@ const drivers = {
 
   async settings(page, step) {
     const header = page.getByRole("banner");
-    await step("change quiet mode in the profile menu; the owner's button marks it only while it is on", async () => {
+    await step("turn every device's notifications off and on in the profile menu", async () => {
       await openApp(page, "#/talk");
-      const person = page.getByTestId("person"), toggle = page.getByTestId("dnd-toggle");
-      check(!await toggle.count(), "do-not-disturb shows on Home");
+      const toggle = page.getByTestId("notification-switch");
+      check(!await toggle.count(), "the notification switch shows on Home");
       await page.getByRole("button", { name: "나", exact: true }).click();
+      await page.getByTestId("person").click();
       await toggle.waitFor();
-      await person.click();
-      await toggle.waitFor();
-      if (page.viewportSize().width > 900) check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its do-not-disturb switch");
-      for (const active of [true, false]) {
+      if (page.viewportSize().width > 900) check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its notification switch");
+      for (const [on, word] of [[false, "꺼짐"], [true, "켜짐"]]) {
         await toggle.click();
-        await page.locator('[data-testid="dnd-toggle"][aria-checked="' + active + '"]').waitFor();
-        check((await person.getByTestId("dnd-mark").count()) === (active ? 1 : 0), "the owner's button " + (active ? "has no mark while quiet" : "keeps its mark after quiet ended"));
+        await page.locator('[data-testid="notification-switch"][aria-checked="' + on + '"]').waitFor();
+        check((await toggle.innerText()).includes(word), "the switch does not say " + word);
         check((await page.getByRole("dialog").count()) === (page.viewportSize().width > 900 ? 1 : 0), "the switch opened another dialog");
       }
-      return "on, then off";
+      return "off, then on";
     });
     await step("choose the dark scheme and the light one in the same menu", async () => {
       for (const scheme of ["dark", "light"]) {
@@ -1340,22 +1339,13 @@ const drivers = {
       }
       return "dark, then light";
     });
-    await step("save the two daily times and inspect model choices and usage", async () => {
+    await step("inspect model choices and usage", async () => {
       await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
       const back = header.getByRole("button", { name: "설정", exact: true });
       const section = async (name) => {
         await page.getByTestId("index-" + name).getByRole("link").click();
         await page.locator('[data-testid="setting-page"][data-page="' + name + '"]').waitFor();
       };
-      await section("alerts");
-      const hours = page.getByTestId("settings-dnd"), times = hours.locator('input[type="time"]');
-      await times.first().fill("22:15");
-      await times.last().fill("07:10");
-      await hours.locator('button[type="submit"]').click();
-      await hours.getByRole("button", { name: "시간 삭제" }).waitFor();
-      check(await times.first().inputValue() === "22:15" && await times.last().inputValue() === "07:10", "hours changed");
-      await back.click();
-      check((await page.getByTestId("index-alerts").innerText()).includes("22:15~07:10"), "the index does not show the hours");
       await section("models");
       await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
       check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
@@ -2307,7 +2297,7 @@ const drivers = {
           const column = node.closest(".talk").getBoundingClientRect(), box = node.getBoundingClientRect();
           return { id: node.dataset.item ?? node.className, aligned: box.left === column.left && box.right === column.right, backgroundColor, boxShadow, borderWidth, borderRadius };
         }));
-        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(36, 42, 47)";
+        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(35, 37, 48)";
         check(cards.filter((card) => card.id.includes("monitor-card")).length === 1, "the chat shows one monitor card");
         for (const card of cards) check(card.aligned && card.borderWidth === (card.id.includes("monitor-card") ? "1px" : "0px") && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
       }
@@ -2371,7 +2361,7 @@ const drivers = {
       check(JSON.stringify(marks.chevrons) === JSON.stringify(["monitor-card"]) && marks.timed.length === 0, `chevrons on ${JSON.stringify(marks.chevrons)}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);
     });
-    await step("read the questions: the kind line, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {
+    await step("read the questions: the kind line, the reason under the options, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {
       const asks = await page.evaluate(() => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const style = (node) => getComputedStyle(node);
@@ -2395,6 +2385,10 @@ const drivers = {
           aboveTitle: ["c-ask-1", "c-ask-3"].every((id) => of(id).querySelector(".item-card-above").getBoundingClientRect().bottom <= of(id).querySelector(".item-card-title").getBoundingClientRect().top),
           frame: `${style(of("c-ask-1")).borderLeftWidth} ${style(of("c-ask-1")).borderLeftStyle} ${style(of("c-ask-1")).borderTopLeftRadius}`,
           titleCut: title.scrollHeight > title.clientHeight + 1 || style(title).whiteSpace === "nowrap",
+          reasons: ["c-ask-1", "c-ask-3"].map((id) => {
+            const reason = of(id).querySelector(".item-card-reason"), box = reason.getBoundingClientRect();
+            return { text: reason.innerText.trim(), size: style(reason).fontSize, whole: reason.scrollWidth <= reason.clientWidth + 1 && box.right <= of(id).getBoundingClientRect().right, placed: tiles(id).every((tile) => box.top >= tile.getBoundingClientRect().bottom) };
+          }),
           fields: document.querySelectorAll("[data-testid=agent-talk] .talk-card input, [data-testid=agent-talk] .talk-card textarea").length,
         };
       });
@@ -2405,6 +2399,7 @@ const drivers = {
       check(asks.tall.every((tall) => tall === (page.viewportSize().width < 900 ? 44 : 36)), "the chips are " + JSON.stringify(asks.tall) + " px tall");
       const name = asks.status.split(" · ")[1];
       check(/^(오늘|\d+월 \d+일) · \S+/.test(asks.status) && JSON.stringify(asks.above) === JSON.stringify([`질문 · ${name} · 가족 사진첩 정리`, `질문 · ${name}`]) && asks.aboveTitle && asks.frame === "0px none 16px", "the kind lines read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.reasons.map((reason) => reason.text)) === JSON.stringify(["아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요.", "두 날 모두 비어 있어요."]) && asks.reasons.every((reason) => reason.size === (phone ? "14px" : "13px") && reason.whole && reason.placed), "the reasons read " + JSON.stringify(asks.reasons));
       check(!asks.titleCut && asks.fields === 0, `the question's title is cut: ${asks.titleCut}; answer fields: ${asks.fields}`);
       return JSON.stringify(asks);
     });
@@ -2437,11 +2432,11 @@ const drivers = {
       check(later.state === "done", "the to-do reopened: " + later.state);
       return `at 1.8 s ${before.state}; then ${after.state} with answer ""; the mark a ${look.mark} check, the title struck, the same card in place; a second later still ${later.state}`;
     });
-    await step("answer the text question by a tile: it folds in place to one line with the check", async () => {
+    await step("answer the text question by a tile: it folds in place, keeping its reason, with the check", async () => {
       await card("c-ask-1").getByRole("button", { name: "친구까지", exact: true }).click();
       const look = await folded("c-ask-1");
       const record = await row("c-ask-1");
-      check(record.todo.answer === "친구까지" && look.folded && look.check && look.size === labelSize && look.text === "가족 앨범을 누구까지 볼 수 있게 할까요? 친구까지", `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
+      check(record.todo.answer === "친구까지" && look.folded && look.check && look.size === labelSize && look.text === "가족 앨범을 누구까지 볼 수 있게 할까요? 아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요. 친구까지", `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
       check((await card("c-ask-2").getByRole("button", { name: "나머지는 추천대로" }).count()) === 0, "the rest control stays with one question left on the goal");
       return `answer ${record.todo.answer}; ${JSON.stringify(look)}`;
     });
@@ -2458,7 +2453,7 @@ const drivers = {
       await card("c-ask-2").getByRole("button", { name: "산", exact: true }).click();
       const look = await folded("c-ask-2");
       const record = await row("c-ask-2");
-      check(record.todo.answer.startsWith("![산](") && look.text.endsWith("? 산") && look.folded, `the record answers ${record.todo.answer.slice(0, 12)}…; the card reads ${JSON.stringify(look)}`);
+      check(record.todo.answer.startsWith("![산](") && look.text.endsWith("? 바다 사진이 가장 많이 나온 여행이에요. 산") && look.folded, `the record answers ${record.todo.answer.slice(0, 12)}…; the card reads ${JSON.stringify(look)}`);
       return `answer ${record.todo.answer.slice(0, 12)}…; ${look.text}`;
     });
     await step("tap a goal's title: its detail opens in the agent's sidebar, and the browser's back closes it", async () => {
@@ -2551,7 +2546,7 @@ const drivers = {
       const [one, two] = [await folded("c-ask-1"), await folded("c-ask-2")];
       const [first, second, third] = [await row("c-ask-1"), await row("c-ask-2"), await row("c-ask-3")];
       check(first.todo.answer === "가족만" && second.todo.answer.startsWith("![바다](") && third.state === "waiting" && (await card("c-ask-3").getByRole("group").count()) === 1, `answers ${first.todo.answer}, ${second.todo.answer.slice(0, 12)}…, c-ask-3 ${third.state}`);
-      check(one.folded && two.folded && two.text.endsWith("? 바다"), `the cards read ${one.text} and ${two.text}`);
+      check(one.folded && two.folded && two.text.endsWith("? 바다 사진이 가장 많이 나온 여행이에요. 바다"), `the cards read ${one.text} and ${two.text}`);
       const options = card("c-ask-3").getByRole("group").getByRole("button");
       check(await options.count() === 2 && await options.first().isEnabled() && await options.last().isEnabled(), "the question without a recommendation lost its options");
       check(await page.getByRole("button", { name: "나머지는 추천대로" }).count() === 0, "the bulk button remains after the answers");

@@ -19,7 +19,20 @@ MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITEC
 
 Remove `trust` from existing entries. No value changes access or how the core treats a response. The core quotes every line of connector text as untrusted `<external-data>`, including errors and search results that contain a connector name, description or schema. Searches that return only host tools stay unquoted.
 
-A lookup grants no permission. The engine asks the core about every call. The core reads the agent's list again for each one: a server taken off the list is refused at the next call, also in a turn that is already running, and so is every call while the list cannot be read. A call that the core has already allowed is not stopped, even if it has not reached the server yet. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
+A lookup grants no permission. The engine asks the core about every call. The core reads the agent's list again for each one: a server taken off the list is refused at the next call, also in a turn that is already running, and so is every call while the list cannot be read. A call that the core has already allowed is not stopped, even if it has not reached the server yet. An approval that the core holds back while it makes a summary is checked again before it is sent, and refused when the turn is ended in that time. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
+
+The engine repeats a failed call only in these cases, which can combine:
+
+- **Not sent.** The engine could not connect, or the probe, session or tool list it needed first was refused with HTTP 404, 502 or 503 or for a lost session.
+- **Lost session.** Over Streamable HTTP, the server answered 404 to a request with a session id. Over HTTP+SSE, it answered 404 and named the lost session.
+- **Marked `readOnlyHint: true` or `idempotentHint: true`.** The server answered 404, 502 or 503, or any error that names a lost session. The hints are the server's own claim.
+- **Refused.** The server reported a header mismatch (JSON-RPC `-32020`), answered 401 or 403 and the engine renewed the credentials, or asked for authorization and the engine obtained it. The engine trusts that such a server did not run the call.
+
+Once a server has redirected a call, no later answer counts as "lost session" or "refused": the first server may have run it. Renewed credentials then serve the next call.
+
+A 2026-07-28 server may answer a call with a request for input. The engine then sends the call again with the answers, as that protocol requires, also after a redirect.
+
+The engine never repeats a call after a reset, a closed connection or a timeout, not even a read-only one. If the call may have run after a lost connection, a redirect without a usable answer or with an error after it, HTTP 404, 408 or 5xx, or an error that names a lost session, the error tells the agent to check its effect before trying again. Later calls use a restored connection.
 
 At each session open, the engine skips tool names containing a known credential. It also skips tools whose input schema exceeds 64 KiB of serialized UTF-8 JSON or 32 nested objects and arrays. `$ref`, `$dynamicRef`, `$recursiveRef` and `$schema` values must be local fragments starting with `#`. The engine never fetches them. Skipped tools are unavailable to the session and its subagents, including direct calls. Other tools on the same server remain available.
 
@@ -52,7 +65,7 @@ Add an entry under `mcpServers` and allow its name on the agent. Two entries can
 
 The authorization endpoint must use HTTPS. To discover endpoints, set `oauth.metadata_url` to the authorization server metadata URL. Without a client ID the core registers a public client at `registration_endpoint`. Public servers require HTTPS for metadata, registration and token exchange. The core checks every resolved address and connects only to the checked addresses. It follows no redirects.
 
-A 401 from the server triggers one refresh and one retry. Requests for the same grant generation share the refresh. If authorization still fails, the engine gets a JSON-RPC error. Sign in again for that account. Set `disabled` to true or remove the entry to stop requests. To remove stored access, use the [grant revocation API](../../contracts/openapi/permissions.yaml).
+A 401 from the server triggers one refresh and one retry. Requests for the same grant generation share the refresh. A refresh finishes and is saved even when the caller that started it goes away. If the token endpoint cannot be reached or answers 408, 429 or 5xx, the sign-in stays: a token that has not expired is still used, otherwise the engine gets a JSON-RPC error and the next request tries again. If authorization still fails, the engine gets a JSON-RPC error. Sign in again for that account. Set `disabled` to true or remove the entry to stop requests. If the saved access of a connection made in chat cannot be read, the core starts without that connection and names it in its log. To remove stored access, use the [grant revocation API](../../contracts/openapi/permissions.yaml).
 
 ## Remote sign-in
 

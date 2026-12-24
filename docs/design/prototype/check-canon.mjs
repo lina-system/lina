@@ -53,7 +53,7 @@ for (const phone of [false, true]) {
     ),
   )
   const paths = run(
-    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -90,10 +90,10 @@ for (const phone of [false, true]) {
       )
     return s
   }
-  // Do-not-disturb and the scheme are set in the profile menu and nowhere else.
+  // The notification switch and the scheme are set in the profile menu and nowhere else.
   const onlyInProfile = (html, where) => {
     assert.equal((html.match(/data-do="profile"/g) || []).length, 1, where + ' profile button')
-    assert(!/data-do="(?:quiet|theme)/.test(html), where + ' sets do-not-disturb or the scheme outside the menu')
+    assert(!/data-do="(?:notifyAll|theme)/.test(html), where + ' sets notifications or the scheme outside the menu')
   }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
@@ -158,9 +158,10 @@ for (const phone of [false, true]) {
   run('m4=false')
   const profile = run('profileRows()')
   check('profile', profile)
-  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="false" data-do="quiet"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
-  assert.match(run(`quiet=true;profileButton('')`), /방해 금지 켜짐[^]*class="quiet-mark"/)
-  assert.doesNotMatch(run(`quiet=false;profileButton('')`), /quiet-mark|방해 금지/)
+  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
+  assert.match(run(`notifyAll=false;profileRows()`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
+  assert.doesNotMatch(run(`notifyAll=null;notifyWhy='읽기 실패';profileRows()`), /role="switch"|aria-checked|켜짐|꺼짐/)
+  run(`notifyAll=true;notifyWhy=''`)
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.
@@ -189,6 +190,14 @@ for (const phone of [false, true]) {
   if (phone) assert(!same('talk/0', 'todo'))
   // A desktop opens on a conversation, not on Desk.
   if (!phone) assert.equal(run(`parse('').route`), 'talk/0')
+  // A tool sits under Desk. Its parts come from its definition: the counts match the list and an empty list offers the form.
+  assert.deepEqual(up('view/0').at(-1), 'desk')
+  const tool = (id) => run(`current=parse('view/${id}');screen(current)`)
+  assert.match(tool(0), /전체<span class="view-count">0<[^]*검토할 항목이 없어요<\/p><button type="button" data-do="toolFocus"/)
+  assert.match(run(`addToTool({title:'계약서'});screen(current)`), /전체<span class="view-count">1<[^]*검토할 항목<span>1<[^]*<td>계약서<\/td>/)
+  run('tools[0].sources.items.length=0')
+  assert.equal((tool(1).match(/role="tab"/g) || []).length, 3)
+  assert.match(run(`toolActions.toolSort('at');screen(current)`), /aria-sort="ascending"[^]*0:48[^]*1:12[^]*2:05/)
   // Reply is a small word directly after the time.
   assert.match(run(`current=parse('talk/0');screen(current)`), /<small>16:20<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
   assert.match(run(`current=parse('goal/1');screen(current)`), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)

@@ -706,25 +706,41 @@ pub fn stored(text: &str) -> String {
     mask_fields(&text, &INLINE_PASSWORD, true).into_owned()
 }
 
+/// [`stored`] for every string of a JSON value. A field's name also judges every text and number inside a list or an
+/// object under it, by the same rules as a direct text.
 pub(crate) fn stored_json(content: &Value) -> Value {
-    match content {
-        Value::String(text) => Value::String(stored(text)),
-        Value::Array(items) => Value::Array(items.iter().map(stored_json).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(name, value)| {
-                    let protected = match value {
-                        Value::String(text) if conceal(name, text, false) => {
-                            Value::String(SECRET.into())
-                        }
-                        _ => stored_json(value),
-                    };
-                    (stored(name), protected)
-                })
-                .collect(),
-        ),
-        other => other.clone(),
+    // `above` holds the fields around `content` whose names can convict a value, so ordinary names cost nothing below.
+    fn walk(content: &Value, above: &mut Vec<(Label, bool)>) -> Value {
+        let concealed = |text: &str| above.iter().any(|&(l, pw)| masks(Some(l), text, pw));
+        match content {
+            Value::String(text) if concealed(text) => Value::String(SECRET.into()),
+            Value::Number(n) if concealed(&n.to_string()) => Value::String(SECRET.into()),
+            Value::String(text) => Value::String(stored(text)),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| walk(item, above)).collect())
+            }
+            Value::Object(map) => {
+                let mut masked = serde_json::Map::new();
+                for (name, value) in map {
+                    let outer = above.len();
+                    if let Some(l) = label(&name_words(name), false) {
+                        above.push((l, named(name, PASSWORD_PARTS)));
+                    }
+                    let value = walk(value, above);
+                    above.truncate(outer);
+                    let mut name = stored(name);
+                    // Two names can mask to one text. Both values stay.
+                    while masked.contains_key(&name) {
+                        name = format!("{name} #{}", masked.len() + 1);
+                    }
+                    masked.insert(name, value);
+                }
+                Value::Object(masked)
+            }
+            other => other.clone(),
+        }
     }
+    walk(content, &mut Vec::new())
 }
 
 fn form_decoded(text: &str) -> String {
@@ -913,6 +929,28 @@ mod tests {
     fn memory_results_keep_fields_and_lines_after_a_header() {
         let result = serde_json::json!({"hits": [{"ref": "page:orchard", "text": "X-Api-Key: placeholder\nAmount=42000", "password": "sample"}], "next": 42});
         assert_eq!(stored_json(&result), serde_json::json!({"hits": [{"ref": "page:orchard", "text": format!("X-Api-Key: {SECRET}\nAmount=42000"), "password": SECRET}], "next": 42}));
+    }
+
+    #[test]
+    fn a_secret_named_field_hides_lists_objects_and_numbers_under_it() {
+        for (given, kept) in [
+            (serde_json::json!({"password": ["orchard", ["harbor"]]}), serde_json::json!({"password": [SECRET, [SECRET]]})),
+            (serde_json::json!({"password": {"value": "orchard", "set": true, "old": false, "hint": null}}), serde_json::json!({"password": {"value": SECRET, "set": true, "old": false, "hint": null}})),
+            (serde_json::json!({"body": {"pin": 4821}}), serde_json::json!({"body": {"pin": SECRET}})),
+            (serde_json::json!({"password": "orchard", "note": "harbor"}), serde_json::json!({"password": SECRET, "note": "harbor"})),
+            (serde_json::json!({"key": ["simplicity", 12], "items": [{"quantity": 2}], "paid": true, "sent": false, "next": null}), serde_json::json!({"key": ["simplicity", 12], "items": [{"quantity": 2}], "paid": true, "sent": false, "next": null})),
+        ] {
+            assert_eq!(stored_json(&given), kept);
+        }
+    }
+
+    #[test]
+    fn two_names_that_mask_alike_keep_both_values() {
+        let names = ["ghp_aaaaaaaaaa1", "ghp_aaaaaaaaaa2"];
+        let masked = stored_json(&serde_json::json!({names[0]: "first", names[1]: "second"}));
+        let values: Vec<_> = masked.as_object().unwrap().values().collect();
+        assert_eq!(values, ["first", "second"], "{masked}");
+        assert!(!masked.to_string().contains("ghp_aaaaaaaaaa"), "{masked}");
     }
 
     #[test]

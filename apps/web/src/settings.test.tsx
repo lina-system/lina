@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Settings, SettingsAuditLine, SettingsWritten } from "../../client/src/api/client";
+import { SettingsEdits } from "./ui/settings-edits";
 import { App } from "./app";
 import { HttpSource } from "../../client/src/data/http-source";
 import type { WriteResult } from "../../client/src/data/source";
@@ -8,7 +9,7 @@ import { Store } from "../../client/src/data/store";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { changesLine, parseModel, WORK_KINDS, workKinds } from "../../client/src/model/settings";
 import { currentSettings, modelsView, revisionOf } from "./data/synthetic-settings";
-import { setWide, typeText } from "./test/helpers";
+import { openGate, setWide, typeText } from "./test/helpers";
 import { clock } from "../../client/src/time";
 import { KIND_TITLE, W } from "../../client/src/words";
 
@@ -22,7 +23,7 @@ async function openSet(hash: string, opts: { wide?: boolean; source?: SyntheticS
   const synthetic = opts.source ?? makeSrc();
   const view = render(<App store={new Store(synthetic)} />);
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page] .rows, [data-testid=setting-page] form, [data-testid=device-page] .rows")).not.toBeNull());
+  await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page] .rows, [data-testid=setting-page] form, [data-testid=push-row], [data-testid=device-page] .rows")).not.toBeNull());
   return { view, synthetic };
 }
 
@@ -308,7 +309,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       for (const page of ["default-runner", "fallback", "runner/codex/model", "runner/codex", "device/모래톱", "devices", "alerts", "advanced", "models", "history"]) {
         const { view } = await openSet(`#/settings/${page}`, { source: again(sRo), wide });
         const scopes = [...view.queryAllByTestId("setting-page"), ...view.queryAllByTestId("device-page")];
-        await waitFor(() => expect(scopes.at(-1)?.querySelector(".rows, .empty, form")).not.toBeNull());
+        await waitFor(() => expect(scopes.at(-1)?.querySelector(".rows, .empty, form, .push-row")).not.toBeNull());
         expect(scopes.map((s) => s.dataset.page)).toContain(page);
         expect(scopes.flatMap((s) => [...s.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input, select, textarea")]).filter((c) => !c.disabled)).toEqual([]);
         expect([view.queryByTestId("rule-form"), view.queryByTestId("rollback")]).toEqual([null, null]);
@@ -547,4 +548,18 @@ test.each([
   await waitFor(() => expect(row.textContent).toContain(label));
   expect(within(row).getByText(W.signIn).hasAttribute("disabled")).toBe(false);
   if (!checked) expect(row.textContent).not.toContain(W.loggedIn);
+});
+
+test("a settings change still queued is dropped when someone else may sign in", async () => {
+  const source = new SyntheticSource(), store = new Store(source), gate = openGate(), patch = source.patchSettings.bind(source);
+  await store.refresh();
+  const sent = vi.spyOn(source, "patchSettings").mockImplementation(async (...args) => { await gate.promise; return patch(...args); });
+  const edits = new SettingsEdits(store, { note() {} }, () => {});
+  edits.change("first", {});
+  edits.change("second", {});
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  edits.forget();
+  gate.open();
+  await edits["sending"];
+  expect(sent).toHaveBeenCalledTimes(1);
 });

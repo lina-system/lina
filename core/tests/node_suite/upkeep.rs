@@ -12,6 +12,7 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::button::probe::{private_network, probe};
 use super::lina_node::{self, Runner};
 use super::server::TOKEN;
 use super::{
@@ -129,7 +130,7 @@ async fn tool_entry(store: &Store, name: &str) -> Option<Value> {
 
 /// The nodes screen's own read: the node named `name` as `GET /nodes` answers it.
 async fn on_the_screen(h: &Harness, name: &str) -> Value {
-    let read: Value = reqwest::Client::new()
+    let read: Value = lina_core::http_client::new()
         .get(format!("{}/api/lina/nodes", lina_node::base(&h.core)))
         .header("x-lina-token", TOKEN)
         .send()
@@ -157,7 +158,7 @@ async fn asked_of_the_person(h: &Harness) -> (i64, Vec<String>, i64) {
             .get(0))
     })
     .await;
-    let items: Value = reqwest::Client::new()
+    let items: Value = lina_core::http_client::new()
         .get(format!("{}/api/lina/goals/items", lina_node::base(&h.core)))
         .header("x-lina-token", TOKEN)
         .send()
@@ -257,9 +258,57 @@ async fn setup_agents(
         lina_node::install(&bin, name, script);
     }
     let flags = ["--update-every", "2", "--retry-every", "1"];
-    let runner =
-        Runner::start_with_agents(&h.dir("machine"), &h.core, &token, &bin, &flags, agents);
+    let base = lina_node::base(&h.core);
+    let runner = Runner::start_with_agents(
+        &h.dir("machine"),
+        base,
+        &token,
+        &bin,
+        &flags,
+        agents,
+        &[HOST_CREDENTIAL],
+    );
     (h, id, bin, runner)
+}
+
+/// A variable of the machine user that no external agent may see (lina#2037).
+pub(super) const HOST_CREDENTIAL: (&str, &str) = ("HOST_API_TOKEN", "host-credential-5d2x");
+
+/// An external agent that works only where the machine user's variable is out of its sight.
+pub(super) const CLEAN_ONLY: &str = "#!/bin/sh
+[ -z \"$HOST_API_TOKEN\" ] || { echo 'saw the host credential' >&2; exit 9; }
+[ \"$1\" = --version ] && { echo 'pinned-stand-in 1.0.0'; exit 0; }
+brief=$(cat)
+nl='
+'
+script=${brief#*\"$nl$nl\"}
+exec /bin/sh -ec \"${script%%Rules of this run:*}\"
+";
+
+/// lina#2037: the proof of an agent and the owner's probe of its node see no more of the machine user's environment than its runs do.
+#[tokio::test]
+async fn an_agents_proof_and_a_probe_see_no_variable_of_the_machine_user() {
+    let (h, machine, _, _runner) = setup_agents(
+        "agent_clean_proof",
+        "clean",
+        &[("lina-pinned-stand-in", CLEAN_ONLY)],
+        &["pinned-stand-in"],
+    )
+    .await;
+    eventually("the agent was not proven", async || {
+        tools_map(&h.store, machine)
+            .await
+            .get("pinned-stand-in")
+            .map(|_| ())
+    })
+    .await;
+    let (_, probed) = probe(&h, "clean");
+    if private_network() {
+        assert_eq!(probed["result"], "passed", "{probed}");
+    } else {
+        // The probe tries the network last, so this reason says that the agent passed (lina#2153).
+        assert_eq!(probed["reason"], "check_network", "{probed}");
+    }
 }
 
 /// lina#1824: a node whose owner did not enable an agent never runs or offers it, even with its binary on PATH,

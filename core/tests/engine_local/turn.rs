@@ -22,6 +22,8 @@ mod agent_skill;
 mod approval_check;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
+#[path = "turn/kept_approval.rs"]
+mod kept_approval;
 #[path = "turn/learned_findings.rs"]
 mod learned_findings;
 #[path = "turn/node_undo.rs"]
@@ -421,6 +423,7 @@ fn arguments(tool: &str) -> Value {
         }
         "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
+        "recorded_failure" => json!({}),
         "remember" => json!({"text": "The person likes short notes."}),
         "request_parts" => json!({"action": "list"}),
         "rule" => json!({"action": "list"}),
@@ -783,6 +786,73 @@ async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
     c.assert_stopped_after("stoppable", Duration::ZERO).await;
     assert!(!c.of("stop").is_empty(), "the engine was told to stop");
     assert!(c.of("hold").is_empty(), "a person's stop holds nothing");
+}
+
+#[tokio::test]
+async fn a_stop_while_a_held_engine_waits_for_an_answer_ends_the_turn() {
+    const TEXT: &str = "The person prefers green tea.";
+    let c = TurnCtx::new("stop_held").await;
+    // `remember` waits inside its insert until the test lets it go.
+    c.owner
+        .batch_execute(
+            "CREATE FUNCTION talk.hold_answer() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 PERFORM pg_advisory_xact_lock(65302);
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER hold_answer BEFORE INSERT ON memory.lines
+                 FOR EACH ROW EXECUTE FUNCTION talk.hold_answer();
+             SELECT pg_advisory_lock(65302);",
+        )
+        .await
+        .unwrap();
+    c.stand_in.next(&[
+        line_frame(json!({"type": "message", "id": "a1", "message": {"role": "assistant", "timestamp": 1, "stopReason": "toolUse", "content": [
+            {"type": "toolCall", "id": "slow", "name": "remember", "arguments": {"text": TEXT}},
+            {"type": "toolCall", "id": "after", "name": "work_list", "arguments": {}},
+        ]}})),
+        tool_call("slow", "remember", json!({"text": TEXT})),
+        json!({"type": "held"}),
+        tool_call("after", "work_list", json!({})),
+    ]);
+    let talking = c.post(TEXT);
+    tokio::pin!(talking);
+    // The core reads the engine's frames in order, so an answer to the later call means it has read `held`.
+    wait_talking(
+        &mut talking,
+        || c.of("tool_result").iter().any(|r| r["id"] == "after"),
+        "the core never answered the call after the hold",
+    )
+    .await;
+    assert!(
+        !c.of("tool_result").iter().any(|r| r["id"] == "slow"),
+        "the slow call is still open when the stop comes"
+    );
+    let stopped = client()
+        .post(format!("{}/alpha/talk/stop", c.core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 204);
+    wait_talking(
+        &mut talking,
+        || !c.of("stop").is_empty(),
+        "the engine was never told to stop",
+    )
+    .await;
+    c.owner
+        .batch_execute("SELECT pg_advisory_unlock(65302)")
+        .await
+        .unwrap();
+
+    let stream = talking.await;
+    let ev = events(&stream);
+    assert_eq!(ev[ev.len() - 2..], ["run.cancelled", "done"], "{ev:?}");
+    assert_eq!(c.settled(1).await[0].1, "interrupted");
+
+    let next = c.post(&replying("s2")).await;
+    assert!(events(&next).contains(&"run.completed"), "{next:?}");
 }
 
 #[tokio::test]
@@ -1873,4 +1943,36 @@ async fn approval_ref_must_match_the_current_registered_answer() {
         .await,
         1
     );
+}
+
+#[tokio::test]
+async fn forget_tool_obeys_a_korean_command_and_refuses_what_is_not_one() {
+    let c = TurnCtx::new("ko-forget").await;
+    let line: i64 = c
+        .scalar(
+            "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+             VALUES ('*',current_date,'owner','파란 난초를 키운다.','person:owner') RETURNING line_id",
+            &[],
+        )
+        .await;
+    let line_ref = format!("line:{line}");
+    for (id, words, left) in [
+        ("negated", format!("{line_ref} 잊지 마"), 1_i64),
+        ("quoted", format!("\"{line_ref} 잊어줘\""), 1),
+        ("asked", format!("{line_ref} 언제 지웠어?"), 1),
+        ("command", format!("{line_ref} 잊어줘"), 0),
+    ] {
+        c.stand_in.next(&[
+            tool_call(id, "forget", json!({"refs": [line_ref]})),
+            answer_frame(id, None, "ok"),
+        ]);
+        c.post(&words).await;
+        let kept: i64 = c
+            .scalar(
+                "SELECT count(*) FROM memory.lines WHERE line_id = $1",
+                &[&line],
+            )
+            .await;
+        assert_eq!(kept, left, "{words}: {}", c.answer(id));
+    }
 }

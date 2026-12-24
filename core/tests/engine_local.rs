@@ -23,6 +23,8 @@ mod hybrid_recall;
 mod limits;
 #[path = "engine_local/precheck.rs"]
 mod precheck;
+#[path = "engine_local/recorded_failure.rs"]
+mod recorded_failure;
 #[path = "engine_local/reembed.rs"]
 mod reembed;
 #[path = "engine_local/sweep.rs"]
@@ -165,7 +167,7 @@ async fn owner_client(db: &Database) -> Client {
 
 #[allow(dead_code)]
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()

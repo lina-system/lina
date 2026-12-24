@@ -1064,19 +1064,22 @@ async fn cancel_during_extraction_and_startup_busy_volume_holds_capacity_until_r
 #[tokio::test]
 async fn preview_requests_through_claim_expiry_return_404_and_never_restart_listener() {
     let h = Harness::with_args("reclaim_preview_expiry", &["--lease", "60"]).await;
-    let client = reqwest::Client::builder()
+    let client = lina_core::http_client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
     let base = lina_node::base(&h.core).to_owned();
     let scratch = Scratch::new("reclaim_preview_expiry_srv");
     let starts_file = scratch.0.join("listener.starts");
+    // Killing the node leaves the run's processes, so the shell ends its own server. It also stops
+    // waiting when `scratch` is gone: the task folder may go before the shell sees `../stop`.
     let brief = format!(
         "echo start >> '{starts}'\n\
          mkdir -p \"site$LINA_PREVIEW_BASE\"\n\
          echo '<p>live</p>' > \"site${{LINA_PREVIEW_BASE}}index.html\"\n\
          python3 -m http.server \"$LINA_PREVIEW_PORT\" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &\n\
-         until [ -e ../stop ]; do sleep 0.1; done\n",
+         while [ -e '{starts}' ] && [ ! -e ../stop ]; do sleep 0.1; done\n\
+         kill $!\n",
         starts = starts_file.display(),
     );
     let (_, task, run) = h
@@ -1238,7 +1241,7 @@ async fn cleanup_report_over_authenticated_poll_cannot_submit_run_result() {
             },
         )
         .await;
-    let client = reqwest::Client::new();
+    let client = lina_core::http_client::new();
     let base = lina_node::base(&h.core).to_owned();
     let facts = crate::facts();
 
@@ -1737,4 +1740,102 @@ fn configured_warm_root_is_reclaimed_only_when_bound_and_surviving_descendants_h
         "compacted process entry must leave ledger"
     );
     assert!(table.signals.lock().unwrap().is_empty());
+}
+
+/// A running program its own user may not inspect, as the engine makes itself: the kernel marks a program whose file
+/// cannot be read not dumpable. It leads a process group of its own.
+#[cfg(target_os = "linux")]
+fn uninspectable(scratch: &Scratch) -> crate::JoinedChild {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+
+    let program = scratch.0.join("sleep");
+    // Written by another process, so no program this one starts meanwhile holds the file open for writing.
+    let made = Command::new("install")
+        .args(["-m", "0111", "/bin/sleep"])
+        .arg(&program)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let child = crate::JoinedChild(
+        Command::new(&program)
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    let hidden = fs::read_link(format!("/proc/{}/exe", child.0.id())).unwrap_err();
+    assert_eq!(hidden.kind(), io::ErrorKind::PermissionDenied);
+    child
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_the_node_may_not_inspect_is_still_recorded() {
+    let mut child = uninspectable(&Scratch::new("reclaim_capture_hidden"));
+    let recorded = super::reclaim::capture_process_identity(child.0.id() as i32);
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    let recorded = recorded.unwrap();
+    assert_eq!(recorded.pid, child.0.id() as i32);
+    assert_eq!(recorded.executable, "");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restarted_node_ends_a_leftover_process_it_may_not_inspect_and_no_other_instance() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let scratch = Scratch::new("reclaim_sweep_hidden");
+    let node_dir = scratch.0.join("node");
+    fs::create_dir_all(&node_dir).unwrap();
+    let ledger = Ledger::in_folder(&node_dir);
+    // The link was read before the process closed itself, or it was closed already.
+    for executable in ["/opt/engine", ""] {
+        let mut child = uninspectable(&scratch);
+        let pid = child.0.id() as i32;
+        let stat = fs::read(format!("/proc/{pid}/stat")).unwrap();
+        let identity = ProcessIdentity {
+            boot_id: OsProcessTable.current_boot_id().unwrap(),
+            pid,
+            start_ticks: super::reclaim::parse_linux_stat_start_ticks(&stat).unwrap(),
+            executable: executable.into(),
+        };
+        let earlier = ProcessIdentity {
+            start_ticks: identity.start_ticks - 1,
+            ..identity.clone()
+        };
+        let now = unix_now();
+        let owner = Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), now + 3600)
+            .unwrap()
+            .with_node(node_id_for_folder(&node_dir))
+            .with_claim_generation(1);
+        let sweep = || {
+            let table = &OsProcessTable;
+            sweep_once_with_assignments(&node_dir, None, false, &|_, _| false, table, now)
+        };
+
+        // An earlier process that had the same number.
+        ledger
+            .record_process("pid:earlier", &owner, earlier)
+            .unwrap();
+        let other = sweep();
+        let spared = child.0.try_wait().unwrap().is_none();
+        ledger
+            .record_process(format!("pid:{pid}"), &owner, identity)
+            .unwrap();
+        let first = sweep();
+        if !first.errors.is_empty() {
+            child.0.kill().unwrap();
+        }
+        let ended = child.0.wait().unwrap();
+        assert_eq!(first.errors, [""; 0], "recorded as {executable:?}");
+        assert_eq!(first.remaining_ids, [format!("pid:{pid}")]);
+        assert_eq!(ended.signal(), Some(9));
+        assert!(spared && other.remaining_ids.is_empty(), "{other:?}");
+
+        let second = sweep();
+        assert!(second.remaining_ids.is_empty(), "{second:?}");
+        assert!(ledger.read_all().unwrap().is_empty());
+    }
 }

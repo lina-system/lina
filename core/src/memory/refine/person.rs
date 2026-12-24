@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! The person refiner: explicit atomic facts stated by the person become lines on the page of whom they are about.
 
 use std::collections::BTreeMap;
@@ -58,7 +59,11 @@ fn wait_sql() -> String {
     )
 }
 
-const LINE: &str = "SELECT memory.add_line(memory.page_of($1, $2), NULL, $3::text::date, $4, $5, subject_key => $6)";
+/// Leaves out a line that was forgotten for one of these messages. The store refuses it, which would undo the mark too.
+const LINE: &str = "SELECT memory.add_line(memory.page_of($1, $2), NULL, $3::text::date, $4, $5, subject_key => $6)
+    WHERE NOT EXISTS (SELECT FROM memory.forgotten AS f
+        WHERE f.kind = 'line' AND f.source_message_id = ANY($5)
+            AND f.content_sha256 = encode(sha256(convert_to(memory.fold($4), 'UTF8')), 'hex'))";
 const HELD: &str = "SELECT l.text FROM memory.lines AS l
     WHERE l.state IN ('current', 'contested')
         AND EXISTS (SELECT 1 FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))

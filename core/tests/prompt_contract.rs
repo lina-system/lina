@@ -5,7 +5,6 @@
 //! and `tool_search` prefix checks live in `agent-runtime/lina/test/prompt-contract.test.ts`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -57,6 +56,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "mcp_connection",
     "notebook",
     "open",
+    "recorded_failure",
     "remember",
     "report",
     "request_parts",
@@ -86,6 +86,7 @@ const ALLOWED_GOAL_TOOLS: &[&str] = &[
     "notice",
     "open",
     "plan",
+    "recorded_failure",
     "report",
     "rule",
     "run_note",
@@ -253,12 +254,7 @@ struct Part {
 
 impl Part {
     fn from_text(kind: PartKind, placement: Placement, text: &str, omitted: usize) -> Self {
-        let mut hasher = Sha256::new();
-        hasher.update(text.as_bytes());
-        let mut sha256 = String::with_capacity(64);
-        for byte in hasher.finalize() {
-            let _ = write!(sha256, "{byte:02x}");
-        }
+        let sha256 = base16ct::lower::encode_string(&Sha256::digest(text.as_bytes()));
         Self {
             kind,
             placement,
@@ -695,7 +691,7 @@ impl StandIn {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()

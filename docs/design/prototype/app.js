@@ -2,14 +2,30 @@ const $ = (s) => document.querySelector(s),
   mobile = matchMedia('(max-width:900px)')
 let page = 'desk',
   m4 = options.get('scope') === 'm4',
-  quiet = false,
-  quietHours = ['22:15', '07:10'],
+  // null is a setting that could not be read. ?notify=unknown and ?notify=refused show the two failures.
+  notifyAll = options.get('notify') === 'unknown' ? null : true,
+  notifyWhy = { unknown: '읽기 실패', refused: '이 설정은 등록된 기기에서만 바꿀 수 있어서 저장하지 않음. 기기 목록에서 이 기기를 확인해야 함' }[options.get('notify')] ?? '',
   noticeTimer,
   search = ''
 function notify(s) {
   clearTimeout(noticeTimer)
   $('#notice').textContent = s
   noticeTimer = setTimeout(() => ($('#notice').textContent = ''), 1800)
+}
+// `?update=1` shows what an open tab offers after a deploy. A notice covers it, and unsaved text holds the reload.
+function offerUpdate() {
+  if (!options.has('update')) return
+  const offer = $('#update')
+  offer.innerHTML = '새 버전' + btn('update', '새로고침')
+  // A phone's lists end above it. A notice that covers it for a moment leaves them where they are.
+  new ResizeObserver(() => {
+    if (offer.offsetHeight) document.documentElement.style.setProperty('--offer-height', offer.offsetHeight + 'px')
+  }).observe(offer)
+}
+function update() {
+  if ($('#add input')?.value.trim()) return notify('저장하지 않은 글 있음')
+  options.delete('update')
+  location.search = options
 }
 function menu() {
   const top = m4
@@ -27,15 +43,10 @@ function menu() {
     <nav>${top.map(link).join('')}</nav>${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
-// Do-not-disturb and the scheme are set only in the profile menu. Its button carries a mark only while quiet is on.
+// The notification switch and the scheme are set only in the profile menu.
 const profileName = '김서연'
 function profileButton(label, cls = '') {
-  return btn(
-    'profile',
-    portrait(5) + label + (quiet ? `<i class="quiet-mark" aria-hidden="true">${icon('quiet')}</i>` : ''),
-    cls,
-    profileName + ' 프로필' + (quiet ? ' · 방해 금지 켜짐' : ''),
-  )
+  return btn('profile', portrait(5) + label, cls, profileName + ' 프로필')
 }
 function profileRows(page = false) {
   const dark = document.documentElement.classList.contains('dark')
@@ -44,7 +55,8 @@ function profileRows(page = false) {
     ['dark', '다크'],
   ]
   return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
-    <button type="button" role="switch" aria-checked="${quiet}" data-do="quiet">${icon('quiet')}방해 금지<i class="switch ${quiet ? 'on' : ''}"></i></button>
+    <button type="button" ${notifyAll === null ? 'disabled' : `role="switch" aria-checked="${notifyAll}"`} data-do="notifyAll"${notifyWhy ? ' aria-describedby="notifyWhy"' : ''}>${icon('bell')}모든 기기 알림${notifyAll === null ? '' : `<small>${notifyAll ? '켜짐' : '꺼짐'}</small>`}<i class="switch ${notifyAll === null ? 'unknown' : notifyAll ? 'on' : ''}"></i></button>
+    ${notifyWhy ? `<div class="pm-why"><small id="notifyWhy" role="alert">${notifyWhy}</small>${notifyAll === null ? btn('notifyRetry', '다시 시도') : ''}</div>` : ''}
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
     ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
 }
@@ -66,6 +78,7 @@ const views = {
     `<div class="page"><input id="search" placeholder="파일, 할 일, 기사, 대화" value="${esc(search)}"><div id="found">${find()}</div></div>`,
   settings: settingsView,
   nodes: nodesView,
+  view: toolView,
   account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
   // A phone opens the profile menu as a page, like every other menu.
   profile: () => `<div class="page menuPage">${profileRows(true)}</div>`,
@@ -177,7 +190,7 @@ function screen(route) {
             ? '스튜디오'
             : large
               ? labels[p]
-              : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p] || labels[p]
+              : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오', view: '도구' }[p] || labels[p]
   const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick && sub !== 'monitor' ? composer(route) : ''
   // Only the M4 menu is a root of its own; otherwise the phone menu is a page under home.
   const root = p === 'menu' && m4,
@@ -185,7 +198,7 @@ function screen(route) {
     showBack = mobile.matches || (!large && !['talk', 'settings', 'nodes'].includes(p)) || sub || pick
   return (
     (m4 && !mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
-    `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}${coreNotice}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
+    `<section class="workspace">${root ? '' : p === 'view' && !mobile.matches ? toolBar(id) : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}${coreNotice}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
   )
 }
 function copyLink(key) {
@@ -205,6 +218,7 @@ function setTheme(dark) {
 }
 const actions = {
   ...common,
+  ...toolActions,
   go: (i) => go(i),
   goal: (i) => go('goal/' + i),
   back: () => back(),
@@ -213,15 +227,19 @@ const actions = {
     m4 = !m4
     if (m4 && ['scenario', 'world'].includes(page)) go('todo')
   },
-  quiet: () => (quiet = !quiet),
+  notifyAll: () => {
+    notifyAll = !notifyAll
+    notifyWhy = ''
+  },
+  notifyRetry: () => {
+    notifyAll = true
+    notifyWhy = ''
+  },
   undo: (step) => (undoing = step === 'ask'),
   rule: () => {},
   flag: () => {},
   add: () => {},
-  saveHours: () => {
-    const times = [...document.querySelectorAll('.hours input')].map((input) => input.value)
-    if (times.every(Boolean) && times[0] !== times[1]) quietHours = times
-  },
+  devicePush: () => (pushOn = !pushOn),
   theme: (scheme) => setTheme(scheme === 'dark'),
   file: (i) => go('desk/' + i),
   folder: (i) => (folder = folders[i]),
@@ -336,7 +354,7 @@ document.addEventListener('click', (e) => {
     return
   }
   if (dialog.open) dialog.close()
-  if (profileMenu.open && !['quiet', 'theme'].includes(k)) profileMenu.close()
+  if (profileMenu.open && !['notifyAll', 'notifyRetry', 'theme'].includes(k)) profileMenu.close()
   if (k === 'dismiss') return
   if (k === 'note') return $('#note' + i).focus()
   if (k === 'replyTo') {
@@ -356,6 +374,7 @@ document.addEventListener('click', (e) => {
     input.focus()
     return
   }
+  if (k === 'update') return update()
   const before = current
   actions[k](i, j)
   if (current.sub === 'share' && ['copy', 'store', 'todoLink'].includes(k)) return back()
@@ -387,6 +406,8 @@ document.addEventListener('input', ({ target: t }) => {
     query = t.value
     $('#gallery').innerHTML = gallery()
   }
+  if (t.dataset.tool) tools[tool].draft[t.dataset.tool] = t.value
+  if ('toolSeek' in t.dataset) seekTool(+t.value)
   if (t.dataset.note) articles[t.dataset.note].note = t.value
   if (t.dataset.step != null) {
     if (t.dataset.step === 'time') draft.time = t.value
@@ -447,6 +468,7 @@ document.addEventListener('submit', (e) => {
   e.preventDefault()
   const f = e.target,
     d = Object.fromEntries(new FormData(f))
+  if (f.id === 'tool-add') addToTool(d)
   if (f.id === 'goal-send') return goalTalk.post(d.goalText)
   if (f.id === 'add' && d.title.trim())
     tasks.push({ kind: 'todo', title: d.title.trim(), a: +d.agent, note: '직접 추가' })
@@ -460,7 +482,7 @@ document.addEventListener('submit', (e) => {
     $('#revise input')?.focus({ preventScroll: true })
     $('#revise')?.scrollIntoView({ block: 'nearest' })
   }
-  if (f.id === 'add') $('#add input').focus()
+  if (['add', 'tool-add'].includes(f.id)) $(`#${f.id} input`).focus()
 })
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing && !e.shiftKey && ['msg', 'goalText'].includes(e.target.name)) {

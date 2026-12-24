@@ -11,17 +11,19 @@ use std::time::{Duration, SystemTime};
 use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
+use lina_core::channels::{self, IntakeError};
 use lina_core::forge::Git;
 use lina_core::forge::sync::OutsideSync;
 use lina_core::grade::{self, GradeError};
 use lina_core::judge;
 use lina_core::kits::evidence::{Evidence, Ran};
 use lina_core::kits::{self, refs::Library};
-use lina_core::large_files::{self, Address, LargeFiles};
+use lina_core::large_files::{self, Address, LargeFiles, NotThreshold, Threshold};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
 use lina_core::nodes;
+use lina_core::panics;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
@@ -29,6 +31,7 @@ use lina_core::scheduler::cron::{self as routine, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
+use lina_core::upkeep::backfill::{self, BackfillError};
 use lina_core::voice::{self, VoiceError};
 use lina_core::world::{agent, responsibilities};
 use tokio::net::TcpListener;
@@ -56,6 +59,8 @@ const USAGE: &str = "usage: lina-core --version
        lina-core library recheck <evidence file> <conditions file>
        lina-core keep <spool file>
        lina-core keep channels <export file>
+       lina-core keep channels backfill
+       lina-core keep channels collector-name <channel> <account> <name>
        lina-core keep channels leave-out <channel> <account> <room>
        lina-core keep channels pass <channel> <machine> <at> <messages>
        lina-core keep channels failed <channel> <machine> <at> <code>
@@ -95,7 +100,8 @@ const USAGE: &str = "usage: lina-core --version
                        [--engine-limit <count>] [--store-pool <connections>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
-                       [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
+                       [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--large-files-threshold <bytes>] [--lease <seconds>]
+                       [--local-proxy <user id>]
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
@@ -143,6 +149,8 @@ enum Error {
     NodeUnproven(String),
     #[error("{0} must be set")]
     Unset(&'static str),
+    #[error("--large-files-threshold")]
+    Threshold(#[from] NotThreshold),
     #[error("{0}")]
     Model(String),
     #[error(
@@ -159,6 +167,10 @@ enum Error {
     Recheck(usize),
     #[error(transparent)]
     Keep(#[from] KeepError),
+    #[error(transparent)]
+    Intake(#[from] IntakeError),
+    #[error(transparent)]
+    Backfill(#[from] BackfillError),
     #[error(transparent)]
     People(#[from] PeopleError),
     #[error(transparent)]
@@ -262,9 +274,6 @@ fn switch(value: &str) -> Result<bool, Error> {
         "off" => Ok(false),
         _ => Err(Error::Usage),
     }
-}
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn large_files(
@@ -377,6 +386,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut app = None;
     let (mut listen, mut secrets, mut spool) = (None, None, None);
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
+    let mut threshold = Threshold::DEFAULT;
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
     let mut engine_limit = lina_core::serve::DEFAULT_ENGINE_LIMIT;
@@ -385,6 +395,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
+    let mut local_proxy = None;
     let mut cache_lives = Vec::new();
     let (mut sync_url, mut sync_repos) = (None, Vec::new());
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
@@ -411,6 +422,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-app" => lf_app = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-region" => region = value,
+            "--large-files-threshold" => threshold = value.parse()?,
             "--lease" => {
                 lease = value
                     .parse::<f64>()
@@ -420,6 +432,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)?;
             }
             "--listen" => listen = Some(value),
+            "--local-proxy" => local_proxy = Some(value.parse().map_err(|_| Error::Usage)?),
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
             "--preview-life" => preview_life = secs(value)?,
@@ -452,7 +465,26 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         return Err(Error::Usage);
     }
     let local = owner_login.is_empty() && owner_devices.is_empty();
-    let owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    let mut owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    if let Some(id) = local_proxy {
+        owner = owner.with_local_proxy(id);
+    }
+    if !local {
+        match owner.proxy_user() {
+            Some(_) if !cfg!(target_os = "linux") => eprintln!(
+                "lina-core: every local program may name an owner device: this system does not show who sent a request (--local-proxy)"
+            ),
+            Some(id) => eprintln!(
+                "lina-core: only a local proxy of user id {id} may name an owner device (--local-proxy)"
+            ),
+            None if cfg!(target_os = "linux") => eprintln!(
+                "lina-core: no local proxy may name an owner device: give its user id with --local-proxy"
+            ),
+            None => eprintln!(
+                "lina-core: no local proxy may name an owner device: this system does not show who sent a request, so --local-proxy takes only the core's own user id and then every local program is believed"
+            ),
+        }
+    }
     let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
@@ -468,7 +500,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             home.join(large_files::FOLDER).display()
         );
     }
-    let large_files = large_files(lf_addr, lf_app, region, &home)?;
+    let large_files = large_files(lf_addr, lf_app, region, &home)?.with_threshold(threshold);
     for (absent, msg) in [
         (
             forge.is_none(),
@@ -478,7 +510,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             forge_sync.is_none(),
             "no --forge-sync: the Forge is copied to no outside host",
         ),
-        (spool.is_none(), "no --spool: the keep job stores nothing"),
+        (
+            spool.is_none(),
+            "no --spool: the keep job reads no collector messages",
+        ),
         (
             local,
             "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused, answers to approval requests included; set both to approve",
@@ -499,7 +534,19 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)
             })?,
     );
+    panics::record_in(&home);
     let lock = CoreLock::take(&dsn).await?;
+    // Read under the lock, so a second core that is refused the store does not take the record from the one that runs.
+    match panics::last(&home) {
+        Ok(None) => {}
+        Ok(Some(panicked)) => {
+            eprintln!("lina-core: the last run ended on {panicked}");
+            if let Err(error) = panics::clear(&home) {
+                eprintln!("lina-core: the record of the last panic was not removed: {error}");
+            }
+        }
+        Err(error) => eprintln!("lina-core: the record of the last panic was not read: {error}"),
+    }
     let queue = lock.listen().await?;
     let mut lost = std::pin::pin!(lock.lost());
     let startup = async {
@@ -1882,6 +1929,22 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn channels_backfill() -> Result<(), Error> {
+    let owner = OwnerStore::connect(owner_config()?, 1).await?;
+    println!("lina-core: {}", backfill::import(&owner).await?);
+    for (source, account, count) in backfill::unclaimed(&owner).await? {
+        match account {
+            Some(name) => println!(
+                "lina-core: {count} stored {source} messages name the account {name}, which is not connected, and stay out"
+            ),
+            None => {
+                println!("lina-core: {count} stored {source} messages name no account and stay out")
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
@@ -1926,19 +1989,22 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(())
         }
         ["keep", "channels", "pass", c, m, at, n] => {
-            Ok(keep::passes::good(&owner_client().await?, c, m, at, n).await?)
+            Ok(channels::passes::good(&owner_client().await?, c, m, at, n).await?)
         }
         ["keep", "channels", "failed", c, m, at, code] => {
-            Ok(keep::passes::failed(&owner_client().await?, c, m, at, code).await?)
+            Ok(channels::passes::failed(&owner_client().await?, c, m, at, code).await?)
         }
         ["keep", "channels", "held", c, m] => {
-            Ok(keep::passes::held(&owner_client().await?, c, m).await?)
+            Ok(channels::passes::held(&owner_client().await?, c, m).await?)
         }
         ["keep", "channels", "lift", c, m] => {
-            Ok(keep::passes::lift(&owner_client().await?, c, m).await?)
+            Ok(channels::passes::lift(&owner_client().await?, c, m).await?)
         }
         ["keep", "channels", "leave-out", c, a, r] => {
-            Ok(keep::channels::leave_out(&mut owner_client().await?, c, a, r).await?)
+            Ok(channels::intake::leave_out(&mut owner_client().await?, c, a, r).await?)
+        }
+        ["keep", "channels", "collector-name", c, a, name] => {
+            Ok(channels::backfill::name(&mut owner_client().await?, c, a, name).await?)
         }
         ["goals", "grade", set, runs, output] => Ok(grade::grade(grade::Grade {
             set: PathBuf::from(set),
@@ -1947,9 +2013,10 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             model: recording_magpie().await?,
         })
         .await?),
+        ["keep", "channels", "backfill"] => channels_backfill().await,
         ["keep", "channels", export] => {
             let mut owner = owner_store().await?;
-            keep::channels::keep(&mut owner, export).await?;
+            channels::intake::keep(&mut owner, export).await?;
             Ok(people::propose(&mut owner).await?)
         }
         ["judge", "check", args @ ..] => judge_check(args).await,
@@ -2015,20 +2082,9 @@ async fn run(args: &[&str]) -> Result<(), Error> {
     }
 }
 
-// Tokio can unwind a single task while the service keeps answering requests.
-fn abort_on_panic() {
-    let report = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        report(info);
-        std::process::abort();
-    }));
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
-    if !cfg!(debug_assertions) {
-        abort_on_panic();
-    }
+    panics::abort_on_panic();
     let args: Option<Vec<String>> = env::args_os()
         .skip(1)
         .map(|a| a.into_string().ok())
@@ -2077,24 +2133,6 @@ mod tests {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
     use super::{Error, account, serve_until_stop};
-
-    #[tokio::test]
-    async fn a_panicking_task_aborts_the_core() {
-        use std::os::unix::process::ExitStatusExt;
-        const CHILD: &str = "LINA_TEST_PANIC_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            super::abort_on_panic();
-            let _ = tokio::spawn(async { panic!("background task failed") }).await;
-            return;
-        }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::a_panicking_task_aborts_the_core", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&child.stderr).contains("background task failed"));
-        assert_eq!(child.status.signal(), Some(Signal::ABORT.as_raw()));
-    }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 

@@ -129,7 +129,7 @@ async fn finish_two_tells(
         .collect();
     assert_eq!(told, [json!(last), json!(last)]);
 }
-async fn stopped_setup(name: &str) -> (Database, Store, GoalId, Uuid) {
+pub async fn stopped_setup(name: &str) -> (Database, Store, GoalId, Uuid) {
     let (db, s) = store(name).await;
     let (goal, conv, _) = one_task(&s).await;
     assert!(
@@ -338,7 +338,8 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
         "a task whose brief was never revised is followed up from that brief"
     );
     let followed = reads(&s, goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
-    assert!(followed.since > claimed.since && g.magpie.requests().is_empty());
+    assert!(followed.since > claimed.since);
+    assert!(g.magpie.requests().is_empty());
 
     let runner = Runner::new(&core, &g.token);
     let second = runner.take().await;
@@ -576,7 +577,81 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     let exp = "The last run was rejected: required check red: ci";
     assert!(both[1].brief.contains(exp), "{}", both[1].brief);
     let followed = reads(&s, goal, Reading::Waiting, &["queued: Ship it"]).await;
-    assert!(followed.since > checking.since && m.requests().is_empty());
+    assert!(followed.since > checking.since);
+    assert!(m.requests().is_empty());
+}
+
+/// The driver begins its transaction, then waits on the events lock while a newer transaction changes the goal.
+#[tokio::test]
+async fn a_goals_since_moves_on_after_a_change_the_driver_waited_for() {
+    const KEY: &str = "hashtextextended('public.events', 0)";
+    let (db, s) = store("goal_since_order").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let kind = TaskKind::Code {
+        repo: "example/chairs".into(),
+        base: None,
+    };
+    let (goal, _, tasks) = open_goal(
+        &s,
+        "alpha",
+        "Ship the chair list",
+        "do it well",
+        &[new_task("Ship it", kind)],
+    )
+    .await;
+    let m = keyed(Vec::new());
+    let core = driver(&db, &m);
+    let first = Runner::new(&core, &tok).take().await;
+
+    // One connection, so its session keeps the lock from one transaction to the next.
+    let holder = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    shared(&holder, async |tx| {
+        tx.execute(&format!("SELECT pg_advisory_lock({KEY})"), &[])
+            .await?;
+        let event = "INSERT INTO public.events (source, kind, id) VALUES ('goals', 'goal', $1)";
+        tx.execute(event, &[&goal.0.to_string()]).await?;
+        Ok(())
+    })
+    .await;
+    // The core's notifier waits on this lock too, and stays there, so the second waiter is the driver.
+    until("the driver did not reach the lock", async || {
+        let waits = "SELECT count(*) FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%public.events%'";
+        q1::<i64>(&s, waits, &[]).await > 1
+    })
+    .await;
+    let rejected = shared(&holder, async |tx| {
+        let end = End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: None,
+            head: Some("0123456789abcdef0123456789abcdef01234567"),
+        };
+        assert!(goals::run_end(tx, first.run, Claim(first.claim), end).await?);
+        let red = Check::Rejected("required check red: ci");
+        assert!(goals::run_check(tx, first.run, red).await?);
+        Ok(goals::stand(tx, goal).await?.unwrap())
+    })
+    .await;
+    shared(&holder, async |tx| {
+        tx.execute(&format!("SELECT pg_advisory_unlock({KEY})"), &[])
+            .await?;
+        Ok(())
+    })
+    .await;
+
+    wait_runs(&s, tasks[0], 2).await;
+    let begun = "SELECT max(state_at) FROM goals.runs WHERE task_id = $1 AND state = 'queued'";
+    let begun: SystemTime = q1(&s, begun, &[&tasks[0].0]).await;
+    assert!(begun < rejected.since, "the driver began after the change");
+    let followed = stand(&s, goal).await;
+    assert!(
+        followed.since > rejected.since,
+        "{:?} is not after {:?}",
+        followed.since,
+        rejected.since
+    );
+    assert!(m.requests().is_empty());
 }
 
 #[tokio::test]
@@ -702,7 +777,9 @@ async fn a_usage_limit_leaves_the_goal_waiting_until_the_reset() {
     assert!(runs.iter().all(|x| x.started_by == "plan"));
     assert!(r.poll().await.is_none_or(|n| n.run != limited.run));
     let w = stand(&s, goal).await;
-    assert!(w.reading == Reading::Waiting && w.since > started.since && m.requests().is_empty());
+    assert_eq!(w.reading, Reading::Waiting);
+    assert!(w.since > started.since);
+    assert!(m.requests().is_empty());
 }
 
 fn epoch(at: SystemTime) -> u64 {
@@ -1019,12 +1096,20 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     let todo = open_todo(&s, "alpha", nt).await;
     let m = keyed(vec![
         ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("The person is asked.")),
         ("goal", text("It goes on.")),
     ]);
-    let core = driver(&db, &m);
+    let core = owner_core(&db, &m, "goal-limit-answer", true);
     reads(&s, goal, Reading::Stopped, &[why]).await;
     answer_item(&core, todo.0, "Go on.").await;
 
+    wait_asked(&m, "goal", 2).await;
+    assert_eq!(goal_state(&s, goal).await, "stopped");
+    let [card] = resume_cards(&s, goal).await[..] else {
+        panic!("the person is not asked on one card")
+    };
+    let (status, said) = tap(&core, card, "approve", Some(OWNER_ADDRESS)).await;
+    assert_eq!(status, 200, "{said}");
     reads(&s, goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
     let exp = [
         "-> Go on. (person)",
@@ -1672,8 +1757,61 @@ async fn goal_end_skips_goal_no_longer_done_or_stopped() {
     server.abort();
 }
 
+/// The agent tries to reopen its goal in the turn that the person's words woke.
+async fn stays_stopped(s: &Store, m: &Magpie, goal: GoalId) {
+    wait_asked(m, "goal", 2).await;
+    let told = content(messages(&asked(m, "goal")[1]).last().unwrap());
+    assert_eq!(
+        goal_state(s, goal).await,
+        "stopped",
+        "words that do not ask for it reopened a stopped goal: {told}"
+    );
+}
+
 #[tokio::test]
-async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_owner_message() {
+async fn a_message_that_does_not_ask_for_it_leaves_a_goal_stopped() {
+    let (db, s, goal, _) = stopped_setup("goal_resume_other_words").await;
+    // A stopped goal's own conversation takes no message (409 goal_unavailable), so the words come from the agent's chat.
+    let m = keyed(vec![
+        ("app", text("The goal is stopped.")),
+        ("app", goal_tell(goal)),
+        ("app", text("I passed that on.")),
+        ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("Noted.")),
+    ]);
+    let core = driver(&db, &m);
+    reads(&s, goal, Reading::Stopped, &["it used its 40 runs"]).await;
+    wait_app_complete(&s).await;
+    let words = "What did it cost so far? Leave it stopped.";
+    talk(&core, words).await;
+    stays_stopped(&s, &m, goal).await;
+    let woken = wake_msg(&m, 0);
+    assert!(woken.contains(words), "{woken}");
+}
+
+#[tokio::test]
+async fn an_answer_that_says_no_leaves_a_goal_stopped() {
+    let why = "it used its 40 runs";
+    let (db, s, goal, _) = stopped_setup("goal_resume_answer_no").await;
+    let nt = NewTodo {
+        why,
+        recommend: "Say whether it should go on",
+        once_key: Some("limit"),
+        ..new_todo(Some(goal), "Find chair vendors stopped")
+    };
+    let todo = open_todo(&s, "alpha", nt).await;
+    let m = keyed(vec![
+        ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("Noted.")),
+    ]);
+    let core = driver(&db, &m);
+    reads(&s, goal, Reading::Stopped, &[why]).await;
+    answer_item(&core, todo.0, "No, leave it stopped.").await;
+    stays_stopped(&s, &m, goal).await;
+}
+
+#[tokio::test]
+async fn goal_set_asks_on_one_card_and_no_words_resume_the_goal() {
     let why = "it used its 40 runs";
     let (db, s, goal, gconv) = stopped_setup("goal_resume_owner_only").await;
     let todo = open_todo(
@@ -1687,36 +1825,20 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
         },
     )
     .await;
-    // Close the to-do as the agent (not the person) and wake the goal session via that answer.
     let m = keyed(vec![
         ("goal", call("goal_set", json!({"state": "open"}))),
-        ("goal", text("I could not resume without the owner.")),
+        ("goal", text("The person is asked.")),
         ("goal", call("goal_set", json!({"state": "open"}))),
-        ("goal", text("Resumed on the owner's word.")),
+        ("goal", text("The card still asks.")),
+        ("goal", text("It goes on.")),
     ]);
-    let _core = driver(&db, &m);
+    let core = owner_core(&db, &m, "goal-resume-owner-only", true);
     reads(&s, goal, Reading::Stopped, &[why]).await;
-    // Seed an owner message from BEFORE the stop so stale words never authorize resume.
-    shared(&s, async |tx| {
-        tx.execute(
-            "UPDATE goals.goals SET state_at = now() + interval '1 second' WHERE goal_id = $1",
-            &[&goal.0],
-        )
-        .await?;
-        Ok(())
-    })
-    .await;
+    // Words from before the stop, then a to-do the agent closes itself, which wakes the goal session.
     scoped(&s, "alpha", async |tx| {
-        let gconv: Uuid = tx
-            .query_one(
-                "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
-                &[&goal.0],
-            )
-            .await?
-            .get(0);
         tx.execute(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts)
-             VALUES ('pre-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'keep going', 'sha', now() - interval '10 seconds')",
+             VALUES ('pre-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'keep going', 'sha', now() - interval '1 hour')",
             &[&gconv.to_string()],
         )
         .await?;
@@ -1733,17 +1855,19 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
     .await;
 
     wait_asked(&m, "goal", 2).await;
-    let refusal = content(messages(&asked(&m, "goal")[1]).last().unwrap());
-    assert!(
-        refusal.contains("only the person can resume a stopped goal"),
-        "{refusal}"
+    let answer: Value =
+        serde_json::from_str(&content(messages(&asked(&m, "goal")[1]).last().unwrap())).unwrap();
+    let [card] = resume_cards(&s, goal).await[..] else {
+        panic!("the person is not asked on one card: {answer}")
+    };
+    assert_eq!(
+        (&answer["goal"], &answer["asked"]),
+        (&json!("stopped"), &json!(card.0))
     );
     assert_eq!(goal_state(&s, goal).await, "stopped");
 
-    // Wait for the refused turn to finish before delivering the owner's resume message.
+    // The first turn ends before the owner's words are delivered (`native.told`).
     wait_settled(&s, gconv).await;
-    // Once the owner writes about the stopped goal after state_at, drive delivers it (`native.told`)
-    // and goal_set(state="open") succeeds.
     scoped(&s, "alpha", async |tx| {
         let app_conv: Uuid = Uuid::new_v4();
         tx.execute(
@@ -1761,11 +1885,6 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
             .await?
             .get(0);
         tx.execute(
-            "UPDATE goals.goals SET state_at = now() - interval '1 second' WHERE goal_id = $1",
-            &[&goal.0],
-        )
-        .await?;
-        tx.execute(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
              VALUES ('post-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'Please resume now.', 'sha', now(), $2)",
             &[&conv_id.to_string(), &json!({"ref": {"id": goal.0.to_string()}})],
@@ -1774,10 +1893,15 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
         Ok(())
     })
     .await;
-    until("goal did not resume after owner message", async || {
-        goal_state(&s, goal).await == "open"
-    })
-    .await;
+    wait_asked(&m, "goal", 4).await;
+    let woken = wake_msg(&m, 2);
+    assert!(woken.contains("Please resume now."), "{woken}");
+    assert_eq!(goal_state(&s, goal).await, "stopped");
+    assert_eq!(resume_cards(&s, goal).await, [card]);
+
+    let (status, said) = tap(&core, card, "approve", Some(OWNER_ADDRESS)).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(goal_state(&s, goal).await, "open");
 }
 
 #[tokio::test]

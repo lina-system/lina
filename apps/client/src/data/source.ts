@@ -1,4 +1,4 @@
-import type { DndState, DndStatus, ModelUsesPatch, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
+import type { ModelUsesPatch, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 import type { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
@@ -16,7 +16,7 @@ export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
   | { readonly kind: "unchanged"; readonly at: number }
   | { readonly kind: "missing"; readonly at: number }
-  | { readonly kind: "failed"; readonly offline: boolean; readonly at: number; readonly denied?: boolean; readonly retryable?: true };
+  | { readonly kind: "failed"; readonly offline: boolean; readonly at: number; readonly denied?: boolean; readonly retryable?: true; readonly gone?: true };
 
 export type WriteResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly status: number; readonly detail: string | null; readonly code?: string | null };
 
@@ -78,7 +78,6 @@ export interface Source {
   notebookEntry(agent: string, id: string): Promise<ReadResult<NotebookDetail>>;
   agentSettings(agent: string): Promise<ReadResult<AgentSettings>>;
   patchAgent(agent: string, patch: AgentChange): Promise<WriteResult<AgentCard>>;
-  putDnd(state: DndState): Promise<WriteResult<DndStatus>>;
   patchModelUses(patch: ModelUsesPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;

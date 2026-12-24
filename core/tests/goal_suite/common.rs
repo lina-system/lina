@@ -507,7 +507,7 @@ pub fn api(core: &Core) -> &str {
     core.agents.strip_suffix("/agents").unwrap()
 }
 pub fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(crate::support::client_headers("web"))
         .build()
@@ -559,6 +559,22 @@ pub async fn answer_item(core: &Core, id: Uuid, words: &str) {
     let url = format!("{}/goals/items/{id}/answer", api(core));
     let r = send(req_api(reqwest::Method::POST, url).json(&json!({"text": words}))).await;
     assert_eq!(r.status(), StatusCode::OK);
+}
+/// Taps `option` on a card, from the device whose address is `from`.
+pub async fn tap(core: &Core, card: TodoId, option: &str, from: Option<&str>) -> (u16, Value) {
+    let url = format!("{}/goals/items/{}/answer", api(core), card.0);
+    let mut q = req_api(reqwest::Method::POST, url).json(&json!({"option": option}));
+    if let Some(from) = from {
+        q = q.header("x-forwarded-for", from);
+    }
+    let r = send(q).await;
+    (r.status().as_u16(), r.json().await.unwrap())
+}
+/// The open cards that ask whether the stopped goal goes on.
+pub async fn resume_cards(s: &Store, goal: GoalId) -> Vec<TodoId> {
+    let sql = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND state = 'open' AND starts_with(once_key, 'resume:')";
+    let ids: Vec<Uuid> = col1(s, sql, &[&goal.0]).await;
+    ids.into_iter().map(TodoId).collect()
 }
 pub async fn talk_agent(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
     talk_parts(core, agent, json!([{"type": "text", "text": msg}])).await
@@ -720,10 +736,7 @@ pub fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    lina_core::artifacts::sha256(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    base16ct::lower::encode_string(&lina_core::artifacts::sha256(bytes))
 }
 pub fn owner_core(db: &Database, m: &Magpie, tag: &str, driver_on: bool) -> Core {
     let dir = temp_dir(&format!("{tag}-{}", process::id()));

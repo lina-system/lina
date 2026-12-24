@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { talkText, type AgentTalkEvent, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
+import { talkText, type AgentTalkEvent, type AgentTalkHistory, type RouteName, type Routes, type TalkRequest } from "../../client/src/api/client";
 import { App, WIDE_QUERY } from "./app";
 import { routesFor } from "../../client/src/data/live";
 import { SEEN_KEY } from "./data/seen";
-import { nowSeconds } from "../../client/src/data/source";
+import { nowSeconds, type ReadResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { APP_FIRST_LINE, SyntheticSource, syntheticAgentTalkFrames } from "./data/synthetic-source";
 import { approvalOf } from "./fixtures/approvals";
@@ -12,7 +12,7 @@ import { generateScene, SYNTHETIC_SEED } from "./fixtures/synthetic";
 import { navigate } from "./router";
 import { keptLines, lapsedInPlace, threadOf, withTurns, type Sent, type ThreadLine } from "./screens/talk";
 import { FAKE_TIMERS, makeTodo, openApp, openGate, setWide, typeText } from "./test/helpers";
-import { SEP, W } from "../../client/src/words";
+import { DETAIL_WORD, SEP, W } from "../../client/src/words";
 
 test("choosing the same waiting question again returns to its card without adding history", async () => {
   const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) });
@@ -694,6 +694,69 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     const folded = await liveView.findByRole("group", { name: "앨범 표지는 어느 사진으로 할까요? · 바다" });
     expect(folded.classList.contains("is-folded")).toBe(true);
     expect(within(folded).getByRole("button", { name: "앨범 표지는 어느 사진으로 할까요?" })).toBeTruthy();
+  });
+
+  test("a question's reason stands under its options while it is open and under its title once it is answered and after a reload, and the to-do list says it once (lina#1670)", async () => {
+    const ID = "ask-why", TITLE = "원본 사진은 언제 지울까요?", REASON = "원본이 디스크의 절반을 써요. 일주일이면 사본을 확인할 수 있어요.";
+    class Asking extends SyntheticSource {
+      /** As when the answered question is older than what the lists hold. */
+      unlisted = false;
+      override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+        const res = await super.read(name, id);
+        if (this.unlisted && name === "items" && res.kind === "data") { const body = res.data as Routes["items"]; body.items = body.items.filter((row) => row.id !== ID); }
+        return res;
+      }
+      override async agentTalkHistory(agent: string) {
+        const res = await super.agentTalkHistory(agent), todo = this.scene.rows.find((row) => row.id === ID);
+        if (res.kind === "data" && todo?.kind === "todo") res.data.messages = [
+          askedMsg("call_1", "clarify", TITLE, ["일주일 뒤", "그대로 두기"], "일주일 뒤", todo.todo.answer),
+          { id: "card-1", role: "assistant", content: "", timestamp: AT, ref: { kind: "item", id: ID } },
+        ];
+        return res;
+      }
+    }
+    const source = new Asking({ now: Math.floor(Date.now() / 1000) });
+    source.scene.rows.push(makeTodo({ id: ID, title: TITLE, agent: "ag-1", since: source.scene.now, todo: { options: ["일주일 뒤", "그대로 두기"], recommend: "일주일 뒤", reason: REASON } }));
+    const again = () => new Asking({ scene: source.scene });
+    const underTitle = (card: Element) => card.querySelector(".item-card-title")?.nextElementSibling?.textContent;
+
+    const list = await openApp("#/todos", { source });
+    const entry = list.getAllByTestId("todo-row").find((row) => row.dataset.id === ID)!;
+    fireEvent.click(within(entry).getByRole("button", { name: DETAIL_WORD.openDecision }));
+    expect(within(entry).getAllByText(REASON)).toHaveLength(1);
+    list.unmount();
+
+    const view = await openApp("#/talk/ag-1", { source: again() }), chat = within(view.getByTestId("agent-talk"));
+    const open = await chat.findByTestId("item-card");
+    expect(within(open).getByRole("group", { name: TITLE }).nextElementSibling?.textContent).toBe(REASON);
+    expect(within(open).getAllByText(REASON)).toHaveLength(1);
+    fireEvent.click(within(open).getByRole("button", { name: "그대로 두기" }));
+    expect(underTitle(await chat.findByRole("group", { name: `${TITLE}${SEP}그대로 두기` }))).toBe(REASON);
+    view.unmount();
+
+    const older = again();
+    older.unlisted = true;
+    const reloaded = await openApp("#/talk/ag-1", { source: older });
+    const answered = await within(reloaded.getByTestId("agent-talk")).findByTestId("talk-answered");
+    await waitFor(() => expect(underTitle(answered)).toBe(REASON));
+    expect(answered.querySelector(".item-card-answer")?.textContent).toBe("그대로 두기");
+  });
+
+  test("only a question with a reason in words draws the line: none when it is empty, on an approval or for a goal's code (lina#1670)", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), approval = approvalOf("find-delete");
+    const ask = (id: string, todo: Partial<ReturnType<typeof makeTodo>["todo"]>, fields: Parameters<typeof makeTodo>[0] = {}) => makeTodo({ id, title: `${id} 질문`, agent: "ag-1", since: source.scene.now, ...fields, todo: { options: ["네", "아니요"], ...todo } });
+    const rows = [
+      ask("why", { reason: "사본이 아직 없어요." }),
+      ask("bare", { reason: "" }),
+      ask("gate", { reason: "사본이 아직 없어요.", options: ["approve", "reject"], approval }),
+      ask("stuck", { reason: "no_progress", options: ["change", "stop"] }, { title: "stuck", goal_id: "G1" }),
+    ];
+    source.scene.rows.push(...rows);
+    vi.spyOn(source, "agentTalkHistory").mockResolvedValue({ kind: "data", at: AT, data: { agent: "ag-1", session_id: "s", messages: rows.map(({ id }) => ({ id: `card-${id}`, role: "assistant", content: "", timestamp: AT, ref: { kind: "item", id } })) } });
+    const view = await openApp("#/talk/ag-1", { source }), chat = view.getByTestId("agent-talk");
+    await waitFor(() => expect(within(chat).getAllByTestId("item-card")).toHaveLength(rows.length));
+    const reasons = Object.fromEntries(within(chat).getAllByTestId("item-card").map((card) => [card.dataset.item, card.querySelector(".item-card-reason")?.textContent ?? null]));
+    expect(reasons).toEqual({ why: "사본이 아직 없어요.", bare: null, gate: null, stuck: null });
   });
 
   test("an approval the history lists as its card and then its entry is drawn once, under its kind label, waiting and answered (lina#551)", async () => {

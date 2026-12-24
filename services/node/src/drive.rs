@@ -12,6 +12,7 @@ use std::fmt::Display;
 use std::fs::{self, File};
 use std::future;
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
@@ -23,11 +24,12 @@ use lina_core::goals::contract::node_tools::{
 };
 use lina_core::goals::contract::recovery::{Cause as Failure, classify};
 use lina_core::goals::contract::run_result::{Outcome, RunResult};
+use lina_core::large_files::Threshold;
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -37,14 +39,14 @@ use uuid::Uuid;
 use crate::answers::{self, Answers};
 use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
-use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::folder::{Checkout, Folder, LOG, SetUp, note, written};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
 use crate::measure::Samples;
 use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{Ledger, LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
-    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
+    Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report, from_start,
 };
 use crate::reclaim::{ResourcePhase, capture_process_identity};
 use crate::secrets::{self, Search};
@@ -55,8 +57,10 @@ use crate::{PAUSE, check};
 const GRACE: Duration = Duration::from_secs(5);
 const PIPE: usize = 64 * 1024;
 const RESULT_MAX: usize = 64 * 1024;
+/// Most bytes the node reads of a RESULT.md.
+const RESULT_READ: u64 = 8 << 20;
 const LOG_TAIL: u64 = 16 * 1024;
-const PUSH_LIMIT: Duration = Duration::from_secs(600);
+pub const PUSH_LIMIT: Duration = Duration::from_secs(600);
 const LIMIT_WAIT_SECS: i64 = 3600;
 
 #[derive(Clone, Copy)]
@@ -142,6 +146,22 @@ pub fn held_command(
         .collect::<io::Result<Vec<_>>>()?;
     writable.extend(allowed.map(allowed_target).transpose()?);
     confinement_command(binary, &writable, outbound_ports)
+}
+
+/// What an external agent keeps of the node's own environment: where programs are, the language and the time zone. The
+/// node adds what it hands the run after this. Any other variable of the machine user may be a credential or lead to
+/// one (`SSH_AUTH_SOCK`, `GH_TOKEN`), so it stays out unless it is named here (lina#2037).
+const AGENT_ENV: [&str; 5] = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"];
+
+/// Starts the environment of an external agent, run or check, from [`AGENT_ENV`] and its private `home`. It drops every
+/// variable set on `command` before it.
+pub fn agent_env(command: &mut Command, home: &Path) {
+    command.env_clear().env("HOME", home);
+    command.envs(
+        AGENT_ENV
+            .iter()
+            .filter_map(|name| Some((name, env::var_os(name)?))),
+    );
 }
 
 /// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
@@ -548,9 +568,18 @@ fn leak(handed: &Handed, file: &str) -> Leak {
 }
 
 fn run_result(folder: &Folder, secrets: &[Handed]) -> Result<Option<String>, Leak> {
-    let Ok(bytes) = fs::read(folder.work.join("RESULT.md")) else {
+    let Ok(Some(file)) = written(&folder.work, "RESULT.md") else {
+        if fs::symlink_metadata(folder.work.join("RESULT.md")).is_ok() {
+            note(&folder.log, "RESULT.md is no regular file; it was not read");
+        }
         return Ok(None);
     };
+    let mut bytes = Vec::new();
+    // The report carries less than this, so a secret past it cannot leave with the report.
+    if let Err(error) = file.take(RESULT_READ).read_to_end(&mut bytes) {
+        note(&folder.log, format_args!("RESULT.md was not read: {error}"));
+        return Ok(None);
+    }
     let mut result = String::from_utf8_lossy(&bytes).replace('\0', "");
     if let Some(handed) = Search::new(secrets).feed(result.as_bytes()) {
         return Err(leak(handed, "RESULT.md"));
@@ -592,11 +621,44 @@ where
     }
 }
 
-async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) -> bool {
-    let Some(large) = retry_note(
+async fn hand_in(
+    core: &Core,
+    held: Held,
+    name: &str,
+    file: &tokio::fs::File,
+    threshold: Threshold,
+) -> Result<(), LargeError> {
+    if let Large::ByCore = core.upload_large(held, name, file, threshold).await? {
+        let mut bytes = Vec::new();
+        from_start(file).await?.read_to_end(&mut bytes).await?;
+        core.upload(held, name, bytes).await?;
+    }
+    Ok(())
+}
+
+async fn send(
+    core: &Core,
+    held: Held,
+    folder: &Folder,
+    name: &str,
+    file: &tokio::fs::File,
+) -> bool {
+    retry_note(
         &folder.log,
         name,
-        || core.upload_large(held, name, path),
+        || async {
+            let threshold = core.threshold().await?;
+            let refusal = match hand_in(core, held, name, file, threshold).await {
+                Err(LargeError::Core(e)) if e.refused_size() => e,
+                done => return done,
+            };
+            // The core can have restarted with another threshold since the read.
+            let now = core.threshold().await?;
+            if now == threshold {
+                return Err(refusal.into());
+            }
+            hand_in(core, held, name, file, now).await
+        },
         // A 4xx that arrives is final. A store that refuses before it reads the whole body can break the connection first,
         // which loses its answer: that is reported as `Unreachable`, like a dropped transfer, and tried again.
         // A local read that fails during the send is also reported as `Unreachable`. The next try hashes the file first,
@@ -607,25 +669,6 @@ async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path)
             LargeError::Status(status) => status.is_server_error(),
             LargeError::Read(_) => false,
         },
-    )
-    .await
-    else {
-        return false;
-    };
-    if matches!(large, Large::Stored) {
-        return true;
-    }
-    let Ok(bytes) = tokio::fs::read(path)
-        .await
-        .inspect_err(|e| note(&folder.log, format_args!("could not upload {name}: {e}")))
-    else {
-        return false;
-    };
-    retry_note(
-        &folder.log,
-        name,
-        || core.upload(held, name, bytes.clone()),
-        CallError::away,
     )
     .await
     .is_some()
@@ -640,44 +683,45 @@ async fn upload_artifacts(
     uploaded: &mut Vec<String>,
 ) -> Option<Leak> {
     let parsed = RunResult::parse(text)?;
-    let (work_c, res_c) = (
-        folder.work.canonicalize().ok(),
-        folder.work.join("RESULT.md").canonicalize().ok(),
-    );
+    let same = |file: &File| file.metadata().ok().map(|m| (m.dev(), m.ino()));
+    let result = written(&folder.work, "RESULT.md").ok().flatten();
+    let result = result.as_ref().and_then(same);
     for name in &parsed.artifacts {
-        let Some(path) = folder
-            .work
-            .join(name)
-            .canonicalize()
-            .ok()
-            .filter(|p| work_c.as_ref().is_some_and(|w| p.starts_with(w)) && p.is_file())
-        else {
+        let path = Path::new(name);
+        let path = path.strip_prefix(&folder.work).unwrap_or(path);
+        let Some(file) = written(&folder.work, path).ok().flatten() else {
             note(
                 &folder.log,
                 format_args!("{name} is not a file of work/; not uploaded"),
             );
             continue;
         };
-        if res_c.as_ref().is_some_and(|r| *r == path) {
+        if same(&file) == result {
             note(
                 &folder.log,
                 format_args!("{name} is the run's result, not an artifact; not uploaded"),
             );
             continue;
         }
+        let file = tokio::fs::File::from_std(file);
         if secrets.is_empty() {
-            if send(core, held, folder, name, &path).await {
+            if send(core, held, folder, name, &file).await {
                 uploaded.push(name.clone());
             }
             continue;
         }
         // Snapshot beside work/ and scan as copied so lingering processes cannot alter sent bytes.
         let copy = folder.root.join("upload");
-        let found = secrets::snapshot(&path, &copy, secrets).await;
-        if let Ok(None) = found
-            && send(core, held, folder, name, &copy).await
-        {
-            uploaded.push(name.clone());
+        let found = secrets::snapshot(file, &copy, secrets).await;
+        if let Ok(None) = found {
+            match tokio::fs::File::open(&copy).await {
+                Ok(copy) => {
+                    if send(core, held, folder, name, &copy).await {
+                        uploaded.push(name.clone());
+                    }
+                }
+                Err(e) => note(&folder.log, format_args!("could not upload {name}: {e}")),
+            }
         }
         let _ = fs::remove_file(&copy);
         match found {
@@ -1008,7 +1052,14 @@ async fn observed(
     let tool_version = match given.pinned.as_ref() {
         Some(pin) => pin.tool_version.clone(),
         None if tool.name != ENGINE && mounted => {
-            crate::upkeep::version(tool.name, program, None).await.ok()
+            // What the check unpacks into the run's home is used again by the run.
+            let home = (tool.kind == Kind::Agent).then(|| match image {
+                Some(_) => slot_home(temp),
+                None => agent_home(temp),
+            });
+            crate::upkeep::version(tool, program, home.as_deref())
+                .await
+                .ok()
         }
         None => None,
     };
@@ -1016,7 +1067,7 @@ async fn observed(
         Some(
             match given.pinned.as_ref().and_then(|pin| pin.checkout.as_ref()) {
                 Some(start) => start.clone(),
-                None => folder.revision().await?,
+                None => folder.revision()?,
             },
         )
     } else {
@@ -1033,7 +1084,7 @@ async fn observed(
         return Err(io::Error::other("runtime setup mismatch").into());
     }
     Ok(Runtime {
-        node: lina_core::VERSION.to_owned(),
+        node: crate::protocol::build(),
         engine,
         protocol,
         kit: given.kit.clone(),
@@ -1097,6 +1148,16 @@ impl Routed {
             None => args,
         }
     }
+}
+
+/// The private home of an external agent on the machine itself, in the run's own temp folder.
+fn agent_home(run_tmp: &Path) -> PathBuf {
+    run_tmp.join("home")
+}
+
+/// The home of a run in a container slot, beside its temp folder.
+fn slot_home(run_tmp: &Path) -> PathBuf {
+    run_tmp.with_file_name("home")
 }
 
 /// Writes the tool's home files into its private `home` (lina#1826), with the run's relay and model put in, so it reads
@@ -1222,7 +1283,7 @@ async fn start(
         let task_work = slot::absolute_mount_path(&folder.work);
         let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
         let allowed_real = allowed.map(allowed_target).transpose()?;
-        let run_home = slot::absolute_mount_path(&run_temp.root).join("home");
+        let run_home = slot_home(&run_tmp);
         fs::create_dir_all(&run_home)?;
         seed_home(&run_home, tool, routed.as_ref())?;
         let (cmd_bin, bin_mount) = slot::container_binary(&binary);
@@ -1465,6 +1526,11 @@ async fn start(
             outbound_port: Some(outbound_port),
         };
         let mut command = mac_slot.start_command(&spec);
+        if tool.kind == Kind::Agent {
+            // The launcher may hand its own environment on: `sudo` keeps SSH_AUTH_SOCK.
+            // The run's secrets are handed as it is spawned.
+            agent_env(&mut command, &run_home);
+        }
         command.process_group(0).stdin(stdin);
         (command, None, Some(mac_slot))
     } else {
@@ -1487,6 +1553,12 @@ async fn start(
             allowed,
             &[outbound_port, dirs.ledger.port()],
         )?;
+        if tool.kind == Kind::Agent {
+            let home = agent_home(&run_temp.tmp);
+            fs::create_dir_all(&home)?;
+            seed_home(&home, tool, routed.as_ref())?;
+            agent_env(&mut command, &home);
+        }
         let oci_shims = run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?;
         let base_path = if oci_shims {
             let mut paths = vec![run_temp.bin.clone()];
@@ -1522,11 +1594,6 @@ async fn start(
         command.envs(preview::variables(port, given.run));
         command.envs(dirs.outbound.host_env());
         command.envs(Routed::env(routed.as_ref()));
-        if !tool.home_files.is_empty() {
-            let home = run_temp.tmp.join("home");
-            seed_home(&home, tool, routed.as_ref())?;
-            command.env("HOME", home);
-        }
         (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;
@@ -2335,6 +2402,11 @@ fn mac_account_env(
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
+    use axum::body::Body;
+    use axum::extract::State;
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::{IntoResponse as _, Response};
+    use axum::{Json, Router};
     use uuid::Uuid;
 
     use super::*;
@@ -2414,6 +2486,132 @@ esac
         assert!(!root.join("created").exists());
     }
 
+    const MIB: u64 = 1024 * 1024;
+    const READ: &str = "GET large-files";
+    const WHOLE: &str = "PUT artifacts";
+    const STORED: &str = "POST large-artifacts";
+
+    fn threshold(bytes: u64) -> Response {
+        Json(json!({"pointer_threshold": bytes})).into_response()
+    }
+
+    /// Hands in a file of `size` bytes to a core that gives `answers` in order: whether it was taken, and what the
+    /// core was asked.
+    async fn handed_in(size: u64, answers: Vec<Response>) -> (bool, Vec<String>) {
+        type Script = Arc<Mutex<(Vec<Response>, Vec<String>)>>;
+        let temp = TempDir::new("threshold");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let held = Held {
+            run: Uuid::new_v4(),
+            claim: Uuid::new_v4(),
+        };
+        let path = temp.path().join("film.bin");
+        File::create(&path).unwrap().set_len(size).unwrap();
+        let script = Script::new(Mutex::new((answers, Vec::new())));
+        let router = Router::new()
+            .fallback(async |State(script): State<Script>, method: Method, uri: Uri, body: Body| {
+                // Read to its end, so the sender never sees a reset instead of the answer.
+                axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                let mut script = script.lock().unwrap();
+                let kind = uri.path().split('/').find(|p| {
+                    matches!(*p, "large-files" | "artifacts" | "large-artifacts")
+                });
+                script.1.push(format!("{method} {}", kind.unwrap()));
+                script.0.remove(0)
+            })
+            .with_state(Arc::clone(&script));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let core = Core::new(&address, "test".into()).unwrap();
+        let file = tokio::fs::File::open(&path).await.unwrap();
+        let sent = send(&core, held, &folder, "film.bin", &file);
+        let taken = time::timeout(Duration::from_secs(60), sent).await.unwrap();
+        server.abort();
+        let asked = script.lock().unwrap().1.clone();
+        (taken, asked)
+    }
+
+    #[tokio::test]
+    async fn each_try_to_hand_in_a_file_reads_the_cores_threshold_again() {
+        for (size, answers, asked) in [
+            // A core from before the setting has no such route and splits at 8 MiB.
+            (
+                8 * MIB,
+                vec![StatusCode::NOT_FOUND.into_response(), StatusCode::NO_CONTENT.into_response()],
+                vec![READ, WHOLE],
+            ),
+            (
+                8 * MIB + 1,
+                vec![StatusCode::NOT_FOUND.into_response(), StatusCode::NO_CONTENT.into_response()],
+                vec![READ, STORED],
+            ),
+            // The core went away before it took the file, and came back with a lower setting.
+            (
+                2 * MIB,
+                vec![
+                    threshold(2 * MIB),
+                    StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    threshold(MIB),
+                    StatusCode::NO_CONTENT.into_response(),
+                ],
+                vec![READ, WHOLE, READ, STORED],
+            ),
+        ] {
+            let (taken, seen) = handed_in(size, answers).await;
+            assert!(taken, "{size}");
+            assert_eq!(seen, asked, "{size}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_refused_after_the_threshold_was_lowered_goes_to_the_store() {
+        let answers = vec![
+            threshold(2 * MIB),
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            threshold(MIB),
+            StatusCode::NO_CONTENT.into_response(),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, answers).await;
+        assert_eq!(asked, [READ, WHOLE, READ, STORED]);
+        assert!(taken);
+    }
+
+    #[tokio::test]
+    async fn a_file_refused_after_the_threshold_was_raised_goes_to_the_core() {
+        let answers = vec![
+            threshold(MIB),
+            StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+            threshold(2 * MIB),
+            StatusCode::NO_CONTENT.into_response(),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, answers).await;
+        assert_eq!(asked, [READ, STORED, READ, WHOLE]);
+        assert!(taken);
+    }
+
+    #[tokio::test]
+    async fn a_file_refused_at_the_same_threshold_or_twice_stays_refused() {
+        let unchanged = vec![
+            threshold(2 * MIB),
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            threshold(2 * MIB),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, unchanged).await;
+        assert_eq!(asked, [READ, WHOLE, READ]);
+        assert!(!taken);
+
+        let twice = vec![
+            threshold(2 * MIB),
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            threshold(MIB),
+            StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, twice).await;
+        assert_eq!(asked, [READ, WHOLE, READ, STORED]);
+        assert!(!taken);
+    }
+
     // lina#1827: a first start records the tool's version line; a resume reports the recorded one, unknown included.
     #[tokio::test]
     async fn a_resume_reports_the_tool_version_its_first_start_recorded() {
@@ -2439,6 +2637,44 @@ esac
         });
         let resumed = observed(&given, &folder, tool, program, root, None).await.unwrap();
         assert_eq!(resumed.tool_version, None);
+    }
+
+    // lina#2037: an agent unpacks itself into its home, so its version check uses the home its run gets.
+    #[tokio::test]
+    async fn an_agents_version_check_uses_the_home_of_its_run() {
+        let temp = TempDir::new("agent_check_home");
+        let root = temp.path();
+        script(root, "oci", "#!/bin/sh\necho sha256:retained\n");
+        script(root, "agent", "#!/bin/sh\necho \"$HOME\"\n");
+        let mut cfg = ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(root.join("oci")),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let tool = lina_core::goals::contract::node_tools::TOOLS
+            .iter()
+            .find(|t| t.kind == Kind::Agent)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}),
+        )
+        .unwrap();
+        given.setup = Some(lina_core::goals::contract::runtime::setup(Some(tool.name), None, None, None, None));
+        let folder = Folder::open(root, task).unwrap();
+        let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
+        let (run, program) = (root.join("run"), root.join("agent"));
+        let tmp = run.join("tmp");
+        for (container, home) in [
+            (None, tmp.join("home")),
+            (Some((&mut cfg, root, &owner)), run.join("home")),
+        ] {
+            let seen = observed(&given, &folder, tool, &program, &tmp, container).await.unwrap();
+            assert_eq!(seen.tool_version.as_deref(), home.to_str());
+            let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&home).unwrap().permissions());
+            assert_eq!(mode & 0o777, 0o700, "{home:?}");
+        }
     }
 
     #[tokio::test]
@@ -2504,7 +2740,7 @@ esac
         .unwrap();
         let first = Folder::open(root, task).unwrap();
         first.checkout(&given).await.unwrap();
-        let commit = first.revision().await.unwrap();
+        let commit = first.revision().unwrap();
         assert_eq!(commit, git(&["rev-parse", "HEAD"]));
         given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
             node: lina_core::VERSION.into(),
@@ -2520,7 +2756,7 @@ esac
         let empty = TempDir::new("runtime652_empty");
         let resumed = Folder::open(empty.path(), task).unwrap();
         resumed.checkout(&given).await.unwrap();
-        assert_eq!(resumed.revision().await.unwrap(), commit);
+        assert_eq!(resumed.revision().unwrap(), commit);
         assert_eq!(
             fs::read_to_string(resumed.work.join("input")).unwrap(),
             "before"
@@ -2544,6 +2780,72 @@ esac
         fs::remove_file(root.join(&a)).unwrap();
         assert!(pin_image(&mut config(), Some(&a)).await.is_err());
         eprintln!("TAG652 moved=true old_bytes=true original_commit=true missing_refused=true");
+    }
+
+    #[test]
+    fn a_result_that_links_out_of_the_work_folder_is_not_read() {
+        let temp = TempDir::new("result-link");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        fs::create_dir_all(&folder.work).unwrap();
+        let outside = temp.path().join("session");
+        fs::write(&outside, "signed in").unwrap();
+        let result = folder.work.join("RESULT.md");
+        std::os::unix::fs::symlink(&outside, &result).unwrap();
+        assert_eq!(run_result(&folder, &[]).ok(), Some(None));
+        fs::remove_file(&result).unwrap();
+        fs::write(&result, "done").unwrap();
+        assert_eq!(run_result(&folder, &[]).ok(), Some(Some("done".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn an_artifact_swapped_for_a_link_during_its_upload_is_sent_as_it_was() {
+        use axum::extract::DefaultBodyLimit;
+        use axum::http::StatusCode;
+        use axum::routing::{post, put};
+
+        // This core has no route for the threshold, so the default holds.
+        let size = Threshold::DEFAULT.bytes() as usize + 1;
+        let temp = TempDir::new("upload-swap");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        fs::create_dir_all(&folder.work).unwrap();
+        let (own, outside) = (folder.work.join("own.bin"), temp.path().join("outside"));
+        fs::write(&own, vec![b'w'; size]).unwrap();
+        fs::write(&outside, vec![b'p'; size]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (store, swapped) = (format!("{base}/store"), own.clone());
+        let (send, mut stored) = mpsc::unbounded_channel();
+        // The core answers the first question only after the worker has swapped the file, and the second with "stored".
+        let router = axum::Router::new()
+            .route(
+                "/api/lina/node/runs/{run}/large-artifacts/{name}",
+                post(async move || {
+                    if swapped.is_symlink() {
+                        return (StatusCode::NO_CONTENT, axum::Json(Value::Null));
+                    }
+                    fs::remove_file(&swapped).unwrap();
+                    std::os::unix::fs::symlink(&outside, &swapped).unwrap();
+                    (StatusCode::ACCEPTED, axum::Json(json!({"url": store, "headers": {}})))
+                }),
+            )
+            .route(
+                "/store",
+                put(async move |body: axum::body::Bytes| {
+                    send.send(body).unwrap();
+                }),
+            )
+            .layer(DefaultBodyLimit::disable());
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let core = Core::new(&base, "fixture".into()).unwrap();
+        let held = Held { run: Uuid::new_v4(), claim: Uuid::new_v4() };
+        let mut uploaded = Vec::new();
+        let text = "result: done\nstands: ok\nnext: none\nartifacts: own.bin\n";
+        let leak = upload_artifacts(&core, held, &folder, text, &[], &mut uploaded).await;
+        assert!(leak.is_none());
+        let body = stored.try_recv().unwrap();
+        assert!(body.iter().all(|b| *b == b'w'), "the file outside was sent");
+        assert_eq!((body.len(), uploaded), (size, vec!["own.bin".to_owned()]));
+        serving.abort();
     }
 
     #[test]
@@ -3004,15 +3306,6 @@ esac
             out
         }
 
-        fn hex_lower(bytes: &[u8]) -> String {
-            let mut out = String::with_capacity(bytes.len() * 2);
-            for b in bytes {
-                use std::fmt::Write as _;
-                let _ = write!(out, "{b:02x}");
-            }
-            out
-        }
-
         fn sha1_hex(data: &[u8]) -> String {
             let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
             let bit_len = (data.len() as u64) * 8;
@@ -3060,7 +3353,7 @@ esac
             for (i, word) in h.iter().enumerate() {
                 digest[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
             }
-            hex_lower(&digest)
+            base16ct::lower::encode_string(&digest)
         }
 
         fn tar_gz(parent: &Path, entry: &str, dest: &Path) -> Vec<u8> {
@@ -3156,7 +3449,7 @@ esac
             "tiny-dep-0.1.0",
             &stage.join("tiny-dep-0.1.0.crate"),
         );
-        let crate_sha256 = hex_lower(&Sha256::digest(&crate_bytes));
+        let crate_sha256 = base16ct::lower::encode_string(&Sha256::digest(&crate_bytes));
 
         // Build pinned unscoped and scoped Bun package tarballs.
         let unscoped_dir = stage.join("bun-unscoped/package");
