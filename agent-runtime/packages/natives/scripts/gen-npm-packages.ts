@@ -93,7 +93,7 @@ export function buildLeafManifest({ tag, os, cpu, files, version }: BuildLeafMan
 		cpu: [cpu],
 		main: `./${main}`,
 		files: ["*.node", "README.md", ...NATIVE_LEAF_LEGAL_FILES],
-		license: "MIT",
+		license: "MIT AND LicenseRef-Sustainable-Use-1.0",
 		repository: {
 			type: "git",
 			url: "git+https://github.com/can1357/oh-my-pi.git",

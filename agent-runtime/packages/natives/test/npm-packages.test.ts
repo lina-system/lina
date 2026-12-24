@@ -27,7 +27,7 @@ describe("generated native npm leaf packages", () => {
 			cpu: [cpu],
 			files: LEAF_FILES,
 			author: "Stencil Labs, Inc.",
-			license: "MIT",
+			license: "MIT AND LicenseRef-Sustainable-Use-1.0",
 			repository: { type: "git", url: "git+https://github.com/can1357/oh-my-pi.git", directory: "packages/natives" },
 		});
 		expect(manifest.main).toBe(`./${files[0]}`);

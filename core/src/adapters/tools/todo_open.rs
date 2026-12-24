@@ -62,7 +62,7 @@ struct WriteArg {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let mut parameters = obj!({
         "what": {"type": "string", "description": "What the person must do or decide, as one short line"},
-        "why": {"type": "string", "description": "Why it is needed: what waits on it"},
+        "why": {"type": "string", "description": "Why it is needed: what waits on it. For a judgement, the premise the decision rests on and the cost of getting it wrong"},
         "recommend": {"type": "string", "description": "The option the work goes on with when nobody answers; needed whenever options are given, and left out on a judgement"},
         "options": {"type": "array", "items": {"type": "string"}, "description": "The answers you offer, for a decision; leave out for a plain to-do"},
         "due": {"type": "string", "description": "The date it is due, YYYY-MM-DD"},
@@ -365,7 +365,7 @@ async fn ask_write(
     );
     let task = goal_task(tx, goal, n).await?;
     let target = write_grant::target(&asked.target).ok_or_else(|| {
-        err("write.target must be an absolute path below the root, with no `.` or `..` in it")
+        err("write.target must be an absolute path below the root, on one line and with no `.` or `..` in it")
     })?;
     let node = nodes::joined(tx, &asked.node)
         .await?

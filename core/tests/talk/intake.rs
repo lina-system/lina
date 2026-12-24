@@ -904,3 +904,38 @@ async fn agent_reply_to_target_question_steers_running_turn_and_marks_read() {
     .await;
     assert_eq!(answered.as_deref(), Some("Friday works"));
 }
+
+/// Words such as "every day" also stand in what a person tells about their life. Those messages get an answer.
+#[tokio::test]
+async fn a_habit_a_feeling_or_a_regular_payment_runs_a_turn_and_a_repeated_check_is_proposed() {
+    let told = [
+        "I water the ferns every day since New Year.",
+        "I pay 5 euros every week for the pottery class.",
+        "I missed you every day.",
+        "Every morning I check my blood pressure.",
+        "My rent goes up every week, it feels like.",
+        "The kids wake me every hour.",
+        "매일 보고 싶었어.",
+        "매주 보고서 쓰느라 힘들어.",
+        "매일 아침 혈압을 확인해요.",
+        "매주 회비 오천 원 낸 거 확인했어.",
+        "아침마다 체크하는 습관이 생겼어.",
+        "매일 먹는 약 이름 좀 알려 줘.",
+    ];
+    let (_db, m, core) = start_alpha("talk_intake_habits", told.map(|_| says("Noted.")).into());
+    let mut swallowed = Vec::new();
+    for (at, text) in told.into_iter().enumerate() {
+        let frames = sent(&core, &with_id(typed(text), &Uuid::from_u128(at as u128 + 1).to_string())).await;
+        if events(&frames) != TURN_EVENTS {
+            swallowed.push(text);
+        }
+    }
+    assert_eq!(swallowed, Vec::<&str>::new());
+    assert_eq!(m.requests().len(), told.len());
+
+    for text in ["Check the backups every morning.", "매일 아침 백업 상태를 확인해 줘."] {
+        let frames = sent(&core, &typed(text)).await;
+        assert_eq!(frames[0].data["delivery"], "routed", "{text}");
+    }
+    assert_eq!(m.requests().len(), told.len());
+}
