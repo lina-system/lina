@@ -2404,7 +2404,7 @@ async fn telegram_splits_files_at_8_mib_for_a_core_that_publishes_no_threshold()
     let said = Arc::<Mutex<Vec<Value>>>::default();
     let hear = async |State(said): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| {
         said.lock().unwrap().push(body["parts"][0].clone());
-        "event: assistant.completed\ndata: {\"content\":\"Seen.\"}\n\nevent: done\ndata: {}\n\n"
+        "event: assistant.completed\ndata: {\"message_id\":\"seen\",\"content\":\"Seen.\"}\n\nevent: done\ndata: {}\n\n"
     };
     let older = Router::new()
         .route(
