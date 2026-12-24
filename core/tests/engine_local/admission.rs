@@ -232,7 +232,7 @@ async fn default_limit_four_handles_1_4_8_bursts_and_mixed_priority() {
     let stand = StandIn::new("admission", "bursts");
     let dir = write_admission_engine(&stand);
     let magpie = Magpie::start(vec![]);
-    // No --engine-limit passed: exercises DEFAULT_ENGINE_LIMIT (4) and its default store pool (17).
+    // No --engine-limit passed: exercises DEFAULT_ENGINE_LIMIT (4) and its default store pool (19).
     let core = stand.core(&db, &magpie, &[]);
 
     for (count, round, gated) in [(1usize, 0usize, false), (4, 1, true), (8, 2, true)] {
@@ -1126,7 +1126,7 @@ async fn a_refused_message_and_an_agents_note_are_not_announced() {
 
 #[tokio::test]
 async fn announcements_that_wait_leave_the_store_its_connections() {
-    // More than the 17 connections of a core with the default engine limit.
+    // More than the 19 connections of a core with the default engine limit.
     const MESSAGES: i64 = 20;
     let db = support::database("admission_connections");
     let owner = owner_client(&db).await;
@@ -1177,6 +1177,90 @@ async fn announcements_that_wait_leave_the_store_its_connections() {
     fs::write(&gate, "").unwrap();
     all_turns_ended(&owner).await;
     assert_eq!(early().await, MESSAGES);
+}
+
+#[tokio::test]
+async fn a_message_that_drops_a_reach_out_does_not_wait_for_the_events_lock() {
+    let db = support::database("admission_reach_out");
+    let owner = owner_client(&db).await;
+    let [chat, _] = both_talks(&db, &owner).await;
+    let stand = StandIn::new("admission", "reach-out");
+    stand.every(&[answer_frame("a1", Some(1), "Done.")]);
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, &[]);
+    // Held back until a later day, so the dispatcher leaves it alone.
+    owner
+        .batch_execute(
+            "SELECT world.set_enabled(true, now());
+             INSERT INTO public.outgoing (id, agent, kind, purpose, class, title, deliver_after)
+             VALUES (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Hello', now() + interval '1 day')",
+        )
+        .await
+        .unwrap();
+
+    owner
+        .batch_execute("SELECT pg_advisory_lock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    // Forwarded text goes past intake, whose own decision event waits for the same lock.
+    let forwarding = json!({"parts": [{"type": "text", "text": "Does this fit?"},
+        {"type": "forwarded", "from": "Neighbour", "date": "2026-01-02T03:04:05Z", "text": "Tuesday at ten."}]});
+    let answer = tokio::time::timeout(WAIT, say(&core, &chat, &forwarding))
+        .await
+        .expect("the message is admitted while the events lock is held");
+    assert_eq!(answer.status(), 200);
+    let dropped =
+        "SELECT count(*) FROM public.outgoing WHERE kind = 'reach_out' AND state = 'dropped'";
+    assert_eq!(scalar::<i64>(&owner, dropped, &[]).await, 1);
+    owner
+        .batch_execute("SELECT pg_advisory_unlock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    let body = answer.text().await.unwrap();
+    assert!(has_event(&body, "run.completed"), "{body}");
+}
+
+#[tokio::test]
+async fn a_message_whose_reach_out_cannot_be_dropped_still_gets_its_turn() {
+    let db = support::database("admission_undropped");
+    let owner = owner_client(&db).await;
+    let [chat, _] = both_talks(&db, &owner).await;
+    let stand = StandIn::new("admission", "undropped");
+    stand.every(&[answer_frame("a1", Some(1), "Done.")]);
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, &[]);
+    // Held back until a later day, so the dispatcher leaves it alone. A sequence keeps the count of refusals that the
+    // refused transactions roll back.
+    owner
+        .batch_execute(
+            "SELECT world.set_enabled(true, now());
+             INSERT INTO public.outgoing (id, agent, kind, purpose, class, title, deliver_after)
+             SELECT gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', title, now() + interval '1 day'
+             FROM unnest(ARRAY['Hello', 'Stuck', 'Good evening']) AS title;
+             CREATE SEQUENCE memory.refusals;
+             CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+                BEGIN PERFORM nextval('memory.refusals'); RAISE EXCEPTION 'refused by the test'; END $$;
+             CREATE TRIGGER refuse BEFORE UPDATE ON public.outgoing FOR EACH ROW
+                WHEN (OLD.title = 'Stuck') EXECUTE FUNCTION memory.refuse();",
+        )
+        .await
+        .unwrap();
+
+    let answer = say(&core, &chat, &message("What is left to do?")).await;
+    assert_eq!(answer.status(), 200);
+    let tried = "SELECT is_called FROM memory.refusals";
+    assert!(
+        scalar::<bool>(&owner, tried, &[]).await,
+        "the drop was tried"
+    );
+    let left = "SELECT string_agg(title, ',') FROM public.outgoing WHERE state <> 'dropped'";
+    assert_eq!(
+        scalar::<String>(&owner, left, &[]).await,
+        "Stuck",
+        "one failed drop keeps no other row open"
+    );
+    let body = answer.text().await.unwrap();
+    assert!(has_event(&body, "run.completed"), "{body}");
 }
 
 #[tokio::test]

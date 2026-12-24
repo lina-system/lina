@@ -25,6 +25,11 @@ pub struct TurnContext {
     pub owner_talk: bool,
     /// True only when `world::context::request_kind` classifies this turn as `EligibleSocial`.
     pub eligible_social: bool,
+    /// True when the reply must pass the check: an eligible social turn, or an extra turn in the owner's talk, whose
+    /// request carries no private feeling (`world::context::reply_is_checked`).
+    pub checked: bool,
+    /// The held lines this attempt's request carries.
+    pub held_lines: Vec<String>,
     pub attempt: u32,
 }
 
@@ -63,10 +68,12 @@ pub enum CheckOutcome {
     Unavailable,
 }
 
+pub type NeedsCheck<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
 /// Pluggable pre-send boundary implemented by consuming checks (#179, #181).
 pub trait Boundary: Send + Sync {
     /// Returns true when replies for `turn` must be buffered until [`Self::check`] passes.
-    fn needs_check(&self, turn: &TurnContext) -> bool;
+    fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a>;
 
     /// Evaluates the buffered candidate reply before anything is persisted or emitted.
     fn check<'a>(
@@ -228,8 +235,8 @@ impl HeldOutputs {
 pub struct Disabled;
 
 impl Boundary for Disabled {
-    fn needs_check(&self, _turn: &TurnContext) -> bool {
-        false
+    fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async { false })
     }
 
     fn check<'a>(

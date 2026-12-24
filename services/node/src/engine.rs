@@ -18,6 +18,7 @@ use lina_core::wire::worker::{Journal, Start, Worker};
 use reqwest::StatusCode;
 use rustix::process::Pid;
 use serde_json::Value;
+use tokio::sync::mpsc;
 use tokio::time;
 use uuid::Uuid;
 
@@ -59,6 +60,8 @@ pub(super) struct Session {
     mac_slot: Option<MacAccountSlot>,
     pub updates: Updates,
     progress: Progress,
+    /// The pages the run's signed-in browser goes to.
+    pages: Option<mpsc::UnboundedReceiver<String>>,
 }
 
 /// The run's `PROGRESS.md` and what the activity last carried of it (lina#165).
@@ -210,6 +213,7 @@ impl Session {
         }
         let open = Open {
             system_prompt,
+            subagent_prompt: None,
             tools: package.tools,
             agents: package.agents,
             edit: package.edit,
@@ -217,9 +221,10 @@ impl Session {
             compaction: true,
             worker_activity: true,
             worker_commands: given.supports_command_until,
-            browser: None,
+            browser: dirs.browser.as_ref().map(|host| host.address.clone()),
             request_ids: true,
             async_jobs: false,
+            takes_over: false,
             models: config.models,
             model: config.model,
             effort: config.effort,
@@ -489,6 +494,13 @@ impl Session {
                 variables.extend(gpu.env_vars());
             }
             variables.extend(dirs.outbound.host_env());
+            let mut ports = vec![outbound_port, dirs.ledger.port()];
+            if let Some(host) = &dirs.browser {
+                // The gate refuses loopback. Only this one address goes past it.
+                let direct = format!("127.0.0.1:{}", host.port);
+                variables.extend([("NO_PROXY", direct.clone()), ("no_proxy", direct)]);
+                ports.push(host.port);
+            }
             let worker = Worker::start_with_outbound(
                 program,
                 &folder.root,
@@ -498,7 +510,7 @@ impl Session {
                 Some(&dirs.temp.tmp),
                 lina_core::wire::worker::Access {
                     expected_build: Some(build),
-                    ports: vec![outbound_port, dirs.ledger.port()],
+                    ports,
                     readable: kit
                         .into_iter()
                         .chain(folder.shared().into_iter().skip(1).filter(|p| p.is_dir()))
@@ -540,6 +552,7 @@ impl Session {
                 outbox: Outbox::default(),
             },
             progress: Progress::new(folder, warm)?,
+            pages: dirs.browser.and_then(|host| host.pages.take()),
         })
     }
 
@@ -642,6 +655,7 @@ impl Session {
     ) -> Result<Report, Failure> {
         let mut settled = None;
         let mut cycles = read_cycles::Cycles::new(self.progress.warm);
+        let mut pages = self.pages.take();
         loop {
             let due = self.updates.outbox.due(&self.updates.reducer);
             if self.updates.reducer.full() || due.is_some_and(|at| at <= Instant::now()) {
@@ -656,6 +670,10 @@ impl Session {
                         cycles = read_cycles::Cycles::new(self.progress.warm);
                         self.worker.note(id, note.words)?;
                     }
+                    continue;
+                }
+                Some(page) = async { pages.as_mut()?.recv().await } => {
+                    self.updates.reducer.page(&page, now());
                     continue;
                 }
                 () = async { if let Some(at) = due { time::sleep_until(at.into()).await; } }, if due.is_some() => continue,
@@ -712,6 +730,10 @@ impl Session {
                 }
                 _ => {}
             }
+        }
+        // A page the last call went to can still wait here.
+        while let Some(Ok(page)) = pages.as_mut().map(mpsc::UnboundedReceiver::try_recv) {
+            self.updates.reducer.page(&page, now());
         }
         Ok(ending(settled, SystemTime::now()))
     }

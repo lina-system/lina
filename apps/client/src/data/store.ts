@@ -169,6 +169,7 @@ export class Store {
   private key = (name: RouteName, id?: string) => (id === undefined ? name : `${name}:${id}`);
   private lists = (): Want => [["items"], ["items", finalItems(this.finalLimit)], ["agents"]];
   get<N extends RouteName>(name: N, id?: string): Routes[N] | undefined { return this.entries.get(this.key(name, id))?.data as Routes[N] | undefined; }
+  receivedAt(name: RouteName, id?: string): number | undefined { return this.entries.get(this.key(name, id))?.receivedAt; }
   status(name: RouteName, id?: string): Status { return this.entries.get(this.key(name, id))?.status ?? "pending"; }
   /** Its last read never reached the core. */
   unreached(name: RouteName, id?: string): boolean { const entry = this.entries.get(this.key(name, id)); return entry?.status === "failed" && entry.offline === true; }

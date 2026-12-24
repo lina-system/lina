@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::memory::briefing::{self, RuleReceipt};
-use crate::memory::reads;
 use crate::memory::refine::summary::{self, Summary};
+use crate::memory::{forget, reads};
 use crate::services::Services;
 use crate::store::{StoreError, Transaction};
 use crate::talk::before::{self, Image};
@@ -66,6 +66,8 @@ pub(super) async fn compact(
     }
     cover(services, turn, window).await?;
     turn.scoped(&services.store, async |tx| {
+        // This locks the conversation and then its summaries, a forget the other way.
+        forget::hold_off(tx).await?;
         let Some((system, rules, image)) = place(tx, turn, false, services.briefing).await? else {
             return Ok(None);
         };
@@ -113,6 +115,8 @@ pub(super) async fn place_running(
 ) -> Result<Option<Placed>, StoreError> {
     let session = turn.session();
     turn.scoped(&services.store, async |tx| {
+        // As in `compact`. Before the read too: lines read during a forget would bring back what it took out.
+        forget::hold_off(tx).await?;
         // A withdrawal can remove earlier journal rows without renumbering this turn.
         let stored = lines::read_from(tx, &session, base).await?;
         let Ok(entries) = stored
@@ -180,17 +184,32 @@ pub(super) fn user_texts(entries: &[Value]) -> Vec<String> {
         .collect()
 }
 
-pub(super) async fn heard(
+/// Whether `entries` end with a whole reply, which may be empty. The engine has nothing to run again after one.
+pub(super) fn ends_replied(entries: &[Value]) -> bool {
+    let last = entries.iter().rfind(|e| e["type"] == "message");
+    last.is_some_and(|e| {
+        let message = &e["message"];
+        let calls = message["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|p| p["type"] == "toolCall"));
+        message["role"] == "assistant"
+            && !calls
+            && !matches!(message["stopReason"].as_str(), Some("error" | "aborted"))
+    })
+}
+
+/// The stored session entries from `base` on.
+pub(super) async fn entries_from(
     services: &Services,
     turn: &Turn,
     base: usize,
-) -> Result<Vec<String>, StoreError> {
+) -> Result<Vec<Value>, StoreError> {
     let stored = turn
         .scoped(&services.store, async |tx| {
             lines::read(tx, &turn.session()).await
         })
         .await?;
-    Ok(user_texts(&parsed_entries(&stored, base)))
+    Ok(parsed_entries(&stored, base))
 }
 
 fn changes(after: Option<i64>, stale: bool, cut: Option<i64>) -> bool {

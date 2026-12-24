@@ -12,14 +12,18 @@ use std::future::Future;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
 use lina_core::talk::presend::{
-    Boundary, CheckOutcome, Disabled, DraftReply, SafePath, TurnContext,
+    Boundary, CheckOutcome, Disabled, DraftReply, NeedsCheck, SafePath, TurnContext,
 };
 use lina_core::talk::{self, TestFrame, TestServices, Turn};
+use lina_core::world::context::system_clock;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -244,8 +248,8 @@ impl ScriptedBoundary {
 }
 
 impl Boundary for ScriptedBoundary {
-    fn needs_check(&self, turn: &TurnContext) -> bool {
-        turn.owner_talk && !turn.routine
+    fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async move { turn.owner_talk && !turn.routine })
     }
 
     fn check<'a>(
@@ -1378,8 +1382,8 @@ async fn goal_turn_at_round_limit_follows_safe_path_instead_of_uncapped_retry() 
 
     struct GoalCheck;
     impl Boundary for GoalCheck {
-        fn needs_check(&self, _turn: &TurnContext) -> bool {
-            true
+        fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+            Box::pin(async { true })
         }
         fn check<'a>(
             &'a self,
@@ -1525,8 +1529,8 @@ async fn notice_tool_holds_row_and_outgoing_until_check_passes() {
             seen: Mutex<Vec<Vec<String>>>,
         }
         impl Boundary for NoticeCheck {
-            fn needs_check(&self, _turn: &TurnContext) -> bool {
-                true
+            fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+                Box::pin(async { true })
             }
             fn check<'a>(
                 &'a self,
@@ -1682,8 +1686,8 @@ async fn goal_retry_preserves_opening_line_when_relay_runs_ahead_of_converse() {
         seen: Mutex<Vec<(u32, Vec<String>)>>,
     }
     impl Boundary for GoalRetryCheck {
-        fn needs_check(&self, _turn: &TurnContext) -> bool {
-            true
+        fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+            Box::pin(async { true })
         }
         fn check<'a>(
             &'a self,
@@ -1794,6 +1798,116 @@ async fn goal_retry_preserves_opening_line_when_relay_runs_ahead_of_converse() {
         .unwrap()
         .get(0);
     assert_eq!(state, "complete");
+}
+
+/// The `bond_reply` check holds back talk only. Its judge gives no answer here, and each reply is about work the turn
+/// itself does not name (lina#181).
+#[tokio::test]
+async fn a_reply_about_work_is_delivered_though_its_own_message_names_none() {
+    let add = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                   scope, content, content_sha256, ts, native)
+               VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'agent', 'Check this.', $1, now(), $5)";
+    let mut lost = Vec::new();
+    for case in ["carried", "added", "findings"] {
+        let db = support::database(&format!("presend_work_{case}"));
+        let own = owner(&db).await;
+        db.world_on();
+        own.batch_execute(
+            r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+                   '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+        )
+        .await
+        .unwrap();
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let mut turn = seed_turn(&own).await;
+        let conversation = turn.conversation;
+        let mut steps = vec![json!({"type": "echo_user"})];
+        match case {
+            // The turn carries a request that an earlier, failed turn had named as work.
+            "carried" => {
+                own.execute(
+                    "UPDATE talk.turns SET state = 'failed', ended_at = now() WHERE turn_id = $1",
+                    &[&turn.id],
+                )
+                .await
+                .unwrap();
+                let next = queue_turn(&own, AGENT, conversation).await;
+                own.execute(
+                    "UPDATE talk.messages SET native = native || $2 WHERE turn_id = $1",
+                    &[
+                        &turn.id,
+                        &json!({"kind": {"how": "review", "what": "document"}, "carried": next.id}),
+                    ],
+                )
+                .await
+                .unwrap();
+                turn = next;
+            }
+            // The core opened the turn, and the person points at an item while it runs.
+            "added" => {
+                own.execute(
+                    "UPDATE talk.messages SET speaker = 'gateway', native = $2 WHERE turn_id = $1",
+                    &[&turn.id, &json!({"awaiting": {}})],
+                )
+                .await
+                .unwrap();
+                steps.push(json!({"type": "touch", "file": "running"}));
+                steps.push(json!({"type": "wait_file", "file": "added"}));
+            }
+            _ => steps.push(
+                json!({"type": "background_delivered", "ids": [Uuid::new_v4()], "delivered_at": 1}),
+            ),
+        }
+        steps.push(
+            json!({"type": "line", "line": assistant_line("a1", 100, "The report is fine.")}),
+        );
+        steps.push(json!({"type": "settled", "says": 1, "outcome": "completed"}));
+        let eng = ScriptedEngine::new(&format!("work_{case}"), json!([steps]));
+        let boundary = Arc::new(BondReplyBoundary::new(
+            store.clone(),
+            Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
+            Arc::new(EmptyInner),
+            system_clock(),
+        ));
+        let svc = services(store, eng.dir.join("home"), boundary);
+        let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let person = async {
+            if case == "added" {
+                eng.wait_for("running").await;
+                let item = json!({"ref": {"kind": "item", "id": "todo-1"}});
+                own.execute(
+                    add,
+                    &[
+                        &"alpha:item",
+                        &AGENT,
+                        &conversation.to_string(),
+                        &turn.id,
+                        &item,
+                    ],
+                )
+                .await
+                .unwrap();
+                eng.touch("added");
+            }
+        };
+        tokio::join!(
+            talk::test_run_turn(&svc, &engine, clone_turn(&turn), tx, std::future::pending()),
+            person
+        );
+        let told: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'assistant' AND content = 'The report is fine.'",
+                &[&turn.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if told != 1 {
+            lost.push(case);
+        }
+    }
+    assert_eq!(lost, [""; 0], "work replies the person never got");
 }
 
 #[tokio::test]
@@ -2041,7 +2155,7 @@ async fn forget_during_presend_check_revalidates_held_search_result() {
     }
 
     impl Boundary for FirstCheckGate {
-        fn needs_check(&self, turn: &TurnContext) -> bool {
+        fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
             self.inner.needs_check(turn)
         }
 
@@ -2700,6 +2814,82 @@ async fn a_call_that_outlives_its_engine_does_not_answer_a_call_of_the_next() {
         "the second engine got the answer of the first one's call: {answer}"
     );
     assert_eq!(snapshot(&own, &svc, &turn).await.turn_state, "complete");
+}
+
+/// Needs no check when it is first asked and one from then on, as when World is turned on during a turn.
+#[derive(Default)]
+struct LateCheck {
+    asked: AtomicU32,
+    checked: AtomicU32,
+}
+
+impl Boundary for LateCheck {
+    fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async { self.asked.fetch_add(1, Ordering::SeqCst) > 0 })
+    }
+
+    fn check<'a>(
+        &'a self,
+        _turn: &'a TurnContext,
+        _draft: &'a DraftReply,
+    ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+        self.checked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { CheckOutcome::Pass })
+    }
+}
+
+/// The tools of a turn that started unchecked hold nothing back, so a check that began on its next engine would miss what
+/// they sent. Such a turn stays unchecked to its end.
+#[tokio::test]
+async fn a_turn_that_started_unchecked_stays_so_on_its_next_engine() {
+    let db = support::database("presend_late_check");
+    let own = owner(&db).await;
+    let turn = seed_turn(&own).await;
+    let eng = ScriptedEngine::new(
+        "late_check",
+        json!([
+            [
+                {"type": "touch", "file": "asked"},
+                {"type": "wait_file", "file": "changed"},
+                {"type": "settled", "says": 1, "outcome": "failed",
+                    "error": {"message": "busy", "status": 429, "retry_after_ms": 1}},
+                {"type": "sleep_forever"}
+            ],
+            [
+                {"type": "line", "line": assistant_line("a1", 100, "Here you are.")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]
+        ]),
+    );
+    let boundary = Arc::new(LateCheck::default());
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let svc = services(store, eng.dir.join("home"), boundary.clone());
+    let (task, _stop) = run_turn(&svc, &eng, &turn);
+    eng.wait_for("asked").await;
+    // New instructions make the retry start another engine.
+    own.batch_execute(&format!(
+        "INSERT INTO world.responsibility_areas (area, label) VALUES ('accounts', 'Accounts');
+         INSERT INTO world.responsibilities (area, agent_id, is_default) VALUES ('accounts', '{AGENT}', true);"
+    ))
+    .await
+    .unwrap();
+    eng.touch("changed");
+    tokio::time::timeout(WAIT, task)
+        .await
+        .expect("the turn ends")
+        .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(eng.path("starts")).unwrap().trim(),
+        "2",
+        "the retry started no other engine"
+    );
+    assert_eq!(boundary.checked.load(Ordering::SeqCst), 0, "a late check");
+    let end = snapshot(&own, &svc, &turn).await;
+    assert_eq!(
+        (end.turn_state.as_str(), end.assistant_messages),
+        ("complete", 1)
+    );
 }
 
 /// Runs `turn` on the scripted engine. The turn is stopped once the sender sends; dropping it stops nothing.

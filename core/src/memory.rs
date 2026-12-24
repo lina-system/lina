@@ -7,6 +7,7 @@ pub(crate) mod corrections;
 pub mod expand;
 pub mod feed;
 pub mod forget;
+pub mod impact;
 pub mod inner;
 pub mod inner_deriver;
 pub mod interpretations;
@@ -24,6 +25,7 @@ pub mod reads;
 pub(crate) mod recall;
 pub mod reembed;
 pub(crate) mod refine;
+pub(crate) mod relationship;
 #[cfg(feature = "test-tools")]
 pub use refine::{
     Refiner,

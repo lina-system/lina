@@ -10,6 +10,7 @@ use crate::goals::handoff;
 use crate::store::{AgentId, StoreError, Transaction};
 
 pub(crate) use super::{Turn, agent, words};
+pub(crate) use crate::goals::finished_goals;
 
 pub(crate) struct EndedHandoff {
     pub task_id: Uuid,
@@ -478,30 +479,27 @@ pub(crate) async fn forgotten_messages(
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
-/// Locks the messages `uids` of the calling agent and holder in ascending id order, the order of
-/// [`lock_context_messages`]. `FOR UPDATE`, because [`forget`] rewrites the row and would otherwise upgrade a shared
-/// lock. A row that is missing or out of scope is left to [`forget`], which answers for it.
-pub(crate) async fn lock_to_forget(tx: &Transaction<'_>, uids: &[&str]) -> Result<(), StoreError> {
+/// Locks the messages `uids` in ascending id order, the order of [`lock_context_messages`]. `FOR UPDATE`, because
+/// [`forget`] rewrites the row and would otherwise upgrade a shared lock. Gives the first one of another agent instead and
+/// locks none, because [`forget`] would refuse it. [`forget`] answers for a missing one, and for a locked one of another
+/// holder.
+pub(crate) async fn lock_to_forget(
+    tx: &Transaction<'_>,
+    uids: &[&str],
+) -> Result<Option<String>, StoreError> {
     if uids.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    tx.execute(
-        "SELECT FROM talk.messages AS m
-         WHERE m.uid = ANY($1)
-           AND m.agent_id = public.lina_current_agent()
-           AND m.holder = public.lina_current_person()
-         ORDER BY m.message_id
-         FOR UPDATE",
-        &[&uids],
-    )
-    .await?;
-    Ok(())
+    Ok(tx
+        .query_one("SELECT talk.lock_named_messages($1)", &[&uids])
+        .await?
+        .get(0))
 }
 
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,
-    (order, person): (i64, &str),
+    (order, person): (Option<i64>, &str),
 ) -> Result<Row, StoreError> {
     Ok(tx
         .query_one(
@@ -714,10 +712,44 @@ pub(crate) const REPLIES: &str = "SELECT t.conversation_id, t.seq, m.message_id,
     FROM talk.messages AS m JOIN talk.turns AS t ON t.turn_id = m.turn_id
     WHERE m.role = 'assistant' AND m.forgotten_at IS NULL AND coalesce(m.content, '') <> ''";
 
+/// The turns an agent's own episodes are made of (lina#96): what the person typed and what the agent said in its app
+/// conversation and in its goal sessions. Notes, digests, card answers, forwarded or pasted text and other agents'
+/// words are no part of one. `began` is when the turn's first line was said.
+pub(crate) const EPISODE_LINES: &str = "SELECT t.conversation_id, c.kind, c.system_prompt, t.seq, m.message_id, m.uid,
+        m.message_id::text || ':' || m.xmin::text AS revision, m.role = 'assistant' AS own, said.text,
+        coalesce(m.ts, m.observed_at) AS at,
+        min(coalesce(m.ts, m.observed_at)) OVER (PARTITION BY t.conversation_id, t.seq) AS began
+    FROM talk.turns AS t
+    JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+    JOIN talk.messages AS m ON m.turn_id = t.turn_id
+    CROSS JOIN LATERAL (SELECT CASE WHEN m.role = 'user' AND m.native -> 'input' IS NOT NULL THEN
+            (SELECT string_agg(part ->> 'text', E'\\n\\n' ORDER BY n)
+             FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
+             WHERE part ->> 'type' = 'text')
+        ELSE m.content END AS text) AS said
+    WHERE t.agent_id = public.lina_current_agent() AND c.kind IN ('app', 'goal')
+        AND c.holder = public.lina_current_person() AND m.holder = public.lina_current_person()
+        AND m.agent_id = public.lina_current_agent() AND m.forgotten_at IS NULL
+        AND (m.role = 'assistant' OR (m.role = 'user' AND m.speaker = 'owner' AND m.grade = 'owner'
+            AND (m.native ?| array['answers','skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE))
+        AND coalesce(btrim(said.text), '') <> ''
+        AND t.state IN ('complete', 'failed', 'interrupted')
+        AND NOT EXISTS (SELECT FROM talk.turns AS running
+                        WHERE running.conversation_id = t.conversation_id AND running.seq < t.seq
+                            AND running.state NOT IN ('complete', 'failed', 'interrupted'))";
+
 pub(crate) const EMBEDDABLE: &str =
     "SELECT 'msg' AS kind, message_id AS item_id, content AS body, coalesce(ts, observed_at) AS at
      FROM talk.messages WHERE role IN ('user', 'assistant') AND content <> '' AND forgotten_at IS NULL
          AND holder = public.lina_current_person()";
+
+/// The messages a summary is built from. A goal wake's digest restates the goal's own rows, so it is never one of them;
+/// `talk.summary_inputs` leaves out the same rows (lina#1931).
+macro_rules! summary_input {
+    () => {
+        "m.forgotten_at IS NULL AND (m.native ? 'digest') IS NOT TRUE"
+    };
+}
 
 pub(crate) const TURNS: &str = "SELECT t.turn_id, t.conversation_id, t.seq, t.state
     FROM talk.turns AS t JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
@@ -734,8 +766,11 @@ pub(crate) const LAST_PROMPT_TOKENS: &str = "SELECT c.conversation_id,
          ORDER BY last.seq DESC LIMIT 1)
     FROM talk.conversations AS c
     WHERE c.kind = 'app' AND c.holder = public.lina_current_person()";
-pub(crate) const TURN_SIZE: &str = "SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)::bigint
-         FROM talk.messages AS m WHERE m.turn_id = p.turn_id";
+pub(crate) const TURN_SIZE: &str = concat!(
+    "SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)::bigint
+         FROM talk.messages AS m WHERE m.turn_id = p.turn_id AND ",
+    summary_input!()
+);
 pub(crate) const GAP: &str = "SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
             WHERE t.conversation_id = placed.conversation_id AND t.seq > placed.prev_to AND t.seq < placed.from_turn AND m.forgotten_at IS NULL";
 pub(crate) const DATES: &str = "SELECT to_char(min(t.created_at), 'YYYY-MM-DD') || ' to ' || to_char(max(t.created_at), 'YYYY-MM-DD')
@@ -746,15 +781,58 @@ pub(crate) const CALLS: &str =
     "coalesce((SELECT string_agg(E'\\ncall ' || (c.call -> 'function' ->> 'name') || ' '
                                 || (c.call -> 'function' ->> 'arguments'), '')
               FROM jsonb_array_elements(m.tool_calls) AS c (call)), '')";
-pub(crate) const SUMMARY_MESSAGES: &str = "SELECT string_agg('[msg:' || m.uid || '] ' || coalesce(m.role, '') || E'\\n' || coalesce(m.content, '')
+pub(crate) const SUMMARY_MESSAGES: &str = concat!(
+    "SELECT string_agg('[msg:' || m.uid || '] ' || coalesce(m.role, '') || E'\\n' || coalesce(m.content, '')
                     || {calls},
                     E'\\n\\n' ORDER BY t.seq, m.message_id)
              FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
-             WHERE t.conversation_id = s.conversation_id AND t.turn_id = ANY(s.turn_ids)
-                 AND m.forgotten_at IS NULL";
+             WHERE t.conversation_id = s.conversation_id AND t.turn_id = ANY(s.turn_ids) AND ",
+    summary_input!()
+);
 
-/// A routine prompt or goal digest must keep its speaker in the summary.
-pub(crate) const MESSAGES: &str = "SELECT CASE WHEN m.role = 'user' AND m.speaker <> 'owner' THEN m.speaker ELSE m.role END,
+/// A routine prompt must keep its speaker in the summary.
+pub(crate) const MESSAGES: &str = concat!(
+    "SELECT CASE WHEN m.role = 'user' AND m.speaker <> 'owner' THEN m.speaker ELSE m.role END,
         coalesce(m.content, ''), m.tool_calls, m.message_id::text || ':' || m.xmin::text
     FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
-    WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND m.forgotten_at IS NULL ORDER BY t.seq, m.message_id";
+    WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND ",
+    summary_input!(),
+    " ORDER BY t.seq, m.message_id"
+);
+
+pub(crate) const DIGESTS: &str = "SELECT m.message_id
+    FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
+    WHERE t.conversation_id = $1 AND m.native ? 'digest'";
+
+/// A turn with something to summarise, and the message to open it at: what was said in it before a note of the core.
+pub(crate) struct SummaryTurn {
+    pub seq: i64,
+    pub day: String,
+    pub uid: String,
+}
+
+const SUMMARY_TURNS: &str = concat!(
+    "SELECT t.seq, to_char(t.created_at, 'YYYY-MM-DD'), said.uid
+    FROM talk.turns AS t CROSS JOIN LATERAL (
+        SELECT m.uid FROM talk.messages AS m WHERE m.turn_id = t.turn_id AND ",
+    summary_input!(),
+    " ORDER BY m.speaker = 'gateway', m.message_id LIMIT 1) AS said
+    WHERE t.conversation_id = $1 AND t.seq <= $2 ORDER BY t.seq"
+);
+
+pub(crate) async fn summary_turns(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    through: i64,
+) -> Result<Vec<SummaryTurn>, StoreError> {
+    Ok(tx
+        .query(SUMMARY_TURNS, &[&conversation, &through])
+        .await?
+        .into_iter()
+        .map(|row| SummaryTurn {
+            seq: row.get(0),
+            day: row.get(1),
+            uid: row.get(2),
+        })
+        .collect())
+}

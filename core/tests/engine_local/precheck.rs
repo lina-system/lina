@@ -530,6 +530,7 @@ async fn two_wakes_for_one_queue_entry_start_only_one_engine() {
             stall: lina_core::goals::STALL,
             store: store.clone(),
             preview_life: WAIT,
+            public_url: None,
             screen_summaries: None,
             ticket_life: WAIT,
             engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,

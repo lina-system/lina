@@ -144,7 +144,7 @@ components:
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    OAuthMode: {type: string, enum: [loopback_ip, loopback_localhost, deep_link, manual_paste]}
+    OAuthMode: {type: string, enum: [server, loopback_ip, loopback_localhost, deep_link, manual_paste]}
     OAuthStart: {type: object, additionalProperties: false, required: [agent, route], properties: {agent: {type: string}, route: {type: string}, account: {type: string}, redirect_mode: {$ref: '#/components/schemas/OAuthMode'}}}
     OAuthQuery: {type: object, additionalProperties: false, required: [query], properties: {query: {type: string}}}
     OAuthStarted:

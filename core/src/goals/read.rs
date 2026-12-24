@@ -11,7 +11,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::activity::run_line;
-use super::{GoalId, TaskId, TodoId, branch, query_map, query_opt_col};
+use super::{GoalId, TaskId, TodoId, branch, query_map, query_opt_col, query_standing};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -32,6 +32,8 @@ pub(crate) fn no_node() -> &'static str {
         let pin = super::run::pin_allows_claim("r", "t", "able.node_id");
         let write =
             crate::permissions::write_grant::allows_claim_sql("t.task_id", "able.node_id", "r");
+        // A profile in use is a wait, which the run's line says; only a node that is not there is "no node".
+        let browser = super::browser_profiles::placed_sql("t", "able.node_id", "able.facts");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
@@ -42,7 +44,8 @@ pub(crate) fn no_node() -> &'static str {
                   AND (r.started_runtime IS NOT NULL OR {takes})
                   AND {fit}
                   AND {pin}
-                  AND {write})",
+                  AND {write}
+                  AND {browser})",
             offers = crate::nodes::ACTIVE_OFFERS
         )
     });
@@ -66,8 +69,39 @@ macro_rules! decision_data {
     };
 }
 
+/// `goals.goal_stand`, worked out once whatever plan PostgreSQL picks. A plain join lets it work the view out again for
+/// each goal, because it expects about one goal behind the row policy.
+macro_rules! stands {
+    ($where:expr) => {
+        concat!(
+            "(WITH once AS MATERIALIZED (SELECT * FROM goals.goal_stand ",
+            $where,
+            ") SELECT * FROM once)"
+        )
+    };
+}
+pub(crate) use stands;
+
+/// The rows of `goals.items`, for reading many of them: its goals through [`stands`], everything else from the view.
+/// `$where` narrows the goals whose standing is worked out.
+macro_rules! listed_items {
+    ($where:expr) => {
+        concat!(
+            "(SELECT g.goal_id AS item_id, 'goal'::text AS kind, g.title, s.reading AS state,
+                CASE WHEN s.reading = 'stuck' THEN '{}' ELSE s.detail END AS detail, s.since, g.line,
+                g.agent, NULL::text AS doer, false AS on_person, NULL::uuid AS goal_id, NULL::uuid AS task_id,
+                g.conversation_id, g.due, g.created_at AS born, 0 AS n, s.waits
+            FROM goals.goals g JOIN ",
+            $crate::goals::stands!($where),
+            " s USING (goal_id)
+            UNION ALL SELECT * FROM goals.items WHERE kind <> 'goal')"
+        )
+    };
+}
+pub(crate) use listed_items;
+
 macro_rules! item_select {
-    ($hold:literal, $desk:literal, $contacts:literal) => {
+    ($hold:literal, $desk:literal, $contacts:literal, $goals:expr) => {
         concat!(
             "SELECT json_build_object(
             'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
@@ -265,7 +299,9 @@ macro_rules! item_select {
                       LEFT JOIN goals.goals g ON g.goal_id = w.goal_id
                       WHERE w.todo_id = i.item_id)
             END)
-        FROM goals.items i"
+        FROM ",
+            listed_items!($goals),
+            " i"
         )
     };
 }
@@ -342,7 +378,7 @@ fn filled(sql: &str) -> String {
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6", "$7"),
+        item_select!("$5", "$6", "$7", "WHERE $2::text IS NULL OR agent = $2"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
@@ -350,14 +386,14 @@ static ITEMS: LazyLock<String> = LazyLock::new(|| {
 });
 static FINISHED: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6", "$8"),
+        item_select!("$5", "$6", "$8", "WHERE $2::text IS NULL OR agent = $2"),
         item_filter!(),
         " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $7"
     ))
 });
 static BY_ID: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$2", "$3", "$4"),
+        item_select!("$2", "$3", "$4", "WHERE goal_id = ANY($1)"),
         " WHERE i.item_id = ANY($1)"
     ))
 });
@@ -698,7 +734,8 @@ pub(crate) async fn items_with_contacts(
     let (agent, hold) = (filter.agent.map(AgentId::as_str), filter.hold.as_secs_f64());
     let rows = match filter.finished {
         Some(limit) => {
-            tx.query(
+            query_standing(
+                tx,
                 FINISHED.as_str(),
                 &[
                     &filter.on_person,
@@ -714,7 +751,8 @@ pub(crate) async fn items_with_contacts(
             .await?
         }
         None => {
-            tx.query(
+            query_standing(
+                tx,
                 ITEMS.as_str(),
                 &[
                     &filter.on_person,
@@ -764,14 +802,13 @@ pub(super) async fn items_by_id(
     desk: bool,
     contacts: Option<&Value>,
 ) -> Result<Vec<Item>, StoreError> {
-    let rows = query_map(
+    let rows = query_standing(
         tx,
         BY_ID.as_str(),
         &[&ids, &hold.as_secs_f64(), &desk, &contacts],
-        |row| row.get(0),
     )
     .await?;
-    read_rows(tx, rows).await
+    read_rows(tx, rows.iter().map(|row| row.get(0)).collect()).await
 }
 
 pub async fn todo_told(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told>, StoreError> {

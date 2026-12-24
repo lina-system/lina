@@ -68,6 +68,7 @@ const BROWSER_PARAMETERS = {
 		scope: string,
 		interactive: boolean,
 		diff: boolean,
+		base_revision: string,
 		ref: string,
 		role: string,
 		name: string,

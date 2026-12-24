@@ -3670,6 +3670,7 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
     use lina_core::world::bonds::{self, BondEventInput, EventKind, SourceOrigin};
 
     let (db, s) = store("tick_notify_off_report").await;
+    db.world_on();
     let setup_at = instant("2030-01-01T08:00:00Z");
     let agreed = instant("2030-01-01T10:00:00Z");
     let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
@@ -4185,6 +4186,7 @@ async fn closing_monthly_goal_keeps_routine_running_and_restart_after_disagreeme
     use lina_core::world::bonds::{self, BondEventInput, EventKind, SourceOrigin};
 
     let (db, s) = store("tick_monthly_disagreement").await;
+    db.world_on();
     let start = instant("2030-01-01T00:00:00Z");
     let first_slot = instant("2030-01-01T09:00:00Z");
     let second_slot = instant("2030-02-01T09:00:00Z");

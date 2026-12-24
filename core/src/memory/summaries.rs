@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! The conversation summary tree. Compose with talk's records in the same snapshot.
 
-use crate::talk::records;
+use std::collections::HashSet;
+
+use uuid::Uuid;
+
+use crate::store::{StoreError, Transaction};
+use crate::talk::records::{self, SummaryTurn};
 
 const CUT: &str = "SELECT max(s.to_turn)
     FROM memory.summaries AS s
@@ -55,7 +60,7 @@ const SUMMARY_NODES: &str = "WITH marked AS (
     FROM placed WHERE NOT held ORDER BY conversation_id, depth, from_turn";
 
 const NODES: &str = "SELECT s.summary_id, s.depth, s.text,
-        ({dates})
+        ({dates}), s.from_turn, s.to_turn
     FROM memory.summaries AS s
     WHERE s.conversation_id = $1
         AND s.to_turn <= $2
@@ -99,6 +104,71 @@ pub(crate) fn open() -> String {
     SUMMARY
         .replace("{messages}", records::SUMMARY_MESSAGES)
         .replace("{calls}", records::CALLS)
+}
+
+const BUILT_ON_DIGESTS: &str = "SELECT DISTINCT built.summary_id
+    FROM ({digests}) AS d CROSS JOIN LATERAL memory.summaries_for_message(d.message_id) AS built";
+const LIVE: &str = "SELECT count(*) FROM memory.summaries AS s WHERE s.summary_id = ANY($1)";
+
+/// One stretch of a conversation's older turns.
+pub(crate) enum Earlier {
+    Summarised {
+        id: i64,
+        dates: String,
+        text: String,
+    },
+    /// Consecutive turns no summary covers yet, never empty.
+    Unsummarised(Vec<SummaryTurn>),
+}
+
+/// The turns of `conversation` up to `through`, oldest first: the uncovered top summaries that reach into them, and the
+/// turns between those. A summary built on a goal digest before migration 0429 counts as none.
+pub(crate) async fn earlier(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    through: i64,
+) -> Result<Vec<Earlier>, StoreError> {
+    let sql = BUILT_ON_DIGESTS.replace("{digests}", records::DIGESTS);
+    let on_digests: HashSet<i64> = tx
+        .query(&sql, &[&conversation])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let mut turns = records::summary_turns(tx, conversation, through)
+        .await?
+        .into_iter()
+        .peekable();
+    let mut stretches = Vec::new();
+    for row in tx.query(&roots(), &[&conversation, &i64::MAX]).await? {
+        let (id, from, to): (i64, i64, i64) = (row.get(0), row.get(4), row.get(5));
+        let text: String = row.get(2);
+        // Turns that held nothing but a digest leave a summary with no text.
+        if from > through || on_digests.contains(&id) || text.trim().is_empty() {
+            continue;
+        }
+        let before: Vec<_> = std::iter::from_fn(|| turns.next_if(|t| t.seq < from)).collect();
+        if !before.is_empty() {
+            stretches.push(Earlier::Unsummarised(before));
+        }
+        while turns.next_if(|t| t.seq <= to).is_some() {}
+        stretches.push(Earlier::Summarised {
+            id,
+            dates: row.get(3),
+            text,
+        });
+    }
+    let rest: Vec<_> = turns.collect();
+    if !rest.is_empty() {
+        stretches.push(Earlier::Unsummarised(rest));
+    }
+    Ok(stretches)
+}
+
+/// Whether every one of these summaries still stands: a withdrawal deletes the ones it reaches.
+pub(crate) async fn all_live(tx: &Transaction<'_>, ids: &[i64]) -> Result<bool, StoreError> {
+    let live: i64 = tx.query_one(LIVE, &[&ids]).await?.get(0);
+    Ok(usize::try_from(live) == Ok(ids.len()))
 }
 
 pub(crate) struct SummaryNode {
@@ -148,9 +218,9 @@ const TREE_OMITS: &str = "WITH RECURSIVE nodes (summary_id, level) AS (
 
 /// Reads one summary node under the caller's agent and holder RLS scope.
 pub(crate) async fn node(
-    tx: &crate::store::Transaction<'_>,
+    tx: &Transaction<'_>,
     summary_id: i64,
-) -> Result<Option<SummaryNode>, crate::store::StoreError> {
+) -> Result<Option<SummaryNode>, StoreError> {
     let Some(row) = tx.query_opt(SUMMARY_NODE, &[&summary_id]).await? else {
         return Ok(None);
     };
@@ -165,9 +235,9 @@ pub(crate) async fn node(
 
 /// Lists the ordered dependency inputs of a summary.
 pub(crate) async fn inputs(
-    tx: &crate::store::Transaction<'_>,
+    tx: &Transaction<'_>,
     summary_id: i64,
-) -> Result<Vec<SummaryInput>, crate::store::StoreError> {
+) -> Result<Vec<SummaryInput>, StoreError> {
     let rows = tx.query(SUMMARY_INPUTS, &[&summary_id]).await?;
     Ok(rows
         .into_iter()

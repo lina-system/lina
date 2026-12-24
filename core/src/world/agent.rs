@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use tokio_postgres::Client;
+use tokio_postgres::types::Json;
 
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
@@ -110,6 +111,14 @@ impl Levels {
     }
 }
 
+/// Whether the self refiner is on for the calling agent. It is off until the owner turns it on, which
+/// docs/core/world.md allows once the agent's voice check has a stable score.
+pub(crate) async fn self_refining(tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT FROM world.agents
+        WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL AND self_refiner)";
+    Ok(tx.query_one(sql, &[]).await?.get(0))
+}
+
 pub(crate) use crate::wire::frame::EFFORTS;
 
 #[derive(Default)]
@@ -124,6 +133,8 @@ pub struct Settings<'a> {
     pub role: Option<&'a str>,
     pub color: Option<&'a str>,
     pub mcp_servers: Option<&'a str>,
+    /// `on` or `off`.
+    pub self_refiner: Option<&'a str>,
 }
 
 impl<'a> Settings<'a> {
@@ -142,6 +153,7 @@ impl<'a> Settings<'a> {
                 "--role" => &mut s.role,
                 "--color" => &mut s.color,
                 "--mcp-servers" => &mut s.mcp_servers,
+                "--self-refiner" => &mut s.self_refiner,
                 _ => return None,
             };
             *col = Some(value);
@@ -165,6 +177,7 @@ impl<'a> Settings<'a> {
             && s.role.is_none()
             && s.color.is_none()
             && s.mcp_servers.is_none()
+            && s.self_refiner.is_none()
     }
 }
 
@@ -192,6 +205,8 @@ pub enum Fault {
     },
     #[error("reasoning_effort must be one of {}", EFFORTS.join(", "))]
     EffortWord,
+    #[error("the self refiner is on or off")]
+    SelfRefiner,
     #[error("no agent has this id")]
     Missing,
 }
@@ -204,6 +219,7 @@ impl Fault {
             Fault::TimeZone(_) => "timezone",
             Fault::Unlisted(_) => "model",
             Fault::Effort { .. } | Fault::EffortWord => "reasoning_effort",
+            Fault::SelfRefiner => "self_refiner",
             Fault::Missing => "agent",
         }
     }
@@ -263,6 +279,12 @@ pub async fn set(
     }) {
         return Err(Fault::Color.into());
     }
+    let self_refiner = match s.self_refiner {
+        None => None,
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        Some(_) => return Err(Fault::SelfRefiner.into()),
+    };
     let event = !s.is_empty();
     let tx = client.transaction().await?;
     if event {
@@ -289,7 +311,8 @@ pub async fn set(
     let sql = "UPDATE world.agents SET model = coalesce($2, model), reasoning_effort = coalesce($3, reasoning_effort),
         persona = coalesce($4, persona), display_name = coalesce($5, display_name), specialty = coalesce($6, specialty),
         timezone = coalesce($7, timezone), workdir = coalesce($8, workdir), role = coalesce($9, role),
-        color = coalesce($10, color), mcp_servers = coalesce($11, mcp_servers)
+        color = coalesce($10, color), mcp_servers = coalesce($11, mcp_servers),
+        self_refiner = coalesce($13, self_refiner)
         WHERE agent_id = $1 AND ($12 OR deleted_at IS NULL)";
     let changed = tx
         .execute(
@@ -307,6 +330,7 @@ pub async fn set(
                 &s.color,
                 &servers,
                 &upsert,
+                &self_refiner,
             ],
         )
         .await?;
@@ -347,7 +371,7 @@ pub(crate) async fn requested_model(
 }
 
 pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres::Error> {
-    let sql = "SELECT agent_id, model, reasoning_effort FROM world.agents WHERE deleted_at IS NULL ORDER BY agent_id";
+    let sql = "SELECT agent_id, model, reasoning_effort, self_refiner FROM world.agents WHERE deleted_at IS NULL ORDER BY agent_id";
     for row in client.query(sql, &[]).await? {
         let (agent, model, effort): (&str, Option<&str>, &str) =
             (row.get(0), row.get(1), row.get(2));
@@ -358,7 +382,8 @@ pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres
             }),
             None => String::new(),
         };
-        println!("{agent}\t{}\t{effort}{mark}", model.unwrap_or("-"));
+        let refined = if row.get(3) { "\tself refiner on" } else { "" };
+        println!("{agent}\t{}\t{effort}{mark}{refined}", model.unwrap_or("-"));
     }
     Ok(())
 }
@@ -393,6 +418,51 @@ pub(crate) async fn remove_mcp_server(
         )
         .await?
         == 1)
+}
+
+const SERVERS_OFF: &str =
+    "SELECT jsonb_build_object('agent', agent_id, 'server', route, 'removed_at', changed_at)
+    FROM world.agent_server_changes WHERE NOT listed ORDER BY agent_id, route";
+/// Of an earlier list, the removals this store does not know: a store restored by hand has the servers of before.
+const SERVERS_OFF_KEPT: &str =
+    "SELECT to_jsonb(w) FROM jsonb_to_recordset($1) AS w(agent text, server text, removed_at timestamptz)
+    WHERE NOT EXISTS (SELECT FROM world.agent_server_changes AS c
+        WHERE c.agent_id = w.agent AND c.route = w.server AND c.changed_at >= w.removed_at)";
+const SERVER_OFF_AGAIN: &str =
+    "UPDATE world.agents AS a SET mcp_servers = array_remove(a.mcp_servers, w.server)
+    FROM jsonb_to_record($1) AS w(agent text, server text, removed_at timestamptz)
+    WHERE a.agent_id = w.agent AND w.server = ANY (a.mcp_servers)
+        AND NOT EXISTS (SELECT FROM world.agent_server_changes AS c
+            WHERE c.agent_id = w.agent AND c.route = w.server AND c.listed AND c.changed_at > w.removed_at)";
+const SERVERS_MARK: &str =
+    "SELECT coalesce(md5(string_agg(changed_at::text, ' ' ORDER BY agent_id, route)), '')
+    FROM world.agent_server_changes";
+
+/// The tool servers taken off an agent's list, each with the time, and those only the list `earlier` knows.
+pub(crate) async fn servers_off(
+    tx: &Transaction<'_>,
+    earlier: Vec<Value>,
+) -> Result<Vec<Value>, StoreError> {
+    let mut rows = tx.query(SERVERS_OFF, &[]).await?;
+    rows.extend(tx.query(SERVERS_OFF_KEPT, &[&Json(earlier)]).await?);
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+/// A value that differs whenever a server came onto an agent's list or left it.
+pub(crate) async fn servers_mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    Ok(tx.query_one(SERVERS_MARK, &[]).await?.get(0))
+}
+
+/// Takes them off again in a restored store, except one the person put back on later. Answers how many were on.
+pub(crate) async fn servers_off_again(
+    tx: &Transaction<'_>,
+    off: &[Value],
+) -> Result<u64, StoreError> {
+    let mut applied = 0;
+    for one in off {
+        applied += tx.execute(SERVER_OFF_AGAIN, &[&Json(one)]).await?;
+    }
+    Ok(applied)
 }
 
 macro_rules! allowed_mcp_agent {

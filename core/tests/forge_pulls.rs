@@ -2308,7 +2308,7 @@ fn serve_refuses_an_outside_address_with_no_repositories_and_does_not_repeat_it(
 
 #[test]
 fn the_outside_copy_needs_a_store_connection_of_its_own() {
-    let pool = ["--engine-limit", "2", "--store-pool", "15"];
+    let pool = ["--engine-limit", "2", "--store-pool", "17"];
     let copied = [
         "--forge",
         "file:///nowhere/{repo}.git",
@@ -2329,7 +2329,7 @@ fn the_outside_copy_needs_a_store_connection_of_its_own() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{said}");
     assert!(
-        said.contains("--store-pool 15 is below the required 16"),
+        said.contains("--store-pool 17 is below the required 18"),
         "{said}"
     );
 }

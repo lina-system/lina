@@ -2,7 +2,7 @@
 
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args, refuse, refuse_unserved};
 use crate::goals;
-use crate::memory::{admission, trust};
+use crate::memory::{admission, forget, trust};
 use crate::permissions::redact;
 use crate::store::{AgentId, Transaction};
 use crate::world::agent;
@@ -102,6 +102,8 @@ async fn remember(
     keeps: Option<i64>,
     subject_key: Option<&str>,
 ) -> Result<Value, ToolErr> {
+    // A replaced line is locked before its page and its source. A forget takes them in other orders.
+    forget::hold_off(tx).await?;
     let (subject, own) = match about {
         About::Person => ("person:owner".to_owned(), false),
         About::Us => ("person:owner".to_owned(), true),

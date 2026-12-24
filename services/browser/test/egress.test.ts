@@ -14,7 +14,7 @@ import { startGate, type Gate } from "../../../tests/browser/src/gate.ts";
 import { HostTools } from "../../../tests/browser/src/host/tools.ts";
 import type { AnyTask, Start } from "../../../tests/browser/src/model.ts";
 import { page as fixturePage, text } from "../../../tests/browser/src/server.ts";
-import { FreshHost } from "../../../tests/browser/src/targets/fresh-host.ts";
+import { FreshHost, listening } from "../../../tests/browser/src/targets/fresh-host.ts";
 import { LinaHostTools } from "../../../tests/browser/src/targets/lina-host-tools.ts";
 import { World } from "../../../tests/browser/src/world.ts";
 import { type GatedBrowser, launch, launchOptions, refusal } from "../src/egress.ts";
@@ -152,6 +152,23 @@ describe("a page behind the gate", () => {
     daemon.stderr.on("data", (chunk) => (said += chunk));
     assert.deepEqual(await once(daemon, "close"), [1, null]);
     assert.match(said, /refusing to start: HTTP_PROXY names no outbound gate/);
+  });
+
+  it("closes its browsers and exits 0 when it is stopped with pages open", async () => {
+    const daemon = spawn(process.execPath, ["src/main.ts", "--port", "0"], { cwd: root, env: { ...process.env, HTTP_PROXY: gate.url }, stdio: ["ignore", "pipe", "pipe"] });
+    let said = "";
+    daemon.stderr!.on("data", (chunk) => (said += chunk));
+    const url = await listening(daemon);
+    const post = (route: string, body: object) => fetch(`${url}${route}`, { method: "POST", body: JSON.stringify(body) });
+    assert.equal((await post("/v1/runs", { id: "stopped", start: start() })).status, 201);
+    for (const persistent of [false, true]) {
+      await post("/v1/runs/stopped/call", { action: "profile", name: `p-${persistent}`, persistent });
+      assert.equal((await post("/v1/runs/stopped/call", { action: "open", url: `${base}/` })).status, 200);
+    }
+    const closed = once(daemon, "close");
+    daemon.kill("SIGTERM");
+    assert.deepEqual(await closed, [0, null], said);
+    assert.equal(said, "");
   });
 
   it("sends no datagram to a STUN server, and does once the flag is gone", async (t) => {

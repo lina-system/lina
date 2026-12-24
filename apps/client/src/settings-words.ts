@@ -13,6 +13,7 @@ export const SETTINGS_WORD = {
   accounts: "구독 계정",
   remaining: "남은 양",
   lowest: "가장 적은 한도",
+  measured: (time: string | null) => (time ? `${time} 측정` : "측정 시각 모름"),
   account: (number: number) => `계정 ${number}`,
   accountState: { paused: "일시 중지됨", reauth: "로그인 필요" },
   noUsableAccount: "쓸 수 있는 계정 없음",

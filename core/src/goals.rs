@@ -40,6 +40,7 @@ pub mod assign;
 pub(crate) mod attempts;
 mod board;
 pub(crate) mod branch;
+pub mod browser_profiles;
 pub(crate) mod cards;
 pub mod check;
 pub mod contract;
@@ -103,6 +104,15 @@ pub async fn test_read_task(
 ) -> Result<Option<String>, StoreError> {
     session::read_task(tx, goal, n).await
 }
+/// Queues a wake of the goal of `conversation` and returns its digest.
+#[cfg(feature = "test-tools")]
+pub async fn test_admit_wake(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<String, StoreError> {
+    session::test_admit_wake(tx, agent, conversation).await
+}
 #[cfg(feature = "test-tools")]
 pub async fn test_transfer_finish(
     tx: &Transaction<'_>,
@@ -115,7 +125,7 @@ pub mod verify;
 pub mod worker;
 
 pub(crate) use goal::{goal_link, goal_resume_checked};
-pub(crate) use read::no_node;
+pub(crate) use read::{listed_items, no_node, stands};
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
 
@@ -125,6 +135,35 @@ pub(crate) struct WorkRow {
     pub(crate) date: String,
     pub(crate) grade: String,
     pub(crate) text: String,
+}
+
+/// A goal the calling agent finished, and the session it worked in.
+pub(crate) struct FinishedGoal {
+    pub(crate) id: Uuid,
+    pub(crate) conversation: Uuid,
+    /// The day it was finished in the time zone asked for.
+    pub(crate) day: String,
+}
+
+pub(crate) async fn finished_goals(
+    tx: &Transaction<'_>,
+    timezone: &str,
+) -> Result<Vec<FinishedGoal>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT goal_id, conversation_id, to_char(state_at AT TIME ZONE $1::text, 'YYYY-MM-DD')
+             FROM goals.goals WHERE agent = public.lina_current_agent() AND state = 'done'",
+            &[&timezone],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| FinishedGoal {
+            id: r.get(0),
+            conversation: r.get(1),
+            day: r.get(2),
+        })
+        .collect())
 }
 
 /// Returns live snapshots (matching `memory.search` columns plus `<id>:<xmin>`) for readable
@@ -320,8 +359,8 @@ pub use run::{
     run_cancel_silent, run_check, run_check_at, run_claim, run_claim_without_skills, run_cleanup,
     run_cleanup_at, run_end, run_end_at, run_lost, run_not_handed, run_note, run_notes_hand,
     run_object, run_object_at, run_queue, run_read, run_refused, run_renew, run_take, run_unjoined,
-    run_unstarted, run_verdict, run_verdict_at, run_waits, runs_recover_quiet, runs_running,
-    runs_with_skills, task_needs_set,
+    run_unstarted, run_verdict, run_verdict_at, run_waits, running_runs, runs_recover_quiet,
+    runs_running, runs_with_skills, task_needs_set,
 };
 pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};
@@ -553,6 +592,23 @@ async fn query_map<T>(
     f: impl FnMut(&Row) -> T,
 ) -> Result<Vec<T>, StoreError> {
     Ok(tx.query(sql, params).await?.iter().map(f).collect())
+}
+
+/// Reads the standing of many goals or their steps. On a connection that stays open while the store grows, PostgreSQL can
+/// go on planning the statements inside the step functions (`goals.step_blocks`) again at each call, so this read reuses
+/// their plans. The setting ends with the read. A later statement that asks the step functions about many goals plans
+/// them itself, so it goes through here too.
+pub(crate) async fn query_standing(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: Params<'_>,
+) -> Result<Vec<Row>, StoreError> {
+    tx.batch_execute("SET LOCAL plan_cache_mode = force_generic_plan")
+        .await?;
+    let rows = tx.query(sql, params).await?;
+    tx.batch_execute("SET LOCAL plan_cache_mode TO DEFAULT")
+        .await?;
+    Ok(rows)
 }
 
 async fn lock_exec_event(

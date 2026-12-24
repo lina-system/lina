@@ -10,12 +10,16 @@ use tokio_postgres::Row;
 use super::{AppState, Refusal, Res, json_field};
 use crate::{artifacts, goals::run_result::RunResult, permissions::redact::stored};
 
+/// Goals come from their own table: `goals.items` would work out the standing of each one, which a search does not show.
 const CANDIDATES: &str = "WITH work(kind, title, context, target, at, result) AS (
     SELECT CASE WHEN i.kind = 'todo' AND w.opened_by = 'agent' THEN 'card' ELSE i.kind END,
         i.title, concat_ws(E'\\n', i.line, g.direction, g.purpose, t.purpose, t.done_when,
             w.why, w.note, w.answer, parent.title, keeper.name),
         jsonb_build_object('id', i.item_id, 'agent', coalesce(i.doer, i.agent)), i.since, NULL::text
-    FROM goals.items i
+    FROM (SELECT goal_id AS item_id, 'goal' AS kind, title, line, agent, NULL::text AS doer, changed_at AS since,
+            NULL::uuid AS goal_id FROM goals.goals
+        UNION ALL
+        SELECT item_id, kind, title, line, agent, doer, since, goal_id FROM goals.items WHERE kind <> 'goal') i
     LEFT JOIN world.agent_list keeper ON keeper.id = coalesce(i.doer, i.agent)
     LEFT JOIN goals.todos w ON i.kind = 'todo' AND i.item_id = w.todo_id
     LEFT JOIN goals.goals g ON i.kind = 'goal' AND i.item_id = g.goal_id

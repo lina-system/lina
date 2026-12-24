@@ -4,8 +4,10 @@ use std::sync::LazyLock;
 
 use deadpool_postgres::ClientWrapper;
 
+use super::impact::LOCK_GRAPH;
 use crate::channels::intake::LOCK;
 use crate::channels::records::{ACCOUNTS, MESSAGES, ROOMS};
+use crate::events;
 use crate::goals::cards;
 use crate::permissions::redact;
 use crate::store::{StoreError, Transaction};
@@ -217,6 +219,8 @@ pub async fn answer(
     answer: Answer,
 ) -> Result<(), PeopleError> {
     let tx = locked(owner).await?;
+    // A forget holds this lock when it reaches a page, and the card below needs it after the pages.
+    tx.execute(events::LOCK, &[]).await?;
     let Some(row) = tx.query_opt(TAKE, &[&pair]).await? else {
         return Err(PeopleError::NoPair(pair));
     };
@@ -258,6 +262,7 @@ pub async fn split(
         return Err(PeopleError::NoLink { channel, account });
     };
     let (id, person): (i64, i64) = (row.get(0), row.get(1));
+    tx.execute(LOCK_GRAPH, &[]).await?;
     tx.query(DROP_CROSS_LINES.as_str(), &[&id, &person]).await?;
     tx.execute(APART, &[&id, &person]).await?;
     tx.execute(UNLINK, &[&id]).await?;

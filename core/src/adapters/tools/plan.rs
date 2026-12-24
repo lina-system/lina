@@ -14,6 +14,7 @@ use super::{
 };
 use crate::events;
 use crate::forge::Git;
+use crate::goals::browser_profiles;
 use crate::goals::contract::repository;
 use crate::goals::guidance::Task;
 use crate::goals::handoff::{self, Taker};
@@ -82,6 +83,42 @@ struct Arguments {
     line: Option<String>,
     expected: Option<String>,
     playbook: Option<Playbook>,
+    #[serde(default)]
+    profiles: Vec<NewProfile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewProfile {
+    name: String,
+    #[serde(flatten)]
+    account: Account,
+}
+
+/// The site and vault item that name one account. A profile is found by them alone.
+#[derive(Clone, Deserialize, PartialEq, Eq, Hash)]
+struct Account {
+    #[serde(deserialize_with = "site")]
+    site: String,
+    item: String,
+}
+
+fn site<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let raw = String::deserialize(d)?;
+    browser_profiles::site(&raw).ok_or_else(|| {
+        serde::de::Error::custom(format!(
+            "the site of a browser profile is an https address with no path, like https://shop.example, and '{raw}' is not"
+        ))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskProfile {
+    #[serde(flatten)]
+    account: Account,
+    #[serde(default)]
+    headed: bool,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +168,7 @@ struct Add {
     #[serde(default)]
     order_only: Vec<i32>,
     run_when: Option<goals::RunWhen>,
+    profile: Option<TaskProfile>,
 }
 
 #[derive(Deserialize)]
@@ -308,6 +346,14 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         }, "item", "field", "env")
                     }
     }, "title", "purpose", "done_when", "proof", "kind", "brief");
+    task["properties"]["profile"] = obj!({
+        "site": {"type": "string", "description": "The https address the account signs in to, with no path"},
+        "item": {"type": "string", "description": "The title of the account's vault item"},
+        "headed": {"type": "boolean", "description": "true only when the site does not work without a browser window. One run at a time on a machine has one"}
+    }, "site", "item");
+    task["properties"]["profile"]["description"] = json!(
+        "For work on a site as a signed-in account of the person: the browser that keeps this account's sign-in. Runs on one account take turns. A profile that is not there is refused: make it in profiles, in the same call or before"
+    );
     task["properties"]["review_of"] = json!({"type": "integer", "minimum": 1, "description": "For a read-only diff review use kind other and the accepted code task number. The core supplies the diff. Omit repo, base, tool and outward. Require file proof and done_when {\"nonempty_files\":[\"review.md\"]}. For a replacement also set replaces to the prior review task."});
     task["properties"]["outputs"] = json!({
         "type": "array",
@@ -375,6 +421,15 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     }, "what", "direction", "threshold", "unit", "due_date")
                 }, "said", "tier")
             },
+            "profiles": {
+                "type": "array",
+                "description": "Browser profiles to make, one for each account of a site that a task needs signed in for the first time. An account that has one keeps it. The person sets nothing up",
+                "items": obj!({
+                    "name": {"type": "string", "description": "A short name, e.g. 'work mail'"},
+                    "site": {"type": "string", "description": "The https address the account signs in to, with no path"},
+                    "item": {"type": "string", "description": "The title of the account's vault item"}
+                }, "name", "site", "item")
+            },
             "read": {"type": "integer", "minimum": 1, "description": "Task number in this goal. Read the next page by passing next as at."},
             "at": {"type": "integer", "minimum": 0, "description": "Character offset for read, starting at zero."},
             "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"},
@@ -387,7 +442,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         ctx,
         |(ctx, home, role, vault, forge), args, _| async move {
             let arguments = parse_args::<Arguments>("plan", args)?;
-            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.playbook.is_some() || arguments.line.is_some();
+            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.playbook.is_some() || arguments.line.is_some() || !arguments.profiles.is_empty();
             if let Some(n) = arguments.read {
                 ensure!(!has_op, "read a task separately from changing the plan");
                 let at = arguments.at.unwrap_or(0);
@@ -403,7 +458,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }).await);
             }
             ensure!(arguments.at.is_none(), "at needs a task number in read");
-            ensure!(has_op, "plan needs at least one of add, drop, decided, expected, playbook or line");
+            ensure!(has_op, "plan needs at least one of add, drop, decided, expected, playbook, profiles or line");
+            ensure!(arguments.profiles.iter().all(|p| !p.name.trim().is_empty()), "every browser profile needs a name");
             let blank = arguments.expected.as_deref().is_some_and(|e| e.trim().is_empty());
             ensure!(!blank, "plan's expected is one concrete example of what done looks like; leave it out to keep the current line");
             let playbook = match &arguments.playbook {
@@ -433,11 +489,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(arguments.drop.iter().all(|r| !r.why.trim().is_empty()), "every dropped task needs a why");
             join_skills_with_agent(&home, &role, &mut add, &agent_skills)?;
             let mut asked: Vec<&str> = Vec::new();
-            for entry in add.iter().flat_map(|t| &t.secrets) {
-                if asked.contains(&entry.item.as_str()) { continue; }
-                asked.push(&entry.item);
+            let items = add.iter().flat_map(|t| &t.secrets).map(|e| &e.item);
+            for item in items.chain(arguments.profiles.iter().map(|p| &p.account.item)) {
+                if asked.contains(&item.as_str()) { continue; }
+                asked.push(item);
                 let v = vault.as_deref().ok_or_else(|| err(SecretsError::Off.to_string()))?;
-                v.list(Some(&entry.item)).await.map_err(|e| err(e.to_string()))?;
+                v.list(Some(item)).await.map_err(|e| err(e.to_string()))?;
             }
             Ok(ctx.tx(async |tx| change(tx, &ctx, &arguments, &add, &dec_checks, playbook, forge.as_deref()).await).await)
         },
@@ -507,6 +564,7 @@ async fn change(
             ));
         }
     }
+    let (accounts, new_profiles) = accounts(tx, args).await?;
     // A turn that retries an instruction an earlier turn already read keeps what that turn saved (lina#827).
     let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv).await?;
     let mut kept = Vec::new();
@@ -526,7 +584,15 @@ async fn change(
         match row {
             Some(r) => kept.push(json!({"n": r.get::<_, i32>(0), "title": r.get::<_, &str>(1), "state": r.get::<_, &str>(2)})),
             None => {
-                fresh.push(task.clone());
+                let mut task = task.clone();
+                task.needs.browser =
+                    raw.profile
+                        .as_ref()
+                        .map(|p| browser_profiles::Need {
+                            headed: p.headed,
+                            ..accounts[&p.account]
+                        });
+                fresh.push(task);
                 fresh_waits.push(raw.waits_on.as_deref());
             }
         }
@@ -707,6 +773,10 @@ async fn change(
     }
     if !ref_fields.is_empty() {
         ensure_no_internal_refs(tx, &goal.agent, ctx.conv, Some(goal.id), &ref_fields).await?;
+    }
+    for (profile, need) in &new_profiles {
+        let Account { site, item } = &profile.account;
+        browser_profiles::make(tx, need, profile.name.trim(), site, item).await?;
     }
     // Before the new tasks are saved: they are planned by the corrected criteria.
     let mut recheck = match &playbook {
@@ -933,6 +1003,59 @@ async fn change(
     Ok(out)
 }
 
+type Accounts = HashMap<Account, browser_profiles::Need>;
+
+/// The profile of each account the call names, and the ones to make. The caller makes them once nothing can refuse the
+/// call any more, because a refused call still commits.
+async fn accounts<'a>(
+    tx: &Transaction<'_>,
+    args: &'a Arguments,
+) -> Result<(Accounts, Vec<(&'a NewProfile, browser_profiles::Need)>), ToolErr> {
+    let mut known = Accounts::new();
+    let mut new = Vec::new();
+    for profile in &args.profiles {
+        let account = &profile.account;
+        if known.contains_key(account) {
+            continue;
+        }
+        let need = match browser_profiles::find(tx, &account.site, &account.item).await? {
+            Some(need) => need,
+            None => {
+                let Some(node) = browser_profiles::place(tx).await? else {
+                    return refuse(
+                        "no joined machine can keep a signed-in browser: the person sets one up with a browser host first",
+                    );
+                };
+                let need = browser_profiles::Need {
+                    profile: Uuid::new_v4(),
+                    node,
+                    headed: false,
+                };
+                new.push((profile, need));
+                need
+            }
+        };
+        known.insert(account.clone(), need);
+    }
+    for account in args
+        .add
+        .iter()
+        .filter_map(|t| t.profile.as_ref().map(|p| &p.account))
+    {
+        if known.contains_key(account) {
+            continue;
+        }
+        let Some(need) = browser_profiles::find(tx, &account.site, &account.item).await? else {
+            return refuse(format!(
+                "there is no browser profile for the account '{}' of {}: make it in profiles, in this same call",
+                account.item, account.site
+            ));
+        };
+        known.insert(account.clone(), need);
+    }
+    Ok((known, new))
+}
+
 async fn resolve_waits<'a>(
     tx: &Transaction<'_>,
     goal: GoalId,
@@ -1103,6 +1226,10 @@ fn tasks_with_agent(
         };
 
         let tool = task.agent.is_none().then(|| node_tools::for_new_work(task.tool.as_deref()));
+        ensure!(
+            task.profile.is_none() || tool.as_deref() == Some(node_tools::ENGINE),
+            format!("'{}' names a browser profile, which only a run of the worker engine can use: leave out tool and agent", task.title)
+        );
         if tool.as_deref() == Some(node_tools::SHELL) {
             ensure!(
                 task.skills.is_empty(),
@@ -1584,6 +1711,18 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(tasks(&add).unwrap()[0].proof.len(), 1);
+    }
+
+    #[test]
+    fn a_misspelled_field_of_a_browser_profile_is_refused_and_not_ignored() {
+        let account = json!({"site": "https://shop.example", "item": "shop login"});
+        let with = |field: &str| {
+            let mut profile = account.clone();
+            profile[field] = json!(true);
+            serde_json::from_value::<TaskProfile>(profile).map(|p| p.headed)
+        };
+        assert!(with("headed").unwrap());
+        assert!(with("headless").is_err());
     }
 
     #[test]

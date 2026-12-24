@@ -107,6 +107,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/world": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The owner's World switch and its version */
+        get: operations["getWorldSwitch"];
+        /**
+         * Turn World on or off from an owner device
+         * @description Send the ETag read last as If-Match. Turning World off withdraws the World work still open. Turning it on makes up for nothing that was missed. A change adds one to the version and appends one settings event.
+         */
+        put: operations["putWorldSwitch"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -186,6 +207,22 @@ export interface components {
             ok: true;
             removed: boolean;
         };
+        WorldSwitch: {
+            /** Format: date-time */
+            changed_at: string;
+            enabled: boolean;
+            /**
+             * Format: date-time
+             * @description When World was last turned on. Nothing from before it is made up for.
+             */
+            resumed_at: string | null;
+            version: number;
+            /** @description Whether this device may change the switch. */
+            writable: boolean;
+        };
+        WorldSwitchChange: {
+            enabled: boolean;
+        };
     };
     responses: {
         /** @description Error */
@@ -199,6 +236,7 @@ export interface components {
         };
     };
     parameters: {
+        IfMatch: string;
         IfNoneMatch: string;
     };
     requestBodies: never;
@@ -485,6 +523,68 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getWorldSwitch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldSwitch"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    putWorldSwitch: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorldSwitchChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldSwitch"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            412: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            428: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

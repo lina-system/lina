@@ -423,10 +423,10 @@ fn role_matrix_separates_retrieval_from_generation_and_checks_production_tables(
 
     let on = TABLE.iter().filter(|r| r.on).count();
     let off = TABLE.iter().filter(|r| !r.on).count();
-    assert_eq!(Point::ALL.len(), 24);
-    assert_eq!((on, off), (15, 9));
+    assert_eq!(Point::ALL.len(), 25);
+    assert_eq!((on, off), (16, 9));
     println!(
-        "PROD_TABLES world_steps={} strong={:?} judge_points=24 on={} off={}",
+        "PROD_TABLES world_steps={} strong={:?} judge_points=25 on={} off={}",
         WorldStep::ALL.len(),
         strong_steps,
         on,

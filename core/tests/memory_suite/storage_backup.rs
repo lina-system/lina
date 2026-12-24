@@ -52,6 +52,12 @@ fn backup(db: &support::Database, folder: &Path, forge: &Path, more: &[&str]) ->
 fn today() -> NaiveDate {
     DateTime::<Utc>::from(SystemTime::now()).date_naive()
 }
+/// The finished set, by the day the backup gave it: the clock can be past midnight since.
+fn made(backups: &Path) -> String {
+    let mut sets = names(backups).into_iter();
+    sets.rfind(|name| name.parse::<NaiveDate>().is_ok())
+        .unwrap()
+}
 fn names(d: &Path) -> Vec<String> {
     let mut ns: Vec<_> = fs::read_dir(d)
         .unwrap()
@@ -75,22 +81,35 @@ async fn a_backup_holds_the_dump_and_the_bundles_and_removes_what_is_past_its_ti
         tmp_dir("storage_backup_folder"),
     );
     let (album, inbox) = (repo(&forge, "album"), repo(&forge, "inbox"));
-    let ago = |d| (today() - Days::new(d)).to_string();
+    let now = today();
+    let ago = |d| (now - Days::new(d)).to_string();
     let (too_old, month_old, stray) = (ago(61), ago(31), format!("{}.partial", ago(1)));
+    // Earlier sets of those days that were kept for what the later ones lack end with them.
+    let (too_old_kept, month_old_kept) = (format!("{too_old}.1"), format!("{month_old}.1"));
+    let whole = [
+        "db.dump",
+        "brain.bundle",
+        "manifest.json",
+        "files/env",
+        "album.bundle",
+    ];
     for (day, files) in [
         (&too_old, &["album.bundle"][..]),
-        (&month_old, &["db.dump", "brain.bundle", "album.bundle"][..]),
+        (&too_old_kept, &whole),
+        (&month_old, &whole),
+        (&month_old_kept, &whole),
         (&stray, &["db.dump"][..]),
     ] {
-        fs::create_dir(backups.join(day)).unwrap();
+        fs::create_dir_all(backups.join(day).join("files")).unwrap();
         for f in files {
             fs::write(backups.join(day).join(f), "old").unwrap();
         }
     }
     cli_ok(&backup(&db, &backups, &forge, &["--keep", "60"]));
-    let day = today().to_string();
-    eq! { names(&backups), [month_old.clone(), day.clone()] };
+    let day = made(&backups);
+    eq! { names(&backups), [month_old.clone(), month_old_kept.clone(), day.clone()] };
     eq! { names(&backups.join(&month_old)), ["album.bundle"] };
+    eq! { names(&backups.join(&month_old_kept)), ["album.bundle"] };
     let day = backups.join(day);
     eq! { names(&day), ["album.bundle", "db.dump", "inbox.bundle"] };
     let listed = Command::new("pg_restore")
@@ -122,7 +141,7 @@ async fn a_backup_keeps_a_repository_after_the_last_goal_leaves_it() {
         repo(&forge, "inbox"),
     );
     cli_ok(&backup(&db, &backups, &forge, &["--keep", "60"]));
-    let day = backups.join(today().to_string());
+    let day = backups.join(made(&backups));
     eq! { names(&day), ["album.bundle", "db.dump", "inbox.bundle", "shelf.bundle"].map(str::to_owned) };
     assert_bundles(&day, &[("album.bundle", album), ("shelf.bundle", shelf)]);
 }
@@ -139,7 +158,12 @@ async fn a_backup_that_cannot_reach_the_forge_says_so_and_leaves_no_days_folder(
             && said.lines().count() == 1,
         "{said}"
     );
-    eq! { names(&backups), [format!("{}.partial", today())] };
+    let left = names(&backups);
+    let unfinished = |name: &str| {
+        name.strip_suffix(".partial")
+            .is_some_and(|day| day.parse::<NaiveDate>().is_ok())
+    };
+    ok! { left.len() == 1 && unfinished(&left[0]), "{left:?}" };
 }
 
 /// What a backup looks like to others each time it starts `pg_dump` or `git` and once it is complete. The listing needs GNU
@@ -151,7 +175,6 @@ async fn a_backup_is_never_open_to_others_even_in_a_folder_that_is() {
     let forge = tmp_dir("storage_backup_private_forge");
     repo(&forge, "inbox");
     let path = std::env::var("PATH").unwrap();
-    let day = today().to_string();
     for acl in [false, true] {
         let backups = tmp_dir(&format!("storage_backup_private_folder_{acl}"));
         let bin = tmp_dir(&format!("storage_backup_private_bin_{acl}"));
@@ -197,6 +220,7 @@ async fn a_backup_is_never_open_to_others_even_in_a_folder_that_is() {
         let last = Command::new("sh").args(["-c", &list]).status().unwrap();
         assert!(last.success());
         let seen = fs::read_to_string(seen).unwrap();
+        let day = made(&backups);
         let entries: Vec<(u32, &str)> = seen
             .lines()
             .map(|l| l.split_once(' ').unwrap())
@@ -205,7 +229,7 @@ async fn a_backup_is_never_open_to_others_even_in_a_folder_that_is() {
         for part in [
             format!("{day}.partial"),
             format!("{day}.partial/db.dump"),
-            format!("{day}.partial/clone/HEAD"),
+            format!("{day}.partial/clones/inbox.git/HEAD"),
             format!("{day}/db.dump"),
             format!("{day}/inbox.bundle"),
         ] {
@@ -279,7 +303,7 @@ async fn a_backup_takes_the_dump_in_the_store_container_when_asked() {
         !args.contains(&"--host") && !args.contains(&"--port") && !args.contains(&"--file"),
         "{args:?}"
     );
-    let day = backups.join(today().to_string());
+    let day = backups.join(made(&backups));
     eq! { names(&day), ["album.bundle", "db.dump", "inbox.bundle"] };
     let listed = Command::new("pg_restore")
         .arg("--list")

@@ -47,7 +47,7 @@ pub struct Correction<'a> {
 
 #[derive(Debug)]
 pub struct Change {
-    /// Absent until the graph event writer allocates a sequence.
+    /// The event that recorded this claim. Absent for a claim replaced before events existed.
     pub seq: Option<i64>,
     pub claim: ClaimId,
     pub replayed: bool,

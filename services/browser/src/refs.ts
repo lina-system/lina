@@ -20,10 +20,16 @@ const NAMED = /^\s*- ([a-z]+)(?: "((?:[^"\\]|\\.)*)")?/;
 const unescape = (name: string) => name.replace(/\\(.)/g, "$1");
 
 export class Refs {
+  /** Starts every ref of a signed-in run, so a ref of an earlier assignment of the profile names nothing here. */
+  readonly #prefix: string;
   #next = 1;
   readonly #byRaw = new Map<string, string>();
   readonly #minted = new Map<string, MintedRef>();
   readonly #generations = new Map<string, number>();
+
+  constructor(prefix = "") {
+    this.#prefix = prefix;
+  }
 
   generation(tab: string): number {
     return this.#generations.get(tab) ?? 0;
@@ -40,9 +46,9 @@ export class Refs {
 
   /** The snapshot lines with every raw ref replaced by its host ref. Each is remembered with its role and name, and
    * whether that pair was unique on the page: only a snapshot of the `wholePage` can say so, and a ref once seen
-   * beside a namesake stays not unique. */
-  mint(tab: string, lines: string[], wholePage: boolean): string[] {
-    const generation = this.generation(tab);
+   * beside a namesake stays not unique. `generation` is the tab's from before the page was read: when the document was
+   * replaced meanwhile, the lines may be the old one's, and their refs are refused. */
+  mint(tab: string, generation: number, lines: string[], wholePage: boolean): string[] {
     const seen = new Map<string, number>();
     for (const line of lines) {
       const m = NAMED.exec(line);
@@ -54,7 +60,7 @@ export class Refs {
       const key = `${tab}|${generation}|${raw}`;
       let ref = this.#byRaw.get(key);
       if (ref === undefined) {
-        ref = `e${this.#next++}`;
+        ref = `${this.#prefix}e${this.#next++}`;
         this.#byRaw.set(key, ref);
       }
       const m = NAMED.exec(line);

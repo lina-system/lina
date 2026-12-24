@@ -14,8 +14,8 @@ use lina_core::model::world::WorldClient;
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::talk;
 use lina_core::world::context::{self, FictionOrigin};
-use lina_core::world::events::{self, TrustGrade};
-use lina_core::world::friendships::{self, EngineState, Stance};
+use lina_core::world::events::{self, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade};
+use lina_core::world::friendships::{self, Effect, EngineState, PeerUpdate, Stance};
 use lina_core::world::models::WorldModels;
 use lina_core::world::runner::{
     CycleOutcome, CyclePlan, DayOutcome, DaySpec, ExchangeOutcome, ExchangeSpec, RunnerError,
@@ -24,6 +24,7 @@ use lina_core::world::runner::{
 use lina_mock_magpie::{Magpie, Reply};
 use serde_json::{Value, json};
 use tokio::sync::watch;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -104,6 +105,7 @@ fn runner_for(owner_store: OwnerStore, app_store: Store, magpie: &Magpie) -> Wor
             cheap: "cheap-world".into(),
             strong: "strong-world".into(),
         },
+        app_store.clone(),
     ));
     WorldRunner::new(owner_store, app_store, client)
 }
@@ -117,8 +119,8 @@ fn json_reply(payload: Value) -> Reply {
 struct StaticProvider(context::Snapshot);
 
 impl context::Provider for StaticProvider {
-    fn snapshot(&self, _agent: &str) -> context::Snapshot {
-        self.0.clone()
+    fn snapshot<'a>(&'a self, _agent: &'a AgentId) -> context::SnapshotFuture<'a> {
+        Box::pin(async { Ok(self.0.clone()) })
     }
 }
 
@@ -455,27 +457,45 @@ async fn pair_and_group_exchange_commits_world_state_and_day_generation_reflects
     .unwrap();
     assert_eq!(protected_prompt, "BASE");
 
-    // Withdrawing the day-1 pair exchange cascades to alpha's day-2 reflection event and friendship.
-    let mut wc = owner_store.client().await.unwrap();
-    let wtx = wc.transaction().await.unwrap();
-    let withdrawn = events::withdraw_event(&wtx, pair_ev, Some(1), Some("2026-12-02T12:00:00Z"))
+    // What happened in the World stays when a message of the conversation is changed or forgotten afterwards.
+    let lived = async || -> Value {
+        owner
+            .query_one(
+                "SELECT jsonb_build_array(
+                     (SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events AS e),
+                     (SELECT jsonb_agg(to_jsonb(o) ORDER BY observation_id) FROM world.observations AS o),
+                     (SELECT jsonb_agg(to_jsonb(f) ORDER BY agent_id, peer_agent_id) FROM world.friendships AS f),
+                     (SELECT jsonb_agg(to_jsonb(h) ORDER BY entry_id) FROM world.friendship_events AS h))",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let before = lived().await;
+    let events = before[0].as_array().unwrap();
+    for event in [pair_ev, day_ev] {
+        let kept = events
+            .iter()
+            .find(|e| e["event_id"] == event.to_string())
+            .unwrap();
+        assert_eq!(kept["state"], "active");
+    }
+    owner
+        .batch_execute(
+            "UPDATE talk.messages SET content = 'Check the real calendar again.' WHERE uid = 'alpha:work-1';
+             UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE uid = 'alpha:social-1'",
+        )
         .await
         .unwrap();
-    wtx.commit().await.unwrap();
-    assert!(withdrawn.withdrawn_event_ids.contains(&pair_ev));
-    assert!(withdrawn.withdrawn_event_ids.contains(&day_ev));
-
-    let alpha_after = app_store
-        .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
-        })
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|f| f.peer_agent_id == "beta")
-        .unwrap();
-    assert_eq!(alpha_after.stance, Stance::Acquaintance);
-    assert_eq!(alpha_after.direct_event_count, 0);
+    assert_eq!(lived().await, before);
+    for call in [
+        "SELECT world.withdraw_event(gen_random_uuid(), 1, now())",
+        "SELECT world.correct_event(gen_random_uuid(), 1, now(), ARRAY['alpha'], 'c', 's', NULL, '{}', 'external', '{}', now())",
+    ] {
+        let refused = owner.batch_execute(call).await.unwrap_err();
+        assert_eq!(refused.code(), Some(&SqlState::UNDEFINED_FUNCTION));
+    }
 }
 
 #[tokio::test]
@@ -948,7 +968,8 @@ async fn run_cycle_pins_generation_across_steps_and_pending_schedule_stops_promp
 }
 
 #[tokio::test]
-async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
+async fn friendship_or_observation_changed_mid_flight_cancels_commit_and_what_was_committed_stays()
+{
     let (db, owner) = open_owner("world_runner_stale_source").await;
     seed_agents(
         &owner,
@@ -983,21 +1004,21 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
         Reply::Gated(
             vec![
                 json!({
-                    "summary": "Follow-up citing day 2.",
+                    "summary": "Follow-up overtaken by another meeting.",
                     "participant_views": {"alpha": "Continued pier talk.", "beta": "Okay."},
-                    "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Restored from second outing note."}]
+                    "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Built on the second outing alone."}]
                 })
                 .to_string(),
             ],
             gate_pair,
         ),
         json_reply(json!({
-            "summary": "Committed follow-up citing day 2.",
-            "participant_views": {"alpha": "Referenced second outing.", "beta": "Okay."},
-            "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Echoed second outing note."}]
+            "summary": "Committed follow-up citing the chance meeting.",
+            "participant_views": {"alpha": "Talked of the chance meeting.", "beta": "Okay."},
+            "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Echoed the chance meeting."}]
         })),
         json_reply(json!({
-            "summary": "Second event to withdraw during day_generation.",
+            "summary": "Rain on the canal.",
             "participant_views": {"alpha": "Saw rain on the canal.", "beta": "Saw rain."},
             "peer_updates": []
         })),
@@ -1005,8 +1026,8 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
             vec![
                 json!({
                     "cause": "stale_reflection",
-                    "summary": "Should not commit after source withdrawal.",
-                    "detail": "Echoed withdrawn rain event without made_from.",
+                    "summary": "Should not commit after a newer event.",
+                    "detail": "Knows of the rain alone.",
                     "made_from": []
                 })
                 .to_string(),
@@ -1029,10 +1050,7 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
         })
         .await
         .unwrap();
-    let day1_ev = match day1 {
-        ExchangeOutcome::Committed { result, .. } => result.event.event_id,
-        other => panic!("expected Committed day1, got {other:?}"),
-    };
+    assert!(matches!(day1, ExchangeOutcome::Committed { .. }));
 
     // Independent day-2 exchange (made_from: []) omits prior note text and advances stance to Warm.
     let day2 = runner
@@ -1069,8 +1087,8 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
     assert_eq!(warm_check.stance, Stance::Warm);
     assert_eq!(warm_check.direct_event_count, 2);
 
-    // Explicitly citing day-2 in made_from includes its note; withdrawing day-2 mid-flight cancels
-    // commit via snapshot revalidation.
+    // Explicitly citing day-2 in made_from includes its note; another meeting of the two mid-flight
+    // cancels commit via snapshot revalidation.
     let day2_ref = events::event_source_ref(day2_ev, 1);
     let pair_runner = Arc::clone(&runner);
     let inflight_pair = tokio::spawn(async move {
@@ -1094,9 +1112,37 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
             .contains("Second independent outing.")
     );
     let wtx = oc.transaction().await.unwrap();
-    events::withdraw_event(&wtx, day2_ev, Some(1), Some("2026-12-02T09:05:00Z"))
+    let meeting = NewEvent {
+        event_id: None,
+        kind: EventKind::PrivateExchange,
+        occurred_at_rfc3339: "2026-12-02T09:05:00Z".into(),
+        participants: vec!["alpha".into(), "beta".into()],
+        cause: "chance_meeting".into(),
+        caused_by_event_id: None,
+        summary: "Met again by chance.".into(),
+        outcome: Some(PrivateExchangeOutcome {
+            summary: "Met again by chance.".into(),
+            agreement: None,
+            mood_shift: None,
+            tags: Vec::new(),
+        }),
+        made_from: Vec::new(),
+        trust_grade: TrustGrade::External,
+        participant_views: BTreeMap::from([
+            ("alpha".into(), "Ran into beta.".into()),
+            ("beta".into(), "Ran into alpha.".into()),
+        ]),
+    };
+    let update = PeerUpdate {
+        agent_id: "alpha".into(),
+        peer_agent_id: "beta".into(),
+        effect: Effect::Closer,
+        note: "Met again at the pier.".into(),
+    };
+    let met = friendships::record_private_exchange(&wtx, None, &meeting, &[update])
         .await
-        .unwrap();
+        .unwrap()
+        .event;
     wtx.commit().await.unwrap();
     release_pair.send(()).unwrap();
     assert_eq!(
@@ -1104,16 +1150,16 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
         ExchangeOutcome::CancelledStaleSource
     );
 
-    // Post-commit withdrawal: citing day-1 in made_from includes "Old cafe note.", commits, and
-    // withdrawing day-1 afterward cascades to scrub the derived follow-up exchange and note too.
+    // Citing the latest meeting in made_from includes its note and commits. All of it stays, and the
+    // follow-up adds no cause of its own.
     let followup = runner
         .run_pair_exchange(&ExchangeSpec {
             occurred_at_rfc3339: "2026-12-02T11:00:00Z".into(),
             participants: vec!["alpha".into(), "beta".into()],
-            cause: "day1_followup".into(),
+            cause: "meeting_followup".into(),
             topic: "follow up".into(),
             caused_by_event_id: None,
-            made_from: vec![events::event_source_ref(day1_ev, 1)],
+            made_from: vec![events::event_source_ref(met.event_id, met.revision)],
             trust_grade: TrustGrade::External,
         })
         .await
@@ -1123,14 +1169,8 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
         magpie.requests()[3].body["messages"][1]["content"]
             .as_str()
             .unwrap()
-            .contains("Old cafe note.")
+            .contains("Met again at the pier.")
     );
-    let wtx = oc.transaction().await.unwrap();
-    events::withdraw_event(&wtx, day1_ev, Some(1), Some("2026-12-02T12:00:00Z"))
-        .await
-        .unwrap();
-    wtx.commit().await.unwrap();
-
     let alpha_beta = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
             friendships::list_for_agent(tx).await
@@ -1140,12 +1180,12 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
         .into_iter()
         .find(|f| f.peer_agent_id == "beta")
         .unwrap();
-    assert_eq!(alpha_beta.stance, Stance::Acquaintance);
-    assert_eq!(alpha_beta.direct_event_count, 0);
-    assert_eq!(alpha_beta.note, "");
+    assert_eq!(alpha_beta.stance, Stance::Warm);
+    assert_eq!(alpha_beta.direct_event_count, 3);
+    assert_eq!(alpha_beta.note, "Echoed the chance meeting.");
 
-    // Repeat for day_generation when an input observation is withdrawn mid-flight (made_from: []).
-    let ev2 = runner
+    // Repeat for day_generation when the agent lives through something else mid-flight (made_from: []).
+    let rain = runner
         .run_pair_exchange(&ExchangeSpec {
             occurred_at_rfc3339: "2026-12-03T09:00:00Z".into(),
             participants: vec!["alpha".into(), "beta".into()],
@@ -1157,10 +1197,7 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
         })
         .await
         .unwrap();
-    let ev2_id = match ev2 {
-        ExchangeOutcome::Committed { result, .. } => result.event.event_id,
-        other => panic!("expected Committed ev2, got {other:?}"),
-    };
+    assert!(matches!(rain, ExchangeOutcome::Committed { .. }));
     let day_runner = Arc::clone(&runner);
     let inflight_day = tokio::spawn(async move {
         day_runner
@@ -1173,9 +1210,17 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
     });
     tokio::time::sleep(Duration::from_millis(120)).await;
     let wtx = oc.transaction().await.unwrap();
-    events::withdraw_event(&wtx, ev2_id, Some(1), Some("2026-12-04T09:05:00Z"))
-        .await
-        .unwrap();
+    let walk = NewEvent {
+        kind: EventKind::Event,
+        occurred_at_rfc3339: "2026-12-04T09:05:00Z".into(),
+        participants: vec!["alpha".into()],
+        cause: "walk".into(),
+        summary: "Alpha went for a walk.".into(),
+        outcome: None,
+        participant_views: BTreeMap::from([("alpha".into(), "Went for a walk.".into())]),
+        ..meeting
+    };
+    events::commit_event(&wtx, &walk).await.unwrap();
     wtx.commit().await.unwrap();
     release_day.send(()).unwrap();
     assert_eq!(
@@ -1188,6 +1233,6 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
             "SELECT count(*) FROM world.shared_events WHERE state = 'active'"
         )
         .await,
-        0
+        6
     );
 }

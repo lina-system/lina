@@ -75,6 +75,7 @@ fn open(magpie: &Magpie) -> Open {
     let p = json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]});
     Open {
         system_prompt: PROMPT.into(),
+        subagent_prompt: None,
         tools: vec![Tool {
             name: "search".into(),
             description: "Searches the notes.".into(),
@@ -109,6 +110,7 @@ fn open(magpie: &Magpie) -> Open {
         browser: None,
         request_ids: false,
         async_jobs: false,
+        takes_over: false,
     }
 }
 fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {

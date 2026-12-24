@@ -10,6 +10,7 @@ use super::{
 };
 use crate::goals::handoff::{Outward, Proof};
 use crate::goals::node_tools;
+use crate::memory::impact;
 use crate::nodes::{GpuVendor, Grant, Os};
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -196,6 +197,9 @@ pub struct TaskNeeds {
     /// The condition on an earlier step's outputs this task starts on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_when: Option<RunWhen>,
+    /// The signed-in browser profile the task's run gets (lina#168).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<super::browser_profiles::Need>,
 }
 
 impl TaskNeeds {
@@ -236,6 +240,7 @@ impl TaskNeeds {
         self.uses = previous.uses.clone();
         self.order_only = previous.order_only.clone();
         self.run_when = previous.run_when.clone();
+        self.browser = previous.browser;
         self
     }
 }
@@ -288,6 +293,12 @@ pub async fn plan_change_in(
             expected: add.len(),
             got: deadlines.len(),
         });
+    }
+    let milestones: Vec<_> = deadlines.iter().flatten().map(|d| d.milestone).collect();
+    if !milestones.is_empty() {
+        // Before the goal's row: an index has the graph lock alone when it reaches that row.
+        lock(transaction).await?;
+        impact::lock_bindings(transaction, &[], &milestones).await?;
     }
     let added = apply_plan_change(transaction, goal, add, drop, turn).await?;
     for (id, spec) in added.iter().zip(deadlines) {

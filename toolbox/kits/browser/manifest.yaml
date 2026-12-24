@@ -1,0 +1,25 @@
+# The browser and computer kit's manifest, in the kit format of toolbox/kits/README.md (#524).
+kind: browser
+skills:
+  entry: [browser-work, computer-work]
+  listed: [browser-record, principle-prove-it-works]
+  on_request: []
+  never: []
+# The `browser` tool of the browser host (docs/core/browser.md) drives pages and desktop apps.
+tools: [browser, read, write, bash]
+# No field here names a browser, an image or a profile. A task that needs a signed-in browser names its account in
+# `plan`, and the core places the run by `needs.browser`. Desktop permissions are a task's `needs` too.
+machine: {}
+# A site is never a listed destination, so nothing a page or a skill says can add a write.
+outbound: []
+writes: []
+secrets: []
+spend_limit: none
+paid_tools: []
+ask_first: [submit_form, place_order, pay, send_message, publish, delete]
+checks:
+  # The rerun runs in the result folder and reads record.json there.
+  proof: [artifacts, {rerun: browser-record/scripts/check.mjs}]
+  judged: []
+result: {artifacts: [record.json]}
+origin: {source: lina, commit: lina, approval: merge, sandbox: true}

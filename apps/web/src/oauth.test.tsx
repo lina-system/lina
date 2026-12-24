@@ -115,3 +115,69 @@ test("a provider denial cancels the flow without sending the pasted address", as
   expect(cancel).toHaveBeenCalledWith("demo");
   expect(complete).not.toHaveBeenCalled();
 });
+
+const CALLBACK_PAGE = "https://core.example.org/oauth/callback";
+
+/** A core with a public address: it offers its callback page unless the request names another address. */
+async function signInAtPublicCore() {
+  const source = new SyntheticSource(), begin = source.startOAuth.bind(source);
+  const start = vi.spyOn(source, "startOAuth").mockImplementation(async input => {
+    const started = await begin(input);
+    if (input.redirect_mode || !started.ok) return started;
+    return { ...started, data: { ...started.data, redirect_mode: "server", redirect_uri: CALLBACK_PAGE, redirect_candidates: [CALLBACK_PAGE, ...started.data.redirect_candidates] } };
+  });
+  const view = render(<OAuthForm source={source} agents={[{ id: "alpha", name: "Alpha" }]} />);
+  fireEvent.input(view.getByLabelText(W.mcpRoute), { target: { value: "mail" } });
+  fireEvent.click(view.getByText(W.signIn));
+  await view.findByPlaceholderText(CALLBACK_PAGE);
+  return { source, start, view };
+}
+
+test("the core's callback page finishes the sign-in without a paste", async () => {
+  const { source, start, view } = await signInAtPublicCore();
+  expect(start.mock.calls[0][0].redirect_mode).toBeUndefined();
+  await source.completeOAuth("demo", "state=demo&code=example");
+  window.dispatchEvent(new Event("focus"));
+  await view.findByText(W.loggedIn);
+  expect(view.queryByLabelText(W.callback)).toBeNull();
+});
+
+test.each(["the callback page's address", "a loopback address"])("when the callback cannot reach the core the owner pastes %s", async pasted => {
+  const { source, start, view } = await signInAtPublicCore();
+  const complete = vi.spyOn(source, "completeOAuth");
+  let address = CALLBACK_PAGE;
+  if (pasted === "a loopback address") {
+    address = "http://127.0.0.1:43123/callback";
+    fireEvent.click(view.getByText(W.nextLogin));
+    await view.findByPlaceholderText(address);
+    expect(start.mock.calls[1][0].redirect_mode).toBe("loopback_ip");
+  }
+  fireEvent.input(view.getByLabelText(W.callback), { target: { value: address + "?state=demo&code=sample" } });
+  fireEvent.click(view.getByText(W.finishLogin));
+  await view.findByText(W.loggedIn);
+  expect(complete).toHaveBeenCalledWith("demo", "state=demo&code=sample");
+});
+
+test.each(["registration_refused", "invalid_config"])("after a first try ends with %s only a refusal by the provider moves the next one to a loopback address", async code => {
+  const source = new SyntheticSource(), begin = source.startOAuth.bind(source);
+  const start = vi.spyOn(source, "startOAuth").mockImplementation(async input =>
+    input.redirect_mode ? begin(input) : { ok: false, status: 400, detail: "registration refused", code });
+  const view = render(<OAuthForm source={source} agents={[{ id: "alpha", name: "Alpha" }]} />);
+  const route = view.getByLabelText(W.mcpRoute);
+  fireEvent.input(route, { target: { value: "mail" } });
+  fireEvent.click(view.getByText(W.signIn));
+  expect((await view.findByRole("alert")).textContent).toBe("registration refused");
+  fireEvent.click(view.getByText(W.signIn));
+  if (code === "invalid_config") {
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    expect(start.mock.calls[1][0].redirect_mode).toBeUndefined();
+    return;
+  }
+  await view.findByPlaceholderText("http://127.0.0.1:43123/callback");
+  fireEvent.click(view.getByText(W.cancel));
+  await view.findByText(W.loginCancelled);
+  fireEvent.input(route, { target: { value: "notes" } });
+  fireEvent.click(view.getByText(W.signIn));
+  await view.findByRole("alert");
+  expect(start.mock.calls.map(([input]) => input.redirect_mode)).toEqual([undefined, "loopback_ip", undefined]);
+});

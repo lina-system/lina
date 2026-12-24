@@ -1,4 +1,4 @@
-//! Episode-gated per-agent tastes and whereabouts, origin tracking, withdrawal propagation,
+//! Episode-gated per-agent tastes and whereabouts, origin tracking, what a forget takes and leaves,
 //! frozen conversation prompt rendering, worker exclusion, and owner summary reads (lina#96, lina#2224).
 
 use std::collections::BTreeMap;
@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use lina_core::goals;
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::talk;
-use lina_core::world::events::{self, EventCorrection, EventKind, NewEvent, TrustGrade};
+use lina_core::world::events::{self, EventKind, NewEvent, TrustGrade};
 use lina_core::world::tastes::{
-    self, EpisodeEvidenceInput, EpisodeKind, FROZEN_BLOCK_CAP, FROZEN_INTRO, OriginKind,
-    RecordKind, SourceKind, StatedWhereaboutsInput, TasteKind, TasteStatus, Valence,
+    self, EpisodeEvidenceInput, EpisodeKind, FROZEN_BLOCK_CAP, FROZEN_INTRO, GOAL_INTRO,
+    OriginKind, RecordKind, SourceKind, StatedWhereaboutsInput, TasteKind, TasteStatus, Valence,
+    Visit, VisitReason,
 };
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -99,6 +100,8 @@ fn taste_ev(
         made_from_keys: Vec::new(),
         whereabouts_time: None,
         whereabouts_days: Vec::new(),
+        // A visit to a place counts only with a reason, and most tests here are about the other rules.
+        visit: (kind == TasteKind::Place).then_some(Visit::For(VisitReason::Learned)),
         note: None,
         at_rfc3339: Some(format!("{day}T12:00:00Z")),
     }
@@ -106,7 +109,7 @@ fn taste_ev(
 
 #[tokio::test]
 async fn adoption_gate_counts_independent_episodes_across_days_and_rejects_noise() {
-    let (db, owner) = open_owner("world_tastes_gate").await;
+    let (db, owner) = open_world("world_tastes_gate").await;
     seed_agent(&owner, "alpha", "Alpha keeps notes carefully.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
@@ -411,6 +414,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
                     made_from_keys: Vec::new(),
                     whereabouts_time: Some("evenings".to_owned()),
                     whereabouts_days: vec!["Fridays".to_owned()],
+                    visit: None,
                     note: None,
                     at_rfc3339: Some("2026-12-01T18:00:00Z".to_owned()),
                 },
@@ -454,6 +458,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
                         made_from_keys: Vec::new(),
                         whereabouts_time: Some("mornings".to_owned()),
                         whereabouts_days: vec!["weekdays".to_owned()],
+                        visit: None,
                         note: None,
                         at_rfc3339: Some(format!("{day}T09:00:00Z")),
                     },
@@ -525,8 +530,8 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         detail.evidence[0].source_revision => msg_rev;
     }
 
-    // Stating the same place again with a newer schedule updates the active view to B;
-    // forgetting B restores A's schedule and clears B's source pointer.
+    // Stating the same place again with a newer schedule updates the active view to B, which stays when the messages that
+    // said so are forgotten.
     store
         .scoped(&alpha, async |tx| {
             tastes::state_whereabouts(
@@ -551,7 +556,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .scoped(&alpha, async |tx| {
             Ok((
                 tastes::inspect_internal(tx, stated_wb).await?.unwrap(),
-                tastes::frozen_block(tx).await?.unwrap(),
+                tastes::frozen_block(tx, &[]).await?.unwrap(),
             ))
         })
         .await
@@ -572,34 +577,29 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         )
         .await
         .unwrap();
-    let (after_forget_b, block_restored) = store
+    let (after_forget_b, block_after) = store
         .scoped(&alpha, async |tx| {
             Ok((
                 tastes::inspect_internal(tx, stated_wb).await?.unwrap(),
-                tastes::frozen_block(tx).await?.unwrap(),
+                tastes::frozen_block(tx, &[]).await?.unwrap(),
             ))
         })
         .await
         .unwrap();
     check! {
         after_forget_b.record.status => TasteStatus::Adopted;
-        after_forget_b.record.whereabouts_time.as_deref() => Some("mornings");
-        after_forget_b.record.whereabouts_days => vec!["weekdays".to_owned()];
-        after_forget_b.evidence.len() => 1;
-        after_forget_b.evidence[0].source_revision => msg_rev;
+        after_forget_b.record => after_b.record;
+        after_forget_b.evidence.len() => 2;
         r2::<i64, String>(
             &owner,
             "SELECT source_message_id, source_revision FROM world.tastes WHERE id = $1",
             &[&stated_wb],
-        ).await => (msg_id, msg_rev);
+        ).await => (msg2_id, msg2_rev);
     }
-    assert!(block_restored.contains("harbor roof (mornings; weekdays)"));
-    assert!(block_restored.contains("lantern cafe (mornings; weekdays)"));
-    assert!(!block_restored.contains("evenings"));
-    assert!(!block_restored.contains("Fridays"));
-    assert!(!block_restored.contains("weekends"));
+    assert_eq!(block_after, block_b);
+    assert!(!block_after.contains("Fridays"));
 
-    // Forgetting the remaining owner message withdraws the stated whereabouts and demotes it.
+    // The same holds once no message that stated it is left.
     owner
         .execute(
             "UPDATE talk.messages SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'
@@ -616,21 +616,12 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .unwrap()
         .unwrap();
     check! {
-        after_forget.record.status => TasteStatus::Candidate;
-        after_forget.record.is_person_entry => false;
-        after_forget.record.whereabouts_time => None;
-        after_forget.record.whereabouts_days.is_empty() => true;
-        after_forget.evidence.is_empty() => true;
-        r2::<Option<i64>, Option<String>>(
-            &owner,
-            "SELECT source_message_id, source_revision FROM world.tastes WHERE id = $1",
-            &[&stated_wb],
-        ).await => (None, None);
+        after_forget.record => after_b.record;
+        after_forget.evidence.len() => 2;
     }
 
-    // After the last owner statement is withdrawn, episode gating is restored: three fresh
-    // eligible experiences across multiple days re-adopt the same place with their schedule.
-    let readopted = store
+    // What the person stated still wins over the agent's own later visits at other times.
+    let visited = store
         .scoped(&alpha, async |tx| {
             let mut last = None;
             for (ep, day, sref) in [
@@ -662,6 +653,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
                             made_from_keys: Vec::new(),
                             whereabouts_time: Some("afternoons".to_owned()),
                             whereabouts_days: vec!["Thursdays".to_owned()],
+                            visit: None,
                             note: None,
                             at_rfc3339: Some(format!("{day}T15:00:00Z")),
                         },
@@ -676,11 +668,12 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .await
         .unwrap();
     check! {
-        readopted.record.id => stated_wb;
-        readopted.record.status => TasteStatus::Adopted;
-        readopted.record.is_person_entry => false;
-        readopted.record.whereabouts_time.as_deref() => Some("afternoons");
-        readopted.record.whereabouts_days => vec!["Thursdays".to_owned()];
+        visited.record.id => stated_wb;
+        visited.record.status => TasteStatus::Adopted;
+        visited.record.is_person_entry => true;
+        visited.record.whereabouts_time.as_deref() => Some("evenings");
+        visited.record.whereabouts_days => vec!["weekends".to_owned()];
+        visited.evidence.len() => 5;
     }
 }
 
@@ -958,7 +951,7 @@ async fn per_agent_isolation_and_direct_dml_refusal_for_episode_rows() {
         "DELETE FROM world.tastes WHERE entry_mode = 'episode'";
         "DELETE FROM world.taste_evidence WHERE NOT is_legacy";
         "INSERT INTO world.taste_events (agent_id, taste_id, reason, changed_by) VALUES ('alpha', 1, 'adopted', 'world')";
-        "SELECT world.withdraw_taste_message_sources(ARRAY[1::bigint], now())";
+        "SELECT world.forget_taste_quotes('alpha', 1, 'alpha:1')";
     }
     let flip = alpha
         .execute(
@@ -1092,7 +1085,7 @@ async fn disagreement_fact_correction_topic_stop_and_forgetting_are_distinct() {
         .scoped(&alpha, async |tx| {
             Ok((
                 tastes::inspect_internal(tx, taste_id).await?.unwrap(),
-                tastes::frozen_block(tx).await?,
+                tastes::frozen_block(tx, &[]).await?,
                 tastes::summary(tx).await?,
             ))
         })
@@ -1113,68 +1106,384 @@ async fn disagreement_fact_correction_topic_stop_and_forgetting_are_distinct() {
         .await
         .unwrap();
     let block_resumed = store
-        .scoped(&alpha, async |tx| tastes::frozen_block(tx).await)
+        .scoped(&alpha, async |tx| tastes::frozen_block(tx, &[]).await)
         .await
         .unwrap()
         .unwrap();
     assert!(block_resumed.contains("dark roast coffee"));
 
-    // 4. Forgetting a cited message deletes its evidence row and demotes the taste to candidate.
-    owner
-        .execute(
-            "UPDATE talk.messages SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'
-             WHERE message_id = $1",
-            &[&msgs[0].0],
-        )
-        .await
-        .unwrap();
-    let d4 = store
-        .scoped(&alpha, async |tx| {
-            tastes::inspect_internal(tx, taste_id).await
-        })
-        .await
-        .unwrap()
-        .unwrap();
+    // 4. Forgetting a cited message, and 5. editing another, leave the taste, its evidence and what it shows as they are.
+    let inspect = async || {
+        store
+            .scoped(&alpha, async |tx| {
+                Ok((
+                    tastes::inspect_internal(tx, taste_id).await?.unwrap(),
+                    tastes::frozen_block(tx, &[]).await?,
+                    tastes::summary(tx).await?,
+                ))
+            })
+            .await
+            .unwrap()
+    };
+    let before = inspect().await;
     check! {
-        d4.record.status => TasteStatus::Candidate;
-        d4.evidence.len() => 2;
+        before.0.record.status => TasteStatus::Adopted;
+        before.0.evidence.len() => 3;
     }
-
-    // 5. Revising a cited message's content withdraws its stale-revision evidence row too.
-    owner
-        .execute(
-            "UPDATE talk.messages SET content = 'corrected episode 1' WHERE message_id = $1",
-            &[&msgs[1].0],
+    for (change, message) in [
+        (
+            "SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'",
+            msgs[0].0,
+        ),
+        ("SET content = 'corrected episode 1'", msgs[1].0),
+    ] {
+        run(
+            &owner,
+            &format!("UPDATE talk.messages {change} WHERE message_id = $1"),
+            &[&message],
         )
-        .await
-        .unwrap();
-    let d5 = store
-        .scoped(&alpha, async |tx| {
-            tastes::inspect_internal(tx, taste_id).await
-        })
-        .await
-        .unwrap()
-        .unwrap();
-    check! { d5.evidence.len() => 1; }
-    let reasons: Vec<&str> = d5.events.iter().map(|e| e.reason.as_str()).collect();
+        .await;
+        assert_eq!(inspect().await, before, "{change}");
+    }
+    let reasons: Vec<&str> = before.0.events.iter().map(|e| e.reason.as_str()).collect();
     for expected in [
         "disagreed",
         "fact_correction",
         "topic_stopped",
         "topic_resumed",
-        "source_withdrawn",
-        "demoted",
     ] {
         assert!(
             reasons.contains(&expected),
             "missing {expected} in {reasons:?}"
         );
     }
+
+    // The next episode finds all of it: the taste still counts the ones whose messages are gone or changed.
+    let next = store
+        .scoped(&alpha, async |tx| {
+            let input = taste_ev(
+                TasteKind::Media,
+                "dark roast coffee",
+                Valence::Like,
+                Valence::Like,
+                "conv:4:2026-12-04",
+                "2026-12-04",
+                SourceKind::AgentReaction,
+                "msg:alpha:ev-4",
+            );
+            tastes::record_evidence(tx, &input).await
+        })
+        .await
+        .unwrap();
+    check! {
+        next.status => TasteStatus::Adopted;
+        next.support_episodes => 4;
+    }
+}
+
+/// A taste that turned says so, and a block marks what has had its turn (lina#96).
+#[tokio::test]
+async fn a_taste_grown_where_the_opposite_stood_says_so_and_a_block_marks_what_was_said() {
+    let (db, owner) = open_owner("world_tastes_turned").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let feel = async |day: u32, reaction: Valence| {
+        let input = taste_ev(
+            TasteKind::Tool,
+            "paper maps",
+            Valence::Like,
+            reaction,
+            &format!("conv:{day}"),
+            &format!("2026-12-{day:02}"),
+            SourceKind::AgentReaction,
+            &format!("line {day}"),
+        );
+        store
+            .scoped(&alpha, async |tx| {
+                let status = tastes::record_evidence(tx, &input).await?.status;
+                Ok((status, tastes::frozen_block(tx, &[]).await?))
+            })
+            .await
+            .unwrap()
+    };
+    let line = |block: Option<String>| block.unwrap().lines().last().unwrap().to_owned();
+    for (day, reaction, turned) in [
+        (1, Valence::Like, None),
+        (
+            4,
+            Valence::Dislike,
+            Some("- Dislikes tool: paper maps (liked it before)."),
+        ),
+        (
+            7,
+            Valence::Like,
+            Some("- Likes tool: paper maps (liked it less before)."),
+        ),
+    ] {
+        for (n, status) in [
+            (0, TasteStatus::Candidate),
+            (1, TasteStatus::Candidate),
+            (2, TasteStatus::Adopted),
+        ] {
+            // The first of two against an adopted taste leaves it as it is.
+            let first_against = n == 0 && day > 1;
+            let status = if first_against {
+                TasteStatus::Adopted
+            } else {
+                status
+            };
+            let (now, block) = feel(day + n, reaction).await;
+            assert_eq!(now, status, "day {}", day + n);
+            if status == TasteStatus::Candidate {
+                assert_eq!(block, None);
+            } else if !first_against {
+                assert_eq!(line(block), turned.unwrap_or("- Likes tool: paper maps."));
+            }
+        }
+    }
+
+    let said = ["I would rather not use Paper maps for this.".to_owned()];
+    let longer = ["The newspaper mapsheet is here.".to_owned()];
+    let blocks = async |said: &[String]| {
+        store
+            .scoped(&alpha, async |tx| {
+                Ok((
+                    line(tastes::frozen_block(tx, said).await?),
+                    line(tastes::goal_block(tx, said).await?),
+                ))
+            })
+            .await
+            .unwrap()
+    };
+    let liked = "- Likes tool: paper maps (liked it less before).";
+    assert_eq!(blocks(&longer).await, (liked.to_owned(), liked.to_owned()));
+    // Only a dislike has one turn in a task.
+    let lately = "- Likes tool: paper maps (liked it less before; spoken of lately).";
+    assert_eq!(blocks(&said).await, (lately.to_owned(), liked.to_owned()));
+    feel(10, Valence::Dislike).await;
+    feel(11, Valence::Dislike).await;
+    feel(12, Valence::Dislike).await;
+    let disliked = "- Dislikes tool: paper maps (liked it before";
+    assert_eq!(
+        blocks(&said).await,
+        (
+            format!("{disliked}; spoken of lately)."),
+            format!("{disliked}; already said).")
+        )
+    );
+}
+
+/// Two of three episodes prove to be one, so the taste waits for a third again. That is no turn: what came before counts.
+#[tokio::test]
+async fn a_taste_sent_back_because_two_episodes_were_one_has_not_turned() {
+    let (db, owner) = open_world("world_tastes_merged").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
+        .await
+        .unwrap();
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let mut seen: Vec<events::CommittedEvent> = Vec::new();
+    for (day, retold, status) in [
+        ("2026-12-01", 0, TasteStatus::Candidate),
+        ("2026-12-02", 0, TasteStatus::Candidate),
+        ("2026-12-03", 0, TasteStatus::Adopted),
+        ("2026-12-04", 2, TasteStatus::Candidate),
+        ("2026-12-05", 0, TasteStatus::Adopted),
+    ] {
+        let made_from = seen[..retold]
+            .iter()
+            .map(|e| events::event_source_ref(e.event_id, e.revision));
+        let made_from = made_from.collect();
+        let mut client = owner_store.client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let event = world_visit(&tx, day, &["alpha"], made_from).await;
+        tx.commit().await.unwrap();
+        let reason = Some(Visit::For(VisitReason::Learned));
+        let input = event_ev("old pier", &event, event.observation_ids[0], day, reason);
+        let (now, turned) = store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                let now = tastes::record_evidence(tx, &input).await?.status;
+                Ok((now, tastes::list_for_agent(tx).await?[0].turned))
+            })
+            .await
+            .unwrap();
+        assert_eq!((now, turned), (status, false), "{day}");
+        seen.push(event);
+    }
+}
+
+/// Every place a taste, its evidence or its history can hold words of a message, for rows of today and from before `0346`.
+#[tokio::test]
+async fn a_forget_takes_the_words_of_the_message_out_of_each_taste_record_and_nothing_else() {
+    let (db, owner) = open_owner("world_tastes_forget_quotes").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let conv = Uuid::new_v4();
+    run(
+        &owner,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'alpha', 'app', 'BASE')",
+        &[&conv],
+    )
+    .await;
+    let turn = insert_turn(&owner, "alpha", conv, "complete").await;
+    let (gone, gone_rev) = insert_msg(
+        &owner,
+        "alpha",
+        conv,
+        turn,
+        "alpha:gone",
+        "the tin kettle sings",
+    )
+    .await;
+    let (kept, kept_rev) =
+        insert_msg(&owner, "alpha", conv, turn, "alpha:kept", "the stove hums").await;
+    let (result, _) = insert_msg(
+        &owner,
+        "alpha",
+        conv,
+        turn,
+        "alpha:result",
+        "found: the tin kettle sings",
+    )
+    .await;
+    owner
+        .batch_execute(
+            "UPDATE talk.messages SET role = 'tool', speaker = 'outside' WHERE uid = 'alpha:result';
+             INSERT INTO talk.messages (agent_id, uid, source, content_sha256) VALUES ('alpha', 'alpha:heart', 'heart', 'x')",
+        )
+        .await
+        .unwrap();
+    let result_rev: String = one(
+        &owner,
+        "SELECT message_id || ':' || xmin FROM talk.messages WHERE message_id = $1",
+        &[&result],
+    )
+    .await;
+    let (taste_id, place_id) = store
+        .scoped(&alpha, async |tx| {
+            let mut id = 0;
+            for (day, uid, message, revision, note) in [
+                (
+                    "2026-12-01",
+                    "gone",
+                    gone,
+                    &gone_rev,
+                    "QUOTE the tin kettle sings",
+                ),
+                ("2026-12-02", "kept", kept, &kept_rev, "the stove hums"),
+                (
+                    "2026-12-03",
+                    "result",
+                    result,
+                    &result_rev,
+                    "QUOTE found the kettle",
+                ),
+            ] {
+                let mut input = taste_ev(
+                    TasteKind::Media,
+                    "kettle songs",
+                    Valence::Like,
+                    Valence::Like,
+                    &format!("conv:{day}"),
+                    day,
+                    SourceKind::AgentReaction,
+                    &format!("line of {uid}"),
+                );
+                input.message_id = Some(message);
+                input.source_revision = revision.clone();
+                input.note = Some(note.to_owned());
+                id = tastes::record_evidence(tx, &input).await?.taste_id;
+            }
+            let quote = Some("QUOTE no kettles for me");
+            tastes::record_disagreement(tx, id, "msg:alpha:gone", "1", quote, None).await?;
+            tastes::record_fact_correction(tx, id, "the kettle", &gone_rev, quote, None).await?;
+            let other = Some("not my stove");
+            tastes::record_disagreement(tx, id, "msg:alpha:kept", &kept_rev, other, None).await?;
+            let place = tastes::state_whereabouts(
+                tx,
+                &StatedWhereaboutsInput {
+                    place: "tin kettle cafe".to_owned(),
+                    time_of_day: Some("mornings".to_owned()),
+                    days: vec!["Sundays".to_owned()],
+                    observed_on: "2026-12-03".to_owned(),
+                    source_ref: "msg:alpha:gone".to_owned(),
+                    source_revision: gone_rev.clone(),
+                    message_id: gone,
+                    note: Some("QUOTE you live at the cafe".to_owned()),
+                    at_rfc3339: None,
+                },
+            )
+            .await?;
+            Ok((id, place))
+        })
+        .await
+        .unwrap();
+    // A row from before names its messages by uid: one as its journal, the other among what it read.
+    owner
+        .batch_execute(
+            "INSERT INTO world.tastes (agent_id, target_kind, label, valence, strength, status, origin)
+                 VALUES ('alpha', 'method', 'grid sorting', 'like', 0.4, 'active', 'outcome');
+             INSERT INTO world.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight, note)
+                 SELECT 'alpha', id, 'alpha:heart', ARRAY['alpha:kept', 'alpha:gone'], CURRENT_DATE, 'outcome', 1, 0.15, 'QUOTE kettle'
+                 FROM world.tastes WHERE entry_mode = 'legacy'",
+        )
+        .await
+        .unwrap();
+
+    // Everything but the notes, which are compared on their own.
+    let rest = "SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM world.tastes AS t),
+        (SELECT jsonb_agg(to_jsonb(e) - 'note' ORDER BY evidence_seq) FROM world.taste_evidence AS e),
+        (SELECT jsonb_agg(to_jsonb(h) - 'note' ORDER BY event_id) FROM world.taste_events AS h))";
+    let quoting = "SELECT (SELECT count(*) FROM world.taste_evidence WHERE note LIKE 'QUOTE%')
+        + (SELECT count(*) FROM world.taste_events WHERE note LIKE 'QUOTE%')";
+    let others = "SELECT note FROM world.taste_evidence WHERE note NOT LIKE 'QUOTE%'
+        UNION ALL SELECT note FROM world.taste_events WHERE note NOT LIKE 'QUOTE%' ORDER BY note";
+    let before: serde_json::Value = one(&owner, rest, &[]).await;
+    let kept_notes = q1::<String>(&owner, others, &[]).await;
+    assert_eq!(count_of(&owner, quoting, &[]).await, 10);
+    assert!(kept_notes.iter().filter(|n| n.contains("stove")).count() == 3);
+
+    // A forget empties the message, and in the results that repeat it only its words.
+    owner
+        .batch_execute(
+            "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE uid = 'alpha:gone';
+             UPDATE talk.messages SET content = 'found: [forgotten]' WHERE uid = 'alpha:result'",
+        )
+        .await
+        .unwrap();
+    check! {
+        count_of(&owner, quoting, &[]).await => 0;
+        q1::<String>(&owner, others, &[]).await => kept_notes;
+        one::<serde_json::Value>(&owner, rest, &[]).await => before;
+    }
+    let shown = store
+        .scoped(&alpha, async |tx| tastes::list_for_agent(tx).await)
+        .await
+        .unwrap();
+    let labels: Vec<_> = shown
+        .iter()
+        .filter(|t| t.status == TasteStatus::Adopted)
+        .map(|t| (t.id, t.label.as_str(), t.whereabouts_time.as_deref()))
+        .collect();
+    assert!(labels.contains(&(taste_id, "kettle songs", None)));
+    assert!(labels.contains(&(place_id, "tin kettle cafe", Some("mornings"))));
+
+    // The history stays append-only for everything else.
+    refused! { &owner, SqlState::CHECK_VIOLATION =>
+        "UPDATE world.taste_events SET note = 'rewritten'";
+        "UPDATE world.taste_events SET note = NULL, reason = 'created' WHERE reason = 'disagreed'";
+        "DELETE FROM world.taste_events";
+        "UPDATE world.taste_evidence SET note = 'rewritten' WHERE is_legacy";
+    }
 }
 
 #[tokio::test]
-async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_cascade_withdrawal() {
-    let (db, _owner) = open_owner("world_tastes_world_events").await;
+async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_keep_their_taste() {
+    let (db, _owner) = open_world("world_tastes_world_events").await;
     let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
     let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -1399,7 +1708,7 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_casc
             Ok((
                 last.unwrap(),
                 tastes::work_tie_break_tastes(tx).await?,
-                tastes::frozen_block(tx).await?.unwrap(),
+                tastes::frozen_block(tx, &[]).await?.unwrap(),
             ))
         })
         .await
@@ -1411,7 +1720,7 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_casc
     }
     assert!(block_world.contains("quiet bakery (from your world)"));
 
-    // Rule 7: an action chosen from this taste and its derived post/quote add NO new count.
+    // Rule 7: an action chosen from this taste and its derived post/quote add NO new count, with a reason for the visit too.
     let otx = oc.transaction().await.unwrap();
     let e_choice = events::commit_event(
         &otx,
@@ -1506,61 +1815,33 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_casc
         chance_res.support_episodes => adopted_world.support_episodes + 1;
     }
 
-    // Withdraw all supporting world events; only the 3 real episodes survive, so origin recomputes to 'real'.
+    // The taste keeps what the World gave it: a change of the observations' own rows takes no evidence and no origin away.
+    let kept = async || {
+        app_store
+            .scoped(&alpha, async |tx| {
+                Ok((
+                    tastes::inspect_internal(tx, taste_id).await?.unwrap(),
+                    tastes::work_tie_break_tastes(tx).await?,
+                ))
+            })
+            .await
+            .unwrap()
+    };
+    let before = kept().await;
     let otx = oc.transaction().await.unwrap();
-    events::withdraw_event(&otx, e1.event_id, Some(1), Some("2026-12-10T09:00:00Z"))
-        .await
-        .unwrap();
-    events::withdraw_event(
-        &otx,
-        e_orig_a.event_id,
-        Some(1),
-        Some("2026-12-10T09:00:00Z"),
-    )
-    .await
-    .unwrap();
-    events::withdraw_event(
-        &otx,
-        e_orig_b.event_id,
-        Some(1),
-        Some("2026-12-10T09:00:00Z"),
-    )
-    .await
-    .unwrap();
-    // Correcting e_chance rev 1 -> rev 2 supersedes its rev 1 observation and removes that evidence row too.
-    events::correct_event(
-        &otx,
-        &EventCorrection {
-            event_id: e_chance.event_id,
-            expected_revision: 1,
-            occurred_at_rfc3339: "2026-12-09T09:00:00Z".into(),
-            participants: vec!["alpha".into()],
-            cause: "wrong_place".into(),
-            summary: "Wrong cafe.".into(),
-            outcome: None,
-            made_from: Vec::new(),
-            trust_grade: TrustGrade::External,
-            participant_views: BTreeMap::from([("alpha".into(), "Wrong cafe.".into())]),
-            corrected_at_rfc3339: Some("2026-12-10T09:05:00Z".into()),
-        },
+    otx.execute(
+        "UPDATE world.observations SET state = 'withdrawn', detail = '', withdrawn_at = now() WHERE agent_id = 'alpha'",
+        &[],
     )
     .await
     .unwrap();
     otx.commit().await.unwrap();
-
-    let (recomputed, tie_breaks_now) = app_store
-        .scoped(&alpha, async |tx| {
-            Ok((
-                tastes::inspect_internal(tx, taste_id).await?.unwrap(),
-                tastes::work_tie_break_tastes(tx).await?,
-            ))
-        })
-        .await
-        .unwrap();
+    let after = kept().await;
+    assert_eq!(after, before);
     check! {
-        recomputed.record.status => TasteStatus::Adopted;
-        recomputed.record.origin_kind => OriginKind::Real;
-        tie_breaks_now.len() => 1;
+        after.0.record.status => TasteStatus::Adopted;
+        after.0.record.origin_kind => OriginKind::World;
+        after.1.is_empty() => true;
     }
 
     // Planted world money/deadline/person facts never enter real memory, goals, todos, or permissions.
@@ -1581,9 +1862,366 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_casc
     check! { leaked => 0; }
 }
 
+/// Evidence of alpha about the harbor library on one day of December, from a conversation of that day.
+fn library(day: &str, episode: &str, visit: Option<Visit>) -> EpisodeEvidenceInput {
+    EpisodeEvidenceInput {
+        visit,
+        ..taste_ev(
+            TasteKind::Place,
+            "harbor library",
+            Valence::Like,
+            Valence::Like,
+            &format!("{episode}:{day}"),
+            day,
+            SourceKind::AgentReaction,
+            &format!("msg:{episode}:{day}"),
+        )
+    }
+}
+
+const LEARNED: Option<Visit> = Some(Visit::For(VisitReason::Learned));
+const COMPANY: Option<Visit> = Some(Visit::For(VisitReason::Company));
+
+#[tokio::test]
+async fn a_visit_counts_for_a_place_only_with_a_reason_while_whereabouts_count_each_time() {
+    let (db, owner) = open_world("world_tastes_visits").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    let (id, been) = store
+        .scoped(&alpha, async |tx| {
+            let mut been = None;
+            let mut last = None;
+            for day in ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"] {
+                been = Some(
+                    tastes::record_evidence(
+                        tx,
+                        &EpisodeEvidenceInput {
+                            record_kind: RecordKind::Whereabouts,
+                            target_kind: TasteKind::Whereabouts,
+                            ..library(day, "conv", None)
+                        },
+                    )
+                    .await?,
+                );
+                // Said to be bare, or not said at all; in a conversation or a goal.
+                let mut goal = library(day, "goal", None);
+                goal.episode_kind = EpisodeKind::Goal;
+                for visit in [library(day, "conv", Some(Visit::Bare)), goal] {
+                    let kept = tastes::record_evidence(tx, &visit).await?;
+                    assert!(!kept.eligible, "a bare visit counted on {day}");
+                    last = Some(kept);
+                }
+                // The same place under another kind and spelling.
+                let mut spelled = library(day, "conv", None);
+                spelled.target_kind = TasteKind::Topic;
+                spelled.label = "The Harbor  Library".to_owned();
+                assert!(!tastes::record_evidence(tx, &spelled).await?.eligible);
+            }
+            // A caller from before visits were told apart names none, so its place is a bare visit too.
+            let older = tx
+                .query_one(
+                    "SELECT eligible, support_episodes FROM world.record_taste_evidence(
+                         'taste', 'place', 'harbor library', 'like', 1::smallint, 'conv:old', 'conversation', '2026-12-05',
+                         'agent_reaction', 'msg:old', '1', NULL, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}',
+                         NULL, NULL)",
+                    &[],
+                )
+                .await?;
+            assert_eq!((older.get(0), older.get(1)), (false, 0));
+            let last = last.unwrap();
+            assert_eq!(
+                (last.status, last.support_episodes, last.support_days),
+                (TasteStatus::Candidate, 0, 0)
+            );
+            Ok((last.taste_id, been.unwrap()))
+        })
+        .await
+        .unwrap();
+    // Whereabouts say how often the agent is there, so the same visits adopt them.
+    assert_eq!(
+        (been.status, been.support_episodes, been.support_days),
+        (TasteStatus::Adopted, 4, 4)
+    );
+
+    // Three with a reason over two days adopt the taste, and more bare ones change nothing.
+    let (adopted, after, detail) = store
+        .scoped(&alpha, async |tx| {
+            let two = [
+                library("2026-12-06", "a", LEARNED),
+                library("2026-12-06", "b", COMPANY),
+            ];
+            for visit in two {
+                let one = tastes::record_evidence(tx, &visit).await?;
+                assert_eq!((one.eligible, one.status), (true, TasteStatus::Candidate));
+            }
+            let third = library("2026-12-07", "c", LEARNED);
+            let adopted = tastes::record_evidence(tx, &third).await?;
+            let bare = library("2026-12-08", "d", Some(Visit::Bare));
+            tastes::record_evidence(tx, &bare).await?;
+            // Bad ones count no more than good ones, so two of them do not send it back.
+            let mut after = None;
+            for day in ["2026-12-09", "2026-12-10"] {
+                let mut bad = library(day, "e", Some(Visit::Bare));
+                bad.reaction_valence = Valence::Dislike;
+                after = Some(tastes::record_evidence(tx, &bad).await?);
+            }
+            let after = after.unwrap();
+            assert_eq!(after.contrary_episodes, 0);
+            let detail = tastes::inspect_internal(tx, id).await?.unwrap();
+            Ok((adopted, after, detail))
+        })
+        .await
+        .unwrap();
+    assert_eq!(adopted.taste_id, id);
+    for state in [&adopted, &after] {
+        assert_eq!(
+            (state.status, state.support_episodes, state.support_days),
+            (TasteStatus::Adopted, 3, 2)
+        );
+    }
+    // Every row is kept with what it was.
+    let visits: Vec<_> = detail.evidence.iter().map(|e| e.visit).collect();
+    let mut expected = vec![Some(Visit::Bare); 9];
+    expected.extend([LEARNED, COMPANY, LEARNED]);
+    expected.extend([Some(Visit::Bare); 3]);
+    assert_eq!(visits, expected);
+}
+
+#[tokio::test]
+async fn the_store_takes_the_known_visit_reasons_and_no_other() {
+    let (db, owner) = open_world("world_tastes_visit_reasons").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let alpha = agent(&db, "alpha").await;
+    let record = async |kind: [&str; 2], label: &str, visit: Option<bool>, reason: Option<&str>| {
+        alpha
+            .query_one(
+                "SELECT eligible FROM world.record_taste_evidence(
+                     $1, $2, $3, 'like', 1::smallint, 'conv:1', 'conversation', '2026-12-01', 'agent_reaction', 'msg:1',
+                     '1', NULL, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}', NULL, NULL, $4, $5)",
+                &[&kind[0], &kind[1], &label, &visit, &reason],
+            )
+            .await
+    };
+    let place = ["taste", "place"];
+    for reason in VisitReason::ALL {
+        let label = format!("{} pier", reason.as_str());
+        let row = record(place, &label, None, Some(reason.as_str())).await;
+        assert!(row.unwrap().get::<_, bool>(0), "{reason:?}");
+    }
+    // A liking of a place the agent did not go to is no visit, and counts like any other.
+    let row = record(place, "far island", Some(false), None).await;
+    assert!(row.unwrap().get::<_, bool>(0));
+    for (kind, visit, reason) in [
+        (place, None, Some("weather")),
+        (place, None, Some("")),
+        (place, Some(true), Some("Learned")),
+        (place, Some(false), Some("learned")),
+        (["taste", "media"], None, Some("learned")),
+        (["whereabouts", "whereabouts"], None, Some("weather")),
+        // A taste under this kind would share its record with where the agent was.
+        (["taste", "whereabouts"], None, None),
+    ] {
+        let refused = record(kind, "refused pier", visit, reason).await;
+        assert_eq!(
+            refused.unwrap_err().code(),
+            Some(&SqlState::CHECK_VIOLATION),
+            "{kind:?} {visit:?} {reason:?}"
+        );
+    }
+    let kept: i64 = one(
+        &owner,
+        "SELECT count(*) FROM world.tastes WHERE label = 'refused pier'",
+        &[],
+    )
+    .await;
+    assert_eq!(kept, 0);
+}
+
+/// Commits one World event of `participants` on a day of December and returns it.
+async fn world_visit(
+    tx: &lina_core::store::Transaction<'_>,
+    day: &str,
+    participants: &[&str],
+    made_from: Vec<String>,
+) -> events::CommittedEvent {
+    let views = participants
+        .iter()
+        .map(|p| ((*p).into(), "At the pier.".into()));
+    let event = NewEvent {
+        event_id: None,
+        kind: EventKind::Event,
+        occurred_at_rfc3339: format!("{day}T09:00:00Z"),
+        participants: participants.iter().map(|p| (*p).into()).collect(),
+        cause: format!("walk {day} {made_from:?}"),
+        caused_by_event_id: None,
+        summary: "A walk to the pier.".into(),
+        outcome: None,
+        made_from,
+        trust_grade: TrustGrade::External,
+        participant_views: views.collect(),
+    };
+    events::commit_event(tx, &event).await.unwrap()
+}
+
+fn event_ev(
+    label: &str,
+    event: &events::CommittedEvent,
+    observation: Uuid,
+    day: &str,
+    visit: Option<Visit>,
+) -> EpisodeEvidenceInput {
+    EpisodeEvidenceInput {
+        episode_kind: EpisodeKind::WorldEvent,
+        world_event_id: Some(event.event_id),
+        observation_id: Some(observation),
+        origin_kind: OriginKind::World,
+        visit,
+        ..taste_ev(
+            TasteKind::Place,
+            label,
+            Valence::Like,
+            Valence::Like,
+            &format!("world:event:{}", event.event_id),
+            day,
+            SourceKind::AgentReaction,
+            &events::event_source_ref(event.event_id, event.revision),
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_world_visit_has_the_company_its_event_names_and_is_as_old_as_its_root() {
+    let (db, owner) = open_world("world_tastes_world_visits").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    seed_agent(&owner, "beta", "Beta.").await;
+    let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    let mut client = owner_store.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let alone = world_visit(&tx, "2026-12-01", &["alpha"], Vec::new()).await;
+    let both = world_visit(&tx, "2026-12-01", &["alpha", "beta"], Vec::new()).await;
+    let theirs = world_visit(&tx, "2026-12-01", &["beta", "gamma"], Vec::new()).await;
+    let heard = events::record_heard_from_observation(
+        &tx,
+        None,
+        "alpha",
+        theirs.observation_ids[0],
+        "Beta was at the pier with a friend.",
+        Some("2026-12-02T09:00:00Z"),
+    )
+    .await
+    .unwrap();
+    // Two retellings on the next day, one of the bare visit and one of two visits at once.
+    let roots = |events: &[&events::CommittedEvent]| {
+        let of = |e: &&events::CommittedEvent| events::event_source_ref(e.event_id, e.revision);
+        events.iter().map(of).collect::<Vec<_>>()
+    };
+    let retold = world_visit(&tx, "2026-12-02", &["alpha", "beta"], roots(&[&alone])).await;
+    let other = world_visit(&tx, "2026-12-01", &["alpha"], Vec::new()).await;
+    let joined = world_visit(&tx, "2026-12-02", &["alpha"], roots(&[&both, &other])).await;
+    tx.commit().await.unwrap();
+
+    let bare = Some(Visit::Bare);
+    store
+        .scoped(&alpha, async |tx| {
+            // The observations of an event are in the order of its participants' names.
+            for (label, event, observation, visit, kept) in [
+                ("silent pier", &alone, alone.observation_ids[0], None, bare),
+                // It cannot be said not to have been there, and nobody else was, whatever the caller says.
+                (
+                    "denied pier",
+                    &alone,
+                    alone.observation_ids[0],
+                    Some(Visit::NotThere),
+                    bare,
+                ),
+                (
+                    "claimed pier",
+                    &alone,
+                    alone.observation_ids[0],
+                    COMPANY,
+                    bare,
+                ),
+                (
+                    "shared pier",
+                    &both,
+                    both.observation_ids[0],
+                    COMPANY,
+                    COMPANY,
+                ),
+                ("heard pier", &theirs, heard, COMPANY, bare),
+            ] {
+                let input = event_ev(label, event, observation, "2026-12-01", visit);
+                let out = tastes::record_evidence(tx, &input).await?;
+                let row = tastes::inspect_internal(tx, out.taste_id).await?.unwrap();
+                assert_eq!(row.evidence[0].visit, kept, "{label}");
+                assert_eq!(out.eligible, kept == COMPANY, "{label}");
+            }
+
+            // Counted visits all go back to one day: the retelling is as old as the bare visit it retells.
+            let mut last = None;
+            for (event, day, visit) in [
+                (&alone, "2026-12-01", bare),
+                (&both, "2026-12-01", LEARNED),
+                (&other, "2026-12-01", LEARNED),
+                (&retold, "2026-12-02", COMPANY),
+                // A bare visit made of two others does not make them one.
+                (&joined, "2026-12-02", bare),
+            ] {
+                let seen = event.observation_ids[0];
+                let input = event_ev("root pier", event, seen, day, visit);
+                last = Some(tastes::record_evidence(tx, &input).await?);
+            }
+            let last = last.unwrap();
+            assert_eq!(
+                (last.status, last.support_episodes, last.support_days),
+                (TasteStatus::Candidate, 3, 1)
+            );
+
+            // One that is out for another reason as well dates nothing.
+            let recap = EpisodeEvidenceInput {
+                source_kind: SourceKind::Summary,
+                ..event_ev(
+                    "recap pier",
+                    &alone,
+                    alone.observation_ids[0],
+                    "2026-12-01",
+                    None,
+                )
+            };
+            tastes::record_evidence(tx, &recap).await?;
+            let told = event_ev(
+                "recap pier",
+                &retold,
+                retold.observation_ids[0],
+                "2026-12-02",
+                COMPANY,
+            );
+            tastes::record_evidence(tx, &told).await?;
+            let there = event_ev(
+                "recap pier",
+                &both,
+                both.observation_ids[0],
+                "2026-12-01",
+                LEARNED,
+            );
+            let last = tastes::record_evidence(tx, &there).await?;
+            assert_eq!((last.support_episodes, last.support_days), (2, 2));
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn multi_root_world_event_retold_across_days_counts_as_one_origin() {
-    let (db, _owner) = open_owner("world_tastes_multi_root_retell").await;
+    let (db, _owner) = open_world("world_tastes_multi_root_retell").await;
     let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
     let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -1791,7 +2429,7 @@ async fn multi_root_world_event_retold_across_days_counts_as_one_origin() {
 
 #[tokio::test]
 async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_read() {
-    let (db, owner) = open_owner("world_tastes_prompt_and_summary").await;
+    let (db, owner) = open_world("world_tastes_prompt_and_summary").await;
     let secret_persona = "SECRET_PERSONA_MARKER Alpha speaks warmly.";
     seed_agent(&owner, "alpha", secret_persona).await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -1996,16 +2634,121 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
     assert!(compacted.contains("- Likes media: quiet jazz."));
     assert!(compacted.contains("- Dislikes method: loud alerts."));
 
-    // Goal session and worker receive no tastes (and workers receive no persona).
+    // A goal session reads the agent's own tastes from real episodes. A taste that needed a World episode and another
+    // agent's taste stay out. Workers receive no tastes (and no persona).
+    seed_agent(&owner, "beta", "Beta.").await;
+    for (agent, label, origin) in [
+        ("alpha", "paper lanterns", OriginKind::World),
+        ("beta", "tidy ledgers", OriginKind::Real),
+    ] {
+        store
+            .scoped(&AgentId::new(agent), async |tx| {
+                for day in ["2026-12-07", "2026-12-08", "2026-12-09"] {
+                    let mut input = taste_ev(
+                        TasteKind::Topic,
+                        label,
+                        Valence::Like,
+                        Valence::Like,
+                        &format!("conv:{agent}:{day}"),
+                        day,
+                        SourceKind::AgentReaction,
+                        &format!("msg:{agent}:{day}"),
+                    );
+                    input.origin_kind = origin;
+                    tastes::record_evidence(tx, &input).await?;
+                }
+                let adopted = tastes::list_for_agent(tx).await?;
+                assert!(
+                    adopted
+                        .iter()
+                        .any(|t| t.label == label && t.status == TasteStatus::Adopted)
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    // What the agent said of a dislike counts for the goal it was said in, and the marks of a goal are its own.
+    let speak = async |conversation: Uuid, uid: &str| {
+        run(
+            &owner,
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, content, content_sha256)
+             VALUES ($1, 'agent', 'alpha', $2, 'assistant', 'agent', 'Loud alerts are not for me.', 'x')",
+            &[&uid, &conversation.to_string()],
+        )
+        .await;
+    };
+    speak(app_conv, "alpha:said-in-app").await;
     let goal_sys = store
         .scoped(&alpha, async |tx| {
             talk::test_goal_system_prompt(tx, &alpha).await
         })
         .await
         .unwrap();
-    assert!(!goal_sys.contains(FROZEN_INTRO));
-    assert!(!goal_sys.contains("quiet jazz"));
-    assert!(!goal_sys.contains("loud alerts"));
+    assert!(goal_sys.contains(GOAL_INTRO));
+    assert!(goal_sys.contains("- Likes media: quiet jazz."));
+    assert!(goal_sys.contains("- Dislikes method: loud alerts."));
+    assert!(!goal_sys.contains("paper lanterns"));
+    assert!(!goal_sys.contains("tidy ledgers"));
+
+    // Rendered again in the running session, the prompt keeps the same rule. A goal received in a handoff has none of it.
+    let goal_conv = Uuid::new_v4();
+    let goal = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'goal', $2)",
+            &[&goal_conv, &goal_sys],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+             VALUES ($1, 'alpha', $2, 'Sort the maps', 'Sort them by year', 'open')",
+            &[&goal, &goal_conv],
+        )
+        .await
+        .unwrap();
+    let goal_turn = insert_turn(&owner, "alpha", goal_conv, "complete").await;
+    speak(goal_conv, "alpha:said-in-goal").await;
+    let again = async |truth: &str| {
+        owner
+            .execute(
+                "UPDATE memory.pages SET compiled_truth = $1 WHERE slug = 'person:owner@alpha'",
+                &[&truth],
+            )
+            .await
+            .unwrap();
+        store
+            .scoped(&alpha, async |tx| {
+                talk::test_refresh_goal_prompt_if_stale(tx, &alpha, goal_conv, goal_turn, &goal_sys)
+                    .await
+            })
+            .await
+            .unwrap()
+            .expect("a stale briefing renders the goal prompt again")
+    };
+    let rendered = again("Owner prefers evening updates.").await;
+    assert!(rendered.contains("Owner prefers evening updates."));
+    assert!(rendered.contains("- Likes media: quiet jazz."));
+    assert!(rendered.contains("- Dislikes method: loud alerts (already said)."));
+    assert!(!rendered.contains("paper lanterns"));
+    assert!(!rendered.contains("tidy ledgers"));
+    owner
+        .batch_execute(&format!(
+            "INSERT INTO goals.handoff_requests
+                 (recipient_turn, goal_id, scope, sender, recipient, message_id, instruction_hash)
+             VALUES ('{goal_turn}', '{goal}', '{goal}', 'beta', 'alpha', 1, '');
+             INSERT INTO goals.handoff_receipts
+                 (goal_id, scope, recipient_turn, display, old_conversation, new_conversation, response_id, outstanding)
+             VALUES ('{goal}', '{goal}', '{goal_turn}', '{goal}', '{app_conv}', '{goal_conv}', 1, '{{}}')"
+        ))
+        .await
+        .unwrap();
+    let received = again("Owner prefers noon updates.").await;
+    assert!(!received.contains(GOAL_INTRO) && !received.contains("- Dislikes"));
+
     let (worker_brief, worker_sys, worker_payload) =
         goals::test_render_worker("Check the report.", &["research".to_owned()]);
     for text in [worker_brief, worker_sys, worker_payload] {
@@ -2023,7 +2766,7 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
         .unwrap();
     assert_eq!(
         summary,
-        "Tends to favor quiet jazz, and tends to shy away from loud alerts."
+        "Tends to favor paper lanterns and quiet jazz, and tends to shy away from loud alerts."
     );
     assert!(!summary.contains(&first_taste.to_string()));
     assert!(!summary.contains(secret_persona));
@@ -2209,7 +2952,7 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
                 "SELECT * FROM world.record_taste_evidence(
                     'taste', 'media', 'matcha tea', 'like', 1::smallint, 'conv:race:2026-12-01',
                     'conversation', '2026-12-01'::date, 'agent_reaction', 'msg:alpha:race-ev', $1,
-                    $2, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}', NULL,
+                    $2, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}', 'race taste',
                     '2026-12-01T12:00:00Z'::timestamptz
                 )",
                 &[&m_race_ev_rev, &m_race_ev],
@@ -2258,7 +3001,8 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
     check! { err_code(wb_task.await.unwrap()) => SqlState::CHECK_VIOLATION; }
 
     // Interleaving 3: state_whereabouts holds FOR SHARE on m_hold_wb while uncommitted; concurrent
-    // forget waits on talk.messages, then withdraws the newly committed whereabouts after commit.
+    // forget waits on talk.messages. The place the person stated was settled by then, so it stays, without the words copied
+    // from the message.
     let mut writer3 = agent(&db, "alpha").await;
     let mut forgetter3 = connect(&db.owner_dsn()).await;
     let forgetter3_pid: i32 = one(&forgetter3, "SELECT pg_backend_pid()", &[]).await;
@@ -2267,7 +3011,7 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
         .query_one(
             "SELECT world.state_whereabouts(
                 'pine terrace', 'evenings', ARRAY['Fridays'], '2026-12-03'::date,
-                'msg:alpha:hold-wb', $1, $2, NULL, '2026-12-03T18:00:00Z'::timestamptz
+                'msg:alpha:hold-wb', $1, $2, 'hold place', '2026-12-03T18:00:00Z'::timestamptz
             )",
             &[&m_hold_wb_rev, &m_hold_wb],
         )
@@ -2297,9 +3041,17 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
         .unwrap()
         .unwrap();
     check! {
-        after_hold.record.status => TasteStatus::Candidate;
-        after_hold.record.whereabouts_time => None;
-        after_hold.evidence.is_empty() => true;
+        after_hold.record.status => TasteStatus::Adopted;
+        after_hold.record.whereabouts_time.as_deref() => Some("evenings");
+        after_hold.evidence.len() => 1;
+        // Whichever came first, no copy of a forgotten message is left.
+        count_of(
+            &owner,
+            "SELECT (SELECT count(*) FROM world.taste_evidence WHERE note IS NOT NULL)
+                + (SELECT count(*) FROM world.taste_events WHERE note IN ('race taste', 'hold place'))",
+            &[],
+        )
+        .await => 0;
     }
     let list_after = store
         .scoped(&alpha, async |tx| tastes::list_for_agent(tx).await)

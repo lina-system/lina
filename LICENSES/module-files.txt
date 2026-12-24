@@ -22,6 +22,7 @@ covered cognition-engine/src/trust.rs
 covered core/src/application/inner_deriver.rs
 covered core/src/memory/ask.rs
 covered core/src/memory/expand.rs
+covered core/src/memory/impact.rs
 covered core/src/memory/inner.rs
 covered core/src/memory/inner_deriver.rs
 covered core/src/memory/interpretations.rs
@@ -30,9 +31,11 @@ covered core/src/memory/learn/findings.rs
 covered core/src/memory/notebook.rs
 covered core/src/memory/recall.rs
 covered core/src/memory/reembed.rs
+covered core/src/memory/relationship.rs
 covered core/src/memory/refine.rs
 covered core/src/memory/refine/consolidate.rs
 covered core/src/memory/refine/embed.rs
+covered core/src/memory/refine/episodes.rs
 covered core/src/memory/refine/extract.rs
 covered core/src/memory/refine/peer.rs
 covered core/src/memory/refine/person.rs
@@ -60,6 +63,7 @@ excluded core/src/memory/corrections.rs: the person's corrections, stored as rec
 excluded core/src/memory/feed.rs: news items agents propose, stored as records
 excluded core/src/memory/forget.rs: forgetting and its access checks
 excluded core/src/memory/forget/korean.rs: forgetting and its access checks
+excluded core/src/memory/forget/withdrawn.rs: forgetting and its access checks
 excluded core/src/memory/keep.rs: intake of outside messages and records
 excluded core/src/memory/lines.rs: reads of one Brain line and its corrections
 excluded core/src/memory/mail_period.rs: intake of outside messages and records
