@@ -342,7 +342,8 @@ The restored server keeps the backup schedule, but writes into the folder of the
 
 A tool server you took off an agent's list after the backup is off it in the restored store, unless you had put it back on
 later. The definitions and keys in `mcp.json` are files of the backup: an entry you deleted since is there again, and an agent
-that still lists the name can use it, so delete it again.
+that still lists the name can use it, so delete it again. A connection you had approved that was not saved yet at the backup is
+not made: ask for it again.
 
 A node you removed after the backup is removed in the restored store. A node whose token you replaced after the backup is
 still listed but not joined, also when it had joined again with the new token, because the backup does not know that token.
