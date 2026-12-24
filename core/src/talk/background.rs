@@ -21,6 +21,7 @@ use super::{Kind, Opener, Said, Turn, queue, subagent};
 use crate::events;
 use crate::host::Host;
 use crate::model::{self, Embedding, Magpie, Purpose};
+use crate::panics;
 use crate::permissions::mcp_oauth::McpOAuthRuntime;
 use crate::permissions::redact;
 use crate::permissions::secrets::Vault;
@@ -998,7 +999,7 @@ pub(super) fn spawn_detached(host_env: DetachedHost, env: DetachedEnv) {
     let mut cancel_rx = host_env
         .background
         .register(env.job_id, env.conversation_id);
-    tokio::spawn(async move {
+    panics::spawn("detached subagent", async move {
         // A cancel stored before the job was registered had nobody to signal, so the row is read after it.
         let outcome = match job(&host_env.store, &env.agent, env.job_id).await {
             Ok(Some(row)) if row.state == "running" => {

@@ -316,6 +316,19 @@ impl Core {
         }
     }
 
+    /// Waits for the core to end by itself.
+    #[allow(dead_code, reason = "only the test of a panic lets the core end")]
+    pub async fn ended(&mut self) -> process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "the core did not end");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Stops the core and waits until its stderr is read to the end, so a check that a line is missing, or is there
     /// once, sees every line the core wrote, however late the line is read.
     #[allow(

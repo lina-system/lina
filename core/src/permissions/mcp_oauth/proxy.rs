@@ -28,6 +28,7 @@ use super::redact::SecretMasker;
 use super::replay::{Budget, Replay};
 use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
+use crate::panics;
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_READY_BYTES: usize = 64 * 1024;
@@ -131,7 +132,7 @@ impl McpOAuthProxy {
         });
         *self.bound_addr.lock().expect("addr lock") = Some(addr);
         let router = self.router();
-        tokio::spawn(async move {
+        panics::spawn("MCP sign-in proxy", async move {
             if let Err(err) = axum::serve(listener, router).await {
                 eprintln!("lina-core: mcp oauth proxy stopped: {err}");
             }
