@@ -130,7 +130,7 @@ async fn recover_then_retry_and_reject_after_stop() {
             1,
             (&[], None),
             (&["lina-engine"], &[]),
-            (&[], &[], &[]),
+            (&[], &[], &[], &[]),
         )
         .await
         .unwrap()
