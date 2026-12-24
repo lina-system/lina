@@ -707,6 +707,7 @@ impl Refiner for Episodes<'_> {
             .admit(
                 tx,
                 Self::NAME,
+                None,
                 &batch.read.subject(),
                 READ,
                 &batch.input(since.is_some()),
