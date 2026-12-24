@@ -1,18 +1,20 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
 import { forgetToken, writeToken } from "../../client/src/data/token";
-import { W } from "../../client/src/words";
+import { VIEW_WORD, W } from "../../client/src/words";
 import { App } from "./app";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
 import { reloadKeepingDrafts, restoreDrafts, type KeptDrafts } from "./kept-drafts";
 import { navigate } from "./router";
+import { DeskVersions } from "./screens/desk-versions";
 import { keptGoalDrafts } from "./screens/goal-thread";
 import { keptChats } from "./screens/talk";
-import { setWide } from "./test/helpers";
+import { openApp, openGate, setWide } from "./test/helpers";
 import { TokenEntry } from "./token-entry";
+import { Ctx, type AppContext } from "./ui/parts";
 import { talkTarget } from "./ui/talk-target";
 import { AudioTake } from "./views/view-audio";
 
@@ -117,5 +119,44 @@ test("the place in an open audio take is no unsaved text, at its start or later"
   Object.defineProperties(audio, { duration: { value: 90 }, currentTime: { value: 30, writable: true } });
   fireEvent(audio, new Event("timeupdate"));
   await waitFor(() => expect(place.value).toBe("30"));
+  expect(await reloadKeepingDrafts(store, null)).toBe("failed");
+});
+
+test("a new version of a Desk file holds the reload until the core answered", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const answer = openGate(), changed = vi.fn(), puts: unknown[] = [];
+  const store = new Store(new HttpSource("web", { fetch: async (url, init) => {
+    if (String(url) === "/api/lina/large-files") return Response.json({ pointer_threshold: 8 * 1024 * 1024 });
+    if (init?.method !== "PUT") return Response.json({ versions: [] });
+    puts.push(init.body);
+    await answer.promise;
+    return Response.json({ commit: "new" });
+  } }));
+  writeToken("token-a");
+  const blob = new Blob(["old"]), upload = new File(["new"], "take.bin");
+  render(<Ctx.Provider value={{ store } as unknown as AppContext}><DeskVersions repo="inbox" path="take.bin" file={{ ok: true, kind: "bytes", blob, size: blob.size, etag: '"old"' }} onChanged={changed} /></Ctx.Provider>);
+  fireEvent.change(screen.getByLabelText("새 버전 올리기"), { target: { files: [upload] } });
+  fireEvent.click(screen.getByRole("button", { name: W.save }));
+  await waitFor(() => expect(puts).toEqual([upload]));
+  expect(await reloadKeepingDrafts(store, "token-a")).toBe("busy");
+  answer.open();
+  await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+  expect(await reloadKeepingDrafts(store, "token-a")).toBe("failed");
+});
+
+test("access given from a view holds the reload until the core answered", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const answer = openGate(), source = new SyntheticSource(), allow = source.allowAccess;
+  const asked = vi.spyOn(source, "allowAccess").mockImplementation(async (...request) => { await answer.promise; return allow(...request); });
+  const { store } = await openApp("#/views/view_3f9a1c20b7de", { source });
+  const panel = await screen.findByTestId("view-sharing");
+  fireEvent.click(within(panel).getByText(VIEW_WORD.share));
+  await waitFor(() => expect(within(panel).getAllByTestId("share-now").some((now) => now.textContent === VIEW_WORD.unchecked)).toBe(false));
+  fireEvent.click(within(within(panel).getAllByTestId("share-file")[0]).getByRole("checkbox"));
+  fireEvent.click(within(panel).getByRole("button", { name: VIEW_WORD.allowRead }));
+  await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+  expect(await reloadKeepingDrafts(store, null)).toBe("busy");
+  await act(async () => answer.open());
+  await within(panel).findByTestId("share-summary");
   expect(await reloadKeepingDrafts(store, null)).toBe("failed");
 });
