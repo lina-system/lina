@@ -17,7 +17,7 @@ use std::time::Duration;
 use lina_core::artifacts;
 use lina_core::goals::contract::node_tools::{SHELL, Tool};
 use lina_core::goals::contract::run_after::{self, AfterFile};
-use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
+use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags, Timespec, Timestamps};
 use rustix::io::Errno;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::process::{ChildStdout, Command};
@@ -181,13 +181,30 @@ impl Dir {
         Ok(at::Dir::read_from(&self.0)?)
     }
 
-    pub fn open_child(&self, name: &str) -> io::Result<Self> {
-        Ok(Self(at::openat(&self.0, name, DIR_FLAGS, Mode::empty())?))
+    pub fn open_child(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
+        let fd = at::openat(&self.0, name.as_ref(), DIR_FLAGS, Mode::empty())?;
+        Ok(Self(fd))
     }
 
     pub fn open_file(&self, name: &str) -> io::Result<File> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         Ok(File::from(at::openat(&self.0, name, flags, Mode::empty())?))
+    }
+
+    pub fn stat(&self, name: &OsStr) -> io::Result<at::Stat> {
+        Ok(at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?)
+    }
+
+    /// Sets the modification time to `nanos` after the epoch.
+    pub fn set_modified(&self, name: impl AsRef<OsStr>, nanos: i64) -> io::Result<()> {
+        const SECOND: i64 = 1_000_000_000;
+        let time = |tv_sec, tv_nsec| Timespec { tv_sec, tv_nsec };
+        let times = Timestamps {
+            last_access: time(0, at::UTIME_OMIT),
+            last_modification: time(nanos.div_euclid(SECOND), nanos.rem_euclid(SECOND)),
+        };
+        let flags = AtFlags::SYMLINK_NOFOLLOW;
+        Ok(at::utimensat(&self.0, name.as_ref(), &times, flags)?)
     }
 
     /// The regular file `name` when that is its only name, so that what is written to it changes no other file.
@@ -1271,6 +1288,33 @@ impl Checkout {
         Ok(own)
     }
 
+    /// Records new file times in the index of the checkout `work`, so `git diff-index` and the like do not report
+    /// unchanged files.
+    pub async fn refresh_index(&self, work: &Dir, log: &File) -> Result<(), SetUp> {
+        let seal = sealed(&self.node, &work.path()?, &self.repo, log).await?;
+        let mut git = command(&seal);
+        git.args(["-c", "core.splitIndex=false", "--work-tree"])
+            .arg(work.path()?)
+            .args(["update-index", "-q", "--refresh"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hold(&mut git, &seal, work, log)?;
+        let spawned = git.spawn();
+        // A `.gitattributes` that is a pipe holds git for good, as in `follows`. The exit code only says whether the
+        // worker's own changes remain.
+        time::timeout(PUSH_LIMIT, wait_git_output(spawned))
+            .await
+            .map_err(io::Error::from)??;
+        // The index keeps the time git gave it (see `seal::copy_index`).
+        let mut index = File::open(seal.git_dir().join("index"))?;
+        let modified = index.metadata()?.modified()?;
+        work.at(".git")?.put("index", FILE, |copy| {
+            io::copy(&mut index, copy)?;
+            copy.set_modified(modified)
+        })?;
+        Ok(())
+    }
+
     /// Pushes the branch when it is ahead of origin, as the one commit `may` lets through (lina#600).
     pub async fn push(
         &self,
@@ -1654,7 +1698,8 @@ async fn heed_filters(seal: &Seal, log: &File) -> Result<Vec<(String, Option<Str
 
 /// Lets git write only into the work folder, its own folder and the log, and hands it the opened work folder. Git turns
 /// the folder's path into a name and goes there by that name, so a folder swapped just then could still lead it astray.
-/// Only the merge needs this. The fetch does not touch the work folder, and it may start a program that writes elsewhere.
+/// Only the merge and the refresh of the index need this. The fetch does not touch the work folder, and it may start a
+/// program that writes elsewhere.
 /// A machine without Landlock has no such limit, and neither has macOS.
 fn hold(git: &mut Command, seal: &Seal, work: &Dir, log: &File) -> io::Result<()> {
     let log = PathBuf::from(format!("/proc/self/fd/{}", log.as_raw_fd()));
@@ -2506,6 +2551,32 @@ exec "$REAL_GIT" "$@"
             let open = ["tasks", "files", "runs"].iter().any(|open| dir.starts_with(node.join(open)));
             assert!(dir.starts_with(&node) && !open, "the node ran git where a tool may write: {}", dir.display());
         }
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_index_keeps_the_time_git_gave_it() {
+        let temp = TempDir::new("refresh-time");
+        let origin = temp.path().join("origin");
+        write(&origin.join("a.md"), "one\n");
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["add", "a.md"]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let (file, index) = (folder.work.join("a.md"), folder.work.join(".git/index"));
+        let hours_ago = |hours: u64| std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+        let set = |path: &Path, time| File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+        // The index is up to date and newer than the file, so git has nothing to write.
+        set(&file, hours_ago(2));
+        git_at(&folder.work, &["update-index", "-q", "--refresh"]);
+        let then = hours_ago(1);
+        set(&index, then);
+        checkout.refresh_index(&folder.opened_work().unwrap(), &folder.log).await.unwrap();
+        assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), then, "the refreshed index has a new time");
     }
 
     #[test]
