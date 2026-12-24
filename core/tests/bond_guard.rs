@@ -507,7 +507,7 @@ async fn the_guard_is_told_the_held_lines_the_request_carried() {
     let db = support::database("bond_guard_held_lines");
     let own = owner(&db).await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
-    let (turn, _conv, _turn_id) = seed_turn(&own).await;
+    let (turn, _conv, turn_id) = seed_turn(&own).await;
     let at = ts("2026-12-21T00:00:00Z");
     turn_world_on(&own).await;
     set_judge_model(&own).await;
@@ -516,6 +516,7 @@ async fn the_guard_is_told_the_held_lines_the_request_carried() {
     let engine = ScriptedEngine::new("held-lines", &["Beta was good company.", "Good morning."]);
     run_live(store, gateway, &engine, &turn, at).await;
 
+    assert_eq!(stored_replies(&own, turn_id).await, ["Good morning."]);
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
     for (attempt, asked) in seen.iter().enumerate() {

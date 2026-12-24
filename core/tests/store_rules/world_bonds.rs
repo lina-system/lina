@@ -147,6 +147,29 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
         "found numeric columns: {numeric_cols:?}"
     );
 
+    // Whole numbers are references and the row's revision, nothing else.
+    let whole_numbers = q2::<String, String>(
+        &owner,
+        "SELECT table_name, column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'world'
+           AND table_name IN ('bonds', 'bond_events')
+           AND data_type IN ('integer', 'bigint')
+         ORDER BY 1, 2",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        whole_numbers,
+        [
+            ("bond_events", "message_id"),
+            ("bond_events", "taste_id"),
+            ("bonds", "mood_message_id"),
+            ("bonds", "revision"),
+        ]
+        .map(|(table, column)| (table.to_owned(), column.to_owned()))
+    );
+
     // 3. Direct lina_app DML on world.bonds, world.bond_events, and world.bond_kinds is refused.
     let alpha = agent(&db, "alpha").await;
     refused!(

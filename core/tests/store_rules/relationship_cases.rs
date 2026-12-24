@@ -726,10 +726,12 @@ async fn one_event_after_different_pasts_changes_the_reading_and_nothing_it_rest
     );
     println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
     let (mut cells, mut store_states, mut stances) = (0, 0, 0);
+    let mut events_felt_differently = 0;
     for ev in targets {
         let at = on(ev.day);
         let mut states_of_event = BTreeSet::new();
         let mut stances_of_event = BTreeSet::new();
+        let mut lived_first_hand = BTreeSet::new();
         for (past, kinds) in pasts {
             for access in accesses {
                 let id = format!("{}-{past:?}-{access:?}", ev.id);
@@ -792,6 +794,9 @@ async fn one_event_after_different_pasts_changes_the_reading_and_nothing_it_rest
 
                 let stance = experience_dependent_appraisal(ev, past, access, false).stance;
                 states_of_event.insert(say(felt(&after)));
+                if access == SourceAccess::FullWitness {
+                    lived_first_hand.insert(say(felt(&after)));
+                }
                 stances_of_event.insert(stance);
                 cells += 1;
                 println!(
@@ -806,8 +811,13 @@ async fn one_event_after_different_pasts_changes_the_reading_and_nothing_it_rest
             }
         }
         store_states += states_of_event.len();
+        events_felt_differently += usize::from(lived_first_hand.len() > 1);
         stances += stances_of_event.len();
     }
+    assert!(
+        events_felt_differently > 0,
+        "the same event left every agent in the same state, whatever it lived before"
+    );
     println!(
         "PASTS cells={cells} events={} fixed_directions={} store_states={store_states} exp_dep_stances={stances}",
         targets.len(),

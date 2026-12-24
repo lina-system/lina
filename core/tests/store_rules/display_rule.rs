@@ -9,7 +9,7 @@ use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{
     self, BondEventInput, BondState, CoverWay, DisplayReveal, DisplayRuleSource, EventKind,
-    MoodStrength, OWNER_PERSON_ID,
+    MoodPace, MoodStrength, OWNER_PERSON_ID,
 };
 use lina_mock_magpie::{Magpie, Reply};
 use serde_json::{Value, json};
@@ -134,6 +134,11 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
     assert!(warm_text.contains("Usually reveals much of a held feeling."));
     assert!(warm_text.contains("showing it directly") && !warm_text.contains("Slip pattern"));
     let (dry, warm) = (state(&store, &mina).await, state(&store, &noa).await);
+    assert_eq!(
+        dry.mood_pace,
+        MoodPace::Slow,
+        "the pace read from the persona"
+    );
     let (dry, warm) = (dry.display_rule.unwrap(), warm.display_rule.unwrap());
     assert_eq!(
         (dry.reveal, dry.source),
