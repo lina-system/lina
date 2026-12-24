@@ -181,8 +181,7 @@ impl Dir {
 
     /// Opens the file `name` twice: to write at its end, and to read and lock. Anything that is not the node's
     /// [`own`](Self::own) readable file, such as a link, is removed and the file begun anew.
-    pub fn log(&self, name: impl AsRef<OsStr>) -> io::Result<(File, File)> {
-        let name = name.as_ref();
+    pub fn log(&self, name: &str) -> io::Result<(File, File)> {
         let kept = match self.own(name) {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => None,
             kept => kept?,
