@@ -16,7 +16,7 @@ use super::{is_bare_acknowledgement, is_hangul};
 static YES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^(?:yes|yeah|yep|yup|네|예|응)\b\W*
-        (?:(?:i|we)\s+(?P<own>do|did|am|was|are|were|have|had)\b|(?:있어요?|있습니다|맞아요?|맞습니다)(?:\W|$))?
+        (?:(?:i|we)\s+(?P<own>do|did|am|was|are|were|have|had)\b|(?:(?P<there>있어요?|있습니다)|맞아요?|맞습니다)(?:\W|$))?
         (?P<rest>.*)$",
     )
     .unwrap()
@@ -24,8 +24,8 @@ static YES: LazyLock<Regex> = LazyLock::new(|| {
 static NO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^(?:no|nope|nah|아니|아니요|아니오|아뇨)\b\W*
-        (?:(?:(?:i|we)\s+(?P<own>do|did|was|are|were|have|had)(?:\s+not|n['’]t)|i(?:['’]m|\s+am)\s+not)\b
-            |(?:없어요?|없습니다|아니에요|아닙니다)(?:\W|$))?
+        (?:(?:i|we)(?:\s+|['’])(?P<own>do|did|am|m|was|are|were|have|had)(?:\s+not|n['’]t)\b
+            |(?:(?P<there>없어요?|없습니다)|아니에요|아닙니다)(?:\W|$))?
         (?P<rest>.*)$",
     )
     .unwrap()
@@ -250,7 +250,7 @@ static KOREAN_LEAD: LazyLock<Regex> =
 static ENGLISH_PERSON: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:the (?:person|user|owner)|[\p{L}-]+)$").unwrap());
 static NO_PERSON: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:nobody|none|nothing|everybody|everyone|somebody|someone|anybody|anyone|he|she|they|it)$").unwrap()
+    Regex::new(r"^(?:nobody|no-one|none|neither|nothing|everybody|everyone|somebody|someone|anybody|anyone|he|she|they|it)$").unwrap()
 });
 static KOREAN_PERSON: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:이 )?\p{L}+[은는] ").unwrap());
@@ -273,11 +273,18 @@ fn answered_question<'r>(text: &str, own_words: &str, reply: &'r str) -> Option<
     let question = closing_question(reply)?;
     let restated = if question.contains(is_hangul) {
         // Korean leaves the subject out, so a sentence before the question may say whom it is about.
-        let alone = !reply
-            .split(question)
-            .next()?
-            .contains(char::is_alphanumeric);
-        alone && restates_korean(text, question, affirmed)
+        let before = reply.rsplit_once(question)?.0;
+        // "있어요" and "없어요" answer in the present; an English "I did" fits no Korean question.
+        let as_asked = own.is_none_or(|own| {
+            own.starts_with(['있', '없'])
+                && text
+                    .trim_end()
+                    .trim_end_matches('.')
+                    .ends_with(["있다", "없다"])
+        });
+        !before.contains(char::is_alphanumeric)
+            && as_asked
+            && restates_korean(text, question, affirmed)
     } else {
         own.is_none_or(|own| answers_as_asked(own, question))
             && restates_english(text, question, affirmed)
@@ -285,16 +292,17 @@ fn answered_question<'r>(text: &str, own_words: &str, reply: &'r str) -> Option<
     restated.then_some(question)
 }
 
-/// The answer, and the verb the person gave with it ("did" in "Yes, I did").
+/// The answer, and the verb the person gave with it ("did" in "Yes, I did", "있어요" in "네, 있어요").
 fn bare_answer(own_words: &str) -> Option<(bool, Option<&str>)> {
     let own_words = own_words.trim();
     [(&YES, true), (&NO, false)]
         .into_iter()
         .find_map(|(pattern, affirmed)| {
             let found = pattern.captures(own_words)?;
-            THANKS
-                .is_match(&found["rest"])
-                .then(|| (affirmed, found.name("own").map(|own| own.as_str())))
+            THANKS.is_match(&found["rest"]).then(|| {
+                let own = found.name("own").or_else(|| found.name("there"));
+                (affirmed, own.map(|own| own.as_str()))
+            })
         })
 }
 
@@ -308,9 +316,10 @@ fn answers_as_asked(own: &str, question: &str) -> bool {
         && match own.to_lowercase().as_str() {
             "do" => asked_with == "do",
             "have" => matches!(asked_with.as_str(), "do" | "have"),
-            "am" | "are" => asked_with == "are",
+            "am" | "m" | "are" => asked_with == "are",
             "did" | "had" => asked_with == "did",
-            _ => asked_with == "were",
+            "was" | "were" => asked_with == "were",
+            _ => false,
         }
 }
 
@@ -697,6 +706,13 @@ mod tests {
                 "Rowan has been to her studio.",
             ),
             ("Do you have a dog?", "Yes.", "Nobody has a dog."),
+            ("Do you have a dog?", "Yes.", "No-one has a dog."),
+            ("Do you have a dog?", "Yes.", "Neither has a dog."),
+            (
+                "서울에 사세요. 어머니 말이에요. 서울에 사세요?",
+                "네.",
+                "주인은 서울에 산다.",
+            ),
         ] {
             if stated_words(text, own, reply).is_some() {
                 wrong.push(format!("not refused: {reply} / {own} / {text}"));
@@ -708,6 +724,28 @@ mod tests {
             ("Do you smoke?", "Yes, I did.", "Rowan smokes."),
             ("Do you have a dog?", "Yes, I had.", "Rowan has a dog."),
             ("Were you married?", "Yes, I am.", "Rowan was married."),
+            (
+                "Were you married?",
+                "No, I'm not.",
+                "Rowan was not married.",
+            ),
+            ("Were you married?", "네, 있어요.", "Rowan was married."),
+            (
+                "Is your sister married?",
+                "No, I am not.",
+                "Rowan's sister is not married.",
+            ),
+            (
+                "강아지 있으셨어요?",
+                "네, 있어요.",
+                "주인은 강아지가 있었다.",
+            ),
+            (
+                "강아지 있으셨어요?",
+                "아니요, 없어요.",
+                "주인은 강아지가 없었다.",
+            ),
+            ("담배 피우세요?", "Yes, I did.", "주인은 담배를 피운다."),
             (
                 "Do you have a dog?",
                 "No. Yes.",
