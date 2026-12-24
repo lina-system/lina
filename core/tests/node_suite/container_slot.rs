@@ -906,6 +906,7 @@ async fn container_slot_passes_amd_rocm_devices_and_env_while_preserving_nvidia(
 
 #[cfg(target_os = "linux")]
 mod real_linux_container {
+    use std::io::{self, Write as _};
     use std::process::Command;
 
     use lina_core::goals::Needs;
@@ -928,32 +929,55 @@ mod real_linux_container {
         None
     }
 
-    fn find_local_image(runtime: &Path) -> Option<String> {
-        let candidates: Vec<String> = std::env::var("LINA_SLOT_TEST_IMAGE")
-            .ok()
-            .into_iter()
-            .chain(
-                [
-                    "python:3.12-slim",
-                    "python:3.11-slim",
-                    "debian:bookworm-slim",
-                    "ubuntu:24.04",
-                    "alpine:3.20",
-                ]
-                .into_iter()
-                .map(str::to_owned),
-            )
-            .collect();
-        for image in candidates {
-            let ok = Command::new(runtime)
-                .args(["image", "inspect", &image])
+    /// The first local image that has every one of `programs`; only `LINA_SLOT_TEST_IMAGE` when that is set.
+    fn find_local_image(runtime: &Path, programs: &[&str]) -> Option<String> {
+        let candidates = match std::env::var("LINA_SLOT_TEST_IMAGE") {
+            Ok(named) => vec![named],
+            Err(_) => [
+                "python:3.12-slim",
+                "python:3.11-slim",
+                "debian:bookworm-slim",
+                "ubuntu:24.04",
+                "alpine:3.20",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        };
+        candidates.into_iter().find(|image| {
+            let local = Command::new(runtime)
+                .args(["image", "inspect", image])
                 .output()
                 .is_ok_and(|o| o.status.success());
-            if ok {
-                return Some(image);
+            local && has_programs(runtime, image, programs)
+        })
+    }
+
+    /// The container runtime and the image a test runs on. Without them the test says that it is skipped, on the real
+    /// standard error: the harness hides what a passing test prints. `LINA_SLOT_TEST_REQUIRE_REAL=1` fails it instead.
+    fn real_slot(test: &str, programs: &[&str]) -> Option<(PathBuf, String)> {
+        let found = find_real_runtime()
+            .ok_or_else(|| "no docker/podman daemon is available".to_owned())
+            .and_then(|runtime| {
+                let image = find_local_image(&runtime, programs).ok_or_else(|| {
+                    format!(
+                        "no local container image with {} is available",
+                        programs.join(" and ")
+                    )
+                })?;
+                Ok((runtime, image))
+            });
+        match found {
+            Ok(slot) => Some(slot),
+            Err(missing) => {
+                assert!(
+                    std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() != Ok("1"),
+                    "LINA_SLOT_TEST_REQUIRE_REAL=1 but {missing}"
+                );
+                let line = format!("skipped: {test}: {missing}\n");
+                io::stderr().write_all(line.as_bytes()).unwrap();
+                None
             }
         }
-        None
     }
 
     fn container_exists(runtime: &Path, name: &str) -> bool {
@@ -973,9 +997,10 @@ mod real_linux_container {
         arr[0].clone()
     }
 
-    fn has_python3_in_image(runtime: &Path, image: &str) -> bool {
+    fn has_programs(runtime: &Path, image: &str, programs: &[&str]) -> bool {
+        let find = format!("command -v {}", programs.join(" && command -v "));
         Command::new(runtime)
-            .args(["run", "--rm", image, "/bin/sh", "-c", "command -v python3"])
+            .args(["run", "--rm", image, "/bin/sh", "-c", &find])
             .output()
             .is_ok_and(|o| o.status.success())
     }
@@ -986,19 +1011,10 @@ mod real_linux_container {
     ///    reclaimed in one sweep after (a) normal exit, (b) stop, and (c) node SIGKILL.
     #[tokio::test]
     async fn real_linux_container_slot_enforces_limits_and_reclaims_all_exit_modes_in_one_sweep() {
-        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
-        let Some(runtime) = find_real_runtime() else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available");
-            }
-            eprintln!("skipping real Linux container test: no docker/podman daemon available");
-            return;
-        };
-        let Some(image) = find_local_image(&runtime) else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no local container image is available");
-            }
-            eprintln!("skipping real Linux container test: no local image available");
+        let Some((runtime, image)) = real_slot(
+            "real_linux_container_slot_enforces_limits_and_reclaims_all_exit_modes_in_one_sweep",
+            &["perl"],
+        ) else {
             return;
         };
         let rt_str = runtime.to_string_lossy().into_owned();
@@ -1144,22 +1160,10 @@ mod real_linux_container {
     /// container through `lina-node` while zero ports are opened on the host.
     #[tokio::test]
     async fn real_linux_container_slot_preview_serves_without_host_port() {
-        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
-        let Some(runtime) = find_real_runtime() else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available");
-            }
-            return;
-        };
-        let Some(image) =
-            find_local_image(&runtime).filter(|img| has_python3_in_image(&runtime, img))
-        else {
-            if require_real {
-                panic!(
-                    "LINA_SLOT_TEST_REQUIRE_REAL=1 but no local image with python3 is available"
-                );
-            }
-            eprintln!("skipping real Linux container preview test: no local image with python3");
+        let Some((runtime, image)) = real_slot(
+            "real_linux_container_slot_preview_serves_without_host_port",
+            &["perl", "python3"],
+        ) else {
             return;
         };
         let rt_str = runtime.to_string_lossy().into_owned();
@@ -1292,17 +1296,10 @@ mod real_linux_container {
     #[tokio::test]
     async fn real_linux_container_run_reads_its_answers_and_cannot_change_them_or_read_another_runs()
      {
-        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
-        let Some(runtime) = find_real_runtime() else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available");
-            }
-            return;
-        };
-        let Some(image) = find_local_image(&runtime) else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no local container image is available");
-            }
+        let Some((runtime, image)) = real_slot(
+            "real_linux_container_run_reads_its_answers_and_cannot_change_them_or_read_another_runs",
+            &["perl"],
+        ) else {
             return;
         };
         let rt_str = runtime.to_string_lossy().into_owned();
@@ -1374,27 +1371,15 @@ mod real_linux_container {
     /// an image, and still refuses an image whose declared volume no mount covers.
     #[test]
     fn real_image_volume_check_starts_an_image_without_volumes_and_refuses_an_uncovered_one() {
-        use std::io::Write as _;
         use std::process::Stdio;
         use std::time::Duration;
 
         use super::super::owner::{ContainerOp, ObjectSpec, Owner, OwnerError};
 
-        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
-        let Some(runtime) = find_real_runtime() else {
-            assert!(
-                !require_real,
-                "LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available"
-            );
-            eprintln!("skipping real Linux container test: no docker/podman daemon available");
-            return;
-        };
-        let Some(image) = find_local_image(&runtime) else {
-            assert!(
-                !require_real,
-                "LINA_SLOT_TEST_REQUIRE_REAL=1 but no local container image is available"
-            );
-            eprintln!("skipping real Linux container test: no local image available");
+        let Some((runtime, image)) = real_slot(
+            "real_image_volume_check_starts_an_image_without_volumes_and_refuses_an_uncovered_one",
+            &["true"],
+        ) else {
             return;
         };
         let scratch = Scratch::new("real_image_volumes");
