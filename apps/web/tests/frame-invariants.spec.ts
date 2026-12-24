@@ -15,8 +15,8 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
     }
     for (const [route, selector] of [
       ["todos", ".todo-section > .rows.group-card, .todo-agent"], ["me", ".me-controls, .me-screen .rows"],
-      ["settings", ".settings-index .rows"], ["settings/agents", ".settings-page .rows"],
-      ["nodes", ".nodes > .rows"], ["scenarios", ".scenario-catalog .empty"],
+      ["settings", ".settings-index .rows"], ["settings/agents", ".settings-body .is-titled, .settings-page .rows:not(.settings-body .is-titled > .rows)"],
+      ["nodes", ".nodes .rows"], ["scenarios", ".scenario-catalog .empty"],
       ["talk/ag-1/me", ".agent-work .rows"],
     ]) {
       await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
@@ -85,11 +85,12 @@ for (const width of [390, 768, 1440]) {
       } else await gotoSynthetic(page, `#/${route}`);
       const pane = (await page.locator(".phone-main, .list-pane").boundingBox())!;
       const layered = ["me", "settings", "scenarios"].includes(route);
-      const columnInset = layered ? Math.max(0, (pane.width - 850) / 2)
+      // Beside the settings menu the index is a 568px column with 24px at its sides, a 20px inset and a 32px mark, 14px before the words.
+      const beside = route === "settings" && width >= 900;
+      const columnInset = beside ? (pane.width - 568) / 2 : layered ? Math.max(0, (pane.width - 850) / 2)
         : route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
       for (const selector of selectors) {
-        const insideCard = layered && selector !== ".settings-head span";
-        const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
+        const edge = pane.x + columnInset + (beside ? 24 + 20 + (selector === ".settings-head span" ? 0 : 1 + 32 + 14) : 16 + (layered ? 16 : 0));
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
         if (route === "scenarios") {

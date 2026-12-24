@@ -15,7 +15,6 @@ const views = {
     'feed-compose': 'compose',
     'feed-share': 'feed/0',
     settings: 'settings',
-    'settings-models': 'settings/models',
     nodes: 'nodes',
     node: 'nodes/1',
     timeline: 'world/0',

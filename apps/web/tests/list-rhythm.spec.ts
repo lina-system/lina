@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { gotoSynthetic, settledAnimations } from "./helpers";
+import { gotoSynthetic, serveCore, settingsWarned, settledAnimations } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
@@ -25,24 +25,13 @@ test("both Me cards use one uninterrupted row rhythm and inset the mode selector
   expect(insets).toEqual([12, 12]);
 });
 
-test("model warnings have a distinct tint and keep the middle dot with its clause", async ({ page }) => {
-  await open(page, "settings", 390);
+test("the warnings of the settings read have a distinct tint", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await serveCore(page, settingsWarned);
+  await page.goto("/app/#/settings");
+  await expect(page.getByTestId("settings-warning")).toHaveCount(2);
   const plain = await page.locator(".settings-group .rows").first().evaluate(el => getComputedStyle(el).backgroundColor);
-  expect.soft(await page.getByTestId("settings-warnings").evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(plain);
-  const offsets = await page.getByTestId("settings-warning").evaluateAll(all => all.map(el => {
-    const range = document.createRange(), walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const index = node.textContent!.indexOf("·");
-      if (index < 0) continue;
-      range.setStart(node, index);
-      range.setEnd(node, index + 1);
-      return range.getBoundingClientRect().top - el.getBoundingClientRect().top;
-    }
-    return null;
-  }));
-  expect(offsets).toHaveLength(2);
-  expect(offsets[0]).toBeGreaterThan(15);
-  expect(offsets[0]).toEqual(offsets[1]);
+  expect(await page.getByTestId("settings-warnings").evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(plain);
 });
 
 test("at scroll end the final raised card clears the floating bar and its shadow", async ({ page }) => {
@@ -57,14 +46,27 @@ test("at scroll end the final raised card clears the floating bar and its shadow
   }
 });
 
-test("node headings and all rows share a card and an equal track, including live capacity", async ({ page }) => {
-  await open(page, "nodes", 390);
-  const rows = await page.getByTestId("node-row").evaluateAll(all => all.map(el => {
-    const card = el.closest(".group-card");
-    return { heading: !!card?.querySelector(".node-head"), height: el.getBoundingClientRect().height };
+for (const width of [390, 1440]) test(`every node stands once, in one card, with its state inside its row at ${width}`, async ({ page }) => {
+  await open(page, "nodes", width);
+  const cards = page.getByTestId("screen-nodes").locator(".group-card");
+  await expect(cards).toHaveCount(1);
+  await expect(cards.getByTestId("node-row")).toHaveCount(3);
+  const rows = await cards.getByTestId("node-row").evaluateAll(all => all.map(el => {
+    const row = el.getBoundingClientRect(), state = el.querySelector(".sub")!.getBoundingClientRect(), end = el.querySelector(".settings-pill, button, .disclosure")!.getBoundingClientRect();
+    return { left: el.querySelector(".title")!.getBoundingClientRect().left, tall: row.height >= 44, inside: state.bottom <= row.bottom && end.right <= row.right && end.bottom <= row.bottom, apart: state.right <= end.left };
   }));
-  expect(rows).toHaveLength(3);
-  expect(rows).toEqual(Array(3).fill({ heading: true, height: rows[0].height }));
+  expect(rows).toEqual(Array(3).fill({ left: rows[0].left, tall: true, inside: true, apart: true }));
+  const broken = await cards.locator(".sub").evaluateAll(all => all.flatMap(sub => sub.textContent!.split(" · ").filter(part => {
+    const walker = document.createTreeWalker(sub, NodeFilter.SHOW_TEXT), range = document.createRange();
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const at = text.textContent!.indexOf(part);
+      if (at < 0) continue;
+      range.setStart(text, at); range.setEnd(text, at + part.length);
+      return new Set([...range.getClientRects()].map(({ top }) => top)).size !== 1;
+    }
+    return true;
+  })));
+  expect(broken).toEqual([]);
 });
 
 test("the scenario empty state is a raised card", async ({ page }) => {

@@ -140,7 +140,7 @@ export const W = {
   renameRefused: { empty_title: "목표 이름이 비어 있음", unknown_item: "찾을 수 없는 목표", not_owner_device: "이 기기에서는 바꿀 수 없음" } as Readonly<Record<string, string>>,
   renameFailed: "이름을 바꾸지 못함 · 다시 시도", record: "기록", yesterday: "어제",
   pushRow: "알림 받기", pushAddToHome: "홈 화면에 추가 안 됨", pushUnsupported: "이 브라우저는 받을 수 없음", pushCoreOff: "코어에서 꺼짐",
-  pushBlocked: "브라우저에서 알림 차단됨", pushUnknown: "알림 설정을 읽지 못함", pushOnFailed: "켜지 못함", pushOffFailed: "끄지 못함",
+  pushBlocked: "알림 차단됨 · 기기나 브라우저 설정에서 허용 필요", pushUnknown: "알림 설정을 읽지 못함", pushOnFailed: "켜지 못함", pushOffFailed: "끄지 못함",
   notebook: "실험 노트", notebookEmpty: "기록 없음", notebookDenied: "실험 노트 접근 권한 없음", notebookFailed: "실험 노트를 읽지 못함",
   notebookCount: (count: number) => `${count}개`, verdict: { kept: "유지", dropped: "버림", open: "진행 중" }, openedAt: "작성", verdictAt: "갱신", expectedResult: "기대 결과",
   attempts: "시도", noAttempts: "시도 없음", changedSince: "재시도 이유", dropIdea: "버리기", reopenIdea: "다시 열기",
@@ -150,13 +150,13 @@ export const W = {
   doingNow: "지금 하는 일", resting: "쉬는 중", tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
   notifyAll: "모든 기기 알림",
   profile: "프로필", unread: (count: number) => `읽지 않음 ${count}`, theme: "화면 모드", themeLight: "라이트", themeDark: "다크",
-  settings: "설정", settingsUse: "사용 환경", settingsData: "모델과 데이터", settingsManage: "기기와 관리", advanced: "고급",
+  settings: "설정", settingsUse: "사용 환경", settingsData: "사용량과 연결", settingsManage: "기기와 관리", advanced: "고급",
   settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
-  more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값", ownModel: "자체 모델",
-  defaultRunner: "기본 모델", fallbackModel: "대체 모델", followDefault: "기본값 따름",
+  more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값",
+  defaultRunner: "기본 실행 도구", fallbackModel: "대체 모델",
   toolState: { passing: "정상", failing: "실패" } as Readonly<Record<string, string>>,
   failureWord: { no_start: "시작 안 됨", version: "버전 안 맞음", timeout: "시간 초과", no_token: "로그인 필요", sandbox: "샌드박스 오류", unknown: "알 수 없는 오류" } as Readonly<Record<string, string>>,
-  toolFailing: (name: string) => `${name} 실패`, signIn: "로그인", workModels: "작업 모델",
+  toolFailing: (name: string) => `${name} 실패`, signIn: "로그인", runner: "실행 도구",
   turnOn: "켜기", switchOn: "켜짐", switchOff: "꺼짐", turnedOn: "켬", turnedOff: "끔",
   model: "모델", effort: "생각 깊이",
   effortWord: { none: "없음", minimal: "최소", low: "낮음", medium: "보통", high: "높음", xhigh: "매우 높음", max: "최대" } satisfies Record<Effort, string>,
@@ -165,19 +165,19 @@ export const W = {
   edit: "편집", ruleAdd: "규칙 추가", ruleLabel: "라벨", ruleSize: "크기", anySize: "모두", add: "추가", up: "위로", delete: "삭제",
   remove: (what: string) => `${what} 삭제`, moveUp: (what: string) => `${what} 위로`,
   machine: "기기", workMachines: "일하는 컴퓨터", fileMachines: "파일 보관", myDevices: "내 기기",
-  assignment: "작업 배정", takesWork: "새 작업 받기", tools: "도구", nodeLoad: "작업 / 한도", nodeAssigned: "배정", nodeState: "상태",
+  assignment: "작업 배정", takesWork: "새 작업 받기", tools: "도구", nodeLoad: "작업 / 한도", nodeAssigned: "배정",
   nodePressure: { ok: "사용 가능", backpressure: "배정 대기", drain: "배정 중단" }, nodeDisk: "디스크 공간 확인 필요",
   nodes: "노드", nodeJoin: "노드 추가", nodeName: "노드 이름", nodeInvite: "코드 받기", nodeWaiting: "참여 대기", nodeJoined: "참여함",
   nodeValid: (time: string) => `${time} 동안 유효`, toolFailed: (tool: string, why: string) => `${tool} ${why}`,
-  osWord: { linux: "리눅스", macos: "macOS" } as Readonly<Record<string, string>>, cpuCount: (n: number) => `프로세서 ${n}개`, memoryGb: (n: number) => `메모리 ${n} GB`, gpuCount: (n: number) => `GPU ${n}개`,
+  osWord: { linux: "리눅스", macos: "macOS" } as Readonly<Record<string, string>>, cpuWord: "프로세서", memoryWord: "메모리", gpuWord: "GPU", cpuCount: (n: number) => `프로세서 ${n}개`, memoryGb: (n: number) => `메모리 ${n} GB`, gpuCount: (n: number) => `GPU ${n}개`,
   errNodeName: "이름이 올바르지 않음", errNodeExists: "이미 참여한 이름", errNoKeeper: "맡을 에이전트 없음",
   nodesEmpty: "노드 없음", nodeKeeper: "맡은 에이전트", nodeToken: "토큰", renew: "교체", takeOut: "제거", nodeRenew: "토큰 교체", nodeRemove: "노드 제거", errNameTaken: "이미 있는 이름", errNoAgent: "없는 에이전트",
   connected: "연결됨", statusOnly: "상태만 보기", concurrency: "동시 작업",
   fewer: (what: string) => `${what} 줄이기`, moreOf: (what: string) => `${what} 늘리기`,
-  repoWork: "저장소 작업", fastMachine: "빠른 머신", models: "모델",
-  quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.round(left)}%`, reset].filter(Boolean).join(SEP),
+  repoWork: "저장소 작업", fastMachine: "빠른 머신",
+  quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.max(1, Math.round(left))}%`, reset].filter(Boolean).join(SEP),
   usedUp: "다 씀", quotaUnknown: "확인 못 함",
-  modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`, asOf: (time: string) => `${time} 기준`, noAccount: "계정 없음",
+  modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`,
   history: "기록", changes: "바꾼 기록",
   byKind: { app: "앱", cli: "CLI", outside: "바깥 편집", rollback: "되돌리기" } as Readonly<Record<string, string>>,
   noChange: "바뀐 것 없음", added: (what: string) => `${what} 추가`, rule: (name: string) => `${name} 규칙`,
@@ -251,7 +251,7 @@ export const REPORT_WORD = {
 export const PUSH_LINE = { ask: "결정 필요", reply: W.reply, blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
 export const PUSH_RECOMMEND = "추천";
 export const KIND_TITLE = { code: "코드 작업", docs: "문서 작업", research: "조사", device: "기기 작업" } as const;
-export const SERVICE_NAME: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "ChatGPT", google: "Gemini", xai: "Grok" };
+export const SERVICE_NAME: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "ChatGPT", OpenAI: "ChatGPT", google: "Gemini", xai: "Grok" };
 export const serviceName = (service: string) => wordIn(SERVICE_NAME, service) ?? service;
 
 export const SOURCE_WORD: Readonly<Record<string, string>> = {
