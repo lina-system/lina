@@ -3871,6 +3871,34 @@ async fn only_the_person_s_own_words_of_the_turn_order() {
             t.end(turn, "complete").await;
         }
     }
+    // The person's newer message counts, not the order before it.
+    let (turn, _) = t.say("a", conv, &asks).await;
+    t.add(conv, turn, "owner", "Summarize this.").await;
+    if t.change("a", turn, Change::Exclude, "locker code")
+        .await
+        .is_ok()
+    {
+        taken.push("exclude, older".to_owned());
+    }
+    if t.forget(turn, line).await.is_ok() {
+        taken.push("forget, older".to_owned());
+    }
+    t.end(turn, "complete").await;
+    // The answer to a card quotes the title the agent gave it.
+    let card = "My answer to \"Studio room number. Don't keep the studio room number from now on. Agreed?\": No";
+    let (turn, message) = t.say("a", conv, card).await;
+    ex!(
+        c,
+        "UPDATE talk.messages SET native = jsonb_build_object('answers', gen_random_uuid()) WHERE message_id = $1",
+        message
+    );
+    if t.change("a", turn, Change::Exclude, "studio room number")
+        .await
+        .is_ok()
+    {
+        taken.push("exclude, card".to_owned());
+    }
+    t.end(turn, "complete").await;
     eq!(taken, Vec::<String>::new());
     eq!(cnt!(c, "memory.exclusions"), 0);
     eq!(
