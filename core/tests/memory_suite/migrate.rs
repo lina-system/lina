@@ -2320,6 +2320,26 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
     ] };
 }
 
+#[tokio::test]
+async fn a_goal_that_ended_before_the_seen_mark_counts_as_seen() {
+    let (store, c) = store_below(&number_of("_goal_seen.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        SELECT ('00000000-0000-0000-0000-00000000000' || n)::uuid, 'alpha', 'goal', 'Prompt' FROM generate_series(1, 3) AS n;
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state, state_at)
+        SELECT conversation_id, 'alpha', conversation_id, right(conversation_id::text, 1), 'Go.',
+            (ARRAY['done', 'stopped', 'open'])[right(conversation_id::text, 1)::int], '2026-01-01T00:00:00Z' FROM talk.conversations;
+    -- The run of the stopped goal was rejected after the stop.
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+        SELECT goal_id, goal_id, 1, 'Task', 'ok', 'other', 'b' FROM goals.goals WHERE state = 'stopped';
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by, state_at)
+        SELECT task_id, task_id, 1, 'b', 'plan', 'rejected', 'core', '2026-01-02T00:00:00Z' FROM goals.tasks;" };
+    store.migrate("lina");
+    let seen: Vec<(String, Option<String>, i32)> = rows! { c,
+    "SELECT state, (seen_at AT TIME ZONE 'UTC')::date::text, cardinality(seen_runs) FROM goals.goals ORDER BY title" => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { seen, [("done", Some("2026-01-01"), 0), ("stopped", Some("2026-01-02"), 1), ("open", None, 0)].map(|(s, at, runs)| (s.to_owned(), at.map(str::to_owned), runs)) };
+}
+
 /// The tables of `channels` with the rows that point at them, by the name each table has before the move from `memory`.
 const CHANNEL_TABLES: [(&str, &str); 5] = [
     ("memory.channel_accounts", "channels.accounts"),

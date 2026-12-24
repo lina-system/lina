@@ -175,6 +175,37 @@ A goal item (`GET /goals/items`, `core/src/goals/read.rs`) keeps its own `since`
 - **`tasks_verified`.** The tasks whose run the core proved, each once. A task its agent only accepted, and a task whose proof waits for a recheck after a correction of the method or target, are not counted until the core proves it again.
 - **`flag`.** Null unless something is wrong; the first that holds of `limit` (an open `limit:<goal>` to-do), `stopped` (the goal stopped, or a planned task's last run was rejected or cancelled while no to-do of it is open and the drive does not take it up again), `stuck`, `overdue` (the goal's due day, or that of an open to-do of it, is before the person's own date: the date in the time zone of their LINA agent, UTC when none is set, as the to-do hold rule reads it; the owner's item routes set it, since the store's session date is not the person's) and `check_left` (a planned task's last run is `unverified`). A done goal has none. Time without news never sets it: a run that goes on for hours without a change leaves it null.
 
+## The board
+
+`GET /goals/board` (`core/src/goals/board.rs`, lina#384) is what waits on the person, what is under way and what ended, across all agents. It is read from the record each time and stores nothing. The core decides the groups and their order, so every client shows the same list. An item is in one group at most.
+
+| Group | What is in it | Order |
+| --- | --- | --- |
+| `needs_me` | Each to-do on the person that an agent opened, and each goal that waits for the person (below). | Earliest due date first, then those without one, longest waiting first. |
+| `working` | Each goal with a run queued, running or checking. The row names one run: a running one before a checking one before a queued one, then the newest. | When the goal was opened. |
+| `done` | Each goal that was done in the last 7 days and was not opened since. A failed or stopped goal is never here. | Newest end first. |
+| `own` | The person's own open to-dos. | Earliest due date first, then those without one, oldest first. |
+
+A goal waits for the person when nothing else moves it on and no question of its own is before them. A question still held back hides nothing; once it is shown, it is listed in place of its goal.
+
+- It stopped at a [limit](#goal-sessions-and-the-driver-loop), or it stopped and the last run of a planned task was rejected, was left unverified or was lost with its node, or its agent stopped it with nothing failed and no run is under way. Opening the goal takes it off the board. A run that was in its check at the stop can fail later: that failure is news, so the goal is listed again. It waits from its stop or its newest failure, whichever is later.
+- It is open, no run is under way, the last run of a planned task failed, and a request linked to it is `blocked` in `goals.request_ledger`. The driver starts nothing more on such a goal by itself. It stays on the board until the block clears, whether or not it is opened.
+
+Any other failed run in an open goal is not listed, since the goal's agent takes it up first. A part handed to another agent reports to its parent goal, so it is in neither `needs_me` nor `done`. A goal the person ended is not in `done`, and one that stopped because they cancelled its standalone run is in no group. A question that went ahead on its recommendation is on nobody.
+
+`failure.line` says why the goal waits and is never empty. The first of these that applies is shown:
+
+1. A run lost with its node reads as lost.
+2. A run whose result says `blocked` gives the reason in that result (`stands`).
+3. A rejected run gives its recorded `failure_kind` in the core's words.
+4. An unverified run gives what the core found wrong with its proof, if a proof is why.
+5. The goal's line, and for a goal its agent stopped with nothing failed the reason given for the stop when it has no line.
+6. The recorded failure of the run, or the limit the goal stopped at, in the core's words.
+
+The progress line of a failed run and a success it claims are never shown as the reason.
+
+`POST /goals/items/{id}/seen` records that the person opened a goal that is done or stopped. `goals.goals.seen_at` holds the time of the news they saw: the later of `state_at` and the newest failure. An older `seen_at` belongs to earlier news, so a goal that was resumed and ended again is listed again. `seen_runs` holds the failed runs they saw. A failed run that is not in it is news even when its time is older, because a failure carries the time its transaction began. `failure` names such a run first. The mark changes neither `changed_at` nor `wake_tries`, and a second one writes nothing. On an open goal it writes nothing either: any write there gives the goal a new handoff scope and would cancel a handoff in progress.
+
 ## How the watcher checks area decisions
 
 When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages. The `area_page` tool writes these owner lines verbatim from the person's message and logs a matching `memory.corrections` row ([pages.md](pages.md#shared-refinements-and-protected-text)).

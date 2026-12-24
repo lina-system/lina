@@ -37,6 +37,7 @@ mod answers;
 mod artifact;
 pub mod assign;
 pub(crate) mod attempts;
+mod board;
 pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
@@ -246,6 +247,7 @@ pub use artifact::{
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
+pub use board::{Board, board};
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use dated_checks::{
     CheckDirection, CheckOrigin, CheckOutcome, DatedCheck, NewDatedCheck, ParsedCheck,
@@ -266,7 +268,7 @@ pub use goal::{
     decision_add_id, goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done,
     goal_done_and_verified, goal_done_by_person, goal_done_rechecked, goal_expect, goal_folders,
     goal_follow, goal_known, goal_open, goal_pause, goal_rename, goal_rename_by_person,
-    goal_resume, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
+    goal_resume, goal_seen, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
     goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
