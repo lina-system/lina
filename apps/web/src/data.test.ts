@@ -905,3 +905,21 @@ describe("pictures and references of the write field", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+test("a refresh reads an ensured item by id when neither item list holds it", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  source.read = (async (name, id) => {
+    const result = await read(name, id);
+    if (name !== "items" || result.kind !== "data") return result;
+    const list = result.data as { items: { id: string }[] };
+    return { ...result, data: { ...list, items: list.items.filter((row) => row.id !== "T2") } };
+  }) as typeof source.read;
+  const store = new Store(source);
+  await store.refresh();
+  store.ensure([["item", "T2"]]);
+  await vi.waitFor(() => expect(store.status("item", "T2")).toBe("ok"));
+  expect(store.listed().some((row) => row.id === "T2")).toBe(false);
+  await new SyntheticSource({ scene: source.scene }).answer("T2", { text: "다른 기기에서 한 답" });
+  await store.refresh();
+  expect(store.get("item", "T2")?.state).toBe("done");
+});

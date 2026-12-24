@@ -21,7 +21,7 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
   await expect(page.getByTestId("menu")).toHaveCount(0);
   await expect(page.getByTestId("tab-bar")).toHaveCount(0);
   await expect(page.getByTestId("nav-settings")).toHaveCount(0);
-  await expect(page.getByTestId("dnd-toggle")).toHaveCount(0);
+  await expect(page.getByTestId("notification-switch")).toHaveCount(0);
   await expect(page.locator("[data-testid^=nav-agent-], [data-testid^=nav-talk-]")).toHaveCount(0);
   await expect(page.getByTestId("todo-quick-add")).toBeVisible();
   if (phone) {
