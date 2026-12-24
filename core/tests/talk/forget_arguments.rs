@@ -710,6 +710,96 @@ async fn a_forget_while_the_engine_runs_its_own_tool_reaches_the_next_request() 
     has! { &pair(next, "call_wait").1; "waited" };
 }
 
+/// A line of the person's card, which every system prompt carries.
+async fn on_the_card(db: &Database, words: &str) {
+    db_batch(db, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ('person:owner', '*', 'person', 'owner', '', 'owner')").await;
+    db_exec(db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'person:owner', '2026-11-20', 'agent', $1)", &[&words]).await;
+}
+
+/// No stored result quotes the line, so only the system prompt can still send it. A goal may not run bash, so it waits
+/// on an open.
+#[tokio::test]
+async fn a_forget_while_a_goal_waits_on_a_tool_leaves_its_system_prompt() {
+    const CARD_LINE: &str = "Rowan reviews on Mondays.";
+    let (db, _, _) = start_agents("talk_forget_args_goal_card", &["alpha", "beta"], vec![]);
+    let own = owner(&db).await;
+    on_the_card(&db, CARD_LINE).await;
+    let dock = dock(&db).await;
+    let kind = |r: &Request| match tool_names(&r.body).contains(&"plan") {
+        true => "goal",
+        false => "app",
+    };
+    let open = json!({"title": "Check shed", "purpose": "Tidy", "direction": "Look", "expected": "Shed checked.", "how": "proceed"});
+    let m = Magpie::keyed(
+        kind,
+        rs! {
+            ("app", call1("call_goal", "goal_open", open)), ("app", says("Opened.")),
+            ("goal", rcall!("call_dock", open {"ref": &dock})), ("goal", says("Checked.")),
+        },
+    );
+    let core = Core::start(&db, &m);
+    done(&post(&core, "beta", "Open the goal.").await);
+    let goal: String = db_one(&db, "SELECT goal_id::text FROM goals.goals").await;
+    let route = format!("{}/goals/items/{goal}/talk", api(&core));
+
+    own.batch_execute(HOLD_DOCK).await.unwrap();
+    let turn = async {
+        let sent = client().post(route).header("x-lina-token", TOKEN).json(&typed("Check the dock."));
+        sent.send().await.unwrap().text().await.unwrap()
+    };
+    let forgotten = async {
+        open_waits(&db).await;
+        forget_as(&owner(&db).await, "alpha", LINE, CARD_LINE).await;
+        own.batch_execute("COMMIT").await.unwrap();
+    };
+    let (body, ()) = tokio::join!(turn, forgotten);
+    has! { &body; "event: run.completed" };
+
+    let sent: Vec<_> = m.requests().into_iter().filter(|r| kind(r) == "goal").collect();
+    has! { &sent[0].body.to_string(); CARD_LINE };
+    let next = sent.last().unwrap();
+    has! { &pair(next, "call_dock").1; "Birch oars" };
+    lacks! { &next.body.to_string(); CARD_LINE };
+}
+
+#[tokio::test]
+async fn a_forget_while_the_engine_runs_its_own_tool_leaves_the_system_prompt() {
+    const CARD_LINE: &str = "Rowan reviews on Mondays.";
+    let db = alpha_db("talk_forget_args_card");
+    on_the_card(&db, CARD_LINE).await;
+    let (m, core) = run(&db, rs! { waiting_bash(), says("Checked.") });
+    let frames = say_during_bash(&core, "Wait for it.", async {
+        forget_as(&owner(&db).await, "alpha", LINE, CARD_LINE).await;
+    })
+    .await;
+    done(&frames);
+    has! { &m.requests()[0].body.to_string(); CARD_LINE };
+    let next = m.requests().pop().unwrap();
+    has! { &pair(&next, "call_wait").1; "waited" };
+    lacks! { &next.body.to_string(); CARD_LINE };
+}
+
+/// The forgotten line is in nothing the turn sends, so its engine goes on, and with it what the engine left running.
+#[tokio::test]
+async fn an_unrelated_forget_leaves_a_turns_background_command_running() {
+    let db = alpha_db("talk_forget_args_unrelated");
+    dock(&db).await;
+    let serve = r#"mkfifo "$TMPDIR/ask" "$TMPDIR/answer"; nohup sh -c 'cat "$TMPDIR/ask" && echo alive > "$TMPDIR/answer"' > /dev/null 2>&1 &"#;
+    let ask = r#"timeout 10 sh -c 'echo hello > "$TMPDIR/ask"; cat "$TMPDIR/answer"'"#;
+    let (m, core) = run(
+        &db,
+        rs! { bash("call_serve", serve), waiting_bash(), bash("call_ask", ask), says("Checked.") },
+    );
+    let frames = say_during_bash(&core, "Serve, wait, then ask.", async {
+        forget_as(&owner(&db).await, "alpha", LINE, "Birch oars hang by the dock.").await;
+    })
+    .await;
+    done(&frames);
+    let next = m.requests().pop().unwrap();
+    has! { &pair(&next, "call_wait").1; "waited" };
+    has! { &pair(&next, "call_ask").1; "alive" };
+}
+
 /// The request after a call of the engine's own tools waits for the core. It goes out however the calls of a batch end.
 #[tokio::test]
 async fn every_end_of_an_engine_tool_call_lets_the_next_request_go() {
