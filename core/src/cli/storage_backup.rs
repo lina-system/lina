@@ -16,8 +16,8 @@ use crate::{Error, area_repos, owner_client, owner_config, parse_pairs};
 
 /// DB dumps and brain bundles are pruned after 30 days to enforce forgetting regardless of `--keep`.
 const FORGET_DAYS: i64 = 30;
-/// Ends the name of a day's earlier backup while the new one takes its place.
-const REPLACED: &str = ".old";
+/// Ends the name of a day's earlier backup while the new one takes its place. No folder a person names ends like this.
+const REPLACED: &str = ".lina-replaced";
 
 pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     let (mut url, mut keep, mut container) = (None, FORGET_DAYS, None);
@@ -66,12 +66,33 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     bundle(url, forge::INBOX, &partial, true).await?;
     bundle(url, forge::BRAIN, &partial, false).await?;
 
+    // The new backup is on the disk before the earlier one goes, so a power loss cannot take both.
+    for file in fs::read_dir(&partial)? {
+        fs::File::open(file?.path())?.sync_all()?;
+    }
+    sync_folder(&fs::File::open(&partial)?)?;
     let day = folder.join(today.to_string());
     let old = folder.join(format!("{today}{REPLACED}"));
     absent_is_removed(fs::rename(&day, &old))?;
     fs::rename(&partial, &day)?;
+    sync_folder(&lock)?;
     absent_is_removed(fs::remove_dir_all(&old))?;
     Ok(prune(folder, today, keep)?)
+}
+
+fn sync_folder(folder: &fs::File) -> io::Result<()> {
+    match folder.sync_all() {
+        // Some network filesystems cannot sync a folder.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        synced => synced,
+    }
 }
 
 /// A run stopped while it replaced a day's folder: the earlier backup goes back unless the new one took its place.

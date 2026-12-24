@@ -286,19 +286,50 @@ async fn a_day_whose_replacement_was_cut_off_gets_its_earlier_backup_back() {
     let backups = tmp_dir("storage_backup_cut_off_folder");
     let (before, day) = ((today() - Days::new(1)).to_string(), today().to_string());
     for (name, holds) in [
-        (format!("{before}.old"), "earlier"),
-        (format!("{day}.old"), "earlier"),
+        (format!("{before}.lina-replaced"), "earlier"),
+        (format!("{day}.lina-replaced"), "earlier"),
         (day.clone(), "newer"),
+        // A copy the person keeps is not the command's.
+        (format!("{day}.old"), "the person's"),
     ] {
         fs::create_dir(backups.join(&name)).unwrap();
         fs::write(backups.join(name).join("db.dump"), holds).unwrap();
     }
     // Even a run that then fails leaves both days with a complete backup.
     cli_err(&backup(&db, &backups, &backups.join("nowhere"), &[]));
-    eq! { names(&backups), [before.clone(), day.clone(), format!("{day}.partial")] };
+    eq! { names(&backups), [before.clone(), day.clone(), format!("{day}.old"), format!("{day}.partial")] };
     let dump = |day: &str| fs::read_to_string(backups.join(day).join("db.dump")).unwrap();
     eq! { dump(&before), "earlier" };
     eq! { dump(&day), "newer" };
+    eq! { dump(&format!("{day}.old")), "the person's" };
+}
+
+#[tokio::test]
+async fn the_new_backup_is_in_place_before_the_earlier_one_is_deleted() {
+    let db = support::database("storage_backup_replace_order");
+    open_album(&db).await;
+    let (forge, backups) = (
+        tmp_dir("storage_backup_replace_order_forge"),
+        tmp_dir("storage_backup_replace_order_folder"),
+    );
+    repo(&forge, "album");
+    repo(&forge, "inbox");
+    let day = today().to_string();
+    // The earlier backup holds a folder that cannot be emptied, so its deletion stops half way.
+    let locked = backups.join(&day).join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(locked.join("file"), "earlier").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let _ = backup(&db, &backups, &forge, &[]);
+    for name in [day.clone(), format!("{day}.lina-replaced")] {
+        let locked = backups.join(name).join("locked");
+        if locked.exists() {
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    eq! { names(&backups.join(&day)), ["album.bundle", "db.dump", "inbox.bundle"] };
+    cli_ok(&backup(&db, &backups, &forge, &[]));
+    eq! { names(&backups), [day] };
 }
 
 #[tokio::test]
