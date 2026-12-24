@@ -7,6 +7,8 @@ import { App } from "./app";
 import { BACKOFF_MAX_MS, LIVE_SETTLE_MS } from "../../client/src/data/live";
 import type { ReadResult, Source } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
+import { runnerName, runnerTable } from "../../client/src/model/settings";
+import { currentSettings } from "./data/synthetic-settings";
 import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { FAKE_TIMERS, setWide } from "./test/helpers";
@@ -14,7 +16,7 @@ import { APP_VERSION } from "./version";
 import { BANNED_WORDS } from "../../client/src/words";
 
 const SCREENS = ["#/", "#/goals/G2", "#/goals/G4", "#/items/T2", "#/items/T3", "#/talk", "#/talk/ag-1"] as const;
-const SETTINGS_SCREENS = ["#/settings", ...["alerts", "agents", "agent/ag-1", "models", "default-runner", "fallback", "usage", "connections", "devices", "history", "advanced", "runner/claude", "runner/codex", "runner/codex/model"].map((page) => `#/settings/${page}`)];
+const SETTINGS_SCREENS = ["#/settings", ...["alerts", "agents", "agent/ag-1", "default-runner", "accounts", "usage", "connections", "devices", "history", "advanced", "runner/claude", "runner/codex", "runner/codex/effort"].map((page) => `#/settings/${page}`)];
 const REPLY = AGENT_REPLY_DELTAS.join("");
 
 afterEach(() => {
@@ -127,7 +129,7 @@ function screenText(root: Element): string {
 
 const STATE_LINE = new RegExp(`^(?:(?:${["결정 필요", "승인 필요", "다른 일 대기", "대기열", "머신 없음", "검증 중", "검증 안 됨"].join("|")}|(?:${["예정", "진행 중", "대기", "중단됨", "완료"].join("|")})(?: · (?:${["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락", "결정 필요", "승인 필요", "다른 일 대기"].join("|")}))?)(?: · [가-힣 ]+)*(?: · 지남)?|지남)$`);
 const LATIN_WORDS = ["LINA", "CPU", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
-const ALLOWED_LATIN = ["LINA", "CPU", "CLI", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
+const ALLOWED_LATIN = ["LINA", "CPU", "GPU", "GB", "CLI", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
 const DENIED = [/\d+\s*(?:분|시간|일)째/, /끝남|끝난 것|작업 마침|소식이 끊김|오래됨|검토 반려/, /설정 r\d+/, /\bOCX\b/, /\b(?:omo|claude|codex|dsh|quick|docs)\b/, /\b(?:machine|files|laptop|phone)-[a-z]\b/, /\b(?:owner|local)\b/, /(?:^|\n)카드(?: · |\n|$)/, /(?:^|\n| )나 확인 필요/];
 
 describe.each([["1280", true], ["390", false]])("at %s", (_width, wide) => {
@@ -156,11 +158,14 @@ describe("in the default scene", () => {
   const routes = [...SCREENS, "#/goals/G5", ...SETTINGS_SCREENS, `#/settings/device/${encodeURIComponent(device)}`];
   const latinData = new Set([...scene.agents.agents.map((a) => a.name), ...scene.settings.models.map((m) => m.id), "UTC", ...Object.values(rev?.worker?.runners ?? {}).flatMap((r) => [r.model ?? "", r.fallback_model ?? ""].map((v) => v.split("/").at(-1)?.split(":")[0] ?? ""))].flatMap((n) => n.match(/[A-Za-z]{2,}/g) ?? []));
 
+  // Settings name a runner by its tool, or by its key where the tool is unknown. Any other internal name still fails.
+  const settings = currentSettings(scene.settings), tools = runnerTable(settings).map(([key]) => runnerName(key, settings)).sort((a, b) => b.length - a.length);
+
   test.each(routes.flatMap((r) => [[r, true] as const, [r, false] as const]))("%s (wide %s) reads only table words and no internal name", async (hash, wide) => {
     const view = await open(hash, { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000) }) });
     if (hash.startsWith("#/settings")) await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page], [data-testid=device-page]")).not.toBeNull());
     await waitFor(() => expect(view.container.textContent).not.toContain("불러오는 중"));
-    const text = screenText(view.container);
+    const shown = screenText(view.container), text = hash.startsWith("#/settings") ? tools.reduce((rest, tool) => rest.replaceAll(tool, ""), shown) : shown;
     expect(text, "an address with no screen").not.toContain("찾을 수 없음");
     expect(DENIED.filter((p) => p.test(text)).map((p) => `${p} → ${text.match(p)?.[0]}`)).toEqual([]);
     expect(BANNED_WORDS.filter((w) => text.includes(w))).toEqual([]);
@@ -357,7 +362,7 @@ describe("agent talk", () => {
       expect(root.querySelectorAll("[data-testid=talk-stopped], .count.is-stopped-count")).toHaveLength(0);
       expect(root.querySelector("[data-testid=talk-name-line]")?.textContent).not.toMatch(/진행 중 \d|중단됨 \d/);
       const name = root.querySelector("[data-testid=talk-name-line] .one-line")?.textContent;
-      expect([root.querySelector("a")?.getAttribute("aria-label"), root.querySelector("[data-testid=talk-wait]")?.getAttribute("aria-hidden")]).toEqual([group ? `${name} 대화` : name, "true"]);
+      expect([root.querySelector("a")?.getAttribute("aria-label"), root.querySelectorAll("[data-testid=talk-running], [data-testid=talk-wait]").length]).toEqual([group ? `${name} 대화` : name, 1]);
       return name;
     };
     const w = await open("#/talk", { wide: true });

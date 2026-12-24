@@ -3,6 +3,7 @@ use std::time::Duration;
 use lina_core::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy, handoff};
 use lina_core::intake::{self, DeliveryState, IntakeConfig, IntakeRequest, Route, Source};
 use lina_core::model::Magpie;
+use lina_core::permissions::floor::{Code, POST_PUBLISH};
 use lina_core::store::{AgentId, Store};
 use lina_mock_magpie::{Magpie as MockMagpie, Part, Reply};
 use serde_json::json;
@@ -243,6 +244,7 @@ async fn every_receiving_place_decision_is_recorded_with_provenance_and_routing_
         model: Some("mock-intake".into()),
         ..IntakeConfig::default()
     };
+    measure(&db, Source::Agent, "mock-intake", Against::Win).await;
 
     // 1. new_goal -> filed, no beta main turn
     let new_goal = intake::receive_with_model(
@@ -914,7 +916,13 @@ async fn agent_message_never_resolves_approval() {
             )
             .await?
             .unwrap();
-            goals::todo_approval(tx, t1, &json!({"target": "transfer"})).await?;
+            goals::todo_approval(
+                tx,
+                t1,
+                Code::listed("payment"),
+                &json!({"target": "transfer"}),
+            )
+            .await?;
 
             let t2 = goals::todo_open(
                 tx,
@@ -936,7 +944,7 @@ async fn agent_message_never_resolves_approval() {
             )
             .await?
             .unwrap();
-            goals::todo_approval(tx, t2, &json!({"target": "publish"})).await?;
+            goals::todo_approval(tx, t2, POST_PUBLISH, &json!({"target": "publish"})).await?;
             Ok((t1.0, t2.0))
         })
         .await

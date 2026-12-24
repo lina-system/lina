@@ -4,6 +4,9 @@
 //! `Engine contract` job runs them, with `LINA_AGENT_RUNTIME` set to the binary.
 
 use lina_mock_magpie as magpie;
+#[allow(dead_code, reason = "each suite uses the calls it needs")]
+#[path = "support/passkey.rs"]
+mod passkey;
 mod server;
 mod support;
 

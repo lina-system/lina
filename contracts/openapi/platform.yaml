@@ -67,6 +67,36 @@ paths:
         '401': {$ref: '#/components/responses/ErrorResponse'}
         '403': {$ref: '#/components/responses/ErrorResponse'}
         '500': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/left-out:
+    get:
+      operationId: listLeftOutRooms
+      description: The rooms of a messenger the owner left out, as the core stores them. A room id that the mask changes is given masked. LINA Helper asks before it reads KakaoTalk. Without an answer it reads and sends nothing.
+      parameters: [{name: channel, in: query, required: true, schema: {type: string, minLength: 1}}]
+      responses:
+        '200':
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {type: object, additionalProperties: false, required: [rooms], properties: {rooms: {type: array, items: {type: object, additionalProperties: false, required: [account, room], properties: {account: {type: string}, room: {type: string}}}}}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+    post:
+      operationId: findLeftOutRooms
+      description: Which of the named rooms of a messenger the owner left out, each exactly as it was given and in the order asked. The core masks stored room ids, so it also finds a room whose id the mask changes. Ids that the mask turns into the same text count as one room. A room the core does not know is not left out. The account does not count, so `mail`, whose rooms belong to an account, is refused. LINA Helper asks before it reads Messages and before it sends each batch. Without an answer it reads and sends nothing. The body is at most 64 KiB. No refusal names a room.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [channel, rooms], properties: {channel: {type: string, minLength: 1}, rooms: {type: array, minItems: 1, maxItems: 500, items: {type: string}}}}}}
+      responses:
+        '200':
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {type: object, additionalProperties: false, required: [rooms], properties: {rooms: {type: array, items: {type: string}}}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '413': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /channels/intake:
     post:
       operationId: ingestChannelPass
@@ -83,6 +113,40 @@ paths:
         '403': {$ref: '#/components/responses/ErrorResponse'}
         '409': {$ref: '#/components/responses/ErrorResponse'}
         '500': {$ref: '#/components/responses/ErrorResponse'}
+  /machines:
+    get:
+      operationId: getMachines
+      description: Every machine of the installation. entry is what a person declared. node and report are what the machine reported, are read-only and are not part of an edit.
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/RosterView'}}}}, '304': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+    put:
+      operationId: replaceMachines
+      description: Only the owner's device can replace the list. base is the revision the edit was made on, and an older one returns 409 stale. An invalid list returns 422 invalid_roster with the path of each offending field, such as machines[1].roles[0]. A list that changes nothing adds no revision.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [base, reason, machines], properties: {base: {$ref: '#/components/schemas/RosterRev'}, reason: {type: string, minLength: 1}, machines: {type: array, items: {$ref: '#/components/schemas/MachineEntry'}}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterDocument'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /machines/history:
+    get:
+      operationId: getMachinesHistory
+      parameters: [{name: limit, in: query, schema: {type: integer, default: 20, minimum: 1, maximum: 500}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterHistory'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /machines/history/{rev}:
+    get:
+      operationId: getMachinesRevision
+      parameters: [{name: rev, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterDocument'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/CoreRefused'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /machines/undo:
+    post:
+      operationId: undoMachines
+      description: Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest, and adds none when nothing would change. A node invited or joined since keeps an entry, the one of the restored revision or, when that was retired, the newest one. A removed one stays retired unless it is a user computer, and a renamed one gets its old name back. When another entry has that name now, it returns 422 invalid_roster.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [base, reason], properties: {base: {$ref: '#/components/schemas/RosterRev'}, reason: {type: string, minLength: 1}, restore: {$ref: '#/components/schemas/RosterRev'}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterDocument'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /machines/reports/{name}:
+    put:
+      operationId: reportMachine
+      description: The helper on a user computer reports for that computer only. The report changes the shown status. It makes no node, takes no work and adds no revision.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [ok, line], properties: {ok: {type: boolean}, line: {type: string, maxLength: 500}}}}}}
+      responses: {'204': {description: Recorded}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /nodes:
     get:
       operationId: getDevices
@@ -91,9 +155,9 @@ paths:
   /nodes/invites:
     post:
       operationId: inviteNode
-      description: Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists.
-      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}}}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      description: Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. The invite creates or reuses the machine's roster entry. Without roles, a new entry's role is assumed until the owner or the node's first report settles it. Roles that do not stack with the roster return 422 invalid_roster.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}, roles: {type: array, minItems: 1, items: {$ref: '#/components/schemas/MachineRole'}}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /nodes/{name}:
     patch:
       operationId: updateNode
@@ -243,21 +307,27 @@ paths:
         '422': {$ref: '#/components/responses/InvalidSettings'}
         '428': {$ref: '#/components/responses/PreconditionRequired'}
         '500': {$ref: '#/components/responses/StoreError'}
+  /settings/approvals/passkey:
+    put:
+      operationId: putPasskeyApprovals
+      description: 'An owner device turns the passkey check on approvals on or off. Turning it on, and turning it off while it is on, needs passkey, which signed a challenge with purpose switch: 403 passkey_required without it, 403 passkey_invalid when it does not hold. Either also needs a core started with --passkey-origin (409 no_passkey_origin), and turning it on needs a registered passkey (409 no_passkey). PATCH /settings and a rollback do not change this setting.'
+      parameters: [{$ref: '#/components/parameters/IfMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PasskeyApprovals'}}}}
+      responses:
+        '200': {$ref: '#/components/responses/Written'}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '412': {$ref: '#/components/responses/Stale'}
+        '422': {$ref: '#/components/responses/InvalidSettings'}
+        '428': {$ref: '#/components/responses/PreconditionRequired'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /settings/route:
     post:
       operationId: routeWorkSettings
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RouteRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RouteView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
-  /settings/dnd:
-    get:
-      operationId: getDnd
-      description: Read the single do-not-disturb state that every notification delivery follows.
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
-    put:
-      operationId: putDnd
-      description: Update the single do-not-disturb state and append one settings event on change.
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DndState'}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/InvalidSettings'}, '500': {$ref: '#/components/responses/StoreError'}}
   /outgoing/released:
     get:
       operationId: listReleasedOutgoing
@@ -295,12 +365,12 @@ paths:
   /outgoing/badge:
     get:
       operationId: getOutgoingBadge
-      description: Count open now-class outgoing notifications excluding reach_out.
+      description: Count the open now items for the app icon, excluding reach_out. A question, an approval or a hand-over counts until it is answered, withdrawn or closed, whether or not it was opened; any other item counts until it is seen.
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/OutgoingBadge'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /outgoing/seen:
     post:
       operationId: markOutgoingSeen
-      description: Drop unsent pending or held outgoing rows for an item the person opened.
+      description: Drop the unsent outgoing notifications of an item the person opened and withdraw its sent ones. An open now item still counts in /outgoing/badge until it is answered.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SeenRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SeenResult'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /push/key:
@@ -452,6 +522,78 @@ components:
         gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, vendor: {type: string, enum: [nvidia, amd, apple]}, busy: {type: boolean}}}}
         provenAt: {type: integer, nullable: true, description: 'Unix seconds of the last passing probe. A failed or timed-out probe sets it to null.'}
         osOnly: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
+        refused: {type: string, description: 'Why the node gets no new work because of the version it last joined or polled with, and which side to upgrade. A node one release behind the core still joins, polls and finishes its runs; any other version named here is refused. Absent when the node has the release of the core, and after a core restart until the node asks again.'}
+    RosterRev: {type: string, pattern: '^r[0-9]+$'}
+    MachineRole: {type: string, enum: [main_core, user_computer, gpu_server, linux_build_server, mac_build_machine]}
+    MachineEntry:
+      type: object
+      additionalProperties: false
+      required: [name, roles]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 64}
+        roles: {type: array, minItems: 1, description: 'One machine at most holds main_core. user_computer combines only with main_core. mac_build_machine combines with neither linux_build_server nor gpu_server.', items: {$ref: '#/components/schemas/MachineRole'}}
+        roles_assumed: {type: boolean, description: Nobody chose the roles yet. The first report of the machine's node settles them.}
+        lifecycle: {type: string, enum: [preparing, conformed, joined, draining, retired], default: preparing}
+        add_ons: {type: array, items: {$ref: '#/components/schemas/MachineAddOn'}}
+        identity:
+          type: object
+          additionalProperties: false
+          properties: {network_name: {type: string}, address: {type: string}, tags: {type: array, items: {type: string}}, host_key: {type: string, description: The public host key.}, gateway_key_name: {type: string, description: 'The name of the key, never the key.'}}
+        exceptions: {type: array, items: {type: object, additionalProperties: false, required: [item, reason, date], properties: {item: {type: string}, reason: {type: string}, date: {type: string, format: date}}}}
+        data: {type: array, items: {type: object, additionalProperties: false, required: [id, kind], properties: {id: {type: string}, kind: {type: string, enum: [original, rebuildable]}}}}
+        proofs:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [capability, level]
+            description: proven needs check and date. partial needs step.
+            properties: {capability: {type: string}, level: {type: string, enum: [declared, partial, proven]}, check: {type: string}, date: {type: string, format: date}, step: {type: string}}
+        read_by: {type: string, description: The machine whose node reports a read-only check of this one.}
+    MachineAddOn:
+      oneOf:
+        - {type: object, additionalProperties: false, required: [kind, reason, date, drains], properties: {kind: {type: string, enum: [owner_window]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}, drains: {type: string, enum: [gpus, node]}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date, name], properties: {kind: {type: string, enum: [attachable_accelerator]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}, name: {type: string}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date, name, reservation], properties: {kind: {type: string, enum: [extra_service]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}, name: {type: string}, reservation: {type: object, additionalProperties: false, required: [memory_mib, cpus], properties: {memory_mib: {type: integer, minimum: 0}, cpus: {type: integer, minimum: 0}}}, key_name: {type: string, description: 'The name of the scoped key, never the key.'}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date], properties: {kind: {type: string, enum: [unsteady_link]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}}}
+    RosterRevision:
+      type: object
+      additionalProperties: false
+      required: [rev, by, reason, base, changes]
+      properties:
+        rev: {$ref: '#/components/schemas/RosterRev'}
+        at: {type: number}
+        by: {type: object, description: 'Who made the edit: an owner device (app), the command line (cli), a node, the core or the upgrade (migration).'}
+        reason: {type: string}
+        base: {$ref: '#/components/schemas/RosterRev'}
+        changes: {type: array, items: {$ref: '#/components/schemas/Change'}}
+        restores: {$ref: '#/components/schemas/RosterRev'}
+    RosterDocument: {type: object, additionalProperties: false, required: [version, at, revision, machines], properties: {version: {type: integer, enum: [1]}, at: {type: number}, revision: {$ref: '#/components/schemas/RosterRevision'}, machines: {type: array, items: {$ref: '#/components/schemas/MachineEntry'}}}}
+    RosterHistory: {type: object, additionalProperties: false, required: [version, at, revisions], properties: {version: {type: integer, enum: [1]}, at: {type: number}, revisions: {type: array, items: {$ref: '#/components/schemas/RosterRevision'}}}}
+    RosterView:
+      type: object
+      additionalProperties: false
+      required: [version, at, revision, machines]
+      properties:
+        version: {type: integer, enum: [1]}
+        at: {type: number}
+        revision: {$ref: '#/components/schemas/RosterRevision'}
+        machines:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [entry, node, report]
+            properties:
+              entry: {$ref: '#/components/schemas/MachineEntry'}
+              node: {nullable: true, oneOf: [{$ref: '#/components/schemas/RecordNode'}, {enum: [null]}]}
+              report:
+                type: object
+                nullable: true
+                additionalProperties: false
+                description: The last report of a machine without a node, kept until the server restarts.
+                required: [ok, line, via, from, at]
+                properties: {ok: {type: boolean}, line: {type: string}, via: {type: string, enum: [helper, check]}, from: {type: string}, at: {type: number}}
     NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
     NodeUpdate:
       oneOf:
@@ -495,7 +637,7 @@ components:
           required: [result, reason, elapsed_ms]
           properties:
             result: {type: string, enum: [failed]}
-            reason: {type: string, description: 'missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout.'}
+            reason: {type: string, description: 'missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup, check_network or timeout.'}
             elapsed_ms: {type: integer, minimum: 0}
         - type: object
           additionalProperties: false
@@ -630,7 +772,7 @@ components:
     AgentUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [agent], properties: {agent: {type: string}}}]}
     PurposeUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [purpose], properties: {purpose: {type: string, enum: [turn, goal_turn, summary, extraction, promotion, consolidation, person, sentence, subagent, comparison, index, search, probe, worker, judge]}}}]}
     UsageSums:
-      description: Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls those tokens leave out. `unmeasured` calls answered with no token count; `failed` calls did not answer. The tokens are the whole spend only when both are zero.
+      description: Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls whose tokens may be missing. `unmeasured` calls answered with no token count; `failed` calls did not answer in full, and the sums hold only the tokens the gateway still gave for them. The tokens are the whole spend only when both are zero.
       type: object
       required: [today, week, month, unmeasured, failed]
       properties: {today: {type: integer, minimum: 0}, week: {type: integer, minimum: 0}, month: {type: integer, minimum: 0}, unmeasured: {$ref: '#/components/schemas/UsageCounts'}, failed: {$ref: '#/components/schemas/UsageCounts'}}
@@ -671,7 +813,18 @@ components:
     ValidationError: {type: object, additionalProperties: false, required: [detail, errors], properties: {detail: {type: string}, errors: {type: array, items: {$ref: '#/components/schemas/PathError'}}}}
     PathError: {type: object, additionalProperties: false, required: [path, message], properties: {path: {type: string}, message: {type: string}}}
     SettingsSourceError: {type: object, additionalProperties: false, required: [source, message], properties: {source: {type: string}, message: {type: string}}}
-    By: {type: object, nullable: true, additionalProperties: false, required: [kind, principal, device], properties: {kind: {type: string, enum: [cli, app, outside, rollback]}, principal: {type: string}, device: {type: string}}}
+    PasskeyAssertion:
+      type: object
+      description: 'What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature.'
+      additionalProperties: false
+      required: [credential_id, authenticator_data, client_data, signature]
+      properties:
+        credential_id: {type: string}
+        authenticator_data: {type: string}
+        client_data: {type: string}
+        signature: {type: string}
+    PasskeyApprovals: {type: object, additionalProperties: false, required: ['on'], properties: {'on': {type: boolean}, passkey: {$ref: '#/components/schemas/PasskeyAssertion'}}}
+    By: {type: object, nullable: true, additionalProperties: false, required: [kind, principal, device], properties: {kind: {type: string, enum: [cli, app, outside, rollback]}, principal: {type: string}, device: {type: string}, ordered_at: {type: string, format: date-time, description: 'Only on a change ordered in chat: when the core received the order, or saved its last edit. The change itself can be later.'}}}
     Change: {type: object, additionalProperties: false, required: [path, from, to], properties: {path: {type: string}, from: {nullable: true}, to: {nullable: true}}}
     Revision: {type: object, additionalProperties: false, required: [id, at, by, base], properties: {id: {type: string}, at: {type: number, nullable: true}, by: {$ref: '#/components/schemas/By'}, base: {type: string, nullable: true}}}
     AuditLine: {type: object, additionalProperties: false, required: [rev, at, by, base, changes], properties: {rev: {type: string}, at: {type: number}, by: {$ref: '#/components/schemas/By'}, base: {type: string}, changes: {type: array, items: {$ref: '#/components/schemas/Change'}}, rollback_of: {type: string}}}
@@ -738,6 +891,12 @@ components:
           properties:
             goal: {$ref: '#/components/schemas/ModelChoice'}
             subagent: {$ref: '#/components/schemas/SubagentModels'}
+        approvals:
+          type: object
+          description: Use PUT /settings/approvals/passkey to change this entry.
+          additionalProperties: false
+          properties:
+            passkey: {type: boolean, default: false, description: An approval also needs a registered passkey.}
         cache_break_alert:
           type: object
           description: One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set.
@@ -764,7 +923,6 @@ components:
           type: object
           description: Per-person day-start hours (0-23), keyed by person id. One person's hour does not change another's day.
           additionalProperties: {type: integer, minimum: 0, maximum: 23}
-        dnd: {$ref: '#/components/schemas/DndState'}
         notifications:
           type: object
           additionalProperties: false
@@ -941,13 +1099,14 @@ components:
       type: object
       additionalProperties: false
       required: [v, type, tag, kind, target, at, title, body, navigate]
-      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, navigate: {type: string, pattern: '^#/'}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 1}}
+      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, navigate: {type: string, pattern: '^#/'}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 0}}
       # `worded`: the title is the core's words for an approval (lina#323), shown as written. `recommend`: a question's
       # recommended option, shown under the title. `navigate` (lina#33): the app's address of what the push is about,
       # relative to the app's scope, which the device resolves into the absolute address it opens: `#/talk/<agent>?card=<id>`
       # for a to-do's or a goal's card in its agent's chat, `#/talk/<agent>/reports/<id>` for a report, and
-      # `#/todos?at=first`, the first row of what waits on the person, for a push with no item of its own.
-    CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
+      # `#/todos?at=first`, the first row of what waits on the person, for a push with no item of its own. `badge`, on a
+      # show and a close alike: the number for the app icon, zero for none.
+    CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}, badge: {type: integer, minimum: 0}}}
     ChannelCoverage:
       type: object
       additionalProperties: false
@@ -1074,29 +1233,6 @@ components:
         status: {type: string, enum: [failed]}
         code: {type: string}
     ChannelIntakeResult: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOkResult'}, {$ref: '#/components/schemas/ChannelIntakeFailedResult'}]}
-    DndState:
-      type: object
-      additionalProperties: false
-      properties:
-        enabled: {type: boolean}
-        until: {type: string, format: date-time, nullable: true}
-        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
-        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
-        zone: {type: string, nullable: true}
-        override_until_next_window: {type: string, format: date-time, nullable: true}
-    DndStatus:
-      type: object
-      additionalProperties: false
-      required: [active, enabled]
-      properties:
-        active: {type: boolean}
-        enabled: {type: boolean}
-        until: {type: string, format: date-time}
-        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
-        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
-        zone: {type: string}
-        override_until_next_window: {type: string, format: date-time}
-        ends_at: {type: string, format: date-time}
     OutgoingAttention:
       type: object
       additionalProperties: false
@@ -1125,7 +1261,7 @@ components:
         deliver_after_rfc3339: {type: string, format: date-time}
         sent_at_rfc3339: {type: string, format: date-time}
         once_key: {type: string, nullable: true}
-        delivery_kind: {type: string, enum: [single, dnd_summary, later_digest]}
+        delivery_kind: {type: string, enum: [single, later_digest]}
         delivery_tag: {type: string, nullable: true}
     ReleasedOutgoingView:
       type: object

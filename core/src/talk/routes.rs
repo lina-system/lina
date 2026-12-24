@@ -24,6 +24,7 @@ use crate::events::{Revocation, wait_revoked};
 use crate::goals;
 use crate::intake::{self, IntakeRequest, Route, Source};
 use crate::large_files::{Bucket, For, UsingGuard};
+use crate::panics;
 use crate::serve::gate::Device;
 use crate::serve::large_files::{self, Ask, check_or_upload, store_for};
 use crate::serve::talk::{MAX_BODY_BYTES, push};
@@ -214,8 +215,8 @@ async fn item_talk(
     let item_str = item.to_string();
     let _ = app
         .shared(async |tx| {
-            crate::outgoing::drop_for_item(tx, "todo", &item_str).await?;
-            crate::outgoing::drop_for_item(tx, "goal", &item_str).await?;
+            crate::outgoing::seen_for_items(tx, "todo", &[&item_str]).await?;
+            crate::outgoing::seen_for_items(tx, "goal", &[&item_str]).await?;
             Ok(())
         })
         .await;
@@ -322,6 +323,8 @@ async fn said(
     }
     // Before the input is taken, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
+    // Before anything the message can wait for: intake, the queue's lock, a running turn.
+    let received_at = app.shared(talk::queries::database_now).await?;
 
     enum FastPath {
         Duplicate(Uuid),
@@ -400,6 +403,7 @@ async fn said(
             let (mut input, pin) = Input::take(client, request.parts, &scope, &app.large_files)
                 .await
                 .map_err(refusal)?;
+            input.received_at = Some(received_at);
             input.owner_device = device.is_some();
             if let Some(selection) = request.goal_source {
                 input.source = Some(selection.pin(app, &agent).await?);
@@ -547,7 +551,7 @@ async fn enqueue(
     stops: broadcast::Receiver<AgentId>,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
     let app = Arc::clone(app);
-    tokio::spawn(async move {
+    panics::spawn("message admission", async move {
         let _pin = pin;
         let mut waiting = app.waiting.lock().await;
         let conversation = conversation(&app, &agent, &target).await?;

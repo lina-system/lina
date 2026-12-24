@@ -23,7 +23,7 @@ struct ScreenshotArguments {
 enum ScreenshotAction {
     static func make(outbox: Outbox, apps: AppLookup, probe: @escaping @Sendable () -> [String: JSONValue]) -> Action {
         Action(timeout: 15, slots: .capture) { context in
-            try ActionArguments.grant("screen_recording", probe: probe)
+            try ActionArguments.grants(for: "screenshot", probe: probe)
             let args = try ScreenshotArguments(context)
             if case .window(let id) = args.target { try apps.check(window: id) }
             try outbox.cleanup()

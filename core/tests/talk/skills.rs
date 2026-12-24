@@ -375,3 +375,34 @@ async fn a_model_writes_no_skill_of_the_home_or_of_its_agent() {
     assert_eq!(fs::read_to_string(&there).unwrap(), owners);
     assert!(!shared.exists() && !own.exists());
 }
+
+#[tokio::test]
+async fn a_session_note_replaces_the_description_and_a_long_line_is_cut() {
+    let (_db, m, core) = start_alpha("talk_skills_session_note", rs! { says("One.") });
+    let long = "a".repeat(101);
+    for (name, front) in [
+        (
+            "typed-code",
+            "description: Conventions for typed code.\nsession-note: \"Before editing typed code. (타입 코드 작성)\"".to_owned(),
+        ),
+        ("fits", format!("description: {}", &long[1..])),
+        ("long", format!("description: {long}")),
+    ] {
+        write_skill(
+            &core.home.join("skills").join(name),
+            &format!("name: {name}\n{front}"),
+            "# Steps\n",
+        );
+    }
+    say(&core, "Hello.").await;
+    let told = skill_notes(&requests(&m)[0]);
+    let lines: Vec<&str> = told[0].lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(
+        lines,
+        [
+            format!("- fits: {}", &long[1..]),
+            format!("- long: {}...", &long[..97]),
+            "- typed-code: Before editing typed code. (타입 코드 작성)".to_owned(),
+        ]
+    );
+}

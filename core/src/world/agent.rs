@@ -8,6 +8,27 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 const KNOWN: &str =
     "SELECT EXISTS (SELECT FROM world.agents WHERE agent_id = $1 AND deleted_at IS NULL)";
 
+/// The time zone of `agent` from a transaction of any scope: row-level security hides the agent's row from a shared one.
+pub(crate) async fn timezone(
+    tx: &Transaction<'_>,
+    agent: &str,
+) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT world.agent_timezone($1)";
+    Ok(tx.query_one(sql, &[&agent]).await?.get(0))
+}
+
+const TURN_ZONE: &str = concat!(
+    "SELECT ",
+    crate::world::read::turn_zone!(),
+    " FROM world.agents WHERE agent_id = $1"
+);
+
+/// The zone a turn of `agent` is told the time in, so what the person says in it is kept under the day it was told.
+pub(crate) async fn turn_zone(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
+    Ok(tx.query_one(TURN_ZONE, &[&agent.as_str()]).await?.get(0))
+}
+
+/// `timezone` here is the agent's own setting, which a turn follows only while the person has none saved.
 pub(crate) async fn settings_view(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -84,7 +105,7 @@ impl Levels {
             .map(Vec::as_slice)
     }
 
-    fn unlisted(&self, model: &str) -> bool {
+    pub(super) fn unlisted(&self, model: &str) -> bool {
         self.listed.as_ref().is_some_and(|ids| !ids.contains(model))
     }
 }

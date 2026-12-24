@@ -1,7 +1,12 @@
+mod answers;
+mod senses;
+
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Value, json};
+
+pub(crate) use answers::stated_words;
 
 use crate::store::{StoreError, Transaction};
 
@@ -135,7 +140,7 @@ const KOREAN_PARTICLES: &[&str] = &[
     "은", "는", "이", "가", "을", "를", "에", "의", "도", "만", "와", "과", "로",
 ];
 
-pub(crate) fn is_bare_acknowledgement(words: &str) -> bool {
+fn is_bare_acknowledgement(words: &str) -> bool {
     let parts: Vec<String> = words
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
@@ -165,10 +170,22 @@ pub(crate) fn borrowed_from_context(text: &str, own_words: &str, context: &[&str
     if context_tokens.is_empty() {
         return false;
     }
-    let own_tokens = content_tokens(own_words);
+    let mut own = content_tokens(own_words);
+    own.extend(paraphrase_tokens(text, own_words));
+    borrowed(text, &context_tokens, &own)
+}
+
+fn paraphrase_tokens(text: &str, own_words: &str) -> Vec<String> {
+    senses::paraphrased(text, own_words)
+        .into_iter()
+        .flat_map(content_tokens)
+        .collect()
+}
+
+/// True when a word of `text` is in `context` and not in `own`.
+fn borrowed(text: &str, context: &[String], own: &[String]) -> bool {
     content_tokens(text).iter().any(|token| {
-        context_tokens.iter().any(|c| same_word(token, c))
-            && !own_tokens.iter().any(|o| same_word(token, o))
+        context.iter().any(|c| same_word(token, c)) && !own.iter().any(|o| same_word(token, o))
     })
 }
 
@@ -184,17 +201,18 @@ pub(crate) fn borrowed_from_replies(text: &str, messages: &[(&str, &str)]) -> bo
     }
     let mut allowed: Vec<String> = messages
         .iter()
-        .flat_map(|(own, _)| content_tokens(own))
+        .flat_map(|(own, _)| {
+            let mut words = content_tokens(own);
+            words.extend(paraphrase_tokens(text, own));
+            words
+        })
         .collect();
     for (own, reply) in messages {
         if !reply.is_empty() {
             allowed.extend(referent_tokens(reply, own));
         }
     }
-    content_tokens(text).iter().any(|token| {
-        context_tokens.iter().any(|c| same_word(token, c))
-            && !allowed.iter().any(|o| same_word(token, o))
-    })
+    borrowed(text, &context_tokens, &allowed)
 }
 
 fn referent_tokens(reply: &str, own_words: &str) -> Vec<String> {
@@ -305,14 +323,14 @@ pub(crate) fn ground(
     outside: &[&str],
     prev_reply: Option<&str>,
 ) -> Option<Value> {
-    if is_bare_acknowledgement(own_words) {
+    let Some(own_words) = stated_words(text, own_words, prev_reply.unwrap_or_default()) else {
         return Some(json!({
             "status": "refused",
             "reason": "acknowledgement",
-            "error": "A bare acknowledgement states no fact of the person's to keep."
+            "error": "A bare acknowledgement states no fact of the person's to keep. A yes to your direct question about a plain fact of the person's life keeps that whole question as a statement, in its own words and tense, and nothing more."
         }));
-    }
-    if !outside.is_empty() && borrowed_from_context(text, own_words, outside) {
+    };
+    if !outside.is_empty() && borrowed_from_context(text, &own_words, outside) {
         return Some(json!({
             "status": "refused",
             "reason": "forwarded",
@@ -321,7 +339,7 @@ pub(crate) fn ground(
     }
     if let Some(reply) = prev_reply
         && !reply.is_empty()
-        && borrowed_from_replies(text, &[(own_words, reply)])
+        && borrowed_from_replies(text, &[(&*own_words, reply)])
     {
         return Some(json!({
             "status": "refused",
@@ -650,6 +668,491 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                     .and_then(|v| v["reason"].as_str().map(str::to_owned)),
                 Some("suggestion".to_owned()),
                 "{unagreed}"
+            );
+        }
+    }
+    #[test]
+    fn a_paraphrase_changes_no_tense_denial_or_meaning() {
+        let mut taken = Vec::new();
+        for (text, own, outside) in [
+            (
+                "주인은 파리에 살아요.",
+                "저는 파리에 살지 않아요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "주인은 파리에 살아요.",
+                "저는 파리에 살았어요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "주인은 노트북을 샀다.",
+                "노트북을 구매하지 않았어요.",
+                "앤은 카메라를 샀다.",
+            ),
+            (
+                "주인은 노트북을 샀다.",
+                "노트북을 구매하고 싶어요.",
+                "앤은 카메라를 샀다.",
+            ),
+            (
+                "The person bought a car.",
+                "I didn't buy a car.",
+                "Ann bought a boat.",
+            ),
+            (
+                "The person bought a car.",
+                "I want to buy a car.",
+                "Ann bought a boat.",
+            ),
+            (
+                "The person lives in Paris.",
+                "I lived in Paris.",
+                "Ann lives in Lyon.",
+            ),
+            (
+                "The person moved to Paris.",
+                "I am moving to Paris.",
+                "Ann moved to Lyon.",
+            ),
+            (
+                "The person lives in Paris.",
+                "No, I lived in Paris years ago.",
+                "Do you live in Paris?",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "저는 파리에서 와인을 삽니다.",
+                "앤은 리옹에 거주해요.",
+            ),
+            (
+                "The person resides in Paris.",
+                "I have a Paris poster in my living room.",
+                "Ann resides in Lyon.",
+            ),
+            (
+                "The person works in Paris.",
+                "I employed a nanny in Paris.",
+                "Ann works in Lyon.",
+            ),
+            (
+                "The person finished Dune.",
+                "I own the complete Dune set.",
+                "Ann finished Emma.",
+            ),
+            (
+                "주인은 마라톤을 완료했다.",
+                "마라톤 영화 끝내줬어요.",
+                "앤은 마라톤을 완료했다.",
+            ),
+            (
+                "The person relocated to Paris.",
+                "The film about Paris was moving.",
+                "Ann relocated to Lyon.",
+            ),
+            (
+                "주인은 자전거를 고쳤다.",
+                "수리남에서 자전거를 봤어요.",
+                "앤은 시계를 고쳤다.",
+            ),
+            (
+                "The person rents a flat in Paris.",
+                "I lease my flat in Paris to students.",
+                "Ann rents a flat in Lyon.",
+            ),
+            (
+                "The person's mother is a physician.",
+                "My mother is a doctor of law.",
+                "Ann is a physician.",
+            ),
+            (
+                "The person collects movies.",
+                "I collect camera film.",
+                "Ann collects movies.",
+            ),
+            (
+                "The person's brother has a large house.",
+                "My big brother has a house.",
+                "Ann has a large house.",
+            ),
+            (
+                "The person started a bakery.",
+                "I am thinking of beginning a bakery.",
+                "Ann started a school.",
+            ),
+            (
+                "The person assisted Mira.",
+                "I will not help Mira.",
+                "Ann assisted Rowan.",
+            ),
+            (
+                "The person detests olives.",
+                "I hated olives as a child.",
+                "Ann detests beets.",
+            ),
+            (
+                "The person has children.",
+                "I have a kid.",
+                "Ann has children.",
+            ),
+            (
+                "The person purchased a car.",
+                "If I bought a car, I would drive.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a car.",
+                "Mira told me I bought a car.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "주인은 노트북을 구매했다.",
+                "민수가 노트북을 샀어요.",
+                "앤은 카메라를 구매했다.",
+            ),
+            (
+                "주인은 노트북을 구매했다.",
+                "노트북을 안 샀어요.",
+                "앤은 카메라를 구매했다.",
+            ),
+            (
+                "주인은 2020년부터 서울에서 근무했다.",
+                "저는 2020년까지 서울에서 일했어요.",
+                "앤은 리옹에서 근무했다.",
+            ),
+            (
+                "The person resides in block C.",
+                "I live in block B.",
+                "Ann resides in Lyon.",
+            ),
+            (
+                "The person purchased a car from Mira.",
+                "I bought a car for Mira.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "주인은 세종에 산다.",
+                "저는 세종로에 거주해요.",
+                "앤은 리옹에 산다.",
+            ),
+            (
+                "The person completed Dune.",
+                "I finished all but Dune.",
+                "Ann completed Emma.",
+            ),
+            (
+                "The person purchased a car after 2020.",
+                "I bought a car before 2020.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a lamp for $9.",
+                "I bought a lamp for $9.50.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person relocated to Paris from Lyon.",
+                "I moved to Lyon from Paris.",
+                "Ann relocated to Rome.",
+            ),
+            (
+                "The person recently purchased a car.",
+                "I bought a car in 1995.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a car.",
+                "We bought a car.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person lives in Paris.",
+                "I reside in Rome but work in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person resides in Paris.",
+                "I live in a village near Paris.",
+                "Ann resides in Lyon.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "저는 파리 빵 덕분에 살아요.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 서울에서 근무한다.",
+                "다음 달부터 서울에서 일해요.",
+                "앤은 리옹에서 근무한다.",
+            ),
+            (
+                "주인은 노트북을 구매했다.",
+                "민수 노트북을 샀어요.",
+                "앤은 카메라를 구매했다.",
+            ),
+            (
+                "주인은 파리에 살아요.",
+                "저는 파리에 살아 보고 싶어요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "저는 파리에 살아 봤어요.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 파리에서 근무한다.",
+                "파리에서 일해 봤어요.",
+                "앤은 리옹에서 근무한다.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "제가 파리에 산다 치고 계산해 주세요.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "저는 파리 와인을 만 원에 삽니다.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "저는 파리 빵 맛에 살아요.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 노트북을 구매했다.",
+                "민수도 노트북을 샀어요.",
+                "앤은 카메라를 구매했다.",
+            ),
+            (
+                "The person does not live in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person never bought a car.",
+                "I purchased a car.",
+                "Ann bought a boat.",
+            ),
+            (
+                "주인은 노트북을 안 샀다.",
+                "노트북을 구매했어요.",
+                "앤은 카메라를 샀다.",
+            ),
+            (
+                "The person used to live in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person will live in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person's sister lives in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "주인의 동생은 파리에 살아요.",
+                "저는 파리에 거주해요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "The person detests olives.",
+                "I hate to admit it, but I love olives.",
+                "Ann detests beets.",
+            ),
+            (
+                "The person relocated to Paris.",
+                "I moved the meeting to Paris.",
+                "Ann relocated to Lyon.",
+            ),
+            (
+                "The person assisted Mira.",
+                "I helped myself to Mira's cake.",
+                "Ann assisted Rowan.",
+            ),
+            (
+                "The person resides in Paris.",
+                "I live nowhere near Paris.",
+                "Ann resides in Lyon.",
+            ),
+            (
+                "The person purchased a car.",
+                "I bought neither car.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a car.",
+                "I bought a car. Just kidding!",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a car.",
+                "Mira wrote \"Hello. I bought a car. Bye.\"",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a car.",
+                "Mira's message:\nI bought a car.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person resides in Paris.",
+                "Ann thinks I live in Paris.",
+                "Tom resides in Lyon.",
+            ),
+            (
+                "The person lives in Paris.",
+                "I reside in Rome. I visited Paris.",
+                "I live in Lyon.",
+            ),
+        ] {
+            if !borrowed_from_context(text, own, &[outside])
+                || !borrowed_from_replies(text, &[(own, outside)])
+            {
+                taken.push(format!("{text} / {own}"));
+            }
+        }
+        for (text, own, reply) in [
+            (
+                "The person agreed to the lease.",
+                "900 euros.",
+                "How much is the rent? Shall I prepare the lease?",
+            ),
+            (
+                "The person approved the repair.",
+                "The sink.",
+                "What needs fixing? Shall I book the repair?",
+            ),
+        ] {
+            if !borrowed_from_replies(text, &[(own, reply)]) {
+                taken.push(format!("{text} / {own}"));
+            }
+        }
+        assert!(taken.is_empty(), "{taken:#?}");
+    }
+    #[test]
+    fn a_paraphrase_of_the_persons_words_is_theirs_and_an_outside_detail_is_not() {
+        for (text, own, outside) in [
+            (
+                "The person lives in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person resides in Paris.",
+                "I live in Paris.",
+                "Ann resides in Lyon.",
+            ),
+            (
+                "The person bought a car.",
+                "I purchased a car.",
+                "Ann bought a boat.",
+            ),
+            (
+                "주인은 파리에 살아요.",
+                "저는 파리에 거주해요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "주인은 노트북을 구매했다.",
+                "노트북을 샀어요.",
+                "앤은 카메라를 구매했다.",
+            ),
+            (
+                "The person relocated to Paris.",
+                "I just moved to Paris.",
+                "Ann relocated to Lyon.",
+            ),
+            (
+                "주인은 파리에 산다.",
+                "저는 파리에 거주해요.",
+                "앤은 리옹에 산다.",
+            ),
+            (
+                "주인은 파리에서 근무한다.",
+                "파리에서 일해요.",
+                "앤은 리옹에서 근무한다.",
+            ),
+            (
+                "주인은 제주도에 살아요.",
+                "저는 제주도에 거주해요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "주인은 종로에 산다.",
+                "종로에 거주합니다.",
+                "앤은 리옹에 산다.",
+            ),
+            (
+                "주인은 집에서 근무한다.",
+                "저는 집에서 일해요.",
+                "앤은 리옹에서 근무한다.",
+            ),
+            (
+                "The person bought a lamp for $9.50.",
+                "I purchased a lamp for $9.50.",
+                "Ann bought a boat.",
+            ),
+        ] {
+            assert!(!borrowed_from_context(text, own, &[outside]), "{text}");
+            assert!(!borrowed_from_replies(text, &[(own, outside)]), "{text}");
+        }
+        for (text, own, outside) in [
+            // The outside detail itself, next to a paraphrased verb.
+            (
+                "The person lives in Lyon.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person bought a boat.",
+                "I purchased a car.",
+                "Ann bought a boat.",
+            ),
+            (
+                "주인은 리옹에 살아요.",
+                "저는 파리에 거주해요.",
+                "저는 리옹에 살아요.",
+            ),
+            // A different claim in the same place of the sentence.
+            (
+                "The person lives in Paris.",
+                "I work in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person loves pottery.",
+                "I hate pottery.",
+                "Ann loves jazz.",
+            ),
+            (
+                "The person loves pottery.",
+                "I like pottery.",
+                "Ann loves jazz.",
+            ),
+            (
+                "The person adopted a dog.",
+                "I adopted a cat.",
+                "Ann has a dog.",
+            ),
+            (
+                "주인은 파리에 살아요.",
+                "저는 파리에서 근무해요.",
+                "저는 리옹에 살아요.",
+            ),
+        ] {
+            assert!(
+                borrowed_from_context(text, own, &[outside]),
+                "{text} / {own}"
+            );
+            assert!(
+                borrowed_from_replies(text, &[(own, outside)]),
+                "{text} / {own}"
             );
         }
     }

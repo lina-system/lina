@@ -18,7 +18,7 @@ struct AXTreeArguments {
 enum AXTreeAction {
     static func make(apps: AppLookup, probe: @escaping @Sendable () -> [String: JSONValue]) -> Action {
         Action { context in
-            try ActionArguments.grant("accessibility", probe: probe)
+            try ActionArguments.grants(for: "ax.tree", probe: probe)
             let args = try AXTreeArguments(context)
             if args.app != "frontmost" { try ExcludedApps.check(args.app) }
             let root = try SystemAccessibilityElement.application(args.app, apps: apps, context: context)
