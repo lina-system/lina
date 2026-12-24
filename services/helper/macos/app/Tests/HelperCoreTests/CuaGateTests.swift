@@ -503,9 +503,9 @@ final class CuaGateTests: XCTestCase {
     private static let ownWindow = "hands.excluded_app: this window belongs to LINA; only the owner can act in it"
     private static let unknownTarget = "hands.excluded_app: the target window could not be determined"
     private static let freeCode = "hands.excluded_app: this tool can reach any window and is not allowed"
-    private static let foregroundPoint = "hands.excluded_app: a point in the foreground can hit any window; name the element by element_token with its pid, or use delivery_mode background"
+    private static let foreground = "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
     private static let auditErrors = [ownWindow: "hands.excluded_app", unknownTarget: "hands.excluded_app: unresolved",
-                                      freeCode: "hands.excluded_app: free code", foregroundPoint: "hands.excluded_app: foreground point"]
+                                      freeCode: "hands.excluded_app: free code", foreground: "hands.excluded_app: foreground pointer"]
 
     /// Sends one line through a gate of its own and returns the reply, what the daemon received, and the log.
     private func ask(_ line: String, front: pid_t? = 900, lease: CuaInputLease = CuaInputLease()) throws
@@ -656,20 +656,53 @@ final class CuaGateTests: XCTestCase {
     func testAPointInTheForegroundIsRefused() throws {
         let point = #""pid":900,"window_id":90,"x":1,"y":1"#, foreground = #""delivery_mode":"foreground""#
         for name in ["click", "double_click", "right_click", "scroll", "type_text", "press_key", "hotkey"] {
-            try assertRefused(call(name, "{\(point),\(foreground)}"), Self.foregroundPoint)
+            try assertRefused(call(name, "{\(point),\(foreground)}"), Self.foreground)
         }
-        try assertRefused(call("drag", #"{"pid":900,"window_id":90,"from_x":1,"from_y":1,"to_x":2,"to_y":2,"delivery_mode":"Foreground"}"#), Self.foregroundPoint)
-        try assertRefused(call("click", "{\(point),\"dispatch\":\"foreground\"}"), Self.foregroundPoint)
+        try assertRefused(call("drag", #"{"pid":900,"window_id":90,"from_x":1,"from_y":1,"to_x":2,"to_y":2,"delivery_mode":"Foreground"}"#), Self.foreground)
+        try assertRefused(call("click", "{\(point),\"dispatch\":\"foreground\"}"), Self.foreground)
         for steps in ["{\"steps\":[{\"click\":{\(point),\(foreground)}}]}", "{\(foreground),\"steps\":[{\"click\":{\(point)}}]}",
                       "{\"foreground_fallback\":true,\"steps\":[{\"click\":{\(point)}}]}"] {
-            try assertRefused(call("run_steps", steps), Self.foregroundPoint)
+            try assertRefused(call("run_steps", steps), Self.foreground)
+        }
+        // Text and keys click the point first. A step takes the mode of its batch even beside a `dispatch` of its own.
+        try assertRefused(call("type_text", "{\(point),\"dispatch\":\"FOREGROUND\"}"), Self.foreground)
+        for (batch, step) in [(#""dispatch":"foreground""#, ""), (#""dispatch":"Foreground""#, #","delivery_mode":null"#), (foreground, #","dispatch":"background""#),
+                              (#""delay_ms":0"#, #","dispatch":"foreground""#), (#""foreground_fallback":1"#, "")] {
+            try assertRefused(call("run_steps", "{\(batch),\"steps\":[{\"type_text\":{\(point)\(step)}}]}"), Self.foreground)
         }
         let token = #""pid":900,"element_token":"s00000001:1""#
-        for line in [call("click", "{\(point)}"), call("click", "{\(point),\"delivery_mode\":\"background\"}"), call("click", "{\(token),\(foreground)}"),
-                     call("run_steps", "{\(foreground),\"steps\":[{\"click\":{\(token)}},{\"click\":{\(point),\"delivery_mode\":\"background\"}}]}"),
+        for line in [call("click", "{\(point)}"), call("click", "{\(point),\"delivery_mode\":\"background\"}"), call("type_text", "{\(token),\(foreground)}"),
+                     call("run_steps", "{\(foreground),\"foreground_fallback\":true,\"steps\":[{\"type_text\":{\(token)}},{\"type_text\":{\(point),\"delivery_mode\":\"background\"}}]}"),
                      // A point of the page, which the driver sends to the tab and not to the screen.
                      call("browser_click", "{\"target_id\":\"t\",\"tab_id\":\"1\",\"x\":1,\"y\":1,\(foreground)}")] {
             try assertForwarded(line)
+        }
+    }
+
+    /// By element too: with modifier keys such a click uses the real pointer.
+    func testThePointerWorksOnlyInTheBackground() throws {
+        let token = #""pid":900,"element_token":"s00000001:1""#, keys = ["delivery_mode", "dispatch"]
+        let refused = ["null", "1"] + ["foreground", "Foreground", "auto", "Background", ""].map { "\"\($0)\"" }
+        func batch(_ step: String, _ mode: String = "", own: String = "") -> String { "{\(mode)\"steps\":[{\"key\":{\"pid\":900,\"key\":\"a\"}},{\"\(step)\":{\(token)\(own)}}]}" }
+        let pointers = ["click", "double_click", "right_click", "drag", "scroll", "move_cursor"]
+        for tool in pointers {
+            for key in keys {
+                for value in refused { try assertRefused(call(tool, "{\(token),\"\(key)\":\(value)}"), Self.foreground) }
+                try assertForwarded(call(tool, "{\(token),\"\(key)\":\"background\"}"))
+            }
+            try assertForwarded(call(tool, "{\(token)}"))
+        }
+        for step in pointers + ["press", "triple_click", "hover", "mouse_move"] {
+            for key in keys {
+                for value in refused {
+                    try assertRefused(call("run_steps", batch(step, own: ",\"\(key)\":\(value)")), Self.foreground)
+                    // The step's own mode does not excuse the batch.
+                    try assertRefused(call("run_steps", batch(step, "\"\(key)\":\(value),", own: #","delivery_mode":"background""#)), Self.foreground)
+                }
+                try assertForwarded(call("run_steps", batch(step, "\"\(key)\":\"background\",", own: ",\"\(key)\":\"background\"")))
+            }
+            for value in ["true", "null", "1"] { try assertRefused(call("run_actions", batch(step, "\"foreground_fallback\":\(value),")), Self.foreground) }
+            try assertForwarded(call("run_actions", batch(step, #""foreground_fallback":false,"#)))
         }
     }
 

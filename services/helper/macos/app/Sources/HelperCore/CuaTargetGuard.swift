@@ -25,7 +25,7 @@ struct WindowOwners: Sendable {
 
 /// Fixed sentences: the audit log writes them as they are, so they never quote the request.
 enum CuaTargetRefusal: Error {
-    case ownWindow, unknownTarget, freeCode, foregroundPoint
+    case ownWindow, unknownTarget, freeCode, foreground
 
     /// Not the lease's 75: trying again does not help.
     static let exitCode = 77
@@ -34,7 +34,7 @@ enum CuaTargetRefusal: Error {
         case .ownWindow: "hands.excluded_app: this window belongs to LINA; only the owner can act in it"
         case .unknownTarget: "hands.excluded_app: the target window could not be determined"
         case .freeCode: "hands.excluded_app: this tool can reach any window and is not allowed"
-        case .foregroundPoint: "hands.excluded_app: a point in the foreground can hit any window; name the element by element_token with its pid, or use delivery_mode background"
+        case .foreground: "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
         }
     }
     var auditError: String {
@@ -42,7 +42,7 @@ enum CuaTargetRefusal: Error {
         case .ownWindow: "hands.excluded_app"
         case .unknownTarget: "hands.excluded_app: unresolved"
         case .freeCode: "hands.excluded_app: free code"
-        case .foregroundPoint: "hands.excluded_app: foreground point"
+        case .foreground: "hands.excluded_app: foreground pointer"
         }
     }
 }
@@ -139,8 +139,8 @@ struct CuaTargetGuard: Sendable {
     private static func has(_ fields: [String: JSONValue], _ key: String) -> Bool { fields[key] ?? .null != .null }
 
     /// Whether the input goes to the window in front. Throws when it goes somewhere this process cannot tell.
-    private static func needsFront(_ tool: String, _ args: [String: JSONValue], _ target: Named, batch: [String: JSONValue] = [:]) throws -> Bool {
-        try refuseForegroundPoint(tool, args, batch: batch)
+    private static func needsFront(_ tool: String, _ args: [String: JSONValue], _ target: Named, batch: [String: JSONValue]? = nil) throws -> Bool {
+        try refuseForeground(tool, args, batch: batch)
         let desktop = args["scope"] == .string("desktop") || args["target"]?.object?["kind"] == .string("desktop")
         // The pointer acts on whatever window is at that point of the screen.
         if desktop, pointerTools.contains(tool) { throw CuaTargetRefusal.unknownTarget }
@@ -149,17 +149,23 @@ struct CuaTargetGuard: Sendable {
         return desktop || !target.any
     }
 
-    /// Provisional: the driver clicks a point in the foreground without checking that it lies inside the named window,
-    /// and another window can lie over it. A step takes the mode of its batch when it has none of its own.
-    private static func refuseForegroundPoint(_ tool: String, _ args: [String: JSONValue], batch: [String: JSONValue]) throws {
-        // With a point, the keyboard tools click there first.
-        guard pointerTools.contains(tool) || ["type_text", "type_text_chars", "press_key", "hotkey"].contains(tool),
-              ["x", "y", "from_x", "from_y", "to_x", "to_y"].contains(where: { has(args, $0) }) else { return }
-        let fallback = ![.null, .bool(false)].contains(batch["foreground_fallback"] ?? .null)
-        let mode = args["delivery_mode"] ?? args["dispatch"]
-            ?? (has(batch, "delivery_mode") ? batch["delivery_mode"] : fallback ? .string("foreground") : nil)
-        // Without a mode the driver stays in the background.
-        if mode?.string?.lowercased() == "foreground" { throw CuaTargetRefusal.foregroundPoint }
+    /// In the foreground the driver sends real pointer input to a point of the screen without checking that it lies in
+    /// the named window, and another window can lie over it. `dispatch` is its old name for `delivery_mode`. A batch
+    /// passes its mode on to its steps, and `foreground_fallback` repeats a step in the foreground.
+    private static func refuseForeground(_ tool: String, _ args: [String: JSONValue], batch: [String: JSONValue]?) throws {
+        let fallback = batch?["foreground_fallback"]
+        if pointerTools.contains(tool) {
+            let modes = [args["delivery_mode"], args["dispatch"], batch?["delivery_mode"], batch?["dispatch"]]
+            guard modes.allSatisfy({ $0 == nil || $0 == .string("background") }), fallback == nil || fallback == .bool(false) else {
+                throw CuaTargetRefusal.foreground
+            }
+        } else if ["type_text", "type_text_chars", "press_key", "hotkey"].contains(tool), has(args, "x") || has(args, "y") {
+            // With a point, the keyboard tools click there first.
+            var modes: [JSONValue?] = [args["dispatch"], batch?["delivery_mode"], batch?["dispatch"]]
+            if ![nil, .null, .bool(false)].contains(fallback) { modes.append(.string("foreground")) }
+            if let own = args["delivery_mode"], batch == nil || own.string != nil { modes = [own] }
+            if modes.contains(where: { $0?.string?.lowercased() == "foreground" }) { throw CuaTargetRefusal.foreground }
+        }
     }
 
     private static func stepsNeedFront(_ batch: [String: JSONValue]) throws -> Bool {
