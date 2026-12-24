@@ -1995,9 +1995,11 @@ async fn telegram_a_reply_to_a_question_settles_that_card_once() {
 #[tokio::test]
 async fn telegram_a_reply_to_a_goals_question_is_answered_after_a_lost_connection() {
     let goal = json!({"title": "Plan the fair", "purpose": "A fair", "direction": "Pick a day.", "expected": "A day is picked.", "how": "proceed"});
+    // A goal's session asks through `todo_open`. Only its agent or the app settles such a to-do, never a reply.
+    let ask = json!({"what": DAY, "why": "The hall must be booked."});
     let (db, _m, core) = start_alpha(
         "telegram_goal_reply",
-        rs! { call1("call_goal", "goal_open", goal), says("Opened."), asks("call_day", DAY), says("I asked."), says("Monday it is.") },
+        rs! { call1("call_goal", "goal_open", goal), says("Opened."), call1("call_day", "todo_open", ask), says("I asked."), says("Monday it is.") },
     );
     let (url, bot) = start_bot().await;
     let (lossy, _hop) = Hop::start(&core, Gap::AfterTheStart).await;
@@ -2018,10 +2020,9 @@ async fn telegram_a_reply_to_a_goals_question_is_answered_after_a_lost_connectio
     let (at, _) = notice_of(&bot, DAY).await;
 
     // The connection breaks once the core took the reply, so the bridge reads the answer in the goal's history.
-    deliver_reply(&bot, 2, at, "2", json!({}));
+    deliver_reply(&bot, 2, at, "Monday.", json!({}));
     confirmed(&bot, 0, 2).await;
-    let person = (Some("Monday".to_owned()), Some("person".to_owned()));
-    assert_eq!(answer_of(&db, DAY).await, person);
+    assert_eq!(answer_of(&db, DAY).await, (None, None));
     let answers = texts(&bot)[at..]
         .iter()
         .filter(|text| *text == "Monday it is.")
