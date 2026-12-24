@@ -426,7 +426,8 @@ async fn a_run_refused_for_its_repository_address_says_so_over_an_older_line() {
     let (task, run) = started(&s, goal, m).await;
     let refused = goals::contract::repository::SIGN_IN_REFUSED;
     ok! { sh! { &s, |tx| goals::run_unstarted(tx, run.run, run.claim, refused).await } };
-    stop(&s, goal, "Sorting the tools").await;
+    ok! { sh! { &s, |tx| goals::line_set(tx, goal.0, "Sorting the tools").await } };
+    stop(&s, goal, "").await;
     let why = failure(&board(&s).await, goal);
     eq! { why["line"], json!("The repository address holds a sign-in. Sign the node in to Git instead.") };
     eq! { (&why["task"], &why["run"]), (&json!(task.0), &json!(run.run.0)) };
