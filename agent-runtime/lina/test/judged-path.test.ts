@@ -5,12 +5,11 @@ import { realpathSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { foldParents } from "../../packages/coding-agent/src/tools/approval-cache";
-import { call, type Frame, type Layout, makeLayout, modelSpec, openFrame, say, useHarness } from "./engine-process";
+import { call, type CallPart, type Frame, type Layout, makeLayout, modelSpec, openFrame, say, useHarness } from "./engine-process";
 
 const h = useHarness();
 const [SECRET, UNREAD] = ["CORE-FILE-TEXT", "CORE-FILE-REST"];
 const KEPT = `${SECRET}\n${UNREAD}\n`;
-type Call = ReturnType<typeof call>;
 
 interface Place extends Layout { core: string; mcp: string }
 
@@ -41,7 +40,7 @@ function followed(file: string): string {
 }
 
 /** Runs `messages`, one model answer each, against a core that refuses its own files by the targets it is sent. */
-async function run(place: Place, messages: Call[][], model?: string, tiers = ["read", "write"], edit?: Record<string, string>, env: Record<string, string> = {}) {
+async function run(place: Place, messages: CallPart[][], model?: string, tiers = ["read", "write"], edit?: Record<string, string>, env: Record<string, string> = {}) {
 	const engine = await h.start(place, env);
 	engine.send(openFrame(h.recorder, { ...(model && { models: [modelSpec(h.recorder, { id: model })], model }), ...(edit && { edit }) }));
 	h.recorder.script(...messages.map(parts => ({ parts })), { text: "Done." });
