@@ -156,6 +156,14 @@ test("the subagents' prompt is read when open carries one, and none is no key", 
 	);
 });
 
+test("an open that takes over a turn says so, and one without the key is read as before", () => {
+	expect((parseCoreFrame(open({ takes_over: true })) as OpenFrame).takes_over).toBe(true);
+	expect(parseCoreFrame(open())).not.toHaveProperty("takes_over");
+	expect(() => parseCoreFrame(open({ takes_over: "yes" }))).toThrow(
+		expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"takes_over"') }),
+	);
+});
+
 test("compaction is the engine's only when open says so", () => {
 	expect((parseCoreFrame(open({ compaction: true })) as OpenFrame).compaction).toBe(true);
 	expect((parseCoreFrame(open()) as OpenFrame).compaction).toBe(false);

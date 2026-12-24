@@ -1150,6 +1150,7 @@ pub async fn run(
                 told: HashSet::new(),
                 stopped: false,
                 starts_over: false,
+                unsaid: false,
             };
             let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
                 (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
@@ -2690,6 +2691,9 @@ struct Conversing<'a, 's> {
     stopped: bool,
     /// The engine was told to pause so that the turn starts over from what is stored, and that has not happened yet.
     starts_over: bool,
+    /// Something said to the turn waits for the pause, so no engine has read it. One that had made its last request
+    /// settles instead of pausing.
+    unsaid: bool,
 }
 
 fn now_millis() -> u64 {
@@ -2838,6 +2842,8 @@ impl<'a> Conversing<'a, '_> {
                             {
                                 self.handle.say(note.clone(), When::Now, None);
                                 pending += 1;
+                            } else {
+                                self.unsaid = true;
                             }
                             self.steered.push(note);
                         }
@@ -3177,7 +3183,17 @@ impl<'a> Conversing<'a, '_> {
                                 }
                             } else {
                                 let end = settled(course, outcome, retries.heard);
-                                if matches!(end, Ended::Completed | Ended::RoundLimit)
+                                let rounds_left = self.setup.kind != Kind::Goal
+                                    || self.setup.rounds < crate::goals::ROUND_LIMIT.get();
+                                if self.unsaid && rounds_left && matches!(end, Ended::Completed) {
+                                    self.starts_over = true;
+                                    match self.start_over(&host.tools, &mut stop).await {
+                                        Ok(n) => pending = n,
+                                        Err(ended) => return ended,
+                                    }
+                                    retries = Retries::default();
+                                    held_waiting_for_answers = false;
+                                } else if matches!(end, Ended::Completed | Ended::RoundLimit)
                                     && self.has_held_output()
                                 {
                                     match self.check_held(&host.tools, &mut stop, end).await {
@@ -3832,27 +3848,8 @@ impl<'a> Conversing<'a, '_> {
                     let safe = self.services.presend.unavailable(&ctx);
                     return self.apply_safe_path(safe, Ended::RoundLimit);
                 }
-                // Closing an engine that settled leaves alone what its shell started, as the end of a turn does.
-                let end = if self.starts_over {
-                    End::Closed
-                } else {
-                    End::Reopened
-                };
-                self.handle.ender().end(end);
-                while let Some(kept) = self.reports.recv().await {
-                    if let Report::End(end @ (End::Size | End::Store)) = kept.report {
-                        self.discard_held_attempt();
-                        return HeldAction::Finish(Ended::Failed(ended_early(&end)));
-                    }
-                }
-                self.discard_held_attempt();
-                self.replacement = None;
                 self.setup.presend_attempt = self.setup.presend_attempt.saturating_add(1);
-                match tokio::select! {
-                    biased;
-                    () = stop => Err(Ended::Stopped),
-                    result = self.resume(tools, false) => result.map_err(Ended::Failed),
-                } {
+                match self.start_over(tools, stop).await {
                     Ok(n) => HeldAction::Retried(n),
                     Err(end) => HeldAction::Finish(end),
                 }
@@ -3862,6 +3859,34 @@ impl<'a> Conversing<'a, '_> {
                 self.apply_safe_path(safe, end)
             }
             CheckOutcome::SafePath(safe) => self.apply_safe_path(safe, end),
+        }
+    }
+
+    /// Replaces an engine that settled and goes on with the turn from what is stored.
+    async fn start_over(
+        &mut self,
+        tools: &Tools,
+        stop: &mut (impl Future<Output = ()> + Unpin),
+    ) -> Result<u32, Ended> {
+        // Closing an engine that settled leaves alone what its shell started, as the end of a turn does.
+        let end = if self.starts_over {
+            End::Closed
+        } else {
+            End::Reopened
+        };
+        self.handle.ender().end(end);
+        while let Some(kept) = self.reports.recv().await {
+            if let Report::End(end @ (End::Size | End::Store)) = kept.report {
+                self.discard_held_attempt();
+                return Err(Ended::Failed(ended_early(&end)));
+            }
+        }
+        self.discard_held_attempt();
+        self.replacement = None;
+        tokio::select! {
+            biased;
+            () = stop => Err(Ended::Stopped),
+            result = self.resume(tools, false) => result.map_err(Ended::Failed),
         }
     }
 
@@ -4159,13 +4184,15 @@ impl<'a> Conversing<'a, '_> {
 
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
         let takes_over = mem::take(&mut self.starts_over);
-        let mut heard = if self.setup.kind == Kind::Goal {
-            compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
+        self.unsaid = false;
+        let entries = if self.setup.kind == Kind::Goal {
+            compact::parsed_entries(&self.setup.goal_lines, 0)
         } else {
-            compact::heard(self.services, self.turn, self.base)
+            compact::entries_from(self.services, self.turn, self.base)
                 .await
                 .map_err(Failure::store)?
         };
+        let mut heard = compact::user_texts(&entries);
         let opening_missing = self.setup.kind == Kind::App
             && opener_missing(&self.setup.notes, &self.setup.said.text, &mut heard);
         self.refresh_protected_work()
@@ -4201,7 +4228,11 @@ impl<'a> Conversing<'a, '_> {
             takes_over,
         )
         .await?;
+        let mut steered = self.steered.clone();
+        steered.retain(|steer| !take_heard(&mut heard, &steer.text));
+        let mut said = u32::try_from(steered.len()).unwrap_or(u32::MAX);
         if opening_missing {
+            said += 1;
             if self.setup.may_end_empty(self.turn) {
                 self.handle.may_end_empty();
             }
@@ -4211,15 +4242,12 @@ impl<'a> Conversing<'a, '_> {
             }
             self.handle
                 .say(said, When::Now, Some(self.setup.notes.clone()));
-        } else {
+        } else if steered.is_empty() || !compact::ends_replied(&entries) {
+            said += 1;
             self.retry(stripped);
         }
-        let mut said = 1;
-        for steer in &self.steered {
-            if !take_heard(&mut heard, &steer.text) {
-                self.handle.say(steer.clone(), When::Now, None);
-                said += 1;
-            }
+        for steer in steered {
+            self.handle.say(steer, When::Now, None);
         }
         self.sent_background.clear();
         self.sent_background
@@ -4291,6 +4319,7 @@ impl<'a> Conversing<'a, '_> {
                 for steer in pending {
                     steer.steered(self.turn.conversation);
                 }
+                self.unsaid = true;
                 // The pause comes after the result of a tool that runs, also when that tool leaves a process behind:
                 // the message waits for it.
                 self.handle

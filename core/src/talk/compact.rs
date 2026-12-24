@@ -184,17 +184,33 @@ pub(super) fn user_texts(entries: &[Value]) -> Vec<String> {
         .collect()
 }
 
-pub(super) async fn heard(
+/// Whether `entries` end with a whole reply. The engine has nothing to run again after one.
+pub(super) fn ends_replied(entries: &[Value]) -> bool {
+    let last = entries.iter().rfind(|e| e["type"] == "message");
+    last.is_some_and(|e| {
+        let message = &e["message"];
+        let calls = message["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|p| p["type"] == "toolCall"));
+        message["role"] == "assistant"
+            && !calls
+            && !matches!(message["stopReason"].as_str(), Some("error" | "aborted"))
+            && !text(&message["content"]).trim().is_empty()
+    })
+}
+
+/// The stored session entries from `base` on.
+pub(super) async fn entries_from(
     services: &Services,
     turn: &Turn,
     base: usize,
-) -> Result<Vec<String>, StoreError> {
+) -> Result<Vec<Value>, StoreError> {
     let stored = turn
         .scoped(&services.store, async |tx| {
             lines::read(tx, &turn.session()).await
         })
         .await?;
-    Ok(user_texts(&parsed_entries(&stored, base)))
+    Ok(parsed_entries(&stored, base))
 }
 
 fn changes(after: Option<i64>, stale: bool, cut: Option<i64>) -> bool {
