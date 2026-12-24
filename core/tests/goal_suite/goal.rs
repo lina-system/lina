@@ -338,7 +338,8 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
         "a task whose brief was never revised is followed up from that brief"
     );
     let followed = reads(&s, goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
-    assert!(followed.since > claimed.since && g.magpie.requests().is_empty());
+    assert!(followed.since > claimed.since);
+    assert!(g.magpie.requests().is_empty());
 
     let runner = Runner::new(&core, &g.token);
     let second = runner.take().await;
@@ -576,7 +577,81 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     let exp = "The last run was rejected: required check red: ci";
     assert!(both[1].brief.contains(exp), "{}", both[1].brief);
     let followed = reads(&s, goal, Reading::Waiting, &["queued: Ship it"]).await;
-    assert!(followed.since > checking.since && m.requests().is_empty());
+    assert!(followed.since > checking.since);
+    assert!(m.requests().is_empty());
+}
+
+/// The driver begins its transaction, then waits on the events lock while a newer transaction changes the goal.
+#[tokio::test]
+async fn a_goals_since_moves_on_after_a_change_the_driver_waited_for() {
+    const KEY: &str = "hashtextextended('public.events', 0)";
+    let (db, s) = store("goal_since_order").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let kind = TaskKind::Code {
+        repo: "example/chairs".into(),
+        base: None,
+    };
+    let (goal, _, tasks) = open_goal(
+        &s,
+        "alpha",
+        "Ship the chair list",
+        "do it well",
+        &[new_task("Ship it", kind)],
+    )
+    .await;
+    let m = keyed(Vec::new());
+    let core = driver(&db, &m);
+    let first = Runner::new(&core, &tok).take().await;
+
+    // One connection, so its session keeps the lock from one transaction to the next.
+    let holder = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    shared(&holder, async |tx| {
+        tx.execute(&format!("SELECT pg_advisory_lock({KEY})"), &[])
+            .await?;
+        let event = "INSERT INTO public.events (source, kind, id) VALUES ('goals', 'goal', $1)";
+        tx.execute(event, &[&goal.0.to_string()]).await?;
+        Ok(())
+    })
+    .await;
+    // The core's notifier waits on this lock too, and stays there, so the second waiter is the driver.
+    until("the driver did not reach the lock", async || {
+        let waits = "SELECT count(*) FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%public.events%'";
+        q1::<i64>(&s, waits, &[]).await > 1
+    })
+    .await;
+    let rejected = shared(&holder, async |tx| {
+        let end = End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: None,
+            head: Some("0123456789abcdef0123456789abcdef01234567"),
+        };
+        assert!(goals::run_end(tx, first.run, Claim(first.claim), end).await?);
+        let red = Check::Rejected("required check red: ci");
+        assert!(goals::run_check(tx, first.run, red).await?);
+        Ok(goals::stand(tx, goal).await?.unwrap())
+    })
+    .await;
+    shared(&holder, async |tx| {
+        tx.execute(&format!("SELECT pg_advisory_unlock({KEY})"), &[])
+            .await?;
+        Ok(())
+    })
+    .await;
+
+    wait_runs(&s, tasks[0], 2).await;
+    let begun = "SELECT max(state_at) FROM goals.runs WHERE task_id = $1 AND state = 'queued'";
+    let begun: SystemTime = q1(&s, begun, &[&tasks[0].0]).await;
+    assert!(begun < rejected.since, "the driver began after the change");
+    let followed = stand(&s, goal).await;
+    assert!(
+        followed.since > rejected.since,
+        "{:?} is not after {:?}",
+        followed.since,
+        rejected.since
+    );
+    assert!(m.requests().is_empty());
 }
 
 #[tokio::test]
@@ -702,7 +777,9 @@ async fn a_usage_limit_leaves_the_goal_waiting_until_the_reset() {
     assert!(runs.iter().all(|x| x.started_by == "plan"));
     assert!(r.poll().await.is_none_or(|n| n.run != limited.run));
     let w = stand(&s, goal).await;
-    assert!(w.reading == Reading::Waiting && w.since > started.since && m.requests().is_empty());
+    assert_eq!(w.reading, Reading::Waiting);
+    assert!(w.since > started.since);
+    assert!(m.requests().is_empty());
 }
 
 fn epoch(at: SystemTime) -> u64 {
