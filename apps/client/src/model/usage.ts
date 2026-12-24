@@ -18,7 +18,7 @@ const USE_OF: Readonly<Record<Purpose, UsageUse>> = {
 
 export interface UseRow { readonly use: UsageUse; readonly tokens: number; readonly unmeasured: number; readonly failed: number; readonly share: number | null; }
 
-/** One row per use with any call in the period, most tokens first. The core also sends purposes its contract does not list; they count as other, so the rows always add up to the total. */
+/** One row per use with any call in the period, most tokens first. A purpose the contract does not list counts as other, so the rows always add up to the total. */
 export function usesOf({ purposes }: Pick<Routes["agentUsage"], "purposes">, period: UsagePeriod): UseRow[] {
   const total = purposes.reduce((sum, row) => sum + row[period], 0);
   return USES.map((use) => {

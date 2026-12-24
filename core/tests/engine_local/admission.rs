@@ -1126,7 +1126,7 @@ async fn a_refused_message_and_an_agents_note_are_not_announced() {
 
 #[tokio::test]
 async fn announcements_that_wait_leave_the_store_its_connections() {
-    // More than the 17 connections of a core with the default engine limit.
+    // More than the 19 connections of a core with the default engine limit.
     const MESSAGES: i64 = 20;
     let db = support::database("admission_connections");
     let owner = owner_client(&db).await;
