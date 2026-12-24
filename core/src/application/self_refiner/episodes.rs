@@ -592,6 +592,13 @@ fn states(said: &[Said<'_>], quote: &str) -> bool {
             .any(|s| s.own && plain(s.text).contains(quote.trim_end_matches(ends)))
 }
 
+/// Whether `text` holds `label` word for word.
+fn holds(text: &str, label: &str) -> bool {
+    squeezed(text)
+        .to_lowercase()
+        .contains(&label.to_lowercase())
+}
+
 fn same(label: &str, other: &str) -> bool {
     label.to_lowercase() == other.to_lowercase()
 }
@@ -834,8 +841,11 @@ async fn record(
                     .map(|t| t.id)
                     .collect();
                 // A stop with nothing on record yet is kept on a record of its own, where a later liking finds it. The
-                // person's words are no evidence for a taste.
-                if subjects.is_empty() && taste.is_none() && *act == Act::Stop {
+                // person's words are no evidence for a taste. A record that went meanwhile, with its forgotten message,
+                // is made again only from words that this message holds itself.
+                let nameable =
+                    taste.is_none() || holds(batch.read.said()[finding.line].text, label);
+                if subjects.is_empty() && nameable && *act == Act::Stop {
                     let row = evidence(batch, &finding, &verdict, at);
                     subjects.push(tastes::record_evidence(tx, &row).await?.taste_id);
                 }

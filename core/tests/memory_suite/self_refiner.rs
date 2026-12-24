@@ -28,6 +28,7 @@ use crate::support::Database;
 use crate::{db_init, open_conv, owner, store, tmp_dir};
 
 const ENDED: &str = "lina-core: the self refiner ended: ";
+const BATCH_ENDED: &str = "lina-core: the nightly batch ended: ";
 const EXTRACT: &str = "You read one agent's own episodes";
 const CHECK: &str = "You check findings drawn from one agent's own episodes";
 const PERSONA: &str = "You read one agent's persona";
@@ -270,7 +271,7 @@ impl Life {
         (uids.pop().unwrap(), reply)
     }
 
-    /// Runs the nightly wake once and waits until the self refiner says it ended.
+    /// Runs the nightly wake once and waits until the self refiner and the other refiners say they ended.
     async fn night(&self) {
         let before = self.core.stderr().len();
         batch!(
@@ -278,6 +279,7 @@ impl Life {
             "UPDATE public.routines SET state = 'on', next_due = now() WHERE job = 'nightly'"
         );
         self.core.logged_after(before, ENDED).await;
+        self.core.logged_after(before, BATCH_ENDED).await;
         batch!(
             self.owner,
             "UPDATE public.routines SET state = 'off' WHERE job = 'nightly'"
@@ -930,11 +932,7 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
     let sorted = "I sorted the index myself this morning";
     life.turn("alpha", "2026-12-09T20:00:00Z", sorted, "Good.")
         .await;
-    let before = life.core.stderr().len();
     life.night().await;
-    life.core
-        .logged_after(before, "lina-core: the nightly batch ended: ")
-        .await;
     let detail = life.taste("alpha", "kites").await.unwrap();
     eq!(
         (detail.record.status, detail.record.origin_kind),
@@ -1285,9 +1283,11 @@ async fn a_lone_world_visit_that_counts_for_nothing_still_came_from_world() {
     eq!(life.taste("alpha", "north pier").await.unwrap(), before);
 }
 
-/// Starts a life whose model waits in its first reading, and runs a night with `meanwhile` during that wait.
+/// Starts a life whose model waits in its first reading that holds `text`, and runs a night with `meanwhile` during that
+/// wait.
 async fn while_reading(
     name: &str,
+    text: &'static str,
     rules: Vec<Rule>,
     live: impl AsyncFnOnce(&Life),
     meanwhile: impl AsyncFnOnce(&Life),
@@ -1298,7 +1298,8 @@ async fn while_reading(
     let magpie = Magpie::answering(move |request| {
         let system = system(request);
         if system.starts_with(EXTRACT) {
-            if std::mem::take(&mut first) {
+            let here = input(request)["messages"].to_string().contains(text);
+            if here && std::mem::take(&mut first) {
                 asked.send(()).unwrap();
                 may_go.recv_timeout(Duration::from_secs(60)).unwrap();
             }
@@ -1330,7 +1331,7 @@ async fn off_while_reading(name: &str, rules: Vec<Rule>, live: impl AsyncFnOnce(
         live(life).await;
     };
     let off = async |life: &Life| life.world(false, "2026-12-10T00:00:00Z").await;
-    while_reading(name, rules, on, off).await
+    while_reading(name, "", rules, on, off).await
 }
 
 #[tokio::test]
@@ -1377,6 +1378,7 @@ async fn a_message_forgotten_while_the_model_reads_it_leaves_nothing() {
     let rules = vec![likes(JAZZ, "media", "quiet jazz", "own")];
     let life = while_reading(
         "self_refiner_forgotten_midway",
+        "",
         rules,
         async |life| {
             let said = format!("Fine. {JAZZ}.");
@@ -1525,10 +1527,45 @@ async fn a_stop_outlives_the_message_of_the_liking_it_stopped() {
 }
 
 #[tokio::test]
+async fn a_stop_holds_when_its_liking_is_forgotten_while_the_model_reads_it() {
+    let kites = "I do love kites";
+    let stop = "Not another word about kites";
+    let rules = vec![
+        likes(kites, "topic", "kites", "own"),
+        about(stop, "kites", "stop"),
+    ];
+    let liked = std::sync::OnceLock::new();
+    let life = while_reading(
+        "self_refiner_stop_midway",
+        stop,
+        rules,
+        async |life| {
+            let (_, uid) = life
+                .turn("alpha", "2026-12-01T20:00:00Z", "Well?", kites)
+                .await;
+            liked.set(uid).unwrap();
+            life.night().await;
+            ok!(life.taste("alpha", "kites").await.is_some());
+            life.turn("alpha", "2026-12-02T20:00:00Z", stop, "Fine.")
+                .await;
+        },
+        async |life| {
+            life.forget("alpha", &[liked.get().unwrap()]).await;
+            ok!(life.taste("alpha", "kites").await.is_none());
+        },
+    )
+    .await;
+    let kept = life.taste("alpha", "kites").await.unwrap();
+    ok!(kept.record.topic_stopped);
+    ok!(kept.evidence.iter().all(|e| !e.eligible));
+}
+
+#[tokio::test]
 async fn a_message_changed_while_the_model_reads_it_is_read_again() {
     let rules = vec![likes(JAZZ, "media", "quiet jazz", "own")];
     let life = while_reading(
         "self_refiner_changed_midway",
+        "",
         rules,
         async |life| {
             life.turn("alpha", "2026-12-01T20:00:00Z", "Music?", "Fine.")
