@@ -39,7 +39,7 @@ use uuid::Uuid;
 use crate::answers::{self, Answers};
 use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
-use crate::folder::{Checkout, Folder, LOG, SetUp, note, written};
+use crate::folder::{Checkout, Dir, Folder, LOG, SetUp, note};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
 use crate::measure::Samples;
 use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
@@ -567,8 +567,30 @@ fn leak(handed: &Handed, file: &str) -> Leak {
     }
 }
 
+/// The work folder of an ended run, opened. A tool can leave a link in its place, which could lead to files of another
+/// task, so anything but a folder gives `None` and a line in the log.
+fn own_work(folder: &Folder) -> Option<Dir> {
+    match Dir::open(&folder.root, "").and_then(|root| root.folder("work")) {
+        Ok(Some(work)) => return Some(work),
+        Ok(None) => note(
+            &folder.log,
+            "work/ is no folder any more; no result or artifact was taken from it",
+        ),
+        Err(error) => note(
+            &folder.log,
+            format_args!(
+                "work/ could not be opened; no result or artifact was taken from it: {error}"
+            ),
+        ),
+    }
+    None
+}
+
 fn run_result(folder: &Folder, secrets: &[Handed]) -> Result<Option<String>, Leak> {
-    let Ok(Some(file)) = written(&folder.work, "RESULT.md") else {
+    let Some(work) = own_work(folder) else {
+        return Ok(None);
+    };
+    let Ok(Some(file)) = work.written("RESULT.md") else {
         if fs::symlink_metadata(folder.work.join("RESULT.md")).is_ok() {
             note(&folder.log, "RESULT.md is no regular file; it was not read");
         }
@@ -683,13 +705,14 @@ async fn upload_artifacts(
     uploaded: &mut Vec<String>,
 ) -> Option<Leak> {
     let parsed = RunResult::parse(text)?;
+    let work = own_work(folder)?;
     let same = |file: &File| file.metadata().ok().map(|m| (m.dev(), m.ino()));
-    let result = written(&folder.work, "RESULT.md").ok().flatten();
+    let result = work.written("RESULT.md").ok().flatten();
     let result = result.as_ref().and_then(same);
     for name in &parsed.artifacts {
         let path = Path::new(name);
         let path = path.strip_prefix(&folder.work).unwrap_or(path);
-        let Some(file) = written(&folder.work, path).ok().flatten() else {
+        let Some(file) = work.written(path).ok().flatten() else {
             note(
                 &folder.log,
                 format_args!("{name} is not a file of work/; not uploaded"),
