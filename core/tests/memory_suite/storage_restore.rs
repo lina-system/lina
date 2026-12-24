@@ -895,9 +895,9 @@ async fn converse(s: &Store, facts: &[(&'static str, &'static str, &'static str)
 
 /// What the model draws from the tool results: `(name, exact words of the result, fact, its date)`. The name is the
 /// topic too, so a fact of a later date takes the place of the one before.
-async fn read_results(
+async fn read_results<const N: usize>(
     s: &Store,
-    facts: [(&'static str, &'static str, &'static str, &'static str); 5],
+    facts: [(&'static str, &'static str, &'static str, &'static str); N],
 ) {
     let answer = move |shown: &str| {
         let (name, quote, fact, date) = facts.into_iter().find(|f| shown.contains(f.1)).unwrap();
@@ -926,6 +926,8 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
         ("alpha:birch", "Birch opened a mill."),
         ("alpha:dale-1", "Dale leased the barn in March."),
         ("alpha:dale-2", "Dale still has the barn in April."),
+        ("alpha:elm-1", "Elm hired a cook in May."),
+        ("alpha:elm-2", "Elm still has the cook in June."),
         ("alpha:cedar", "Cedar makes chairs in Turku."),
     ] {
         let turn = Uuid::new_v4();
@@ -952,10 +954,14 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
     // One fact, told on two days: the later line ends the earlier one.
     let dale = [("in March", "2026-03-01"), ("in April", "2026-04-01")]
         .map(|(quote, date)| ("Dale", quote, "Dale rents a barn.", date));
+    let elm = [
+        ("Elm", "in May", "Elm employs a cook.", "2026-05-01"),
+        ("Elm", "in June", "A cook works at Elm.", "2026-06-01"),
+    ];
     let cedar = ("Cedar", "Cedar makes chairs", "Cedar builds chairs.", day);
-    read_results(&s, [acme, birch, dale[0], dale[1], cedar]).await;
+    read_results(&s, [acme, birch, dale[0], dale[1], elm[0], elm[1], cedar]).await;
     eq! { cnt!(r.c, "memory.lines WHERE text = 'Dale rents a barn.'"), 2 };
-    for what in [ivy.1, acme.2, dale[1].2] {
+    for what in [ivy.1, acme.2, dale[1].2, elm[1].2] {
         let line: i64 = q1!(
             r.c,
             "SELECT line_id FROM memory.lines WHERE text = $1 AND state = 'current'",
@@ -979,7 +985,7 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
     let folder = r.backups();
     cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
     let list = fs::read_to_string(folder.join("withdrawals.json")).unwrap();
-    ok! { ["Oslo", "Korean", "42 units", "barn", "chairs", "alpha:acme"].iter().all(|word| !list.contains(word)), "{list}" };
+    ok! { ["Oslo", "Korean", "42 units", "barn", "cook", "chairs", "alpha:acme"].iter().all(|word| !list.contains(word)), "{list}" };
 
     cli_ok(&r.restore());
     let copy = Store::connect(&r.target.app_dsn("lina"), 2).await.unwrap();
@@ -990,13 +996,18 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
     converse(&copy, &[ivy, figs, korean, brief]).await;
     let acme = (acme.0, acme.1, "42 units left Acme.", day);
     let cedar = ("Cedar Chairs", cedar.1, "Cedar Chairs is in Turku.", day);
-    read_results(&copy, [acme, birch, dale[0], dale[1], cedar]).await;
+    read_results(
+        &copy,
+        [acme, birch, dale[0], dale[1], elm[0], elm[1], cedar],
+    )
+    .await;
     let c = r.restored().await;
     let texts: Vec<String> = rows! { c, "SELECT text FROM memory.lines ORDER BY line_id" };
     let has = |what: &str| texts.iter().any(|text| text == what);
     ok! { !has(ivy.1), "a forgotten line is learned again from the person's words: {texts:?}" };
     ok! { !has(acme.2), "a forgotten line is learned again from a tool result: {texts:?}" };
     ok! { !has(dale[0].2), "a forgotten line is learned again from the day before: {texts:?}" };
+    ok! { !has(elm[0].2), "a forgotten fact is current again in its earlier words: {texts:?}" };
     ok! { !has(brief.1), "a forgotten page is learned again from the person's words: {texts:?}" };
     ok! { !has(korean.1) && !has(cedar.2), "a forgotten page is learned again under another name: {texts:?}" };
     ok! { has(figs.1) && has(birch.2), "what nobody forgot is not learned: {texts:?}" };

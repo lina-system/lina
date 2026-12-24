@@ -118,10 +118,20 @@ DECLARE
     gone bigint[];
 BEGIN
     IF NEW.kind = 'line' THEN
-        -- A fact told again on a later day ends the earlier line, which keeps its own message.
+        -- A forget writes one row for each source of the line, all with the same keys.
+        SELECT f.source_keys INTO NEW.source_keys FROM memory.forgotten AS f
+            WHERE f.kind = 'line' AND f.target_key = NEW.target_key AND f.order_message_id = NEW.order_message_id
+            LIMIT 1;
+        IF FOUND THEN
+            RETURN NEW;
+        END IF;
+        -- A fact told again on a later day ends the earlier line, which keeps its own message. Read alone, that message
+        -- would make the fact current again. A contested line is another fact and stays.
         gone := ARRAY(SELECT l.line_id FROM memory.lines AS own
-            JOIN memory.lines AS l ON l.line_id = own.line_id
-                OR (l.page_slug = own.page_slug AND memory.fold(l.text) = memory.fold(own.text))
+            JOIN memory.lines AS l ON l.line_id = own.line_id OR l.replaced_by = own.line_id
+                OR (l.page_slug = own.page_slug AND (memory.fold(l.text) = memory.fold(own.text)
+                    OR (l.state NOT IN ('current', 'contested')
+                        AND memory.fold(l.subject_key) = memory.fold(own.subject_key))))
             WHERE own.line_id = substr(NEW.target_key, 6)::bigint);
     ELSE
         gone := ARRAY(SELECT l.line_id FROM memory.lines AS l WHERE l.page_slug = NEW.page_slug);
