@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use lina_core::large_files::Sha256;
+use rustix::io::Errno;
 use uuid::Uuid;
 
-use crate::folder::LOG;
+use crate::folder::{Dir, LOG};
 use crate::seal::SEALS;
 
 mod reservation;
@@ -73,14 +74,30 @@ fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
     read.map(|e| e.map(|e| e.path())).collect()
 }
 
+/// Whether the node cannot look into a folder for a reason a run can make: it took the rights away, nested folders
+/// deeper than a path can be long, or put a file or a link to itself in a folder's place. That must not stop the node.
+/// Any other error is the machine's.
+fn shut(error: &io::Error) -> bool {
+    matches!(
+        Errno::from_io_error(error),
+        Some(Errno::ACCESS | Errno::PERM | Errno::NAMETOOLONG | Errno::NOTDIR | Errno::LOOP)
+    )
+}
+
 pub(super) fn size(path: &Path) -> io::Result<u64> {
     let Some(found) = present(fs::symlink_metadata(path))? else {
         return Ok(0);
     };
     if found.is_dir() {
-        entries(path)?
-            .iter()
-            .try_fold(0, |sum, p| Ok(sum + size(p)?))
+        // What is in a shut folder counts only as space that is not free.
+        let inside = match entries(path) {
+            Err(e) if shut(&e) => return Ok(0),
+            inside => inside?,
+        };
+        inside.iter().try_fold(0, |sum, p| match size(p) {
+            Err(e) if shut(&e) => Ok(sum),
+            size => Ok(sum + size?),
+        })
     } else {
         Ok(if found.is_file() { found.len() } else { 0 })
     }
@@ -143,14 +160,35 @@ pub(super) fn layer_bytes(dir: &Path) -> io::Result<u64> {
         .saturating_add(allocated(&dir.join("source"))?))
 }
 
-fn locked(path: &Path) -> bool {
+fn locked(file: &File) -> bool {
     // Unlock explicitly rather than on drop: a concurrent process spawn can inherit the fd across
     // fork and retain the flock, making a sweep mistake its probe for a running task (lina#2001).
-    File::open(path).is_ok_and(|file| file.try_lock().map_or(true, |()| file.unlock().is_err()))
+    file.try_lock().map_or(true, |()| file.unlock().is_err())
 }
 
+/// The folder of a task, or `None` when a link or anything else is there.
+fn opened(task: &Path) -> io::Result<Option<Dir>> {
+    let (Some(tasks), Some(name)) = (task.parent(), task.file_name()) else {
+        return Ok(None);
+    };
+    Dir::open(tasks, "")?.folder(name)
+}
+
+/// The log of a task. A run can put anything at its name: what is not a plain file of its own counts as no log.
+fn log(folder: &Dir) -> Option<File> {
+    folder.own(LOG).ok().flatten()
+}
+
+/// Whether a run holds the task. The lock on the folder tells, whatever the run did to its log. The log is asked too,
+/// because a node from before the lock on the folder locks only that. A folder that cannot be opened is kept.
 fn running(task: &Path) -> bool {
-    locked(&task.join(LOG))
+    let held = || -> io::Result<bool> {
+        let Some(folder) = opened(task)? else {
+            return Ok(false);
+        };
+        Ok(locked(&folder.file()?) || log(&folder).is_some_and(|log| locked(&log)))
+    };
+    held().unwrap_or(true)
 }
 
 fn pinned(folder: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
@@ -158,7 +196,7 @@ fn pinned(folder: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
         if !present(fs::symlink_metadata(&pin_dir))?.is_some_and(|m| m.is_dir()) {
             continue;
         }
-        if locked(&pin_dir.join(FETCH_PIN_LOCK)) {
+        if File::open(pin_dir.join(FETCH_PIN_LOCK)).is_ok_and(|lock| locked(&lock)) {
             for entry in entries(&pin_dir)? {
                 if let Some(name) = entry.file_name()
                     && name.to_str().is_some_and(|n| n.parse::<Sha256>().is_ok())
@@ -208,7 +246,12 @@ pub(super) fn sweep_usage(
     let (mut idle, mut kept) = (Vec::new(), HashSet::new());
     for task in entries(&tasks)? {
         if reserved(&task) || running(&task) {
-            linked(&task.join("work/large"), &mut kept)?;
+            match linked(&task.join("work/large"), &mut kept) {
+                Err(e) if shut(&e) => {
+                    eprintln!("lina-node: could not look into {}: {e}", task.display());
+                }
+                looked => looked?,
+            }
         } else if fs::symlink_metadata(&task).is_ok_and(|m| m.is_dir()) {
             idle.push(task);
         }
@@ -257,16 +300,17 @@ fn drop_files(
 fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) -> io::Result<u64> {
     let mut held = Vec::new();
     for task in tasks {
-        let log = present(fs::metadata(task.join(LOG)))?;
-        held.push((log.map(|l| l.modified()).transpose()?, task));
+        // A task without a log goes first. That is safe: a live run is told by its lock, not by its log.
+        let log = opened(&task).ok().flatten().and_then(|f| log(&f));
+        let ended = log.and_then(|log| log.metadata().ok()?.modified().ok());
+        held.push((ended, task));
     }
     held.sort();
     for (_, task) in held {
         if !over(used) {
             break;
         }
-        let log = present(File::open(task.join(LOG)))?;
-        if log.as_ref().is_some_and(|l| l.try_lock().is_err()) {
+        if running(&task) {
             continue;
         }
         let len = size(&task)?;
@@ -366,6 +410,132 @@ mod tests {
         assert!(sweep(r3, 200, 0, true).unwrap());
         lock.unlock().unwrap();
         assert!(sweep(r3, 200, 0, true).unwrap() && !linked.exists() && running.exists());
+    }
+
+    /// What a sweep gives, or `None` when it still waits at `pipe` after 10 seconds. It is let go then, so that it ends.
+    fn swept(root: &Path, limit: u64, pipe: &Path) -> Option<io::Result<bool>> {
+        let (done, ended) = mpsc::channel();
+        let folder = root.to_path_buf();
+        let sweeping = thread::spawn(move || done.send(sweep(&folder, limit, 0, true)).unwrap());
+        let swept = ended.recv_timeout(Duration::from_secs(10)).ok();
+        let _writer = swept.is_none().then(|| File::options().read(true).write(true).open(pipe).unwrap());
+        sweeping.join().unwrap();
+        swept
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_a_log_does_not_stop_the_sweep() {
+        for linked in [false, true] {
+            let temp = TempDir::new("log-pipe");
+            let root = temp.path();
+            let (bad, idle) = (task(root, "bad", 3), task(root, "idle", 9));
+            let log = bad.join(LOG);
+            fs::remove_file(&log).unwrap();
+            let pipe = if linked { root.join("pipe") } else { log.clone() };
+            assert!(process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+            if linked { symlink(&pipe, &log).unwrap(); }
+            let swept = swept(root, 100, &pipe);
+            assert!(swept.is_some(), "the sweep waits at a pipe without an end, linked: {linked}");
+            assert!(swept.unwrap().unwrap() && !bad.exists() && idle.exists(), "linked: {linked}");
+        }
+    }
+
+    #[test]
+    fn a_log_that_links_to_itself_does_not_fail_the_sweep() {
+        let temp = TempDir::new("log-loop");
+        let root = temp.path();
+        let (bad, idle) = (task(root, "bad", 3), task(root, "idle", 9));
+        fs::remove_file(bad.join(LOG)).unwrap();
+        symlink(LOG, bad.join(LOG)).unwrap();
+        let swept = sweep(root, u64::MAX, 0, true);
+        assert!(matches!(swept, Ok(true)), "one task's log fails the sweep: {swept:?}");
+        assert!(sweep(root, 100, 0, true).unwrap() && !bad.exists() && idle.exists());
+    }
+
+    #[test]
+    fn a_lock_on_a_file_outside_keeps_no_task_whose_log_links_there() {
+        let temp = TempDir::new("log-outside");
+        let root = temp.path();
+        let (outside, bad) = (root.join("outside"), task(root, "bad", 3));
+        fs::write(&outside, "keep").unwrap();
+        fs::remove_file(bad.join(LOG)).unwrap();
+        symlink(&outside, bad.join(LOG)).unwrap();
+        let lock = File::open(&outside).unwrap();
+        lock.lock().unwrap();
+        assert!(sweep(root, 0, 0, true).unwrap() && !bad.exists(), "the sweep asks a file outside for the task's lock");
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_live_run_keeps_its_folder_whatever_a_tool_does_to_its_log() {
+        for left in ["nothing", "another file", "a link"] {
+            let temp = TempDir::new("log-live");
+            let root = temp.path();
+            let live = Folder::open(root, Uuid::nil()).unwrap();
+            let (made, log) = (live.work.join("made"), live.root.join(LOG));
+            write(&made, "made");
+            fs::remove_file(&log).unwrap();
+            match left {
+                "another file" => fs::write(&log, "").unwrap(),
+                "a link" => symlink("/dev/null", &log).unwrap(),
+                _ => {}
+            }
+            sweep(root, 0, 0, true).unwrap();
+            assert!(made.exists(), "the sweep removed the folder of a live run that left {left} at its log's name");
+            drop(live);
+            assert!(sweep(root, 0, 0, true).unwrap() && !made.exists(), "the folder stays after the run: {left}");
+        }
+    }
+
+    #[test]
+    fn a_folder_without_rights_in_one_task_does_not_fail_the_sweep() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (shut, live) in [("work/shut", false), ("work/large", true)] {
+            let temp = TempDir::new("shut");
+            let root = temp.path();
+            let (id, idle) = (Uuid::nil(), task(root, "idle", 9));
+            let shut = task(root, &id.to_string(), 3).join(shut);
+            fs::create_dir(&shut).unwrap();
+            let run = live.then(|| Folder::open(root, id).unwrap());
+            let rights = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+            rights(0o000);
+            let swept = sweep(root, 150, 0, true);
+            rights(0o700);
+            assert!(matches!(swept, Ok(true)), "one folder fails the sweep, live: {live}: {swept:?}");
+            assert!(shut.exists() && !idle.exists(), "live: {live}");
+            drop(run);
+        }
+    }
+
+    #[test]
+    fn folders_nested_past_the_length_of_a_path_in_one_task_do_not_fail_the_sweep() {
+        for (at, live) in [("work", false), ("work/large", true)] {
+            let temp = TempDir::new("nested");
+            let root = temp.path();
+            let (id, idle) = (Uuid::nil(), task(root, "idle", 9));
+            let nested = task(root, &id.to_string(), 3).join(at);
+            fs::create_dir_all(&nested).unwrap();
+            let mut dir = Dir::open(&nested, "").unwrap();
+            for _ in 0..25 { dir = dir.sub("n".repeat(200)).unwrap(); }
+            let run = live.then(|| Folder::open(root, id).unwrap());
+            let swept = sweep(root, 150, 0, true);
+            assert!(matches!(swept, Ok(true)), "one task fails the sweep, live: {live}: {swept:?}");
+            assert!(nested.exists() && !idle.exists(), "live: {live}");
+            drop(run);
+        }
+    }
+
+    #[test]
+    fn what_a_live_run_puts_in_place_of_its_work_folder_does_not_fail_the_sweep() {
+        for left in ["a file", "a link to itself"] {
+            let temp = TempDir::new("work-replaced");
+            let (root, idle) = (temp.path(), task(temp.path(), "idle", 9));
+            let live = Folder::open(root, Uuid::nil()).unwrap();
+            if left == "a file" { write(&live.work, ""); } else { symlink("work", &live.work).unwrap(); }
+            let swept = sweep(root, 50, 0, true);
+            assert!(matches!(swept, Ok(true)), "one task fails the sweep with {left} at work: {swept:?}");
+            assert!(live.root.exists() && !idle.exists(), "{left}");
+        }
     }
 
     #[test]
