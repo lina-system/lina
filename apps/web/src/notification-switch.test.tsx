@@ -336,6 +336,20 @@ test("a rollback the core refused is said, also when another window rolled back 
   expect(note.mock.calls).toEqual([["refused"]]);
 });
 
+test.each(PLACES)("on %s, a refusal is still announced when the focus comes back to the switch", async (place) => {
+  const source = new SyntheticSource(), gate = openGate();
+  vi.spyOn(source, "patchSettings").mockImplementationOnce(async () => { await gate.promise; return { ok: false, status: 0, detail: null }; });
+  const { view, toggle } = await openSwitch(source, place), at = placed(view, place);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  toggle.focus();
+  fireEvent.click(toggle);
+  await act(async () => toggle.blur());
+  await act(async () => gate.open());
+  await at.findByRole("alert");
+  await act(async () => toggle.focus());
+  expect(at.getByRole("alert").textContent).toBe(W.writeFailed);
+});
+
 test.each(PLACES)("on %s, a refusal stops being announced once the switch loses the focus to nothing", async (place) => {
   const source = new SyntheticSource();
   vi.spyOn(source, "patchSettings").mockResolvedValueOnce({ ok: false, status: 0, detail: null });
