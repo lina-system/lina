@@ -779,6 +779,8 @@ impl Refiner for Episodes<'_> {
         // Held first and to the end, so World cannot be turned off between this check and the rows it allows.
         let since = friendships::active_since(tx).await?;
         // A forget of several messages locks a taste between two of them, so the two never run side by side.
+        // The switch comes before this lock (migration 0427). That is safe only while no forget takes the switch, so
+        // nothing a forget changes may fire a trigger that does: today only an INSERT of a World row fires one.
         tx.execute(forget::LOCK, &[]).await?;
         // Switched off, forgotten or changed since it was read: nothing is kept, and a later night reads what stands.
         let stands = agent::self_refining(tx).await?
