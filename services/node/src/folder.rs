@@ -1597,6 +1597,21 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn the_pushed_commit_is_not_read_where_a_swapped_work_folder_leads() {
+        let temp = TempDir::new("pushed-swapped");
+        let (folder, given, _) = behind(temp.path()).await;
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let own = checkout.pushed();
+        assert!(own.is_some(), "set-up: nothing is pushed");
+        let other = temp.path().join("other");
+        let name = format!(".git/refs/remotes/origin/lina/{}", given.task);
+        write(&other.join(name), "a".repeat(40));
+        fs::rename(&folder.work, folder.root.join("aside")).unwrap();
+        symlink(&other, &folder.work).unwrap();
+        assert_ne!(checkout.pushed(), Some("a".repeat(40)), "the report names a commit of another folder");
+    }
+
+    #[tokio::test]
     async fn a_set_up_after_the_work_folder_was_swapped_changes_nothing_where_the_link_leads() {
         let temp = TempDir::new("prepare-swapped");
         let mut given: Given = serde_json::from_value(serde_json::json!({
