@@ -237,7 +237,7 @@ export class Store {
       const row = (list!.data as Routes["items"]).items.find((each) => each.id === id);
       if (!row) continue;
       const key = this.key("item", id), before = this.entries.get(key);
-      this.entries.set(key, { data: row, receivedAt: list!.receivedAt, status: "ok" });
+      this.entries.set(key, { data: row, receivedAt: list!.receivedAt, status: "ok", mark: list!.mark });
       return before?.data !== row;
     }
     return this.load("item", id);

@@ -11,6 +11,7 @@ import { Store } from "../../client/src/data/store";
 import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./data/synthetic-source";
 import { foldReason } from "../../client/src/model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
+import { writeToken } from "../../client/src/data/token";
 import { base64UrlBytes, browserPushHost, Outgoing, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
 import { openProfile } from "./test/helpers";
 import { clock } from "../../client/src/time";
@@ -276,6 +277,33 @@ describe("push notifications and bell notices", () => {
     await vi.waitFor(() => expect(answers).toHaveLength(4));
     answers[3](1);
     await vi.waitFor(() => expect(icon.number).toBe(1));
+  });
+
+  test("the icon's number belongs to the sign-in it was read under: a page whose token was replaced neither sets nor clears the next person's", async () => {
+    const answers: ((count: number) => void)[] = [];
+    const fetch = () => new Promise<Response>((resolve) => answers.push((count) => resolve(new Response(JSON.stringify({ count }), { headers: { "Content-Type": "application/json" } }))));
+    try {
+      writeToken("token-a");
+      const source = new HttpSource("web", { fetch }), { host, icon } = device(), outgoing = new Outgoing(source, host);
+      source.signInAs("token-a");
+      const own = outgoing.update();
+      answers[0](3);
+      await own;
+      expect(icon.number).toBe(3);
+
+      const late = outgoing.update();
+      writeToken("token-b");
+      icon.number = 7;
+      answers[1](4);
+      await late;
+      expect(icon.number).toBe(7);
+      outgoing.clear();
+      expect(icon.number).toBe(7);
+
+      window.localStorage.clear();
+      outgoing.clear();
+      expect(icon.number).toBe(0);
+    } finally { window.localStorage.clear(); }
   });
 
   test("opening a report or a listed card in the to-do list's chat marks it seen once; what the core marks itself is not sent (lina#177)", async () => {

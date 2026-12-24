@@ -1,5 +1,7 @@
 import type { PushSubscriptionRequest, SeenRequest } from "../../client/src/api/client";
+import { HttpSource } from "../../client/src/data/http-source";
 import type { Source } from "../../client/src/data/source";
+import { readToken } from "../../client/src/data/token";
 import { isStandalone } from "./standalone";
 import { W } from "../../client/src/words";
 
@@ -110,8 +112,11 @@ export class Outgoing {
     return this.refresh();
   }
 
-  /** Signed out: no number, whatever a read still under way answers. */
-  clear(): void { this.clears += 1; this.stale = false; this.host.badge?.(0); }
+  /** The windows of a device share its icon, so one whose token is gone or replaced has no number to show there. */
+  private signedIn = () => !(this.source instanceof HttpSource) || this.source.current;
+
+  /** Signed out: no number, whatever a read still under way answers. The number of a sign-in stored since stays. */
+  clear(): void { this.clears += 1; this.stale = false; if (this.signedIn() || readToken() === null) this.host.badge?.(0); }
 
   /** One read at a time: a change during a read is read once more after it, so the last number shown is the newest. */
   private async refresh(): Promise<void> {
@@ -122,7 +127,7 @@ export class Outgoing {
     while (this.stale) {
       this.stale = false;
       const clears = this.clears, read = await this.source.outgoingBadge();
-      if (read.kind === "data" && clears === this.clears) this.host.badge(read.data.count);
+      if (read.kind === "data" && clears === this.clears && this.signedIn()) this.host.badge(read.data.count);
     }
     this.reading = false;
   }
