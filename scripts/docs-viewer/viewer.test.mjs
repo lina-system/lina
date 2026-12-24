@@ -79,6 +79,135 @@ test('a passage keeps its address after insertion and the updated translation re
   });
 });
 
+test('a comparison address follows its edit after insertion and disappears with it', () => {
+  const path = 'docs/tour.md';
+  const base = '# Tour\n\nFirst.\n\nKept.\n\nOld.\n\nKept too.\n\nOld.\n';
+  repository({ [path]: base }, (build) => {
+    const ids = (out, text) => {
+      const html = build(out, { reviews: [{ path, sha256: digest(base), text }] }).read('doc-docs--tour.html');
+      const changes = html.split('data-mode="changes"')[1].split('</template>')[0];
+      return Array.from(changes.matchAll(/<h2 id="([^"]+)"/g), (match) => match[1]);
+    };
+    const edited = base.replaceAll('Old.', 'New.');
+    const twins = ids('twins', edited);
+    expect(new Set(twins).size).toBe(2);
+    const inserted = ids('inserted', edited.replace('First.', 'Changed.'));
+    expect(inserted).toHaveLength(3);
+    expect(inserted.slice(1)).toEqual(twins);
+    expect(ids('removed', base.replace('First.', 'Changed.'))).toEqual([inserted[0]]);
+    expect(twins).not.toContain(inserted[0]);
+  });
+});
+
+test('a comparison address survives an edit directly beside its own', () => {
+  const base = '# Tour\n\nAlpha.\n\nOld.\n\nTail.\n';
+  const edits = { reworded: base.replace('Old.', 'New.'), removed: base.replace('Old.\n\n', '') };
+  const neighbours = {
+    above: [['Alpha.', 'Alpha two.']],
+    inserted: [['Alpha.', 'Alpha.\n\nInserted.']],
+    below: [['Tail.', 'Tail two.']],
+    twobelow: [['Tail.', 'Inserted.\n\nTail two.']],
+    around: [
+      ['Alpha.', 'Alpha two.'],
+      ['Tail.', 'Tail two.'],
+    ],
+    sametext: [['Tail.', 'New.']],
+  };
+  const beside = (text, changes) => changes.reduce((result, [from, to]) => result.replace(from, to), text);
+  const texts = { ...edits };
+  for (const [place, changes] of Object.entries(neighbours)) {
+    texts[place] = beside(base, changes);
+    for (const [name, edited] of Object.entries(edits)) texts[`${name}-${place}`] = beside(edited, changes);
+  }
+  const path = (name) => `docs/${name}.md`;
+  repository(Object.fromEntries(Object.keys(texts).map((name) => [path(name), base])), (build) => {
+    const reviews = Object.entries(texts).map(([name, text]) => ({ path: path(name), sha256: digest(base), text }));
+    const site = build('site', { reviews });
+    const changes = (name) =>
+      site.read(`doc-docs--${name}.html`).split('data-mode="changes"')[1].split('</template>')[0];
+    for (const name of Object.keys(edits)) {
+      const link = changes(name).match(/<h2 (id="[^"]+")/)[1];
+      for (const place of Object.keys(neighbours)) {
+        const joined = changes(`${name}-${place}`);
+        expect(joined.match(/class="change"/g)).toHaveLength(1);
+        expect(joined.split(link)).toHaveLength(2);
+        expect(changes(place)).not.toContain(link);
+      }
+    }
+  });
+});
+
+test('a copied comparison address opens its own edit after the neighbours change', () => {
+  const text = (...passages) => passages.join('\n\n') + '\n';
+  const reworded = (line) => ({ oldStart: line, newStart: line, before: 'Old.', after: 'New.' });
+  // Each case lists the base, the review when copying, the review after the rebuild, where each link lands,
+  // and the declared hunks of both reviews if it has any.
+  const cases = {
+    additions: [
+      text('A.', 'K.', 'B.', 'Tail.'),
+      text('A.', 'Note.', 'K.', 'B.', 'Note.', 'Tail.'),
+      text('A2.', 'Note.', 'K.', 'B.', 'Note.', 'Tail.'),
+      [0, 1],
+    ],
+    rewordings: [
+      text('Old.', 'Q.', 'K.', 'Old.', 'Tail.'),
+      text('Old.', 'Q.', 'K.', 'New.', 'Tail.'),
+      text('X.', 'New.', 'K.', 'New.', 'Tail.'),
+      [1],
+    ],
+    withdrawn: [
+      text('Alpha.', 'Old passage.', 'Tail.'),
+      text('Al.', 'New passage.', 'Ta.'),
+      text('Alpha.', 'New passage.', 'Tail.'),
+      [0],
+    ],
+    joined: [
+      text('Alpha.', 'Tail.'),
+      text('Alpha.', 'Note.', 'Tail.'),
+      text('Alpha two.', 'Note.', 'Tail.'),
+      [0],
+    ],
+    sametext: [
+      text('Alpha.', 'K.', 'Beta.', 'Tail.'),
+      text('Alpha.', 'K.', 'Beta.', 'Note.', 'Tail.'),
+      text('Note.', 'K.', 'Beta.', 'Note.', 'Tail.'),
+      [1],
+    ],
+    declared: [
+      text('Old.', 'K.', 'Old.', 'Tail.'),
+      text('Old.', 'K.', 'New.', 'Tail.'),
+      text('New.', 'K.', 'New.', 'Tail.'),
+      [1],
+      [[reworded(5)], [reworded(1), reworded(5)]],
+    ],
+  };
+  const path = (name) => `docs/${name}.md`;
+  repository(Object.fromEntries(Object.entries(cases).map(([name, [base]]) => [path(name), base])), (build) => {
+    const sections = (version) => {
+      const reviews = Object.entries(cases).map(([name, texts]) => ({
+        path: path(name),
+        sha256: digest(texts[0]),
+        text: texts[version],
+        hunks: texts[4]?.[version - 1],
+      }));
+      const site = build(`site-${version}`, { reviews });
+      return (name) =>
+        site
+          .read(`doc-docs--${name}.html`)
+          .split('data-mode="changes"')[1]
+          .split('</template>')[0]
+          .split('class="change"')
+          .slice(1);
+    };
+    const copied = sections(1);
+    const rebuilt = sections(2);
+    for (const [name, [, , , edits]] of Object.entries(cases)) {
+      const links = copied(name).map((section) => section.match(/<h2 (id="[^"]+")/)[1]);
+      expect(links.map((link) => rebuilt(name).findIndex((section) => section.includes(link)))).toEqual(edits);
+    }
+  });
+});
+
 test('a topic collects edits from two files and links back to the translated passage', () => {
   const base = '# Guide\n\nA\nB\nC\n\nOld';
   const text = base.replace('Old', 'New');
@@ -120,6 +249,50 @@ test('supplied passages must account for every edit', () => {
   expect(() => checkedHunks({ ...doc, hunks })).toThrow();
   hunks.push({ oldStart: 3, newStart: 3, before: 'Two', after: 'More', group: 'Second' });
   expect(checkedHunks({ ...doc, hunks })).toHaveLength(2);
+});
+
+test('an omitted indentation change is rejected wherever it falls', () => {
+  const code = '    command',
+    paragraph = 'command';
+  const layouts = {
+    before: (line, word) => [line, word],
+    between: (line, word) => [word, line, word],
+    after: (line, word) => [word, line],
+  };
+  for (const layout of Object.values(layouts)) {
+    const check = (from, to) => {
+      const base = layout(from, 'Old'),
+        review = layout(to, 'New');
+      const hunks = base.flatMap((before, i) =>
+        before === 'Old' ? [{ oldStart: 2 * i + 1, newStart: 2 * i + 1, before, after: 'New' }] : [],
+      );
+      return checkedHunks({ path: 'docs/a.md', base: base.join('\n\n'), review: review.join('\n\n'), hunks });
+    };
+    expect(() => check(code, paragraph)).toThrow('Invalid change ranges');
+    expect(() => check(paragraph, code)).toThrow('Invalid change ranges');
+    expect(() => check(code, code)).not.toThrow();
+  }
+});
+
+test('a supplied indentation change appears at its source line beside the other edit', () => {
+  const path = 'docs/notes.md';
+  const base = '    command\n\nOld';
+  const hunks = [
+    { oldStart: 1, newStart: 1, before: '    command', after: 'command' },
+    { oldStart: 3, newStart: 3, before: 'Old', after: 'New' },
+  ];
+  repository({ [path]: base }, (build) => {
+    const reviews = [{ path, sha256: digest(base), text: 'command\n\nNew', hunks }];
+    const html = build('site', { reviews }).read('doc-docs--notes.html');
+    const changes = html.split('data-mode="changes"')[1].split('</template>')[0].split('class="change"').slice(1);
+    expect(changes).toHaveLength(2);
+    for (const [i, line] of [1, 3].entries()) {
+      expect(changes[i]).toContain(`?view=base#L${line}"`);
+      expect(changes[i]).toContain(`?view=review#L${line}"`);
+    }
+    expect(changes[0]).toMatch(/<pre><code>command\s*<\/code><\/pre>[^]*<p>command<\/p>/);
+    expect(changes[1]).toMatch(/Old[^]*New/);
+  });
 });
 
 test('nested conditions, continuation paragraphs and code stay inside their parent list item', () => {
