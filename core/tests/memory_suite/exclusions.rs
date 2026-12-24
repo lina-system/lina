@@ -4346,6 +4346,7 @@ async fn an_exclusion_and_whoever_holds_the_conversation_of_the_ended_turn_both_
 #[tokio::test]
 async fn a_turn_that_runs_before_a_late_finish_of_an_exclusion_keeps_nothing_either() {
     let person = Some("person:owner");
+    let mut left = Vec::new();
     for open_before in [true, false] {
         let b = Beside::new(&format!("exclusion_between_{open_before}")).await;
         let ask = async || {
@@ -4389,21 +4390,26 @@ async fn a_turn_that_runs_before_a_late_finish_of_an_exclusion_keeps_nothing_eit
                 later
             }
         };
-        let t = Turns {
-            c: &b.c,
-            store: &b.s,
-            said: 0,
-        };
-        t.work("b", b.there, later, "QZ4471").await;
-        t.end(later, "complete").await;
+        // Only an answer: a tool's result that quotes the value is noted when it is stored.
+        ex!(
+            b.c,
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, content, content_sha256, ts)
+             VALUES ('b:answer', 'agent', 'b', $1, $2, 'assistant', $3, md5($3), now())",
+            b.there.to_string(),
+            later,
+            "Room QZ4471 is upstairs."
+        );
+        batch!(
+            b.c,
+            &format!("UPDATE talk.turns SET state = 'complete' WHERE turn_id = '{later}'")
+        );
         fs::set_permissions(&b.file, fs::Permissions::from_mode(0o600)).unwrap();
         finish_withheld_at_start(&b.s, &b.home).await;
-        let left: Vec<String> = b.left().await;
-        ok!(
-            left.is_empty(),
-            "open before: {open_before}, left: {left:?}"
-        );
+        for place in b.left().await {
+            left.push(format!("open before: {open_before}: {place}"));
+        }
     }
+    eq!(left, Vec::<String>::new());
 }
 
 /// The core stops before the turn of a message that was being stored beside an exclusion looks again.
