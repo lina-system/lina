@@ -7,6 +7,7 @@ import {
 	MCPTransportError,
 	normalizeMCPTransportError,
 } from "@lina-agent-runtime/coding-agent/mcp/errors";
+import type { CustomToolResult } from "@lina-agent-runtime/coding-agent/extensibility/custom-tools/types";
 import { callTool } from "@lina-agent-runtime/coding-agent/mcp/client";
 import { markRedirected } from "@lina-agent-runtime/coding-agent/mcp/host/contract";
 import { disposeLocalMcpHost } from "@lina-agent-runtime/coding-agent/mcp/host/local";
@@ -19,7 +20,7 @@ import {
 	isRetriableConnectionError,
 	MCPTool,
 } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
-import type { MCPImageContent } from "@lina-agent-runtime/coding-agent/tools/details/mcp";
+import type { MCPImageContent, MCPToolDetails } from "@lina-agent-runtime/coding-agent/tools/details/mcp";
 import type {
 	JsonRpcError,
 	MCPServerConnection,
@@ -622,6 +623,12 @@ function redirectNowhere(status: number): Response {
 	return new Response(null, { status, headers: { Location: `http://127.0.0.1:${unused.port}/moved` } });
 }
 
+/** What a connected server shows of its calls, and a call to one of its tools. */
+interface ConnectedServer {
+	remote: { seen: { toolCalls: number } };
+	call: (name?: string) => Promise<CustomToolResult<MCPToolDetails>>;
+}
+
 describe("a remote tool call that fails", () => {
 	const noop = () => {};
 	const noCtx = {} as Parameters<MCPTool["execute"]>[3];
@@ -694,11 +701,11 @@ describe("a remote tool call that fails", () => {
 		}, 20_000);
 	}
 
-	const textOf = (result: Awaited<ReturnType<MCPTool["execute"]>>): string =>
+	const textOf = (result: CustomToolResult<MCPToolDetails>): string =>
 		result.content[0]?.type === "text" ? result.content[0].text : "";
 
 	/** The first call failed without proof that it did not run: it ran once, the agent is told, and the next call works. */
-	async function expectNotRepeated({ remote, call }: Awaited<ReturnType<typeof connect>>): Promise<void> {
+	async function expectNotRepeated({ remote, call }: ConnectedServer): Promise<void> {
 		const failed = await call();
 
 		expect(remote.seen.toolCalls).toBe(1);

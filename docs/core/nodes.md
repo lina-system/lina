@@ -77,7 +77,7 @@ When the assignment advertises `supports_end_report`, the node retains the final
 
 The core identifies the registration by run, node, claim generation and digest. Delivery finishes only with a matching digest and final outcome. A 200 response returns the pending check with its original deadline. A 204 response confirms the outcome in `x-lina-end-outcome`, either `recorded` or `unknown`. A changed body conflicts. A stale claim cannot change the current run. Explicit cancellation still discards pending output.
 
-Before registration, normal lease recovery applies. Once registered, the core resumes the report instead of reassigning the work.
+Before registration, normal lease recovery applies. An expired lease alone does not lose a result: while the claim stands, the core still takes result files, pushes and the report of a clean end that is not a code run. Any other late report is refused with `409 stale_claim`. The node keeps a refused report and sends it again after its next poll has renewed the lease, until the core takes it or stops the run. Once registered, the core resumes the report instead of reassigning the work.
 
 During background recovery, the core first opens the key and decrypts the stored report. If either step fails, the receipt stays `pending` for a later retry.
 

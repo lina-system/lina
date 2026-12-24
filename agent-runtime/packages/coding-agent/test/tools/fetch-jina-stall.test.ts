@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import * as dns from "node:dns";
 import * as path from "node:path";
 import { SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
 import type { FetchImpl } from "@lina-agent-runtime/ai/types";
@@ -40,6 +41,16 @@ function withJina(handler: (init?: RequestInit) => Response | Promise<Response>)
 }
 
 isolateEnv(["JINA_API_KEY", "FIRECRAWL_API_KEY"]);
+
+// The reader resolves each host before it calls the transport. A slow real lookup would use up the one second below.
+beforeEach(() => {
+	vi.spyOn(dns.promises, "lookup").mockImplementation((async () => [
+		{ address: "93.184.216.34", family: 4 },
+	]) as unknown as typeof dns.promises.lookup);
+});
+afterEach(() => {
+	vi.restoreAllMocks();
+});
 
 const MARKDOWN = `# Extracted article\n\n${"Substantive reader content. ".repeat(8)}`.trim();
 
