@@ -1210,6 +1210,30 @@ mod tests {
         assert!(whole(own(), 2).is_err(), "a file over the limit is not cut without a word");
     }
 
+    /// The sign-in is made up. Git takes the query for a part of the folder's name, so the clone needs no network.
+    #[tokio::test]
+    async fn an_address_with_a_sign_in_reaches_no_checkout_and_no_log() {
+        const SIGN_IN: &str = "made-up-sign-in";
+        let temp = TempDir::new("signed-in");
+        let (origin, node) = (temp.path().join(format!("origin?token={SIGN_IN}")), temp.path().join("node"));
+        git_init(&origin);
+        git_at(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let task = Uuid::new_v4();
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": task, "repo": format!("file://{}", origin.display()),
+        }))
+        .unwrap();
+        let folder = Folder::open(&node, task).unwrap();
+        let made = folder.checkout(&given).await;
+        let settings = fs::read_to_string(folder.work.join(".git/config")).unwrap_or_default();
+        assert!(!settings.contains(SIGN_IN), "the checkout's settings hold the sign-in: {settings}");
+        let why = made.err().expect("the address is refused").to_string();
+        assert!(why.contains("sign the node in to Git"), "{why}");
+        assert!(!folder.work.exists() && !node.join(seal::SEALS).exists(), "the node made a git folder");
+        let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
+        assert!(!why.contains(SIGN_IN) && !log.contains(SIGN_IN), "{why}\n{log}");
+    }
+
     #[tokio::test]
     async fn a_resumed_checkout_runs_no_program_its_worker_named() {
         let temp = TempDir::new("resumed-config");

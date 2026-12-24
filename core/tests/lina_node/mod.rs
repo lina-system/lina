@@ -525,6 +525,15 @@ impl Runner {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+    /// Stops the node and returns every line it wrote that [`Self::logged`] did not read.
+    pub async fn stopped(&mut self) -> Vec<String> {
+        self.kill();
+        let mut lines = Vec::new();
+        while let Some(line) = self.log.recv().await {
+            lines.push(line);
+        }
+        lines
+    }
     fn start_with(
         folder: &Path,
         state: &serde_json::Value,
