@@ -33,7 +33,7 @@ fn format_recent(pairs: &[(String, String)]) -> String {
         .join("\n")
 }
 
-async fn new_goal_conv(owner: &Client, agent: &str) -> Uuid {
+pub(super) async fn new_goal_conv(owner: &Client, agent: &str) -> Uuid {
     owner
         .query_one(
             "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
@@ -45,7 +45,7 @@ async fn new_goal_conv(owner: &Client, agent: &str) -> Uuid {
         .get(0)
 }
 
-async fn insert_turn(owner: &Client, conv: Uuid, state: &str) -> Uuid {
+pub(super) async fn insert_turn(owner: &Client, conv: Uuid, state: &str) -> Uuid {
     let tid = Uuid::new_v4();
     owner
         .execute(
@@ -59,7 +59,7 @@ async fn insert_turn(owner: &Client, conv: Uuid, state: &str) -> Uuid {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_msg(
+pub(super) async fn insert_msg(
     owner: &Client,
     uid: &str,
     conv: Uuid,

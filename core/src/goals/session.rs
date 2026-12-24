@@ -17,6 +17,7 @@ use crate::goals::run_result::{self, RunResult};
 use crate::goals::stall::{self, Stalled};
 use crate::goals::{self, GoalId, RunId, TaskId, fit};
 use crate::memory::briefing;
+use crate::memory::summaries::{self, Earlier};
 use crate::playbook::Pair;
 use crate::prompt;
 use crate::quoted;
@@ -152,6 +153,8 @@ const ANSWERED_APP: &str = concat!(
 
 const READINGS: [&str; 5] = ["not_started", "running", "waiting", "stuck", "stopped"];
 const EARLIER: usize = 8;
+/// As much of a summary as a search hit shows.
+const SUMMARY_OPENING: usize = 500;
 const WORDS: &str = "the person wrote in this goal's conversation; their message follows.";
 const NOTE: &str = "a message was delivered to this goal's conversation; it follows.";
 pub(crate) const UNSERVED: &str = "the core no longer serves this agent";
@@ -618,14 +621,42 @@ pub(crate) async fn chat(
     }
 }
 
+/// A rendered digest and what its message keeps of it in `native`: the section sizes and the summaries it carries, which
+/// dispatch checks again and records as read.
+pub(crate) struct Digest {
+    pub body: String,
+    pub native: Value,
+}
+
 pub(crate) async fn render_digest(
     tx: &Transaction<'_>,
     goal: &Goal,
     turn: Uuid,
     budget: usize,
-) -> Result<(String, Value), StoreError> {
-    let (body, sizes) = digest(tx, goal, turn, budget, Some(turn)).await?;
-    Ok((body, json!(sizes)))
+) -> Result<Digest, StoreError> {
+    digest(tx, goal, turn, budget, Some(turn)).await
+}
+
+fn earlier_item(stretch: &Earlier) -> (Option<i64>, fit::Item) {
+    match stretch {
+        Earlier::Summarised { id, dates, text } => {
+            let line = |opening| format!("- [sum:{id}] {dates}: {opening}");
+            let whole = line(fit::opening(text, SUMMARY_OPENING));
+            (Some(*id), (whole, line(fit::clip(text))))
+        }
+        Earlier::Unsummarised(turns) => {
+            let (first, last) = (&turns[0], &turns[turns.len() - 1]);
+            let line = format!(
+                "- Not summarised yet: {} turns, {} to {}, from msg:{} to msg:{}",
+                turns.len(),
+                first.day,
+                last.day,
+                first.uid,
+                last.uid
+            );
+            (None, (line.clone(), line))
+        }
+    }
 }
 
 async fn digest(
@@ -634,7 +665,7 @@ async fn digest(
     turn: Uuid,
     budget: usize,
     before_turn: Option<Uuid>,
-) -> Result<(String, fit::Sizes), StoreError> {
+) -> Result<Digest, StoreError> {
     let (g, a) = (&goal.id.0, goal.agent.as_str());
     let record = tx.query_one(RECORD, &[g]).await?;
     let tasks = tx.query(TASKS.as_str(), &[g, &None::<i32>]).await?;
@@ -649,26 +680,29 @@ async fn digest(
     } else {
         crate::nodes::failing_for_tools(tx, &goal.agent, &planned).await?
     };
-    let recent: Vec<String> = match before_turn {
+    let mut entries = match before_turn {
         Some(cutoff) => {
-            let earlier = talk::history_entries_before(
-                tx,
-                &goal.agent,
-                &goal.conversation.to_string(),
-                cutoff,
-            )
-            .await?;
-            earlier[earlier.len().saturating_sub(EARLIER)..]
-                .iter()
-                .map(|e| format_earlier(&e.role, &e.content))
-                .collect()
+            talk::history_entries_before(tx, &goal.agent, &goal.conversation.to_string(), cutoff)
+                .await?
         }
-        None => talk::recent_history(tx, &goal.agent, goal.conversation, EARLIER)
-            .await?
-            .into_iter()
-            .map(|e| format_earlier(&e.role, &e.content))
-            .collect(),
+        None => talk::recent_history(tx, &goal.agent, goal.conversation, EARLIER + 1).await?,
     };
+    let recent = entries.split_off(entries.len().saturating_sub(EARLIER));
+    // Point to every turn before the quoted entries, and to the first quoted turn too when only part of it is quoted.
+    let (stretch_ids, earlier): (Vec<Option<i64>>, Vec<fit::Item>) = match entries.last() {
+        Some(unseen) => {
+            summaries::earlier(tx, goal.conversation, unseen.place.max(recent[0].place - 1))
+                .await?
+                .iter()
+                .map(earlier_item)
+                .unzip()
+        }
+        None => Default::default(),
+    };
+    let recent: Vec<String> = recent
+        .iter()
+        .map(|e| format_earlier(&e.role, &e.content))
+        .collect();
     let said = match before_turn {
         Some(cutoff) => said_rows(talk::said_for_turn(tx, &goal.agent, cutoff).await?),
         None => said(tx, goal, turn).await?,
@@ -761,14 +795,24 @@ async fn digest(
     ));
     section(&mut lines, "Earlier in this conversation:", recent);
     section_bullets(&mut lines, "The person said about this goal:", &said);
-    Ok(fit::digest(
+    let (body, sizes) = fit::digest(
         start,
         lines.join("\n"),
         decisions,
         tasks,
         results,
+        earlier,
         budget,
-    ))
+    );
+    let carried: Vec<i64> = stretch_ids
+        .into_iter()
+        .skip(sizes.earlier.left_out)
+        .flatten()
+        .collect();
+    Ok(Digest {
+        body,
+        native: json!({"digest": sizes, "digest_summaries": carried}),
+    })
 }
 
 /// The stalled runs no turn of the goal's session quoted yet. The turn that quotes one names its mark in its message, so
@@ -794,6 +838,8 @@ async fn wake_turn(
     digest_uid: Option<String>,
     why: &str,
 ) -> Result<(Turn, String), StoreError> {
+    // A forget takes this lock and then the conversation. Taking the conversation first would deadlock with it.
+    tx.execute(crate::events::LOCK, &[]).await?;
     let choice = crate::settings::goal_model(tx).await?;
     let mut turn =
         talk::queue_turn_with_model(tx, &goal.agent, row, goal.conversation, id, choice).await?;
@@ -811,9 +857,10 @@ async fn wake_turn(
     let header = "[LINA goal] YYYY-MM-DD HH:MM \n\n".len() + timezone.len();
     let budget =
         window.saturating_sub(system.len() + header + "\n\nWhy you are woken: ".len() + why.len());
-    let (digest, sizes) = digest(tx, goal, turn.id, budget, None).await?;
+    let Digest { body, mut native } = digest(tx, goal, turn.id, budget, None).await?;
+    (native["note"], native["stalls"]) = (json!({}), json!(marks));
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
-    let body = format!("{digest}\n\nWhy you are woken: {why}");
+    let body = format!("{body}\n\nWhy you are woken: {why}");
     let follows: bool = tx.query_one(FOLLOWS, &[&goal.id.0]).await?.get(0);
     let carried = if follows {
         talk::carried(tx, &goal.agent, goal.id.0, goal.conversation).await?
@@ -826,7 +873,7 @@ async fn wake_turn(
         uid,
         timezone,
         Said::Relayed(Opener::Goal, &body, &carried.images),
-        Some(json!({"note": {}, "digest": sizes, "stalls": marks})),
+        Some(native),
     )
     .await?;
     talk::insert_carried(tx, &turn, &carried).await?;
@@ -844,6 +891,18 @@ pub async fn admit_wake(
     let (mut turn, content) = wake_turn(tx, goal, row, Uuid::new_v4(), None, why).await?;
     turn.content = content;
     Ok(turn)
+}
+
+#[cfg(feature = "test-tools")]
+pub(super) async fn test_admit_wake(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<String, StoreError> {
+    let goal = of_conversation(tx, conversation).await?.expect("a goal");
+    let row = talk::agent(tx, agent).await?.expect("an agent");
+    let turn = admit_wake(tx, &goal, &row, "The person sent a message.").await?;
+    Ok(turn.content)
 }
 
 pub async fn admit_words(

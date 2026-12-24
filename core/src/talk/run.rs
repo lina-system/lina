@@ -1341,8 +1341,15 @@ async fn start(
 > {
     let Some(mut setup) = turn
         .scoped(&services.store, async |tx| {
+            let goal = matches!(turn.mode, Mode::Goal { .. });
+            if goal {
+                crate::memory::forget::hold_off(tx).await?;
+            }
             if !super::begin(tx, turn).await? {
                 return Ok(None);
+            }
+            if goal {
+                super::queued_edit::hand_over_summaries(tx, turn).await?;
             }
             // Refresh message content under the turn lock so a hold+save racing after
             // dispatch_state() cannot leave RunStarted or transfer_show on stale text.

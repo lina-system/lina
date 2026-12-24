@@ -313,7 +313,8 @@ struct RepoWork {
     sync_refinements: bool,
 }
 
-/// Keeps forgets out until `tx` ends. Call it before locking any row.
+/// Keeps forgets out until `tx` ends, for a writer that puts summary text in a goal digest or receipts it before it holds
+/// `events::LOCK`, or that locks lines, summaries and messages in another order. Call it before locking any row.
 pub(crate) async fn hold_off(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute(LOCK_SHARED, &[]).await?;
     Ok(())
@@ -427,8 +428,9 @@ async fn run_tx(
     // Serialize mutations before any target row or page lock so concurrent batch
     // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
     tx.execute(LOCK, &[]).await?;
-    // A saved edit takes its message and then the events lock, so every message comes first. A binding takes the events lock
-    // and then the graph. The opening of a proposal's card takes the events lock before the proposal's row.
+    // A saved edit takes its message and then the events lock, so every message comes first. The events lock keeps out a wake
+    // that would store a summary this forget is about to withdraw. A binding takes the events lock and then the graph. The
+    // opening of a proposal's card takes the events lock before the proposal's row.
     let uids: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {

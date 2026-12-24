@@ -17,6 +17,8 @@ mod crash_recovery;
 mod goal;
 #[path = "engine_local/goal_history.rs"]
 mod goal_history;
+#[path = "engine_local/goal_summaries.rs"]
+mod goal_summaries;
 #[path = "engine_local/hybrid_recall.rs"]
 mod hybrid_recall;
 #[path = "engine_local/intake.rs"]

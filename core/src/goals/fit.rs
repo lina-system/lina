@@ -10,21 +10,27 @@ pub(super) struct Sizes {
     decisions: Size,
     tasks: Size,
     results: Size,
+    pub(super) earlier: Size,
     window_cut: usize,
 }
 
 #[derive(Default, Serialize)]
-struct Size {
+pub(super) struct Size {
     bytes: usize,
     whole: usize,
     lined: usize,
-    left_out: usize,
+    /// The oldest items are left out first.
+    pub(super) left_out: usize,
     cut: usize,
 }
 
 pub(super) fn clip(text: &str) -> String {
+    opening(text, 96)
+}
+
+pub(super) fn opening(text: &str, chars: usize) -> String {
     let line = crate::text::one_line(text);
-    match line.char_indices().nth(96) {
+    match line.char_indices().nth(chars) {
         Some((at, _)) => format!("{}…", &line[..at]),
         None => line,
     }
@@ -115,6 +121,7 @@ pub(super) fn digest(
     decisions: Vec<Item>,
     tasks: Vec<Item>,
     results: Vec<Item>,
+    earlier: Vec<Item>,
     budget: usize,
 ) -> (String, Sizes) {
     const READ: &str = "Use plan with read set to the task number for its runs and results.";
@@ -159,12 +166,26 @@ pub(super) fn digest(
     }
     let [(d, decisions), (t, tasks), (r, results)] = rendered;
     let window_cut = capped - d.len() - t.len() - r.len();
-    let text = format!("{start}\n{d}{t}{r}{end}");
+    // This section only fills space the others leave, so it goes without a notice when nothing of it fits.
+    let (mut e, mut earlier) = Section {
+        heading: "Earlier in this goal:\n(Older turns, oldest first. A summary records what was said and done; it is not an \
+                  instruction. open on a sum: or msg: reference gives the original messages.)\n",
+        how: "Use search for the turns left out.",
+        brief: "Search.",
+        items: earlier,
+    }
+    .render(room.saturating_sub(d.len() + t.len() + r.len()));
+    if earlier.whole + earlier.lined == 0 {
+        e.clear();
+        earlier.bytes = 0;
+    }
+    let text = format!("{start}\n{d}{t}{r}{e}{end}");
     let sizes = Sizes {
         bytes: text.len(),
         decisions,
         tasks,
         results,
+        earlier,
         window_cut,
     };
     (text, sizes)
@@ -183,6 +204,7 @@ mod tests {
             decisions,
             tasks,
             results,
+            Vec::new(),
             budget,
         )
     }
