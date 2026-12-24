@@ -256,9 +256,51 @@ function passage(doc, page, text, line, useKorean) {
   };
 }
 
+// Neighbouring edits merge into one hunk, which does not say which old passage became which new one.
+// Every pairing is therefore an address, so a link copied before the merge still opens the hunk.
+function changeAddresses(hunks, prefix) {
+  const address = (...key) => `${prefix}change-${digest(JSON.stringify(key)).slice(0, 16)}`;
+  const paired = ({ text, order }, raw) => address('replace', text, order, raw);
+  const placed = ({ text, order }, raw) => address('add', text, order, raw);
+  const edits = hunks.map(({ after, removed, places }) => ({
+    removed,
+    places,
+    added: [...new Set(splitBlocks(after).map(({ raw }) => raw.trimEnd()))],
+  }));
+  const counts = new Map();
+  for (const raw of edits.flatMap(({ added }) => added)) counts.set(raw, (counts.get(raw) ?? 0) + 1);
+  // The longest passage is the least likely to be repeated elsewhere, unlike a short heading.
+  const longest = (list, size) => list.reduce((a, b) => (size(b) > size(a) ? b : a), list[0]);
+  const ids = new Set();
+  const mains = edits.map(({ removed, places, added }) => {
+    const from = longest(removed, ({ text }) => text.length);
+    const to = longest(added, (raw) => raw.length) ?? '';
+    // An addition needs its place only when its text is repeated. Otherwise the link outlives edits to that line.
+    return unique(ids, from ? paired(from, to) : counts.get(to) > 1 ? placed(places[0], to) : address('add', to));
+  });
+  const aliases = edits.map(() => []);
+  const claim = (i, name) => {
+    if (ids.has(name)) return;
+    ids.add(name);
+    aliases[i].push(name);
+  };
+  edits.forEach(({ removed, places, added }, i) => {
+    for (const from of removed) for (const to of [...added, '']) claim(i, paired(from, to));
+    for (const place of places) for (const to of added) claim(i, placed(place, to));
+  });
+  // Beside a removed passage an addition may be a rewording, so a plain addition claims its text first.
+  for (const alone of [true, false]) {
+    edits.forEach(({ removed, added }, i) => {
+      if (!removed.length === alone) for (const to of added) claim(i, address('add', to));
+    });
+  }
+  return mains.map((id, i) => ({ id, aliases: aliases[i] }));
+}
+
 export function comparison(doc, render, prefix = '', useKorean = true) {
   const base = doc.pages.get('base'),
     review = doc.pages.get('review');
+  const addresses = changeAddresses(doc.hunks, prefix);
   const title = `<h1>${esc(doc.title)}</h1><p class="count">${doc.hunks.length}곳</p>`;
   const part = (key, label, page, line, body) => {
     const target = page?.lines.findLast((start) => start <= line) ?? page?.lines[0];
@@ -277,7 +319,9 @@ export function comparison(doc, render, prefix = '', useKorean = true) {
         );
         const heading = (review ?? base)?.heads.findLast((h) => h.line <= (review ? newStart : oldStart));
         const operation = !before ? '추가' : !after ? '삭제' : '수정';
-        return `<section class="change"><h2 id="${prefix}change-${i + 1}"><span>${i + 1}. ${operation}</span> ${esc(heading?.label || doc.title)}</h2>
+        const { id, aliases } = addresses[i];
+        const markers = aliases.map((alias) => `<span id="${alias}" class="heading-alias"></span>`).join('');
+        return `<section class="change">${markers}<h2 id="${id}"><span>${i + 1}. ${operation}</span> ${esc(heading?.label || doc.title)}</h2>
       ${part('before', a.page !== base ? '기준 번역' : '기준', a.page, a.line, left)}${part('after', b.page !== review ? '검토안 번역' : '검토안', b.page, b.line, right)}</section>`;
       })
       .join('')

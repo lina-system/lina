@@ -1,5 +1,18 @@
 Copyright (c) 2026 LINA
 
+## Which license applies
+
+The Sustainable Use License below applies to this repository, except for:
+
+- the code `LICENSES/module-files.txt` covers (Moirai, the cognition engine, and Cradle, the world engine), which is
+  under the LINA Module License in `LICENSES/LINA-Module-1.0.txt`. It may be used as part of LINA for every purpose the
+  license below allows. Using it apart from LINA needs a separate written grant;
+- third-party material, which keeps its own license (`docs/licenses.md`).
+
+In the license below, "the software" does not include that code and that material. Versions published before this note
+was added keep the terms they were published with. This note is not part of the Sustainable Use License, whose text
+follows unchanged.
+
 ## Sustainable Use License
 
 Version 1.0
