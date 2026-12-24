@@ -490,6 +490,87 @@ async fn the_next_start_draws_from_the_cache_and_reads_only_what_changed() {
     while core.next_socket().await.is_none() {}
 }
 
+/// A core with 120 messages of alpha, and a session that shows the newest 100 of them and has kept them.
+async fn two_pages_on_screen(path: &Path) -> (FakeCore, Session) {
+    let mut core = FakeCore::start().await;
+    for n in 2..=120 {
+        core.write("alpha", &format!("m{n}"), &format!("text {n}."));
+    }
+    let session = on_screen(&mut core, Some(path)).await;
+    session.load_older();
+    until(&session, "the second page", |state| texts(state).len() == 100).await;
+    settled(&session).await;
+    (core, session)
+}
+
+/// `m30` is older than the newest page, `m110` is in it.
+const FORGOTTEN: [(&str, &str); 2] = [("m30", "text 30."), ("m110", "text 110.")];
+
+#[tokio::test]
+async fn a_message_forgotten_while_the_app_was_closed_leaves_the_screen_and_the_cache() {
+    for (id, text) in FORGOTTEN {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("cache.json");
+        let (core, session) = two_pages_on_screen(&path).await;
+        session.close().await;
+        assert!(std::fs::read_to_string(&path).unwrap().contains(text));
+        core.forget("alpha", id);
+        core.write("alpha", "m121", "text 121.");
+
+        let cache = Cache::new(&path, &core.server);
+        let session = Session::start(&Handle::current(), core.api(), Some(cache), QUICK);
+        until(&session, "the new message", |state| texts(state).contains(&"text 121.")).await;
+        settled(&session).await;
+        let (gone, held) = session.read(|state| (!texts(state).contains(&text), texts(state).len()));
+        assert_eq!((gone, held), (true, 100), "{id}");
+        session.close().await;
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert!(kept.contains("text 121.") && !kept.contains(text), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_forgotten_while_the_app_was_offline_leaves_the_screen_and_the_cache() {
+    for (id, text) in FORGOTTEN {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("cache.json");
+        let (core, session) = two_pages_on_screen(&path).await;
+        core.cut(|core| {
+            core.forget("alpha", id);
+            core.write("alpha", "m121", "text 121.");
+        });
+        until(&session, "the new message", |state| texts(state).contains(&"text 121.")).await;
+        settled(&session).await;
+        assert!(!session.read(|state| texts(state).contains(&text)), "{id}");
+        let first = session.read(|state| texts(state)[0].to_owned());
+        assert_eq!(first, "text 21.", "the older page stays loaded");
+        session.close().await;
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert!(kept.contains("text 121.") && !kept.contains(text), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_read_leaves_nothing_old_in_the_cache() {
+    let mut core = FakeCore::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("cache.json");
+    on_screen(&mut core, Some(&path)).await.close().await;
+    assert!(std::fs::read_to_string(&path).unwrap().contains("hello"));
+    core.forget("alpha", "m1");
+    core.fail_reads(true);
+
+    let cache = Cache::new(&path, &core.server);
+    let session = Session::start(&Handle::current(), core.api(), Some(cache), QUICK);
+    until(&session, "the failed read", |state| {
+        state.agents_status() == LoadStatus::Failed(ReadFailure::Unavailable)
+    })
+    .await;
+    session.close().await;
+    let kept = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(!kept.contains("hello"), "{kept}");
+}
+
 #[tokio::test]
 async fn a_resync_replaces_what_the_cache_held() {
     let mut core = FakeCore::start().await;

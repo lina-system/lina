@@ -53,10 +53,12 @@ fn alpha() -> ConversationKey {
     ConversationKey::Agent(AgentId::new("alpha"))
 }
 
-fn latest_of_alpha() -> ReadRequest {
+/// The read of alpha's newest messages while `held` are held: it covers those and has room for a page of new ones.
+fn latest_of_alpha(held: usize) -> ReadRequest {
     ReadRequest::Talk {
         conversation: alpha(),
         before: None,
+        limit: held + 50,
     }
 }
 
@@ -98,7 +100,12 @@ fn settled(messages: &[(&str, &str)], next_before: Option<&str>) -> ClientState 
 #[test]
 fn a_batch_reads_again_only_what_it_names_and_what_is_shown() {
     let cases: [(&str, &str, &str, Vec<ReadRequest>); 7] = [
-        ("talk", "message", "alpha", vec![ReadRequest::Agents, latest_of_alpha()]),
+        (
+            "talk",
+            "message",
+            "alpha",
+            vec![ReadRequest::Agents, latest_of_alpha(1)],
+        ),
         ("talk", "message", "beta", vec![ReadRequest::Agents]),
         ("agents", "agents", "alpha", vec![ReadRequest::Agents]),
         ("goals", "todo", "t1", vec![ReadRequest::Items]),
@@ -141,7 +148,7 @@ fn a_resync_reads_everything_again_and_drops_answers_from_before_it() {
     let reads = state.begin_reads();
     assert_eq!(
         requests(&reads),
-        [ReadRequest::Agents, ReadRequest::Items, latest_of_alpha()]
+        [ReadRequest::Agents, ReadRequest::Items, latest_of_alpha(0)]
     );
     state.ingest(before.id, agents(&["from-before"]));
     assert_eq!(state.agents()[0].id.as_str(), "alpha");
@@ -172,7 +179,7 @@ fn a_conversation_read_before_a_resync_is_outdated_when_it_is_opened_again() {
     state.open_conversation(alpha());
     assert_eq!(status(&state), LoadStatus::Outdated);
     let reads = state.begin_reads();
-    let read = reads.iter().find(|read| read.request == latest_of_alpha()).unwrap();
+    let read = reads.iter().find(|read| read.request == latest_of_alpha(0)).unwrap();
     state.ingest(read.id, page(&[("m9", "after")], None));
     assert_eq!(status(&state), LoadStatus::Ready);
 
@@ -198,7 +205,7 @@ fn an_answer_for_a_closed_conversation_changes_nothing() {
 }
 
 #[test]
-fn a_live_page_keeps_the_older_pages_it_meets() {
+fn a_live_read_covers_the_older_pages_and_keeps_where_they_begin() {
     let mut state = settled(&[("m3", "three"), ("m4", "four")], Some("m3"));
     state.request_older();
     let older = only(state.begin_reads());
@@ -211,7 +218,7 @@ fn a_live_page_keeps_the_older_pages_it_meets() {
 
     state.ingest_change(batch("c.2", &[("talk", "message", "alpha")]));
     let live = state.begin_reads().remove(1);
-    state.ingest(live.id, page(&[("m4", "four, edited"), ("m5", "five")], Some("m4")));
+    assert_eq!(live.request, latest_of_alpha(4));
     let all = [
         ("m1", "one"),
         ("m2", "two"),
@@ -219,6 +226,8 @@ fn a_live_page_keeps_the_older_pages_it_meets() {
         ("m4", "four, edited"),
         ("m5", "five"),
     ];
+    let with_an_older_one: Vec<_> = [("m0", "zero")].into_iter().chain(all).collect();
+    state.ingest(live.id, page(&with_an_older_one, None));
     assert_eq!(shown(&state), all);
     assert!(state.conversation().unwrap().has_older());
     let edited = state.conversation().unwrap().messages()[3].id.clone();
@@ -226,6 +235,78 @@ fn a_live_page_keeps_the_older_pages_it_meets() {
         state.drain_changes(usize::MAX),
         [Change::Conversation, Change::Message(edited)]
     );
+}
+
+#[test]
+fn a_message_that_a_live_read_no_longer_brings_is_gone_from_older_pages_too() {
+    let mut state = settled(&[("m1", "one"), ("m2", "two"), ("m3", "three")], Some("m1"));
+    for (cursor, left) in [
+        ("c.2", vec![("m1", "one"), ("m3", "three")]),
+        ("c.3", vec![("m3", "three")]),
+    ] {
+        state.ingest_change(batch(cursor, &[("talk", "message", "alpha")]));
+        let live = state.begin_reads().pop().unwrap();
+        let with_an_older_one: Vec<_> = [("m0", "zero")].into_iter().chain(left.clone()).collect();
+        state.ingest(live.id, page(&with_an_older_one, None));
+        assert_eq!(shown(&state), left);
+    }
+}
+
+#[test]
+fn a_live_read_asks_for_no_more_than_the_core_gives_at_once() {
+    let ids: Vec<String> = (1..=480).map(|n| format!("m{n}")).collect();
+    let held: Vec<_> = ids.iter().map(|id| (id.as_str(), "text")).collect();
+    let mut state = settled(&held, Some("m1"));
+    state.ingest_change(batch("c.2", &[("talk", "message", "alpha")]));
+    let live = state.begin_reads().remove(1);
+    let ReadRequest::Talk { limit, .. } = live.request else {
+        panic!("{live:?}")
+    };
+    assert_eq!(limit, 500);
+}
+
+#[test]
+fn an_older_page_asked_for_before_a_change_is_read_again_after_it() {
+    let mut state = settled(&[("m3", "three")], Some("m3"));
+    state.request_older();
+    let old = only(state.begin_reads());
+    state.ingest_change(batch("c.2", &[("talk", "message", "alpha")]));
+    let reads = state.begin_reads();
+    assert_eq!(requests(&reads), [ReadRequest::Agents, latest_of_alpha(1)]);
+    state.ingest(reads[1].id, page(&[("m3", "three")], Some("m3")));
+    state.ingest(old.id, page(&[("m1", "one"), ("m2", "forgotten since")], None));
+    assert_eq!(shown(&state), [("m3", "three")]);
+    let again = only(state.begin_reads());
+    assert_eq!(again.request, old.request);
+    state.ingest(again.id, page(&[("m1", "one")], None));
+    assert_eq!(shown(&state), [("m1", "one"), ("m3", "three")]);
+}
+
+#[test]
+fn an_older_page_asked_for_before_a_change_begins_where_the_messages_begin_after_it() {
+    let cases = [
+        (vec![("m1", "one"), ("m2", "two"), ("m4", "four")], Some("m4")),
+        // Everything before the first one held was forgotten, so there is no older page any more.
+        (vec![("m3", "three"), ("m4", "four")], None),
+    ];
+    for (left, from) in cases {
+        let mut state = settled(&[("m3", "three"), ("m4", "four")], Some("m3"));
+        state.request_older();
+        only(state.begin_reads());
+        state.ingest_change(batch("c.2", &[("talk", "message", "alpha")]));
+        let live = state.begin_reads().pop().unwrap();
+        state.ingest(live.id, page(&left, None));
+        let asked: Vec<_> = state
+            .begin_reads()
+            .into_iter()
+            .filter_map(|read| match read.request {
+                ReadRequest::Talk { before, .. } => Some(before.map(|id| id.as_str().to_owned())),
+                ReadRequest::Agents | ReadRequest::Items => None,
+            })
+            .collect();
+        let expected: Vec<_> = from.into_iter().map(|id| Some(id.to_owned())).collect();
+        assert_eq!(asked, expected);
+    }
 }
 
 #[test]
@@ -248,7 +329,7 @@ fn an_empty_older_page_reads_the_conversation_again_instead_of_calling_it_the_st
     let older = only(state.begin_reads());
     state.ingest(older.id, page(&[], None));
     let again = only(state.begin_reads());
-    assert_eq!(again.request, latest_of_alpha());
+    assert_eq!(again.request, latest_of_alpha(0));
     state.ingest(again.id, page(&[("m1", "one"), ("m3", "three")], Some("m1")));
     assert_eq!(shown(&state), [("m1", "one"), ("m3", "three")]);
     assert!(state.conversation().unwrap().has_older());
@@ -311,7 +392,7 @@ fn a_snapshot_never_holds_less_than_its_cursor_says() {
     let mut behind = ClientState::restore(state.snapshot().unwrap());
     assert!(behind.conversation().is_none(), "the conversation is behind c.2");
     behind.open_conversation(alpha());
-    assert_eq!(requests(&behind.begin_reads()), [latest_of_alpha()]);
+    assert_eq!(requests(&behind.begin_reads()), [latest_of_alpha(0)]);
 }
 
 #[test]
