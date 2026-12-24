@@ -305,15 +305,15 @@ def test_the_runs_of_a_forge_merge_candidate_write_no_issue():
     repo = Repo()
     # The request failed and the recheck of the same tree passed, then its merge passed on `main` too.
     asked = {"event": "workflow_dispatch"}
-    repo.run(1, "tree-a", "failure", [[(11, "Rust tests (Linux)", "failure")]], branch="lina-checks-a", **asked)
-    repo.run(2, "tree-a", "success", [[(12, "Rust tests (Linux)", "success")]], branch="lina-checks-a-2", **asked)
-    repo.run(3, "tree-a", "success", [[(31, "Rust tests (Linux)", "success")]], event="push")
+    repo.run(1, "tree-a", "failure", [[(11, "Linux workspace (hash:1/3)", "failure")]], branch="lina-checks-a", **asked)
+    repo.run(2, "tree-a", "success", [[(12, "Linux workspace (hash:1/3)", "success")]], branch="lina-checks-a-2", **asked)
+    repo.run(3, "tree-a", "success", [[(31, "Linux workspace (hash:1/3)", "success")]], event="push")
     assert _record(repo, 2) == [] and _record(repo, 3) == []
     assert repo.issues == []
     # Any other run somebody starts by hand still counts.
-    repo.run(4, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]], **asked)
-    repo.run(5, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]], **asked)
-    assert [line.split(" (job")[0] for line in _record(repo, 5)] == ["ledger: Rust tests (Linux)"]
+    repo.run(4, "tree-b", "failure", [[(21, "Linux workspace (hash:1/3)", "failure")]], **asked)
+    repo.run(5, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success")]], **asked)
+    assert [line.split(" (job")[0] for line in _record(repo, 5)] == ["ledger: Linux workspace (hash:1/3)"]
 
 
 def test_pull_request_runs_are_compared_only_with_their_own_attempts():
