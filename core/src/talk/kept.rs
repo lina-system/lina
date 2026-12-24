@@ -55,6 +55,15 @@ impl Held {
         state.events.clear();
     }
 
+    /// Whether a tool's result is among what is held, so that discarding it would run the tool again.
+    pub(crate) fn holds_tool_result(&self) -> bool {
+        self.state().events.iter().any(|event| match event {
+            Event::Line(line) => lines::is_tool_result(line),
+            Event::Rewrite { lines, .. } => lines.iter().any(|line| lines::is_tool_result(line)),
+            _ => false,
+        })
+    }
+
     pub(crate) fn assistant_texts(&self, cut: Cut) -> Vec<String> {
         let state = self.state();
         let mut seen = HashSet::new();

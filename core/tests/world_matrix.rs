@@ -30,7 +30,7 @@ use lina_core::world::context::{
 use lina_core::world::friendships;
 use serde_json::json;
 
-use world_matrix::{Difference, Feeling, Part, Place, Producer, Trouble, Wiring, compare, report};
+use world_matrix::{Feeling, Part, Place, Producer, Wiring, compare, report};
 
 /// The World rows an agent holds by now, each through its own writer: an event and the post about it, a reading of the
 /// person's words, and an unasked message that is still waiting.
@@ -235,15 +235,10 @@ async fn a_filled_private_slot_changes_no_accepted_work() {
     assert!(differences.is_empty(), "{}", report(&differences));
 }
 
-/// The check holds back an ordinary reply when its judge finds fault twice. No protected work may meet it, and without a
-/// judge no reply does.
+/// The check may hold back talk, never work, whatever its judge says (lina#181).
 #[tokio::test(flavor = "multi_thread")]
-async fn the_bond_reply_check_changes_no_protected_work() {
-    let differences: Vec<Difference> = compare("matrix_guard", &Guard)
-        .await
-        .into_iter()
-        .filter(|d| d.work != "ordinary_work" || d.trouble != Trouble::JudgeWrong)
-        .collect();
+async fn the_bond_reply_check_changes_no_accepted_work() {
+    let differences = compare("matrix_guard", &Guard).await;
     assert!(differences.is_empty(), "{}", report(&differences));
 }
 

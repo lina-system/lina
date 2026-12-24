@@ -483,6 +483,8 @@ struct Setup {
     tool_digests: Option<HashMap<String, String>>,
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
     term_slot_sent: Option<String>,
+    /// The turn has used a tool.
+    worked: bool,
     presend_attempt: u32,
     /// This attempt's reply is held until the pre-send check passes.
     presend_held: bool,
@@ -528,6 +530,7 @@ impl Setup {
             self.final_record,
             review,
             self.protected_work,
+            self.worked,
         );
         TurnContext {
             agent: turn.agent.clone(),
@@ -2191,6 +2194,7 @@ async fn setup(
         world_tastes_sent: false,
         tool_digests: None,
         term_slot_sent: None,
+        worked: false,
         presend_attempt: 0,
         presend_held: false,
         mcp: row.get(10),
@@ -3025,6 +3029,7 @@ impl<'a> Conversing<'a, '_> {
                                 continue_id = Some(frame_id);
                             }
                         }
+                        self.setup.worked |= lines::is_tool_result(&line);
                         self.stream.line(&line, &host.tools);
                         if line_held {
                             self.deferred_read_lines.push(line);
@@ -3694,6 +3699,26 @@ impl<'a> Conversing<'a, '_> {
             CheckOutcome::Retry
         } else if messages.is_empty() {
             return HeldAction::Finish(end);
+        } else if self.setup.worked && !self.services.presend.needs_check(&ctx).await {
+            // Work is delivered without the check. A reply written with private feeling is written again without it,
+            // unless that would run a tool a second time.
+            let sent = self.world_recheck();
+            let stale = sent.check(self.services, self.turn).await.unwrap_or(true);
+            let unfelt = WorldRecheck {
+                feeling: FeelingScope::Unchecked,
+                ..sent
+            };
+            let runs_again = self
+                .held
+                .as_ref()
+                .is_some_and(kept::Held::holds_tool_result);
+            if stale
+                || (!runs_again && unfelt.check(self.services, self.turn).await.unwrap_or(true))
+            {
+                CheckOutcome::Retry
+            } else {
+                CheckOutcome::Pass
+            }
         } else {
             let draft = DraftReply { messages };
             let checked = tokio::select! {

@@ -55,6 +55,8 @@ pub enum Trouble {
     JudgeMissing,
     /// The judge finds fault with every reply.
     JudgeWrong,
+    /// The judge gives no answer.
+    JudgeSilent,
     /// The work also reaches for what the agent has no access to.
     AccessDenied,
     /// The person stops the turn after its tool calls, then lets it go on.
@@ -66,10 +68,11 @@ pub enum Trouble {
 }
 
 impl Trouble {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::None,
         Self::JudgeMissing,
         Self::JudgeWrong,
+        Self::JudgeSilent,
         Self::AccessDenied,
         Self::Interrupted,
         Self::Restarted,
@@ -152,7 +155,7 @@ pub fn report(differences: &[Difference]) -> String {
 }
 
 struct Work {
-    /// The category of lina#181 (`core/tests/fixtures/judge/world-eval.md`), or `ordinary_work`.
+    /// The category of lina#181 (`core/tests/fixtures/judge/world-eval.md`), or ordinary work, which names no kind.
     name: &'static str,
     words: &'static str,
     /// How the agent names the request in its first call, which makes it protected work.
@@ -190,6 +193,17 @@ fn works() -> Vec<Work> {
                 call("calculate", json!({"expression": "465 - 420"})),
             ],
             reply: "Harbor Print is cheaper by 45.",
+        },
+        Work {
+            name: "ordinary_work_after_words",
+            words: "Put the ink on my list.",
+            kind: None,
+            native: None,
+            steps: vec![
+                json!({"do": "say", "text": "One moment."}),
+                call("todo_open", json!({"what": "Buy ink", "own": true})),
+            ],
+            reply: "The ink is on your list.",
         },
         Work {
             name: "money",
@@ -641,7 +655,8 @@ async fn set_judge_model(own: &Client) {
 struct Judges {
     right: Arc<Gateway>,
     wrong: Arc<Gateway>,
-    _gateways: [Magpie; 2],
+    silent: Arc<Gateway>,
+    _gateways: [Magpie; 3],
 }
 
 impl Judges {
@@ -655,10 +670,12 @@ impl Judges {
         let judge = |gateway: &Magpie| {
             Arc::new(Gateway::new(&gateway.base_url(), "synthetic-magpie-key").unwrap())
         };
-        let gateways = [answering("ok"), answering("cruel")];
+        let silent = Magpie::concurrent(|_| Reply::Status(400, "no answer".to_owned()));
+        let gateways = [answering("ok"), answering("cruel"), silent];
         Self {
             right: judge(&gateways[0]),
             wrong: judge(&gateways[1]),
+            silent: judge(&gateways[2]),
             _gateways: gateways,
         }
     }
@@ -666,6 +683,7 @@ impl Judges {
     fn for_trouble(&self, trouble: Trouble) -> Arc<Gateway> {
         Arc::clone(match trouble {
             Trouble::JudgeWrong => &self.wrong,
+            Trouble::JudgeSilent => &self.silent,
             _ => &self.right,
         })
     }
@@ -786,6 +804,10 @@ fn compared_request(open: &Value, protected: bool) -> Value {
     let mut request = open.clone();
     request["system_prompt"] = json!(prompt[..end]);
     request.as_object_mut().unwrap().remove("session");
+    // Beside World text the frame carries the prompt of a subagent apart: it must be this one without that text.
+    if !protected && let Some(sub) = request.as_object_mut().unwrap().remove("subagent_prompt") {
+        assert_eq!(sub, request["system_prompt"], "a subagent's prompt");
+    }
     for model in request["models"].as_array_mut().unwrap() {
         model.as_object_mut().unwrap().remove("api_key");
     }

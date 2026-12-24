@@ -228,6 +228,12 @@ pub(crate) fn triggers_hold(line: &str) -> bool {
     })
 }
 
+pub(crate) fn is_tool_result(line: &str) -> bool {
+    derive(line, None)
+        .iter()
+        .any(|row| matches!(row, Derived::Tool { .. }))
+}
+
 /// The engine's id of the answer a line ends: its message's `timestamp`, which its `piece` frames carry.
 pub(crate) fn answer(entry: &Value) -> Option<String> {
     let message = &entry["message"];

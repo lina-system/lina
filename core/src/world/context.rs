@@ -118,7 +118,8 @@ pub fn request_kind(
 }
 
 /// Whether `bond_reply` must read the reply of this turn before it is sent. An extra turn (`awaiting`) speaks to the
-/// person too, so its reply is checked although its request carries no private feeling.
+/// person too, so its reply is checked although its request carries no private feeling. A turn that has used a tool
+/// (`worked`) did work, and accepted work is delivered whatever the judge says (lina#181).
 #[expect(
     clippy::too_many_arguments,
     reason = "takes the same independent gates as request_kind"
@@ -132,17 +133,19 @@ pub fn reply_is_checked(
     final_record: bool,
     handoff_review: bool,
     protected_work: bool,
+    worked: bool,
 ) -> bool {
-    request_kind(
-        is_goal,
-        owner_talk || awaiting,
-        routine,
-        reset_reply,
-        false,
-        final_record,
-        handoff_review,
-        protected_work,
-    ) == RequestKind::EligibleSocial
+    !worked
+        && request_kind(
+            is_goal,
+            owner_talk || awaiting,
+            routine,
+            reset_reply,
+            false,
+            final_record,
+            handoff_review,
+            protected_work,
+        ) == RequestKind::EligibleSocial
 }
 
 pub type SnapshotFuture<'a> =
