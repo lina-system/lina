@@ -16,7 +16,7 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 22] = [
+const GOAL_TOOLS: [&str; 23] = [
     "agent_skill",
     "area_page",
     "ask",
