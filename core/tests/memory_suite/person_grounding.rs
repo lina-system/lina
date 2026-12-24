@@ -257,11 +257,10 @@ async fn an_old_message_does_not_bring_back_a_replaced_or_ended_fact() {
         let closed: (String, bool) = sc!(&s, "a", |tx| {
             let row = tx
                 .query_one(
-                    "WITH said AS (SELECT array_agg(message_id) AS ids FROM talk.messages WHERE uid = 'bergen')
-                     SELECT (memory.write_line(memory.page_of('person:owner', false), NULL, current_date, $1, said.ids,
-                                 NULL, '{}', 'used', $2, NULL)).outcome,
-                         memory.end_line($3, 'outdated', said.ids)
-                     FROM said",
+                    "WITH said AS (SELECT message_id AS id FROM talk.messages WHERE uid = 'bergen')
+                     SELECT kept.outcome, memory.end_line($3, 'outdated', ARRAY[said.id])
+                     FROM said CROSS JOIN LATERAL memory.remember_line(
+                         memory.page_of('person:owner', false), current_date, $1, said.id, $2, NULL) AS kept",
                     &[&BERGEN, &old, &boat],
                 )
                 .await?;
