@@ -239,6 +239,8 @@ button:disabled { cursor: default; }
 .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: var(--r-round); background: var(--raised); box-shadow: var(--shadow-knob); transition: transform var(--motion), background-color var(--motion); }
 [role="switch"][aria-checked="true"] > .switch { background: var(--accent-fill); }
 [role="switch"][aria-checked="true"] > .switch::after { background: var(--on-accent); transform: translateX(16px); }
+/* A setting not read yet, or not readable: the knob stands between off and on, in a disabled button without the switch role. */
+.switch.is-unknown::after { transform: translateX(8px); }
 .push-line { padding-bottom: 6px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); color: var(--label-2); }
 .stack .push-switch { min-height: 44px; }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
