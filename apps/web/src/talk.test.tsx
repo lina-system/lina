@@ -105,21 +105,6 @@ test("a chat at its end stays there at the next redraw after the room kept for t
   await waitFor(() => expect(pane.scrollTop + 381).toBeGreaterThanOrEqual(height));
 });
 
-test("on a phone a chat at its end stays there at the next redraw after what stands around its thread has grown", async () => {
-  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }), wide: false }), chat = within(view.getByTestId("agent-talk"));
-  await chat.findByTestId("talk-dock");
-  const pane = view.getByTestId("agent-talk").closest<HTMLElement>(".phone-main")!;
-  pane.style.overflowY = "auto";
-  let height = 1351;
-  Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => height });
-  Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => 381 });
-  pane.scrollTop = 970;
-  fireEvent.scroll(pane);
-  height += 68;
-  typeText(chat.getByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement, "한 줄");
-  await waitFor(() => expect(pane.scrollTop + 381).toBeGreaterThanOrEqual(height));
-});
-
 test("scrolling up from the end in small steps leaves the end", async () => {
   // Set before the chat is drawn, so that everything that listens to scrolling listens to the thread's own window.
   const style = document.head.appendChild(document.createElement("style"));
@@ -1404,4 +1389,22 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
     await waitFor(() => expect(vOther.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
     expect(vOther.getByTestId("goal-talk-1").querySelector("[data-testid=talk-preview]")).toBeNull();
   });
+});
+
+test("on a phone somebody who has begun to scroll up is not pulled down by what arrives below the thread", async () => {
+  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }), wide: false }), chat = within(view.getByTestId("agent-talk"));
+  await chat.findByTestId("talk-dock");
+  const pane = view.getByTestId("agent-talk").closest<HTMLElement>(".phone-main")!, field = chat.getByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement;
+  pane.style.overflowY = "auto";
+  let height = 1351;
+  Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => height });
+  Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => 381 });
+  pane.scrollTop = 970;
+  fireEvent.scroll(pane);
+  pane.scrollTop = 950;
+  fireEvent.scroll(pane);
+  height += 460;
+  await act(async () => { typeText(field, "한 줄"); });
+  expect(field.value).toBe("한 줄");
+  expect(pane.scrollTop).toBe(950);
 });
