@@ -40,12 +40,6 @@ const ENQUEUE_REPO_PURGE: &str = "SELECT memory.enqueue_repo_purge($1, $2, $3, $
 const MARK: &str =
     "SELECT forget_count, max_forget_id, shared_count, shared_mark FROM memory.forget_mark()";
 
-/// Every forget holds this from before its first row lock until it commits.
-pub(crate) const LOCK: &str =
-    "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
-const LOCK_SHARED: &str =
-    "SELECT pg_advisory_xact_lock_shared(hashtextextended('talk.forget_quoted_results', 0))";
-
 const STOPWORDS: &[&str] = &[
     "a",
     "an",
