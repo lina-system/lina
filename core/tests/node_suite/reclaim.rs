@@ -1742,7 +1742,7 @@ fn configured_warm_root_is_reclaimed_only_when_bound_and_surviving_descendants_h
 /// A running program its own user may not inspect, as the engine makes itself: the kernel marks a program whose file
 /// cannot be read not dumpable. It leads a process group of its own.
 #[cfg(target_os = "linux")]
-fn uninspectable(scratch: &Scratch) -> std::process::Child {
+fn uninspectable(scratch: &Scratch) -> crate::JoinedChild {
     use std::os::unix::process::CommandExt as _;
     use std::process::Command;
 
@@ -1754,12 +1754,14 @@ fn uninspectable(scratch: &Scratch) -> std::process::Child {
         .status()
         .unwrap();
     assert!(made.success());
-    let child = Command::new(&program)
-        .arg("60")
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    let hidden = fs::read_link(format!("/proc/{}/exe", child.id())).unwrap_err();
+    let child = crate::JoinedChild(
+        Command::new(&program)
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    let hidden = fs::read_link(format!("/proc/{}/exe", child.0.id())).unwrap_err();
     assert_eq!(hidden.kind(), io::ErrorKind::PermissionDenied);
     child
 }
@@ -1768,11 +1770,11 @@ fn uninspectable(scratch: &Scratch) -> std::process::Child {
 #[test]
 fn a_process_the_node_may_not_inspect_is_still_recorded() {
     let mut child = uninspectable(&Scratch::new("reclaim_capture_hidden"));
-    let recorded = super::reclaim::capture_process_identity(child.id() as i32);
-    child.kill().unwrap();
-    child.wait().unwrap();
+    let recorded = super::reclaim::capture_process_identity(child.0.id() as i32);
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
     let recorded = recorded.unwrap();
-    assert_eq!(recorded.pid, child.id() as i32);
+    assert_eq!(recorded.pid, child.0.id() as i32);
     assert_eq!(recorded.executable, "");
 }
 
@@ -1788,7 +1790,7 @@ fn a_restarted_node_ends_a_leftover_process_it_may_not_inspect_and_no_other_inst
     // The link was read before the process closed itself, or it was closed already.
     for executable in ["/opt/engine", ""] {
         let mut child = uninspectable(&scratch);
-        let pid = child.id() as i32;
+        let pid = child.0.id() as i32;
         let stat = fs::read(format!("/proc/{pid}/stat")).unwrap();
         let identity = ProcessIdentity {
             boot_id: OsProcessTable.current_boot_id().unwrap(),
@@ -1815,15 +1817,15 @@ fn a_restarted_node_ends_a_leftover_process_it_may_not_inspect_and_no_other_inst
             .record_process("pid:earlier", &owner, earlier)
             .unwrap();
         let other = sweep();
-        let spared = child.try_wait().unwrap().is_none();
+        let spared = child.0.try_wait().unwrap().is_none();
         ledger
             .record_process(format!("pid:{pid}"), &owner, identity)
             .unwrap();
         let first = sweep();
         if !first.errors.is_empty() {
-            child.kill().unwrap();
+            child.0.kill().unwrap();
         }
-        let ended = child.wait().unwrap();
+        let ended = child.0.wait().unwrap();
         assert_eq!(first.errors, [""; 0], "recorded as {executable:?}");
         assert_eq!(first.remaining_ids, [format!("pid:{pid}")]);
         assert_eq!(ended.signal(), Some(9));

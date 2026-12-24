@@ -16,7 +16,7 @@ use lina_core::settings::{SettingsEdit, SettingsWrite, settings_revision, settin
 use lina_core::store::{OwnerStore, Store};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio_postgres::Config;
+use tokio_postgres::{Client, Config};
 
 use crate::{owner, shared, store, support};
 
@@ -457,9 +457,9 @@ fn handle_mail(
             axum::Json(json!({"emailAddress": "rin@example.test"})).into_response()
         }
         "/gmail/v1/users/me/messages" => match query.get("labelIds").map(String::as_str) {
-            Some("INBOX") => axum::Json(json!({"messages": [{"id": "m-in"}, {"id": "m-shared"}]}))
+            Some("INBOX") => axum::Json(json!({"messages": [{"id": "m-in", "threadId": "t-10"}, {"id": "m-shared", "threadId": "t-shared"}]}))
                 .into_response(),
-            Some("SENT") => axum::Json(json!({"messages": [{"id": "m-sent"}]})).into_response(),
+            Some("SENT") => axum::Json(json!({"messages": [{"id": "m-sent", "threadId": "t-10"}]})).into_response(),
             _ => axum::Json(json!({"messages": []})).into_response(),
         },
         "/gmail/v1/users/me/messages/m-in" => axum::Json(json!({
@@ -920,15 +920,17 @@ fn handle_paged_mail(
                 query.get("pageToken").map(String::as_str),
             ) {
                 (Some("INBOX"), None) => axum::Json(json!({
-                    "messages": [{"id": "m-newest"}],
+                    "messages": [{"id": "m-newest", "threadId": "t-1"}],
                     "nextPageToken": "p2"
                 }))
                 .into_response(),
                 (Some("INBOX"), Some("p2")) => {
-                    axum::Json(json!({"messages": [{"id": "m-older"}]})).into_response()
+                    axum::Json(json!({"messages": [{"id": "m-older", "threadId": "t-2"}]}))
+                        .into_response()
                 }
                 (Some("SENT"), None) => {
-                    axum::Json(json!({"messages": [{"id": "m-sent-oldest"}]})).into_response()
+                    axum::Json(json!({"messages": [{"id": "m-sent-oldest", "threadId": "t-3"}]}))
+                        .into_response()
                 }
                 _ => axum::Json(json!({"messages": []})).into_response(),
             }
@@ -1521,7 +1523,7 @@ fn handle_deleted_mail(
         }
         "/gmail/v1/users/me/messages" => match query.get("labelIds").map(String::as_str) {
             Some("INBOX") => axum::Json(json!({
-                "messages": [{"id": "m-gone-1"}, {"id": "m-alive"}, {"id": "m-gone-2"}]
+                "messages": [{"id": "m-gone-1", "threadId": "t-gone-1"}, {"id": "m-alive", "threadId": "t-alive"}, {"id": "m-gone-2", "threadId": "t-gone-2"}]
             }))
             .into_response(),
             Some("SENT") => axum::Json(json!({"messages": []})).into_response(),
@@ -1607,7 +1609,7 @@ async fn mail_reader_skips_permanently_deleted_pending_messages_and_finishes_dra
         state.mail.drain.as_ref().map(|d| d
             .pending_ids
             .iter()
-            .map(String::as_str)
+            .map(|mail| mail.id.as_str())
             .collect::<Vec<_>>()),
         Some(vec!["m-gone-2"])
     );
@@ -1695,10 +1697,10 @@ fn handle_bounded_mail(
             Some("INBOX") => {
                 let mut ids = Vec::new();
                 if in_window(1764589900) {
-                    ids.push(json!({"id": "m-in-early"}));
+                    ids.push(json!({"id": "m-in-early", "threadId": "t-1"}));
                 }
                 if *state.late_inbox_arrived.lock().unwrap() && in_window(1764590005) {
-                    ids.push(json!({"id": "m-in-late"}));
+                    ids.push(json!({"id": "m-in-late", "threadId": "t-2"}));
                 }
                 axum::Json(json!({"messages": ids})).into_response()
             }
@@ -1708,7 +1710,7 @@ fn handle_bounded_mail(
                 // instead of the maximum ingested timestamp.
                 let mut ids = Vec::new();
                 if after.is_none() || in_window(1764590010) {
-                    ids.push(json!({"id": "m-sent-new"}));
+                    ids.push(json!({"id": "m-sent-new", "threadId": "t-3"}));
                 }
                 axum::Json(json!({"messages": ids})).into_response()
             }
@@ -2100,4 +2102,422 @@ async fn mail_cursor_does_not_skip_ids_stored_for_another_account() {
             .collect::<Vec<_>>(),
         ["other@example.test", "rin@example.test"]
     );
+}
+
+/// Leaves a room out with the command the owner uses, after making sure it is known.
+async fn leave_out(c: &mut Client, channel: &str, account: &str, room: &str) {
+    c.execute(
+        "WITH own AS (
+             INSERT INTO channels.accounts (channel, key, read_since) VALUES ($1, $2, now())
+             ON CONFLICT (channel, key) DO UPDATE SET read_since = excluded.read_since RETURNING account_id)
+         INSERT INTO channels.rooms (account_id, key) SELECT account_id, $3 FROM own ON CONFLICT DO NOTHING",
+        &[&channel, &account, &room],
+    )
+    .await
+    .unwrap();
+    lina_core::channels::intake::leave_out(c, channel, account, room)
+        .await
+        .unwrap();
+}
+
+/// Slack, Discord and mail in one: two rooms each, `out` and `in`. A Slack room has two pages. Each message call names
+/// its room, and `trap` holds the answer of the first one.
+#[derive(Clone)]
+struct RoomsMock {
+    calls: Arc<Mutex<Vec<String>>>,
+    /// The calls that list rooms or message ids, apart from the calls for messages.
+    lists: Arc<Mutex<Vec<String>>>,
+    /// The path and the query of every call.
+    asked: Arc<Mutex<Vec<String>>>,
+    trap: Arc<Mutex<Option<std::sync::mpsc::Sender<std::sync::mpsc::Sender<()>>>>>,
+    /// The thread ids a list names. An older account or a broken answer may leave them out.
+    names_threads: Arc<Mutex<bool>>,
+    /// What a metadata call says: a thread, no thread, or an error.
+    metadata: Arc<Mutex<&'static str>>,
+    /// The address of the mail account.
+    address: Arc<Mutex<&'static str>>,
+}
+
+impl RoomsMock {
+    fn new() -> Self {
+        Self {
+            calls: Arc::default(),
+            lists: Arc::default(),
+            asked: Arc::default(),
+            trap: Arc::default(),
+            names_threads: Arc::new(Mutex::new(true)),
+            metadata: Arc::new(Mutex::new("thread")),
+            address: Arc::new(Mutex::new("rin@example.test")),
+        }
+    }
+
+    /// The calls for messages since the last time this was asked.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+
+    /// The calls for lists since the last time this was asked.
+    fn take_lists(&self) -> Vec<String> {
+        std::mem::take(&mut *self.lists.lock().unwrap())
+    }
+
+    /// How many calls since the last time this was asked had `room` in their path or query. A message id is no room.
+    fn take_naming(&self, room: &str) -> usize {
+        let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+        std::mem::take(&mut *self.asked.lock().unwrap())
+            .iter()
+            .filter(|call| call.split(|c: char| !part(c)).any(|word| word == room))
+            .count()
+    }
+
+    fn list(&self, call: String) {
+        self.lists.lock().unwrap().push(call);
+    }
+
+    /// Runs `work` while the first call for messages waits for its answer.
+    fn during_the_first(
+        &self,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        let (trap, trapped) = std::sync::mpsc::channel::<std::sync::mpsc::Sender<()>>();
+        *self.trap.lock().unwrap() = Some(trap);
+        tokio::spawn(async move {
+            let done = tokio::task::spawn_blocking(move || trapped.recv().unwrap())
+                .await
+                .unwrap();
+            work.await;
+            done.send(()).unwrap();
+        })
+    }
+
+    fn content(&self, call: String) {
+        self.calls.lock().unwrap().push(call);
+        if let Some(trap) = self.trap.lock().unwrap().take() {
+            let (done, wait) = std::sync::mpsc::channel();
+            trap.send(done).unwrap();
+            wait.recv().unwrap();
+        }
+    }
+}
+
+fn handle_rooms(
+    State(state): State<RoomsMock>,
+    _method: Method,
+    uri: Uri,
+    _headers: HeaderMap,
+    query: HashMap<String, String>,
+) -> Response {
+    let ask = |key: &str| query.get(key).map_or("", String::as_str);
+    let path = uri.path();
+    state
+        .asked
+        .lock()
+        .unwrap()
+        .push(format!("{path} {query:?}"));
+    let data = match path {
+        "/auth.test" => json!({"ok": true, "user_id": "U-RIN"}),
+        "/users.conversations" => {
+            state.list(path.to_owned());
+            json!({"ok": true, "channels": [{"id": "out", "name": "out"}, {"id": "in", "name": "in"}]})
+        }
+        "/conversations.history" => {
+            let (room, page) = (ask("channel"), ask("cursor"));
+            state.content(format!(
+                "{room} page {}",
+                if page.is_empty() { "1" } else { page }
+            ));
+            let first = page.is_empty();
+            json!({"ok": true, "has_more": first, "response_metadata": {"next_cursor": if first { "2" } else { "" }},
+                "messages": [{"ts": if first { "1764586800.000200" } else { "1764586700.000100" }, "user": "U-KES",
+                    "text": "Words."}]})
+        }
+        "/users/@me/guilds" => {
+            state.list(path.to_owned());
+            json!([{"id": "g", "name": "Guild"}])
+        }
+        "/guilds/g/channels" => {
+            state.list(path.to_owned());
+            json!([{"id": "out", "type": 0, "name": "out"}, {"id": "in", "type": 0, "name": "in"}])
+        }
+        "/channels/out/messages" | "/channels/in/messages" => {
+            let room = path.split('/').nth(2).unwrap();
+            state.content(format!("{room} page 1"));
+            json!([{"id": format!("5-{room}"), "author": {"id": "u-1", "username": "mira"}, "content": "Words.",
+                "timestamp": "2026-12-01T08:00:00+00:00"}])
+        }
+        "/gmail/v1/users/me/profile" => json!({"emailAddress": *state.address.lock().unwrap()}),
+        "/gmail/v1/users/me/messages" if ask("labelIds") == "INBOX" => {
+            state.list("mail INBOX".to_owned());
+            let threads = *state.names_threads.lock().unwrap();
+            let list = ["out", "in"].map(|room| {
+                if threads {
+                    json!({"id": format!("m-{room}"), "threadId": room})
+                } else {
+                    json!({"id": format!("m-{room}")})
+                }
+            });
+            json!({"messages": list})
+        }
+        "/gmail/v1/users/me/messages" => {
+            state.list(format!("mail {}", ask("labelIds")));
+            json!({"resultSizeEstimate": 0})
+        }
+        _ => {
+            let room = path.rsplit("m-").next().unwrap();
+            state.content(format!("{room} {}", ask("format")));
+            let says = *state.metadata.lock().unwrap();
+            if ask("format") == "metadata" && says == "error" {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            let mut mail = json!({"id": format!("m-{room}"), "threadId": room, "labelIds": ["INBOX"],
+                "internalDate": "1764586800000", "payload": {"headers": [{"name": "From", "value": "mira@example.test"}]}});
+            if ask("format") == "metadata" {
+                assert!(!ask("fields").contains("snippet"));
+                if says == "no thread" {
+                    mail.as_object_mut().unwrap().remove("threadId");
+                }
+            } else {
+                mail["payload"]["mimeType"] = json!("text/plain");
+                mail["payload"]["body"] = json!({"data": URL_SAFE_NO_PAD.encode("Words.")});
+            }
+            mail
+        }
+    };
+    axum::Json(data).into_response()
+}
+
+const ROOMS: [(&str, &str); 3] = [
+    ("slack", "U-RIN"),
+    ("discord", "u-rin"),
+    ("mail", "rin@example.test"),
+];
+
+/// The list calls of a pass that starts from the beginning.
+fn list_calls(channel: &str) -> &'static [&'static str] {
+    match channel {
+        "slack" => &["/users.conversations"],
+        "discord" => &["/users/@me/guilds", "/guilds/g/channels"],
+        _ => &["mail INBOX", "mail SENT"],
+    }
+}
+
+struct Rooms {
+    db: support::Database,
+    store: Store,
+    owners: OwnerStore,
+    c: Client,
+    vault: Vault,
+    mock: RoomsMock,
+    endpoints: Endpoints,
+}
+
+impl Rooms {
+    async fn open(name: &str, channel: &str) -> Self {
+        let db = support::database(name);
+        let (s, owners, c) = (
+            store(&db, 2).await,
+            owner_store_for(&db).await,
+            owner(&db).await,
+        );
+        let mut reader = json!({"item": "Reader"});
+        if channel == "discord" {
+            reader["account"] = json!("u-rin");
+        }
+        let settings = json!({"channels": {channel: true}, "channel_readers": {channel: reader}});
+        assert!(matches!(
+            apply_settings(&s, settings).await,
+            SettingsWrite::Written { .. }
+        ));
+        let mock = RoomsMock::new();
+        let base = start_mock(mock.clone(), handle_rooms).await;
+        Self {
+            db,
+            store: s,
+            owners,
+            c,
+            vault: vault_with(&[("Reader", "credential", "test-reader-value")]).await,
+            mock,
+            endpoints: Endpoints {
+                discord: base.clone(),
+                mail: base.clone(),
+                slack: base,
+                ..Endpoints::default()
+            },
+        }
+    }
+
+    async fn pass(&self, state: &mut ReaderState, budget: usize) -> Option<&'static str> {
+        let (vault, now) = (Some(&self.vault), ts("2026-12-01T12:00:00Z"));
+        let (s, owners, endpoints) = (&self.store, &self.owners, &self.endpoints);
+        let passes =
+            readers::run_once_with_budget(s, owners, vault, endpoints, state, budget, now).await;
+        passes[0].error_code
+    }
+
+    /// The rooms that have messages.
+    async fn stored(&self) -> Vec<String> {
+        rows! { self.c, "SELECT DISTINCT r.key FROM channels.messages JOIN channels.rooms AS r USING (room_id) ORDER BY 1" }
+    }
+}
+
+#[tokio::test]
+async fn a_left_out_room_costs_no_call_in_a_fresh_a_resumed_or_an_older_queue() {
+    for (channel, account) in ROOMS {
+        for queue in ["fresh", "resumed", "older"] {
+            let mut rooms = Rooms::open(&format!("left_out_{channel}_{queue}"), channel).await;
+            let mut state = ReaderState::default();
+            if queue != "fresh" {
+                // The lists are read and the first room is queued, or its first page is read.
+                let budget = 3;
+                assert_eq!(rooms.pass(&mut state, budget).await, None);
+                let mut saved = serde_json::to_value(&state).unwrap();
+                if channel == "slack" {
+                    assert!(saved["slack"]["pending_rooms"].get("out").is_some());
+                }
+                if channel == "mail" {
+                    let pending = &mut saved["mail"]["drain"]["pending_ids"];
+                    assert_eq!(
+                        *pending,
+                        json!([{"id": "m-out", "thread": "out"}, {"id": "m-in", "thread": "in"}])
+                    );
+                    if queue == "older" {
+                        *pending = json!(["m-out", "m-in"]);
+                    }
+                }
+                state = serde_json::from_value(saved).unwrap();
+            }
+            leave_out(&mut rooms.c, channel, account, "out").await;
+            rooms.mock.take();
+            rooms.mock.take_lists();
+            rooms.mock.take_naming("out");
+            assert_eq!(rooms.pass(&mut state, 20).await, None);
+            // A mail queue that is resumed has its lists behind it.
+            let lists: &[&str] = match (channel, queue) {
+                ("mail", "resumed" | "older") => &[],
+                _ => list_calls(channel),
+            };
+            assert_eq!(rooms.mock.take_lists(), lists, "{channel} {queue}");
+            assert_eq!(rooms.mock.take_naming("out"), 0, "{channel} {queue}");
+            let calls = rooms.mock.take();
+            let expected: &[&str] = match (channel, queue) {
+                ("slack", _) => &["in page 1", "in page 2"],
+                ("discord", _) => &["in page 1"],
+                (_, "older") => &["out metadata", "in metadata", "in full"],
+                _ => &["in full"],
+            };
+            assert_eq!(calls, expected, "{channel} {queue}");
+            let bodies = calls
+                .iter()
+                .filter(|c| c.starts_with("out") && !c.ends_with("metadata"));
+            assert_eq!(bodies.count(), 0, "{channel} {queue}: {calls:?}");
+            // Only a queue without threads has to ask which room a mail is in.
+            let asked = calls.iter().any(|call| call == "out metadata");
+            assert_eq!(
+                asked,
+                channel == "mail" && queue == "older",
+                "{channel} {queue}: {calls:?}"
+            );
+            assert!(
+                calls.iter().any(|c| c.starts_with("in ")),
+                "{channel} {queue}: {calls:?}"
+            );
+            assert_eq!(rooms.stored().await, ["in"], "{channel} {queue}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_left_out_during_a_pass_is_not_read_again() {
+    // Slack leaves its room out while page 1 is answered, and the others leave the second room out during the first.
+    for (channel, account, room, expected) in [
+        (
+            "slack",
+            "U-RIN",
+            "out",
+            vec!["out page 1", "in page 1", "in page 2"],
+        ),
+        ("discord", "u-rin", "in", vec!["out page 1"]),
+        ("mail", "rin@example.test", "in", vec!["out full"]),
+    ] {
+        let rooms = Rooms::open(&format!("left_out_during_{channel}"), channel).await;
+        let mut c = owner(&rooms.db).await;
+        let during = rooms
+            .mock
+            .during_the_first(async move { leave_out(&mut c, channel, account, room).await });
+        let mut state = ReaderState::default();
+        assert_eq!(rooms.pass(&mut state, 20).await, None);
+        during.await.unwrap();
+        assert_eq!(rooms.mock.take(), expected, "{channel}");
+        assert_eq!(rooms.mock.take_lists(), list_calls(channel), "{channel}");
+        // Only the calls from before it was left out name the room.
+        let before = expected.iter().filter(|call| call.starts_with(room));
+        assert_eq!(rooms.mock.take_naming(room), before.count(), "{channel}");
+        let left = if room == "out" { "in" } else { "out" };
+        assert_eq!(rooms.stored().await, [left], "{channel}");
+        assert!(
+            serde_json::to_value(&state).unwrap()["slack"]["pending_rooms"]
+                .get(room)
+                .is_none()
+        );
+    }
+}
+
+/// An address that starts like a key is stored masked, and the provider knows it only as it is.
+#[tokio::test]
+async fn a_mail_account_whose_address_the_mask_changes_keeps_its_rooms_left_out() {
+    let address = "sk-planning-team@example.test";
+    let mut rooms = Rooms::open("left_out_masked_mail", "mail").await;
+    *rooms.mock.address.lock().unwrap() = address;
+    assert_eq!(rooms.pass(&mut ReaderState::default(), 20).await, None);
+    assert_eq!(rooms.mock.take(), ["out full", "in full"]);
+    let own = "SELECT key FROM channels.accounts WHERE read_since IS NOT NULL";
+    let own = rooms.c.query_one(own, &[]).await.unwrap();
+    assert_ne!(own.get::<_, String>(0), address);
+
+    lina_core::channels::intake::leave_out(&mut rooms.c, "mail", address, "out")
+        .await
+        .unwrap();
+    rooms.mock.take_lists();
+    assert_eq!(rooms.pass(&mut ReaderState::default(), 20).await, None);
+    assert_eq!(rooms.mock.take_lists(), list_calls("mail"));
+    let calls = rooms.mock.take();
+    assert!(!calls.iter().any(|c| c.starts_with("out")), "{calls:?}");
+    assert_eq!(rooms.stored().await, ["in"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_eligibility_fetches_no_body() {
+    let rooms = Rooms::open("left_out_unknown", "mail").await;
+    *rooms.mock.names_threads.lock().unwrap() = false;
+    for (says, error) in [("error", Some("http_error")), ("no thread", None)] {
+        *rooms.mock.metadata.lock().unwrap() = says;
+        let mut state = ReaderState::default();
+        assert_eq!(rooms.pass(&mut state, 20).await, error, "{says}");
+        let calls = rooms.mock.take();
+        assert!(
+            calls.iter().all(|call| call.ends_with("metadata")),
+            "{says}: {calls:?}"
+        );
+        assert_eq!(rooms.mock.take_lists(), list_calls("mail"), "{says}");
+        assert!(!calls.is_empty() && rooms.stored().await.is_empty());
+    }
+    // The store stops answering while the first body arrives, so nobody can say anything about the second room.
+    for (channel, _) in ROOMS {
+        let rooms = Rooms::open(&format!("left_out_unknown_store_{channel}"), channel).await;
+        let c = owner(&rooms.db).await;
+        let during = rooms.mock.during_the_first(async move {
+            let gone = "ALTER TABLE channels.rooms RENAME COLUMN left_out TO moved";
+            c.batch_execute(gone).await.unwrap();
+        });
+        let error = rooms.pass(&mut ReaderState::default(), 20).await;
+        during.await.unwrap();
+        assert_eq!(error, Some("store_error"), "{channel}");
+        let first = if channel == "mail" {
+            "out full"
+        } else {
+            "out page 1"
+        };
+        assert_eq!(rooms.mock.take(), [first], "{channel}");
+        assert_eq!(rooms.mock.take_lists(), list_calls(channel), "{channel}");
+    }
 }

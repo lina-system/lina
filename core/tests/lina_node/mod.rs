@@ -497,6 +497,9 @@ impl Runner {
     pub async fn logged(&mut self, text: &str) {
         while !self.log.recv().await.unwrap().contains(text) {}
     }
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
     pub fn wait(&mut self) -> std::process::ExitStatus {
         self.child.wait().unwrap()
     }

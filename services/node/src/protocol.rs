@@ -264,6 +264,8 @@ pub enum CallError {
     Status(StatusCode),
     #[error("the core's address is not a URL: {0}")]
     Address(#[from] url::ParseError),
+    #[error("the core does not take the end report under this claim now")]
+    StaleEnd,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -279,7 +281,7 @@ impl CallError {
         match self {
             Self::Unreachable(_) | Self::Storage(_) => true,
             Self::Status(status) => status.is_server_error(),
-            Self::Address(_) => false,
+            Self::Address(_) | Self::StaleEnd => false,
         }
     }
 
@@ -662,11 +664,13 @@ impl Core {
             let status = response.status();
             if durable {
                 if status == StatusCode::CONFLICT {
-                    return if response.json::<Value>().await?["error"]["code"] == "stale_claim" {
-                        Ok(None)
-                    } else {
-                        Err(CallError::Status(status))
-                    };
+                    return Err(
+                        if response.json::<Value>().await?["error"]["code"] == "stale_claim" {
+                            CallError::StaleEnd
+                        } else {
+                            CallError::Status(status)
+                        },
+                    );
                 }
                 if response.headers().get(DIGEST).and_then(|v| v.to_str().ok())
                     != Some(digest.as_str())
