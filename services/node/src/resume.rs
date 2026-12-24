@@ -65,10 +65,15 @@ fn read_file(f: File, budget: &mut usize, given: &Given) -> Result<(Vec<u8>, boo
     Ok((data, m.mode() & 0o111 != 0))
 }
 
-fn checked_pointer(folder: &Folder, name: &str, given: &Given) -> Result<String, Failure> {
+fn checked_pointer(
+    folder: &Folder,
+    work: &Path,
+    name: &str,
+    given: &Given,
+) -> Result<String, Failure> {
     use sha2::{Digest, Sha256};
     let bad = Failure::LargeFileMismatch;
-    let target = fs::read_link(folder.work.join(name)).map_err(|_| bad)?;
+    let target = fs::read_link(work.join(name)).map_err(|_| bad)?;
     let digest = target.file_name().and_then(|s| s.to_str()).ok_or(bad)?;
     let sha256 = digest
         .parse::<lina_core::large_files::Sha256>()
@@ -114,12 +119,18 @@ async fn restore_large(
 ) -> Result<(), Failure> {
     let bad = Failure::LargeFileMismatch;
     let cache = &folder.shared()[1];
-    let work = Dir::open(&folder.work, "").map_err(|_| bad)?;
+    let work = folder.opened_work().map_err(|_| bad)?;
     for (name, text) in &pair.large {
         let pointer = Pointer::parse(text.as_bytes()).ok_or(bad)?;
         let path = Path::new(name);
         let target = cache.join(pointer.sha256.to_string());
-        if continued && fs::read_link(folder.work.join(path)).map_err(|_| bad)? != target {
+        if continued
+            && work
+                .path()
+                .and_then(|at| fs::read_link(at.join(path)))
+                .map_err(|_| bad)?
+                != target
+        {
             return Err(bad);
         }
         crate::fetch::restore_cache(cache.parent().ok_or(bad)?, pointer, disk)
@@ -144,18 +155,20 @@ fn files(
     budget: &mut usize,
     large: &mut BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, SavedFile>, Failure> {
+    let work = folder.opened_work().map_err(|_| Failure::Workspace)?;
+    let at = work.path().map_err(|_| Failure::Workspace)?;
     let mut names = BTreeSet::new();
-    inventory(&folder.work, Path::new(""), &mut names)?;
+    inventory(&at, Path::new(""), &mut names)?;
     for name in &names {
-        if name.starts_with("large/") && folder.work.join(name).is_symlink() {
-            large.insert(name.clone(), checked_pointer(folder, name, given)?);
+        if name.starts_with("large/") && at.join(name).is_symlink() {
+            large.insert(name.clone(), checked_pointer(folder, &at, name, given)?);
         }
     }
     names
         .into_iter()
         .filter(|name| !large.contains_key(name))
         .map(|name| {
-            let (bytes, executable) = read(&folder.work, &name, budget, given)?;
+            let (bytes, executable) = read(&at, &name, budget, given)?;
             if let Ok(s) = std::str::from_utf8(&bytes)
                 && redact::stored(s) != s
             {
@@ -175,14 +188,14 @@ fn files(
 }
 
 fn journal(folder: &Folder, given: &Given, budget: &mut usize) -> Result<String, Failure> {
-    let dir = folder.root.join(given.run.to_string());
-    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+    let dir = folder.task().folder(given.run.to_string());
+    let dir = dir.ok().flatten().ok_or(Failure::MissingJournal)?;
+    if !dir.kind("session.jsonl").is_ok_and(|kind| kind.is_some()) {
         return Err(Failure::MissingJournal);
     }
-    if !dir.join("session.jsonl").exists() {
-        return Err(Failure::MissingJournal);
-    }
-    let (bytes, _) = read(&dir, "session.jsonl", budget, given).map_err(|_| Failure::Journal)?;
+    let file = dir.regular("session.jsonl").ok().flatten();
+    let (bytes, _) =
+        read_file(file.ok_or(Failure::Journal)?, budget, given).map_err(|_| Failure::Journal)?;
     String::from_utf8(bytes).map_err(|_| Failure::Journal)
 }
 
@@ -204,7 +217,7 @@ fn local_dir(folder: &Folder, given: &Given, account_tmp: Option<&Path>) -> Resu
     let run = given.run.to_string();
     let home = match account_tmp {
         Some(tmp) => Dir::open(tmp, "engine"),
-        None => Dir::open(&folder.root, Path::new(&run).join("home")),
+        None => folder.task().at(Path::new(&run).join("home")),
     };
     home.and_then(|dir| dir.at(Path::new("sessions").join(run).join("local")))
         .map_err(|_| Failure::SessionFiles)
@@ -332,7 +345,7 @@ fn materialize(
     {
         return Err(Failure::Workspace);
     }
-    let root = Dir::open(&folder.work, "").map_err(|_| Failure::Workspace)?;
+    let root = folder.opened_work().map_err(|_| Failure::Workspace)?;
     let mut obsolete = BTreeSet::new();
     for name in &pair.deleted {
         if !existing.contains(name) {
@@ -365,7 +378,10 @@ fn materialize(
             .and_then(|d| d.write_with(path.file_name().unwrap(), &file.bytes, mode))
             .map_err(|_| Failure::Workspace)?;
     }
-    let dir = Dir::open(&folder.root, pair.run.to_string()).map_err(|_| Failure::Journal)?;
+    let dir = folder
+        .task()
+        .sub(pair.run.to_string())
+        .map_err(|_| Failure::Journal)?;
     dir.sub("home").map_err(|_| Failure::Workspace)?;
     dir.write_with(
         "session.jsonl",
@@ -394,7 +410,12 @@ pub(super) async fn prepare(
             Ok(())
         };
     };
-    inventory(&folder.work, Path::new(""), before)?;
+    let work = folder.opened_work().map_err(|_| Failure::Workspace)?;
+    inventory(
+        &work.path().map_err(|_| Failure::Workspace)?,
+        Path::new(""),
+        before,
+    )?;
     let Some(save) = restore else { return Ok(()) };
     let revision = revision.ok_or(Failure::Confirmation)?;
     save.check(given.run).map_err(|_| Failure::Snapshot)?;
@@ -593,6 +614,60 @@ mod tests {
             .set_len((MAX_UNENCODED_BYTES - saved.pair.journal_size - 3) as u64)
             .unwrap();
         assert!(matches!(capture().await, Err(Failure::SessionFiles)));
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_takes_nothing_from_where_a_swapped_folder_leads() {
+        for whole in [false, true] {
+            let temp = TempDir::new("checkpoint_swapped");
+            let given: Given = serde_json::from_value(serde_json::json!({
+                "run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":Uuid::new_v4(),"brief":"",
+                "checkpoint":{"generation":1}
+            }))
+            .unwrap();
+            let run = given.run.to_string();
+            let folder = Folder::open(temp.path(), given.task).unwrap();
+            let other = temp.path().join("other");
+            for (root, whose) in [(&folder.root, "own"), (&other, "other")] {
+                let session = root.join(&run);
+                fs::create_dir_all(root.join("work")).unwrap();
+                fs::create_dir_all(session.join("home/sessions").join(&run).join("local")).unwrap();
+                fs::write(root.join("work/notes.md"), whose).unwrap();
+                fs::write(session.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+            }
+            let none = BTreeSet::new();
+            let own = snapshot(&folder, &given, None, &none).await.unwrap();
+            assert_eq!(own.pair.files["notes.md"].bytes, b"own");
+            let (at, to) = if whole {
+                (&folder.root, other)
+            } else {
+                (&folder.work, other.join("work"))
+            };
+            fs::rename(at, temp.path().join("aside")).unwrap();
+            std::os::unix::fs::symlink(to, at).unwrap();
+            let taken = snapshot(&folder, &given, None, &none).await;
+            let taken = taken.is_ok_and(|save| save.pair.files["notes.md"].bytes == b"other");
+            assert!(
+                !taken,
+                "whole {whole}: the checkpoint holds another task's file"
+            );
+        }
+    }
+
+    #[test]
+    fn a_restore_changes_nothing_where_a_swapped_folder_leads() {
+        for whole in [false, true] {
+            let temp = TempDir::new("restore_swapped");
+            let (folder, pair, existing) = replacement(&temp);
+            let other = temp.path().join("other");
+            fs::create_dir(&other).unwrap();
+            let at = if whole { &folder.root } else { &folder.work };
+            fs::rename(at, temp.path().join("aside")).unwrap();
+            std::os::unix::fs::symlink(&other, at).unwrap();
+            let _ = materialize(&folder, &pair, &existing, &[]);
+            let made = fs::read_dir(&other).unwrap().count();
+            assert_eq!(made, 0, "whole {whole}: the restore wrote there");
+        }
     }
 
     fn replacement(temp: &TempDir) -> (Folder, Pair, BTreeSet<String>) {

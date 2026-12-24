@@ -171,13 +171,13 @@ impl Seal {
         copy_refs(from, &to)
     }
 
-    pub fn land_fetch(&self, work: &Path) -> io::Result<()> {
-        let (from, to) = (Dir::open(&self.dir, ".git")?, Dir::open(work, ".git")?);
+    pub fn land_fetch(&self, work: &Dir) -> io::Result<()> {
+        let (from, to) = (Dir::open(&self.dir, ".git")?, work.at(".git")?);
         link_objects(&from, &to)?;
         replace(&from.sub("refs")?, &to.sub("refs")?, "remotes")
     }
 
-    pub fn land_ref(&self, work: &Path, name: &str) -> io::Result<()> {
+    pub fn land_ref(&self, work: &Dir, name: &str) -> io::Result<()> {
         let Some(sha) = sha(&self.git_dir(), name) else {
             return Ok(());
         };
@@ -185,11 +185,11 @@ impl Seal {
         let (Some(folder), Some(file)) = (dest.parent(), dest.file_name()) else {
             return Err(io::Error::other(format!("{name} is no ref name")));
         };
-        Dir::open(work, folder)?.write(file, format!("{sha}\n").as_bytes())
+        work.at(folder)?.write(file, format!("{sha}\n").as_bytes())
     }
 
-    pub fn land_branch(&self, work: &Path) -> io::Result<()> {
-        let (from, to) = (Dir::open(&self.dir, ".git")?, Dir::open(work, ".git")?);
+    pub fn land_branch(&self, work: &Dir) -> io::Result<()> {
+        let (from, to) = (Dir::open(&self.dir, ".git")?, work.at(".git")?);
         replace(&from.sub("refs")?, &to.sub("refs")?, "heads")?;
         copy_worktree_state(&from, &to)
     }
@@ -273,6 +273,12 @@ pub fn on_branch(git_dir: &Path, branch: &str) -> Option<bool> {
     None
 }
 
+/// The branch HEAD names, read without git, or `None` when it names none, as during a rebase.
+pub fn head_branch(git_dir: &Path) -> Option<String> {
+    let head = loose(&open_git(git_dir)?, "HEAD")?;
+    Some(head.strip_prefix("ref: refs/heads/")?.trim().to_owned())
+}
+
 fn open_git(git_dir: &Path) -> Option<Dir> {
     Dir::open(git_dir.parent()?, "")
         .ok()?
@@ -296,12 +302,12 @@ fn resolve(git: &Dir, name: &str) -> Option<String> {
 /// Answers which paths a checkout's commit or its index holds. All questions share one seal, made at the first.
 pub struct Held<'a> {
     node: &'a Path,
-    work: &'a Path,
+    work: &'a Dir,
     seal: OnceCell<Option<Seal>>,
 }
 
 impl<'a> Held<'a> {
-    pub fn new(node: &'a Path, work: &'a Path) -> Self {
+    pub fn new(node: &'a Path, work: &'a Dir) -> Self {
         Self {
             node,
             work,
@@ -336,7 +342,7 @@ impl<'a> Held<'a> {
     }
 
     fn take(&self) -> io::Result<Option<Seal>> {
-        let Some(from) = checkout_git(self.work)? else {
+        let Some(from) = self.work.folder(".git")? else {
             return Ok(None);
         };
         if from.regular("index")?.is_none() {
@@ -665,7 +671,7 @@ mod tests {
         let then = std::time::SystemTime::now() - Duration::from_secs(3600);
         write(&seal.git_dir().join("index"), "entries");
         File::options().write(true).open(seal.git_dir().join("index")).unwrap().set_modified(then).unwrap();
-        seal.land_branch(&work).unwrap();
+        seal.land_branch(&Dir::open(&work, "").unwrap()).unwrap();
         assert_eq!(fs::metadata(work.join(".git/index")).unwrap().modified().unwrap(), then, "the landed index has a new time");
     }
 
@@ -690,13 +696,14 @@ mod tests {
         fs::create_dir_all(w1.join(".git")).unwrap();
         symlink(&outside, w1.join(".git/refs")).unwrap();
         let s1 = sealed();
-        assert!(s1.land_ref(&w1, "refs/remotes/origin/b").is_err());
-        assert!(s1.land_fetch(&w1).is_err() && s1.land_branch(&w1).is_err());
+        let open = |work: &Path| Dir::open(work, "").unwrap();
+        assert!(s1.land_ref(&open(&w1), "refs/remotes/origin/b").is_err());
+        assert!(s1.land_fetch(&open(&w1)).is_err() && s1.land_branch(&open(&w1)).is_err());
 
         let w2 = temp.path().join("head-linked/work");
         fs::create_dir_all(w2.join(".git/refs")).unwrap();
         symlink(outside.join("HEAD"), w2.join(".git/HEAD")).unwrap();
-        sealed().land_branch(&w2).unwrap();
+        sealed().land_branch(&open(&w2)).unwrap();
         assert_eq!(fs::read_to_string(w2.join(".git/HEAD")).unwrap(), "ref: refs/heads/b\n");
         assert_eq!(files(&outside), before);
 
