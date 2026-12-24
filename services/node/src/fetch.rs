@@ -373,6 +373,8 @@ async fn write_verified(
         return Err(FetchError::Differs);
     }
     file.set_permissions(Permissions::from_mode(0o444)).await?;
+    // Before the rename: a later hit trusts the name, so a power loss must not keep it without the bytes.
+    file.sync_all().await?;
     Ok(())
 }
 
@@ -441,15 +443,19 @@ fn pin_blob(pin_dir: &Path, sha256: Sha256) -> io::Result<()> {
     Ok(())
 }
 
+/// A file of another size than the pointer names is damaged: it is a miss, and the download replaces it.
 fn try_hit(
     folder: &Path,
     kept: &Path,
     sha256: Sha256,
+    size: Option<u64>,
     dest: Option<&Path>,
     pin_dir: Option<&Path>,
 ) -> io::Result<bool> {
     let _gate = Lock::Gate.hold(folder, "large-file cache lookup")?;
-    let hit = if kept.exists() {
+    let hit = if disk::present(fs::metadata(kept))?
+        .is_some_and(|meta| size.is_none_or(|size| size == meta.len()))
+    {
         if let Some(at) = dest {
             link(kept, at)?;
         } else {
@@ -474,7 +480,8 @@ pub(super) async fn restore_cache(
     let cached = folder.join("files").join(pointer.sha256.to_string());
     match fs::symlink_metadata(&cached) {
         Ok(meta) if !meta.is_file() => return Err(FetchError::Differs),
-        Ok(_) => return Ok(()),
+        Ok(meta) if meta.len() == pointer.size => return Ok(()),
+        Ok(_) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e.into()),
     }
@@ -491,7 +498,7 @@ async fn ensure_cached(
 ) -> Result<(), FetchError> {
     let files = folder.join("files");
     let kept = files.join(sha256.to_string());
-    if try_hit(folder, &kept, sha256, dest, pin_dir)? {
+    if try_hit(folder, &kept, sha256, size, dest, pin_dir)? {
         return Ok(());
     }
     // Serialize downloads so each measures only its own incoming bytes.
@@ -501,7 +508,7 @@ async fn ensure_cached(
     })
     .await
     .map_err(io::Error::other)??;
-    if try_hit(folder, &kept, sha256, dest, pin_dir)? {
+    if try_hit(folder, &kept, sha256, size, dest, pin_dir)? {
         return Ok(());
     }
     let (response, floor) = ask(folder, sha256).await?;
@@ -524,6 +531,7 @@ async fn ensure_cached(
     let _gate = Lock::Gate.hold(folder, "large-file download publish")?;
     fs::rename(&partial, &kept)?;
     partial_guard.disarm();
+    fs::File::open(&files)?.sync_all()?;
     if let Some(at) = dest {
         link(&kept, at)?;
     } else {
@@ -624,6 +632,88 @@ mod tests {
         let (_, result) = tokio::join!(server, fetch);
         assert!(matches!(result, Err(FetchError::Full(_))), "{result:?}");
         assert_eq!(disk::size(&root.path().join("files")).unwrap(), 0);
+    }
+
+    /// A node whose cached copy of `payload` lost its second half, and a core that serves it whole.
+    async fn node_with_truncated_cache(
+        payload: &'static str,
+    ) -> (TempDir, Pointer, tokio::task::JoinHandle<()>) {
+        let root = TempDir::new("fetch-damaged");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        fs::write(
+            root.path().join("state.json"),
+            format!(r#"{{"core":"http://{addr}","token":"test","room":1}}"#),
+        )
+        .unwrap();
+        let pointer = Pointer {
+            sha256: Sha256(Hasher::digest(payload).into()),
+            size: payload.len() as u64,
+        };
+        fs::create_dir(root.path().join("files")).unwrap();
+        let cached = root.path().join("files").join(pointer.sha256.to_string());
+        fs::write(&cached, &payload[..payload.len() / 2]).unwrap();
+        fs::set_permissions(&cached, Permissions::from_mode(0o444)).unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let n = socket.read(&mut request).await.unwrap();
+                let body = if request[..n].starts_with(b"GET /blob ") {
+                    payload.to_owned()
+                } else {
+                    format!(r#"{{"url":"http://{addr}/blob"}}"#)
+                };
+                let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (root, pointer, server)
+    }
+
+    #[tokio::test]
+    async fn fetch_replaces_a_cached_file_of_another_size_under_a_live_run() {
+        let payload = "the whole file, not the half a power loss left behind";
+        let (root, pointer, server) = node_with_truncated_cache(payload).await;
+        let cached = root.path().join("files").join(pointer.sha256.to_string());
+        let live = root.path().join("tasks/live/work/large/film.mp4");
+        link_only(&cached, &live).unwrap();
+        let already_open = fs::File::open(&live).unwrap();
+        let work = root.path().join("tasks/next/work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("film.mp4"), pointer.bytes()).unwrap();
+
+        let fetch = fetch_in(&work, "film.mp4", 50, None, None);
+        tokio::time::timeout(Duration::from_secs(10), fetch)
+            .await
+            .expect("fetch ended")
+            .unwrap();
+
+        let fetched = fs::read_to_string(work.join("large/film.mp4")).unwrap();
+        assert_eq!(fetched, payload);
+        assert_eq!(fs::read_to_string(&live).unwrap(), payload);
+        // The live run's open file keeps its bytes: they are not cut or rewritten in place.
+        assert_eq!(
+            io::read_to_string(already_open).unwrap(),
+            payload[..payload.len() / 2]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn restore_replaces_a_cached_file_of_another_size() {
+        let payload = "the whole file a resumed run was promised";
+        let (root, pointer, server) = node_with_truncated_cache(payload).await;
+        let cached = root.path().join("files").join(pointer.sha256.to_string());
+
+        let restore = restore_cache(root.path(), pointer, 50);
+        tokio::time::timeout(Duration::from_secs(10), restore)
+            .await
+            .expect("restore ended")
+            .unwrap();
+
+        assert_eq!(fs::read_to_string(&cached).unwrap(), payload);
+        server.abort();
     }
 
     #[test]
