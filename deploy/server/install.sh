@@ -217,7 +217,7 @@ name_backup() {
 # which only the backup wrote. One that was cut short before it has the folder's.
 old_backups() {
     find "$root/backups" -mindepth 1 -maxdepth 2 -mtime +30 \( -path "$root/backups/*-from-*/names" -o \
-        -path "$root/backups/*-from-*" ! -path "$root/backups/*-from-*/*" \) | sed 's#/names$##' | sort -u
+        -path "$root/backups/*-from-*" ! -path "$root/backups/*/*" \) | sed 's#/names$##' | sort -u
 }
 
 way_back() {
@@ -372,7 +372,7 @@ withdrawn() {
     local was_forgotten now_forgotten was_in_force now_in_force
     was_forgotten=$(forgotten lina) && now_forgotten=$(forgotten lina_aside) || return 1
     was_in_force=$(in_force lina) && now_in_force=$(in_force lina_aside) || return 1
-    LC_ALL=C comm -13 <(echo "$was_forgotten") <(echo "$now_forgotten")
+    LC_ALL=C comm -13 <(echo "$was_forgotten") <(echo "$now_forgotten") || return 1
     LC_ALL=C comm -23 <(echo "$was_in_force") <(echo "$now_in_force")
 }
 # Brings the list beside a backup up to the store in place. Before its migrations that store fits the older release only.

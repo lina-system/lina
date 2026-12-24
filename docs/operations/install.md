@@ -225,6 +225,7 @@ aside, puts the old one back and makes sure of this before the server can start.
 both keep the [list of withdrawals](../core/storage.md#lina-core-storage-withdrawals), the old release applies it. Releases
 up to `v0.1.0-alpha.2` cannot, so there the script compares the two stores and goes back only when nothing was forgotten and
 no room left out since, and the store in place still has every access that the old one gives.
+It also compares them when the old store is from before the old release's own migrations.
 
 If it cannot make sure, it says why, the old store stays closed, and the store and programs in place stay as they were. A
 server that was running is started again. That happens when:
