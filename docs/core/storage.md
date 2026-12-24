@@ -355,7 +355,10 @@ this list of settings to look at again:
   you first set after the backup is gone, and the default limits hold. What was spent after the backup is not counted.
 - **Nodes with `--os-only`.** One you restricted with `lina-core node set` takes other work again.
 - **Tool servers in `mcp.json`.** An entry you deleted is there again with its keys.
-- **Routines.** One you switched off or removed is on again.
+- **Messenger, mail and calendar reading.** One you switched off is read again, with its item of the vault.
+- **Outside messages.** If you set their accept mode back from `auto`, they can start work without asking again.
+- **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
+- **Notices.** Those you switched off, or a browser you unsubscribed, are back.
 - **World and each agent's self refiner.** One you switched off is on again. With World on, agents can form new World events,
   moods and first messages until you switch it off, and a first message that was waiting at the backup can still go out.
 

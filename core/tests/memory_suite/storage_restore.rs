@@ -368,7 +368,11 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
         "spending",
         "--os-only",
         "mcp.json",
+        "calendar",
+        "outside messages",
         "routines",
+        "goals",
+        "notices",
         "World",
         "self refiner",
     ] {
