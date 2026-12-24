@@ -147,7 +147,7 @@ const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4
         auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD')";
 /// A card that asks for a write outside a task's folder (lina#403) holds an approval and is never asked again in place.
-const ASKED: &str = "SELECT todo_id FROM goals.todos
+const ASKED: &str = "SELECT todo_id, judgement FROM goals.todos
     WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent' AND approval IS NULL
         AND (goal_id IS NULL OR $2::uuid IS NULL OR goal_id = $2)
         AND (task_id IS NULL OR $4::uuid IS NULL OR task_id = $4)
@@ -182,7 +182,7 @@ const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
     WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND w.opened_by = 'agent'
         AND cardinality(w.options) > 0 AND w.options @> $2 AND w.options <@ $2
     ORDER BY w.created_at, w.todo_id";
-const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement, what, why, material FROM goals.todos
+const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement, what, why, material, recommend <> '' FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND opened_by = 'agent'
         AND approval IS NULL AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
 const ADOPT: &str = "UPDATE goals.todos
@@ -664,8 +664,10 @@ pub async fn todo_same(
         emit(tx, Kind::Todo, same_as.0, goal).await?;
     }
     // A question merged into a judgement loses its recommendation, its wait and the recommended choice of its push
-    // (lina#114): a judgement waits for the person's own answer.
-    if new.judgement && !row.get::<_, bool>(3) {
+    // (lina#114): a judgement waits for the person's own answer. So does an older judgement that still carries one,
+    // whatever is merged into it (lina#2033).
+    let (kept_judgement, recommends): (bool, bool) = (row.get(3), row.get(7));
+    if new.judgement && !kept_judgement || kept_judgement && recommends {
         let revision = Revision {
             what: row.get(4),
             why: row.get(5),
@@ -1249,18 +1251,28 @@ pub async fn todo_ask_again(
 ) -> Result<Option<TodoId>, StoreError> {
     lock(tx).await?;
     let (goal, task) = (new.goal.map(|g| g.0), new.task.map(|t| t.0));
-    let Some(id) = query_opt_col(tx, ASKED, &[&keeper.as_str(), &goal, &new.what, &task]).await?
+    let Some(row) = tx
+        .query_opt(ASKED, &[&keeper.as_str(), &goal, &new.what, &task])
+        .await?
     else {
         return Ok(None);
     };
-    let todo = TodoId(id);
+    let todo = TodoId(row.get(0));
+    let kept_judgement: bool = row.get(1);
     // The trailing revise emits the event, marks the adopted goal changed, and syncs outgoing.
     exec(tx, ADOPT, &[&todo.0, &goal, &task, &new.judgement]).await?;
     exec(tx, DUE, &[&todo.0, &new.due.map(|d| d.to_string())]).await?;
     let rev = Revision {
         what: new.what,
         why: new.why,
-        recommend: new.recommend,
+        // An ordinary question asked again on a card kept as a judgement loses its recommendation, which would bring
+        // back a default recorded before (lina#2033). A judgement asked again passes through as given: `todo_open`
+        // and `clarify` already refuse a recommendation on one.
+        recommend: if kept_judgement && !new.judgement {
+            ""
+        } else {
+            new.recommend
+        },
         material: new.material,
         options: new.options,
     };

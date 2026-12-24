@@ -73,6 +73,7 @@ describe("item and goal details, runs, purpose and rename", () => {
     if (question?.kind !== "todo") throw new Error("Missing question");
     question.task_id = "k-101";
     question.todo.judgement = true;
+    // Older records: before lina#114 a judgement could go ahead on its recommendation.
     const pending = { ...question, on_person: false, todo: { ...question.todo, went_ahead: true } };
     const legacy = { ...pending, id: "legacy", title: "이전 응답", todo: { ...pending.todo } };
     Reflect.deleteProperty(legacy.todo, "shown");
@@ -128,6 +129,7 @@ describe("item and goal details, runs, purpose and rename", () => {
     question.todo.shown = false;
     expect(buildRecordLists([question], []).todos).toEqual([]);
     question.on_person = false;
+    // An older record: before lina#114 a judgement could go ahead on its recommendation.
     Object.assign(question.todo, { went_ahead: true, judgement: true, recommend: "Oak", options: ["Oak", "Pine"] });
     const ordinary = { origin: "default", sentence: "Keep the shelf", data: null, tier: null } as const;
     goal.goal.decisions = [ordinary, ...["Which wood?", "Change the wood", "Restore the wood"].map((sentence) => ({ ...ordinary, sentence, held_todo: question.id }))];
