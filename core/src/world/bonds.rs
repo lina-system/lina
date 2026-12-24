@@ -881,35 +881,42 @@ pub fn validate_phrase(phrase: &str) -> Result<String, BondError> {
     Ok(trimmed.to_owned())
 }
 
-/// Checks that a slip sentence is a whole sentence or line of `persona`, copied exactly. Its closing mark may be left out.
+/// Checks that a slip sentence stands in `persona` as a sentence, a line or the text after a label, copied exactly, and
+/// that the store takes it. Its closing mark may be left out. It cannot tell a sentence end from the dot of "e.g.".
 pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
-    const CLOSING: [char; 3] = ['.', '!', '?'];
+    const CLOSING: [char; 5] = ['.', '!', '?', '…', '。'];
     let needle = slip.trim();
-    if needle.is_empty() || needle.chars().any(char::is_control) {
+    if needle.is_empty()
+        || needle.chars().count() > SLIP_SENTENCE_MAX
+        || needle.chars().any(char::is_control)
+    {
         return false;
     }
+    // What stands between words inside one sentence; any other mark, a list marker for one, may separate two.
+    let inside =
+        |c: char| (c.is_whitespace() && c != '\n') || matches!(c, ',' | ';' | '-' | '\'' | '’');
+    let closed = needle
+        .trim_end_matches(|c: char| !c.is_alphanumeric() && !CLOSING.contains(&c))
+        .ends_with(CLOSING);
     persona.match_indices(needle).any(|(at, _)| {
         let (before, after) = (&persona[..at], &persona[at + needle.len()..]);
-        // A list marker or an opening quotation mark may stand before the sentence.
-        let lead = before.trim_end_matches(|c: char| {
-            (c.is_whitespace() && c != '\n') || matches!(c, '-' | '*' | '"' | '\'')
-        });
-        let starts = lead.is_empty()
-            || lead.ends_with('\n')
-            || (lead.len() < before.len() && lead.ends_with(CLOSING));
-        let ends = if needle.ends_with(CLOSING) {
-            !after.starts_with(char::is_alphanumeric)
+        let lead = &before[before
+            .trim_end_matches(|c: char| !c.is_alphanumeric())
+            .len()..];
+        let starts = lead.len() == before.len() || lead.contains(|c: char| !inside(c));
+        let rest = after.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let tail = &after[..after.len() - rest.len()];
+        let ends = if closed {
+            !after.starts_with(|c: char| c.is_ascii_digit())
         } else {
-            after.starts_with(CLOSING)
-                || after
-                    .trim_start_matches(|c: char| c.is_whitespace() && c != '\n')
-                    .chars()
-                    .next()
-                    .is_none_or(|c| c == '\n')
+            rest.is_empty() || tail.contains(|c: char| c == '\n' || CLOSING.contains(&c))
         };
         starts && ends
     })
 }
+
+/// The longest slip sentence `world.agents` stores.
+const SLIP_SENTENCE_MAX: usize = 400;
 
 /// Applies continuous time decay (never paused at night or during quiet hours).
 pub fn decay_mood(mood: Option<HeldMood>, pace: MoodPace, now: DateTime<Utc>) -> Option<HeldMood> {
@@ -1479,7 +1486,11 @@ mod tests {
         ];
         let mut rules = vec![None];
         for reveal in DisplayReveal::ALL {
-            for covers in CoverWay::ALL.map(|c| vec![c]).into_iter().chain([vec![]]) {
+            for covers in CoverWay::ALL
+                .map(|c| vec![c])
+                .into_iter()
+                .chain([vec![], CoverWay::ALL.to_vec()])
+            {
                 rules.push(Some(DisplayRule {
                     pace: Some(MoodPace::Quick),
                     reveal,
@@ -1566,7 +1577,9 @@ mod tests {
     #[test]
     fn the_kind_definitions_of_a_request_name_no_strength_and_no_direction() {
         let text = render_kind_definitions().to_lowercase();
-        let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+        let words: Vec<&str> = text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .collect();
         for strength in MoodStrength::ALL {
             assert!(!words.contains(&strength.as_str()), "{strength:?}");
         }
@@ -1602,6 +1615,57 @@ mod tests {
         let lines = "Calm archivist\n- Goes quiet when hurt\n- Likes tea";
         assert!(validate_slip_sentence(lines, "Goes quiet when hurt"));
         assert!(!validate_slip_sentence(lines, "quiet when hurt"));
+        for (persona, slip) in [
+            ("• 속상하면 말이 짧아진다.", "속상하면 말이 짧아진다."),
+            ("1) Goes quiet when hurt.", "Goes quiet when hurt."),
+            ("## Goes quiet when hurt", "Goes quiet when hurt"),
+            (
+                "차분하다. 속상하면 말끝을 흐린다… 그러다 일한다.",
+                "속상하면 말끝을 흐린다…",
+            ),
+            (
+                "미나는 말이 없다… 속상하면 말이 짧아진다.",
+                "속상하면 말이 짧아진다.",
+            ),
+            (
+                "Calm. When hurt, she only says \"fine.\" Likes tea.",
+                "When hurt, she only says \"fine.\"",
+            ),
+            (
+                "Says “fine.” When hurt, she is brief.",
+                "When hurt, she is brief.",
+            ),
+            (
+                "She is calm. (Mostly.) When hurt, she is brief.",
+                "When hurt, she is brief.",
+            ),
+            (
+                "감정 표현: 속상하면 말이 짧아진다.",
+                "속상하면 말이 짧아진다.",
+            ),
+            ("**When hurt:** Goes quiet.", "Goes quiet."),
+            (
+                "차분하다.속상하면 말이 짧아진다.",
+                "속상하면 말이 짧아진다.",
+            ),
+            (
+                "Calm.\r\nGoes quiet when hurt.\r\nLikes tea.",
+                "Goes quiet when hurt.\n",
+            ),
+        ] {
+            assert!(validate_slip_sentence(persona, slip), "{persona}");
+        }
+        for (persona, part) in [
+            ("속상하면 말이 짧아진다.", "말이 짧아진다."),
+            ("When hurt, she is brief.", "she is brief."),
+            ("She waits 1.5 hours when hurt.", "She waits 1."),
+        ] {
+            assert!(!validate_slip_sentence(persona, part), "{part}");
+        }
+        let long = "a".repeat(SLIP_SENTENCE_MAX);
+        assert!(validate_slip_sentence(&long, &long));
+        let longer = "a".repeat(SLIP_SENTENCE_MAX + 1);
+        assert!(!validate_slip_sentence(&longer, &longer));
         assert!(!validate_slip_sentence(persona, ""));
     }
 

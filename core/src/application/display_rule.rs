@@ -111,7 +111,10 @@ struct Effective {
 
 fn effective(raw: &str, input: &Input) -> Result<Effective, String> {
     let answer: Answer = serde_json::from_str(raw.trim()).map_err(|e| e.to_string())?;
-    let slip_sentence = answer.slip_sentence.filter(|s| !s.trim().is_empty());
+    let slip_sentence = answer
+        .slip_sentence
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     if let Some(slip) = &slip_sentence
         && !bonds::validate_slip_sentence(&input.source.persona, slip)
     {

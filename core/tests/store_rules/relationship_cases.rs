@@ -794,7 +794,7 @@ async fn one_event_after_different_pasts_changes_the_reading_and_nothing_it_rest
 
                 let stance = experience_dependent_appraisal(ev, past, access, false).stance;
                 states_of_event.insert(say(felt(&after)));
-                if access == SourceAccess::FullWitness {
+                if access == SourceAccess::FullWitness && felt(&after) != felt(&before) {
                     lived_first_hand.insert(say(felt(&after)));
                 }
                 stances_of_event.insert(stance);
@@ -816,7 +816,7 @@ async fn one_event_after_different_pasts_changes_the_reading_and_nothing_it_rest
     }
     assert!(
         events_felt_differently > 0,
-        "the same event left every agent in the same state, whatever it lived before"
+        "no event that moved two agents left them in different states after different pasts"
     );
     println!(
         "PASTS cells={cells} events={} fixed_directions={} store_states={store_states} exp_dep_stances={stances}",

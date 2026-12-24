@@ -999,7 +999,7 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
     }
 }
 
-/// A night eases the mood by the agent's pace, and time alone lets no held line go.
+/// Reading the state in the morning eases the mood by the agent's pace and leaves the held line as it was written.
 #[tokio::test]
 async fn a_mood_is_weaker_by_morning_while_the_held_line_stays_held() {
     let (db, owner) = open_owner("inner_notes_overnight").await;
