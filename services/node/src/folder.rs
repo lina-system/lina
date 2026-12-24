@@ -1376,6 +1376,7 @@ mod tests {
         git_at(work, &["checkout", "-q", &branch]);
         git_at(work, &["commit", "-q", "--allow-empty", "-m", "two"]);
         let commit = git_at(work, &["rev-parse", "HEAD"]);
+        git_at(work, &["tag", "-a", "-m", "one", "v1"]);
         if let Some(kind) = beside {
             git_at(work, &["update-ref", &format!("refs/{kind}/{commit}"), &other]);
         }
@@ -1383,6 +1384,7 @@ mod tests {
         let leak = checkout.push(&folder.log, secrets, async |commit: &str| { asked = Some(commit.to_owned()); true }).await;
         assert!(leak.is_none(), "set-up: the pushed commit holds no secret");
         assert_eq!(asked.as_ref(), Some(&commit), "set-up: the push asked about another commit");
+        assert_eq!(git_at(&origin, &["tag"]), "", "a tag left with the push: {format}");
         let there = git_at(&origin, &["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{branch}")]);
         [asked, Some(there).filter(|id| !id.is_empty()), checkout.pushed()]
     }
@@ -1409,6 +1411,29 @@ mod tests {
                 assert_eq!((&origin, &landed), (&asked, &asked), "{format}, {} secrets", secrets.len());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_push_sends_no_tag_with_the_settings_of_the_nodes_user() {
+        const CHILD: &str = "LINA_TEST_PUSH_SETTINGS_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            for format in ["sha1", "sha256"] {
+                let [asked, origin, _] = pushed_once(format, &[], None).await;
+                assert_eq!(origin, asked, "{format}");
+            }
+            return;
+        }
+        // Git reads its settings from the environment, so the push runs in a process of its own.
+        let temp = TempDir::new("push-settings");
+        let settings = temp.path().join("gitconfig");
+        write(&settings, "[push]\n\tfollowTags = true\n");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "folder::tests::a_push_sends_no_tag_with_the_settings_of_the_nodes_user", "--nocapture"])
+            .envs([(CHILD, "1".as_ref()), ("GIT_CONFIG_GLOBAL", settings.as_os_str()), ("GIT_CONFIG_NOSYSTEM", "1".as_ref())])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "the push did not run");
     }
 
     #[tokio::test]
