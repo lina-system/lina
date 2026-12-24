@@ -2976,7 +2976,7 @@ impl<'a> Conversing<'a, '_> {
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
-                                Answer::Verdict { hold, hard_hold: false, id: ask.id.clone(), call: ask.call.clone(), verdict, note, again: host.can_lapse(&ask).then(|| Box::new(ask)), open }
+                                Answer::Verdict { hold, id: ask.id.clone(), call: ask.call.clone(), verdict, note, again: host.can_lapse(&ask).then(|| Box::new(ask)), open }
                             }),
                             Gate::Shut { rule, reason, ends } => {
                                 let verdict = Err(host.refuse(&ask, rule, &reason).await);
