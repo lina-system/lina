@@ -250,3 +250,26 @@ test("a Desk search with no match offers one button that empties the query and r
   expect(document.activeElement).toBe(field);
   expect(search.queryByText("결과 없음")).toBeNull();
 });
+
+test("a file's linked work that cannot be read names a lost connection and is read again on request", async () => {
+  const source = new SyntheticSource(), read = source.deskLookup.bind(source);
+  source.deskLookup = async () => ({ kind: "failed", denied: false, offline: true, at: 1 });
+  const app = await openApp("#/desk/inbox/G3/contract.pdf", { source }), file = within(await app.findByTestId("screen-file"));
+  const line = await file.findByText(/연결 끊김/);
+  source.deskLookup = read;
+  fireEvent.click(within(line).getByRole("button", { name: "다시 시도" }));
+  await file.findByTestId("file-context");
+  expect(file.queryByText(/연결 끊김/)).toBeNull();
+});
+
+test.each([["read", undefined], ["refused", { kind: "failed", denied: true, offline: false, at: 1 }]] as const)("a retry whose line goes keeps the focus in a file without versions (%s)", async (_, then) => {
+  const source = new SyntheticSource({ deskVersions: false }), read = source.deskLookup.bind(source);
+  source.deskLookup = async () => ({ kind: "failed", denied: false, offline: false, at: 1 });
+  const app = await openApp("#/desk/inbox/G3/contract.pdf", { source }), panel = await app.findByTestId("screen-file");
+  const press = within(await within(panel).findByText(/읽기 실패: 작업/)).getByRole("button", { name: "다시 시도" });
+  source.deskLookup = then ? async () => then : read;
+  press.focus();
+  fireEvent.click(press);
+  await waitFor(() => expect(within(panel).queryByText(/읽기 실패: 작업|불러오는 중 다시 시도/)).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(panel));
+});

@@ -72,6 +72,24 @@ fn a_file_this_build_cannot_use_is_deleted() {
     assert_eq!(cache.load().unwrap(), Some(snapshot("a.1")));
 }
 
+#[test]
+fn a_write_that_a_crash_cut_short_leaves_nothing_after_a_start_or_a_change() {
+    let folder = tempfile::tempdir().unwrap();
+    let cache = Cache::new(folder.path().join("cache.json"), &server());
+    let cut_short = folder.path().join("cache.new");
+    fs::write(&cut_short, "half a file").unwrap();
+    assert_eq!(cache.load().unwrap(), None);
+    assert!(!cut_short.exists(), "after a start");
+    fs::write(&cut_short, "half a file").unwrap();
+    cache.invalidate().unwrap();
+    assert!(!cut_short.exists(), "after a change");
+
+    cache.store(cache.generation(), &snapshot("a.1")).unwrap();
+    fs::write(&cut_short, "half a file").unwrap();
+    assert_eq!(cache.load().unwrap(), Some(snapshot("a.1")));
+    assert!(!cut_short.exists(), "after a start with a good file");
+}
+
 #[cfg(unix)]
 #[test]
 fn only_the_owner_of_the_file_can_read_it() {

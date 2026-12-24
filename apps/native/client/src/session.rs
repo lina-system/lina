@@ -260,7 +260,10 @@ impl Shared {
     }
 
     fn receive(&self, message: ChangeMessage) {
-        let resync = matches!(message, ChangeMessage::Resync { .. });
+        let outdates_cache = match &message {
+            ChangeMessage::Resync { .. } => true,
+            ChangeMessage::Batch { events, .. } => !events.is_empty(),
+        };
         self.update(|state| {
             if state.connection() != Connection::Online {
                 state.set_connection(Connection::Online);
@@ -268,8 +271,9 @@ impl Shared {
             }
             state.ingest_change(message);
         });
-        // After the state took the resync, so nothing from before it can be stamped with the new generation.
-        if resync {
+        // What changed may have been forgotten, so the file goes before the reads, which can fail. After the state took
+        // the message, so nothing from before it can be stamped with the new generation.
+        if outdates_cache {
             self.drop_cache();
         }
     }
@@ -332,8 +336,13 @@ async fn answer(api: Api, id: ReadId, request: ReadRequest) -> (ReadId, Result<P
     let result = match request {
         ReadRequest::Agents => api.agents().await.map(Payload::Agents),
         ReadRequest::Items => api.items().await.map(Payload::Items),
-        ReadRequest::Talk { conversation, before } => {
-            api.talk_page(&conversation, before.as_ref()).await.map(Payload::Talk)
+        ReadRequest::Talk {
+            conversation,
+            before,
+            limit,
+        } => {
+            let page = api.talk_page(&conversation, before.as_ref(), limit).await;
+            page.map(Payload::Talk)
         }
     };
     (id, result)
