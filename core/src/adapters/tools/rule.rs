@@ -2,6 +2,7 @@
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args};
 use crate::goals::{GoalId, session};
 use crate::memory::corrections;
+use crate::memory::exclusion;
 use crate::memory::learn::findings;
 use crate::memory::terms::{self, TermEntry, TermInput, TermStatus};
 use crate::store::Transaction;
@@ -304,6 +305,10 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
     if !ending && let Err(why) = crate::memory::own_words::check_sentences(words, text) {
         return Err(ToolErr::Refusal(err(why)));
     }
+    ensure!(
+        ending || !exclusion::is_all_excluded(tx, text).await?,
+        exclusion::REFUSED
+    );
     let mut scope = args.scope.take();
     let mut filter = args.filter.take();
     let mut place_ref: Option<String> = None;

@@ -55,7 +55,7 @@ static RELEASED: LazyLock<Regex> = LazyLock::new(|| {
             |(?:lift|release|cancel|remove|end)\s+(?:the\s+|that\s+|my\s+)?exclusion\b.*
         )$
         |(?:기억|저장|기록|보관)\s*해도\s*(?:돼요?|됩니다|괜찮아요?|좋아요?)$
-        |^(?:이제|이제부터|이젠)\s+.+\s(?:기억|저장|기록|보관)\s*해$
+        |^(?:이제|이제부터|이젠)\s+.+\s(?:기억|저장|기록|보관)\s*해(?:\s*(?:줘요?|주세요|주십시오))?$
         |(?:^|\s)다시\s+(?:.*\s)?(?:기억|저장|기록|보관)\s*해(?:\s*(?:줘요?|주세요|주십시오|도\s+돼요?))?$
         |제외(?:를|는)?\s*(?:풀어|해제\s*해|취소\s*해)(?:\s*(?:줘요?|주세요|주십시오))?$",
     )
@@ -283,6 +283,14 @@ pub(crate) async fn without(
     Ok(tx.query_one(WITHOUT, &[&text, &about]).await?.get(0))
 }
 
+/// Whether `text` says nothing beside an excluded detail.
+pub(crate) async fn is_all_excluded(tx: &Transaction<'_>, text: &str) -> Result<bool, StoreError> {
+    static MARK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[not kept(?:: [^\]]*)?\]").unwrap());
+    let left = without(tx, text, None).await?;
+    Ok(left != text && !MARK.replace_all(&left, "").contains(char::is_alphanumeric))
+}
+
 /// Whether some string inside `doc` states an excluded detail.
 pub(crate) async fn stated_in(tx: &Transaction<'_>, doc: &Value) -> Result<bool, StoreError> {
     let mut texts = Vec::new();
@@ -374,9 +382,9 @@ static WHEN: LazyLock<(Regex, [String; 3])> = LazyLock::new(|| {
 /// The places a text writes `value`: the pattern of `memory.value_pattern` in the store. `None` when it is too long for
 /// a pattern and is looked for as it stands, as `memory.writes` does.
 fn as_written(value: &str) -> Option<Regex> {
-    /// An address or a joined name, dana_reed, is a code like one with a digit.
+    /// An address, a handle or a joined name, dana_reed, is a code like one with a digit.
     static JOINED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("[A-Za-z][_.@/]+[A-Za-z]").unwrap());
+        LazyLock::new(|| Regex::new("^@|[A-Za-z][_.@/]+[A-Za-z]").unwrap());
     if value.chars().count() > 200 {
         return None;
     }
@@ -393,13 +401,14 @@ fn as_written(value: &str) -> Option<Regex> {
     };
     let words: Vec<&str> = value.split_whitespace().collect();
     let mut inner: String = words.join(" ").chars().map(sign).collect();
-    if has_digit && !is_when {
+    // A handle is found with its @ alone.
+    if has_digit && !value.starts_with('@') && !is_when {
         let signs: Vec<String> = value
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '가'..='힣'))
             .map(String::from)
             .collect();
-        let between = r"(?:[ ./_\u{a0}\u{2010}\u{2011}\u{2013}\u{2014}-]|\) )?";
+        let between = r"(?:[ ./_\u{a0}\u{2010}\u{2011}\u{2013}\u{2014}-]|\) ?)?";
         inner = format!("{inner}|{}", signs.join(between));
     }
     let is_code = has_digit || JOINED.is_match(value);
@@ -507,8 +516,11 @@ fn without_courtesy(sentence: &str) -> &str {
 }
 
 /// Whether a sentence that allows keeping says nothing else. Any other word may take the permission back or give it for
-/// something else: "keep it secret", "keep it from being stored", "지도는 저장해도 돼".
+/// something else: "keep it secret", "keep it from being stored", "지도는 저장해도 돼". "Keep the exclusion" asks for the opposite.
 fn only_allows(sentence: &str, detail: &str) -> bool {
+    static LIFTS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:please\s+)?(?:lift|release|cancel|remove|end)\b").unwrap()
+    });
     static KOREAN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?x)(?:(?:기억|저장|기록|보관)\s*해(?:\s*(?:줘요?|주세요|주십시오)|도\s*(?:돼요?|됩니다|괜찮아요?|좋아요?))?
@@ -516,6 +528,7 @@ fn only_allows(sentence: &str, detail: &str) -> bool {
         )
         .unwrap()
     });
+    let lifts = LIFTS.is_match(sentence);
     let detail = detail.to_lowercase();
     let (korean, latin): (Vec<&str>, Vec<&str>) =
         detail.split_whitespace().partition(|word| is_korean(word));
@@ -537,6 +550,7 @@ fn only_allows(sentence: &str, detail: &str) -> bool {
             }
             let is_detail = rest.is_empty() || rest != word && "은는이가을를도".contains(rest);
             is_detail
+                || lifts && word == "exclusion"
                 || matches!(
                     word,
                     "please"
@@ -561,7 +575,6 @@ fn only_allows(sentence: &str, detail: &str) -> bool {
                         | "cancel"
                         | "remove"
                         | "end"
-                        | "exclusion"
                         | "the"
                         | "that"
                         | "it"
@@ -839,6 +852,17 @@ mod tests {
             ("dana@example.org", "mail Dana@Example.org.", true),
             ("dana_reed", "Dana_Reed signed in", true),
             ("dana_reed", "Dana Reed signed in", false),
+            // A number with its country or area code, and a code that ends in letters.
+            ("82 10 2031 1998", "to +821020311998", true),
+            ("82 10 2031 1998", "to 82-10-2031-1998", true),
+            ("02 2031-1998", "to (02)2031-1998", true),
+            ("AB12 CDE", "permit AB12CDE", true),
+            ("AB12 CDE", "permit AB12 CDEF", false),
+            // A handle counts in any case, and a short one only with its sign.
+            ("@danareed", "write to @DanaReed.", true),
+            ("@danareed", "dana@danareed.org", false),
+            ("@da1", "write to @da1", true),
+            ("@da1", "row da1", false),
         ] {
             let pattern = as_written(value).unwrap();
             assert_eq!(pattern.is_match(text), holds, "{value} in {text}");
@@ -1017,6 +1041,13 @@ mod tests {
             ("이제부터 방 번호 기억해도 돼.", "방 번호"),
             ("Actually, you can keep my room number.", "room number"),
             ("You can keep my therapist name, thanks!", "therapist name"),
+            ("이제 방 번호 기억해 줘.", "방 번호"),
+            ("이제 방 번호 저장해 줘.", "방 번호"),
+            (
+                "Please lift the exclusion on my room number.",
+                "room number",
+            ),
+            ("End the exclusion on my medical record.", "medical record"),
         ] {
             assert!(asks_release(text, detail, ""), "{text}");
         }
@@ -1049,6 +1080,19 @@ mod tests {
             "Remember my studio room number is excluded again.",
             "스튜디오 방 번호는 제외라고 다시 기억해 줘.",
             "스튜디오 방 번호는 저장하면 곤란하다는 걸 다시 기억해 줘.",
+            // What is kept here is the exclusion itself.
+            "You can keep the exclusion on my studio room number.",
+            "Keep the exclusion on my studio room number again.",
+            "You can keep that exclusion.",
+            "You can keep the rule about my studio room number.",
+            "You can keep the setting for my studio room number.",
+            "You can remember that my studio room number is not kept.",
+            "이제 스튜디오 방 번호 제외 기억해 줘.",
+            "이제 스튜디오 방 번호 기억하지 않는 거 기억해 줘.",
+            // The agent asks again.
+            "Go ahead and remember my studio room number.",
+            "It's fine to remember my studio room number.",
+            "Keep my room number.",
         ] {
             for detail in [
                 "room number",

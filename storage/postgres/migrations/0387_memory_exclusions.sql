@@ -10,6 +10,9 @@
 -- Rollback:
 --   DROP TRIGGER turns_erase_withheld ON talk.turns; DROP TRIGGER messages_withhold ON talk.messages;
 --   DROP FUNCTION talk.erase_withheld_on_settle(), talk.withhold_on_message(), talk.erase_withheld(uuid),
+--       goals.erase_withheld_answers(text, uuid, timestamptz, jsonb, text[], text[], text[]),
+--       memory.erase_withheld_rules(text, timestamptz, text[], text[], text[], text[]), talk.withholds_from(text),
+--       memory.says_nothing(text), talk.without_withheld(text, text[], text[], text[]),
 --       talk.withhold_open_turns(), talk.keep_from(bigint, text), talk.withhold_named(uuid, text, text[]), talk.withholds(uuid, text),
 --       talk.withheld_values(uuid), talk.withheld_at_start(), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
 --       goals.erase_withheld_requests(uuid[], text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
@@ -19,7 +22,8 @@
 --       memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.statements(text, text), memory.only_asks(text, text),
 --       memory.scope_pattern(text, text), memory.sentences(text), memory.item_pattern(), memory.signs(text), memory.writes(text, text),
 --       memory.value_pattern(text), memory.when_pattern(text), memory.is_short(text);
---   recreate memory.add_line, memory.add_channel_line and memory.remember_line without the exclusion check;
+--   recreate memory.add_line, memory.add_channel_line and memory.remember_line without the exclusion check, and
+--   memory.keep_standing_rule_version as in 0206;
 --   DROP TABLE talk.withheld, memory.exclusions.
 
 CREATE TABLE memory.exclusions (
@@ -67,13 +71,13 @@ $$;
 
 -- A pattern for the places a text writes "value", never inside a longer word or number. A number is also found with other
 -- separators, 1207 as 12-07, but not across the ", " of a list. A date or time counts as it stands or as one end of a span
--- of its kind, 10:30 in 10:30-11:30. In a value without a digit, unless it is an address or a joined name such as dana_reed,
--- a capital letter counts as written: "US" is not "us". Both
+-- of its kind, 10:30 in 10:30-11:30. In a value without a digit, unless it is an address, a handle or a joined name such as
+-- dana_reed, a capital letter counts as written: "US" is not "us". A handle, @da1, is found with its @ alone. Both
 -- apostrophes are one sign, and so are the hyphens and the spaces. In JSON a line break before it is written as "\n".
 -- as_written in core/src/memory/exclusion.rs is the same pattern.
 CREATE FUNCTION memory.value_pattern(value text) RETURNS text
     LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT CASE WHEN value ~ '[0-9]|[A-Za-z][_.@/]+[A-Za-z]' THEN '(?i)' ELSE '' END
+    SELECT CASE WHEN value ~ '[0-9]|^@|[A-Za-z][_.@/]+[A-Za-z]' THEN '(?i)' ELSE '' END
         || '(?:(?<![0-9A-Za-z' || CASE WHEN value ~ '^[가-힣]' THEN '가-힣' ELSE '' END || '])'
         || CASE WHEN is_when THEN '(?<![0-9][./:])(?:(?<![0-9][~–-])' || coalesce('|(?<=(?:^|[^0-9A-Za-z./:~–-])(?:(?:' || kinds
             || ')[~–-])+)', '') || ')' ELSE '' END || '|(?<=\\[nrt]))(?:' || string_agg(CASE
@@ -83,8 +87,8 @@ CREATE FUNCTION memory.value_pattern(value text) RETURNS text
             WHEN c ~ '[a-z]' THEN '[' || c || upper(c) || ']'
             WHEN c ~ '[!-/:-@[-`{-~]' THEN '\' || c
             ELSE c END, '' ORDER BY n)
-        || CASE WHEN value ~ '[0-9]' AND NOT is_when
-            THEN '|' || string_agg(c, '(?:[ ./_\u00a0\u2010\u2011\u2013\u2014-]|\) )?' ORDER BY n) FILTER (WHERE c ~ '[0-9A-Za-z가-힣]') ELSE '' END
+        || CASE WHEN value ~ '[0-9]' AND value !~ '^@' AND NOT is_when
+            THEN '|' || string_agg(c, '(?:[ ./_\u00a0\u2010\u2011\u2013\u2014-]|\) ?)?' ORDER BY n) FILTER (WHERE c ~ '[0-9A-Za-z가-힣]') ELSE '' END
         || ')(?![0-9A-Za-z])' || CASE WHEN is_when THEN '(?![./:][0-9])(?:(?![~–-][0-9])' || coalesce('|(?=(?:[~–-](?:' || kinds
             || '))+(?![0-9A-Za-z])(?![./:~–-][0-9]))', '') || ')' ELSE '' END
     FROM regexp_split_to_table(regexp_replace(btrim(value), '[\s\u00a0\u2007\u202f]+', ' ', 'g'), '') WITH ORDINALITY AS s(c, n),
@@ -409,8 +413,8 @@ $$;
 
 -- Everything a text states of a scope, by how far it reaches. A date or time is of the turn alone. Joined to a letter, or to a
 -- group that holds one, it is part of a code, KX-2031, and the whole code reaches as far as any other. An address and a joined
--- name, dana_reed, are codes also without a digit, but "e.g.", "and/or" and "km/h" are none. Compiling this query would take
--- longer than running it.
+-- name, dana_reed, are codes also without a digit, but "e.g.", "and/or" and "km/h" are none. A handle, @danareed, is one with
+-- its @, and without it from four signs on. Compiling this query would take longer than running it.
 CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach text, value text)
     LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
     WITH said AS MATERIALIZED (
@@ -463,17 +467,36 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
         -- A Korean plate, 12가2031, whatever year or time its digits look like, but no "10시30분", and a code written in groups,
         -- DE89 3704 0044 or QZ 4471, which another text may write closed. "KX 2031" may be a year.
         SELECT 'wide', t[1]
-        FROM said, dated, unnest(ARRAY[
+        FROM said, dated, LATERAL (SELECT '(?!(?:I|A[MNST]|B[EY]|I[FNS]|MY|NO|O[FKNR]|PM|SO|TO|WE|AND|ARE|BUT|FOR|NOT|NOW|THE|WAS|YOU)\y)(?:[A-Z]{1,3}|[0-9]{1,4})' AS beside) AS g, unnest(ARRAY[
             '(?<![0-9])([0-9]{1,4}[가-힣]{1,2}[0-9]+|[0-9]{2,3}(?:[가-힣]{1,2}| [가-힣]) ?[0-9]{4})(?![0-9])',
             '(?<![0-9A-Za-z])([0-9A-Z]{0,7}[0-9][0-9A-Z]{0,7}(?: [0-9A-Z]{1,5})* [0-9A-Z]{0,7}[0-9][0-9A-Z]{0,7})(?![0-9A-Za-z])',
             '(?<![0-9A-Za-z])((?:[B-HJ-Z]|[A-Z]{2,5})(?: [0-9A-Z]{1,5})* [0-9A-Z]{0,7}[0-9][0-9A-Z]{0,7})(?![0-9A-Za-z])',
             '(?<![0-9A-Za-z])([A-Za-z]{2}[0-9]{2}(?: [A-Za-z]{4})?(?: [0-9]{4}){2,}(?: [0-9]{1,3})?)(?![0-9A-Za-z])',
             -- 010 2031 1998: a group may look like a year.
-            '(?<![0-9A-Za-z])([0-9]{2,4}(?: [0-9]{3,4}){2,}(?: [0-9]{1,4})?)(?![0-9A-Za-z])']) AS p,
+            '(?<![0-9A-Za-z])([0-9]{2,4}(?: [0-9]{3,4}){2,}(?: [0-9]{1,4})?)(?![0-9A-Za-z])',
+            -- AB12 CDE: short groups of capitals or digits beside one that holds both, but no "3PM EST" and no "QZ4471 IS".
+            '(?<![0-9A-Za-z])((?:' || beside || ' )*(?![0-9]+(?:[AP]M|ST|ND|RD|TH|[KMGT]B|[KCM]?M|[KM]?G|[KLHX])\y)(?=[A-Z]*[0-9])(?=[0-9]*[A-Z])[0-9A-Z]{2,7}(?: '
+                || beside || ')+)(?![0-9A-Za-z])']) AS p,
             regexp_matches(s, p, 'g') AS t
         WHERE t[1] ~ '[A-Za-z가-힣]|^[0-9]{2,4}(?: [0-9]{3,4}){2}' AND t[1] !~ '^[0-9]+ ?(?:년|월|일|시|분|초|시간|개월|주년|주일|박|명|개|원|천|만|억|천원|만원|살|세|대|장|권|쪽|번|회|차|동|층|평|등)[가-힣]? ?[0-9]'
             AND t[1] !~* '^(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|am|pm) [0-9]{1,4}$'
             AND regexp_replace(t[1], '\y[A-Z]+ ', '', 'g') !~ whole
+        UNION ALL
+        -- A phone number with its country or area code, +82 10 2031 1998 or (02) 2031-1998, whatever years its groups look
+        -- like. Without the brackets, and without the "(0)" of +44 (0)20, it is found closed as well.
+        SELECT 'wide', btrim(f.form)
+        FROM said, LATERAL regexp_replace(s, '(?<![0-9A-Za-z./-])(?:(?:19|20)[0-9]{2}([./-])[0-9]{1,2}\1[0-9]{1,2}|[0-9]{1,2}([./-])[0-9]{1,2}\2(?:19|20)[0-9]{2})(?![0-9A-Za-z]|[./-][0-9])', ' , ', 'g') AS u,
+            LATERAL (SELECT '(?:[ ./\u2010\u2011\u2013-]| ?\(|\)[ ./-]?)' AS sep) AS g, unnest(ARRAY[
+            '(?<![0-9A-Za-z+])\+ ?(\(?[0-9]{1,4}(?:' || sep || '[0-9]{1,8})+)(?![0-9A-Za-z:])',
+            '(?<![A-Za-z])(?<![0-9+(] ?)(\((?:0[0-9]{0,3}|(?!(?:19|20)[0-9]{2})[1-9][0-9]{2,3})\)[ ./-]?(?:[0-9]{1,4}' || sep || ')?[0-9]{3,4}' || sep || '[0-9]{3,4})(?![0-9A-Za-z:])',
+            '(?<![0-9A-Za-z+(])(?<![0-9][ ./-])(0[0-9]{1,3}[ ./-][0-9]{3,4}[ ./-][0-9]{4}|[0-9]{1,4}[ ./-][0-9]{1,4}(?:[ ./-][0-9]{3,4}){2,})(?![0-9A-Za-z:])']) AS p,
+            regexp_matches(u, p, 'g') AS t, LATERAL unnest(ARRAY[t[1], regexp_replace(t[1], '[ ]?[()]+[ ]?', ' ', 'g'), replace(t[1], '(0)', '')]) AS f(form)
+        WHERE char_length(regexp_replace(f.form, '[^0-9]', '', 'g')) BETWEEN 7 AND 15
+        UNION ALL
+        SELECT 'wide', h.form
+        FROM said, regexp_matches(s, '(?<![0-9A-Za-zÀ-ÖØ-öø-ÿ._%+-])@([A-Za-zÀ-ÖØ-öø-ÿ_](?:[0-9A-Za-zÀ-ÖØ-öø-ÿ_.-]*[0-9A-Za-zÀ-ÖØ-öø-ÿ_])?)', 'g') AS t,
+            unnest(ARRAY['@' || t[1], CASE WHEN char_length(t[1]) > 3 THEN t[1] END]) AS h(form)
+        WHERE h.form IS NOT NULL
         UNION ALL
         SELECT 'turn', f
         FROM said, dated, LATERAL (SELECT s, 1 WHERE s !~ '[.!?？！。\n]'
@@ -488,7 +511,7 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
                 UNION ALL SELECT * FROM memory.sentences(s) WITH ORDINALITY AS o WHERE s ~ '[.!?？！。\n]') AS o(own, n)
     ) AS v
     -- A scope holds no digit.
-    WHERE NOT memory.is_short(v.value) AND (v.value ~ '[0-9]'
+    WHERE (v.value ~ '^@' OR NOT memory.is_short(v.value)) AND (v.value ~ '[0-9]'
         OR strpos(lower(stated.scope), lower(v.value)) = 0 OR NOT memory.writes(stated.scope, lower(v.value)));
 $$;
 
@@ -745,6 +768,147 @@ CREATE FUNCTION goals.erase_withheld_requests(turns uuid[], scopes text[], gone 
     WHERE l.intake_decision_id = d.decision_id AND l.turn_id = ANY (turns);
 $$;
 
+-- What a record that copies the person's message may keep. The message may quote a card's question before the reply, so a
+-- sentence of "words" that stands inside a withheld one goes as well.
+CREATE FUNCTION talk.without_withheld(words text, scopes text[], gone text[], marks text[]) RETURNS text
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp
+RETURN talk.erase_in_text(coalesce((
+    SELECT string_agg(coalesce(replace(s, own, (
+        SELECT min(m) FROM unnest(gone, marks) AS w(g, m)
+        WHERE m IS NOT NULL AND own ~ '[0-9A-Za-zÀ-ÖØ-öø-ÿ가-힣]' AND strpos(g, own) > 0)), s), '' ORDER BY n)
+    FROM memory.sentences(memory.without_statements(words, scopes)) WITH ORDINALITY AS p(s, n),
+        LATERAL ltrim(rtrim(s, E'.!?？！。 \t\r\n'), E' \t\r\n') AS own), words), gone, marks);
+
+-- Whether a text holds nothing beside what was taken out of it.
+CREATE FUNCTION memory.says_nothing(content text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp
+RETURN regexp_replace(content, '\[not kept(?:: [^]]*)?\]', '', 'g') !~ '[0-9A-Za-zÀ-ÖØ-öø-ÿ가-힣]';
+
+-- Whether the open turn of a message withholds something.
+CREATE FUNCTION talk.withholds_from(message_uid text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM talk.withheld AS w JOIN talk.messages AS m USING (turn_id) WHERE m.uid = withholds_from.message_uid);
+$$;
+
+-- A recorded rule version stays as the person said it (0206). Only what the open turn of its message withholds may leave it.
+CREATE OR REPLACE FUNCTION memory.keep_standing_rule_version() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF (NEW.rule_id, NEW.version, NEW.kind, NEW.scope, NEW.agent_id, NEW.place_ref,
+        NEW.source_uid, NEW.cites, NEW.said_at, NEW.recorded_by, NEW.filter_match, NEW.grade)
+       IS DISTINCT FROM
+       (OLD.rule_id, OLD.version, OLD.kind, OLD.scope, OLD.agent_id, OLD.place_ref,
+        OLD.source_uid, OLD.cites, OLD.said_at, OLD.recorded_by, OLD.filter_match, OLD.grade)
+       OR (OLD.forgotten_at IS NOT NULL AND OLD.forgotten_at IS DISTINCT FROM NEW.forgotten_at) THEN
+        RAISE EXCEPTION 'a recorded standing rule version is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.statement IS DISTINCT FROM OLD.statement THEN
+        IF NOT talk.withholds_from(OLD.source_uid) THEN
+            RAISE EXCEPTION 'a recorded standing rule version is immutable' USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+    -- The privileged forget path marks forgotten_at, as on talk.messages. Erase all
+    -- versions together and keep only the marked row as the tombstone for this ID.
+    IF OLD.forgotten_at IS NULL AND NEW.forgotten_at IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(OLD.rule_id::text, 0));
+        IF EXISTS (SELECT FROM memory.standing_rules WHERE rule_id = OLD.rule_id AND version > OLD.version) THEN
+            RAISE EXCEPTION 'mark the latest standing rule version to forget it' USING ERRCODE = 'check_violation';
+        END IF;
+        DELETE FROM memory.standing_rules WHERE rule_id = OLD.rule_id AND version <> OLD.version;
+        NEW.status := 'forgotten';
+        NEW.statement := NULL;
+        NEW.source_uid := NULL;
+        NEW.cites := '{}';
+        NEW.place_ref := NULL;
+        NEW.scope := CASE WHEN OLD.agent_id = '*' THEN 'all' ELSE 'agent' END;
+        NEW.filter_match := NULL;
+        NEW.filtered_count := NULL;
+        NEW.replaced_by := NULL;
+        NEW.replaced_at := NULL;
+    END IF;
+    RETURN NEW;
+END $$;
+
+-- The corrections and rules that copy one of the messages "uids" of a turn. The rows stay. A rule in force that said nothing
+-- else ends, and such a line on how to talk is forgotten: the turn wrote it before the detail was excluded. Returns the
+-- rules it changed.
+CREATE FUNCTION memory.erase_withheld_rules(agent text, since timestamptz, uids text[], scopes text[], gone text[], marks text[])
+    RETURNS TABLE (rule_id uuid, version integer, statement text, rest text)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    fixed CONSTANT text := '^[.](?:(?:from|to|request|context|area|goal|path)|terms[.](?:person|status|source_uid|ended_at|ended_by_uid))$';
+BEGIN
+    -- An answer the turn asked its memory for may repeat the value, and is only a cache.
+    DELETE FROM memory.ask_cache AS a WHERE a.agent_id = erase_withheld_rules.agent AND a.created_at >= since;
+    UPDATE memory.corrections AS c
+    SET said = talk.without_withheld(c.said, scopes, gone, marks), reason = talk.without_withheld(c.reason, scopes, gone, marks),
+        detail = talk.erase_in_json(c.detail, gone, marks, fixed)
+    WHERE c.message_uid = ANY (uids);
+    UPDATE memory.corrections AS c SET reason = talk.without_withheld(c.reason, scopes, gone, marks)
+    WHERE c.reason_uid = ANY (uids);
+    UPDATE memory.style_lines AS l
+    SET statement = CASE WHEN NOT nothing THEN rest END, status = CASE WHEN nothing THEN 'forgotten' ELSE l.status END,
+        adopted_at = CASE WHEN NOT nothing THEN l.adopted_at END, adopted_on = CASE WHEN NOT nothing THEN l.adopted_on END,
+        adopted_after_seq = CASE WHEN NOT nothing THEN l.adopted_after_seq END,
+        last_evidenced_at = CASE WHEN NOT nothing THEN l.last_evidenced_at END,
+        forgotten_at = CASE WHEN nothing THEN now() END, forgotten_by = CASE WHEN nothing THEN 'owner' END
+    FROM (SELECT o.style_id, r.rest, memory.says_nothing(r.rest) AS nothing
+          FROM memory.style_lines AS o JOIN memory.style_evidence AS e USING (style_id),
+              LATERAL talk.without_withheld(o.statement, scopes, gone, marks) AS r(rest)
+          WHERE e.message_uid = ANY (uids) AND o.created_at >= since AND r.rest <> o.statement) AS f
+    WHERE l.style_id = f.style_id;
+    FOR rule_id, version, statement, rest IN
+        SELECT r.rule_id, r.version, r.statement, talk.without_withheld(r.statement, scopes, gone, marks)
+        FROM memory.standing_rules AS r WHERE r.source_uid = ANY (uids)
+    LOOP
+        UPDATE memory.standing_rules AS r
+        SET statement = erase_withheld_rules.rest, reason = talk.without_withheld(r.reason, scopes, gone, marks),
+            status = CASE WHEN r.status = 'active' AND memory.says_nothing(erase_withheld_rules.rest) THEN 'ended' ELSE r.status END
+        WHERE r.rule_id = erase_withheld_rules.rule_id AND r.version = erase_withheld_rules.version;
+        IF erase_withheld_rules.rest <> erase_withheld_rules.statement THEN
+            UPDATE memory.reads AS r SET words = erase_withheld_rules.rest
+            WHERE r.rule_id = erase_withheld_rules.rule_id AND r.rule_version = erase_withheld_rules.version;
+            RETURN NEXT;
+        END IF;
+    END LOOP;
+END $$;
+
+-- The person's reply to a card is stored as the to-do's answer, as the answer of the call that asked, often in an earlier turn,
+-- and as a decision of the goal. A reply points to its card, or its turn ended the to-do with the whole message. An option
+-- chosen on the card is the agent's text and stays. "replies" are the person's messages of the turn, each with its
+-- content and native. Returns the answers it changed.
+CREATE FUNCTION goals.erase_withheld_answers(agent text, conversation uuid, since timestamptz, replies jsonb, scopes text[], gone text[],
+        marks text[]) RETURNS TABLE (once_key text, answer text, rest text)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    card record;
+BEGIN
+    FOR card IN
+        SELECT w.todo_id, w.what, w.once_key, w.answer, talk.without_withheld(w.answer, scopes, gone, marks) AS rest,
+            talk.erase_in_text(w.note, gone, marks) AS note
+        FROM goals.todos AS w
+        WHERE w.state = 'done' AND w.state_at >= since AND w.answer <> '' AND EXISTS (
+            SELECT FROM jsonb_to_recordset(replies) AS m(content text, native jsonb)
+            WHERE m.native #>> '{ref,id}' = w.todo_id::text
+                OR m.native ->> 'answers' = w.todo_id::text AND w.answer <> ALL (w.options || w.recommend)
+                OR (w.answer_source = 'this_turn' AND w.keeper = erase_withheld_answers.agent
+                    OR starts_with(w.once_key, 'question:' || conversation || ':clarify:')) AND strpos(m.content, w.answer) > 0)
+    LOOP
+        UPDATE goals.todos AS w SET answer = card.rest, note = card.note WHERE w.todo_id = card.todo_id;
+        -- "<question> -> <answer>", or "<question> -> <the agent's line> (the person: <answer>)".
+        UPDATE goals.decisions AS d
+        SET sentence = left(d.sentence, char_length(card.what))
+            || talk.erase_in_text(replace(substr(d.sentence, char_length(card.what) + 1), card.answer, card.rest), gone, marks)
+        WHERE d.todo_id = card.todo_id AND d.at >= since AND starts_with(d.sentence, card.what || ' -> ');
+        RETURN QUERY SELECT card.once_key, card.answer, card.rest;
+    END LOOP;
+    -- A message that corrects a done goal's result opens the next goal with its words.
+    UPDATE goals.goals AS g SET direction = talk.erase_in_text(g.direction, gone, marks)
+    WHERE g.goal_id IN (SELECT o::uuid FROM jsonb_array_elements(replies) AS m, jsonb_array_elements_text(m #> '{native,opened}') AS o);
+END $$;
+
 -- Takes what is withheld out of everything the turn wrote. The session's lines go whole, since an engine's stored
 -- reasoning cannot be edited: the next turn opens from the message rows.
 CREATE FUNCTION talk.erase_withheld(turn uuid) RETURNS void
@@ -755,10 +919,12 @@ DECLARE
     marks text[];
     wide text[];
     ended talk.turns;
+    copied record;
     -- What the core reads back of its own rows: enum words, addresses and keys. Every other string is text.
     native_fixed CONSTANT text := '^[.](?:(?:input[.])?parts[.](?:type|kind|media_type|sha256|data|image_url)|input[.]client|kind[.](?:how|what)|desk_source'
         || '|source|dispatch|request_ref)$';
     question_fixed CONSTANT text := '^[.](?:kind|version|code|secret|act[.]key)$';
+    push_fixed CONSTANT text := '^[.](?:type|tag|kind|target|navigate|interruptionLevel)$';
     notice_fixed CONSTANT text := '^[.](?:conversation|message|channel|machine|code|action|tools[.](?:tool|kind))$';
 BEGIN
     -- Statements first and the longest first, so one that holds another goes whole.
@@ -777,6 +943,26 @@ BEGIN
 
     PERFORM memory.erase_withheld_sources(
         ARRAY(SELECT m.message_id FROM talk.messages AS m WHERE m.turn_id = ended.turn_id), wide);
+    -- These two find their rows by the messages as they stand. A turn that began meanwhile was told a rule and keeps it in its
+    -- prompt; a card's answer is also kept by the call that asked.
+    FOR copied IN
+        SELECT * FROM memory.erase_withheld_rules(ended.agent_id, ended.created_at,
+            ARRAY(SELECT m.uid FROM talk.messages AS m WHERE m.turn_id = ended.turn_id AND m.role = 'user'), scopes, gone, marks)
+    LOOP
+        UPDATE talk.conversations AS c
+        SET system_prompt = replace(c.system_prompt, copied.statement, copied.rest), stale = true,
+            prompt_rules = replace(c.prompt_rules::text, to_jsonb(copied.statement)::text, to_jsonb(copied.rest)::text)::jsonb
+        WHERE c.prompt_rules @> jsonb_build_array(jsonb_build_object('rule_id', copied.rule_id, 'version', copied.version));
+    END LOOP;
+    FOR copied IN
+        SELECT * FROM goals.erase_withheld_answers(ended.agent_id, ended.conversation_id, ended.created_at,
+            (SELECT coalesce(jsonb_agg(jsonb_build_object('content', m.content, 'native', m.native)), '[]') FROM talk.messages AS m
+             WHERE m.turn_id = ended.turn_id AND m.role = 'user'), scopes, gone, marks)
+    LOOP
+        UPDATE talk.tool_calls AS c SET answer = copied.rest
+        WHERE starts_with(copied.once_key, 'question:' || c.conversation_id || ':') AND c.question ->> 'version' = split_part(copied.once_key, ':', 4)
+            AND c.answered_at >= ended.created_at AND c.answer = copied.answer;
+    END LOOP;
     UPDATE talk.message_parts AS p SET content = talk.erase_in_text(p.content, gone, marks)
     FROM talk.messages AS m WHERE m.message_id = p.message_id AND m.turn_id = ended.turn_id;
     UPDATE talk.messages AS m
@@ -810,6 +996,14 @@ BEGIN
     UPDATE talk.notices AS n
     SET data = talk.erase_in_json(n.data, wide, '{}', notice_fixed), sentence = talk.erase_in_text(n.sentence, wide, '{}')
     WHERE n.agent = ended.agent_id AND n.at >= ended.created_at AND cardinality(wide) > 0;
+    -- The message that brings a notice to the person's devices.
+    UPDATE public.outgoing AS o SET title = talk.erase_in_text(o.title, wide, '{}'), body = talk.erase_in_text(o.body, wide, '{}')
+    FROM talk.notices AS n
+    WHERE o.item_kind = 'notice' AND o.item_id = n.notice_id::text AND n.agent = ended.agent_id AND n.at >= ended.created_at
+        AND cardinality(wide) > 0;
+    UPDATE public.pushes AS p SET message = talk.erase_in_json(p.message::jsonb, wide, '{}', push_fixed)::text
+    FROM talk.notices AS n
+    WHERE p.tag = 'notice:' || n.notice_id AND n.agent = ended.agent_id AND n.at >= ended.created_at AND cardinality(wide) > 0;
     -- The request of a message that joined the running turn is filed under that message's own id.
     PERFORM goals.erase_withheld_requests(ended.turn_id || ARRAY(
         SELECT substring(m.uid FROM ':([0-9a-f]{32})$')::uuid FROM talk.messages AS m
@@ -947,7 +1141,10 @@ REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text),
     memory.erase_withheld_sources(bigint[], text[]), goals.without_withheld(text, text[], text[], text[]),
     goals.erase_withheld_requests(uuid[], text[], text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
     talk.erase_in_text(text, text[], text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
-    talk.erase_withheld(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text) FROM PUBLIC;
+    talk.erase_withheld(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text),
+    talk.without_withheld(text, text[], text[], text[]), memory.says_nothing(text), talk.withholds_from(text),
+    memory.erase_withheld_rules(text, timestamptz, text[], text[], text[], text[]),
+    goals.erase_withheld_answers(text, uuid, timestamptz, jsonb, text[], text[], text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.statements(text, text), memory.stated(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
     talk.withheld_at_start(), talk.withholds(uuid, text), memory.without_excluded(text, text) TO lina_app;

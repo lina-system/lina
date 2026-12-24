@@ -1244,6 +1244,20 @@ async fn answer_todo(
                     ),
                 )));
             }
+            // An answer that starts no turn has no message whose end would take an excluded detail out of it.
+            let starts_no_turn = row.is_none()
+                || pre_told
+                    .as_ref()
+                    .and_then(|told| told.once_key.as_deref())
+                    .is_some_and(|key| Key::parse(key).is_none());
+            let kept;
+            let answer = match answer {
+                Answer::Text(words) if starts_no_turn => {
+                    kept = crate::memory::exclusion::without(tx, words, None).await?;
+                    Answer::Text(&kept)
+                }
+                other => other,
+            };
             let todos = match goals::todo_answer(tx, todo, answer).await? {
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
