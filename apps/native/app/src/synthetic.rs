@@ -195,6 +195,14 @@ impl SyntheticSource {
         });
     }
 
+    /// One of the messages held goes.
+    #[cfg(test)]
+    pub fn forget(&self, conversation: &ConversationId, row: usize) {
+        self.edit(conversation, |messages, _| {
+            messages.remove(row);
+        });
+    }
+
     /// A reply that is still being written: its last message grows.
     #[cfg(test)]
     pub fn extend_last(&self, conversation: &ConversationId, more: &str) {

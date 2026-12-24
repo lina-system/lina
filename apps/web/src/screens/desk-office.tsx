@@ -50,7 +50,7 @@ export function OfficePreview({ kind, content }: { kind: Office; content: Conten
     const into = holder.current!;
     let live = true, undo: (() => void) | void;
     setState("loading");
-    void fetchContent(content).then((r) => r.arrayBuffer()).then((b) => (live ? RENDER[kind](b, into) : undefined))
+    void fetchContent(content, (r) => r.arrayBuffer()).then((b) => (live ? RENDER[kind](b, into) : undefined))
       .then((done) => { undo = done; if (live) setState("drawn"); }, (error: unknown) => live && setState(readFailure(error)));
     return () => { live = false; undo?.(); into.replaceChildren(); };
   }, [kind, content]);
