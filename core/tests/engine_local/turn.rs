@@ -1180,7 +1180,7 @@ async fn the_opening_say_carries_the_turns_notes_and_the_prompt_stays_the_stored
         .as_str()
         .expect("the opening say has notes");
     assert!(
-        first.starts_with("Today is ") && first.contains("\nModel: test-model. Reasoning effort: "),
+        first.starts_with("Today is ") && !first.contains("test-model"),
         "{first}"
     );
     assert!(

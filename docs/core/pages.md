@@ -120,7 +120,7 @@ flowchart LR
 ## Frozen session briefing
 
 Every conversation and goal session keeps a fixed leading prompt for prompt-cache hit rates:
-1. **Per-turn head** (`core/src/prompt.rs`, dynamic): calendar date, model, effort, owner name, and the Desk inbox folder when `--forge` is set.
+1. **Per-turn head** (`core/src/prompt.rs`, dynamic): calendar date, owner name, and the Desk inbox folder when `--forge` is set.
 2. **Stored system prompt** (`talk.conversations.system_prompt`, rendered at session creation and refreshed on compaction, after 1 hour of idle in an app conversation, or when fixed rules change in a goal session):
    - Base rules (`agents/prompts/base/*.md`)
    - Active `conduct` rows in `memory.standing_rules` except `harmful` and `encoded` versions (`<= 4,000` chars)

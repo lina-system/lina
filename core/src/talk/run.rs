@@ -1995,11 +1995,10 @@ async fn setup(
     if kind == Kind::Goal {
         super::attempts::note(tx, turn, &timezone).await?;
     }
-    let mut head = format!(
-        "{}\n{}",
-        prompt::calendar(today, &timezone),
-        prompt::setup(&model, &effort, person.as_deref())
-    );
+    let mut head = prompt::calendar(today, &timezone);
+    if let Some(name) = &person {
+        head = format!("{head}\n{}", prompt::person(name));
+    }
     if let Some(forge) = &services.forge {
         head = format!("{head}\n{}", prompt::inbox(&forge.inbox));
     }
