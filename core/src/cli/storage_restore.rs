@@ -36,7 +36,8 @@ use crate::{
 };
 
 /// The way out when the list beside the set is of no use.
-const NO_GOOD_LIST: &str = "Put the right file back. If there is none, move it out of the folder and add \
+const NO_GOOD_LIST: &str = "Put the right file back. If there is none, move it out of the folder. If the old store still \
+     answers, write a new one with `lina-core storage withdrawals`. Only if it does not, add \
      `--missing-withdrawals accept`: what was forgotten after the backup may then come back";
 /// Where the files are put together, in `LINA_HOME` so that giving them their names is a rename.
 const STAGE: &str = ".restoring";
