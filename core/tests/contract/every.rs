@@ -641,12 +641,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "consume": false
     });
     let passkey = permissions::passkey::stand_in::StandIn::new(PASSKEY_ORIGIN);
-    let (secret, code) = ([7u8; 32], "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc");
+    let (secret, challenge) = ([7u8; 32], "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc");
     sh! { store, |tx|
         tx.execute("INSERT INTO permissions.passkey_challenges (challenge, purpose, device, expires_at) VALUES ($1, 'register', 'owner@example.com/phone', now() + interval '5 minutes')", &[&secret.as_slice()]).await?;
         Ok(())
     };
-    let add = json!({"name": "phone", "created": passkey.create(code)});
+    let add = json!({"name": "phone", "created": passkey.create(challenge)});
     let lose = format!("/passkeys/{}/remove", passkey.credential());
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
