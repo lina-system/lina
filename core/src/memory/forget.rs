@@ -427,9 +427,8 @@ async fn run_tx(
     // Serialize mutations before any target row or page lock so concurrent batch
     // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
     tx.execute(LOCK, &[]).await?;
-    // A binding takes the events lock and then the graph, and a saved edit its message and then the events lock. A line or
-    // page target locks its page. So every message comes first, and the opening of a proposal's card takes the events lock
-    // before the proposal's row.
+    // A saved edit takes its message and then the events lock, so every message comes first. A binding takes the events lock
+    // and then the graph. The opening of a proposal's card takes the events lock before the proposal's row.
     let uids: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {
