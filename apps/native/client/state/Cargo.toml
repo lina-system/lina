@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+[package]
+name = "lina-native-state"
+description = "Display state of the native LINA apps, free of I/O, clocks, threads and async (M10 #35)."
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# Data crates only. Anything that can reach a network, a file, a clock or a runtime belongs in `lina-native-client`.
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

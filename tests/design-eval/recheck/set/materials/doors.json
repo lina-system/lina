@@ -1,0 +1,42 @@
+{
+  "building": "Small library (invented)",
+  "from": "entrance",
+  "to": "reading room",
+  "doors": [
+    {
+      "between": [
+        "entrance",
+        "hall"
+      ],
+      "steps": 0
+    },
+    {
+      "between": [
+        "hall",
+        "reading room"
+      ],
+      "steps": 3
+    },
+    {
+      "between": [
+        "hall",
+        "gallery"
+      ],
+      "steps": 0
+    },
+    {
+      "between": [
+        "gallery",
+        "workshop"
+      ],
+      "steps": 0
+    },
+    {
+      "between": [
+        "workshop",
+        "reading room"
+      ],
+      "steps": 0
+    }
+  ]
+}
