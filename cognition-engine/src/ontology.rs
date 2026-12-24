@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Reconcile correction candidates after the adapters finish their scoped reads.
 //! This module neither traverses a store nor performs an action.
 

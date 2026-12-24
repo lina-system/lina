@@ -182,7 +182,7 @@ async fn unreadable_profile(name: &str, after: usize) {
     tokio::time::advance(Duration::from_secs(605)).await;
     tokio::time::resume();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !c.query_one("SELECT EXISTS(SELECT FROM memory.channel_passes WHERE node='core' AND channel='mail' AND failed_code='bad_response')", &[]).await.unwrap().get::<_,bool>(0) {
+        while !c.query_one("SELECT EXISTS(SELECT FROM channels.passes WHERE node='core' AND channel='mail' AND failed_code='bad_response')", &[]).await.unwrap().get::<_,bool>(0) {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     }).await.unwrap();

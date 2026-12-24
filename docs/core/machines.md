@@ -60,11 +60,11 @@ Precedence, highest first: **main core**, **user computer**, **GPU server**, **L
 5. Extra reserve: subtract the memory the person set aside for their own local work (`extra_reserve_mib`, default 0).
 6. Build roles: live capacity from what is left.
 
-Where two roles' items conflict, the higher role wins. A user computer cannot take a build or GPU server role. Only when the owner's sole computer also hosts the main core may the colocated node use spare core capacity for builds while the owner is away.
+Where two roles' items conflict, the higher role wins. A user computer cannot take a build or GPU server role. It runs no worker node and offers no worker capacity, even when idle. The one exception is the owner's sole computer when it also hosts the main core: its colocated node may use spare core capacity for builds, but only while the owner is away.
 
 A person who is recording is not away. They can record for minutes without touching the keyboard, so neither a quiet keyboard nor a charging battery shows that the person left. An active recording keeps new builds off the machine, and missing or unclear evidence counts as present. The node does not read recording activity yet ([#2324](https://github.com/lina-system/lina/issues/2324)). The recording rule applies only to the sole computer that hosts the core. Any other user computer takes no queued work at any time.
 
-A laptop that holds the main core and the user computer roles runs the core and serves its person. Its build runs come from the node colocated with the server, only from what the core leaves, and only while the person is away.
+A laptop that is the owner's sole computer and holds the main core and the user computer roles runs the core and serves its person. Its build runs come from the node colocated with the server, only from what the core leaves, and only while the person is away.
 
 ### Where a step runs
 
@@ -267,7 +267,7 @@ Each OS computes the level from its own signals, and enforces it with its own me
 
 The node recovers to `ok` only after every signal stays inside its recovery limit for 30 seconds. If a signal crosses again within the hold, the hold doubles, up to 240 seconds. On a single machine, a run that the node just evicted cannot land on the same node again until that node reports `ok`.
 
-An evicted run is requeued, not failed. The core moves it from `running` back to `queued` with `requeue_reason` set to `pressure` or `drain`, and the goal shows the reason. A requeued run waits 5 seconds and skips the node it left. It moves at most twice automatically. After a second eviction it stays queued until a node has reported `ok` for its whole hold, and it never ends as failed because it was evicted. [Lifecycle](#lifecycle) drain uses the same path, with `requeue_reason = drain`.
+An evicted run is requeued, not failed. The core moves it from `running` back to `queued` with `requeue_reason` set to `pressure` or `drain`, and the goal shows the reason. A requeued run waits 5 seconds and skips the node it left. It moves at most twice automatically. After a second eviction it stays queued until a node has reported `ok` for its whole hold, and it never ends as failed because it was evicted. [Lifecycle](#lifecycle) drain uses the same path, with `requeue_reason = drain`. The requeue removes the evicted assignment's files that were not yet committed and clears its record of delivered rules. It keeps committed files and the last confirmed resume point.
 
 This was emulated on a 16-CPU build machine, never on a real core (2026-12-14). Three build runs held the machine when a memory-pressure generator started.
 
@@ -306,7 +306,7 @@ This is the central rule of the build roles, and of the main core's build share.
 "No services" means exactly this: nothing a run starts may outlive it as a long-running process, an open port, a database or a schedule that something else comes to depend on. A test database that starts inside a run's container and ends with it is allowed.
 
 - **Owner labels, written first.** Every object a run creates carries an owner label (run, goal, expiry): containers, volumes, networks, images it builds, and its temporary folder. The node writes the label to a local ledger before it creates the object, so an object created just before a crash is still known.
-- **Reclaim after any end.** The node reclaims every labelled object whose run has ended, whose claim the core no longer holds, or whose expiry has passed. It sweeps at start, after every run, and on every poll, so a kill, a node daemon crash, a container runtime restart and a reboot all end the same way. This follows Kubernetes owner references and garbage collection, and ephemeral CI runners.
+- **Reclaim after any end.** The node reclaims every labelled object whose run has ended, whose claim the core no longer holds, or whose expiry has passed. It sweeps at start, after every run, and on every poll, so a kill, a node daemon crash, a container runtime restart and a reboot all end the same way. This follows Kubernetes owner references and garbage collection, and ephemeral CI runners. On Linux, before the sweep signals a leftover host process from the ledger, the node compares the recorded boot id, PID, start time and executable with the live process, and sends no signal when any of them differs or when one of the first three cannot be read. Those three name one process instance. The executable cannot be read of a process that is not dumpable, as the [engine](engine.md) is, and then does not count. A macOS account slot is cleaned by account instead: the node ends every process of the run's own account, then removes the account.
 - **Declared caches with caps.** Build caches, package caches, model files and container images may outlive runs. The role baseline declares each one's path, size cap and eviction rule (oldest first by last use). Images the baseline pins are never evicted.
 - **Allowlist drift.** Anything on the host that the baselines do not name and no live run owns is a violation: a service or timer, a listening port, a container, a volume, a cron entry, or a folder over the size floor in the home, the temporary areas or the work volume. A violating service, timer or container is stopped without asking. A violating file or folder is reported, and deleting it needs approval.
 

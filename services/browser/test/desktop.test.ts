@@ -4,7 +4,7 @@ import * as assert from "node:assert/strict";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, afterEach, before, describe, it } from "node:test";
-import type { Browser } from "playwright-core";
+import type { GatedBrowser } from "../src/egress.ts";
 import type { AccessibleNode, DesktopBackend } from "../src/desktop.ts";
 import type { Start } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
@@ -67,7 +67,7 @@ class FakeDesktop implements DesktopBackend {
   }
 }
 
-const fakeBrowser = { newContext: async () => ({ setDefaultTimeout() {}, close: async () => {} }) } as unknown as Browser;
+const fakeBrowser = { newContext: async () => ({ setDefaultTimeout() {}, on() {}, close: async () => {} }) } as unknown as GatedBrowser;
 
 describe("a run's desktop", () => {
   let server: http.Server;

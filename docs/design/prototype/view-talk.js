@@ -35,9 +35,20 @@ const messages = agents.map(() => [])
 const taskRow = (t, i) =>
   `<div id="task${i}" class="task ${t.done ? 'done' : ''}">${t.kind === 'todo' ? check(t, i) : icon('goal')}<div class="grow"><strong>${esc(t.title)}</strong><small>${esc(t.note)}</small></div></div>`
 function askCard(t, i) {
+  const note = t.note ? `<span>${esc(t.note)}</span>` : ''
   return t.done
-    ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong><small>${esc(t.done)}</small></div></div>`
-    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong><span>${esc(t.note)}</span><div class="options">${decisions(t, i)}</div></div>`
+    ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong>${t.kind === 'ask' ? note : ''}<small>${esc(t.done)}</small></div></div>`
+    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong><div class="options">${decisions(t, i)}</div>${note}</div>`
+}
+const monitorCard = (m) =>
+  btn(
+    `go:talk/${m.a}/monitor`,
+    `<span class="tile">${icon('activity')}</span><span class="grow"><strong>${esc(m.name)}</strong><span>${esc(m.line)}</span></span>${icon('next')}`,
+    'monitorCard',
+  )
+function monitorPage(a) {
+  const m = monitors.find((m) => m.a === a)
+  return `<div class="page recipe"><small>모니터 · ${m.state}</small><h2>${esc(m.name)}</h2><p>${esc(m.when)}</p><h3>실행 기록</h3>${m.history.map(([at, value]) => `<div class="row"><span class="grow">${at}</span><small>${value}</small></div>`).join('')}</div>`
 }
 function conversation() {
   const w = waiting(agent)
@@ -56,6 +67,7 @@ function conversation() {
         ),
       )
       .join('')}
+    ${monitors.filter((m) => m.a === agent).map(monitorCard).join('')}
     <div class="tasks">${draw(false, taskRow)}</div>${draw(true, askCard)}</div>
     ${messages[agent].map(message).join('')}</div>`
 }
