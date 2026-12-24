@@ -1,0 +1,44 @@
+{
+  "by": "Teo Marsh",
+  "instruction": "The slide to the next bag drags. Make it quicker, but it should still slide. Whatever I've ticked has to stay ticked, and with reduced motion on it shouldn't slide at all.",
+  "choices": [
+    {"id":"slide-shorter","kind":"change","says":"The slide takes less time than it did.","measure":{"path":"sliding","as":"time","from":"next","to":"settled"},"relation":"below","to":"baseline"},
+    {"id":"still-slides","kind":"change","says":"It still slides.","measure":{"path":"sliding","as":"time","from":"next","to":"settled"},"relation":"above","to":{"value":0}},
+    {"id":"completed-items","kind":"preserve","says":"Ticked items stay ticked.","measure":{"path":"completed","as":"trace","from":"start","to":"reduced-settled"}},
+    {"id":"reduced-motion","kind":"preserve","says":"With reduced motion on, nothing slides.","measure":{"path":"sliding","as":"time","from":"reduced-next","to":"reduced-settled"}},
+    {"id":"easing","kind":"open","says":"The feel of the slide is up to the maker."}
+  ],
+  "assumptions": [
+    {"about":"slide-shorter","says":"No target length was given, so any shorter slide counts."}
+  ],
+  "preferences": [
+    {"by":"Teo Marsh","says":"I would like it to feel a bit bouncy."}
+  ],
+  "action": {
+    "start": {"reducedMotion":false},
+    "events": [
+      {"t":0,"type":"pack","item":"socks"},
+      {"t":50,"type":"pack","item":"torch"},
+      {"t":100,"type":"next","mark":"next"},
+      {"t":150,"type":"frame"},
+      {"t":200,"type":"frame"},
+      {"t":250,"type":"frame"},
+      {"t":300,"type":"frame"},
+      {"t":350,"type":"frame"},
+      {"t":400,"type":"frame"},
+      {"t":450,"type":"frame"},
+      {"t":500,"type":"frame"},
+      {"t":550,"type":"frame"},
+      {"t":600,"type":"frame"},
+      {"t":650,"type":"frame"},
+      {"t":700,"type":"frame"},
+      {"t":750,"type":"frame"},
+      {"t":800,"type":"frame","mark":"settled"},
+      {"t":850,"type":"motion","reduced":true},
+      {"t":900,"type":"pack","item":"map"},
+      {"t":950,"type":"next","mark":"reduced-next"},
+      {"t":1000,"type":"frame"},
+      {"t":1050,"type":"frame","mark":"reduced-settled"}
+    ]
+  }
+}

@@ -435,23 +435,30 @@ async fn world_check_reports_default_baseline_and_fallbacks_on_the_same_cases() 
             .count();
         assert_eq!(actual_default_hits, default_hits, "{point}");
     }
+    let picked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let picks = Arc::clone(&picked);
     let mut turn = 0usize;
     let mock = Mock::answering(move |asked| {
         let req = message(asked);
-        if req["point"] == "may_delay" && turn.is_multiple_of(4) {
-            turn += 1;
-            return Reply::Stream(vec!["not json".to_owned()], None);
-        }
-        if req["point"] == "bond_reply" && turn % 4 == 1 {
-            turn += 1;
-            return Reply::Busy(1);
-        }
         turn += 1;
-        says(req["answers"][0].as_str().unwrap())
+        // Answers take turns, so the judge's answer often differs from the default.
+        let answers = req["answers"].as_array().unwrap();
+        let pick = answers[turn % answers.len()].as_str().unwrap().to_owned();
+        picks.lock().unwrap().push(pick.clone());
+        if turn.is_multiple_of(4) {
+            match req["point"].as_str().unwrap() {
+                "may_delay" => return Reply::Stream(vec!["not json".to_owned()], None),
+                "request_done" => return says("abstain"),
+                "bond_reply" => return Reply::Busy(1),
+                _ => {}
+            }
+        }
+        says(&pick)
     });
     let run = check_run(&mock);
     let output = run.output.clone();
     check(run).await.unwrap();
+    let picked = picked.lock().unwrap().clone();
     let table = fs::read_to_string(output.join("table.md")).unwrap();
     let lines: Vec<Value> = fs::read_to_string(output.join("cases.jsonl"))
         .unwrap()
@@ -459,12 +466,39 @@ async fn world_check_reports_default_baseline_and_fallbacks_on_the_same_cases() 
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     fs::remove_dir_all(&output).unwrap();
-    for (point, _, default_hits, expected_total) in world {
-        let point_lines: Vec<&Value> = lines
+    assert_eq!(lines.len(), picked.len());
+    for (point, fixed, default_hits, expected_total) in world {
+        let (point_lines, point_picks): (Vec<&Value>, Vec<&String>) = lines
             .iter()
-            .filter(|line| line["point"] == point.name())
-            .collect();
+            .zip(&picked)
+            .filter(|(line, _)| line["point"] == point.name())
+            .unzip();
         assert_eq!(point_lines.len(), expected_total, "{point}");
+        // An abstention and an invalid reply are both `not_an_answer`; a failed request is `unreachable`.
+        let expected_why = match point {
+            Point::MayDelay | Point::RequestDone => Some("not_an_answer"),
+            Point::BondReply => Some("unreachable"),
+            _ => None,
+        };
+        let mut whys: Vec<&str> = Vec::new();
+        for (line, pick) in point_lines.iter().zip(point_picks) {
+            assert_eq!(line["default"], fixed, "{line}");
+            match line.get("fallback") {
+                Some(why) => {
+                    assert!(line.get("judge").is_none(), "{line}");
+                    whys.push(why.as_str().unwrap());
+                }
+                None => assert_eq!(line["judge"], *pick, "{line}"),
+            }
+        }
+        assert!(
+            point_lines
+                .iter()
+                .any(|line| line.get("judge").is_some_and(|judge| judge != fixed)),
+            "{point} never got an answer other than the default"
+        );
+        whys.dedup();
+        assert_eq!(whys, Vec::from_iter(expected_why), "{point}");
         let fallbacks = point_lines
             .iter()
             .filter(|line| line.get("fallback").is_some())
@@ -627,17 +661,28 @@ fn check_run(mock: &Mock) -> Run {
 #[tokio::test]
 async fn the_check_reports_a_late_case_and_continues_while_its_stream_stays_open() {
     let mut first = Some(Reply::Hold(Vec::new()));
+    let (next, moved_on) = tokio::sync::oneshot::channel();
+    let mut next = Some(next);
     let mock = Mock::answering(move |asked| {
-        first
-            .take()
-            .unwrap_or_else(|| says(message(asked)["answers"][0].as_str().unwrap()))
+        if let Some(held) = first.take() {
+            return held;
+        }
+        if let Some(next) = next.take() {
+            let _ = next.send(());
+        }
+        says(message(asked)["answers"][0].as_str().unwrap())
     });
     let run = check_run(&mock);
     let output = run.output.clone();
-    tokio::time::timeout(TABLE[0].limit + Duration::from_secs(10), check(run))
-        .await
-        .expect("the check waited for an unfinished response")
-        .unwrap();
+    // The mock keeps the first stream open to the end, so the next request alone shows the check moved on. The time
+    // the other cases take is the machine's.
+    let (checked, ()) = tokio::join!(check(run), async {
+        tokio::time::timeout(TABLE[0].limit + Duration::from_secs(10), moved_on)
+            .await
+            .expect("the check waited for an unfinished response")
+            .unwrap();
+    });
+    checked.unwrap();
     let table = fs::read_to_string(output.join("table.md")).unwrap();
     let lines = fs::read_to_string(output.join("cases.jsonl")).unwrap();
     fs::remove_dir_all(output).unwrap();
