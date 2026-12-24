@@ -359,6 +359,9 @@
 .steps-row { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; min-height: 22px; text-align: left; }
 /* Keep the full touch target in flow so it cannot overlap neighbouring text. */
 button.steps-row { min-height: 26px; }
+/* A step that opens stands as high as the plain ones; it takes presses along the whole row, since the next row begins at once. */
+.step > button.steps-row { width: 100%; min-height: 22px; }
+.step > button.steps-row:focus-visible { outline-width: 2px; outline-offset: 0; }
 .stack button.steps-row { min-height: var(--hit); }
 .steps-title { flex: none; }
 .step-words { min-width: 0; color: var(--label); }
