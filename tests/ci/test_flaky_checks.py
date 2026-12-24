@@ -287,11 +287,11 @@ def test_one_test_flaky_on_two_platforms_gets_one_upkeep_issue():
     repo = Repo()
     repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "success")]])
     _record(repo, 1)
-    repo.run(6, "tree-d", "success", [[(61, "Rust tests (macOS)", "failure")], [(62, "Rust tests (macOS)", "success")]])
+    repo.run(6, "tree-d", "success", [[(61, "macOS workspace (hash:1/2)", "failure")], [(62, "macOS workspace (hash:1/2)", "success")]])
     _record(repo, 6)
     [upkeep] = repo.issues[1:]
     assert upkeep["title"] == "ci: flaky desk::work_search_finds_related_work"
-    assert "Linux workspace (hash:1/3)" in upkeep["body"] and "Rust tests (macOS)" in upkeep["body"]
+    assert "Linux workspace (hash:1/3)" in upkeep["body"] and "macOS workspace (hash:1/2)" in upkeep["body"]
 
 
 def test_a_job_that_failed_in_a_cancelled_run_of_the_same_tree_is_recorded():
@@ -336,10 +336,14 @@ def test_a_gate_over_cancelled_or_failed_parts_is_not_recorded_itself():
     # The queue dropped this entry: its parts were cancelled and each gate over them failed.
     repo.run(2, "tree-b", "cancelled", [[(22, "Linux workspace (hash:1/3)", "cancelled"),
                                          (12, "Rust tests (Linux)", "failure"),
+                                         (15, "macOS workspace (hash:1/2)", "cancelled"),
+                                         (16, "Rust tests (macOS)", "failure"),
                                          (13, "Goal contracts (hash:1/3)", "cancelled"),
                                          (14, "Engine contract (goal)", "failure")]])
     repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success"),
                                        (42, "Rust tests (Linux)", "success"),
+                                       (45, "macOS workspace (hash:1/2)", "success"),
+                                       (46, "Rust tests (macOS)", "success"),
                                        (43, "Goal contracts (hash:1/3)", "success"),
                                        (44, "Engine contract (goal)", "success")]])
     assert _record(repo, 4) == []

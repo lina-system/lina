@@ -509,10 +509,21 @@ pub async fn undo(
                 let after = match remote.after {
                     Some(after) => after,
                     None => {
-                        let Some(Outcome::Finished { after }) =
-                            store.copies.call(node, Operation::ReadFinish { id }).await
-                        else {
-                            return Ok(Err(Unundone::Unrestored(Unrestored::Unsettled)));
+                        let after = match store
+                            .copies
+                            .call(node, Operation::ReadFinish { id })
+                            .await
+                        {
+                            Some(Outcome::Finished { after }) => after,
+                            Some(_) => {
+                                return Ok(Err(Unundone::Unrestored(Unrestored::Unsettled)));
+                            }
+                            // An absent node says nothing about whether the command ended.
+                            None => {
+                                return Ok(Err(Unundone::Unrestored(Unrestored::Failed(
+                                    "the node did not answer".into(),
+                                ))));
+                            }
                         };
                         settle(tx, decision, &after).await?;
                         after

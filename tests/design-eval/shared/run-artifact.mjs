@@ -17,7 +17,8 @@ try {
     observe(event.t, mark);
   }
 } catch (thrown) {
-  error = String(thrown);
+  // Never empty, because whoever reads the evidence asks if there is an error.
+  error = String(thrown) || 'an error without words';
 }
 const out = Buffer.from(JSON.stringify({ steps, error }));
 for (let sent = 0; sent < out.length;) sent += writeSync(3, out, sent);
