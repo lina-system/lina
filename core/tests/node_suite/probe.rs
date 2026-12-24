@@ -20,7 +20,7 @@ const NO_NETWORK: &str = "lina-node: result checks cannot get their private netw
 
 /// Whether this host gives a result check its private network, asked of the system and not of the node. CI requires it:
 /// its profile covers the node's path, not `unshare`.
-fn private_network() -> bool {
+pub(crate) fn private_network() -> bool {
     if !cfg!(target_os = "linux") || std::env::var("LINA_REQUIRE_NETNS").as_deref() == Ok("1") {
         return true;
     }
@@ -37,7 +37,7 @@ fn spawn_logged(mut node: Command, log: &Path) -> JoinedChild {
 }
 
 /// Runs the owner's probe command. Returns whether it succeeded and the outcome it printed.
-fn probe(h: &Harness, name: &str) -> (bool, Value) {
+pub(crate) fn probe(h: &Harness, name: &str) -> (bool, Value) {
     let out = Command::new(env!("CARGO_BIN_EXE_lina-core"))
         .args(["node", "probe", name])
         .env("LINA_STORE_OWNER_DSN", h.db.owner_dsn())
