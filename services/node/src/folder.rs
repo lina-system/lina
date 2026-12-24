@@ -11,7 +11,6 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -459,8 +458,6 @@ pub struct Folder {
     pub lock: File,
     /// The task's folder, opened once and locked as long as a run holds the task.
     in_use: Dir,
-    /// Whether this set-up moved an old work folder to [`KEPT`].
-    kept_old: AtomicBool,
 }
 
 pub struct Checkout {
@@ -829,7 +826,6 @@ impl Folder {
             log,
             lock,
             in_use,
-            kept_old: AtomicBool::new(false),
         }))
     }
 
@@ -885,7 +881,6 @@ impl Folder {
         let at = at.display();
         // A tool on the host can put something else at `work` at any time.
         if kept.holds(&name, old).unwrap_or(false) {
-            self.kept_old.store(true, Ordering::Relaxed);
             note(
                 &self.log,
                 format_args!(
@@ -1118,8 +1113,10 @@ impl Folder {
             if matches!(location, Location::Warm) {
                 brief.push_str("\nYour work folder is /lina-work.\n");
             }
-            if self.kept_old.load(Ordering::Relaxed) {
-                brief.push_str("\nYour work folder is a new clone: uncommitted work of an earlier run is not in it, and the person finds that work in kept-work/ of the task's folder on the node.\n");
+            // Asked of the folder itself, because the set-up that moved the old one there can have failed since.
+            let kept = || self.in_use.folder(KEPT).ok()??.names().ok();
+            if !continued && checkout.is_some() && kept().is_some_and(|kept| !kept.is_empty()) {
+                brief.push_str("\nYour work folder is a new clone: work of an earlier run that was not committed and pushed is not in it. The person finds what the node kept of it in kept-work/ of the task's folder on the node.\n");
             }
             brief.push_str(&answers.brief_note());
         }
@@ -2818,19 +2815,31 @@ exec "$REAL_GIT" "$@"
     #[tokio::test]
     async fn the_brief_says_when_the_work_folder_is_a_new_clone_beside_kept_work() {
         let temp = TempDir::new("brief-kept");
-        let (folder, given, _) = behind(temp.path()).await;
+        let (mut folder, given, origin) = behind(temp.path()).await;
         let tool = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "codex").unwrap();
         let answers = Answers::write(&temp.path().join("run"), Vec::new()).unwrap();
-        for set_aside in [false, true] {
-            if set_aside {
-                write(&folder.work.join("README.md"), "unsaved\n");
-                moves_on(&temp.path().join("origin"), "three\n");
+        for (case, told) in [("goes on", false), ("set aside", true), ("goes on beside it", false), ("after a failed clone", true)] {
+            match case {
+                "set aside" => {
+                    write(&folder.work.join("README.md"), "unsaved\n");
+                    moves_on(&origin, "three\n");
+                }
+                "after a failed clone" => {
+                    git_at(&folder.work, &["checkout", "-q", "-b", "own"]);
+                    let away = temp.path().join("away");
+                    fs::rename(&origin, &away).unwrap();
+                    assert!(folder.checkout(&given).await.is_err() && copies(&folder).len() == 2, "set-up: no failed clone");
+                    fs::rename(&away, &origin).unwrap();
+                    drop(folder);
+                    folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+                }
+                _ => {}
             }
             let workspace = folder.checkout(&given).await.unwrap();
-            assert_eq!(workspace.0, !set_aside, "set-up");
+            assert_eq!(workspace.0, !told, "set-up: {case}");
             let brief = folder.prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers).await.unwrap().brief;
             let said: Vec<_> = brief.lines().filter(|line| line.contains("kept-work/")).collect();
-            assert_eq!(said.len(), usize::from(set_aside), "set aside {set_aside}: the brief says {said:?}");
+            assert_eq!(said.len(), usize::from(told), "{case}: the brief says {said:?}");
             assert!(said.iter().all(|line| !line.contains(temp.path().to_str().unwrap())), "a path of the machine: {said:?}");
         }
     }
