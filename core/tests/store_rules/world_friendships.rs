@@ -79,8 +79,8 @@ const SESSION_AND_WORK_TABLES: &[&str] = &[
     "talk.messages",
     "talk.turns",
     "talk.session_lines",
-    "memory.channel_rooms",
-    "memory.channel_messages",
+    "channels.rooms",
+    "channels.messages",
     "memory.summaries",
     "goals.goals",
     "goals.tasks",
@@ -793,19 +793,19 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
     // Seed a permitted real calendar record (Room B free; Room A not booked).
     let acc_id: i64 = one(
         &owner,
-        "INSERT INTO memory.channel_accounts (channel, key, name) VALUES ('calendar', 'cal-work', 'Work Calendar') RETURNING account_id",
+        "INSERT INTO channels.accounts (channel, key, name) VALUES ('calendar', 'cal-work', 'Work Calendar') RETURNING account_id",
         &[],
     )
     .await;
     let room_id: i64 = one(
         &owner,
-        "INSERT INTO memory.channel_rooms (account_id, key, name) VALUES ($1, 'cal-work', 'Work Calendar') RETURNING room_id",
+        "INSERT INTO channels.rooms (account_id, key, name) VALUES ($1, 'cal-work', 'Work Calendar') RETURNING room_id",
         &[&acc_id],
     )
     .await;
     run(
         &owner,
-        "INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+        "INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
          VALUES ($1, 'evt-room-b', $2, '2026-12-01T08:00:00Z', 'Room B is free at 14:00; Room A is unbooked.', true)",
         &[&room_id, &acc_id],
     )
@@ -813,7 +813,7 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
 
     let calendar_before: Value = one(
         &owner,
-        "SELECT jsonb_agg(to_jsonb(m) ORDER BY message_id) FROM memory.channel_messages AS m",
+        "SELECT jsonb_agg(to_jsonb(m) ORDER BY message_id) FROM channels.messages AS m",
         &[],
     )
     .await;
@@ -966,7 +966,7 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
     // Real calendar and every work/approval/reminder/proof table remain 100% unchanged.
     let calendar_after: Value = one(
         &owner,
-        "SELECT jsonb_agg(to_jsonb(m) ORDER BY message_id) FROM memory.channel_messages AS m",
+        "SELECT jsonb_agg(to_jsonb(m) ORDER BY message_id) FROM channels.messages AS m",
         &[],
     )
     .await;
@@ -976,7 +976,7 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
     }
     let cal_text = one::<String>(
         &owner,
-        "SELECT text FROM memory.channel_messages WHERE room_id = $1",
+        "SELECT text FROM channels.messages WHERE room_id = $1",
         &[&room_id],
     )
     .await;
