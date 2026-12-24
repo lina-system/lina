@@ -320,16 +320,32 @@ async fn an_empty_answer_is_not_taken_for_the_rest() {
 }
 
 #[tokio::test]
-async fn no_reply_is_asked_for_more_while_world_is_off() {
-    let db = alpha_db("talk_awaiting_rest_off");
-    db_batch(&db, FEELING_LIVE).await;
-    db_batch(&db, "SELECT world.set_enabled(false, now())").await;
-    let m = promising(rs! { says("Give me a moment."), says("Give me a moment.") });
-    let core = Core::start(&db, &m);
-    done(&say(&core, "My grandmother died this morning.").await);
-    done(&say(&core, "Thank you.").await);
-    assert_eq!(turns(&db).await, ["complete", "complete"]);
-    assert!(asked_for_more(&m).is_empty());
+async fn no_reply_is_checked_or_asked_for_more_without_world_or_without_a_judge() {
+    for (name, setup) in [
+        (
+            "talk_awaiting_rest_off",
+            format!("{FEELING_LIVE} SELECT world.set_enabled(false, now());"),
+        ),
+        (
+            "talk_awaiting_rest_no_judge",
+            "SELECT world.set_enabled(true, now());".to_owned(),
+        ),
+    ] {
+        let db = alpha_db(name);
+        db_batch(&db, &setup).await;
+        let m = promising(rs! { says("Give me a moment."), says("Give me a moment.") });
+        let core = Core::start(&db, &m);
+        done(&say(&core, "My grandmother died this morning.").await);
+        done(&say(&core, "Thank you.").await);
+        assert_eq!(turns(&db).await, ["complete", "complete"], "{name}");
+        assert_eq!(
+            spoken(&db).await,
+            ["Give me a moment.", "Give me a moment."],
+            "{name}"
+        );
+        let judged = m.requests().iter().filter_map(judged).count();
+        assert_eq!(judged, 0, "{name}: a judge was asked");
+    }
 }
 
 /// The turn for an unanswered message may promise more, as an ordinary one may. The turn for that rest may not.
