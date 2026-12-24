@@ -557,7 +557,7 @@ describe("service worker & PWA manifest", () => {
   });
 
   // The worker reads with the copy the app keeps it, and the core answers only the pairing the device is saved under.
-  test("the app shares its session with the worker, takes it back when refused or forgotten, and saves the device again after a token is entered", async () => {
+  test("the app shares its session with the worker, takes it back when refused or forgotten, leaves another window's, and saves the device again after a token is entered", async () => {
     const caches = sessionCaches();
     vi.stubGlobal("caches", caches);
     vi.stubEnv("BASE_URL", "/app/");
@@ -573,10 +573,13 @@ describe("service worker & PWA manifest", () => {
     }) as unknown as typeof fetch;
     const dev = browser({ permission: "granted" });
     await dev.manager!.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
-    const store = new Store(new HttpSource("web", { fetch: core, webSocket: class { close() {} } as unknown as new (url: string) => WebSocket }));
+    const fresh = () => new Store(new HttpSource("web", { fetch: core, webSocket: class { close() {} } as unknown as new (url: string) => WebSocket }));
+    let store = fresh();
     vi.stubGlobal("matchMedia", (q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} }));
     window.history.replaceState(null, "", "/app/#/settings/devices");
-    const view = render(<App store={store} pushHost={dev.host} />);
+    // A token other than the last one starts a new page, which signs in with the stored one.
+    const restart = () => { view.unmount(); store = fresh(); view = render(<App store={store} pushHost={dev.host} restart={restart} />); };
+    let view = render(<App store={store} pushHost={dev.host} restart={restart} />);
     const copy = () => caches.kept.get("/app/session");
     const enter = (token: string) => {
       fireEvent.input(view.getByLabelText("앱 토큰"), { target: { value: token } });
@@ -593,6 +596,14 @@ describe("service worker & PWA manifest", () => {
     await waitFor(() => expect(copy()).toBeUndefined());
     enter("token-b");
     await waitFor(() => expect([copy(), saved]).toEqual(["token-b", ["token-a", "token-a", "token-b"]]));
+
+    // Another window signed in and shared its session: this one asks for a token and leaves that copy.
+    localStorage.setItem(TOKEN_KEY, "token-c");
+    caches.kept.set("/app/session", "token-c");
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY, newValue: "token-c" })); });
+    await view.findByLabelText("앱 토큰");
+    await act(async () => { await new Promise((resolve) => setImmediate(resolve)); });
+    expect(copy()).toBe("token-c");
   });
 
   test("a locked device whose storage cannot be opened shows the generic line and keeps its subscription", async () => {
