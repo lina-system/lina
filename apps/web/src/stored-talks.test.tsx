@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { AgentTalkHistory } from "../../client/src/api/client";
+import { sentMessageId, type AgentTalkHistory } from "../../client/src/api/client";
 import { HttpSource } from "../../client/src/data/http-source";
 import { Live } from "../../client/src/data/live";
 import type { ReadResult } from "../../client/src/data/source";
@@ -311,6 +311,23 @@ test("a message to a goal, sent while the copy shows, stands after the copy's la
   expect(view.getByTestId("talk-copy")).toBeTruthy();
   const text = view.getByTestId("agent-talk").textContent!;
   expect(text.indexOf("맨 위에 올려 주세요")).toBeGreaterThan(text.indexOf(SAID));
+});
+
+test("a message sent while the copy shows is drawn once when the read already under way answers with it", async () => {
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), gate = openGate(), read = source.agentTalkHistory.bind(source), words = "번역도 붙여 주세요";
+  vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => { await gate.promise; return read(agent); });
+  vi.spyOn(source, "agentTalk").mockImplementation((agent, body) => {
+    source.agentTalks.get(agent)!.push({ id: sentMessageId(agent, body.id!), role: "user", content: words, text: words, timestamp: NOW });
+    return new Promise(() => undefined);
+  });
+  const view = open(source, "#/talk/ag-1"), mine = () => view.getAllByTestId("talk-mine").filter((each) => each.textContent!.includes(words));
+  sendTalk(view.getByTestId("agent-talk"), words);
+  await waitFor(() => expect(source.agentTalk).toHaveBeenCalled());
+  expect(view.getByTestId("talk-copy")).toBeTruthy();
+  expect(mine()).toHaveLength(1);
+  gate.open();
+  await waitFor(() => expect(view.queryByTestId("talk-copy")).toBeNull());
+  expect(mine()).toHaveLength(1);
 });
 
 test("a conversation refused for its token clears everything this device kept", async () => {

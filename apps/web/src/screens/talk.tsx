@@ -653,7 +653,9 @@ export interface Sent {
   readonly replyTo?: ReplyTo;
   readonly question?: string;
   readonly key: string; readonly message: string; readonly attached?: Attached; error?: string; bubbles: readonly TalkBubble[];
-  state: "sending" | "unsent" | "streaming" | "queued" | "done" | "failed" | "stopped"; id: string | null;
+  state: "sending" | "unsent" | "streaming" | "queued" | "done" | "failed" | "stopped";
+  /** The id the history gives this message. It is known before the send: the history can hold the message before the send is answered. */
+  id: string | null;
   readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null; readonly quote?: Quoted; readonly overPrior?: true;
   readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean; routed?: boolean;
   tools?: readonly { readonly call: string; readonly step: string }[]; restored?: boolean;
@@ -743,10 +745,11 @@ function assistantRun(kept: readonly ThreadLine[], from: number, used: ReadonlyS
 }
 
 const openedIds = (turn: Sent) => new Set(turn.bubbles.flatMap((b) => (b.id ? [b.id] : [])));
-function holdOf(kept: readonly ThreadLine[], read: number, turn: Sent, used: ReadonlySet<number>): readonly number[] | null {
+function holdOf(kept: readonly ThreadLine[], read: number, turn: Sent, used: ReadonlySet<number>, live: boolean): readonly number[] | null {
   if (turn.id !== null && kept.some((l) => l.id !== undefined)) {
     const own = kept.findIndex((l, i) => l.id === turn.id && !used.has(i));
-    return own < 0 ? null : [own, ...assistantRun(kept, own + 1, used, openedIds(turn))];
+    // Until its send is answered this window has no reply to it, so the history's stays, unless it is a live turn's here.
+    return own < 0 ? null : turn.state === "sending" && !live ? [own] : [own, ...assistantRun(kept, own + 1, used, openedIds(turn))];
   }
   if (turn.from === null || read < turn.from) return null;
   for (let own = kept.length - 1; own >= (turn.base ?? 0); own -= 1) {
@@ -769,14 +772,16 @@ function placeOf(kept: readonly ThreadLine[], turn: Sent, held: readonly number[
 
 export function withTurns(kept: readonly ThreadLine[], read: number, turns: readonly Sent[], pacing: (turn: Sent) => boolean = () => false): { readonly lines: ThreadLine[]; readonly confirmed: Sent[] } {
   const used = new Set<number>(), left = new Set<number>(), confirmed: Sent[] = [], holds = new Map<Sent, readonly number[]>();
+  const live = turns.some((t) => t.state === "streaming");
   for (let at = turns.length - 1; at >= 0; at -= 1) {
-    const turn = turns[at], held = holdOf(kept, read, turn, used);
+    const turn = turns[at], held = holdOf(kept, read, turn, used, live);
     if (!held) continue;
     for (const index of held) used.add(index);
     const assistants = held.slice(1).filter((i) => !kept[i].asked && kept[i].key !== RUNNING_KEY).length;
     for (const index of held) if (kept[index].key === RUNNING_KEY) left.add(index);
     const settled = turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped";
-    if (settled && assistants >= turn.bubbles.length && (assistants > 0 || turn.replyTaken === true) && !pacing(turn)) confirmed.push(turn);
+    // A message nobody answered that the history holds did reach the core: the history's entry is the message, with the reply it has.
+    if (turn.state === "unsent" || (settled && assistants >= turn.bubbles.length && (assistants > 0 || turn.replyTaken === true) && !pacing(turn))) confirmed.push(turn);
     else { for (const index of held) left.add(index); holds.set(turn, held); }
   }
   const ids = kept.some((l) => l.id !== undefined), drawn: { turn: Sent; at: number }[] = [];
@@ -910,7 +915,11 @@ async function deliver(store: Store, agent: string, box: Outbox, turn: Sent, req
   const rowAt = box.revision;
   const post = (body: TalkRequest) => question ? source.talk(question, body) : source.agentTalk(agent, body);
   let result = await post(request);
-  if (!result.ok && result.code === "id_in_use") result = await post((turn.request = { ...request, id: newMessageId() }));
+  if (!result.ok && result.code === "id_in_use") {
+    const id = newMessageId();
+    turn.id = sentMessageId(agent, id);
+    result = await post((turn.request = { ...request, id }));
+  }
   if (!result.ok) {
     if (result.status === 0) { turn.state = "unsent"; box.window?.redraw(); box.window?.reread(); return; }
     box.turns.splice(box.turns.indexOf(turn), 1);
@@ -970,7 +979,8 @@ export function restoreChats(store: Store, kept: readonly KeptChat[]): void {
   for (const { agent, draft, target, refusal, unsent, goalSends } of kept) {
     const box = outbox(store.source, agent);
     box.draft = draft; box.refusal = refusal;
-    box.turns.push(...unsent.map((turn) => ({ ...turn, key: `t${++sentKeys}` })));
+    // An older build kept its unsent messages without the id the history gives them.
+    box.turns.push(...unsent.map((turn) => ({ ...turn, id: turn.id ?? (turn.request?.id ? sentMessageId(agent, turn.request.id) : null), key: `t${++sentKeys}` })));
     box.goalSends.push(...goalSends);
     if (target) setTalkTarget(store, agent, target);
   }
@@ -1154,7 +1164,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const streaming = !!live || (!owns && flight.streaming), queued = box.turns.some((t) => t.state === "queued") || (!owns && flight.queued);
   const opener = live && (box.turns.find((t) => liveOwner.get(t) === live) ?? live);
   const waiting = !posting && !streaming && !queued ? flight.waiting : undefined;
-  const stopId = opener ? opener.id ?? (opener.request?.id && sentMessageId(agent, opener.request.id)) : waiting ?? (!owns ? flight.opening : undefined);
+  const stopId = opener ? opener.id : waiting ?? (!owns ? flight.opening : undefined);
   // Only the agents' own list says that one is gone. The model waits for the other lists read with it, and a field taken
   // away meanwhile loses the focus and the words being typed.
   const listed = store.get("agents")?.agents, missing = listed !== undefined && !listed.some((each) => each.id === agent);
@@ -1189,8 +1199,6 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       }
       const dropped = nextFlight.streaming || nextFlight.queued ? [] : boxNow.turns.filter((t) => t.restored && t.id !== null && !ids.has(t.id));
       drop(dropped);
-      // A message nobody answered that the history holds did reach the core: the history's entry is the message, with the reply it has.
-      drop(boxNow.turns.filter((t) => t.state === "unsent" && t.request?.id !== undefined && ids.has(sentMessageId(agent, t.request.id))));
       keepSteers(agent, keptSteers(agent).filter((s) => !ids.has(s.id) && !dropped.some((t) => t.id === s.id)));
       const confirmed = withTurns(kept, number, boxNow.turns, stillPacing).confirmed;
       heldByPace.current = withTurns(kept, number, boxNow.turns).confirmed.length > confirmed.length;
@@ -1311,10 +1319,10 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     const question = box.draft.question, message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
     if ((quoted ? !message || quoted.gone : !message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
     beginSend();
-    const sentAt = Date.now() / 1000, request: TalkRequest = { parts: partsOf(message, sentAttached), after_this: queue, id: newMessageId(), ...(replyTo ? { reply_to: replyTo.id } : {}), ...(quoted ? { source_quote: quoted.source.reference } : {}) };
+    const sentAt = Date.now() / 1000, id = newMessageId(), request: TalkRequest = { parts: partsOf(message, sentAttached), after_this: queue, id, ...(replyTo ? { reply_to: replyTo.id } : {}), ...(quoted ? { source_quote: quoted.source.reference } : {}) };
     setClosed(undefined);
     if (question) usedCard.current = question;
-    const turn: Sent = { key: `t${++sentKeys}`, message, question, replyTo, ...(quoted ? { quote: quoted } : {}), ...(prior ? { overPrior: true as const } : {}), ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), request, bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
+    const turn: Sent = { key: `t${++sentKeys}`, message, question, replyTo, ...(quoted ? { quote: quoted } : {}), ...(prior ? { overPrior: true as const } : {}), ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), request, bubbles: [], state: "sending", id: sentMessageId(agent, id), after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
     boxNow.turns.push(turn); boxNow.window?.redraw();
     return deliver(store, agent, boxNow, turn, request);
   };
