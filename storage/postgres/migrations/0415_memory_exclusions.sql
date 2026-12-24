@@ -664,7 +664,7 @@ $$;
 -- The same for one open turn of the caller. A message that was being stored while the detail was excluded saw no exclusion,
 -- and the exclusion did not see the message, so the turn looks again when it begins and before it ends.
 CREATE FUNCTION talk.withhold_own(turn uuid) RETURNS void
-    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     INSERT INTO talk.withheld (turn_id, scope, reach, value)
     SELECT m.turn_id, e.scope, e.reach, e.value
     FROM talk.turns AS t JOIN talk.messages AS m USING (turn_id),
@@ -672,7 +672,7 @@ CREATE FUNCTION talk.withhold_own(turn uuid) RETURNS void
     WHERE t.turn_id = withhold_own.turn AND t.agent_id = public.lina_current_agent()
         AND t.state IN ('queued', 'running') AND m.role = 'user'
     ON CONFLICT DO NOTHING;
-$;
+$$;
 
 -- The words of the person's message that the agent names as the value. They go from everything the turn read or caused. One
 -- that says little, "312" or "iron", takes its whole sentence along: what stands beside it may tell more. A date or

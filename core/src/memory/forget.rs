@@ -471,7 +471,7 @@ async fn run_tx(
         .collect();
     records::lock_to_forget(tx, &messages).await?;
     if !messages.is_empty() {
-        // Lock order: the forget lock (as a turn that ends does), the messages (as a queued edit does), events::LOCK,
+        // Lock order: the forget lock (as a turn that erases at its end does), the messages (as a queued edit does), events::LOCK,
         // then the rest. The store marks a message's conversation stale before it announces the change. Another target
         // reaches a proposal's row first, as the opening of its card does (goals/proposals.rs).
         tx.execute(crate::events::LOCK, &[]).await?;
