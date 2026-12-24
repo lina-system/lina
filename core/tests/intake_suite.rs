@@ -1237,7 +1237,7 @@ async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
                 &[&node_fit, &node_other, &node_behind],
             )
             .await?;
-            build_machines(tx, &["slot-fit", "slot-other"]).await
+            build_machines(tx, &["slot-fit", "slot-other", "slot-behind"]).await
         })
         .await
         .unwrap();
