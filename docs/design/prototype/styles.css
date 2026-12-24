@@ -1027,9 +1027,9 @@ main,
 }
 .options button {
   min-height: 36px;
-  padding: 0 16px;
+  padding: 6px 16px;
   border: var(--border);
-  border-radius: var(--r-pill);
+  border-radius: 18px;
   color: var(--label);
   font-size: 13px;
   font-weight: 600;
