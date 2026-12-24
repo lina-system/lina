@@ -1145,6 +1145,14 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     // Only its node could end this run.
     ex! { r.c, "UPDATE goals.runs SET state = 'running', node_id = (SELECT node_id FROM public.nodes WHERE name = 'gone'), claim = gen_random_uuid(), lease_until = now()" };
     ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) VALUES ('alpha', $1, 'act:mail', 'mail')", r.conversation };
+    // All three are silent and told when the backup is made.
+    ex! { r.c, "UPDATE public.nodes SET seen_at = now() - interval '1 day', seen_current = true" };
+    let silence = std::time::Duration::from_secs(60);
+    sh! { &s, |tx| nodes::nodes_record_quiet(tx, SystemTime::now(), silence).await };
+    let alerting = "SELECT n.name FROM public.outgoing AS o JOIN public.nodes AS n ON strpos(o.once_key, n.node_id::text) > 0
+        WHERE o.kind = 'risk' AND o.resolved_at IS NULL ORDER BY n.name";
+    let told: Vec<String> = rows! { r.c, alerting };
+    eq! { told, ["gone", "renewed", "same"] };
     let folder = r.backups();
     fs::create_dir(&folder).unwrap();
     cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
@@ -1191,6 +1199,9 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     let c = r.restored().await;
     let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
     eq! { runs, ["cancelled", "queued"] };
+    // A node that is shut out can never report again, so its alert ends with its access.
+    let told: Vec<String> = rows! { c, alerting };
+    eq! { told, ["same"] };
     let roster: Vec<String> = rows! { c, "SELECT m->>'name' || ' ' || (m->>'lifecycle') FROM jsonb_array_elements(
     (SELECT machines FROM public.machine_roster ORDER BY rev DESC LIMIT 1)) AS m ORDER BY 1" };
     eq! { roster, ["gone retired", "renewed preparing", "same joined"] };

@@ -1,5 +1,6 @@
-//! The last result of each storage backup and storage check, part of the shared core platform. It owns
-//! `public.storage_results`. A failure is one incident from the first bad result after a good one to the next good one.
+//! The last result of each storage backup the person runs and of each recorded storage check, part of the shared core
+//! platform. It owns `public.storage_results`. A failure is one incident from the first bad result after a good one to
+//! the next good one.
 
 use std::time::SystemTime;
 
