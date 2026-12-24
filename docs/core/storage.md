@@ -278,13 +278,14 @@ runs in Docker also needs `--store-container <name>` among the flags of `lina-co
 
 `lina-core storage withdrawals <folder>` updates `withdrawals.json` from the running store (`LINA_STORE_OWNER_DSN`) and the
 sign-ins in its `LINA_HOME`. It needs both set, and says so when one
-is not. Run it before you give up a store that still answers and has no schedule. The second line, `mark:`, changes with every withdrawal.
+is not. Run it before you give up a store that still answers and has no schedule.
 
 ## `lina-core storage reapply`
 
 `lina-core storage reapply <folder>` applies `withdrawals.json` to the database `LINA_STORE_OWNER_DSN` names, all of it or
 nothing. It is for a dump that was put back in the place of the store it came from, with the files and repositories left as
-they were: the [restore script of an upgrade](../operations/install.md#upgrade) calls it before it starts the server. It
+they were: the [restore script of an upgrade](../operations/install.md#upgrade) calls it before it starts the server. The
+Brain repository keeps what was written since, also a page with the name of a forgotten one. The command
 refuses a missing or unreadable list, another installation's list, and a store whose migrations are not this
 `lina-core`'s.
 

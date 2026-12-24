@@ -220,21 +220,23 @@ It stops the server, restores the database, puts back the old programs and servi
 the name the old release uses ([docs/core/engine.md](../core/engine.md#engine-state)), and starts the old release.
 If it is cut short, run it again; the install command refuses until it has finished.
 
-**What you made LINA forget after the backup stays forgotten.** Before the old store opens, the script brings the
-[list of withdrawals](../core/storage.md#lina-core-storage-withdrawals) up to date from the store in place, and the old
-release applies it to the restored one. If the list cannot be brought up to date or applied, the script stops and says why,
-the backup stays closed, and the server goes on with the store and programs it had. That happens when:
+**What you made LINA forget, left out or revoked after the backup stays that way.** The script sets the store in place
+aside, puts the old one back and makes sure of this before the server can start. When the old release and the one in place
+both keep the [list of withdrawals](../core/storage.md#lina-core-storage-withdrawals), the old release applies it. Releases
+up to `v0.1.0-alpha.2` cannot, so there the script compares the two stores and goes back only when nothing that the old one
+holds was withdrawn since.
 
-- the old release cannot apply the list, and you withdrew something or LINA used an approval after the upgrade. Releases up
-  to `v0.1.0-alpha.2` cannot;
-- you already went back to such a release and it ran: it keeps no list, so the restore commands of other upgrades are
-  refused;
-- `withdrawals.json` beside the backup is damaged or belongs to another installation.
+If it cannot make sure, it says why, the old store stays closed, and the server goes on with the store and programs it had.
+That happens when:
 
-The same happens when the database cannot take the backup's store, for example on a full disk. Finish a restore that was cut
-short before you start one with another backup: that one refuses and names the command.
+- you withdrew something after the upgrade, or LINA used an approval that you had given before it, and the old release
+  cannot repeat that;
+- `withdrawals.json` beside the backup is damaged or belongs to another installation;
+- the old store cannot be put back, for example on a full disk. During the restore the disk holds both stores;
+- you went back to an earlier release that keeps no list, and then use a newer backup whose release does.
 
-During the restore the disk holds both stores. The one in place goes once the old one is ready.
+Finish a restore that was cut short before you start one with another backup: that one refuses and names the command.
+
 What was written to the database after the backup is lost. The Forge repositories stay as they are, with any commit made
 since; run `storage check` as in step 4 below to compare them with the database.
 

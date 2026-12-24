@@ -15,17 +15,18 @@
 #   - writes to the upgraded store, runs the restore command as printed, and asserts that the previous release answers
 #     with what was said before the upgrade and without the later write, with its engine's state where it had it;
 #   - kills an upgrade halfway through replacing the programs, and asserts that a restore during it is refused; runs the
-#     command again, and asserts that the restore command the killed run printed gives back the whole previous release with
-#     its data, and that the other one is then refused, because the previous release keeps no list of what was forgotten;
+#     command again, and asserts that the restore command each of the two runs printed gives back the whole previous
+#     release with its data;
 #   - kills an upgrade before and after its migrations, and asserts that a run which then stops early starts the server
 #     again only when the programs in place are those that were running;
 #   - upgrades with a migration that fails, and asserts that a second failing run, a later release's failing or killed upgrade,
 #     also after going back to the release that never finished, and the run which then finishes all print that same backup and restore command, however old the backup is, that the
 #     command gives back the previous release, and that the next upgrade which finishes removes the old backup;
 #   - runs the command on the upgraded server, and asserts that it removes a backup of more than 30 days ago;
-#   - withdraws a chat room after the upgrade, and asserts that the restore command never brings it back: with a previous
-#     release that cannot apply the list, or a list of another installation, it is refused and the store in place stays;
-#     with one that can, the previous store comes back without the room, also after a restore that failed or was killed.
+#   - removes a device, then leaves a chat room out after the upgrade, and asserts that no restore brings either back: a
+#     previous release that cannot apply the list of them is refused, and the store in place stays; one that can comes back
+#     without them, also after a list of another installation, a restore that failed and one that was cut short, during
+#     which the server does not start and another backup is refused.
 set -euo pipefail
 
 if (($# != 3)); then
@@ -124,22 +125,34 @@ rooms() {
     db "SELECT count(*) FROM talk.messages WHERE content LIKE '%$1%'"
 }
 
+devices() {
+    db "SELECT count(*) FROM permissions.pairings WHERE removed_at IS NULL AND name = 'check-upgrade'"
+}
+
+remove_device() {
+    db "UPDATE permissions.pairings SET removed_at = now(), token_sha256 = NULL WHERE name = 'check-upgrade'" >/dev/null
+}
+
 owner_core() {
     LINA_HOME=$root LINA_STORE_OWNER_DSN=$(setting LINA_STORE_OWNER_DSN) "$root/lina-core" "$@"
 }
 
 # refused <restore command> <reason> <what>: it opens nothing, says why, and the server goes on as it was
 refused() {
-    local version
-    version=$("$root/lina-core" --version)
+    programs >"$tmp/before"
     if bash -c "$1" >"$tmp/refused.out" 2>&1; then
         fail "$3: the restore opened a store that can bring back what was forgotten"
     fi
     grep -qF "$2" "$tmp/refused.out" || fail "$3: the restore does not say why it was refused"
-    [[ $("$root/lina-core" --version) == "$version" && $(systemctl --user is-active lina-server) == active ]] || fail "$3: a refused restore did not leave the server as it was"
+    diff "$tmp/before" <(programs) || fail "$3: a refused restore changed the programs"
+    [[ $(systemctl --user is-active lina-server) == active ]] || fail "$3: a refused restore did not start the server again"
     systemctl --user is-enabled --quiet lina-server || fail "$3: after a refused restore the server no longer starts with the machine"
-    [[ $(db "SELECT count(*) FROM pg_database WHERE datname = 'lina_aside'") == 0 && ! -e $root/backups/.unfinished ]] || fail "$3: a refused restore left something behind"
+    [[ $(asides) == 0 && ! -e $root/backups/.unfinished ]] || fail "$3: a refused restore left something behind"
     heard || fail "$3: a refused restore lost what was said"
+}
+
+asides() {
+    db "SELECT count(*) FROM pg_database WHERE datname = 'lina_aside'"
 }
 
 heard() {
@@ -184,7 +197,8 @@ cat >"$tmp/rooms.jsonl" <<'EOF'
 {"channel": "talk", "account": "t-check", "room": "r-two", "room_name": "Two", "id": "two", "sender": "t-two", "sender_name": "Two", "ts": "2026-11-12T19:05:00+09:00", "text": "The kettle sings at noon."}
 EOF
 owner_core keep channels "$tmp/rooms.jsonl" >/dev/null
-[[ $(rooms heron) == 1 && $(rooms kettle) == 1 ]] || fail "the previous release does not hold the two chat rooms"
+db "INSERT INTO permissions.pairings (pairing_id, name, token_sha256, paired_at) VALUES (gen_random_uuid(), 'check-upgrade', sha256('check'), now())" >/dev/null
+[[ $(rooms heron) == 1 && $(rooms kettle) == 1 && $(devices) == 1 ]] || fail "the previous release does not hold the two chat rooms and the device"
 old_version=$("$root/lina-core" --version)
 old_migrations=$(migrations)
 old "the previous release"
@@ -377,10 +391,10 @@ killed_restore=$(printed "Restore it" "$tmp/killed.out")
 recovered_restore=$(printed "Restore it" "$tmp/recovered.out")
 [[ $killed_restore == "bash "* && $recovered_restore == "bash "* && $killed_restore != "$recovered_restore" ]] || fail "the two runs did not print a restore command each: '$killed_restore', '$recovered_restore'"
 person set --name After
+go_back "$recovered_restore" "after the restore the second run printed"
+person set --name After
 go_back "$killed_restore" "after the restore the killed run printed"
-refused "$recovered_restore" "could not be brought up to date" "the restore the second run printed, after $old_version ran again"
-old "after a refused restore"
-expect "the restore command of a killed upgrade gives back the whole $old_version with its data, and the other one is refused after it"
+expect "both restore commands around a killed upgrade give back the whole $old_version with its data"
 
 # --- an upgrade killed around its migrations --------------------------------------------------------------------
 
@@ -529,17 +543,23 @@ expect "runs after a failed migration print its backup and restore command until
 
 # --- what was forgotten after an upgrade ------------------------------------------------------------------------
 
+old_restore=$(printed "Restore it" "$tmp/once-more.out")
+remove_device
+refused "$old_restore" "cannot repeat that" "after a device was removed"
+[[ $(devices) == 0 ]] || fail "a refused restore brought the device back"
+db "UPDATE permissions.pairings SET removed_at = NULL, token_sha256 = sha256('check') WHERE name = 'check-upgrade'" >/dev/null
 owner_core keep channels leave-out talk t-check r-one >/dev/null
 [[ $(rooms heron) == 0 ]] || fail "the room is still there after it was left out"
-refused "$(printed "Restore it" "$tmp/once-more.out")" "could not apply the list" "after a room was left out"
+refused "$old_restore" "cannot repeat that" "after a room was left out"
 [[ $(rooms heron) == 0 ]] || fail "a refused restore brought the room back"
-expect "a way back to $old_version, which cannot apply the list of what was forgotten, is refused"
+expect "a way back to $old_version, which cannot repeat what was withdrawn since, is refused"
 
 install_from "$tmp/later" >"$tmp/list.out" 2>&1 || fail "the upgrade from a release that keeps the list failed"
 list_restore=$(printed "Restore it" "$tmp/list.out")
 list=$(dirname "$(printed Backup "$tmp/list.out")")/withdrawals.json
 person set --name After
 owner_core keep channels leave-out talk t-check r-two >/dev/null
+remove_device
 [[ $(rooms kettle) == 0 && -s $list ]] || fail "the second room is still there, or no list lies beside the backup"
 cp "$list" "$tmp/list.json"
 installation=$(db "SELECT installation_id FROM public.installation")
@@ -550,23 +570,30 @@ mkdir "$tmp/unrestored"
 cat >"$tmp/unrestored/docker" <<EOF
 #!/usr/bin/env bash
 if [[ " \$* " == *" pg_restore "*" --create "* ]]; then
-    [[ \$RESTORE != killed ]] || kill -KILL \$PPID
+    [[ \$RESTORE != failed ]] || exit 1
+    $(command -v docker) "\$@"
+    kill -KILL \$PPID
     exit 1
 fi
 exec $(command -v docker) "\$@"
 EOF
 chmod 755 "$tmp/unrestored/docker"
 RESTORE=failed PATH=$tmp/unrestored:$PATH refused "$list_restore" "could not be put back" "with a store that cannot be put back"
-if RESTORE=killed PATH=$tmp/unrestored:$PATH bash -c "$list_restore" >"$tmp/restore.out" 2>&1; then
-    fail "the restore was not killed"
+if RESTORE=cut PATH=$tmp/unrestored:$PATH bash -c "$list_restore" >"$tmp/restore.out" 2>&1; then
+    fail "the restore was not cut short"
 fi
-if bash -c "$(printed "Restore it" "$tmp/once-more.out")" >"$tmp/refused.out" 2>&1; then
+[[ $(rooms kettle) == 1 && $(devices) == 1 ]] || fail "the restore was not cut short before it applied the list"
+if systemctl --user start lina-server 2>"$tmp/start.out"; then
+    fail "the server starts on a store that holds what was forgotten"
+fi
+if bash -c "$old_restore" >"$tmp/refused.out" 2>&1; then
     fail "a restore went on although one with another backup had not finished"
 fi
 grep -qF "$list_restore" "$tmp/refused.out" || fail "that restore does not name the one to finish first"
 bash -c "$list_restore" >"$tmp/restore.out" 2>&1 || fail "the way back to a release that applies the list failed"
-[[ $(person show) == *Before* && $(rooms kettle) == 0 && $(rooms heron) == 0 ]] || fail "the restored store is not the one of the backup without what was forgotten since: $(person show), $(rooms kettle), $(rooms heron)"
+[[ $(person show) == *Before* && $(rooms kettle) == 0 && $(rooms heron) == 0 && $(devices) == 0 ]] || fail "the restored store is not the one of the backup without what was withdrawn since: $(person show), $(rooms kettle), $(rooms heron), $(devices)"
 heard || fail "the restored store lost what was said"
-[[ $(db "SELECT count(*) FROM pg_database WHERE datname = 'lina_aside'") == 0 ]] || fail "the store with the later writes is still there"
-expect "a way back to a release that applies the list keeps what was forgotten out"
+[[ $("$root/lina-core" --version) == "$new_version" && $(systemctl --user is-active lina-server) == active && $(asides) == 0 ]] || fail "the way back did not end with the server of $new_version"
+systemctl --user is-enabled --quiet lina-server || fail "after a restore the server no longer starts with the machine"
+expect "a way back to a release that applies the list keeps what was withdrawn out"
 echo "check_upgrade: passed from $old_version to $new_version"

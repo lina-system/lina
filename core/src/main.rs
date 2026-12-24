@@ -1931,18 +1931,13 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
 async fn storage_withdrawals(folder: &Path) -> Result<(), Error> {
     // The sign-ins that were ended are known from there only, and the default folder can be another server's.
     let home = set_home().ok_or(Error::Unset("LINA_HOME"))?;
-    let mut client = owner_store().await?;
-    let kept = withdrawals::sync(&mut client, folder, &home).await?;
+    let kept = withdrawals::sync(&mut owner_store().await?, folder, &home).await?;
     println!(
         "{} forgotten and {} rooms left out, known through {}",
         kept.forgotten.len(),
         kept.left_out.len(),
         kept.through.format("%F %H:%M:%S UTC")
     );
-    // restore.sh of the install command compares it with the one from before the store was opened.
-    let tx = client.transaction().await?;
-    println!("mark: {} {}", kept.installation, withdrawals::mark(&tx).await?);
-    tx.commit().await?;
     Ok(())
 }
 
@@ -1950,8 +1945,13 @@ async fn storage_withdrawals(folder: &Path) -> Result<(), Error> {
 /// install command goes back to an earlier release this way, before it starts the server.
 async fn storage_reapply(folder: &Path) -> Result<(), Error> {
     let refused = |why: String| Error::Storage(format!("{why}. Nothing was applied"));
-    let kept = withdrawals::read(folder)?
-        .ok_or_else(|| refused(format!("{} is not in {}", withdrawals::FILE, folder.display())))?;
+    let kept = withdrawals::read(folder)?.ok_or_else(|| {
+        refused(format!(
+            "{} is not in {}",
+            withdrawals::FILE,
+            folder.display()
+        ))
+    })?;
     let mut client = owner_store().await?;
     let store = client
         .query_one(
@@ -1966,9 +1966,27 @@ async fn storage_reapply(folder: &Path) -> Result<(), Error> {
         )));
     }
     if installation != kept.installation {
-        return Err(refused(format!("{} is another installation's", withdrawals::FILE)));
+        return Err(refused(format!(
+            "{} is another installation's",
+            withdrawals::FILE
+        )));
     }
+    let known: i64 = client
+        .query_one(
+            "SELECT coalesce(max(purge_id), 0) FROM memory.pending_repo_purges",
+            &[],
+        )
+        .await?
+        .get(0);
     let applied = kept.apply(&mut client).await?;
+    // The Brain repository was never put back, so it has dropped these already. A page of the same name can have been
+    // written since, and must stay.
+    client
+        .execute(
+            "DELETE FROM memory.pending_repo_purges WHERE purge_id > $1",
+            &[&known],
+        )
+        .await?;
     println!(
         "withdrawals since the backup: {} forgotten, {} rooms left out, {} access revoked, known through {}",
         applied.forgotten,
