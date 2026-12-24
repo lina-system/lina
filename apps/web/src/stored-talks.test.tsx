@@ -225,7 +225,7 @@ test("a conversation refused for its token clears everything this device kept", 
 test.each(["signOut", "credentialRefused"] as const)("%s clears the conversations and the lists, and a late answer brings neither back", async (leave) => {
   let access = true;
   const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), gate = openGate();
-  const stop = new Live(store).start();
+  await store.refresh(); await store.caughtUp("s.1");
   await waitFor(() => expect(kept()).toContain(SAID));
   source.gate = gate.promise;
   const read = source.read.bind(source);
@@ -242,7 +242,6 @@ test.each(["signOut", "credentialRefused"] as const)("%s clears the conversation
   await store.readTalk("agent:ag-1");
   expect(kept()).toContain(SAID);
   expect(localStorage.getItem(LISTS)).not.toBeNull();
-  stop();
 });
 
 test("the button that forgets this device clears what it kept", async () => {
