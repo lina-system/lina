@@ -5,7 +5,8 @@ import { App, WIDE_QUERY } from "./app";
 import { routesFor } from "../../client/src/data/live";
 import { SEEN_KEY } from "./data/seen";
 import { nowSeconds } from "../../client/src/data/source";
-import { Store } from "../../client/src/data/store";
+import { LIST_ROUTES, Store } from "../../client/src/data/store";
+import type { StoredCopy, StoredRoute } from "../../client/src/data/stored";
 import { APP_FIRST_LINE, SyntheticSource, syntheticAgentTalkFrames } from "./data/synthetic-source";
 import { approvalOf } from "./fixtures/approvals";
 import { generateScene, SYNTHETIC_SEED } from "./fixtures/synthetic";
@@ -154,10 +155,16 @@ test("the start page still opens a chat when the settings cannot be read", async
   expect(view.getByRole("textbox", { name: W.talkField })).toBeTruthy();
 });
 
-test("after a refused token is replaced, the start page waits for the settings again", async () => {
+test.each([["a first visit", false], ["a kept copy", true]] as const)("after a refused token is replaced, the start page waits for the settings again: %s", async (_name, copy) => {
   setWide(true);
   const source = new SyntheticSource(), gate = openGate(), read = source.read.bind(source);
   Object.assign(source.scene.settings, { linaAgent: "ag-2" });
+  const routes: Record<string, StoredRoute> = {};
+  if (copy) for (const [name, id] of LIST_ROUTES) {
+    const result = await read(name, id);
+    if (result.kind === "data") routes[id === undefined ? name : `${name}:${id}`] = { data: result.data, receivedAt: result.at };
+  }
+  const stored: StoredCopy | undefined = copy ? { load: () => ({ cursor: "s.1", owner: null, routes }), save: () => {}, clear: () => {} } : undefined;
   let refused = true;
   vi.spyOn(source, "read").mockImplementation(async (name, id) => {
     if (refused) return { kind: "failed", offline: false, at: 0, denied: true };
@@ -165,8 +172,9 @@ test("after a refused token is replaced, the start page waits for the settings a
     return read(name, id);
   });
   window.history.replaceState(null, "", "/app/#/talks");
-  const store = new Store(source), view = render(<App store={store} />);
+  const store = new Store(source, { stored }), view = render(<App store={store} />);
   await waitFor(() => expect(store.status("settings")).toBe("failed"));
+  if (copy) expect(store.get("agents")?.agents.length).toBeGreaterThan(0);
   refused = false;
   await act(async () => { store.replaceToken(); void store.refresh(); });
   await waitFor(() => expect(store.status("agents")).toBe("ok"));
