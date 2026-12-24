@@ -42,7 +42,7 @@ outputs:
     description: Run the Engine build, check, and test jobs (agent-runtime/ or tests/mock-gateway/ changes).
     value: ${{ steps.classify.outputs.engine }}
   library:
-    description: Run the library script tests (toolbox/ changes).
+    description: Run the library script tests (toolbox/ or tests/design-eval/ changes).
     value: ${{ steps.classify.outputs.library }}
   browser:
     description: Run the browser task suite for its package or browser setup.

@@ -9,6 +9,8 @@ import sys
 
 _APP, _ENGINE, _BROWSER = "apps/", "agent-runtime/", "tests/browser/"
 _BROWSER_SETUP = "scripts/ci/browser-apt.sh"
+# Plain Node scripts that no Rust or engine test reads. The library job runs their tests.
+_DESIGN_EVAL = "tests/design-eval/"
 # The lens reads shared talk text and models. Its simulator uses SyntheticSource and the app fixtures.
 _GLASSES_PATHS = ("apps/glasses/", "apps/client/src/api/", "apps/client/src/data/", "apps/client/src/model/", "apps/web/src/fixtures/", "apps/web/src/data/")
 _GLASSES_FILES = {
@@ -24,7 +26,6 @@ _CI_SCRIPT_PATHS = (
     "tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml",
     "toolbox/skills/", "scripts/dev/skill_reach.py", "scripts/dev/skill_reach_cases.json",
     "storage/Cargo.toml", "cognition-engine/Cargo.toml", "services/node/Cargo.toml", "services/telegram/Cargo.toml",
-    "storage/postgres/compose.yaml",
 )
 # Standalone gate/maintenance scripts that core and engine tests never run.
 _CI_ONLY_SCRIPTS = frozenset({
@@ -54,7 +55,7 @@ _MODULE_READMES = frozenset({
 # The talk routes of the core and what the real-core browser test starts them with (apps/web/tests/core-talk.spec.ts).
 _TALK_PATHS = ("core/src/talk", "core/src/adapters/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
 _ENGINE_PATHS = (_ENGINE, "tests/mock-gateway/", *_WIDE_PATHS)
-_LIBRARY_PATHS = ("toolbox/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
+_LIBRARY_PATHS = ("toolbox/", _DESIGN_EVAL, "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
 RED_FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 _PLATFORM_PREFIXES = (
@@ -133,14 +134,15 @@ def classify(files: list[str]) -> dict[str, bool]:
     every = not files
     wide = every or any(f.startswith(_WIDE_PATHS) for f in files)
     schema = any(f.startswith("contracts/openapi/") and f.endswith(".yaml") for f in files)
-    app = every or schema or any(f.startswith((_APP, *_WIDE_PATHS)) and not _is_plain_doc(f) for f in files)
+    # The App job builds the pgvector of this image and fails when the two versions differ (.github/actions/runner-postgres).
+    app = every or schema or "storage/postgres/compose.yaml" in files or any(f.startswith((_APP, *_WIDE_PATHS)) and not _is_plain_doc(f) for f in files)
     return {
         "helper": wide or any(f.startswith("services/helper/") and not _is_plain_doc(f) for f in files),
         "macos": wide,
         "arm64": wide,
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),
         "core": every or any(
-            not f.startswith((_APP, _ENGINE, _BROWSER))
+            not f.startswith((_APP, _ENGINE, _BROWSER, _DESIGN_EVAL))
             and not _is_plain_doc(f)
             and not _is_non_wide_github(f)
             and not _is_ci_only(f)
@@ -150,7 +152,7 @@ def classify(files: list[str]) -> dict[str, bool]:
         "glasses": every or schema or any((f.startswith(_GLASSES_PATHS) or f in _GLASSES_FILES) and not _is_plain_doc(f) for f in files),
         "talk": app or any(f.startswith(_TALK_PATHS) for f in files),
         "contract": every or any(
-            not f.startswith((_APP, _BROWSER))
+            not f.startswith((_APP, _BROWSER, _DESIGN_EVAL))
             and not _is_plain_doc(f)
             and not _is_non_wide_github(f)
             and not _is_ci_only(f)
@@ -169,7 +171,7 @@ def _platform_path(path: str) -> bool:
         return True
     if path.startswith("agent-runtime/packages/"):
         return path.endswith("/package.json") or ("/src/" in path and "worker" in path.rsplit("/", 1)[-1])
-    if path.startswith((_APP, _ENGINE, _BROWSER)):
+    if path.startswith((_APP, _ENGINE, _BROWSER, _DESIGN_EVAL)):
         return False
     name = path.lower()
     return any(t in name for t in _MACOS_NAME_TOKENS) or (
