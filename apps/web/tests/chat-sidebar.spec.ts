@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { agentTalkPath, routePath, type RouteName } from "../../client/src/api/client";
+import { agentTalkPath, FINAL_LIMIT, ITEMS_PATH, routePath, type RouteName } from "../../client/src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
 import { APP, escapeUntilGone, expectCounts, expectTexts, expectVisible, findClippedText, gotoSynthetic, phoneViewport, serveCore, settledAnimations, visibleLines } from "./helpers";
 import { LONG_TALK_TURNS, longTalk } from "./long-talk";
@@ -462,7 +462,15 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   const surfaceLabels: Readonly<Record<string, readonly string[]>> = {
     search: ["에이전트", ...new SyntheticSource({ now }).scene.agents.agents.map((each) => `목표 · ${each.name}`)],
     agent: ["기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트"],
+    activity: ["Pesk의 활동", "이번 주", "전체", "이번 주 기록", "Pesk 목표를 진행 중"],
     routines: ["반복 작업", routine.name, state, monitor.name, monitor.when, "모니터 · 사용 중", crossed.name, crossed.when, "모니터 · 조건 도달", "매일 08:00 Asia/Seoul", ...stamps.slice(1).map((at) => `최근 실행 · ${at}`)],
+  };
+  // The activity's records read as a day, a state and the item's own words; its goals as the agent, a state and a time.
+  const RECORD = /^\d{1,2}월 \d{1,2}일 · (?:진행 중|예정|대기|결정 필요|결정 대기|문제 생김|중단됨|완료)(?: · (.+))?$/;
+  const activityLine = (line: string) => {
+    const record = RECORD.exec(line);
+    if (record) return record[1] === undefined || data.has(record[1]);
+    return /^(?:어제 |\d{1,2}월 \d{1,2}일 )?\d{2}:\d{2}$/.test(line) || (line.startsWith("Pesk 목표 · ") && STATE.test(line.slice("Pesk 목표 · ".length)));
   };
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
   const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
@@ -482,10 +490,128 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   const seen = { list, search, head, agent, routines, activity, item: await visibleLines(sideId(page, "side-head")) };
   for (const [surface, words] of Object.entries(seen)) {
     const labels = new Set([...LABELS, ...(surfaceLabels[surface] ?? [])]);
-    expect(words.filter((l) => !labels.has(l) && !data.has(l) && !STATE.test(l) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
+    expect(words.filter((l) => !labels.has(l) && !data.has(l) && !STATE.test(l) && !(surface === "activity" && activityLine(l)) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
   }
   console.log(`screen text at ${phone ? 390 : 1280}: ${JSON.stringify(seen)}`);
   await info.attach("screen-text.json", { body: JSON.stringify(seen, null, 2), contentType: "application/json" });
+});
+
+test.describe("reading more of the activity by keyboard", () => {
+  test.use({ serviceWorkers: "block" });
+
+  /** The activity over all time, focus on its button for more. The agent has a question on record unless `asked` is false. The finished list holds `others` goals of another agent, then `mine`, then with `finished` the agent's running goal G1 as done. With `old`, everything of the agent is from before this week and the other goals are from now. Each further page waits for `answer`. */
+  async function readingMore(page: Page, { others, mine = true, finished = false, asked = true, old = false }: { others: number; mine?: boolean; finished?: boolean; asked?: boolean; old?: boolean }) {
+    const pages: number[] = [], now = Math.floor(Date.now() / 1000);
+    let answer = (_ok: boolean) => {};
+    // The page counts its week from the same moment as the rows, also when a week begins while the test runs.
+    await page.clock.setFixedTime(now * 1000);
+    const prepare = ({ scene }: SyntheticSource) => {
+      if (!asked) scene.rows.splice(0, scene.rows.length, ...scene.rows.filter((row) => row.agent !== "ag-1" || row.kind === "goal"));
+      if (old) for (const row of scene.rows) if (row.agent === "ag-1") Object.assign(row, { since: now - (row.id === "G4" ? 30 : 20) * 86_400 });
+    };
+    await serveCore(page, { prepare, onApi: async (route, url, source) => {
+      if (url.pathname !== ITEMS_PATH || url.searchParams.get("final") !== "true" || url.searchParams.has("agent")) return false;
+      const limit = Number(url.searchParams.get("limit")), goal = source.scene.rows.find((row) => row.id === "G4")!;
+      const items = [...Array.from({ length: others }, (_, n) => ({ ...goal, id: `other-${n}`, agent: "ag-2", since: old ? now : goal.since + 1 })), ...(mine ? [goal] : []), ...(finished ? [{ ...source.scene.rows.find((row) => row.id === "G1")!, state: goal.state }] : [])];
+      const ok = limit === FINAL_LIMIT || await new Promise<boolean>((done) => { answer = done; pages.push(limit); });
+      await route.fulfill(ok ? { json: { items: items.slice(0, limit) } } : { status: 500, json: { detail: "" } });
+      return true;
+    } });
+    await page.goto("/app/#/talk/ag-1/activity");
+    const activity = byId(page, "side-activity"), button = (name: string) => activity.getByRole("button", { name, exact: true });
+    await button("전체").click();
+    await expect(activity.locator("[data-id=G4]")).toHaveCount(0);
+    await button("더 보기").focus();
+    const press = async () => { const before = pages.length; await page.keyboard.press("Enter"); await expect.poll(() => pages.length).toBe(before + 1); };
+    return { activity, button, pages, press, answer: (ok = true) => answer(ok) };
+  }
+
+  test("a page with more to come leaves focus on the button", async ({ page }) => {
+    const { button, press, answer } = await readingMore(page, { others: 2 * FINAL_LIMIT + 1 });
+    await press();
+    await expect(button("불러오는 중")).toBeFocused();
+    await expect.soft(button("불러오는 중")).toHaveAttribute("aria-busy", "true");
+    answer();
+    await expect(button("더 보기")).toBeFocused();
+  });
+
+  test("the last page moves focus to the first record it added", async ({ page }) => {
+    const { activity, button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1 });
+    await press();
+    answer();
+    await expect(activity.locator("[data-id=G4]").getByRole("button")).toBeFocused();
+    await expect(button("더 보기")).toHaveCount(0);
+  });
+
+  for (const asked of [true, false]) test(`the last page that adds nothing moves focus to the chosen period, with ${asked ? "a record" : "no record"} above it`, async ({ page }) => {
+    const { button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1, mine: false, asked });
+    await press();
+    answer();
+    await expect(button("전체")).toBeFocused();
+    await expect(button("더 보기")).toHaveCount(0);
+  });
+
+  test("the last page leaves focus where the person moved it during the read", async ({ page }) => {
+    const { activity, button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1 });
+    await press();
+    await button("이번 주").focus();
+    answer();
+    await expect(activity.locator("[data-id=G4]")).toBeVisible();
+    await expect(button("더 보기")).toHaveCount(0);
+    await expect(button("이번 주")).toBeFocused();
+  });
+
+  test("the last page moves focus to its own record after the period changed during the read", async ({ page }) => {
+    const { activity, button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1, old: true });
+    await button("이번 주").click();
+    await expect(activity.getByTestId("side-record")).toHaveCount(0);
+    await button("더 보기").focus();
+    await press();
+    await button("전체").click();
+    await expect(activity.getByTestId("side-record")).not.toHaveCount(0);
+    await button("불러오는 중").focus();
+    answer();
+    await expect(activity.locator("[data-id=G4]").getByRole("button")).toBeFocused();
+  });
+
+  test("the last page moves focus to its own record after the agent changed during the read", async ({ page }) => {
+    const { activity, button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1 });
+    await press();
+    await page.evaluate(() => { location.hash = "#/talk/ag-2/activity"; });
+    await expect(activity.locator("[data-id=other-0]")).toBeVisible();
+    await button("불러오는 중").focus();
+    answer();
+    await expect(activity.locator(`[data-id=other-${FINAL_LIMIT}]`).getByRole("button")).toBeFocused();
+  });
+
+  test("the last page moves focus to a goal that finished during the read", async ({ page }) => {
+    const { activity, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1, mine: false, finished: true });
+    await expect(activity.locator("[data-testid=side-goal][data-id=G1]")).toBeVisible();
+    await press();
+    answer();
+    await expect(activity.locator("[data-testid=side-record][data-id=G1]").getByRole("button")).toBeFocused();
+  });
+
+  test("a failed read leaves focus on the button", async ({ page }) => {
+    const { activity, button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1 });
+    await press();
+    answer(false);
+    await expect(activity.getByText(/읽기 실패/)).toBeVisible();
+    await expect(button("더 보기")).toBeFocused();
+  });
+
+  test("a second press during a read asks for no second page", async ({ page }) => {
+    const { activity, button, pages, press, answer } = await readingMore(page, { others: 2 * FINAL_LIMIT + 1 });
+    await press();
+    await expect(button("불러오는 중")).toBeFocused();
+    await page.keyboard.press("Enter");
+    answer();
+    await expect(button("더 보기")).toBeFocused();
+    await press();
+    answer();
+    await expect(activity.locator("[data-id=G4]").getByRole("button")).toBeFocused();
+    expect(pages).toEqual([2 * FINAL_LIMIT, 3 * FINAL_LIMIT]);
+  });
 });
 
 test.describe("talk tab and sidebar rows", () => {

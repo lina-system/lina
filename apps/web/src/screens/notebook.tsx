@@ -2,9 +2,9 @@ import { useEffect, useState } from "preact/hooks";
 import type { NotebookDetail, NotebookEntries } from "../../../client/src/api/client";
 import type { ReadResult } from "../../../client/src/data/source";
 import { dateClock } from "../../../client/src/time";
-import { useApp } from "../ui/parts";
+import { agentName, useApp } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
-import { W } from "../../../client/src/words";
+import { SEP, W } from "../../../client/src/words";
 import { prepareTalkDraft } from "./talk";
 import "./notebook.css";
 
@@ -12,36 +12,44 @@ function Stamp({ at }: { at: string }) {
   return <time dateTime={at}>{dateClock(Date.parse(at) / 1000)}</time>;
 }
 
-function Idea({ entry }: Pick<NotebookDetail, "entry">) {
-  return <span class="lines wrap-line">
-    <strong>{entry.idea}</strong>
-    <span class="sub">{W.openedAt} <Stamp at={entry.opened_at} /></span>
-    <span class="sub"><strong>{W.verdict[entry.verdict]}</strong> · {W.verdictAt} <Stamp at={entry.verdict_at} /></span>
-  </span>;
+type Entry = NotebookDetail["entry"];
+const VERDICTS = ["open", "kept", "dropped"] as const;
+
+const Verdict = ({ entry }: { entry: Entry }) => <span class={`note-verdict is-${entry.verdict}`}>{W.verdict[entry.verdict]}</span>;
+
+function Times({ entry, by }: { entry: Entry; by?: string }) {
+  return <span class="note-times">{W.openedAt} <Stamp at={entry.opened_at} />{SEP}{W.verdictAt} <Stamp at={entry.verdict_at} />{by && SEP + by}</span>;
+}
+
+function countLine(entries: readonly Entry[]): string {
+  const counts = VERDICTS.map(verdict => [W.verdict[verdict], entries.filter(entry => entry.verdict === verdict).length] as const);
+  return [W.notebookCount(entries.length), ...counts.filter(([, count]) => count).map(([word, count]) => `${word} ${count}`)].join(SEP);
 }
 
 function Detail({ entry, tries }: NotebookDetail) {
-  const { store } = useApp(), side = useSideNav();
+  const { model, store } = useApp(), side = useSideNav();
   function ask(reopen: boolean) {
     prepareTalkDraft(store, entry.agent, W.notebookRequest(entry.id, reopen));
     side.close(entry.agent, true);
   }
-  return <article class="notebook-detail wrap-line">
-    <Idea entry={entry} />
-    <div class="lines"><span class="sub">{W.expectedResult}</span><span>{entry.expected}</span></div>
-    <h3>{W.attempts}</h3>
-    {tries.length ? <ol aria-label={W.attempts} class="history-rows">
-      {tries.map(attempt => <li class="lines" key={attempt.turn_id + attempt.tried_at}>
-        <span class="sub"><Stamp at={attempt.tried_at} /></span>
+  return <article class="note-page">
+    <h3>{entry.idea}</h3>
+    <p class="note-meta"><Verdict entry={entry} /><Times entry={entry} by={agentName(model, entry.agent)} /></p>
+    <h4>{W.expectedResult}</h4>
+    <p><strong>{entry.expected}</strong></p>
+    <h4>{W.attempts}</h4>
+    {tries.length ? <ol aria-label={W.attempts}>
+      {tries.map(attempt => <li key={attempt.turn_id + attempt.tried_at}>
+        <span class="note-times"><Stamp at={attempt.tried_at} /></span>
         <strong>{attempt.method}</strong>
         {attempt.changed && <span>{W.changedSince} · {attempt.changed}</span>}
         <span>{attempt.measured}</span>
-        <span class="sub">{W.notebookSource[attempt.source_kind]} · {attempt.source_id} · {attempt.span_id}</span>
+        <span class="note-times">{[W.notebookSource[attempt.source_kind], attempt.source_id, attempt.span_id].join(SEP)}</span>
       </li>)}
-    </ol> : <span class="sub">{W.noAttempts}</span>}
-    <div>
-      {entry.verdict !== "dropped" && <button class="text-button" onClick={() => ask(false)}>{W.dropIdea}</button>}
-      {entry.verdict !== "open" && <button class="text-button" onClick={() => ask(true)}>{W.reopenIdea}</button>}
+    </ol> : <p class="note-none">{W.noAttempts}</p>}
+    <div class="note-actions">
+      {entry.verdict !== "open" && <button type="button" class="note-reopen" onClick={() => ask(true)}>{W.reopenIdea}</button>}
+      {entry.verdict !== "dropped" && <button type="button" class="note-drop" onClick={() => ask(false)}>{W.dropIdea}</button>}
     </div>
   </article>;
 }
@@ -65,9 +73,12 @@ export function Notebook({ agent, id }: { agent: string; id?: string }) {
   }
   if ("entry" in read.data) return <Detail {...read.data} />;
   if (!read.data.entries.length) return <p class="empty">{W.notebookEmpty}</p>;
-  return <ul class="rows" aria-label={W.notebook}>
-    {read.data.entries.map(entry => <li class="row" key={entry.id}>
-      <button class="row-button" onClick={() => open({ kind: "entry", id: entry.id })}><Idea entry={entry} /></button>
-    </li>)}
-  </ul>;
+  return <div class="note-list">
+    <p class="note-count">{countLine(read.data.entries)}</p>
+    <ul aria-label={W.notebook}>
+      {read.data.entries.map(entry => <li key={entry.id}>
+        <button type="button" class="note-row" onClick={() => open({ kind: "entry", id: entry.id })}><strong>{entry.idea}</strong><Times entry={entry} /><Verdict entry={entry} /></button>
+      </li>)}
+    </ul>
+  </div>;
 }

@@ -17,8 +17,10 @@ test("the list opens chronological evidence and returns to the same agent's idea
   const { panel } = await notebook();
   const list = within(await panel.findByRole("list", { name: "실험 노트" }));
   for (const label of ["유지", "버림", "진행 중"]) expect(list.getByText(label)).toBeTruthy();
+  expect(panel.getByText("3개 · 진행 중 1 · 유지 1 · 버림 1")).toBeTruthy();
   fireEvent.click(list.getByText("이미지 크기 줄이기"));
   await panel.findByText("첫 화면 2초 이내");
+  expect(panel.getByRole("heading", { name: "이미지 크기 줄이기" })).toBeTruthy();
   const tries = within(panel.getByRole("list", { name: "시도" })).getAllByRole("listitem");
   expect(tries.map(row => row.textContent)).toEqual([expect.stringContaining("첫 화면 3초"), expect.stringContaining("첫 화면 2초")]);
   expect(tries[1].textContent).toContain("새 압축 방식 지원");

@@ -15,7 +15,7 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - History: opening the sidebar from the plain conversation adds one history entry; moving inside an open sidebar replaces it. So the browser's back, from any depth, returns to the plain conversation in one step.
 - Each agent has its own stack. On a wide window the name in the goal group opens the chat with that agent's last sidebar item still open. On a phone the name opens a plain chat.
 - The head says what the top is by one word: `목표` for a goal, `할 일` for a to-do, `작업` for a work card, the report's title for a report, `활동` for the activity, `반복 작업` for the routines and for one of them, the file's name for a file, and nothing for the agent's page. A report or a file does not say its title again below. No sentence is added. Screens inside draw no close or back of their own.
-- The activity: the status line above the field (a button in a chat) opens it. It holds the step of the turn that goes, when one does, and the agent's open goals, each opening that goal on top. Each row is one goal the agent keeps; a task of that goal and its worker runs are inside the goal's detail, never a row of their own (lina#68).
+- The activity: the status line above the field (a button in a chat) opens it. It holds the step of the turn that goes, when one does, the agent's open goals, and dated records of the goals it finished and the questions it asked, newest first, for this week (from Monday) or for all time. Each goal and record opens its item on top. `더 보기` reads older records and keeps keyboard focus while it reads. After the last page, focus goes to the first record that is new since the press, or to the chosen period when there is none. Each row is one goal the agent keeps; a task of that goal and its worker runs are inside the goal's detail, never a row of their own (lina#68).
 - The agent page lists running goals first, then other open goals and recent completions. A goal opens its item. The `반복 작업` row shows how many routines are on and when the next one runs, and opens their list. Each routine there shows its schedule, state and last run. Open one to see its next run, pause or resume it, run it once, and check recent runs. Changes on another device refresh the list and history.
 - A report opens in the same place, above the agent's page (reports.md).
 - A monitor's card in the chat shows the monitor's name and the core's line with the observed value. It is one button and opens that monitor. Back shows the agent's recurring work, then the agent's page. A monitor that no longer exists reads `찾을 수 없음`.
@@ -30,7 +30,7 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - `side-stack` the agent's page at the bottom, items on top, back and close
 - `side-history` one browser step back to the plain conversation from any depth
 - `side-agents` each agent's own stack
-- `side-activity` the activity: the turn's step and the agent's open goals
+- `side-activity` the activity: the turn's step, the agent's open goals and its dated records
 - `side-monitor` a monitor's card opens the monitor above the agent's recurring work
 - `side-still` the chat keeps its place while the sidebar opens, switches and closes
 - `side-forms` checks desktop inspector, narrow desktop sheet and phone page
