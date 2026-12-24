@@ -1,6 +1,9 @@
 //! Local-engine integration tests: turns, goals, wire contract, and talk disconnect.
 
 use lina_mock_magpie as magpie;
+#[allow(dead_code, reason = "each suite uses the calls it needs")]
+#[path = "support/passkey.rs"]
+mod passkey;
 #[allow(dead_code)]
 mod server;
 mod support;

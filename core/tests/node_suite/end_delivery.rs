@@ -151,6 +151,19 @@ async fn expire_lease(h: &Harness, run: RunId) {
     .await;
 }
 
+/// Waits until a lease that no poll renews is over.
+async fn lease_runs_out(h: &Harness, run: RunId) {
+    eventually("the lease did not end", async || {
+        h.shared(async |tx| {
+            let sql = "SELECT lease_until < clock_timestamp() FROM goals.runs WHERE run_id=$1";
+            Ok(tx.query_one(sql, &[&run.0]).await?.get::<_, bool>(0))
+        })
+        .await
+        .then_some(())
+    })
+    .await;
+}
+
 async fn assert_stale(reply: reqwest::Response, what: &str) {
     assert_eq!(reply.status(), StatusCode::CONFLICT, "{what}");
     let refusal: Value = reply.json().await.unwrap();
@@ -491,19 +504,7 @@ async fn a_node_frozen_past_its_lease_hands_in_the_work_with_its_files() {
         let node = Pid::from_raw(i32::try_from(runner.pid()).unwrap()).unwrap();
         kill_process(node, Signal::STOP).unwrap();
         fs::write(folder.join("proceed"), b"").unwrap();
-        eventually(
-            "the lease did not end while the node stood still",
-            async || {
-                h.shared(async |tx| {
-                    let sql =
-                        "SELECT lease_until < clock_timestamp() FROM goals.runs WHERE run_id=$1";
-                    Ok(tx.query_one(sql, &[&run.0]).await?.get::<_, bool>(0))
-                })
-                .await
-                .then_some(())
-            },
-        )
-        .await;
+        lease_runs_out(&h, run).await;
         eventually("the tool did not end", async || {
             folder.join("ended").is_file().then_some(())
         })
@@ -536,6 +537,81 @@ async fn a_node_frozen_past_its_lease_hands_in_the_work_with_its_files() {
             "once\n"
         );
     }
+}
+
+const COMMITS: &str = "echo once >> work-count; until test -f proceed; do sleep 0.1; done; rm proceed; printf 'result: done\\nstands: It is written.\\nnext: Read it.\\n' > RESULT.md; git add work-count; git commit -qm done";
+
+/// A real node behind a relay, with a code run at work until `proceed` is written to the returned folder.
+async fn committing(h: &Harness) -> (Relay, lina_node::Runner, TaskId, RunId, PathBuf) {
+    let (_, token) = h.join("worker").await;
+    let opts = TaskOpts {
+        kind: TaskKind::Code {
+            repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+            base: None,
+        },
+        brief: COMMITS,
+        ..Default::default()
+    };
+    let (_, task, run) = h.queue_one("work", opts).await;
+    let (relay, url) = Relay::start(&h.core).await;
+    let runner = lina_node::Runner::start_at(&h.dir("worker"), &url, &token, 1, &h.bin, &[]);
+    let work = h.task_dir("worker", task).join("work");
+    eventually("worker did not start", async || {
+        work.join("work-count").is_file().then_some(())
+    })
+    .await;
+    (relay, runner, task, run, work)
+}
+
+#[tokio::test]
+async fn a_commit_made_while_the_core_is_away_is_pushed_before_the_run_is_reported() {
+    // The lease is short and runs out through failed polls, which the node repeats soon. After a poll that went well it
+    // waits a third of the lease, so a lease ended in the store would be renewed only then.
+    let h = Harness::with_args("away_push", &["--lease", LEASE]).await;
+    let (relay, _runner, task, run, work) = committing(&h).await;
+    relay.refuse(&["/"]);
+    fs::write(work.join("proceed"), b"").unwrap();
+    relay.answered("push", StatusCode::BAD_GATEWAY).await;
+    lease_runs_out(&h, run).await;
+    // No poll renews the lease before the push went through, so the push always meets a lease that is over.
+    relay.refuse(&["/poll"]);
+    relay.answered("push", StatusCode::NO_CONTENT).await;
+    relay.refuse(&[]);
+    let (.., head) = h.reaches(run, "unverified").await;
+    let branch = format!("lina/{}", task.0);
+    let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &branch);
+    assert!(head.is_some() && head == pushed, "{head:?} {pushed:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("work-count")).unwrap(),
+        "once\n"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_wait_for_the_last_push() {
+    let h = Harness::new("stop_last_push").await;
+    let (relay, _runner, task, run, work) = committing(&h).await;
+    relay.refuse(&["/push"]);
+    fs::write(work.join("proceed"), b"").unwrap();
+    relay.answered("push", StatusCode::BAD_GATEWAY).await;
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    eventually("the node did not end the run", async || {
+        h.shared(async |tx| {
+            let sql = "SELECT exit_confirmed FROM goals.runs WHERE run_id=$1";
+            Ok(tx
+                .query_one(sql, &[&run.0])
+                .await?
+                .get::<_, Option<bool>>(0))
+        })
+        .await
+        .filter(|confirmed| *confirmed)
+    })
+    .await;
+    let seen = relay.seen.lock().unwrap().clone();
+    assert!(!seen.iter().any(|(n, _)| n == "end-report"), "{seen:?}");
+    let branch = format!("lina/{}", task.0);
+    let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &branch);
+    assert_eq!(pushed, None);
 }
 
 #[tokio::test]

@@ -13,7 +13,12 @@ async fn seed_finding(c: &TurnCtx) -> (Uuid, i64, i64) {
     .await
 }
 
-async fn seed_finding_with(c: &TurnCtx, key: &str, title: &str, summary: &str) -> (Uuid, i64, i64) {
+pub(super) async fn seed_finding_with(
+    c: &TurnCtx,
+    key: &str,
+    title: &str,
+    summary: &str,
+) -> (Uuid, i64, i64) {
     let conv: Uuid = match c
         .owner
         .query_opt(

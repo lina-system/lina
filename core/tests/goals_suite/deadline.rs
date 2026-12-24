@@ -79,7 +79,7 @@ async fn set_agent_zone(db: &crate::support::Database, agent: &str, zone: &str) 
     .unwrap();
 }
 
-pub(super) async fn seed_milestone(
+pub(crate) async fn seed_milestone(
     db: &crate::support::Database,
     s: &Store,
     deliverable: &str,
@@ -161,7 +161,7 @@ pub(super) async fn seed_milestone(
     .unwrap()
 }
 
-pub(super) async fn plan_bound_tasks(
+pub(crate) async fn plan_bound_tasks(
     s: &Store,
     goal: GoalId,
     specs: &[(&str, DeadlineSpec)],

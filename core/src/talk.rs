@@ -623,7 +623,7 @@ async fn system_with_tastes(
     let mut rendered = if options.place == briefing::Place::None {
         briefing::Briefing::default()
     } else {
-        briefing::render_with(tx, agent, row.get("timezone"), options.caps).await?
+        briefing::render_with(tx, agent, row.get("own_timezone"), options.caps).await?
     };
     if options.place != briefing::Place::None
         && let Some(style_block) = crate::memory::style::frozen_block(tx, "owner").await?
@@ -1230,6 +1230,7 @@ pub(crate) async fn admit_with(
                 id,
                 input,
                 native,
+                reply_to.is_some(),
             )
             .await?;
             Ok(Admission::Admitted(turn))
@@ -1243,7 +1244,8 @@ pub(crate) async fn admit_with(
 
 /// Settles open clarification cards in `conversation`, queues an owner turn (admitting a
 /// fresh goal digest when `conversation` is a goal conversation), and appends a `went_ahead`
-/// note if any unanswered card went ahead on its recommendation.
+/// note if any unanswered card went ahead on its recommendation. `replies` says that the message names another
+/// message it replies to, also one that is not found.
 #[allow(
     clippy::too_many_arguments,
     reason = "mirrors the transaction, agent, conversation, and input arguments of talk::queue"
@@ -1257,17 +1259,24 @@ pub(crate) async fn admit_owner_turn(
     id: Uuid,
     input: &Input,
     native: Option<Value>,
+    replies: bool,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let (went, answered) = questions::heard(
+    let plain = input.is_plain_text() && !replies;
+    let questions::Heard {
+        went,
+        answered,
+        held,
+    } = questions::heard(
         tx,
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
+        plain,
     )
     .await?;
     let mut native = native;
-    if !answered.is_empty() {
+    if held || !answered.is_empty() {
         native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
     }
     for (keeper, key, answer) in answered {
@@ -1870,7 +1879,8 @@ impl TestServices {
     }
 }
 
-/// Whether the owner sent a message targeting `goal` at or after `since` that belongs to or was delivered to `turn`.
+/// Whether the owner sent a message from an owner device targeting `goal` at or after `since` that belongs to or was
+/// delivered to `turn`.
 pub(crate) async fn owner_spoke_for_goal_turn(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -1884,6 +1894,7 @@ pub(crate) async fn owner_spoke_for_goal_turn(
             WHERE m.agent_id = $1
               AND m.role = 'user'
               AND m.speaker = 'owner'
+              AND m.native -> 'owner_device' = 'true'::jsonb
               AND m.ts >= $5
               AND (m.turn_id = $4::uuid OR m.native ->> 'told' = $4::text)
               AND (m.conversation_id = $3::text OR m.native #>> '{ref,id}' = $2::text)

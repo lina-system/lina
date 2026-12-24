@@ -25,16 +25,18 @@ use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
 use lina_core::nodes::{self, roster};
 use lina_core::panics;
+use lina_core::permissions::passkey::Site;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
+use lina_core::settings::{self, SettingsWrite};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
 use lina_core::upkeep::backfill::{self, BackfillError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::world::{agent, responsibilities};
+use lina_core::world::{agent, assignments, responsibilities};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
@@ -67,8 +69,9 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels failed <channel> <machine> <at> <code>
        lina-core keep channels held <channel> <machine>
        lina-core keep channels lift <channel> <machine>
+       lina-core passkey off
        lina-core person show
-       lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
+       lina-core person set [--lina-agent <id>] [--todo-agent <id>] [--watch-agent <id>] [--timezone <zone>] [--name <text>]
        lina-core responsibility list
        lina-core responsibility set <area> <agent> [--scope <scope>] [--label <text>] [--keywords <a,b>] [--default | --backup]
        lina-core responsibility remove <area> <agent> [--scope <scope>]
@@ -111,7 +114,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--forge-sync-refs <ref>[:<outside ref>],^<ref>] [--forge-ci <repo>=<workflow file>,...] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--large-files-threshold <bytes>] [--lease <seconds>]
                        [--local-proxy <user id>]
-                       [--owner-devices <a,b>] [--owner-login <login>]
+                       [--owner-devices <a,b>] [--owner-login <login>] [--passkey-origin <origin>]
                        [--screen-summaries <program>] [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
@@ -181,6 +184,8 @@ enum Error {
     MigrationBelow(&'static str, String),
     #[error("{0}")]
     Storage(String),
+    #[error("the settings are not valid: {0:?}")]
+    Settings(Vec<(String, String)>),
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
     #[error("cannot offer the requested skills for work kind {0}")]
@@ -455,6 +460,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
     let mut local_proxy = None;
+    let mut passkey_site = None;
     let mut cache_lives = Vec::new();
     let (mut sync_url, mut sync_repos) = (None, Vec::new());
     let (mut sync_refs, mut sync_ci) = (None, None);
@@ -497,6 +503,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--local-proxy" => local_proxy = Some(value.parse().map_err(|_| Error::Usage)?),
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
+            "--passkey-origin" => passkey_site = Some(Site::parse(value).ok_or(Error::Usage)?),
             "--preview-life" => preview_life = secs(value)?,
             "--screen-summaries" => screen_summaries = Some(value),
             "--secrets" => secrets = Some(value),
@@ -531,7 +538,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         return Err(Error::Usage);
     }
     let local = owner_login.is_empty() && owner_devices.is_empty();
-    let mut owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    let mut owner = Owner::new(owner_login, owner_devices, tailscale)?.with_passkeys(passkey_site);
     if let Some(id) = local_proxy {
         owner = owner.with_local_proxy(id);
     }
@@ -991,6 +998,21 @@ async fn migrate_run(client: &mut Client) -> Result<(), Error> {
     Ok(())
 }
 
+/// The way back when every passkey is lost: whoever runs commands on the server may turn the check off without one.
+async fn passkey_off() -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let by = serde_json::json!({"kind": "cli", "principal": "owner", "device": "local"});
+    let written = store
+        .shared(async |tx| settings::passkey_approvals_off(tx, &by).await)
+        .await?;
+    match written {
+        SettingsWrite::Written { .. } => println!("approvals need no passkey"),
+        SettingsWrite::Stale { .. } => unreachable!("the settings are read under their lock"),
+        SettingsWrite::Invalid(faults) => return Err(Error::Settings(faults)),
+    }
+    Ok(())
+}
+
 /// One line, `<LINA agent>\t<watch agent>\t<name>` with an unset one empty, or nothing before the person is set.
 async fn person_show(client: &Client) -> Result<(), Error> {
     let sql = "SELECT coalesce(lina_agent, ''), coalesce(watch_agent, ''), coalesce(name, '') FROM world.person";
@@ -1099,31 +1121,34 @@ async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
     if flags.is_empty() {
         return Err(Error::Usage);
     }
-    let (mut lina_agent, mut watch_agent, mut name) = (None, None, None);
+    let mut change = assignments::Change::default();
     parse_pairs(flags, |flag, value| {
         if value.is_empty() {
             return Err(Error::Usage);
         }
         match flag {
-            "--lina-agent" => lina_agent = Some(value),
-            "--watch-agent" => watch_agent = Some(value),
-            "--name" => name = Some(value),
+            "--lina-agent" => change.lead = Some(value),
+            "--todo-agent" => change.todo_agent = Some(Some(value)),
+            "--watch-agent" => change.watch_agent = Some(Some(value)),
+            "--timezone" => change.timezone = Some(value),
+            "--name" => change.name = Some(value),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
+    let lv = if change.agents().next().is_some() {
+        levels().await
+    } else {
+        agent::Levels::default()
+    };
     let tx = client.transaction().await?;
-    for id in [lina_agent, watch_agent].into_iter().flatten() {
-        let sql =
-            "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
-        if !tx.query_one(sql, &[&id]).await?.get::<_, bool>(0) {
-            return Err(Error::NoAgent(id.to_owned()));
-        }
-    }
-    let sql = "INSERT INTO world.person AS p (lina_agent, watch_agent, name) VALUES ($1, $2, $3) \
-        ON CONFLICT (singleton) DO UPDATE SET lina_agent = coalesce(EXCLUDED.lina_agent, p.lina_agent), \
-        watch_agent = coalesce(EXCLUDED.watch_agent, p.watch_agent), name = coalesce(EXCLUDED.name, p.name)";
-    tx.execute(sql, &[&lina_agent, &watch_agent, &name]).await?;
+    assignments::save(&tx, &change, &lv)
+        .await
+        .map_err(|error| match error {
+            assignments::SaveError::Fault(assignments::Fault::NotActive(id)) => Error::NoAgent(id),
+            assignments::SaveError::Postgres(error) => Error::Postgres(error),
+            fault => Error::Storage(fault.to_string()),
+        })?;
     tx.commit().await?;
     Ok(())
 }
@@ -2202,6 +2227,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["korean", "eval", args @ ..] => korean_eval(args),
         ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
+        ["passkey", "off"] => passkey_off().await,
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["responsibility", "list"] => {

@@ -7,18 +7,21 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::gate::Device;
+use super::passkeys::refused;
 use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
 use crate::goals;
 use crate::model::Embed as _;
+use crate::permissions::passkey::{self, Assertion};
 use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, SettingsWrite};
 use crate::store::AgentId;
 use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
+use crate::world::assignments::{self, Change, SaveError};
 use crate::world::responsibilities;
 
 const HISTORY: i64 = 20;
@@ -34,11 +37,16 @@ pub(super) fn routes() -> Router<Arc<App>> {
                 .put(set_responsibility)
                 .delete(remove_responsibility),
         )
+        .route(
+            "/person/assignments",
+            get(assignments).patch(change_assignments),
+        )
         .route("/settings", get(current).patch(patch_settings))
         .route(
             "/settings/models/uses",
             get(model_uses).patch(patch_model_uses),
         )
+        .route("/settings/approvals/passkey", put(put_passkey_approvals))
         .route("/settings/history", get(history))
         .route("/settings/history/{rev}", get(one))
         .route("/settings/rollback", post(rollback))
@@ -251,12 +259,61 @@ async fn rollback(State(app): AppState, device: Device, headers: HeaderMap) -> R
     write(&app, &if_match(&headers)?, SettingsEdit::Rollback, &device).await
 }
 
+/// Whether an approval needs a passkey. Only a registered passkey turns that on, or off again (lina#84).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasskeyApprovals {
+    on: bool,
+    #[serde(default)]
+    passkey: Option<Assertion>,
+}
+
+async fn put_passkey_approvals(
+    State(app): AppState,
+    device: Device,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Res {
+    let expect = if_match(&headers)?;
+    let Json(wanted) = Json::<PasskeyApprovals>::from_bytes(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_passkey_approvals",
+            "the body holds on and passkey, which signed that the check may be switched",
+        )
+    })?;
+    let (by, name, picture) = (
+        device.by(),
+        device.owner_identity(),
+        has_picture(&app).await,
+    );
+    let written = app
+        .shared(async |tx| {
+            tx.execute(crate::events::LOCK, &[]).await?;
+            let site = app.owner.passkey_site();
+            let signed = wanted.passkey.as_ref();
+            if let Err(why) = passkey::may_switch(tx, site, wanted.on, &name, signed).await? {
+                return Ok(Err(refused(why)));
+            }
+            let edit = SettingsEdit::PasskeyApprovals(wanted.on);
+            Ok(Ok(settings::settings_write(
+                tx, &expect, edit, &by, picture,
+            )
+            .await?))
+        })
+        .await??;
+    answered(written)
+}
+
 async fn write(app: &App, expect: &str, edit: SettingsEdit<'_>, device: &Device) -> Res {
     let (by, picture) = (device.by(), has_picture(app).await);
-    match app
-        .shared(async |tx| settings::settings_write(tx, expect, edit, &by, picture).await)
-        .await?
-    {
+    answered(
+        app.shared(async |tx| settings::settings_write(tx, expect, edit, &by, picture).await)
+            .await?,
+    )
+}
+
+fn answered(written: SettingsWrite) -> Res {
+    match written {
         SettingsWrite::Written {
             revision: w,
             changes,
@@ -483,6 +540,79 @@ async fn remove_responsibility(State(app): AppState, _device: Device, uri: Uri) 
         ))),
         Err(responsibilities::SetError::Postgres(error)) => Err(Refusal::store(error.into())),
     }
+}
+
+/// Who leads, keeps the person's to-dos and watches progress, and the person's time zone, as the core reads them now.
+async fn assignments(State(app): AppState) -> JsonRes {
+    let person = app.shared(async |tx| goals::person(tx).await).await?;
+    let zone = goals::drive::person_zone(&app.services.store)
+        .await
+        .map_err(Refusal::store)?;
+    Ok(Json(json!({
+        "lead": person.lina_agent,
+        "todo_agent": person.keeper(),
+        "watch_agent": person.watch_agent,
+        "timezone": zone,
+    })))
+}
+
+fn invalid_assignments(message: impl Into<String>) -> Refusal {
+    Refusal::bad_request("invalid_assignments", message)
+}
+
+/// Changes only what the body names. An agent is taken only while the gateway lists its model, so a change made during
+/// an outage is refused and the saved assignments stand.
+async fn change_assignments(State(app): AppState, _device: Device, body: Bytes) -> JsonRes {
+    let Json(body) = Json::<Map<String, Value>>::from_bytes(&body)
+        .map_err(|_| invalid_assignments("the body must be a JSON object"))?;
+    if body.is_empty() {
+        return Err(invalid_assignments(
+            "name lead, todo_agent, watch_agent or timezone",
+        ));
+    }
+    let mut change = Change::default();
+    for (key, value) in &body {
+        let text = value.as_str().filter(|text| !text.is_empty());
+        match key.as_str() {
+            "lead" if text.is_some() => change.lead = text,
+            "timezone" if text.is_some() => change.timezone = text,
+            "todo_agent" if text.is_some() || value.is_null() => change.todo_agent = Some(text),
+            "watch_agent" if text.is_some() || value.is_null() => change.watch_agent = Some(text),
+            _ => return Err(invalid_assignments(format!("{key} cannot take this value"))),
+        }
+    }
+    let levels = if change.agents().next().is_some() {
+        let listing = app.services.model.read("/models").await.map_err(|_| {
+            Refusal::unavailable(
+                "models_unreachable",
+                "the gateway did not list its models, so nothing was changed",
+            )
+        })?;
+        Levels::read(&listing)
+    } else {
+        Levels::default()
+    };
+    let mut client = app.owner_store.client().await.map_err(Refusal::store)?;
+    let saved: Result<(), SaveError> = async {
+        let tx = client.transaction().await?;
+        assignments::save(&tx, &change, &levels).await?;
+        Ok(tx.commit().await?)
+    }
+    .await;
+    match saved {
+        Ok(()) => app.services.store.notify(),
+        Err(SaveError::Fault(fault)) => {
+            return Err(match fault {
+                assignments::Fault::NotActive(id) => Refusal::unknown_agent(&AgentId::new(id)),
+                assignments::Fault::Unreachable { .. } => {
+                    Refusal::conflict("agent_unreachable", fault.to_string())
+                }
+                assignments::Fault::TimeZone(_) => invalid_assignments(fault.to_string()),
+            });
+        }
+        Err(SaveError::Postgres(error)) => return Err(Refusal::store(error.into())),
+    }
+    assignments(State(app)).await
 }
 
 async fn agent_settings(

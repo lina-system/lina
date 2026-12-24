@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::magpie::Magpie;
 use crate::server::{Core, OWNER_ADDRESS};
-use crate::{api_json, db_init, start_gated, store, tmp_dir};
+use crate::{api_json, db_init, owner, start_gated, store, tmp_dir};
 
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
@@ -61,7 +61,7 @@ async fn kept(s: &Store, core: &Core, work: &Path, command: &str, rule: &str) ->
         .unwrap_or_else(|| panic!("nothing kept for {command}"));
     let id = s
         .scoped(&AgentId::new("alpha"), async |tx| {
-            decision::kept(
+            decision::kept_approved(
                 tx,
                 &AgentId::new("alpha"),
                 Uuid::new_v4(),
@@ -960,6 +960,89 @@ async fn refused_outside_folder_leaves_one_decision_row_without_a_todo_for_chat_
         serde_json::json!({"rule": decision::SCRATCH_ONLY, "folder": task_folder})
     );
     assert_eq!(rows[1].5, None);
+}
+
+#[tokio::test]
+async fn the_verdicts_of_one_chat_are_found_by_its_index_and_not_among_every_decision() {
+    let db = db_init("decisions_of_turns", &["alpha"]);
+    let s = store(&db, 1).await;
+    let own = owner(&db).await;
+    own.batch_execute(
+        "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+            SELECT 'alpha', md5('chat' || (n % 200)::text)::uuid, 'allowed', 'bash', 'fixture',
+                jsonb_build_object('rule', 'policy.bash.read_only', 'call', 'c' || n::text,
+                    'turn', md5('turn' || n::text)::uuid)
+            FROM generate_series(1, 20000) AS n;
+        ANALYZE permissions.decisions;",
+    )
+    .await
+    .unwrap();
+    let row = own
+        .query_one(
+            "SELECT conversation_id, (evidence ->> 'turn')::uuid, decision_id
+             FROM permissions.decisions WHERE evidence ->> 'call' = 'c7'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (chat, turn, id): (Uuid, Uuid, i64) = (row.get(0), row.get(1), row.get(2));
+    let alpha = AgentId::new("alpha");
+    let turns = vec![turn.to_string()];
+    let (found, plan) = s
+        .scoped(&alpha, async |tx| {
+            let found = decision::of_turns(tx, &alpha, chat, &[turn]).await?;
+            let explain = format!("EXPLAIN (FORMAT JSON) {}", decision::OF_TURNS);
+            let plan: Value = tx
+                .query_one(&explain, &[&alpha.as_str(), &chat, &turns])
+                .await?
+                .get(0);
+            Ok((found, plan.to_string()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[&(turn, "c7".to_owned())], [id]);
+    assert!(
+        plan.contains(r#""Index Cond":"(conversation_id = "#),
+        "the chat's rows are not searched by an index: {plan}"
+    );
+}
+
+/// The turn used one call id twice, and its first call was refused after all.
+#[tokio::test]
+async fn a_verdict_that_replaces_another_stands_in_its_place() {
+    let db = db_init("decisions_replaced", &["alpha"]);
+    let s = store(&db, 1).await;
+    let alpha = AgentId::new("alpha");
+    let (chat, turn) = (Uuid::new_v4(), Uuid::new_v4());
+    let own = owner(&db).await;
+    let mut ids: Vec<i64> = Vec::new();
+    for (kind, replaces) in [("allowed", false), ("allowed", false), ("blocked", true)] {
+        let mut evidence = serde_json::json!({"call": "same", "turn": turn});
+        if replaces {
+            evidence["replaces"] = ids[0].into();
+        }
+        let row = own
+            .query_one(
+                "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+                 VALUES ('alpha', $1, $2, 'bash', 'fixture', $3) RETURNING decision_id",
+                &[&chat, &kind, &evidence],
+            )
+            .await
+            .unwrap();
+        ids.push(row.get(0));
+    }
+    let found = s
+        .scoped(&alpha, async |tx| {
+            decision::of_turns(tx, &alpha, chat, &[turn]).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        found[&(turn, "same".to_owned())],
+        [ids[2], ids[1]],
+        "the refusal takes the first call's place"
+    );
 }
 
 #[path = "decisions/mixed.rs"]

@@ -24,7 +24,7 @@ pub fn register(tools: &mut Tools) {
                 "recommend": {"type": "string", "description": "The answer the work goes on with when nobody answers: one of the choices, or, when there are none, the value you assume or that you leave that part out, never a request to the person. Leave it out on a judgement"},
                 "reason": {"type": "string", "description": "Required with recommend or judgement. For an ordinary question, explain what supports the recommended answer. For a judgement, state the premise the decision rests on and the cost of getting it wrong."},
                 "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"},
-                "act": {"type": "object", "description": "When you ask whether to do one act: the command, or the tool and its target. A yes from an owner device lets that act run once with no second card", "properties": {"command": {"type": "string"}, "tool": {"type": "string"}, "target": {"type": "string"}}},
+                "act": {"type": "object", "description": "When you ask whether to do one act: the command, or the tool and its target. A yes from an owner device lets that act run once with no second card, unless approvals need a passkey or the act always asks on its own card", "properties": {"command": {"type": "string"}, "tool": {"type": "string"}, "target": {"type": "string"}}},
                 "yes": {"type": "string", "description": "With act: the choice that says yes"}
             }, "question"),
             step: Step::AskingThePerson,

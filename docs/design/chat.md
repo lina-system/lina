@@ -38,7 +38,9 @@ drawn page.
 ## Widths
 
 - Text, tables, code, every card and the composer span the column. A goal or a to-do is a card of its own ([cards.md](cards.md#card-layout)).
-- The tool-steps summary is as wide as its content, at the same left edge.
+- The tool-steps summary is as wide as its content, at the same left edge. In the open list, a call with a recorded
+  decision opens to one line: whether it was allowed or not run, and the rule or approval behind it. The app reads the
+  decision only then.
 - The owner's messages are bubbles on the right, at most 75% of the column.
 - The pictures of an owner's message are 120 px squares (96 px on a phone), cropped to fill, in a row under its words at
   the right edge; its references are chips in a row under them. Both wrap inside the same 75%. A picture that is still
@@ -66,11 +68,11 @@ Code and tables keep their own spacing.
 
 | Radius | Used by |
 | --- | --- |
-| `--r-card` (20 px) | Question and approval cards in the chat, and the composer |
+| `--r-card` (20 px) | Question and approval cards in the chat, their buttons, and the composer |
 | `--r-item` (16 px) | File cards, and the docked approval card on a wide window |
 | `--r-bubble` (14 px) | The owner's bubble |
 | `--r-box` (12 px) | Tables, code, the list `@` opens, report cards and an answered question's card |
-| `--r-pill` | Chips and the buttons of a card |
+| `--r-pill` | Chips |
 
 ## Composer
 
@@ -255,8 +257,8 @@ The code of these parts is in `apps/web/src/kit/`; where it comes from is record
 
 - **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
   history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live
-  turn did. They are plain lines of small text, 22 px each, with no box. One finished step is one row: mark, name and
-  input, time. The row never wraps: a long input is cut, and the time stays beside it. The marks are grey glyphs with
+  turn did. They are plain lines of small text, 22 px each, with no box; on a phone a step that opens is 44 px. One
+  finished step is one row: mark, name and input, time. The row never wraps: a long input is cut, and the time stays beside it. The marks are grey glyphs with
   no colour of their own, so a failed step says `실패` before its time. Several make a summary row (the first step's
   name, how many more, total time) that opens to one row per step. While a step runs, the row says what is going on,
   how many steps are done, and opens by itself.

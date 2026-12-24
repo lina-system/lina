@@ -258,8 +258,19 @@ describe("plainText, nowMayShow, deskNodes", () => {
         { path: "quote.pdf", kind: "file", size: 10, changed_at: 1_796_000_000, changed_by: { kind: "agent", name: "LINA" } },
       ],
     });
-    expect(nodes.map(({ name, path }) => [name, path])).toEqual([["scans", "scans"], ["싱글 발매 준비", id], ["quote.pdf", "quote.pdf"]]);
-    expect(nodes[1].children.map((node) => node.name)).toEqual(["result.md"]);
+    expect(nodes.map(({ name, path }) => [name, path])).toEqual([["싱글 발매 준비", id], ["scans", "scans"], ["quote.pdf", "quote.pdf"]]);
+    expect(nodes[0].children.map((node) => node.name)).toEqual(["result.md"]);
+  });
+
+  // Numbers count too, so the old order, which followed the machine's language, fails this in every language.
+  test("deskNodes puts folders and files in one order, whatever language the machine has", () => {
+    const names = ["scans", "10차 녹음", "싱글", "2차 녹음"], sorted = ["2차 녹음", "10차 녹음", "싱글", "scans"], changed_at = 1_796_000_000;
+    const order = (direction: 1 | -1) => deskNodes({ repo: "inbox", entries: names.flatMap((name) => [
+      { path: `${name}.md`, kind: "file" as const, size: 1, changed_at }, { path: name, kind: "folder" as const, changed_at },
+    ]) }, { column: "name", direction }).map((node) => node.name);
+    expect(order(1)).toEqual([...sorted, ...sorted.map((name) => `${name}.md`)]);
+    const back = [...sorted].reverse();
+    expect(order(-1)).toEqual([...back, ...back.map((name) => `${name}.md`)]);
   });
 });
 

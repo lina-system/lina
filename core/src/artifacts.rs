@@ -210,8 +210,22 @@ pub async fn keep(
 pub enum Unread {
     #[error("its staged copy is gone")]
     Missing,
+    #[error("its staged copy is not the file the run uploaded")]
+    Changed,
     #[error("the forge that holds it cannot be read: {0}")]
     Forge(String),
+}
+
+/// The staged bytes of a file, as `InvalidData` when they are not the ones its row records.
+pub(crate) async fn read_staged(home: &Path, run: RunId, recorded: &[u8]) -> io::Result<Vec<u8>> {
+    let bytes = tokio::fs::read(blob(home, run, recorded)).await?;
+    if sha256(&bytes)[..] != *recorded {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the stored bytes do not match their hash",
+        ));
+    }
+    Ok(bytes)
 }
 
 pub async fn read(
@@ -230,14 +244,12 @@ pub async fn read(
                 .map_err(|e| Unread::Forge(e.to_string()))
         }
         (Some(_), None) => Err(Unread::Forge("the core runs with no --forge".to_owned())),
-        (None, _) => {
-            let path = blob(home, run, &artifact.sha256);
-            tokio::task::spawn_blocking(move || std::fs::read(path))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or(Unread::Missing)
-        }
+        (None, _) => read_staged(home, run, &artifact.sha256)
+            .await
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::InvalidData => Unread::Changed,
+                _ => Unread::Missing,
+            }),
     }
 }
 
@@ -318,6 +330,20 @@ mod tests {
         assert!(!first.exists() && second.exists() && second.parent().unwrap().exists());
         remove_staged(&second);
         assert!(!second.exists() && !second.parent().unwrap().exists());
+    }
+
+    #[tokio::test]
+    async fn staged_bytes_are_read_only_while_they_match_their_hash() {
+        let home = TempHome::new("changed");
+        let run = RunId(Uuid::new_v4());
+        let file = Artifact { sha256: sha256(b"notes").to_vec(), bytes: 5, commit: None, goal: Uuid::new_v4(), large: false };
+        let path = blob(&home.0, run, &file.sha256);
+        let read = async || read(&home.0, None, run, "notes.md", &file).await;
+        assert!(matches!(read().await, Err(Unread::Missing)));
+        stage(path.clone(), b"notes".to_vec()).await.unwrap();
+        assert_eq!(read().await.unwrap(), b"notes");
+        fs::write(&path, b"other").unwrap();
+        assert!(matches!(read().await, Err(Unread::Changed)));
     }
 
     #[test]

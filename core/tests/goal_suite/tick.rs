@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::common::*;
 use chrono::{DateTime, TimeDelta, Utc};
+use lina_core::permissions::floor::SPEND_BUDGET;
 use lina_core::scheduler::cron::{self, RoutineError};
 use lina_core::scheduler::tick::tick;
 use lina_core::scheduler::{RoutineChange, RoutineId};
@@ -1052,7 +1053,7 @@ async fn open_approval(s: &Store) -> TodoId {
     let card = open_todo(s, "alpha", new).await;
     let approval = json!({"target": "Spend the budget"});
     shared(s, async |tx| {
-        goals::todo_approval(tx, card, &approval).await
+        goals::todo_approval(tx, card, SPEND_BUDGET, &approval).await
     })
     .await;
     card

@@ -92,6 +92,8 @@ const DEFAULT_EVERY: Every = Every {
 };
 const DEFAULT_ROOM: u32 = 2;
 pub(crate) const PAUSE: Duration = Duration::from_secs(5);
+/// How long a sweep may take before the node renews its leases beside it.
+const SWEEP_GRACE: Duration = Duration::from_millis(500);
 const PROBE_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
@@ -583,8 +585,11 @@ impl Runner {
         fits
     }
 
-    async fn sweep(&self) {
-        run_sweep(
+    /// Sweeps. Only polls renew leases, so while a sweep takes long the node goes on polling, without room: what the
+    /// sweep frees is not free yet.
+    async fn sweep(&mut self) {
+        // A task of its own: it holds the gate, and must go on while a poll below is awaited.
+        let mut sweep = tokio::spawn(run_sweep(
             self.folder.clone(),
             self.container.clone(),
             self.mac_account.clone(),
@@ -595,8 +600,23 @@ impl Runner {
                 pending_reclaims: Arc::clone(&self.pending_reclaims),
                 sweep_gate: Arc::clone(&self.sweep_gate),
             },
-        )
-        .await;
+        ));
+        let mut wait = SWEEP_GRACE;
+        while tokio::time::timeout(wait, &mut sweep).await.is_err() {
+            if self.held.is_empty() {
+                let _ = sweep.await;
+                return;
+            }
+            self.available_room().await;
+            // The core places by `live`, not by room, on a node that reports it.
+            if let Some(live) = &mut self.live {
+                live.avail_cpus = 0.0;
+            }
+            wait = match self.poll_once(0).await {
+                PollStep::Claimed(wait) | PollStep::Idle(wait, _) => wait,
+                PollStep::Error => PAUSE,
+            };
+        }
     }
 
     fn stash_reclaiming_hold(&self, run: Uuid, holding: Holding) {
@@ -788,19 +808,6 @@ impl Runner {
         let pending_reclaims = Arc::clone(&self.pending_reclaims);
         let sweep_gate = Arc::clone(&self.sweep_gate);
         let claim_generation = given.claim_generation;
-        {
-            // Serialize run registration with any in-flight sweep so newly started runs cannot be
-            // reclaimed by a concurrent after-run sweep.
-            let _gate = sweep_gate.lock().await;
-            active_runs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(run);
-            active_assignments
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert((run, claim_generation));
-        }
         let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
         self.drives.retain(|_, d| !d.is_finished());
@@ -808,6 +815,19 @@ impl Runner {
         let assigned_gpu = gpu.map(|index| resolve_assigned_gpu(&self.probed_gpus, index));
         let led = Arc::clone(&group);
         let drive = tokio::spawn(async move {
+            {
+                // Serialize run registration with any in-flight sweep so newly started runs cannot be
+                // reclaimed by a concurrent after-run sweep. The poll loop must not wait for it.
+                let _gate = sweep_gate.lock().await;
+                active_runs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(run);
+                active_assignments
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert((run, claim_generation));
+            }
             let guard = ActiveRunGuard {
                 run,
                 claim_generation,
@@ -2200,6 +2220,18 @@ mod tests {
             let sweep_gate = Arc::default();
             for down in [true, true, false, true] {
                 if down {
+                    // Only the ledger makes a node without slots ask a runtime.
+                    if container.is_none() {
+                        let owner = owner::Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), 1);
+                        owner::Ledger::in_folder(&dir.join("node"))
+                            .record_in_runtime(
+                                owner::ObjectKind::Volume,
+                                "left",
+                                &owner.unwrap(),
+                                Path::new("docker"),
+                            )
+                            .unwrap();
+                    }
                     fs::write(dir.join("down"), "").unwrap();
                 } else {
                     fs::remove_file(dir.join("down")).unwrap();
@@ -2225,8 +2257,6 @@ mod tests {
                 dir.path().join("down").display()
             ),
         );
-        // A node without slots lists every installed runtime. This one answers, whatever the machine has.
-        test_support::script(dir.path(), "podman", "#!/bin/sh\nexit 0\n");
         let mut path = dir.path().as_os_str().to_owned();
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap());
@@ -2287,39 +2317,20 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn stopped_unaccepted_preparation_while_full_repolls_immediately() {
-        use axum::{Json, Router, routing::post};
-        let dir = test_support::TempDir::new("stop-unaccepted-repoll");
-        let run = Uuid::new_v4();
-        let claim = Uuid::new_v4();
-        let server = Router::new().route(
-            "/api/lina/node/poll",
-            post(move || async move {
-                Json(serde_json::json!({
-                    "prepare": null,
-                    "protected": "unknown",
-                    "run": null,
-                    "stop": [run],
-                    "notes": [],
-                    "lease": 90.0,
-                }))
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let core = Core::new(
-            &format!("http://{}", listener.local_addr().unwrap()),
-            "fixture".into(),
-        )
-        .unwrap();
-        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-        let (stop, mut stopped) = oneshot::channel();
+    /// A runner that holds one run, and the run's stop.
+    fn holding(
+        dir: &Path,
+        core: Core,
+        run: Uuid,
+        claim: Uuid,
+    ) -> (Runner, oneshot::Receiver<()>) {
+        let (stop, stopped) = oneshot::channel();
         let (notes_tx, _) = mpsc::unbounded_channel();
         let (reported, _) = mpsc::unbounded_channel();
         let (tool_notes, _) = mpsc::unbounded_channel();
-        let mut runner = Runner {
+        let runner = Runner {
             pressure: pressure::Monitor::default(),
-            folder: dir.path().to_owned(),
+            folder: dir.to_owned(),
             policy: None,
             live: None,
             check: None,
@@ -2355,7 +2366,7 @@ mod tests {
                     notes: notes_tx,
                 },
             )]),
-            exits: outbox::Exits::open(dir.path(), None, None).unwrap(),
+            exits: outbox::Exits::open(dir, None, None).unwrap(),
             batches: Vec::new(),
             full: false,
             drives: HashMap::new(),
@@ -2363,6 +2374,94 @@ mod tests {
             reported,
             notes: tool_notes,
         };
+        (runner, stopped)
+    }
+
+    #[tokio::test]
+    async fn a_long_sweep_renews_and_stops_runs_without_offering_room() {
+        use axum::{Json, Router, routing::post};
+        let dir = test_support::TempDir::new("long-sweep");
+        let (run, claim) = (Uuid::new_v4(), Uuid::new_v4());
+        let (polls, mut polled) = mpsc::unbounded_channel();
+        let server = Router::new().route(
+            "/api/lina/node/poll",
+            post(move |Json(body): Json<serde_json::Value>| async move {
+                let stop = if body["claims"][0].is_null() { vec![] } else { vec![run] };
+                polls.send(body).unwrap();
+                Json(serde_json::json!({
+                    "prepare": null,
+                    "protected": "unknown",
+                    "run": null,
+                    "stop": stop,
+                    "notes": [],
+                    "lease": 0.03,
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let core = Core::new(&url, "fixture".into()).unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let (mut runner, mut stopped) = holding(dir.path(), core, run, claim);
+        runner.held.get_mut(&run).unwrap().accepted.get_or_init(|| ());
+        // Without a floor for free disk, which alone would report no CPUs on a small temp folder.
+        runner.policy = Some(capacity::Policy {
+            floor_mib: 0,
+            ..Default::default()
+        });
+        // No such helper: the sweep ends at once when it gets the gate, and touches nothing of this machine.
+        runner.mac_account = Some(mac_slot::MacAccountConfig {
+            helper: Some(dir.path().join("none")),
+            home_root: None,
+        });
+        let gate = Arc::clone(&runner.sweep_gate).lock_owned().await;
+        let bodies = async {
+            let bodies = [polled.recv().await.unwrap(), polled.recv().await.unwrap()];
+            drop(gate);
+            bodies
+        };
+        let ((), bodies) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(runner.sweep(), bodies)
+        })
+        .await
+        .expect("the node did not poll during its sweep");
+        assert_eq!(bodies[0]["claims"], serde_json::json!([{"run": run, "claim": claim}]));
+        assert!(stopped.try_recv().is_ok());
+        for body in bodies {
+            assert_eq!(body["room"], 0);
+            assert_eq!(body["live"]["avail_cpus"], 0.0);
+            assert_eq!(body["live"]["free_gpus"], serde_json::json!([]));
+        }
+        serving.abort();
+    }
+
+    #[tokio::test]
+    async fn stopped_unaccepted_preparation_while_full_repolls_immediately() {
+        use axum::{Json, Router, routing::post};
+        let dir = test_support::TempDir::new("stop-unaccepted-repoll");
+        let run = Uuid::new_v4();
+        let claim = Uuid::new_v4();
+        let server = Router::new().route(
+            "/api/lina/node/poll",
+            post(move || async move {
+                Json(serde_json::json!({
+                    "prepare": null,
+                    "protected": "unknown",
+                    "run": null,
+                    "stop": [run],
+                    "notes": [],
+                    "lease": 90.0,
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fixture".into(),
+        )
+        .unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let (mut runner, mut stopped) = holding(dir.path(), core, run, claim);
         let (wait, epoch) = drain_poll(&mut runner).await;
         assert!(runner.held.is_empty());
         assert!(stopped.try_recv().is_ok());

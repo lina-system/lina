@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use crate::permissions::ask::grant;
 use crate::permissions::ask::todo::content_version;
-use crate::permissions::{floor, redact};
+use crate::permissions::policy::AllowRule;
+use crate::permissions::{decision, floor, redact};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// An outward act a run may ask about: one of [`KINDS`], so a kind off the list cannot be named.
@@ -70,6 +71,10 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         self.code
     }
+
+    pub fn code(self) -> floor::Code {
+        floor::Code::listed(self.code)
+    }
 }
 
 /// The card of one act under one claim: what it asks, the draft it shows, and what the person's approval is held to.
@@ -125,15 +130,28 @@ impl Card {
     }
 
     /// Spends the person's approval of this card, once. `Some(floor)` when it was there: whether the act is on the
-    /// approval floor, apart from who answered.
+    /// approval floor, apart from who answered. The act then has an `allowed` row that names the grant it spent.
     pub async fn spend(
         &self,
         tx: &Transaction<'_>,
+        agent: &AgentId,
         conversation: Uuid,
     ) -> Result<Option<bool>, StoreError> {
         let summary = granted(&self.what, &self.digest);
-        let spent = grant::take(tx, conversation, &self.once, &summary, None).await?;
-        Ok(spent.then(|| floor::ground(self.kind.code).is_some()))
+        if !grant::take(tx, conversation, &self.once, &summary, None).await? {
+            return Ok(None);
+        }
+        decision::allowed(
+            tx,
+            agent,
+            Some(conversation),
+            &self.what,
+            AllowRule::ApprovalGrant,
+            json!({"action": self.kind.code, "grant_key": self.once, "revision": self.digest}),
+            None,
+        )
+        .await?;
+        Ok(Some(floor::ground(self.kind.code).is_some()))
     }
 }
 

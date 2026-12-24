@@ -219,7 +219,8 @@
 .talk-send:disabled { background: var(--fill); color: var(--label-2); }
 .talk-send svg { width: 18px; height: 18px; }
 .talk-jump svg { width: 20px; height: 20px; }
-.mark-person, .talk-stop { background: var(--fill); color: var(--label); }
+.mark-person { border-radius: var(--r-round); background: var(--fill); color: var(--label); }
+.talk-stop { background: var(--fill); color: var(--label); }
 .talk-stop svg { width: 14px; height: 14px; }
 .talk-after { flex: none; align-self: center; padding: 8px; border-radius: var(--r-ctl); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); white-space: nowrap; }
 .talk-after[aria-pressed="true"] { background: var(--fill); color: var(--accent); }
@@ -358,6 +359,9 @@
 .steps-row { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; min-height: 22px; text-align: left; }
 /* Keep the full touch target in flow so it cannot overlap neighbouring text. */
 button.steps-row { min-height: 26px; }
+/* A step that opens stands as high as the plain ones; it takes presses along the whole row, since the next row begins at once. */
+.step > button.steps-row { width: 100%; min-height: 22px; }
+.step > button.steps-row:focus-visible { outline-width: 2px; outline-offset: 0; }
 .stack button.steps-row { min-height: var(--hit); }
 .steps-title { flex: none; }
 .step-words { min-width: 0; color: var(--label); }
@@ -365,6 +369,8 @@ button.steps-row { min-height: 26px; }
 .steps-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 /* What a search or a page read found (lina#686): one line per page, site and title, outside data as plain text. */
 .step-found { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px 6px; padding: 2px 12px; border-left: 2px solid var(--separator); list-style: none; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+/* The rule behind an opened call (lina#586), under the call's words. */
+.step-rule { padding: 0 0 4px 22px; color: var(--label-2); overflow-wrap: anywhere; }
 .step-icon { flex: none; width: 14px; height: 14px; }
 .step-icon.is-running { color: var(--accent); animation: step-turn 0.9s linear infinite; }
 .step-chevron { color: var(--label-2); transition: transform var(--motion); }

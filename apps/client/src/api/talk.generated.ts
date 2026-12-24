@@ -694,7 +694,7 @@ export interface components {
             /** @enum {string} */
             cause?: "refused" | "unreachable" | "limit" | "ended_early" | "repeated" | "store";
             /** @enum {string} */
-            code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_remote_delete" | "repo_delete" | "cloud_delete" | "data_send" | "package_publish" | "remote_copy" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share" | "message_send" | "post_publish" | "comment_post" | "order_place" | "payment" | "delete_for_good";
+            code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_remote_delete" | "repo_delete" | "cloud_delete" | "data_send" | "package_publish" | "remote_copy" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share" | "message_send" | "post_publish" | "comment_post" | "order_place" | "payment" | "delete_for_good" | "mcp_connect" | "mcp_write" | "unkept" | "write_unkept" | "git_config_write" | "private_read";
             content: string;
             data?: {
                 [key: string]: unknown;
@@ -865,6 +865,11 @@ export interface components {
         ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "making_a_view" | "opening_a_view" | "changing_a_view" | "removing_a_view" | "other";
         UsedTool: {
             call_id: string;
+            /**
+             * Format: int64
+             * @description The decision that says why the call ran or did not (getDecision), read when the owner opens the call. Absent for a call made before verdicts were stored, one the engine ended without asking the core, and one whose refusal could not be stored.
+             */
+            decision?: number;
             found?: components["schemas"]["Found"];
             ms?: number;
             preview: string;

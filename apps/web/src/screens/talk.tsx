@@ -2,6 +2,7 @@ import type { ComponentChildren, RefObject } from "preact";
 import { createPortal } from "preact/compat";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../../../client/src/api/client";
+import { HttpSource } from "../../../client/src/data/http-source";
 import type { Source, TalkResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
 import { readJson, readStorage, storageOf, writeJson, writeStorage } from "../../../client/src/data/storage";
@@ -554,14 +555,6 @@ function queuePreviewRead(source: Source, read: () => Promise<unknown>): () => v
   return () => { const at = reads!.waiting.indexOf(run); if (at >= 0) reads!.waiting.splice(at, 1); };
 }
 
-export const TalkNameLine = ({ name, nameClass, waiting, running = false }: { name: string; nameClass: string; waiting: boolean; running?: boolean }) => (
-  <span class="talk-name-line" data-testid="talk-name-line">
-    <span class={`${nameClass} one-line`}>{name}</span>
-    {running ? <span class="talk-running" data-testid="talk-running" role="img" aria-label={STATE_WORD.in_progress} /> : null}
-    {waiting ? <span class="talk-wait" data-testid="talk-wait" aria-hidden="true" /> : null}
-  </span>
-);
-
 const boxGoing = (box: Outbox, ignoreOpenWindow = false) =>
   !(ignoreOpenWindow && box.window) && (box.turns.some((t) => t.state === "sending" || t.state === "streaming" || t.state === "queued") || (!outboxOwns(box.turns) && !!box.historyGoing));
 
@@ -698,7 +691,11 @@ const keptSteers = (agent: string) => readJson<KeptSteer[]>("session", STEERS_KE
 const keepSteers = (agent: string, steers: readonly KeptSteer[]) => writeJson("session", STEERS_KEY + agent, steers.length ? steers : null);
 const draftKey = (agent: string) => REPORT_DRAFT_KEY + agent, keptDraft = (agent: string) => readJson<KeptDraft | null>("session", draftKey(agent), null), keepDraft = (agent: string, draft: KeptDraft | null) => writeJson("session", draftKey(agent), draft);
 
-function keepDraftFrame(agent: string, event: AgentTalkEvent) {
+/** A stream can outlast its sign-in: once that one's drafts are cleared or its token is replaced, no frame may keep words here. */
+const keepsWords = (source: Source, agent: string, box: Outbox) => outboxes.get(source)?.get(agent) === box && (!(source instanceof HttpSource) || source.current);
+
+function keepDraftFrame(source: Source, agent: string, box: Outbox, event: AgentTalkEvent) {
+  if (!keepsWords(source, agent, box)) return;
   const kept = keptDraft(agent);
   if (event.event === "report.card") { const { call_id: call, title, line, ts } = event.data; keepDraft(agent, { call, title, line, at: kept?.call === call ? kept.at : ts }); }
   else if (kept && (event.event === "message.started" || event.event === "tool.failed") && "call_id" in event.data && event.data.call_id === kept.call) keepDraft(agent, null);
@@ -830,7 +827,7 @@ function applyStreamEvent(
         if (state.delivery === "routed") turn.routed = true;
         box.window?.redraw(); box.window?.reread(); break;
       }
-      if (state.delivery === "steered" && turn.id !== null) keepSteers(agent, [...keptSteers(agent), { id: turn.id, message, at: turn.at }]);
+      if (state.delivery === "steered" && turn.id !== null && keepsWords(source, agent, box)) keepSteers(agent, [...keptSteers(agent), { id: turn.id, message, at: turn.at }]);
       if (state.delivery === "steered" || state.delivery === "queued") { turn.state = state.delivery === "steered" ? "done" : "queued"; turn.bubbles = []; } else openReply(turn);
       box.window?.redraw(); break;
     case "run.started":
@@ -843,7 +840,7 @@ function applyStreamEvent(
       }
       break;
     case "report.card": case "message.started": case "assistant.delta": case "assistant.completed": {
-      keepDraftFrame(agent, event);
+      keepDraftFrame(source, agent, box, event);
       const next = replyFor.get(turn), live = liveOwner.get(turn);
       if ((live || next) && event.event === "message.started") {
         if (!handedOff.has(turn)) { handedOff.add(turn); turn.bubbles = turn.bubbles.filter((b) => b.text !== ""); if (next) liveOwner.set(turn, next); }
@@ -860,7 +857,7 @@ function applyStreamEvent(
     }
     case "tool.started": case "tool.completed": case "tool.failed": {
       const fed = liveOwner.get(turn) ?? turn;
-      if (event.event === "tool.failed") { keepDraftFrame(agent, event); for (const each of new Set([turn, fed])) each.bubbles = applyAssistantFrame(each.bubbles, event); }
+      if (event.event === "tool.failed") { keepDraftFrame(source, agent, box, event); for (const each of new Set([turn, fed])) each.bubbles = applyAssistantFrame(each.bubbles, event); }
       if (event.event === "tool.started" && fed.state === "streaming") {
         const closed = fed.bubbles.map((b) => (b.text && b.id !== null ? { ...b, open: false } : b));
         fed.bubbles = closed.some((b) => b.open) ? closed : [...closed, OPEN_BUBBLE];
@@ -1330,7 +1327,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     showComplete(); setError(null); turn.state = "sending"; redraw((c) => c + 1);
     void deliver(store, agent, box, turn, turn.request);
   };
-  const stop = () => { if (!stopId) return; showComplete(); redraw((c) => c + 1); void store.source.stopAgentTalk(agent, stopId); };
+  const stop = () => { if (!stopId) return; showComplete(); redraw((c) => c + 1); void store.write((source) => source.stopAgentTalk(agent, stopId), { refresh: false }); };
 
   const reply = (replyTo: ReplyTo) => {
     edit(draft => ({ ...draft, replyTo, question: undefined }));

@@ -15,7 +15,9 @@ use crate::talk::records;
 
 mod korean;
 
-/// Every forget holds this from before its first row lock until it commits.
+/// Every forget holds this from before its first row lock until it commits. A transaction that may wake a goal takes it
+/// before `events::LOCK`: a wake marks the messages it quotes, and a forget holds this lock and such a message when it asks
+/// for `events::LOCK`.
 pub(crate) const LOCK: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
 

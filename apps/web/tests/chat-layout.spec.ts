@@ -101,7 +101,12 @@ async function openLayout(page: Page, panel: boolean): Promise<void> {
   if (panel) await expect(page.getByTestId("side-head")).toBeVisible();
   await settledAnimations(page);
   const scroller = page.locator((page.viewportSize()?.width ?? 0) < 900 ? ".phone-main" : ".agent-talk-turns");
-  await expect.poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
+  // The approval card makes the controls taller before the browser reports that size and the app makes room for it. Until
+  // then the thread can stand at its end with its last lines under the card, so the end counts only with that room made.
+  await expect.poll(() => scroller.evaluate((el) => {
+    const controls = document.querySelector<HTMLElement>(".talk-controls"), room = document.documentElement.style.getPropertyValue("--chat-controls-height");
+    return controls && room === `${controls.offsetHeight}px` ? Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) : Infinity;
+  })).toBeLessThanOrEqual(1);
 }
 
 type JumpWindow = typeof window & { jumpTrace: ReturnType<typeof traceJump> };
@@ -234,7 +239,7 @@ test.describe("chat layout", () => {
   }
 });
 
-test("goals, chat and settings use Pretendard and only the five sizes and two weights", async ({ page }) => {
+test("goals, chat and settings use Pretendard and only the five sizes and four weights", async ({ page }) => {
   for (const { viewport } of [SIZES[0], SIZES[2]]) {
     // Start each layout independently. A mounted wide shell redirects #/threads to the first chat.
     await page.goto("about:blank");
@@ -268,8 +273,7 @@ test("goals, chat and settings use Pretendard and only the five sizes and two we
       const label = `${viewport.width} ${route}`;
       expect(type.sizes.length, label).toBeLessThanOrEqual(5);
       expect(sizes, label).toEqual(expect.arrayContaining(type.sizes));
-      expect(type.weights.length, label).toBeLessThanOrEqual(2);
-      expect(["400", "600"], label).toEqual(expect.arrayContaining(type.weights));
+      expect(["400", "500", "600", "700"], label).toEqual(expect.arrayContaining(type.weights));
       expect(type.families, label).toEqual(["Pretendard Variable"]);
       expect(type.loaded, label).toBe(true);
       if (phone) expect(type.fields.every(size => parseFloat(size) >= 16), label).toBe(true);
@@ -278,12 +282,17 @@ test("goals, chat and settings use Pretendard and only the five sizes and two we
         await expect(page.locator(".talk-name").first()).toHaveCSS("font-weight", "600");
         await expect(page.locator(".talk-time").first()).toHaveCSS("font-variant-numeric", "tabular-nums");
         await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-size", sizes[4]);
-        await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-weight", "600");
+        await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-weight", "700");
         await expect(sample).toHaveCSS("font-size", sizes[3]);
       } else {
-        await expect(sample).toHaveCSS("font-size", sizes[2]);
-        await expect(sample).toHaveCSS("font-weight", "400");
-        await expect(sample).toHaveCSS("line-height", phone ? "21px" : "20px");
+        if (selector === ".goal-agent-name") {
+          await expect(sample).toHaveCSS("font-size", sizes[3]);
+          await expect(sample).toHaveCSS("font-weight", "600");
+        }
+        const label = selector === ".goal-agent-name" ? page.locator(".goal-row:not(:has([aria-current])) .wrap-line").first() : sample;
+        await expect(label).toHaveCSS("font-size", sizes[2]);
+        await expect(label).toHaveCSS("font-weight", selector === ".goal-agent-name" ? "500" : "400");
+        await expect(label).toHaveCSS("line-height", phone ? "21px" : "20px");
       }
     }
   }
@@ -1152,8 +1161,13 @@ test.describe("agent parts (lina#668)", () => {
         await expect(many.locator(".step.is-failed")).toHaveCount(1);
         // Plain lines with grey marks: a failed step says so in words, on its row and on the summary row.
         await expect(many.locator(".step.is-failed")).toHaveText("명령 실행 · restic snapshots --host mail실패 · 1.3초");
-        await expect(many.getByRole("button")).toContainText("실패");
-        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [22, "0px", true], [22, "0px", true]]);
+        await expect(many.locator(":scope > button.steps-row")).toContainText("실패");
+        // Only the summary row and the one step with a decision are buttons; the plain steps are not.
+        await expect(many.getByRole("button")).toHaveCount(2);
+        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => row.querySelectorAll("button, [role=button]").length))).toEqual([0, 1, 0]);
+        // The second step has a decision to open: on a phone its row keeps the full touch height.
+        const opens = size.viewport.width < 900 ? 44 : 22;
+        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [opens, "0px", true], [22, "0px", true]]);
         // The code block: its language, numbered lines, and the numbers are not part of the text.
         const code = labelled.getByTestId("code-block");
         await expect(code.locator(".code-lang")).not.toBeEmpty();

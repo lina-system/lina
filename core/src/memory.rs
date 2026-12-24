@@ -13,6 +13,7 @@ pub mod inner_deriver;
 pub mod interpretations;
 pub mod keep;
 pub mod learn;
+pub(crate) mod lines;
 pub(crate) mod mail_period;
 pub mod milestones;
 pub(crate) mod notebook;

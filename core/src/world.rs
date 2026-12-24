@@ -1,6 +1,7 @@
 //! World domain: agents.
 
 pub mod agent;
+pub mod assignments;
 pub mod bonds;
 pub mod context;
 pub mod events;

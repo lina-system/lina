@@ -499,8 +499,8 @@ CREATE FUNCTION memory.withdraw_unread_contributions() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     -- Waits for a proposal under way, so that the DELETE sees its row. The core lets one forgetting run at a time
-    -- (core/src/memory/forget.rs), so two of them do not deadlock here. One can with a `read` that is just being kept and
-    -- repeats a page (core/src/talk/run.rs): the forgetting then fails with 40P01, changes nothing and can be repeated.
+    -- (core/src/memory/forget.rs), so two of them do not deadlock here.
+    -- A `read` that is just being kept locks its message before its source (core/src/talk/run.rs), as a forgetting does.
     PERFORM FROM memory.sources AS s
     WHERE s.turn_id = OLD.turn_id AND OLD.native -> 'repeated_sources' @> to_jsonb(s.source_id)
     ORDER BY s.source_id

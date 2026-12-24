@@ -307,6 +307,22 @@ paths:
         '422': {$ref: '#/components/responses/InvalidSettings'}
         '428': {$ref: '#/components/responses/PreconditionRequired'}
         '500': {$ref: '#/components/responses/StoreError'}
+  /settings/approvals/passkey:
+    put:
+      operationId: putPasskeyApprovals
+      description: 'An owner device turns the passkey check on approvals on or off. Turning it on, and turning it off while it is on, needs passkey, which signed a challenge with purpose switch: 403 passkey_required without it, 403 passkey_invalid when it does not hold. Either also needs a core started with --passkey-origin (409 no_passkey_origin), and turning it on needs a registered passkey (409 no_passkey). PATCH /settings and a rollback do not change this setting.'
+      parameters: [{$ref: '#/components/parameters/IfMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PasskeyApprovals'}}}}
+      responses:
+        '200': {$ref: '#/components/responses/Written'}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '412': {$ref: '#/components/responses/Stale'}
+        '422': {$ref: '#/components/responses/InvalidSettings'}
+        '428': {$ref: '#/components/responses/PreconditionRequired'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /settings/route:
     post:
       operationId: routeWorkSettings
@@ -797,6 +813,17 @@ components:
     ValidationError: {type: object, additionalProperties: false, required: [detail, errors], properties: {detail: {type: string}, errors: {type: array, items: {$ref: '#/components/schemas/PathError'}}}}
     PathError: {type: object, additionalProperties: false, required: [path, message], properties: {path: {type: string}, message: {type: string}}}
     SettingsSourceError: {type: object, additionalProperties: false, required: [source, message], properties: {source: {type: string}, message: {type: string}}}
+    PasskeyAssertion:
+      type: object
+      description: 'What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature.'
+      additionalProperties: false
+      required: [credential_id, authenticator_data, client_data, signature]
+      properties:
+        credential_id: {type: string}
+        authenticator_data: {type: string}
+        client_data: {type: string}
+        signature: {type: string}
+    PasskeyApprovals: {type: object, additionalProperties: false, required: ['on'], properties: {'on': {type: boolean}, passkey: {$ref: '#/components/schemas/PasskeyAssertion'}}}
     By: {type: object, nullable: true, additionalProperties: false, required: [kind, principal, device], properties: {kind: {type: string, enum: [cli, app, outside, rollback]}, principal: {type: string}, device: {type: string}, ordered_at: {type: string, format: date-time, description: 'Only on a change ordered in chat: when the core received the order, or saved its last edit. The change itself can be later.'}}}
     Change: {type: object, additionalProperties: false, required: [path, from, to], properties: {path: {type: string}, from: {nullable: true}, to: {nullable: true}}}
     Revision: {type: object, additionalProperties: false, required: [id, at, by, base], properties: {id: {type: string}, at: {type: number, nullable: true}, by: {$ref: '#/components/schemas/By'}, base: {type: string, nullable: true}}}
@@ -864,6 +891,12 @@ components:
           properties:
             goal: {$ref: '#/components/schemas/ModelChoice'}
             subagent: {$ref: '#/components/schemas/SubagentModels'}
+        approvals:
+          type: object
+          description: Use PUT /settings/approvals/passkey to change this entry.
+          additionalProperties: false
+          properties:
+            passkey: {type: boolean, default: false, description: An approval also needs a registered passkey.}
         cache_break_alert:
           type: object
           description: One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set.

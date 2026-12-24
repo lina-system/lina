@@ -467,9 +467,21 @@ pub(crate) async fn summary_original_by_id(
     }))
 }
 
+/// Takes no lock, so a list may leave these out without holding up a forget.
+pub(crate) async fn forgotten_messages(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Vec<i64>, StoreError> {
+    let sql =
+        "SELECT message_id FROM talk.messages WHERE agent_id = $1 AND forgotten_at IS NOT NULL";
+    let rows = tx.query(sql, &[&agent.as_str()]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 /// Locks the messages `uids` in ascending id order, the order of [`lock_context_messages`]. `FOR UPDATE`, because
 /// [`forget`] rewrites the row and would otherwise upgrade a shared lock. Gives the first one of another agent instead and
-/// locks none, because [`forget`] would refuse it.
+/// locks none, because [`forget`] would refuse it. One that is missing or of another holder is left to [`forget`], which
+/// answers for it.
 pub(crate) async fn lock_to_forget(
     tx: &Transaction<'_>,
     uids: &[&str],

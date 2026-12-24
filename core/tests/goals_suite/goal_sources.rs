@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use lina_core::goals::{self, Claim, End, GoalId, RunId, TaskId};
 use lina_core::judge::{By, Case, Point};
+use lina_core::permissions::floor::POST_PUBLISH;
 use lina_core::store::AgentId;
 use lina_core::{artifacts, forge, nodes};
 use reqwest::{Method, StatusCode};
@@ -181,7 +182,7 @@ async fn one_instruction_survives_a_refused_push_and_links_only_the_committed_re
     )
     .await
     .unwrap();
-    sh! { &d.s, |tx| goals::todo_approval(tx, todo, &json!({"target":"share the review"})).await };
+    sh! { &d.s, |tx| goals::todo_approval(tx, todo, POST_PUBLISH, &json!({"target":"share the review"})).await };
     let question = open_todo(&d.s, "alpha", new_todo(Some(other), None, "Which cover?"))
         .await
         .unwrap();

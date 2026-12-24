@@ -412,6 +412,15 @@ pub(crate) async fn append_event(
     Ok(())
 }
 
+/// The goal a thread is linked to, ended or not: a correction after its end still belongs to the agent that kept it.
+pub(crate) async fn find_thread_goal(
+    tx: &Transaction<'_>,
+    thread_key: &str,
+) -> Result<Option<Uuid>, StoreError> {
+    let sql = "SELECT goal_id FROM public.intake_thread_links WHERE thread_key = $1";
+    Ok(tx.query_opt(sql, &[&thread_key]).await?.map(|r| r.get(0)))
+}
+
 pub(crate) async fn find_open_thread_goal(
     tx: &Transaction<'_>,
     thread_key: &str,
