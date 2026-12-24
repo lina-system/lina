@@ -98,12 +98,12 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
 
 const PLANNED_TOOLS: &str = "SELECT DISTINCT tool FROM goals.tasks WHERE goal_id = $1 AND state = 'planned' AND tool IS NOT NULL";
 
-/// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697). It reads `goals.goal_stand` once and
-/// not `goals.items`, which reads that view too: with both joined, PostgreSQL, which underestimates the goals behind the
-/// row policy, worked out the standing of all goals again for each goal.
+/// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697).
 const GOALS: &str = concat!(
     "SELECT g.goal_id, g.title, s.reading, s.detail, g.line, coalesce(a.name, g.agent), w.watches
-    FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) ",
+    FROM goals.goals g JOIN ",
+    super::stands!(concat!("WHERE agent = $1 OR ", world::read::watches!("$1"))),
+    " s USING (goal_id) ",
     world::read::join_listed!("g.agent"),
     "
     CROSS JOIN (SELECT ",
@@ -1182,7 +1182,7 @@ pub async fn hear(
 
 async fn changed(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Value)>, StoreError> {
     let agent = turn.agent.as_str();
-    let rows = tx.query(GOALS, &[&agent]).await?;
+    let rows = goals::query_standing(tx, GOALS, &[&agent]).await?;
     let watches = rows.first().is_some_and(|r| r.get::<_, bool>(6));
     if watches {
         super::drift::check(tx).await?;

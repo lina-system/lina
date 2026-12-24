@@ -125,7 +125,7 @@ pub mod verify;
 pub mod worker;
 
 pub(crate) use goal::{goal_link, goal_resume_checked};
-pub(crate) use read::no_node;
+pub(crate) use read::{listed_items, no_node, stands};
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
 
@@ -592,6 +592,23 @@ async fn query_map<T>(
     f: impl FnMut(&Row) -> T,
 ) -> Result<Vec<T>, StoreError> {
     Ok(tx.query(sql, params).await?.iter().map(f).collect())
+}
+
+/// Reads the standing of many goals or their steps. On a connection that stays open while the store grows, PostgreSQL can
+/// go on planning the statements inside the step functions (`goals.step_blocks`) again at each call, so this read reuses
+/// their plans. The setting ends with the read. A later statement that asks the step functions about many goals plans
+/// them itself, so it goes through here too.
+pub(crate) async fn query_standing(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: Params<'_>,
+) -> Result<Vec<Row>, StoreError> {
+    tx.batch_execute("SET LOCAL plan_cache_mode = force_generic_plan")
+        .await?;
+    let rows = tx.query(sql, params).await?;
+    tx.batch_execute("SET LOCAL plan_cache_mode TO DEFAULT")
+        .await?;
+    Ok(rows)
 }
 
 async fn lock_exec_event(
