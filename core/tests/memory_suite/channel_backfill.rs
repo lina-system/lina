@@ -218,6 +218,7 @@ async fn a_served_core_without_a_spool_runs_one_import_at_a_time_itself() {
         stall: lina_core::goals::STALL,
         store: store(&db, 8).await,
         preview_life: Duration::from_secs(1800),
+        public_url: None,
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: "synthetic-app-token".into(),
