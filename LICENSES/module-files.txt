@@ -54,6 +54,7 @@ excluded cognition-engine/Cargo.toml: package manifest
 excluded cognition-engine/README.md: documentation
 excluded core/src/memory/admission.rs: text checks on what may enter memory
 excluded core/src/memory/admission/answers.rs: text checks on what may enter memory
+excluded core/src/memory/admission/senses.rs: text checks on what may enter memory
 excluded core/src/memory/briefing.rs: assembles the stored system prompt
 excluded core/src/memory/corrections.rs: the person's corrections, stored as records
 excluded core/src/memory/forget.rs: forgetting and its access checks
