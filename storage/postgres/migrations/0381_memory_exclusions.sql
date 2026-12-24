@@ -394,7 +394,7 @@ CREATE FUNCTION memory.stated_word(sentence text, named text[]) RETURNS text
             || '([a-zß-öø-ÿ][a-zß-öø-ÿ''‘’\u2010\u2011-]+)(?![0-9A-Za-zÀ-ÖØ-öø-ÿ_@/&]|[.:][0-9A-Za-z/])(\s+\S)?', 'g') WITH ORDINALITY AS m(w, n)
         -- "is changed to", "is getting old": more follows and tells what the word is about.
         WHERE NOT (w[1] ~ '(?:ed|ing)$' AND w[2] IS NOT NULL) AND w[1] <> ALL (
-            '{now,still,just,actually,simply,currently,always,changed,moved,set,a,an,the,my,our,your,his,her,their,its,this,that,these,those,it,he,she,they,we,you,i,me,us,them,who,what,where,when,why,how,which,there,here
+            '{mine,yours,now,still,just,actually,simply,currently,always,changed,moved,set,a,an,the,my,our,your,his,her,their,its,this,that,these,those,it,he,she,they,we,you,i,me,us,them,who,what,where,when,why,how,which,there,here
             ,in,on,at,by,for,from,with,without,of,to,as,into,near,under,over,above,below,behind,between,inside,outside,before,after,until,since,about,around,up,down,off,out
             ,not,no,yes,never,also,so,too,very,really,quite,only,even,again,already,almost,maybe,probably,please,then,than,if,or,and,but,because
             ,be,been,being,do,does,did,have,has,had,can,could,will,would,shall,should,may,might,must
@@ -449,6 +449,19 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
             AND t[1] !~* '^(?:[a-z](?:[./][a-z])+|[a-z]{1,2}(?:/[a-z]{1,2})+|ph[.]d|and/or|s?he/s?he|his/hers?|hers?/his|him/her|yes/no)$'
             -- "email/phone" repeats the scope.
             AND NOT (t[1] !~ '[.@_]' AND memory.fold(t[1]) ~ ANY (named))
+        UNION ALL
+        -- A Korean plate, 12가2031, whatever year or time its digits look like, but no "10시30분", and a code written in groups,
+        -- DE89 3704 0044 or QZ 4471, which another text may write closed. "KX 2031" may be a year.
+        SELECT 'wide', t[1]
+        FROM said, dated, unnest(ARRAY[
+            '(?<![0-9])([0-9]{1,4}[가-힣]{1,2}[0-9]+|[0-9]{2,3}[가-힣]{1,2} [0-9]{4})(?![0-9])',
+            '(?<![0-9A-Za-z])([0-9A-Z]{0,7}[0-9][0-9A-Z]{0,7}(?: [0-9A-Z]{1,5})* [0-9A-Z]{0,7}[0-9][0-9A-Z]{0,7})(?![0-9A-Za-z])',
+            '(?<![0-9A-Za-z])([A-Z]{2,5}(?: [0-9A-Z]{1,5})* [0-9A-Z]{0,7}[0-9][0-9A-Z]{0,7})(?![0-9A-Za-z])',
+            '(?<![0-9A-Za-z])([A-Za-z]{2}[0-9]{2}(?: [A-Za-z]{4})?(?: [0-9]{4}){2,}(?: [0-9]{1,3})?)(?![0-9A-Za-z])']) AS p,
+            regexp_matches(s, p, 'g') AS t
+        WHERE t[1] ~ '[A-Za-z가-힣]' AND t[1] !~ '^[0-9]+(?:년|월|일|시|분|초|시간|개월|주년|주일|박|명|개|원|천|만|억|천원|만원|살|세|대|장|권|쪽|번|회|차|동|층) ?[0-9]'
+            AND t[1] !~* '^(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|am|pm) [0-9]{1,4}$'
+            AND regexp_replace(t[1], '\y[A-Z]+ ', '', 'g') !~ whole
         UNION ALL
         SELECT 'turn', f
         FROM said, dated, LATERAL (SELECT s, 1 WHERE s !~ '[.!?？！。\n]'

@@ -808,6 +808,11 @@ mod tests {
             ("Dana O’Brien", "ask Dana O'Brien", true),
             ("Mary-Jane", "ask Mary\u{2010}Jane", true),
             ("Dana Reed", "ask Dana\u{a0}Reed", true),
+            // A code in groups and the same one closed.
+            ("DE89 3704 0044 0532", "to DE89370400440532", true),
+            ("DE89370400440532", "to DE89 3704 0044 0532", true),
+            ("12가2031", "주차 12가 2031", true),
+            ("12가2031", "12가20310", false),
             // An address and a joined name count in any case.
             ("dana@example.org", "mail Dana@Example.org.", true),
             ("dana_reed", "Dana_Reed signed in", true),
