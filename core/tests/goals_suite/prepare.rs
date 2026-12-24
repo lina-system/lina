@@ -244,8 +244,9 @@ async fn a_repeated_request_and_an_interrupted_run_keep_one_item_one_task_and_on
 
     let lost = desk.start(task).await;
     ex! { &desk.s, "UPDATE goals.runs SET lease_until = now() - interval '2 hours' WHERE run_id = $1", lost.run.0 };
-    ok! { sh! { &desk.s, |tx| goals::run_lost(tx, lost.run).await } };
-    let run = desk.claim().await;
+    // The node still polls, so its next poll gives the lapsed run up and takes the replacement.
+    let run = sh! { &desk.s, |tx| goals::run_take(tx, desk.node, &["codex".to_owned()], &[], LEASE, LEASE).await }
+        .expect("the lost run is queued again");
     eq! { run.task, task, "the work goes on under the same task" };
     ne! { run.run, lost.run };
     desk.receive(ask()).await;
