@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use lina_core::application::inner_deriver::AppraisalConfig;
+use lina_core::application::inner_events;
 use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::memory::reads::{self, InnerNote};
 use lina_core::world::bonds::{
@@ -575,6 +577,50 @@ async fn turn_requests(m: &Magpie, count: usize) -> Vec<Request> {
         (sent.len() >= count).then_some(sent)
     })
     .await
+}
+
+/// The server stores a reply, the appraisal reads that turn from the store, and the server's next request carries what it
+/// left. The server does not start the appraisal itself yet (lina#2185), so the test runs the pass between the turns.
+#[tokio::test]
+async fn what_the_appraisal_reads_from_a_stored_turn_reaches_the_servers_next_request() {
+    let db = alpha_db("talk_reads_appraised_turn");
+    let live = FEELING_LIVE.replace(
+        r#"{"judge": "#,
+        r#"{"appraisal": {"model": "test-appraisal", "reasoning_effort": "low"}, "judge": "#,
+    );
+    assert_ne!(live, FEELING_LIVE);
+    db_batch(&db, &live).await;
+    let m = live_model(rs! { says("I see."), says("All right.") });
+    let core = Core::start(&db, &m);
+    done(&say(&core, "That plan was careless.").await);
+
+    let read = json!({
+        "kind": "rough_words", "about": "a sentinelmood remark", "expected": "calm feedback",
+        "felt": "quietly sentinelfelt", "plain_unsaid": "I sentinelunsaid it", "held": "a sentinelheld evening",
+    });
+    let appraiser = Magpie::start(rs! { says(&read.to_string()) });
+    let gateway = lina_core::model::Magpie::new(&appraiser.base_url(), "synthetic").unwrap();
+    let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    inner_events::pass(
+        &app_store,
+        &gateway,
+        &alpha,
+        system_clock()(),
+        AppraisalConfig::default(),
+    )
+    .await
+    .unwrap();
+    let asked = appraiser.requests();
+    assert_eq!(asked.len(), 1);
+    let given: Value = serde_json::from_str(&last_said(&asked[0])).unwrap();
+    has! { vs(&given["event"], "text"); "That plan was careless." };
+    assert_eq!(given["event"]["reply"], "I see.");
+
+    done(&say(&core, "What is next?").await);
+    let sent = turn_requests(&m, 2).await;
+    lacks(sys(&sent[0]), &PRIVATE);
+    has! { sys(&sent[1]); "Current feeling is strongly hurt.", "sentinelmood", "sentinelfelt", "sentinelheld" };
 }
 
 /// A decision about money is the one request of that kind the code tells apart: a judgement card, and the turn its
