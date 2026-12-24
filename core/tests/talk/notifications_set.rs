@@ -108,10 +108,11 @@ async fn switch_in_app(core: &Core, enabled: bool) {
     assert_eq!(written.status(), 200, "{}", written.text().await.unwrap());
 }
 
-/// Queues `draft` at `path` behind a turn that waits for `release`, runs `meanwhile`, edits the draft into [`OFF`] and
-/// lets both turns end.
+/// Queues the owner's `draft` at `path` behind a turn that waits for `release`, runs `meanwhile`, edits the draft into
+/// [`OFF`] from the device at `editor` and lets both turns end.
 async fn edited_into_the_order(
     core: &Core,
+    editor: &str,
     path: &str,
     mut draft: Value,
     release: std::sync::mpsc::Sender<()>,
@@ -122,21 +123,24 @@ async fn edited_into_the_order(
     read(&mut running, &mut body, Some("event: assistant.delta")).await;
 
     draft["after_this"] = json!(true);
-    let post = |url: String, body: Value| {
+    let post = |address: &str, url: String, body: Value| {
         client()
             .post(url)
             .header("x-lina-token", TOKEN)
-            .header("x-forwarded-for", OWNER_ADDRESS)
+            .header("x-forwarded-for", address)
             .json(&body)
             .send()
     };
-    let mut queued = post(format!("{}{path}", api(core)), draft).await.unwrap();
+    let mut queued = post(OWNER_ADDRESS, format!("{}{path}", api(core)), draft)
+        .await
+        .unwrap();
     assert_eq!(queued.status(), 200);
     let mut queued_body = String::new();
     read(&mut queued, &mut queued_body, Some("event: talk.started")).await;
     let message = vs(&frames(&queued_body)[0].data, "message_id").to_owned();
     let edit = |op: &str, body: Value| {
         post(
+            editor,
             format!("{}/alpha/talk/messages/{message}/edit/{op}", core.agents),
             body,
         )
@@ -488,13 +492,33 @@ async fn an_order_that_answers_something_changes_nothing_even_once_edited() {
         (talk, draft("retry_of", json!(first))),
     ];
     for ((path, draft), release) in drafts.into_iter().zip(releases) {
-        edited_into_the_order(&core, &path, draft, release, async {}).await;
+        edited_into_the_order(&core, OWNER_ADDRESS, &path, draft, release, async {}).await;
     }
 
     for id in ["reply", "edited_reply", "edited_card_reply", "edited_retry"] {
         let answer = told(&m, id);
         assert!(answer["error"].is_string(), "{id}: {answer}");
     }
+    assert_eq!(switch(&db, &core).await, (Value::Null, 0, 0));
+}
+
+#[tokio::test]
+async fn an_owners_message_edited_into_an_order_on_another_device_changes_nothing() {
+    let name = "notifications_edited_elsewhere";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut replies = vec![Reply::Gated(vec!["One ".into(), "moment.".into()], gate)];
+    replies.extend(calls_it("edited_elsewhere", false));
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+
+    let draft = typed("What time is it?");
+    let talk = "/agents/alpha/talk";
+    edited_into_the_order(&core, OTHER_ADDRESS, talk, draft, release, async {}).await;
+
+    let answer = told(&m, "edited_elsewhere");
+    assert!(answer["error"].is_string(), "{answer}");
     assert_eq!(switch(&db, &core).await, (Value::Null, 0, 0));
 }
 
@@ -542,7 +566,8 @@ async fn an_order_does_not_undo_a_change_made_after_it() {
         switch_in_app(&core, true).await;
     };
     let draft = typed("What time is it?");
-    edited_into_the_order(&core, "/agents/alpha/talk", draft, release_turn, meanwhile).await;
+    let talk = "/agents/alpha/talk";
+    edited_into_the_order(&core, OWNER_ADDRESS, talk, draft, release_turn, meanwhile).await;
     assert_eq!(
         told(&m, "edited_later"),
         json!({"enabled": false, "changed": true})
