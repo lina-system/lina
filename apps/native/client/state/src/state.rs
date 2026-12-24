@@ -229,24 +229,38 @@ impl ClientState {
         let last = &mut self.last_read;
         let mut begin = |freshness: &mut Freshness, request: ReadRequest| {
             let id = ReadId(last.wrapping_add(1));
-            if freshness.begin(id) {
+            let begun = freshness.begin(id);
+            if begun {
                 *last = id.0;
                 reads.push(Read { id, request });
             }
+            begun
         };
         begin(&mut self.agents.freshness, ReadRequest::Agents);
         begin(&mut self.items.freshness, ReadRequest::Items);
         if let Some(open) = &mut self.conversation {
             let conversation = open.key().clone();
-            let before = open.next_before().cloned();
-            begin(
-                &mut open.latest,
-                ReadRequest::Talk {
-                    conversation: conversation.clone(),
-                    before: None,
-                },
-            );
-            begin(&mut open.older, ReadRequest::Talk { conversation, before });
+            let latest = ReadRequest::Talk {
+                conversation: conversation.clone(),
+                before: None,
+                limit: open.latest_limit(),
+            };
+            if begin(&mut open.latest, latest) && open.older.is_reading() {
+                // It may bring what the newest page no longer has. It is asked for again after that page.
+                open.older = Freshness::due();
+            }
+            if !open.latest.is_reading() {
+                let before = open.next_before().cloned();
+                let limit = Conversation::older_limit();
+                begin(
+                    &mut open.older,
+                    ReadRequest::Talk {
+                        conversation,
+                        before,
+                        limit,
+                    },
+                );
+            }
         }
         reads
     }

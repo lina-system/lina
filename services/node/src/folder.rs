@@ -1700,7 +1700,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::test_support::{TempDir, git as git_at, git_init, handed, script, write};
+    use crate::test_support::{TempDir, git as git_at, git_init, handed, opens, script, write};
 
     fn write_after(work: &Path, files: &[AfterFile], checkout: Option<&Path>, log: &File) -> io::Result<()> {
         super::write_after(&Dir::open(work, "")?, files, checkout, log)
@@ -2632,7 +2632,7 @@ exec "$REAL_GIT" "$@"
         fs::remove_file(first.root.join(LOG)).unwrap();
         assert!(Folder::try_open(temp.path(), task).unwrap().is_err(), "two runs of a task work in one folder");
         drop(first);
-        assert!(Folder::try_open(temp.path(), task).unwrap().is_ok());
+        assert!(opens(temp.path(), task), "the task stays locked after its run");
     }
 
     #[test]
@@ -2761,7 +2761,7 @@ exec "$REAL_GIT" "$@"
         disk::sweep(root, 0, 0, true).unwrap();
         assert!(made.exists(), "the sweep removed the folder the copy still writes");
         drop(held);
-        assert!(Folder::try_open(root, task).unwrap().is_ok(), "the task stays locked after the copy");
+        assert!(opens(root, task), "the task stays locked after the copy");
     }
 
     #[test]
@@ -2804,7 +2804,7 @@ exec "$REAL_GIT" "$@"
         drop(go);
         runtime.block_on(async { tokio::task::spawn_blocking(|| ()).await.unwrap() });
         assert!(work.join(".git").is_dir(), "the copy was not made");
-        assert!(Folder::try_open(&node, task).unwrap().is_ok(), "the task stays locked after the copy");
+        assert!(opens(&node, task), "the task stays locked after the copy");
     }
 
     #[tokio::test]

@@ -118,6 +118,11 @@ impl Freshness {
         matches!(self.phase, Phase::Reading { .. })
     }
 
+    /// Whether a read is due or under way.
+    pub(crate) fn is_wanted(&self) -> bool {
+        matches!(self.phase, Phase::Due | Phase::Reading { .. })
+    }
+
     pub(crate) fn status(&self, has_data: bool) -> LoadStatus {
         match self.phase {
             Phase::Failed(failure) => LoadStatus::Failed(failure),
