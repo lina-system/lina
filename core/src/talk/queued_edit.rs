@@ -3,9 +3,9 @@
 //! A hold pauses dispatch of the queued turn in the database (`talk.queued_edits`)
 //! until the owner saves a replacement or cancels using the matching `edit_id`.
 //! `hold`, `save`, `cancel`, and `talk::begin` serialize in `edit_id` -> `talk.turns` (ascending `seq`)
-//! -> `talk.messages` -> `events::LOCK` order. `save` and the start of a goal turn keep forgets out first
-//! (`forget::hold_off`). A `save` of a message with a pasted or forwarded part takes `forget::LOCK` before all of them,
-//! and the graph lock after `events::LOCK` if it deletes that part.
+//! -> `talk.messages` -> `events::LOCK` order. The start of a goal turn and a `save` in a goal conversation
+//! keep forgets out first (`forget::hold_off`). A `save` of a message with a pasted or forwarded part takes
+//! `forget::LOCK` before all of them, and the graph lock after `events::LOCK` if it deletes that part.
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -65,6 +65,11 @@ const HAS_OUTSIDE: &str = "SELECT EXISTS (
          SELECT FROM talk.messages AS m JOIN talk.messages AS o USING (turn_id)
          WHERE m.agent_id = $1 AND m.uid = $2 AND o.speaker = 'outside' AND o.message_id > m.message_id
            AND o.native ?| array['forwarded', 'pasted']
+     )";
+const IN_GOAL: &str = "SELECT EXISTS (
+         SELECT FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id)
+             JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+         WHERE m.agent_id = $1 AND m.uid = $2 AND c.kind = 'goal'
      )";
 const UPDATE_OUTSIDE: &str = "UPDATE talk.messages
      SET content = $2,
@@ -470,9 +475,16 @@ pub(crate) async fn save(
                 {
                     tx.execute(forget::LOCK, &[]).await?;
                 }
+                // Only a goal conversation has digests to render again. A turn never changes its conversation.
+                if tx
+                    .query_one(IN_GOAL, &[&agent.as_str(), &message_uid])
+                    .await?
+                    .get::<_, bool>(0)
+                {
+                    forget::hold_off(tx).await?;
+                }
                 let timezone: String = agent_row.get("timezone");
                 let context_window: i32 = agent_row.get("context_window");
-                forget::hold_off(tx).await?;
                 let Some(edit) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? else {
                     return Ok(Err(SaveAttempt::Done(
                         missing_edit_error(tx, agent, message_uid).await?,
