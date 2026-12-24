@@ -3,7 +3,7 @@
 use std::time::SystemTime;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
@@ -325,12 +325,23 @@ impl EndedBy {
     }
 }
 
+/// Stores what the card asks for. Every approval has a `revision`, the one an answer names to show it was made on this
+/// content: the given one, else the digest of its data, else a hash of the whole request.
 pub async fn todo_approval(
     tx: &Transaction<'_>,
     todo: TodoId,
     approval: &Value,
 ) -> Result<(), StoreError> {
-    exec(tx, APPROVAL, &[&todo.0, approval]).await?;
+    let mut approval = approval.clone();
+    if approval["revision"].as_str().is_none_or(str::is_empty) {
+        let digest = approval.pointer("/data/digest").and_then(Value::as_str);
+        let revision = digest.map_or_else(
+            || crate::permissions::ask::todo::content_version("approval", &approval),
+            str::to_owned,
+        );
+        approval["revision"] = json!(revision);
+    }
+    exec(tx, APPROVAL, &[&todo.0, &approval]).await?;
     outgoing::mark_todo_approval(tx, todo.0).await?;
     Ok(())
 }

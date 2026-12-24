@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::goals;
 use crate::permissions::ask::grant::{self, Spent};
 use crate::permissions::ask::todo::{self, Todo, content_version};
-use crate::permissions::ask::{Question, act_key};
+use crate::permissions::ask::{Question, act_key, grant};
 use crate::permissions::decision::{self, Allowed, CallRef, Refusal};
 use crate::permissions::floor;
 use crate::permissions::keep::{
@@ -38,6 +38,7 @@ use crate::permissions::keep::{
 };
 use crate::permissions::policy::{self, AllowRule, BlockRule, Roots, Rule, command, write};
 use crate::permissions::redact;
+use crate::settings;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::talk::kinds;
 use crate::talk::lines::{self, Derived};
@@ -1470,7 +1471,21 @@ impl Host<'_> {
                 .collect(),
         };
         self.scoped(async |tx| {
-            for (key, what) in std::iter::once(&exact).chain(&acts) {
+            // A yes to a question carries no passkey, so one given before the check was on lets no act run (lina#84). It
+            // is taken back here, or it would count again once the check is off, whatever the act's own card said.
+            let acts: &[(String, String)] = if settings::passkey_approvals(tx).await? {
+                if !acts.is_empty() {
+                    // Before the row, as every writer does: the act's card takes this lock next.
+                    tx.execute(crate::events::LOCK, &[]).await?;
+                }
+                for (key, _) in &acts {
+                    grant::revoke_act(tx, self.conversation, key).await?;
+                }
+                &[]
+            } else {
+                &acts
+            };
+            for (key, what) in std::iter::once(&exact).chain(acts) {
                 tx.batch_execute("SAVEPOINT stage_approved").await?;
                 if let Some(spent) =
                     crate::talk::approval::take_with_answer(tx, self.conversation, key, what, None)

@@ -122,9 +122,10 @@ const POINT_GOAL: &str = "UPDATE talk.messages
                         WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
                         ORDER BY message_id DESC LIMIT 1)";
 
+/// What the owner typed. The words of a card's answer quote the agent's question, so they are not the owner's own.
 const OWNER_DEVICE_PARTS: &str = "SELECT native->'input'->'parts' FROM talk.messages
     WHERE uid=$1 AND turn_id=$2 AND conversation_id=$3 AND speaker='owner'
-    AND native->'owner_device'='true'::jsonb";
+    AND native->'owner_device'='true'::jsonb AND NOT native ? 'answers'";
 
 const OPEN_MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         coalesce(grade, 'external'), substr(coalesce(content, ''), $2 + 1, $3) AS text,

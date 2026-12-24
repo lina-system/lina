@@ -292,7 +292,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. Only an owner device can answer one: any other caller gets 403 `not_owner_device`. */
+        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. Only an owner device can answer one: any other caller gets 403 `not_owner_device`. While the setting `approvals.passkey` is on, an answer to an approval card other than `reject` also needs `passkey`, which signed a challenge issued for this item with purpose approve: without it the answer is 403 `passkey_required`, and with one that does not hold 403 `passkey_invalid`. A core started without `--passkey-origin` answers 409 `no_passkey_origin`. The card stays open. While the setting is off, `passkey` is ignored. */
         post: operations["answerItem"];
         delete?: never;
         options?: never;
@@ -905,6 +905,7 @@ export interface components {
             /** Format: int64 */
             decision_id?: number;
             option: string;
+            passkey?: components["schemas"]["PasskeyAssertion"];
             revision?: string;
             target?: string;
         } | {
@@ -1474,6 +1475,13 @@ export interface components {
             start_command: string | null;
             unconfirmed: string | null;
         } | null;
+        /** @description What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature. */
+        PasskeyAssertion: {
+            authenticator_data: string;
+            client_data: string;
+            credential_id: string;
+            signature: string;
+        };
         Prepared: {
             at: number;
             by: string;

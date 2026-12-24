@@ -160,6 +160,7 @@ const INTAKE: Object = obj!(true, [], [
     "model" => Shape::Filled,
     "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),
 ]);
+const APPROVALS: Object = obj!(true, [], ["passkey" => Shape::Bool]);
 const CACHE_BREAK_ALERT: Object = obj!(true, [], [
     "enabled" => Shape::Bool, "threshold_micro_usd" => Shape::Whole(Some(0)),
 ]);
@@ -188,6 +189,7 @@ const KITS: Object = obj!(true, [], [
 ]);
 const SETTINGS: Object = obj!(true, [], [
     "model_uses" => Shape::Fields(&MODEL_USES),
+    "approvals" => Shape::Fields(&APPROVALS),
     "cache_break_alert" => Shape::Fields(&CACHE_BREAK_ALERT),
     "channels" => Shape::Names(&Shape::Bool, None),
     "channel_readers" => Shape::Fields(&CHANNEL_READERS),

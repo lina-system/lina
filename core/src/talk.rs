@@ -1877,7 +1877,8 @@ impl TestServices {
     }
 }
 
-/// Whether the owner sent a message targeting `goal` at or after `since` that belongs to or was delivered to `turn`.
+/// Whether the owner sent a message from an owner device targeting `goal` at or after `since` that belongs to or was
+/// delivered to `turn`.
 pub(crate) async fn owner_spoke_for_goal_turn(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -1891,6 +1892,7 @@ pub(crate) async fn owner_spoke_for_goal_turn(
             WHERE m.agent_id = $1
               AND m.role = 'user'
               AND m.speaker = 'owner'
+              AND m.native -> 'owner_device' = 'true'::jsonb
               AND m.ts >= $5
               AND (m.turn_id = $4::uuid OR m.native ->> 'told' = $4::text)
               AND (m.conversation_id = $3::text OR m.native #>> '{ref,id}' = $2::text)

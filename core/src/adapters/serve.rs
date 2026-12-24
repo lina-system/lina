@@ -22,6 +22,7 @@ mod node;
 mod notebook;
 mod oauth;
 mod outgoing;
+mod passkeys;
 mod preview;
 mod push;
 mod queued_edit;
@@ -393,6 +394,7 @@ pub async fn serve_with_routine_clock(
         .merge(notebook::routes())
         .merge(oauth::routes())
         .merge(outgoing::routes())
+        .merge(passkeys::routes())
         .merge(preview::routes())
         .merge(push::routes())
         .merge(queued_edit::routes())
