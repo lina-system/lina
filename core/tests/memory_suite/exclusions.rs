@@ -4655,7 +4655,6 @@ async fn texts_that_overlap_touch_or_hold_each_other_leave_nothing() {
     eq!(now, "[not kept] [not kept]");
 }
 
-/// The end of the turn lets the next one begin and the exclusion go on at the same moment. Both note the values for it.
 /// Both rules of `memory.add_line` hold in one store: what was replaced, ended or forgotten does not come back from the
 /// message that first said it, and no line states an excluded detail.
 #[tokio::test]
@@ -4728,6 +4727,7 @@ async fn an_old_message_brings_no_closed_line_back_and_no_excluded_detail_in() {
     t.end(turn, "complete").await;
 }
 
+/// The end of the turn lets the next one begin and the exclusion go on at the same moment. Both note the values for it.
 #[tokio::test]
 async fn an_exclusion_and_the_opening_of_the_next_turn_both_finish() {
     let b = Beside::new("exclusion_beside_next").await;

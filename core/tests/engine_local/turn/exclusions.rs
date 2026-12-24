@@ -845,6 +845,41 @@ async fn a_stop_and_a_forget_of_the_message_it_cancels_both_finish() {
     assert_eq!(stopped, 204);
 }
 
+/// A stop of the whole agent keeps forgets out twice, once for the message it cancels and once for the turns still queued.
+/// Two such stops may not each hold what the other waits for.
+#[tokio::test]
+async fn two_stops_that_cancel_a_waiting_message_both_finish() {
+    let c = TurnCtx::new("exclusion_two_stops").await;
+    c.stand_in.next(&[answer_frame("t1", Some(2), "Hello.")]);
+    c.post("Hello.").await;
+    let holder = owner_client(&c.database).await;
+    awaits_reset(&holder).await;
+    holder
+        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock_shared(hashtextextended('talk.forget_quoted_results', 0))")
+        .await
+        .unwrap();
+    let stop_agent = async || {
+        let stop = client()
+            .post(format!("{}/alpha/talk/stop", c.core.agents))
+            .header("x-lina-token", TOKEN)
+            .send();
+        stop.await.unwrap().status().as_u16()
+    };
+    let release = async {
+        wait_until("the two stops never met", async || {
+            let sql = "SELECT count(*) FROM pg_stat_activity
+                WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0";
+            (c.scalar::<i64>(sql, &[]).await == 2).then_some(())
+        })
+        .await;
+        holder.batch_execute("COMMIT").await.unwrap();
+    };
+    let (one, two, ()) = tokio::join!(stop_agent(), stop_agent(), release);
+    assert_eq!((one, two), (204, 204));
+    let sql = "SELECT count(*) FROM talk.messages WHERE native ? 'reset_stopped'";
+    assert_eq!(c.scalar::<i64>(sql, &[]).await, 1);
+}
+
 /// A queued message held for an edit is stopped before its turn begins. Neither saw the exclusion stored beside it.
 #[tokio::test]
 async fn a_held_message_stored_beside_an_exclusion_loses_the_value_when_it_is_stopped() {
