@@ -3000,6 +3000,75 @@ async fn forgetting_notebook_source_scrubs_review_payload_when_queue_evidence_su
     assert!(finding.is_none());
 }
 
+/// The forget starts after an owner's edit has copied the words into a new version and before that is committed. It
+/// waits, and neither version keeps them (lina#2505).
+#[tokio::test]
+async fn a_forget_waits_for_an_owner_edit_that_is_saving_a_finding() {
+    let db = db_init("learn_edit_saving", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv = open_conv(&o, "alpha", "app").await;
+    let (_, _, sp_a, _) =
+        seed_source_span(&o, &s, "alpha", conv, "es-a", "Live source one.", 0, 16).await;
+    let (_, _, sp_b, _) =
+        seed_source_span(&o, &s, "alpha", conv, "es-b", "Live source two.", 0, 16).await;
+    let person = Some("person:owner");
+    let said = "The garage code is TB99871 now.";
+    crate::forget::insert_turn_msg(&o, conv, "alpha", "complete", "alpha:code", person, said).await;
+    let order = "Forget msg:alpha:code.";
+    let (turn, ..) =
+        crate::forget::insert_turn_msg(&o, conv, "alpha", "running", "alpha:order", person, order)
+            .await;
+    let passages = json!([
+        {"id":"summary","field":"summary","text":"Close the garage.","by":"review","span_ids":[sp_a, sp_b]},
+        {"id":"step:1","field":"step","text":"Open it with TB99871.","by":"review","span_ids":[sp_a, sp_b]},
+        {"id":"step:2","field":"step","text":"Hang the key up.","by":"review","span_ids":[sp_a, sp_b]},
+    ]);
+    let finding: Uuid = sc! { &s, "alpha", |tx| {
+        Ok(tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('garage', NULL, 'Garage', $1, NULL)",
+            &[&passages],
+        ).await?.get(0))
+    }};
+
+    let (copied, edited) = tokio::sync::oneshot::channel();
+    let edit = async {
+        sc! { &s, "alpha", |tx| {
+            let outcome =
+                findings::edit_passage(tx, finding, 1, "summary", "summary", "Lock the garage.").await?;
+            copied.send(()).unwrap();
+            // Without the lock the forget is done first, and the edit brings the words back.
+            crate::turn_extraction::wait_for(
+                &o,
+                "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database AS d ON d.oid = database
+                                WHERE d.datname = current_database() AND locktype = 'advisory' AND NOT granted)
+                    OR EXISTS (SELECT FROM talk.messages WHERE uid = 'alpha:code' AND forgotten_at IS NOT NULL)",
+            )
+            .await;
+            Ok(outcome)
+        }}
+    };
+    let target = [TargetRef::Message("alpha:code".into())];
+    let forget = async {
+        edited.await.unwrap();
+        forget::run(&s, None, &agent, turn, &target, Scope::Item)
+            .await
+            .unwrap();
+    };
+    let (outcome, ()) = tokio::join!(edit, forget);
+    eq!(outcome, EditOutcome::Edited { version: 2 });
+    eq!(cnt!(o, "memory.findings WHERE status = 'active'"), 1);
+    eq!(cnt!(o, "memory.finding_versions"), 2);
+    eq!(
+        cnt!(
+            o,
+            "memory.finding_versions AS v WHERE to_jsonb(v)::text LIKE '%TB99871%'"
+        ),
+        0
+    );
+}
+
 #[tokio::test]
 async fn inherited_title_is_scrubbed_across_owner_edits_reverts_and_restores() {
     let db = db_init("learn_inherited_title", &["alpha"]);
