@@ -1,9 +1,14 @@
 use super::*;
 use chrono::{DateTime, TimeDelta, Utc};
+use lina_core::goals::{self, GoalId};
+use lina_core::intake::{self, IntakeConfig, IntakeRequest, Source};
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::scheduler::{RoutineChange, cron};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::Barrier;
+use uuid::Uuid;
 
 const GROUP: usize = 10;
 const RECALL_RECORDS: usize = 6;
@@ -482,4 +487,272 @@ async fn one_conversation_serializes_and_cancel_or_failed_start_return_places() 
     verify_tool_result_for(&dir, "plot0003");
     verify_turn_row(&store, "alpha", "complete", true).await;
     counts(&core, 0, 0).await;
+}
+
+/// What the start of a turn meets.
+type Other = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+
+async fn open_goal(db: &Database, owner: &Client, title: &str) -> (GoalId, Uuid) {
+    let conversation: Uuid = scalar(
+        owner,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.') RETURNING conversation_id",
+        &[],
+    )
+    .await;
+    let goal = Store::connect(&db.app_dsn(), 1)
+        .await
+        .unwrap()
+        .shared(async |tx| {
+            let agent = AgentId::new("alpha");
+            goals::goal_open(tx, &agent, conversation, title, "Five vendors.", None, None).await
+        })
+        .await
+        .unwrap();
+    (goal, conversation)
+}
+
+/// alpha's open goal with a finished turn, and alpha's chat with a running turn whose message asks to forget the
+/// goal's message. Gives the goal, its conversation and the two turns.
+pub(super) async fn goal_and_chat(db: &Database, owner: &Client) -> (Uuid, Uuid, Uuid, Uuid) {
+    alpha(db);
+    let (goal, conversation) = open_goal(db, owner, "Find chair vendors").await;
+    owner
+        .batch_execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                VALUES (gen_random_uuid(), 'alpha', 'app', 'You are alpha.');
+             INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort)
+                SELECT gen_random_uuid(), conversation_id, agent_id,
+                    CASE kind WHEN 'app' THEN 'running' ELSE 'complete' END, 'test-model', 'medium'
+                FROM talk.conversations;
+             INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+                SELECT 'alpha:' || state, 'agent', agent_id, turn_id, 'user', 'owner', 'person:owner', 'agent', said, md5(said), now()
+                FROM talk.turns, LATERAL (SELECT CASE state WHEN 'running' THEN 'Delete msg:alpha:complete from memory.'
+                    ELSE 'I like green tea.' END AS said) AS s;",
+        )
+        .await
+        .unwrap();
+    let turn = "SELECT turn_id FROM talk.turns WHERE state = $1";
+    let finished = scalar(owner, turn, &[&"complete"]).await;
+    let asking = scalar(owner, turn, &[&"running"]).await;
+    (goal.0, conversation, finished, asking)
+}
+
+/// The owner's message `text` as intake takes it, and the session it runs on.
+pub(super) async fn owner_message(
+    db: &Database,
+    text: String,
+) -> (
+    i32,
+    impl Future<Output = Result<(), String>> + Send + 'static,
+) {
+    let (store, pid) = one_session(db).await;
+    let request = IntakeRequest {
+        request_key: Uuid::new_v4().to_string(),
+        agent: "alpha".into(),
+        source: Source::Owner,
+        sender: "owner".into(),
+        text,
+        outside: None,
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+    let received = async move {
+        intake::receive(&store, &request, &IntakeConfig::default())
+            .await
+            .map(drop)
+            .map_err(|error| format!("{error:?}"))
+    };
+    (pid, received)
+}
+
+/// How many turns of `conversation` the owner's message `text` queued.
+pub(super) async fn queued(owner: &Client, conversation: Uuid, text: &str) -> i64 {
+    let sql = "SELECT count(*) FROM talk.turns JOIN talk.messages USING (turn_id)
+        WHERE talk.turns.conversation_id = $1 AND state = 'queued' AND speaker = 'owner' AND strpos(content, $2) > 0";
+    scalar(owner, sql, &[&conversation, &text]).await
+}
+
+/// alpha forgets the goal's message for the chat's running turn, and the session it runs on.
+async fn forgetting(
+    db: &Database,
+    asking: Uuid,
+) -> (
+    i32,
+    impl Future<Output = Result<Vec<String>, String>> + Send + 'static,
+) {
+    let (store, pid) = one_session(db).await;
+    let forgotten = async move {
+        let said = [TargetRef::Message("alpha:complete".into())];
+        forget::run(
+            &store,
+            None,
+            &AgentId::new("alpha"),
+            asking,
+            &said,
+            Scope::Item,
+        )
+        .await
+        .map(|out| out.forgotten)
+        .map_err(|error| format!("{error:?}"))
+    };
+    (pid, forgotten)
+}
+
+#[tokio::test]
+async fn a_message_to_a_goal_and_a_forgotten_message_of_it_both_go_through() {
+    for (name, message_first) in [("forget_second", true), ("forget_first", false)] {
+        let db = support::database(name);
+        let owner = owner_client(&db).await;
+        let (goal, conversation, finished, asking) = goal_and_chat(&db, &owner).await;
+        owner
+            .execute(
+                "WITH said AS (SELECT message_id, turn_id, seq FROM talk.messages JOIN talk.turns USING (turn_id) WHERE turn_id = $1),
+                    source AS (INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+                        SELECT 'alpha', turn_id, message_id, 'pasted_text', 'pasted', encode(sha256('tea'), 'hex'), 3, 'tea' FROM said)
+                 INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+                    SELECT 'alpha', $2, 0, seq, seq, 'The person likes green tea.' FROM said",
+                &[&finished, &conversation],
+            )
+            .await
+            .unwrap();
+
+        let text = format!("Please update goal:{goal} with the new draft");
+        let message = owner_message(&db, text.clone()).await;
+        let forget = forgetting(&db, asking).await;
+        let (message, forgotten) = if message_first {
+            meet(&owner, message, forget).await
+        } else {
+            let (forgotten, message) = meet(&owner, forget, message).await;
+            (message, forgotten)
+        };
+
+        assert_eq!(message, Ok(()), "{name}");
+        assert_eq!(
+            forgotten,
+            Ok(vec!["msg:alpha:complete".to_owned()]),
+            "{name}"
+        );
+        assert_eq!(queued(&owner, conversation, &text).await, 1, "{name}");
+        let left = "SELECT (SELECT count(*) FROM talk.messages WHERE uid = 'alpha:complete' AND (forgotten_at IS NULL OR content <> ''))
+            + (SELECT count(*) FROM memory.sources) + (SELECT count(*) FROM memory.summaries)";
+        assert_eq!(scalar::<i64>(&owner, left, &[]).await, 0, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_watching_agents_turn_starts_beside_a_message_and_a_goals_end() {
+    for (name, end, other_first) in [
+        ("watch_after_message", false, true),
+        ("watch_before_message", false, false),
+        ("watch_after_end", true, true),
+        ("watch_before_end", true, false),
+    ] {
+        let db = support::database(name);
+        let owner = owner_client(&db).await;
+        // The check for drift, which needs the events' lock, runs only when there is a goal to watch.
+        goal_and_chat(&db, &owner).await;
+        owner
+            .batch_execute("UPDATE talk.turns SET state = 'complete' WHERE state = 'running'")
+            .await
+            .unwrap();
+        db.lina_core(&["person", "set", "--watch-agent", "alpha"]);
+        owner
+            .batch_execute(
+                "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
+                 CREATE TRIGGER hold BEFORE UPDATE OF state ON talk.turns FOR EACH ROW
+                    WHEN (NEW.state = 'running') EXECUTE FUNCTION memory.hold();
+                 SELECT pg_advisory_lock(1089);",
+            )
+            .await
+            .unwrap();
+        let stand = StandIn::new("admission", name);
+        stand.every(&[answer_frame("a1", Some(1), "Done.")]);
+        let magpie = Magpie::start(vec![]);
+        let core = stand.core(&db, &magpie, &[]);
+        let answer = client()
+            .post(format!("{}/agents/alpha/talk", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .json(&json!({"parts": [{"type": "text", "text": "What is left to do?"}]}))
+            .send()
+            .await
+            .unwrap();
+        // An old prompt, so that the start of the turn writes the conversation.
+        owner
+            .batch_execute("UPDATE talk.conversations SET system_prompt = 'old'")
+            .await
+            .unwrap();
+        let chat: Uuid = scalar(
+            &owner,
+            "SELECT conversation_id FROM talk.conversations WHERE kind = 'app'",
+            &[],
+        )
+        .await;
+
+        let text = "I moved the meeting to Friday.";
+        let (pid, other): (i32, Other) = if end {
+            let (goal, _) = open_goal(&db, &owner, "Paint the shed").await;
+            let (store, pid) = one_session(&db).await;
+            let done = store
+                .shared(async |tx| goals::goal_done(tx, goal, None, &[], &[]).await)
+                .await;
+            assert!(done.unwrap(), "{name}");
+            let told = async move {
+                match goals::ends(&store, false).await.len() {
+                    1 => Ok(()),
+                    n => Err(format!("{n} ends told")),
+                }
+            };
+            (pid, Box::pin(told))
+        } else {
+            let (pid, message) = owner_message(&db, text.into()).await;
+            (pid, Box::pin(message))
+        };
+        // The turn's own session: it has written the turn when it waits.
+        let starting = async || {
+            wait_until("the turn's start never waited", async || {
+                let sql = format!(
+                    "SELECT EXISTS (SELECT FROM pg_locks WHERE granted AND mode = 'RowExclusiveLock'
+                        AND relation = 'talk.turns'::regclass AND pid IN ({EVENTS_WAITERS}))"
+                );
+                scalar::<bool>(&owner, &sql, &[]).await.then_some(())
+            })
+            .await;
+        };
+        let start = "SELECT pg_advisory_unlock(1089)";
+        owner
+            .batch_execute(&format!("BEGIN; {EVENTS_LOCK}"))
+            .await
+            .unwrap();
+        let other = if other_first {
+            let other = tokio::spawn(other);
+            waits_for_events(&owner, pid).await;
+            owner.batch_execute(start).await.unwrap();
+            starting().await;
+            other
+        } else {
+            owner.batch_execute(start).await.unwrap();
+            starting().await;
+            let other = tokio::spawn(other);
+            waits_for_events(&owner, pid).await;
+            other
+        };
+        owner.batch_execute("COMMIT").await.unwrap();
+
+        assert_eq!(other.await.unwrap(), Ok(()), "{name}");
+        let body = answer.text().await.unwrap();
+        assert!(has_event(&body, "run.completed"), "{name}: {body}");
+        let stored = if end {
+            let told = "SELECT count(*) FROM talk.turns JOIN talk.messages USING (turn_id)
+                WHERE talk.turns.conversation_id = $1 AND state = 'queued' AND native ? 'ended'";
+            scalar(&owner, told, &[&chat]).await
+        } else {
+            queued(&owner, chat, text).await
+        };
+        assert_eq!(stored, 1, "{name}");
+    }
 }

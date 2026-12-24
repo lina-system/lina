@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::permissions::redact::SECRET;
 use lina_core::store::{AgentId, Store};
 use lina_mock_magpie as magpie;
@@ -1371,4 +1372,102 @@ async fn saving_goal_edit_and_holding_later_turn_share_lock_order() {
         .unwrap();
     assert!(refreshed.contains("Updated A"), "{refreshed}");
     assert!(!refreshed.contains("Original A"), "{refreshed}");
+}
+
+#[tokio::test]
+async fn holding_and_forgetting_the_same_queued_message_share_lock_order() {
+    for (name, forget_first) in [("edit_forget_first", true), ("edit_hold_first", false)] {
+        let (db, store, _magpie, core) = setup(name).await;
+        let conv = seed_app_conversation(&store, "alpha").await;
+        let seed = async |state, text: String| {
+            seed_turn_message(&store, "alpha", conv, state, "user", &text, json!({})).await
+        };
+        let (_, _, queued) = seed("queued", "I like green tea.".into()).await;
+        let (asking, _, _) = seed("running", format!("Forget msg:{queued}")).await;
+
+        let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let blocked = async |what: &str, waiting: &str| {
+            let sql = format!(
+                "SELECT EXISTS (SELECT FROM pg_locks AS w WHERE NOT w.granted AND {waiting})"
+            );
+            timeout(Duration::from_secs(20), async {
+                while !owner.query_one(&sql, &[]).await.unwrap().get::<_, bool>(0) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{name}: {what} never waited"));
+        };
+        let one = Store::connect(&db.app_dsn(), 1).await.unwrap();
+        let pid: i32 = one
+            .shared(async |tx| Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0)))
+            .await
+            .unwrap();
+        let forget_waits = format!("w.pid = {pid}");
+        // Only a hold locks a row of talk.queued_edits. pg_stat_activity would stand still in the transaction that asks.
+        let hold_waits = "EXISTS (SELECT FROM pg_locks AS l WHERE l.pid = w.pid AND l.granted
+            AND l.mode = 'RowShareLock' AND l.relation = 'talk.queued_edits'::regclass
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+
+        let refs = [TargetRef::Message(queued.clone())];
+        let forget = async move {
+            forget::run(
+                &one,
+                None,
+                &AgentId::new("alpha"),
+                asking,
+                &refs,
+                Scope::Item,
+            )
+            .await
+        };
+        let hold = post_edit(&core, "alpha", &queued, "hold", json!({}));
+        tokio::pin!(hold);
+
+        // Both queue up behind the events' lock before either gets it.
+        owner
+            .batch_execute(
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))",
+            )
+            .await
+            .unwrap();
+        let (held, forgotten) = if forget_first {
+            let forget = tokio::spawn(forget);
+            blocked("the forget", &forget_waits).await;
+            tokio::select! {
+                early = &mut hold => panic!("{name}: the hold did not wait: {:?}", early.text().await),
+                () = blocked("the hold", hold_waits) => {}
+            }
+            owner.batch_execute("COMMIT").await.unwrap();
+            (hold.await, forget.await.unwrap())
+        } else {
+            tokio::select! {
+                early = &mut hold => panic!("{name}: the hold did not wait: {:?}", early.text().await),
+                () = blocked("the hold", hold_waits) => {}
+            }
+            let forget = tokio::spawn(forget);
+            blocked("the forget", &forget_waits).await;
+            owner.batch_execute("COMMIT").await.unwrap();
+            (hold.await, forget.await.unwrap())
+        };
+
+        assert_eq!(
+            forgotten
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+                .forgotten,
+            [format!("msg:{queued}")],
+            "{name}"
+        );
+        // A message that is already forgotten is no longer queued; that is the hold's own answer, not a failure.
+        let status = held.status();
+        let body = held.text().await.unwrap();
+        assert_eq!(
+            status,
+            if forget_first { 409 } else { 200 },
+            "{name}: {body}"
+        );
+    }
 }

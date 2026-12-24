@@ -2480,8 +2480,8 @@ async fn forget_during_presend_commit_serializes_with_held_tool_result() {
         )
         .await
     });
-    // Give alpha time either to commit immediately (bug on base) or block on the scrub lock (fixed).
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // The turn's end holds the scrub lock and has yet to take the events' lock: alpha waits for the first without the second.
+    wait_for_lock(2).await;
 
     locker
         .execute("SELECT pg_advisory_unlock($1)", &[&PAUSE_KEY])
@@ -2490,6 +2490,15 @@ async fn forget_during_presend_commit_serializes_with_held_tool_result() {
     beta_task.await.unwrap();
     let out = alpha_task.await.unwrap().expect("alpha forget failed");
     assert_eq!(out.forgotten, vec![format!("line:{gone_id}")]);
+    let ended: String = own
+        .query_one(
+            "SELECT state FROM talk.turns WHERE turn_id = $1",
+            &[&turn.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(ended, "complete", "the turn's end lost to the forget");
 
     let leaked_msgs: i64 = own
         .query_one(
