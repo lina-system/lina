@@ -25,7 +25,7 @@ struct WindowOwners: Sendable {
 
 /// Fixed sentences: the audit log writes them as they are, so they never quote the request.
 enum CuaTargetRefusal: Error {
-    case ownWindow, excludedApp, unknownTarget, freeCode, foreground, foregroundKeys, desktopKeys, drag, browserDrag
+    case ownWindow, excludedApp, unknownTarget, freeCode, foreground, foregroundKeys, desktopKeys, lockedKeys, drag, browserDrag
 
     /// Not the lease's 75: trying again does not help.
     static let exitCode = 77
@@ -38,6 +38,7 @@ enum CuaTargetRefusal: Error {
         case .foreground: "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
         case .foregroundKeys: "hands.excluded_app: keys can reach any app in the foreground; leave delivery_mode out or use background, without foreground_fallback"
         case .desktopKeys: "hands.excluded_app: keys and text for the whole desktop can reach any app; leave scope out and name a pid or window_id"
+        case .lockedKeys: "hands.excluded_app: typing while the Mac is locked is not allowed; leave locked_input out"
         case .drag: "hands.excluded_app: drag is not available, because its end point cannot be checked"
         case .browserDrag: "hands.excluded_app: a drag in a web page works only with input_route \"dom_event\" and refs, as a single call"
         }
@@ -51,6 +52,7 @@ enum CuaTargetRefusal: Error {
         case .foreground: "hands.excluded_app: foreground pointer"
         case .foregroundKeys: "hands.excluded_app: foreground keys"
         case .desktopKeys: "hands.excluded_app: desktop keys"
+        case .lockedKeys: "hands.excluded_app: locked keys"
         case .drag: "hands.excluded_app: drag"
         case .browserDrag: "hands.excluded_app: browser drag"
         }
@@ -96,6 +98,7 @@ struct CuaTargetGuard: Sendable {
 
     func check(_ name: String, _ args: [String: JSONValue]) throws {
         if Self.drags(name, args) { throw CuaTargetRefusal.drag }
+        if Self.typesWhileLocked(.object(args)) { throw CuaTargetRefusal.lockedKeys }
         switch name {
         // Provisional: on its other route, also the default, the driver sends mouse events without intercepting the drag,
         // so the browser may start a system drag, and its drop follows the real pointer. No step may use this tool.
@@ -165,6 +168,17 @@ struct CuaTargetGuard: Sendable {
         // The signature cannot be made up. The bundle id is what the list is written in, and the two can differ.
         for id in [identifier, bundleID] where ExcludedApps.contains(id) {
             throw ExcludedApps.isLINA(id) ? CuaTargetRefusal.ownWindow : .excludedApp
+        }
+    }
+
+    /// Provisional: with `locked_input` the driver sends keys while the screen is locked. It also takes "true" as text, so
+    /// only a plain false passes.
+    private static func typesWhileLocked(_ value: JSONValue) -> Bool {
+        switch value {
+        case .array(let items): items.contains { typesWhileLocked($0) }
+        case .object(let fields):
+            fields.contains { key, field in (key == "locked_input" && field != .bool(false)) || typesWhileLocked(field) }
+        default: false
         }
     }
 

@@ -1002,6 +1002,41 @@ final class CuaGateTests: XCTestCase {
         try assertRefusedForTheWholeDesktop("type_text", #""text":"secret""#)
     }
 
+    /// The calls that can carry `locked_input`, with this text put into each place it can stand.
+    private func callsWithKeys(_ extra: String) -> [String] {
+        var calls: [String] = []
+        for (tool, input) in [("press_key", #""key":"a""#), ("type_text", #""text":"secret""#)] {
+            let args = "{\"pid\":500,\"window_id\":50,\(input)\(extra)}"
+            calls.append(call(tool, args))
+            calls.append(call("run_steps", "{\"steps\":[{\"\(tool)\":\(args)}]}"))
+            calls.append(call("run_steps", "{\"steps\":[{\"tool\":\"\(tool)\",\"args\":\(args)}]}"))
+        }
+        let step = #""key":{"key":"a"}"#
+        calls.append(call("run_steps", "{\"pid\":500,\"steps\":[{\(step)}]\(extra)}"))
+        calls.append(call("run_steps", "{\"pid\":500,\"steps\":[{\(step),\"wait_for\":{\"text\":\"a\"\(extra)}}]}"))
+        calls.append(call("run_steps", "{\"pid\":500,\"steps\":[{\(step),\"expect\":[{\"text\":\"a\"\(extra)}]}]}"))
+        return calls
+    }
+
+    func testTypingWhileTheMacIsLockedIsRefused() throws {
+        let values = ["true", #""true""#, #""false""#, "null", "1", "0", "{}"]
+        try assertAllRefused(values.flatMap { callsWithKeys(",\"locked_input\":\($0)") }, "while the Mac is locked is not allowed",
+                             exitCode: .number(77))
+    }
+
+    func testTheSameKeysWithoutLockedInputReachDaemon() throws {
+        let home = try home(), daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
+        let gate = try listedGate(home) { _ in try daemon.connect() }
+        let requests = callsWithKeys("") + callsWithKeys(#","locked_input":false"#)
+        for request in requests {
+            try pair(gate) { fd in
+                try Transport.write(Data((request + "\n").utf8), to: fd)
+                XCTAssertEqual(try json(readAll(fd))["ok"], .bool(true), request)
+            }
+        }
+        XCTAssertEqual(daemon.requests.map { String(decoding: $0.dropLast(), as: UTF8.self) }, requests)
+    }
+
     /// The reply a client gets when the daemon sends this one in two parts and keeps the connection open.
     private func filtered(_ tool: String, _ reply: String) throws -> [String: JSONValue] {
         let home = try home(), bytes = Data((reply + "\n").utf8)
