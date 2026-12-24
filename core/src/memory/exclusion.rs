@@ -46,6 +46,13 @@ static LEAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:(?:.*(?:,|\s))?(?:and|but)\s+|(?:from\s+now\s+on|in\s+(?:the\s+)?future|going\s+forward),?\s+)?$")
         .unwrap()
 });
+/// A statement of the person's own before a comma: "My room number is 3, don't keep it". After "is", "don't" can only be
+/// an order; after "are" it can go on about others, "My parents are old, don't remember names", as "never" can after both.
+static OWN_STATEMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:my|our)\s.*\b(?:is|was)\s+[^\s,].*,\s+$").unwrap());
+static REPORTS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:say|tell|ask|think|insist|warn|want|beg)(?:s|ing)?\b").unwrap()
+});
 static RELEASED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?x)^(?:please\s+)?(?:
@@ -465,7 +472,13 @@ enum Asked {
 fn asked(text: &str) -> Option<Asked> {
     sentences(text).find_map(|sentence| {
         let own = match NOT_KEPT.captures(&sentence) {
-            Some(found) => LEAD.is_match(&found["lead"]),
+            Some(found) => {
+                let lead = &found["lead"];
+                LEAD.is_match(lead)
+                    || !found["verb"].starts_with("never")
+                        && OWN_STATEMENT.is_match(lead)
+                        && !REPORTS.is_match(lead)
+            }
             None => korean::is_not_kept(&sentence),
         };
         own.then(|| {
@@ -776,6 +789,11 @@ mod tests {
                 "방 번호는 1207호야. 길 안내에만 쓰고 기억하지 마.",
                 Asked::Now,
             ),
+            ("My room number is 3, don't keep it.", Asked::Now),
+            (
+                "Our address is 12 Baker Street, London, please do not save it.",
+                Asked::Now,
+            ),
             ("Do not remember blue orchids.", Asked::Now),
             ("From now on, don't keep my room number.", Asked::FromNowOn),
             ("Never save my room number.", Asked::FromNowOn),
@@ -789,6 +807,14 @@ mod tests {
             "She said don't keep my room number from now on.",
             "\"앞으로 방 번호는 기억하지 마\"",
             "앞으로 방 번호는 기억하지 말라고 했어",
+            "She said, don't keep my room number.",
+            "My wife is telling me, don't keep my room number.",
+            "My rule is, don't keep my room number.",
+            "My parents are old, don't remember my room number.",
+            "My brother is kind, never keeps my room number.",
+            "My brother is odd, never remember my room number.",
+            "If my room number is 3, don't keep it.",
+            "My room number is 3, why don't you keep it?",
             "Why don't you keep my room number?",
             "I don't remember my room number.",
             "나는 방 번호를 기억하지 못해",

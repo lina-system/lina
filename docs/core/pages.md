@@ -69,7 +69,7 @@ Two requests that sound alike have different effects, and the core decides which
 | The person says | Tool | Effect |
 | --- | --- | --- |
 | "Forget line:12", "Forget blue orchids", "line:12 잊어줘", "방금 말한 거 기억하지 마" | `forget` | Withdraws that record at once. A new statement from an independent message may be learned; a replay of the forgotten one may not. |
-| "Use it for directions but don't keep it", "앞으로 스튜디오 방 번호는 기억하지 마" | `exclude` | Keeps nothing of that kind of detail from now on. Older records stay. |
+| "Use it for directions but don't keep it", "My room number is 3, don't keep it", "앞으로 스튜디오 방 번호는 기억하지 마" | `exclude` | Keeps nothing of that kind of detail from now on. Older records stay. |
 | "Do not remember blue orchids", "파란 난초 기억하지 마" | neither | Erases nothing. The agent asks which one is meant. |
 
 Negation ("잊지 마"), quoted or reported speech, and questions request nothing. In English a target needs no ID when its words match exactly one line; two matches ask. In Korean a description always asks, because the same words can tell what someone else does.
