@@ -29,6 +29,8 @@ pub enum Event {
     CommandStarted { call: String, until: Option<i64> },
     DetachTask(DetachTask),
     BackgroundDelivered(BackgroundDelivered),
+    /// Placed by `talk::kept` as soon as the engine wrote a tool result's line, before that line is stored.
+    Arrived { call: String, tool: String },
     /// Placed by `talk::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,

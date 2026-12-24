@@ -2665,6 +2665,22 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Stopped)) => self.stream.stop(),
+                    // Nothing of such a result is rewritten, so its request need not wait until the line is stored.
+                    Some(Report::Event(Event::Arrived { call, tool })) => {
+                        if !forgettable(&tool)
+                            && let Some((frame_id, _, gated)) = self.pending_tool_marks.remove(&call)
+                        {
+                            let current = load_forget_mark(&self.services.store, self.turn).await.ok();
+                            if self.holds_forgotten(current, None).await {
+                                self.handle.hold_now();
+                                if matches!(length, Length::Idle | Length::Long) {
+                                    length = Length::Holding;
+                                }
+                            } else if gated {
+                                self.handle.continue_result(frame_id);
+                            }
+                        }
+                    }
                     Some(Report::Event(Event::ReportCard(card))) => self.stream.report_card(card, &host.tools),
                     Some(Report::Event(Event::Piece { answer, text })) => {
                         retries.piece(&answer, &text);
@@ -2693,7 +2709,7 @@ impl<'a> Conversing<'a, '_> {
                         let mut line = line;
                         let mut racy_scrubbed = false;
                         let mut continue_id = None;
-                        if let Some((entry_id, call_id, _, uid, _)) = tool_result_info(
+                        if let Some((entry_id, call_id, _, uid, sha)) = tool_result_info(
                             &self.turn.agent,
                             self.turn.conversation,
                             scope,
@@ -2704,13 +2720,19 @@ impl<'a> Conversing<'a, '_> {
                             // A forget during the call could not take the words back from the
                             // engine, and one between `deliver` and this line could not see the
                             // row yet (buffered pre-send lines never hit the store until commit).
-                            // So release the model gate only when nothing was forgotten since the
-                            // engine began and since a memory-reading answer was validated.
+                            // So release the model gate only when the engine holds nothing that was
+                            // forgotten and a memory-reading answer is still the validated one.
                             // `forget_mark` takes no lock, so a forget of this turn cannot stall it.
                             let current =
                                 load_forget_mark(&self.services.store, self.turn).await.ok();
                             let racy_answer = read_under.is_some() && read_under != current;
-                            if !racy_answer && current == Some(self.setup.forget_mark) {
+                            let stale = racy_answer
+                                || if line_held {
+                                    current != Some(self.setup.forget_mark)
+                                } else {
+                                    self.holds_forgotten(current, Some((uid.as_str(), sha.as_str()))).await
+                                };
+                            if !stale {
                                 if line_held {
                                     self.held_tool_marks
                                         .push((entry_id, call_id, uid, self.setup.forget_mark));
@@ -3006,6 +3028,32 @@ impl<'a> Conversing<'a, '_> {
                 false
             }
         }
+    }
+
+    /// Whether the engine may hold words forgotten since it began: `current` is the forget mark now, `None` when it could
+    /// not be read, and `own` the uid and digest of a result just stored. An app turn starts again after any forget, since
+    /// its stored lines lose messages and answers too. A goal's only lose tool results, and starting again cuts its long
+    /// ones, so it does that only when a forget changed one of them.
+    async fn holds_forgotten(
+        &self,
+        current: Option<ForgetMark>,
+        own: Option<(&str, &str)>,
+    ) -> bool {
+        if current == Some(self.setup.forget_mark) {
+            return false;
+        }
+        if current.is_none() || self.setup.kind != Kind::Goal {
+            return true;
+        }
+        let Ok((stored, _)) = load_tool_digests_and_mark(&self.services.store, self.turn).await
+        else {
+            return true;
+        };
+        self.setup
+            .tool_digests
+            .as_ref()
+            .is_none_or(|held| tool_digests_stale(held, &stored))
+            || own.is_some_and(|(uid, sha)| stored.get(uid).map(String::as_str) != Some(sha))
     }
 
     fn held_marks_stale(&self, current: ForgetMark) -> bool {

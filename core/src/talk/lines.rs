@@ -229,6 +229,20 @@ pub(crate) fn triggers_hold(line: &str) -> bool {
     })
 }
 
+/// The call and the tool whose result `line` is.
+pub(crate) fn result_of(line: &str) -> Option<(String, String)> {
+    if !line.contains("\"toolResult\"") {
+        return None;
+    }
+    let entry: Value = serde_json::from_str(line).ok()?;
+    let message = &entry["message"];
+    (message["role"] == "toolResult").then_some(())?;
+    Some((
+        message["toolCallId"].as_str()?.to_owned(),
+        message["toolName"].as_str()?.to_owned(),
+    ))
+}
+
 /// The engine's id of the answer a line ends: its message's `timestamp`, which its `piece` frames carry.
 pub(crate) fn answer(entry: &Value) -> Option<String> {
     let message = &entry["message"];
