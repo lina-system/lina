@@ -514,6 +514,7 @@ pub struct Usage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    #[serde(default, deserialize_with = "read_cost")]
     pub cost: Option<f64>,
     pub started_at: u64,
     pub duration_ms: u64,
@@ -546,6 +547,16 @@ pub struct Usage {
     /// none, so a `502` of the relay's own is never here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+}
+
+// The node's journal flattens this record, which buffers a fractional cost as an arbitrary-precision JSON number.
+fn read_cost<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let Some(cost) = Option::<serde_json::Number>::deserialize(d)? else {
+        return Ok(None);
+    };
+    cost.as_f64()
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("invalid cost"))
 }
 
 /// How a failed model request failed (agent-runtime/lina/failure.ts, lina#166). Only a model not served and a transient
@@ -857,6 +868,22 @@ pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_usage_cost_is_read_in_every_notation_and_only_a_finite_number_is_taken() {
+        let read = |cost: &str| match decode(format!(r#"{{"type":"usage","model":"m","input":0,"output":0,"cache_read":0,"cache_write":0,{cost}"started_at":1,"duration_ms":0,"failed":false}}"#).as_bytes()) {
+            Ok(FromEngine::Usage(usage)) => Some(usage.cost),
+            Err(Broken::Malformed(_)) => None,
+            other => panic!("{other:?}"),
+        };
+        for (cost, want) in [
+            ("", Some(None)), (r#""cost":null,"#, Some(None)), (r#""cost":0,"#, Some(Some(0.0))), (r#""cost":2,"#, Some(Some(2.0))),
+            (r#""cost":0.25,"#, Some(Some(0.25))), (r#""cost":1e999,"#, None), (r#""cost":"0.25","#, None), (r#""cost":true,"#, None),
+            (r#""cost":0.0000015,"#, Some(Some(0.000_001_5))), (r#""cost":0.10,"#, Some(Some(0.1))),
+        ] {
+            assert_eq!(read(cost), want, "{cost}");
+        }
+    }
 
     #[test]
     fn an_unasked_call_and_a_search_ask_decode() {
