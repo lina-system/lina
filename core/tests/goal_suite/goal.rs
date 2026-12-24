@@ -1984,10 +1984,10 @@ async fn a_message_that_names_a_stopped_goal_lets_it_ask_again_only_from_an_owne
         let core = owner_core(&db, &m, &name, false);
         let words = format!("Resume goal {}", goal.0);
 
-        talk_agent(&core, chat, &words).await;
+        talk_routed(&core, chat, &words, None).await;
         assert_may_not_ask(&m, &s, goal, conv, 1).await;
 
-        owner_talk(&core, chat, &words).await;
+        talk_routed(&core, chat, &words, Some(OWNER_ADDRESS)).await;
         assert_asked(&m, &s, goal, 2).await;
     }
 }
