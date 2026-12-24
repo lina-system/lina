@@ -626,18 +626,20 @@ pub(crate) async fn withheld_wide(
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
+/// Withholds `values` for `detail` and returns those that no message of the turn holds as a whole.
 pub(crate) async fn withhold_named(
     tx: &Transaction<'_>,
     turn: Uuid,
     detail: &str,
     values: &[&str],
-) -> Result<(), StoreError> {
-    tx.execute(
-        "SELECT talk.withhold_named($1, $2, $3)",
-        &[&turn, &detail, &values],
-    )
-    .await?;
-    Ok(())
+) -> Result<Vec<String>, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT talk.withhold_named($1, $2, $3)",
+            &[&turn, &detail, &values],
+        )
+        .await?
+        .get(0))
 }
 
 /// The person's own words in a live message of the caller.

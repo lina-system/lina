@@ -47,7 +47,7 @@ static LEAD: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RELEASED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?x)^(?:please\s+|ok(?:ay)?,?\s+)*(?:
+        r"(?x)^(?:please\s+)?(?:
             (?:from\s+now\s+on,?\s+)?you\s+(?:can|may)\s+(?:now\s+)?(?:keep|remember|save|store|record)\b.*
             |(?:start|resume)\s+(?:keeping|remembering|saving|storing)\b.*
             |(?:keep|remember|save|store)\b.*\bagain\b.*
@@ -136,16 +136,23 @@ async fn change_tx(
     }
     match change {
         Change::Exclude => {
-            exclude(tx, turn, &order, &said, detail, values).await?;
+            let missing = exclude(tx, turn, &order, &said, detail, values).await?;
             let (sentences, values) = records::count_withheld(tx, turn, detail).await?;
-            Ok(json!({
+            let mut done = json!({
                 "excluded": detail,
                 "sentences_withheld": sentences,
                 "values_withheld": values,
                 "applies_to": "every agent, until the person releases it",
                 "older_records": "unchanged",
                 "outside_control": forget::OUTSIDE_CONTROL,
-            }))
+            });
+            if !missing.is_empty() {
+                done["values_not_withheld"] = json!(missing);
+                done["not_withheld_because"] = json!(
+                    "the message has these only as part of a longer word, or they are words of the detail; call exclude again with the whole word"
+                );
+            }
+            Ok(done)
         }
         Change::Release => {
             if !asks_release(&order.content, detail, &earlier) {
@@ -181,6 +188,7 @@ async fn stated(
     Ok((row.get(0), row.get(1)))
 }
 
+/// Returns those of `values` that could not be withheld.
 async fn exclude(
     tx: &Transaction<'_>,
     turn: Uuid,
@@ -188,7 +196,7 @@ async fn exclude(
     said: &str,
     detail: &str,
     values: &[String],
-) -> Result<(), ForgetError> {
+) -> Result<Vec<String>, ForgetError> {
     let active: bool = tx.query_one(IS_ACTIVE, &[&detail]).await?.get(0);
     if !active {
         match asked(&order.content) {
@@ -241,18 +249,18 @@ async fn exclude(
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
         .collect();
+    let content = plain(&order.content);
     if values.len() > VALUES_MAX
         || values
             .iter()
-            .any(|v| v.chars().count() > SCOPE_MAX || !order.content.contains(v))
+            .any(|v| v.chars().count() > SCOPE_MAX || !content.contains(&plain(v)))
     {
         return Err(ForgetError::refuse(
             "values are the exact words of the person's message that state the detail",
             false,
         ));
     }
-    records::withhold_named(tx, turn, detail, &values).await?;
-    Ok(())
+    Ok(records::withhold_named(tx, turn, detail, &values).await?)
 }
 
 /// `text` without the sentences that state an excluded detail, for a record no turn erases later.
@@ -287,7 +295,8 @@ pub(crate) async fn stated_in(tx: &Transaction<'_>, doc: &Value) -> Result<bool,
 
 /// Whether `text` may add or release an exclusion, which only an agent's turn can do.
 pub(crate) fn changes(text: &str) -> bool {
-    asked(text).is_some() || sentences(text).any(|sentence| RELEASED.is_match(&sentence))
+    asked(text).is_some()
+        || sentences(text).any(|sentence| RELEASED.is_match(without_courtesy(&sentence)))
 }
 
 /// Whether `text` holds a value the open turn withholds from everything it writes: one the agent named or a long number.
@@ -334,16 +343,20 @@ pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: 
     }
 }
 
-/// A year, a date or a time, or a span of them: `memory.when_pattern` in the store.
-static WHEN: LazyLock<Regex> = LazyLock::new(|| {
+/// A year, a date or a time, or a span of them, and the pattern of each kind: `memory.when_pattern` in the store.
+static WHEN: LazyLock<(Regex, [String; 3])> = LazyLock::new(|| {
     let (month, day) = ("(?:0?[1-9]|1[0-2])", "(?:0?[1-9]|[12][0-9]|3[01])");
     let year = "(?:19|20)[0-9]{2}";
-    let one = format!(
-        "{year}(?:[/-]{month}(?:[/-]{day})?|[.] ?{month}[.] ?{day}[.]?)?\
-        |(?:{month}[./-]{day}|{day}[./-]{month})(?:[./-](?:{year}|[0-9]{{2}}))?\
-        |(?:[01]?[0-9]|2[0-4])[:.][0-5][0-9](?::[0-5][0-9](?:[.][0-9]+)?)?(?:[AaPp][Mm]|Z|[+-][0-9]{{2}}:[0-9]{{2}})?"
+    let date = format!(
+        "{year}(?:[/-]{month}(?:[/-]{day})?|[.] ?{month}[.] ?{day}[.]?)\
+        |(?:{month}[./-]{day}|{day}[./-]{month})(?:[./-](?:{year}|[0-9]{{2}}))?"
     );
-    Regex::new(&format!("^(?:{one})(?:[T~–-](?:{one}))*$")).unwrap()
+    let time = "(?:[01]?[0-9]|2[0-4])[:.][0-5][0-9](?::[0-5][0-9](?:[.][0-9]+)?)?(?:[AaPp][Mm]|Z|[+-][0-9]{2}:[0-9]{2})?";
+    let one = format!("{date}|{year}|{time}");
+    (
+        Regex::new(&format!("^(?:{one})(?:[T~–-](?:{one}))*$")).unwrap(),
+        [year.to_owned(), date, time.to_owned()],
+    )
 });
 
 /// The places a text writes `value`: the pattern of `memory.value_pattern` in the store. `None` when it is too long for
@@ -352,10 +365,13 @@ fn as_written(value: &str) -> Option<Regex> {
     if value.chars().count() > 200 {
         return None;
     }
-    let is_when = WHEN.is_match(value);
+    let (when, kinds) = &*WHEN;
+    let is_when = when.is_match(value);
     let has_digit = value.contains(|c: char| c.is_ascii_digit());
     let sign = |c: char| match c {
         ' ' => r"\s+".to_owned(),
+        '\'' | '‘' | '’' => "['‘’]".to_owned(),
+        '-' | '\u{2010}' | '\u{2011}' => r"[\u{2010}\u{2011}-]".to_owned(),
         // "US" is not "us", while "iron" may start a sentence.
         'a'..='z' => format!("[{c}{}]", c.to_ascii_uppercase()),
         _ => regex::escape(&c.to_string()),
@@ -368,24 +384,40 @@ fn as_written(value: &str) -> Option<Regex> {
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '가'..='힣'))
             .map(String::from)
             .collect();
-        inner = format!("{inner}|{}", signs.join(r"(?:[ ./-]|\) )?"));
+        let between = r"(?:[ ./_\u{a0}\u{2010}\u{2011}\u{2013}\u{2014}-]|\) )?";
+        inner = format!("{inner}|{}", signs.join(between));
     }
     let case = if has_digit { "(?i)" } else { "" };
     let korean = value.starts_with(|c: char| matches!(c, '가'..='힣'));
     // The regex crate looks neither back nor ahead, so the signs around the value are part of the match.
     let (before, after) = if is_when {
-        (
-            r"^[./:~–-]?|[^0-9A-Za-z./:~–-]|[^0-9][./:~–-]",
-            r"[./:~–-]?$|[^0-9A-Za-z./:~–-]|[./:~–-][^0-9]",
-        )
+        let mut before = r"^[./:~–-]?|[^0-9A-Za-z./:~–-]|[^0-9][./:~–-]".to_owned();
+        let mut after = r"[./:~–-]?$|[^0-9A-Za-z./:~–-]|[./:~–-][^0-9]".to_owned();
+        // 10:30 is also one end of 10:30-11:30, but no part of 2026-12-28T10:30.
+        let same: Vec<&str> = kinds
+            .iter()
+            .filter(|kind| {
+                Regex::new(&format!("^(?:{kind})$"))
+                    .unwrap()
+                    .is_match(value)
+            })
+            .map(String::as_str)
+            .collect();
+        if !same.is_empty() {
+            let same = same.join("|");
+            before = format!("{before}|(?:^|[^0-9A-Za-z./:~–-])(?:(?:{same})[~–-])+");
+            after = format!("(?:[~–-](?:{same}))*(?:{after})");
+        }
+        (before, after)
     } else {
         (
             if korean {
                 "^|[^0-9A-Za-z가-힣]"
             } else {
                 "^|[^0-9A-Za-z]"
-            },
-            "$|[^0-9A-Za-z]",
+            }
+            .to_owned(),
+            "$|[^0-9A-Za-z]".to_owned(),
         )
     };
     Some(
@@ -424,16 +456,32 @@ fn asked(text: &str) -> Option<Asked> {
 /// Whether `text` lets LINA keep `detail` again: a sentence that allows keeping and names it, or a message that says no more
 /// than "you can keep it" right after `earlier` named it.
 fn asks_release(text: &str, detail: &str, earlier: &str) -> bool {
-    let whole = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let whole = plain(text).to_lowercase();
+    let whole = without_courtesy(whole.trim().trim_end_matches(['.', '!']));
     sentences(text).any(|sentence| {
+        let sentence = without_courtesy(&sentence);
         let points_back = sentence
             .split_whitespace()
             .any(|word| matches!(word, "it" | "that" | "exclusion" | "이제" | "이젠" | "다시"));
-        RELEASED.is_match(&sentence)
-            && only_allows(&sentence, detail)
-            && (names(&sentence, detail)
+        RELEASED.is_match(sentence)
+            && only_allows(sentence, detail)
+            && (names(sentence, detail)
                 || points_back && sentence == whole && names(earlier, detail))
     })
+}
+
+/// A permission without the "yes" before it and the thanks after it.
+fn without_courtesy(sentence: &str) -> &str {
+    static INNER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^(?:(?:yes|yeah|yep|sure|ok(?:ay)?|네|예|응|그래|좋아)[,.!\s]+)*(.*?)(?:[,.!\s]+(?:thanks|thank\s+you|고마워요?|고맙습니다|감사합니다|감사해요))?$",
+        )
+        .unwrap()
+    });
+    INNER
+        .captures(sentence)
+        .and_then(|found| found.get(1))
+        .map_or(sentence, |inner| inner.as_str())
 }
 
 /// Whether a sentence that allows keeping says nothing else. Any other word may take the permission back or give it for
@@ -447,17 +495,22 @@ fn only_allows(sentence: &str, detail: &str) -> bool {
         .unwrap()
     });
     let detail = detail.to_lowercase();
-    let sentence = sentence.replace("from now on", "");
-    KOREAN
-        .replace(&sentence, "")
-        .split(|c: char| !c.is_alphanumeric())
+    let (korean, latin): (Vec<&str>, Vec<&str>) =
+        detail.split_whitespace().partition(|word| is_korean(word));
+    let mut sentence = KOREAN
+        .replace(&sentence.replace("from now on", ""), "")
+        .into_owned();
+    for word in latin {
+        sentence = named(word, "[은는이가을를도]?")
+            .replace_all(&sentence, "$1 $2")
+            .into_owned();
+    }
+    sentence
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '-'))
         .all(|word| {
             // A Korean compound may be closed and carries its particle: 방번호는.
             let mut rest = word;
-            while let Some(left) = detail
-                .split_whitespace()
-                .find_map(|own| rest.strip_prefix(own))
-            {
+            while let Some(left) = korean.iter().find_map(|own| rest.strip_prefix(*own)) {
                 rest = left;
             }
             let is_detail = rest.is_empty() || rest != word && "은는이가을를도".contains(rest);
@@ -465,9 +518,6 @@ fn only_allows(sentence: &str, detail: &str) -> bool {
                 || matches!(
                     word,
                     "please"
-                        | "ok"
-                        | "okay"
-                        | "yes"
                         | "you"
                         | "can"
                         | "may"
@@ -498,10 +548,6 @@ fn only_allows(sentence: &str, detail: &str) -> bool {
                         | "on"
                         | "of"
                         | "for"
-                        | "네"
-                        | "응"
-                        | "그래"
-                        | "좋아"
                         | "이제"
                         | "이젠"
                         | "다시"
@@ -520,7 +566,7 @@ fn only_allows(sentence: &str, detail: &str) -> bool {
 fn sentences(text: &str) -> impl Iterator<Item = String> + '_ {
     SENTENCE
         .find_iter(text)
-        .map(|found| found.as_str().trim().to_lowercase())
+        .map(|found| plain(found.as_str()).trim().to_lowercase())
         .filter(|sentence| {
             !sentence.contains(['?', '"', '“', '”', '「', '」', '`'])
                 && !sentence.split(|c: char| !c.is_alphanumeric()).any(|word| {
@@ -597,11 +643,50 @@ fn holds_value(said: &str, detail: &str, told: Vec<String>) -> bool {
 
 fn holds(text: &str, word: &str) -> bool {
     let (text, word) = (text.to_lowercase(), word.to_lowercase());
-    if !word.is_ascii() {
+    if is_korean(&word) {
         return text.contains(&word);
     }
-    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .any(|own| own == word || own.strip_suffix("'s") == Some(&word))
+    named(&word, "[가-힣]*").is_match(&text)
+}
+
+fn is_korean(word: &str) -> bool {
+    word.contains(|c: char| matches!(c, '가'..='힣'))
+}
+
+/// The places a text in small letters names a Latin word of a detail: `memory.scope_pattern` in the store. A hyphen, an
+/// apostrophe and an "s" at the end make no difference. `particle` is what Korean may hang on it.
+fn named(word: &str, particle: &str) -> Regex {
+    static ENDING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("(?:['‘’]s?|([a-z]{3}[^s'‘’])s)$").unwrap());
+    let word = ENDING.replace(word, "$1");
+    let mut inner = String::new();
+    let mut signs = word.chars().peekable();
+    while let Some(c) = signs.next() {
+        match c {
+            '-' | '\u{2010}' | '\u{2011}' => inner.push_str(r"[\s\u{2010}\u{2011}-]?"),
+            '\'' | '‘' | '’' => inner.push_str("['‘’]?"),
+            _ => inner.push_str(&regex::escape(&c.to_string())),
+        }
+        if c.is_ascii_lowercase() && signs.peek().is_some_and(char::is_ascii_lowercase) {
+            inner.push_str(r"[\u{2010}\u{2011}-]?");
+        }
+    }
+    Regex::new(&format!(
+        r"(^|[^\p{{L}}\p{{N}}]){inner}(?:['‘’]s|e?s['‘’]?)?{particle}($|[^\p{{L}}\p{{N}}])"
+    ))
+    .expect("a word of a detail is a pattern")
+}
+
+/// `text` with one spelling of the apostrophe, the hyphen and the space.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '‘' | '’' => '\'',
+            '\u{2010}' | '\u{2011}' => '-',
+            '\u{a0}' | '\u{2007}' | '\u{202f}' => ' ',
+            _ => c,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -672,11 +757,44 @@ mod tests {
             ("12/28", "due 2026/12/28", false),
             ("2026-12-28", "20261228", false),
             ("14:30", "14:30으로", true),
+            // Or as one end of a span of its kind.
+            ("10:30", "open 10:30-11:30", true),
+            ("10:30", "open 9:00~10:30.", true),
+            ("1990", "from 1990-2000", true),
+            ("1990", "born 1990-05-03", false),
+            ("12-28", "on 2026-12-28", false),
+            ("10:30", "10:30-110", false),
+            // One spelling of the hyphen, the apostrophe and the space.
+            ("KX-2031", "locker KX_2031", true),
+            ("KX-2031", "locker KX\u{2011}2031", true),
+            ("Dana O'Brien", "ask Dana O’Brien", true),
+            ("Dana O’Brien", "ask Dana O'Brien", true),
+            ("Mary-Jane", "ask Mary\u{2010}Jane", true),
+            ("Dana Reed", "ask Dana\u{a0}Reed", true),
         ] {
             let pattern = as_written(value).unwrap();
             assert_eq!(pattern.is_match(text), holds, "{value} in {text}");
         }
         assert!(as_written(&"QZ4471".repeat(20_000)).is_none());
+    }
+
+    #[test]
+    fn a_detail_is_named_with_any_hyphen_apostrophe_or_plural() {
+        for (text, detail, wanted) in [
+            ("My wi-fi password is QZ4471.", "wi-fi password", true),
+            ("My WiFi password is QZ4471.", "wi-fi password", true),
+            ("My wi\u{2011}fi password is QZ4471.", "wifi password", true),
+            ("My e-mail address changed.", "email address", true),
+            ("My wife’s birthday is in May.", "wife's birthday", true),
+            ("My wife's birthday is in May.", "wife’s birthday", true),
+            ("My drivers license is new.", "driver's license", true),
+            ("My passwords are new.", "password", true),
+            ("wifi는 QZ4471이야.", "wifi", true),
+            ("The xylophone is blue.", "x-ray", false),
+            ("My roommate is loud.", "room", false),
+        ] {
+            assert_eq!(names(text, detail), wanted, "{detail}: {text}");
+        }
     }
 
     #[test]
@@ -762,6 +880,53 @@ mod tests {
             ("방 번호 제외 해제해 줘", "방 번호"),
             ("From now on, you can keep my room number.", "room number"),
             ("방번호는 이제 저장해도 돼요", "방 번호"),
+            // A yes before it, thanks after it, and either spelling of the detail.
+            (
+                "You can remember my wife's birthday again.",
+                "wife's birthday",
+            ),
+            (
+                "Release the exclusion on my wife's birthday.",
+                "wife's birthday",
+            ),
+            (
+                "You can remember my therapist's name again.",
+                "therapist name",
+            ),
+            ("Yes, you can keep my room number again.", "room number"),
+            (
+                "You can remember my room number again, thanks.",
+                "room number",
+            ),
+            (
+                "You can remember my wife’s birthday again.",
+                "wife's birthday",
+            ),
+            (
+                "You can remember my wife's birthday again.",
+                "wife’s birthday",
+            ),
+            ("네, 방 번호 다시 기억해 줘. 고마워!", "방 번호"),
+            ("응, 이제 방 번호 기억해도 돼, 고마워.", "방 번호"),
+            ("You can keep my wi-fi password again.", "wifi password"),
+            (
+                "You can keep my e\u{2011}mail address again, thank you.",
+                "email address",
+            ),
+            ("Yes please keep my room number again", "room number"),
+            ("wifi 비밀번호는 이제 저장해도 돼", "wifi 비밀번호"),
+            (
+                "Okay, yes, you may keep my mother-in-law's address again.",
+                "mother-in-law address",
+            ),
+            ("You can keep my therapist name again.", "therapist's name"),
+            (
+                "Yes, you can store my drivers license again.",
+                "driver's license",
+            ),
+            ("응 방 번호 다시 저장해 줘", "방 번호"),
+            ("You can keep my wi fi password.", "wi-fi password"),
+            ("You can keep my therapist name, thanks!", "therapist name"),
         ] {
             assert!(asks_release(text, detail, ""), "{text}");
         }
@@ -801,6 +966,66 @@ mod tests {
         let named = "My room number is 1207, 방 번호는 1207호야.";
         for (text, detail, earlier, releases) in [
             ("You can keep it.", "room number", named, true),
+            ("Yes, you can keep it.", "room number", named, true),
+            ("Yes. You can keep it. Thanks!", "room number", named, true),
+            (
+                "네, 이제 기억해도 돼요. 감사합니다.",
+                "방 번호",
+                named,
+                true,
+            ),
+            ("Yes, you can keep the map.", "room number", named, false),
+            ("Yes, but don't keep it.", "room number", named, false),
+            (
+                "Yes, you can keep my room number secret, thanks.",
+                "room number",
+                named,
+                false,
+            ),
+            ("No, you can keep it.", "room number", named, false),
+            (
+                "You can keep my room number again, no thanks.",
+                "room number",
+                named,
+                false,
+            ),
+            ("네, 비밀로 다시 기억해 줘, 고마워", "방 번호", named, false),
+            ("Yes.", "room number", named, false),
+            ("Thanks, yes.", "room number", named, false),
+            (
+                "Yes, you can keep it from my wife's sister.",
+                "room number",
+                named,
+                false,
+            ),
+            (
+                "You can't keep my wife's birthday again.",
+                "wife's birthday",
+                "",
+                false,
+            ),
+            (
+                "Yes, you can keep it, thanks to Dana.",
+                "room number",
+                named,
+                false,
+            ),
+            ("응, 기억해도 돼.", "방 번호", named, false),
+            (
+                "Yes, it's my room number again.",
+                "room number",
+                named,
+                false,
+            ),
+            ("You can keep my wife again.", "wife's birthday", "", false),
+            ("Yes, you can keep it?", "room number", named, false),
+            ("네, wifi지도는 저장해도 돼", "wifi", "", false),
+            (
+                "Thanks, you can keep my room number to yourself.",
+                "room number",
+                named,
+                false,
+            ),
             ("Remember that again.", "room number", named, true),
             ("이제 기억해도 돼", "방 번호", named, true),
             ("다시 저장해 줘", "방 번호", named, true),
