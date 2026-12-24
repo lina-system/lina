@@ -778,7 +778,19 @@ async fn outcome(own: &Client, run: &Run, protected: bool, unchecked: bool) -> O
             );
         }
         // Words after a cut turn are an ordinary message, whatever the work was.
-        let request = compared_request(played.last_open(), protected && n == 0);
+        let mut open = played.last_open().clone();
+        // An engine that goes on after the check ended says so to its shell only: the model is not told. Any other
+        // engine that says it is a fault.
+        if open.get("takes_over").is_some() {
+            assert!(
+                unchecked && played.prompts().len() > 1,
+                "{agent}: an engine takes over from none"
+            );
+            // `retain` keeps the order of the other fields, which are compared as text.
+            let fields = open.as_object_mut().unwrap();
+            fields.retain(|name, _| name != "takes_over");
+        }
+        let request = compared_request(&open, protected && n == 0);
         add(Part::Quality, request);
         // The notes that go with the person's words. World text has its place in the prompt, never here.
         let notes: BTreeSet<Cow<'_, str>> = (played.frames.iter().flatten())
