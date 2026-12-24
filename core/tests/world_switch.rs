@@ -561,7 +561,7 @@ async fn a_reply_that_follows_dropped_words_is_written_again() {
 }
 
 /// A message about an item takes World state out of the turn. A command of the engine that runs at that moment ends first,
-/// as with World off, and is not run again (lina#181).
+/// as with World off, and is not run again. What an earlier command left running lives on (lina#181, lina#1955).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_about_an_item_waits_for_a_command_that_runs() {
     const REPLY: &str = "The build is green.";
@@ -574,6 +574,7 @@ async fn a_message_about_an_item_waits_for_a_command_that_runs() {
     let services = services(&store, "running-command", Arc::new(presend::Disabled));
     let (meeting, port) = Meeting::open().await;
     let steps = [
+        json!({"do": "leave"}),
         json!({"do": "ask", "tool": "bash", "tier": "exec", "arguments": {"command": "true"}, "until_held": true}),
         json!({"do": "call", "tool": "calculate", "arguments": {"expression": "2 + 2"}}),
         say(REPLY),
@@ -597,7 +598,19 @@ async fn a_message_about_an_item_waits_for_a_command_that_runs() {
     let _ = tokio::time::timeout(WAIT, whole)
         .await
         .expect("the turn ends in time");
+    let left = engine.left();
+    let lives = std::path::Path::new("/proc").join(&left).exists();
+    let _ = std::process::Command::new("kill").arg(&left).status();
+    assert!(lives, "what an earlier command left running was ended");
     let played = engine.played();
+    let opens: Vec<&Value> = played
+        .frames
+        .iter()
+        .flatten()
+        .filter(|f| f["type"] == "open")
+        .collect();
+    assert_eq!(opens.len(), 2);
+    assert_eq!(opens[1]["takes_over"], true);
     let sent = |kind: &str| -> Vec<&Value> {
         let all = played.frames.iter().flatten();
         all.filter(|frame| frame["type"] == kind).collect()

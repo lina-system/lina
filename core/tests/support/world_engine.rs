@@ -27,7 +27,7 @@ pub fn now() -> DateTime<Utc> {
 const WAIT: Duration = Duration::from_secs(60);
 
 const PROGRAM: &str = r##"
-import json, os, select, socket, sys
+import json, os, select, socket, subprocess, sys
 
 here = sys.argv[1]
 plan = json.load(open(os.path.join(here, "plan.json")))
@@ -89,10 +89,16 @@ def text(words):
 
 send({"type": "hello", "version": 1})
 done = set()
+# The replayed session ends with a whole reply.
+replied = False
 while True:
     frame = receive()
     if frame["type"] == "line":
         message = json.loads(frame["line"]).get("message") or {}
+        if message:
+            parts = message.get("content")
+            calls = isinstance(parts, list) and any(p.get("type") == "toolCall" for p in parts)
+            replied = message.get("role") == "assistant" and not calls
         if message.get("role") == "toolResult":
             done.add(message["toolCallId"].rsplit("_", 1)[0])
     if frame["type"] == "open":
@@ -102,6 +108,13 @@ while True:
     if frame["type"] == "say":
         notes = frame.get("notes")
         line("user", {"role": "user", "content": text(f"{notes}\n\n{frame['text']}" if notes else frame["text"])})
+    # As the real engine: there is nothing to run again after a whole reply.
+    if frame["type"] == "retry" and replied:
+        while waiting():
+            receive()
+        send({"type": "settled", "says": says, "outcome": "failed",
+              "error": {"message": "there is no failed turn to run again", "model_call": False}})
+        drain()
     if frame["type"] in ("say", "retry"):
         break
 
@@ -184,6 +197,13 @@ for n, step in enumerate(plan["steps"]):
         called(n, step, frame, "verdict",
                lambda reply: ({"verdict": reply["verdict"], "reason": reply.get("reason")},
                               reply.get("reason") or "It ran.", reply["verdict"] == "block"))
+    elif step["do"] == "leave":
+        # What a command of the engine's shell leaves running, as with `setsid`.
+        if not attempt:
+            none = subprocess.DEVNULL
+            left = subprocess.Popen(["sleep", "120"], stdin=none, stdout=none, stderr=none, start_new_session=True)
+            with open(os.path.join(here, "left"), "w") as pid:
+                pid.write(str(left.pid))
     elif step["do"] == "linger":
         lingers = attempt == 0
     elif step["do"] == "read":
@@ -303,6 +323,11 @@ impl Engine {
 
     pub fn program(&self) -> PathBuf {
         self.dir.join("engine.sh")
+    }
+
+    /// The process id a `leave` step wrote.
+    pub fn left(&self) -> String {
+        fs::read_to_string(self.dir.join("left")).unwrap()
     }
 
     pub fn played(&self) -> Played {

@@ -184,7 +184,7 @@ pub(super) fn user_texts(entries: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// Whether `entries` end with a whole reply. The engine has nothing to run again after one.
+/// Whether `entries` end with a whole reply, which may be empty. The engine has nothing to run again after one.
 pub(super) fn ends_replied(entries: &[Value]) -> bool {
     let last = entries.iter().rfind(|e| e["type"] == "message");
     last.is_some_and(|e| {
@@ -195,7 +195,6 @@ pub(super) fn ends_replied(entries: &[Value]) -> bool {
         message["role"] == "assistant"
             && !calls
             && !matches!(message["stopReason"].as_str(), Some("error" | "aborted"))
-            && !text(&message["content"]).trim().is_empty()
     })
 }
 

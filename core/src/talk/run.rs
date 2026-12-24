@@ -3186,7 +3186,6 @@ impl<'a> Conversing<'a, '_> {
                                 let rounds_left = self.setup.kind != Kind::Goal
                                     || self.setup.rounds < crate::goals::ROUND_LIMIT.get();
                                 if self.unsaid && rounds_left && matches!(end, Ended::Completed) {
-                                    self.starts_over = true;
                                     match self.start_over(&host.tools, &mut stop).await {
                                         Ok(n) => pending = n,
                                         Err(ended) => return ended,
@@ -3862,19 +3861,25 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    /// Replaces an engine that settled and goes on with the turn from what is stored.
-    async fn start_over(
-        &mut self,
-        tools: &Tools,
-        stop: &mut (impl Future<Output = ()> + Unpin),
-    ) -> Result<u32, Ended> {
-        // Closing an engine that settled leaves alone what its shell started, as the end of a turn does.
+    /// Ends an engine that paused or settled, for the one that goes on with the turn. When work or something said to the
+    /// turn is why, closing it leaves alone what its shell started, as the end of a turn does.
+    fn end_replaced(&mut self) {
+        self.starts_over |= self.unsaid;
         let end = if self.starts_over {
             End::Closed
         } else {
             End::Reopened
         };
         self.handle.ender().end(end);
+    }
+
+    /// Replaces an engine that settled and goes on with the turn from what is stored.
+    async fn start_over(
+        &mut self,
+        tools: &Tools,
+        stop: &mut (impl Future<Output = ()> + Unpin),
+    ) -> Result<u32, Ended> {
+        self.end_replaced();
         while let Some(kept) = self.reports.recv().await {
             if let Report::End(end @ (End::Size | End::Store)) = kept.report {
                 self.discard_held_attempt();
@@ -3906,7 +3911,7 @@ impl<'a> Conversing<'a, '_> {
 
     async fn shorten(&mut self) -> Result<bool, Failure> {
         // End explicitly instead of dropping handle so stderr stays available if compaction fails.
-        self.handle.ender().end(End::Reopened);
+        self.end_replaced();
         while let Some(kept) = self.reports.recv().await {
             if let Report::End(end @ (End::Size | End::Store)) = kept.report {
                 self.discard_held_attempt();
