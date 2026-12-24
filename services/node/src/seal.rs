@@ -393,6 +393,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn packed_refs_over_the_size_limit_are_not_read() {
+        let temp = TempDir::new("seal-packed");
+        let (work, commit) = (temp.path().join("work"), "a".repeat(40));
+        let packed = work.join(".git/packed-refs");
+        write(&packed, format!("{commit} refs/heads/packed\n"));
+        let take = || Seal::create(&work).unwrap().take(&checkout_git(&work).unwrap().unwrap());
+        take().unwrap();
+        assert_eq!(sha_of(&work), Some(commit));
+        File::options().write(true).open(&packed).unwrap().set_len(FILE_MAX + 1).unwrap();
+        assert_eq!(sha_of(&work), None, "an oversized packed-refs was read");
+        assert!(take().is_err(), "a seal took an oversized packed-refs");
+    }
+
     fn sha_of(work: &Path) -> Option<String> {
         ["HEAD", "refs/heads/main", "refs/heads/packed"].iter().find_map(|name| sha(&work.join(".git"), name))
     }
