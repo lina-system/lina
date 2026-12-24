@@ -17,7 +17,6 @@
 .stack .agent-settings > .settings-form { grid-template-columns: minmax(0, 1fr); }
 .agent-settings:not(.is-page) dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .agent-settings:not(.is-page) dt { color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); }
-.agent-settings:not(.is-page) dt:not(:first-child) { margin-top: var(--gap); padding-top: var(--gap); border-top: var(--line) solid var(--separator); }
 .agent-settings:not(.is-page) dd { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); }
 .split .agent-settings:not(.is-page) :is(.settings-form > label, .agent-faces > legend) { color: var(--label); font-weight: var(--w-strong); }
 .settings-body .agent-settings { padding: 0; gap: 16px; }

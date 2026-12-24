@@ -143,12 +143,13 @@ export class SettingsEdits {
   private async stale(): Promise<void> {
     // The profile menu shows no kept change, so its switch goes back to the saved value, and the note says why.
     const kept = this.edits.filter(({ key }) => key !== NOTIFICATIONS_KEY);
-    const lost = kept.length ? { edits: [...(this.lost?.edits ?? []), ...kept], before: this.lost?.before ?? this.basisSettings } : this.lost;
+    const before = this.basisSettings;
     if (!(await this.dropQueued())) return;
     // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
-    // A newer choice for the same field, made during that read, takes the place of the lost one.
-    const edits = lost?.edits.filter(({ key }) => !this.edits.some((each) => each.key === key)) ?? [];
-    this.lost = lost && edits.length ? { ...lost, edits } : null;
+    // A newer choice for the same field, made during that read, takes the place of the lost one. What was offered
+    // before is taken from now, so a change discarded during the read stays discarded.
+    const edits = [...(this.lost?.edits ?? []), ...kept].filter(({ key }) => !this.edits.some((each) => each.key === key));
+    this.lost = edits.length ? { edits, before: this.lost?.before ?? before } : null;
     this.actions.note(W.settingsStale);
   }
   /** Drops the changes still queued or lost to another save: they belong to the person who made them (lina#832). */

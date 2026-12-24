@@ -570,3 +570,21 @@ test.each([[412], [412, 500]])("a lost change is not offered again when the sign
   await edits["sending"];
   expect(edits.held).toBeNull();
 });
+
+test("a lost change discarded while the settings are read again stays discarded, and the next lost one is offered", async () => {
+  const at = (id: string) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: {}, b: {} } } } }) as unknown as SettingsView;
+  let view = at("r0"), wait: Promise<void> | null = null;
+  const gate = openGate(), invalidate = vi.fn(async () => { await wait; view = at(`r${invalidate.mock.calls.length}`); });
+  const edits = new SettingsEdits({ get: () => view, status: () => "ok", write: async () => ({ ok: false, status: 412, detail: null }), invalidate } as unknown as Store, { note() {} }, () => {});
+  const off = (node: string) => edits.change(`device:${node}:off`, { devices: { nodes: { [node]: { off: true } } } });
+  off("a");
+  await edits["sending"];
+  expect(edits.held?.mine).toHaveLength(1);
+  wait = gate.promise;
+  off("b");
+  await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(2));
+  edits.dropHeld();
+  gate.open();
+  await edits["sending"];
+  expect(edits["lost"]?.edits.map(({ key }) => key)).toEqual(["device:b:off"]);
+});
