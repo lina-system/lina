@@ -265,6 +265,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/passkeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The owner's registered passkeys, whether approvals need one, and the address they are for. From an owner device. */
+        get: operations["getPasskeys"];
+        put?: never;
+        /** @description Registers an ES256 passkey from an owner device. created is what navigator.credentials.create returned for a challenge with purpose register, with user verification required. While approvals need a passkey, a registered passkey signs the same challenge in passkey. Codes: passkey_required, passkey_invalid (403), passkey_known, no_passkey_origin (409). */
+        post: operations["registerPasskey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/passkeys/{id}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Removes a passkey from an owner device; removed is false when none has this ID. Code last_passkey (409): approvals need a passkey and this is the only one. */
+        post: operations["removePasskey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/passkeys/challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Issues a challenge to this owner device for one purpose. It counts once and for 5 minutes. One for approve holds for the card as it is now: a card that asks for something else since needs a new one. Codes: unknown_approval (404), not_open, no_passkey_origin (409). */
+        post: operations["issuePasskeyChallenge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -315,10 +367,14 @@ export interface components {
             evidence: {
                 [key: string]: unknown;
             };
+            /** @description On getDecision only: the stable id of the guard that refused the call before its first step, after this decision allowed it. */
+            guard?: string;
             /** Format: int64 */
             id: number;
             /** @enum {string} */
-            kind: "kept" | "undone" | "removed" | "refused" | "act" | "routine" | "withdrawn" | "approval_answer" | "allowed";
+            kind: "kept" | "undone" | "removed" | "refused" | "act" | "routine" | "withdrawn" | "approval_answer" | "allowed" | "blocked" | "guarded";
+            /** @description On getDecision only: the rule or approval the row names, in the owner's words (lina#586). Absent when the row names none. */
+            label?: string;
             /** Format: int64 */
             spent_by: number | null;
             standing: boolean;
@@ -386,6 +442,11 @@ export interface components {
                 code: string;
                 message: string;
             };
+        };
+        NewPasskey: {
+            created: components["schemas"]["PasskeyCreation"];
+            name: string;
+            passkey?: components["schemas"]["PasskeyAssertion"];
         };
         OAuthCancelled: {
             flow_id: string;
@@ -474,6 +535,60 @@ export interface components {
         };
         PairRequest: {
             code: string;
+        };
+        Passkey: {
+            created_at: number;
+            /** @description The credential ID. */
+            id: string;
+            last_used_at: number | null;
+            name: string;
+            registered_by: {
+                device: string;
+                /** @enum {string} */
+                kind: "app";
+                principal: string;
+            };
+        };
+        PasskeyAdded: {
+            /** @description The credential ID. */
+            id: string;
+        };
+        /** @description What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature. */
+        PasskeyAssertion: {
+            authenticator_data: string;
+            client_data: string;
+            credential_id: string;
+            signature: string;
+        };
+        PasskeyChallenge: {
+            /** @description 32 random bytes as base64url without padding. */
+            challenge: string;
+            expires_at: number;
+            rp_id: string;
+        };
+        /** @description What navigator.credentials.create returned. Each field is base64url without padding: response.getAuthenticatorData() and response.clientDataJSON. */
+        PasskeyCreation: {
+            authenticator_data: string;
+            client_data: string;
+        };
+        PasskeyPurpose: {
+            /** @enum {string} */
+            purpose: "register" | "switch";
+        } | {
+            /** Format: uuid */
+            item: string;
+            /** @enum {string} */
+            purpose: "approve";
+        };
+        PasskeyRemoved: {
+            removed: boolean;
+        };
+        PasskeysView: {
+            /** @description The setting approvals.passkey. */
+            on: boolean;
+            /** @description Where passkeys count, as --passkey-origin gave it. Null when the core was started without it. */
+            origin: string | null;
+            passkeys: components["schemas"]["Passkey"][];
         };
         Undone: {
             /** Format: int64 */
@@ -581,7 +696,7 @@ export interface operations {
             query?: {
                 agent?: string;
                 conversation?: string;
-                kind?: "kept" | "undone" | "removed" | "refused" | "act" | "routine" | "withdrawn" | "approval_answer" | "allowed";
+                kind?: "kept" | "undone" | "removed" | "refused" | "act" | "routine" | "withdrawn" | "approval_answer" | "allowed" | "blocked" | "guarded";
                 limit?: number;
             };
             header?: never;
@@ -979,6 +1094,110 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getPasskeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeysView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    registerPasskey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPasskey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyAdded"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    removePasskey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyRemoved"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    issuePasskeyChallenge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyPurpose"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyChallenge"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             500: components["responses"]["StoreError"];
         };
     };

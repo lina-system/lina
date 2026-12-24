@@ -14,7 +14,7 @@ use tokio_postgres::Config;
 use uuid::Uuid;
 
 use crate::{
-    DEFAULT_LARGE_FILES_REGION, Error, area_repos, hex, home, large_files, parse_pairs, pg_connect,
+    DEFAULT_LARGE_FILES_REGION, Error, area_repos, home, large_files, parse_pairs, pg_connect,
     required,
 };
 
@@ -299,9 +299,10 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
                 .iter()
                 .any(|h| h.name == *repo && h.commits.contains(commit)),
             None if r.ended => true,
-            None if r.large => {
-                files_keys.contains(&(hex(&r.sha256).as_str(), r.bytes.cast_unsigned()))
-            }
+            None if r.large => files_keys.contains(&(
+                base16ct::lower::encode_string(&r.sha256).as_str(),
+                r.bytes.cast_unsigned(),
+            )),
             None => artifacts::blob(&home, RunId(r.run), &r.sha256).try_exists()?,
         };
         if !there {
@@ -341,7 +342,9 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
 
     let mut runs: HashMap<String, Vec<String>> = HashMap::new();
     for r in db_rows.iter().filter(|r| r.large) {
-        let named = runs.entry(hex(&r.sha256)).or_default();
+        let named = runs
+            .entry(base16ct::lower::encode_string(&r.sha256))
+            .or_default();
         let run = r.run.to_string();
         if !named.contains(&run) {
             named.push(run);

@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use lina_core::goals::{Needs, RunId, TaskId, TaskKind};
+use lina_core::goals::{GoalId, Needs, RunId, TaskId, TaskKind};
 use lina_core::store::Store;
 use serde_json::{Value, json};
 
@@ -14,7 +14,8 @@ use super::magpie::Magpie;
 use super::server::Core;
 use super::support::Database;
 use super::{
-    ScriptedRunner, TaskOpts, env, facts, join_machine, queue_one, reaches, run_state, shared,
+    ScriptedRunner, TaskOpts, env, facts, join_machine, person_names, queue_one, reaches,
+    run_state, shared,
 };
 
 // Bundled-skills `poll_and_start` prepares and hashes `toolbox/skills` across two `/poll` calls;
@@ -1856,6 +1857,20 @@ async fn an_image_run_uses_its_manifest_hosts_and_refuses_undeclared_secrets() {
     })
     .await;
     let m = c.scripted(&c.join("sec_box").await);
+    // Without the person's words for the item the run waits; with them the kit still refuses the name.
+    assert_eq!(poll_engine(&m, true).await, Value::Null);
+    assert_eq!(run_state(&c.store, sec_run).await, "queued");
+    shared(&c.store, async |tx| {
+        let goal = tx
+            .query_one(
+                "SELECT goal_id FROM goals.tasks WHERE task_id = $1",
+                &[&sec_task.0],
+            )
+            .await?
+            .get(0);
+        person_names(tx, GoalId(goal), &["other".to_owned()]).await
+    })
+    .await;
     assert_eq!(poll_engine(&m, true).await, Value::Null);
     let (cause, _, _, _) = c.reaches(sec_run, "unverified").await;
     assert!(cause.contains("OTHER_KEY"), "{cause}");

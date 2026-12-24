@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use axum::extract::{FromRef, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::routing::{post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
-use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
+use super::{App, AppState, JsonRes, Refusal, Res, mint};
 use crate::artifacts::{self, KeepError};
 use crate::goals::activity::{self, Append, Line};
 use crate::goals::recovery::ReportCause as Cause;
@@ -82,6 +82,7 @@ fn start_kit_matches(observed: &str, private_hash: Option<&str>, folder: Option<
 #[derive(Deserialize)]
 struct Join {
     code: String,
+    build: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -454,7 +455,7 @@ async fn give(
         goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("shell: {why}")).await?;
         return Ok(None);
     }
-    let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let after_rows = goals::artifacts_after(tx, claimed.run).await?;
     let preview = super::preview::asked(tx, claimed.task.0).await?;
     let row = tx.query_one(AGENT, &[&claimed.run.0]).await?;
     let agent: String = row.get(0);
@@ -532,9 +533,13 @@ async fn give(
         let agent_id = AgentId::new(agent.clone());
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
             .await?;
-        let (rules_section, rule_receipts) =
-            crate::memory::briefing::rules_with_receipts_for_goal(tx, &agent_id, claimed.goal.0)
-                .await?;
+        let timezone = crate::world::read::timezone(tx, &agent_id).await?;
+        let (rules_section, rule_receipts) = crate::memory::briefing::rules_with_receipts_for_goal(
+            tx,
+            timezone.as_deref(),
+            claimed.goal.0,
+        )
+        .await?;
         tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
             .await?;
         let rules_block = if rules_section.is_empty() {
@@ -1206,6 +1211,11 @@ fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
     cause
 }
 
+/// 426, whose name a node too old to read the reason still prints.
+fn refused(reason: String) -> Refusal {
+    Refusal::new(StatusCode::UPGRADE_REQUIRED, "node_version", reason)
+}
+
 fn unauthorized() -> Refusal {
     Refusal::new(
         StatusCode::UNAUTHORIZED,
@@ -1242,6 +1252,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/sends", post(send))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
+        .route("/machine-reports", get(machines_to_check))
+        .route("/machine-reports/{name}", put(machine_report))
         .route("/sign-ins/{ask}/end", post(sign_in_end))
         .route("/sign-ins/{ask}/prompt", post(prompt))
         .route("/probes/{probe}/end", post(probe::end))
@@ -1282,6 +1294,19 @@ where
     }
 }
 
+async fn machines_to_check(State(app): AppState, Machine(machine): Machine) -> JsonRes {
+    super::machines::to_check(&app, machine).await
+}
+
+async fn machine_report(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(name): Path<String>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Res<StatusCode> {
+    super::machines::check_report(&app, machine, name, body).await
+}
+
 async fn snapshot_retention(
     State(app): AppState,
     Machine(machine): Machine,
@@ -1303,6 +1328,11 @@ async fn forge_check(
     let token = bearer(&headers)?;
     if let crate::forge::jobs::Request::Offer { live, .. } = &request {
         live.validate()?;
+        // A check is new work. The offer names no version, so the last poll decides; a running check can still end.
+        // The offer is not recorded either: the Forge reads it as a node that serves this platform.
+        if !app.reports.lock().await.takes(machine) {
+            return Ok(Json(None));
+        }
     }
     app.shared(async |tx| {
         if !nodes::poll_authorized(tx, machine, token).await? {
@@ -1336,18 +1366,32 @@ async fn next_snapshot(
 }
 
 async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
+    let bad_code = || {
+        Refusal::new(
+            StatusCode::UNAUTHORIZED,
+            "bad_code",
+            "the join code is unknown, used or past its time",
+        )
+    };
     let token = mint();
     let mut reports = app.reports.lock().await;
+    // The releases up to 0.1.0-alpha.2 join with the code alone. Their first poll names the version.
+    if let Some(reason) = join
+        .build
+        .as_deref()
+        .and_then(|build| nodes::window::refusal(Some(build)))
+    {
+        let machine = app
+            .shared(async |tx| nodes::machine_join_refused(tx, &join.code).await)
+            .await?
+            .ok_or_else(bad_code)?;
+        reports.limit(machine, Some(&reason));
+        return Err(refused(reason));
+    }
     let machine = app
         .shared(async |tx| nodes::machine_join(tx, &join.code, &token).await)
         .await?
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::UNAUTHORIZED,
-                "bad_code",
-                "the join code is unknown, used or past its time",
-            )
-        })?;
+        .ok_or_else(bad_code)?;
     reports.forget(machine);
     Ok(Json(Joined {
         node: machine.0,
@@ -1488,6 +1532,12 @@ async fn poll(
         RequestPoll::Regular(poll) => reports.offer(machine, received, app.lease, poll),
         _ => None,
     };
+    let limit = match &request {
+        RequestPoll::Regular(poll) => nodes::window::limit(poll.build.as_deref()),
+        _ => None,
+    };
+    let limited = limit.as_ref().map(|l| l.reason.as_str());
+    let is_refused = limit.as_ref().is_some_and(|l| l.refused);
     let mut displaced = None;
     let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
@@ -1569,7 +1619,6 @@ async fn poll(
             for exit in poll.exited.iter().flatten() {
                 goals::confirm_exit(tx, machine, RunId(exit.run), &exit.claim_hash).await?;
             }
-            let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
             nodes::machine_report(
@@ -1578,7 +1627,8 @@ async fn poll(
                 &poll.tools,
                 &poll.facts,
                 poll.live.is_none(),
-                !reports.has_report(machine),
+                limit.is_none(),
+                !reports.has_report(machine) || reports.changes(machine, limited),
             )
             .await?;
             for report in &poll.reclaims {
@@ -1592,6 +1642,11 @@ async fn poll(
                 )
                 .await?;
             }
+            // A refused node finishes the runs it holds. After them its poll answers the refusal, which can carry nothing.
+            if is_refused && poll.claims.is_empty() {
+                return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
+            }
+            let probe = nodes::probe_give(tx, machine).await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             if let Some(report) = &offer
                 && report.live.pressure == goals::sizing::capacity::Pressure::Drain
@@ -1647,7 +1702,7 @@ async fn poll(
                         && (live.avail_cpus > 0.0 || !live.free_gpus.is_empty())
                 })
                 && !poll.tools.is_empty()
-                && !build.is_empty()
+                && !is_refused
             {
                 let (tools, free, lease) = (
                     &poll.tools,
@@ -1685,8 +1740,9 @@ async fn poll(
                     reclaim_check = Some(true);
                 }
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
-                // skill runs do not fail immediately with `skills: ...`.
-                if build == crate::VERSION
+                // skill runs do not fail immediately with `skills: ...`. Taking ends the silent run before its next
+                // attempt is claimed, so a node that takes no new work must not get here.
+                if limit.is_none()
                     && may_take(
                         allows_take,
                         claimed.is_some(),
@@ -1703,7 +1759,7 @@ async fn poll(
                         free,
                         app.hold,
                         lease,
-                        Some((&contacts, fleet.as_ref())),
+                        Some((&contacts, fleet.as_ref(), build)),
                     )
                     .await?;
                 }
@@ -1770,6 +1826,10 @@ async fn poll(
     if let RequestPoll::Regular(poll) = &request {
         reports.record_reclaims(machine, &poll.reclaims);
         reports.record(machine, received, offer);
+        reports.limit(machine, limited);
+        if let Some(limit) = limit.filter(|l| l.refused && poll.claims.is_empty()) {
+            return Err(refused(limit.reason));
+        }
     }
     let queue_epoch = idle.map(|idle| idle.register(&mut reports));
     drop(reports);
@@ -1792,11 +1852,19 @@ async fn poll(
         }
         None => (None, Vec::new()),
     };
-    // Older nodes treat a host alone as permission for every write.
-    if headers.get("x-lina-write-policy").is_none_or(|v| v != "1")
-        && let Some(given) = &mut run
-    {
-        given.outbound.hosts.clear();
+    // Without a policy a node treats a host alone as permission for every write. Policy 1 allows a host the writes of
+    // the bundled kit that names it, and does not read the fewer writes a private kit may declare; policy 2 does.
+    if let Some(given) = &mut run {
+        let policy = headers
+            .get("x-lina-write-policy")
+            .and_then(|v| v.to_str().ok());
+        let holds = match given.outbound.writes {
+            None => matches!(policy, Some("1" | "2")),
+            Some(_) => policy == Some("2"),
+        };
+        if !holds {
+            given.outbound.hosts.clear();
+        }
     }
     if let Some(given) = &mut run
         && given.tool.as_deref() != Some(goals::node_tools::SHELL)
@@ -2132,7 +2200,8 @@ async fn upload(
     }
     let sha256 = artifacts::sha256(&body);
     let sent = headers.get("x-lina-sha256").and_then(|v| v.to_str().ok());
-    if sent.is_none_or(|sent| !sent.eq_ignore_ascii_case(&hex(&sha256))) {
+    if sent.is_none_or(|sent| !sent.eq_ignore_ascii_case(&base16ct::lower::encode_string(&sha256)))
+    {
         return Err(Refusal::unprocessable(
             "hash_mismatch",
             "x-lina-sha256 is not the hash of the body",

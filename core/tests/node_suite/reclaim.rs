@@ -16,13 +16,13 @@ use uuid::Uuid;
 use super::lina_node::{self, Runner, Scratch};
 use super::owner::{
     CLAIM_GEN_LABEL, ContainerOp, EXPIRES_LABEL, Ledger, NODE_LABEL, ObjectKind, ObjectSpec, Owner,
-    RUN_LABEL, Runtime, node_id_for_folder, prepare_run_temp,
+    RUN_LABEL, Runtime, USED_RUNTIMES_FILE, node_id_for_folder, prepare_run_temp,
 };
 use super::reclaim::{
     CleanupReport, OsProcessTable, ProcSignal, ProcessHandle, ProcessIdentity, ProcessTable,
     ResourcePhase,
 };
-use super::slot::{container_name_for_gen, sweep_once_with_assignments, unix_now};
+use super::slot::{OciRuntimes, container_name_for_gen, sweep_once_with_assignments, unix_now};
 use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 /// Stand-in OCI runtime tracking containers, volumes, networks, and images with owner labels,
@@ -42,8 +42,21 @@ for arg in "$@"; do
   fi
 done
 if [ -f "$STATE/down" ]; then
-  echo "Cannot connect to container runtime" >&2
+  echo "failed to connect to the docker API at unix:///run/docker.sock: connect: no such file or directory" >&2
   exit 1
+fi
+if [ "${{2:-}}" = "inspect" ]; then
+  case "${{1:-}}" in
+    container|volume|network)
+      for name in "$@"; do :; done
+      if [ ! -f "$STATE/$name.$1" ]; then
+        echo "Error: No such $1: $name" >&2
+        exit 1
+      fi
+      cat "$STATE/$name.$1"
+      exit 0
+      ;;
+  esac
 fi
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
   shift 2
@@ -529,8 +542,7 @@ fn host_snapshot_differs_only_in_declared_caches_and_preserves_live_run() {
             fs::write(rt_state.join("down"), "").unwrap();
             let during_outage = sweep_once_with_assignments(
                 &node_dir,
-                Some(&runtime),
-                true,
+                &OciRuntimes::only(&runtime),
                 &|r, g| r == live_run && g == 1,
                 &OsProcessTable,
                 now,
@@ -546,8 +558,7 @@ fn host_snapshot_differs_only_in_declared_caches_and_preserves_live_run() {
 
     let report = sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &OciRuntimes::only(&runtime),
         &|r, g| r == live_run && g == 1,
         &OsProcessTable,
         now,
@@ -715,8 +726,7 @@ fn reassign_same_run_sweeps_previous_generation_twice_with_zero_bytes_on_second(
 
     let first = sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &OciRuntimes::only(&runtime),
         &|r, g| r == run && g == 2,
         &table,
         now,
@@ -736,8 +746,7 @@ fn reassign_same_run_sweeps_previous_generation_twice_with_zero_bytes_on_second(
     // Second sweep of the previous assignment frees zero bytes.
     let second = sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &OciRuntimes::only(&runtime),
         &|r, g| r == run && g == 2,
         &table,
         now,
@@ -835,8 +844,13 @@ fn unresolved_process_retains_retryable_entry_while_unrelated_leftovers_are_recl
         signals: Arc::new(Mutex::new(Vec::new())),
     };
 
-    let report =
-        sweep_once_with_assignments(&node_dir, Some(&runtime), true, &|_, _| false, &table, now);
+    let report = sweep_once_with_assignments(
+        &node_dir,
+        &OciRuntimes::only(&runtime),
+        &|_, _| false,
+        &table,
+        now,
+    );
     assert!(table.signals.lock().unwrap().is_empty());
     assert_eq!(report.removed_containers.len(), 1);
     assert!(!temp.root.exists());
@@ -935,8 +949,7 @@ async fn cancel_during_extraction_and_startup_busy_volume_holds_capacity_until_r
 
     let sweep1 = sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &OciRuntimes::only(&runtime),
         &|_, _| false,
         &OsProcessTable,
         unix_now(),
@@ -952,8 +965,7 @@ async fn cancel_during_extraction_and_startup_busy_volume_holds_capacity_until_r
     fs::remove_file(rt_state.join(format!("{busy_vol1}.busy"))).unwrap();
     let sweep1_done = sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &OciRuntimes::only(&runtime),
         &|_, _| false,
         &OsProcessTable,
         unix_now(),
@@ -1064,19 +1076,22 @@ async fn cancel_during_extraction_and_startup_busy_volume_holds_capacity_until_r
 #[tokio::test]
 async fn preview_requests_through_claim_expiry_return_404_and_never_restart_listener() {
     let h = Harness::with_args("reclaim_preview_expiry", &["--lease", "60"]).await;
-    let client = reqwest::Client::builder()
+    let client = lina_core::http_client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
     let base = lina_node::base(&h.core).to_owned();
     let scratch = Scratch::new("reclaim_preview_expiry_srv");
     let starts_file = scratch.0.join("listener.starts");
+    // Killing the node leaves the run's processes, so the shell ends its own server. It also stops
+    // waiting when `scratch` is gone: the task folder may go before the shell sees `../stop`.
     let brief = format!(
         "echo start >> '{starts}'\n\
          mkdir -p \"site$LINA_PREVIEW_BASE\"\n\
          echo '<p>live</p>' > \"site${{LINA_PREVIEW_BASE}}index.html\"\n\
          python3 -m http.server \"$LINA_PREVIEW_PORT\" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &\n\
-         until [ -e ../stop ]; do sleep 0.1; done\n",
+         while [ -e '{starts}' ] && [ ! -e ../stop ]; do sleep 0.1; done\n\
+         kill $!\n",
         starts = starts_file.display(),
     );
     let (_, task, run) = h
@@ -1238,7 +1253,7 @@ async fn cleanup_report_over_authenticated_poll_cannot_submit_run_result() {
             },
         )
         .await;
-    let client = reqwest::Client::new();
+    let client = lina_core::http_client::new();
     let base = lina_node::base(&h.core).to_owned();
     let facts = crate::facts();
 
@@ -1365,13 +1380,22 @@ async fn ledger_ipc_rejects_non_oci_kinds_and_sweep_refuses_temp_dir_outside_run
         .await
         .unwrap();
 
-    for kind in ["temp_dir", "account", "process"] {
+    // The node later runs the recorded runtime itself, so a run must not choose a path either.
+    let planted = outside_dir.join("docker");
+    let planted = planted.to_str().unwrap();
+    for (kind, runtime) in [
+        ("temp_dir", "docker"),
+        ("account", "docker"),
+        ("process", "docker"),
+        ("container", planted),
+    ] {
         let mut stream = tokio::net::TcpStream::connect(server.endpoint())
             .await
             .unwrap();
         let req = json!({
             "token": server.token(),
             "kind": kind,
+            "runtime": runtime,
             "id": outside_dir.to_string_lossy(),
         });
         stream
@@ -1381,7 +1405,10 @@ async fn ledger_ipc_rejects_non_oci_kinds_and_sweep_refuses_temp_dir_outside_run
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).await.unwrap();
         let resp: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(resp["ok"], false, "IPC must reject {kind}: {resp}");
+        assert_eq!(
+            resp["ok"], false,
+            "IPC must reject {kind} in {runtime}: {resp}"
+        );
     }
     drop(server);
 
@@ -1412,8 +1439,7 @@ async fn ledger_ipc_rejects_non_oci_kinds_and_sweep_refuses_temp_dir_outside_run
 
     let report = sweep_once_with_assignments(
         &node_dir,
-        None,
-        false,
+        &OciRuntimes::default(),
         &|_, _| false,
         &OsProcessTable,
         unix_now(),
@@ -1482,8 +1508,7 @@ fn failed_or_rebuilt_image_tag_never_deletes_foreign_image_and_host_sweep_discov
 
     let first = sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &OciRuntimes::only(&runtime),
         &|r, g| r == run && g == 2,
         &OsProcessTable,
         now,
@@ -1506,8 +1531,8 @@ fn failed_or_rebuilt_image_tag_never_deletes_foreign_image_and_host_sweep_discov
         "unexpected ledger entries: {remaining:?}"
     );
 
-    // Empty ledger + host-mode discovery (`query_runtime = true`) still finds and deletes
-    // an unrecorded dangling image left behind after a tag rebuild.
+    // A sweep of the runtime a slot uses finds and deletes an unrecorded dangling image left behind
+    // after a tag rebuild.
     fs::write(
         rt_state.join("host_dangling.image"),
         format!(
@@ -1518,8 +1543,7 @@ fn failed_or_rebuilt_image_tag_never_deletes_foreign_image_and_host_sweep_discov
     .unwrap();
     let host_discovery = sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &OciRuntimes::only(&runtime),
         &|r, g| r == run && g == 2,
         &OsProcessTable,
         now,
@@ -1602,8 +1626,7 @@ fn stale_gen1_oci_entries_never_delete_active_gen2_same_names() {
 
     let report = sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &OciRuntimes::only(&runtime),
         &|r, g| r == run && g == 2,
         &OsProcessTable,
         now,
@@ -1683,7 +1706,13 @@ fn configured_warm_root_is_reclaimed_only_when_bound_and_surviving_descendants_h
         signals: Arc::new(Mutex::new(Vec::new())),
     };
 
-    let first = sweep_once_with_assignments(&node_dir, None, false, &|_, _| false, &table, now);
+    let first = sweep_once_with_assignments(
+        &node_dir,
+        &OciRuntimes::default(),
+        &|_, _| false,
+        &table,
+        now,
+    );
     assert!(
         !warm_run_dir.exists(),
         "bound warm-root run dir must be reclaimed"
@@ -1718,7 +1747,13 @@ fn configured_warm_root_is_reclaimed_only_when_bound_and_surviving_descendants_h
     )
     .unwrap();
     table.alive_groups.lock().unwrap().remove(&4004);
-    let second = sweep_once_with_assignments(&node_dir, None, false, &|_, _| false, &table, now);
+    let second = sweep_once_with_assignments(
+        &node_dir,
+        &OciRuntimes::default(),
+        &|_, _| false,
+        &table,
+        now,
+    );
     assert!(
         foreign_run_dir.join("keep.tmp").is_file(),
         "unbound warm-root.json target must still be refused"
@@ -1737,6 +1772,431 @@ fn configured_warm_root_is_reclaimed_only_when_bound_and_surviving_descendants_h
         "compacted process entry must leave ledger"
     );
     assert!(table.signals.lock().unwrap().is_empty());
+}
+
+/// Installs a stand-in runtime as `bin/<name>` and returns the folder with its objects.
+fn install_runtime(scratch: &Path, bin: &Path, name: &str) -> PathBuf {
+    let state = scratch.join(format!("{name}_state"));
+    fs::rename(fake_reclaim_runtime(scratch, &state), bin.join(name)).unwrap();
+    state
+}
+
+#[tokio::test]
+async fn restarted_node_sweeps_docker_and_podman_objects_each_in_its_own_runtime() {
+    let h = Harness::with_args("reclaim_two_runtimes", &["--lease", LEASE]).await;
+    let (_, token) = h.join("two-runtimes").await;
+    let scratch = Scratch::new("reclaim_two_runtimes");
+    let bin = lina_node::stand_in(&scratch.0);
+    let docker = install_runtime(&scratch.0, &bin, "docker");
+    // "docker" can be a link to a program of another name in a folder outside the node's PATH.
+    let linked = scratch.0.join("container-cli");
+    fs::rename(bin.join("docker"), &linked).unwrap();
+    std::os::unix::fs::symlink(&linked, bin.join("docker")).unwrap();
+    let podman = install_runtime(&scratch.0, &bin, "podman");
+    let node_dir = scratch.0.join("node");
+    let (ready, hold) = (scratch.0.join("ready"), scratch.0.join("hold"));
+    // The run blocks on this pipe until the test drops its end.
+    let made = std::process::Command::new("mkfifo").arg(&hold).status();
+    assert!(made.unwrap().success());
+    let _held = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&hold)
+        .unwrap();
+    let brief = format!(
+        r#"docker create --name on-docker alpine:3.20 true
+podman create --name on-podman alpine:3.20 true
+touch "{ready}"
+read -r _ < "{hold}"
+"#,
+        ready = ready.display(),
+        hold = hold.display(),
+    );
+    let (goal, _, _) = h
+        .queue_one(
+            "Objects in two runtimes",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: &brief,
+                ..Default::default()
+            },
+        )
+        .await;
+    let mut runner = Runner::start(&node_dir, &h.core, &token, 1, &bin, &[]);
+    eventually("both objects created", async || {
+        ready.is_file().then_some(())
+    })
+    .await;
+    assert!(docker.join("on-docker.container").is_file());
+    assert!(podman.join("on-podman.container").is_file());
+    // Kill first: a live node would see the stop and sweep before it dies.
+    runner.kill();
+    h.shared(async |tx| goals::goal_stop(tx, goal, "stop").await)
+        .await;
+
+    // The node comes back while Podman does not answer.
+    fs::write(podman.join("down"), "").unwrap();
+    let _runner = Runner::start(&node_dir, &h.core, &token, 1, &bin, &[]);
+    let recorded = |name: &str| {
+        let entries = Ledger::in_folder(&node_dir).read_all().unwrap();
+        entries.iter().any(|e| e.id == name)
+    };
+    eventually("Docker object settled", async || {
+        (!recorded("on-docker")).then_some(())
+    })
+    .await;
+    assert!(!docker.join("on-docker.container").exists());
+    assert!(
+        recorded("on-podman"),
+        "an entry Podman could not confirm must stay in the ledger"
+    );
+
+    fs::remove_file(podman.join("down")).unwrap();
+    eventually("Podman object settled", async || {
+        (!recorded("on-podman")).then_some(())
+    })
+    .await;
+    assert!(
+        !podman.join("on-podman.container").exists(),
+        "the ledger forgot a container that Podman still has"
+    );
+}
+
+#[test]
+fn sweep_keeps_entries_whose_runtime_cannot_be_asked_or_told() {
+    let scratch = Scratch::new("reclaim_unknown_runtime");
+    let docker_state = install_runtime(&scratch.0, &scratch.0, "docker");
+    let podman_state = install_runtime(&scratch.0, &scratch.0, "podman");
+    let node_dir = scratch.0.join("node");
+    fs::create_dir_all(&node_dir).unwrap();
+    let podman = Runtime::new(scratch.0.join("podman"));
+    let runtimes = OciRuntimes {
+        in_use: vec![Runtime::new(scratch.0.join("docker")), podman.clone()],
+        ..Default::default()
+    };
+    let node_id = node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let owner = Owner::new(run, Some(Uuid::new_v4()), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+    let sweep =
+        || sweep_once_with_assignments(&node_dir, &runtimes, &|_, _| false, &OsProcessTable, now);
+    let left = || {
+        let entries = ledger.read_all().unwrap();
+        entries.into_iter().map(|e| e.id).collect::<Vec<_>>()
+    };
+
+    // An old entry names no runtime. Podman has the run's object, and Docker someone else's
+    // under the same name.
+    ledger
+        .record(ObjectKind::Container, "shared", &owner)
+        .unwrap();
+    fs::write(
+        podman_state.join("shared.container"),
+        format!("shared\t{run}\t{}\t{node_id}\t1\n", owner.expires),
+    )
+    .unwrap();
+    fs::write(docker_state.join("shared.container"), "shared\t\t\t\t\n").unwrap();
+    // Another entry's runtime is no longer installed.
+    let removed = scratch.0.join("removed-podman");
+    ledger
+        .record_in_runtime(ObjectKind::Volume, "elsewhere", &owner, &removed)
+        .unwrap();
+    // The runtime of a third is stopped.
+    ledger
+        .record_in_runtime(ObjectKind::Volume, "stopped", &owner, &podman.binary)
+        .unwrap();
+
+    fs::write(podman_state.join("down"), "").unwrap();
+    let blind = sweep();
+    assert_eq!(left(), ["shared", "elsewhere", "stopped"]);
+    assert_eq!(blind.total_removed(), 0, "{blind:?}");
+    // Each failed listing names its runtime too, and Docker's listings all succeed.
+    let listing_errors = &blind.listing_errors;
+    assert_eq!(listing_errors.len(), 8, "{listing_errors:?}");
+    for runtime in [&podman.binary, &removed] {
+        let named = format!("s: {}: ", runtime.display());
+        let count = listing_errors.iter().filter(|e| e.contains(&named)).count();
+        assert_eq!(count, 4, "{named}: {listing_errors:?}");
+    }
+    assert_eq!(blind.errors.len(), 3 + 8, "{:?}", blind.errors);
+    for (name, runtime) in [
+        ("shared", &podman.binary),
+        ("elsewhere", &removed),
+        ("stopped", &podman.binary),
+    ] {
+        let named = format!(" {name}: {}: ", runtime.display());
+        assert!(
+            blind.errors.iter().any(|e| e.contains(&named)),
+            "{named}: {:?}",
+            blind.errors
+        );
+    }
+
+    fs::remove_file(podman_state.join("down")).unwrap();
+    let report = sweep();
+    assert_eq!(left(), ["elsewhere"]);
+    assert_eq!(report.removed_containers, ["shared"]);
+    assert_eq!(report.remaining_ids, ["elsewhere"]);
+    assert!(!podman_state.join("shared.container").exists());
+    assert!(docker_state.join("shared.container").is_file());
+
+    // Installed again, it can answer.
+    fs::hard_link(&podman.binary, &removed).unwrap();
+    assert!(sweep().errors.is_empty());
+    assert!(left().is_empty());
+}
+
+/// A run of an earlier node made the same name in both runtimes, and the node now uses only Podman (lina#2344).
+#[test]
+fn an_old_entry_held_by_two_runtimes_is_removed_from_both() {
+    let scratch = Scratch::new("reclaim_two_copies");
+    let docker_state = install_runtime(&scratch.0, &scratch.0, "docker");
+    let podman_state = install_runtime(&scratch.0, &scratch.0, "podman");
+    let node_dir = scratch.0.join("node");
+    fs::create_dir_all(&node_dir).unwrap();
+    let runtimes = OciRuntimes {
+        in_use: vec![Runtime::new(scratch.0.join("podman"))],
+        other: vec![Runtime::new(scratch.0.join("docker"))],
+        ..Default::default()
+    };
+    let node_id = node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let owner = Owner::new(run, Some(Uuid::new_v4()), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+    ledger.record(ObjectKind::Volume, "twin", &owner).unwrap();
+    for state in [&docker_state, &podman_state] {
+        fs::write(
+            state.join("twin.volume"),
+            format!("twin\t{run}\t{}\t{node_id}\t1\n", owner.expires),
+        )
+        .unwrap();
+    }
+
+    let report =
+        sweep_once_with_assignments(&node_dir, &runtimes, &|_, _| false, &OsProcessTable, now);
+    assert_eq!(report.removed_volumes, ["twin", "twin"], "{report:?}");
+    assert!(!docker_state.join("twin.volume").exists());
+    assert!(!podman_state.join("twin.volume").exists());
+    assert!(ledger.read_all().unwrap().is_empty());
+}
+
+/// Docker is installed but not running, and Podman holds the object (lina#2344).
+#[test]
+fn an_old_entry_one_runtime_holds_does_not_wait_for_a_stopped_one() {
+    let scratch = Scratch::new("reclaim_stopped_runtime");
+    let docker_state = install_runtime(&scratch.0, &scratch.0, "docker");
+    let podman_state = install_runtime(&scratch.0, &scratch.0, "podman");
+    fs::write(docker_state.join("down"), "").unwrap();
+    let node_dir = scratch.0.join("node");
+    fs::create_dir_all(&node_dir).unwrap();
+    // A host-mode node may have used every installed runtime.
+    let runtimes = OciRuntimes {
+        in_use: ["docker", "podman"]
+            .map(|name| Runtime::new(scratch.0.join(name)))
+            .into(),
+        records_decide: true,
+        ..Default::default()
+    };
+    let node_id = node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let owner = Owner::new(run, Some(Uuid::new_v4()), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+    for name in ["held", "gone"] {
+        ledger.record(ObjectKind::Volume, name, &owner).unwrap();
+    }
+    // Only Podman's own listing knows the second one.
+    for name in ["held", "unrecorded"] {
+        fs::write(
+            podman_state.join(format!("{name}.volume")),
+            format!("{name}\t{run}\t{}\t{node_id}\t1\n", owner.expires),
+        )
+        .unwrap();
+    }
+
+    let report =
+        sweep_once_with_assignments(&node_dir, &runtimes, &|_, _| false, &OsProcessTable, now);
+    assert_eq!(report.removed_volumes, ["held", "unrecorded"], "{report:?}");
+    assert!(!podman_state.join("held.volume").exists());
+    assert!(!podman_state.join("unrecorded.volume").exists());
+    assert_eq!(report.listing_errors.len(), 4, "{report:?}");
+    let left: Vec<String> = ledger
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(
+        left,
+        ["gone"],
+        "Docker may still hold what Podman does not have"
+    );
+}
+
+/// Even a listing makes Podman create its storage in the home of the node's user, so a node whose runs
+/// used no container runtime leaves the installed ones alone.
+#[tokio::test]
+async fn a_node_without_slots_runs_no_container_runtime_its_records_do_not_mean() {
+    for installed in [&["podman"][..], &["docker", "podman"]] {
+        let name = format!("reclaim_unused_runtime_{}", installed.len());
+        let h = Harness::with_args(&name, &["--lease", LEASE]).await;
+        let (id, token) = h.join("no-containers").await;
+        let scratch = Scratch::new(&name);
+        let bin = lina_node::stand_in(&scratch.0);
+        for runtime in installed {
+            lina_node::install(
+                &bin,
+                runtime,
+                "#!/bin/sh\nmkdir -p \"$HOME/.local/share/containers/storage\"\necho \"$0 $*\" >> \"$HOME/asked\"\n",
+            );
+        }
+        let node_dir = scratch.0.join("node");
+        let home = lina_node::home(&node_dir);
+        // The node sweeps before its first poll.
+        let runner = Runner::start(&node_dir, &h.core, &token, 1, &bin, &[]);
+        h.polls(id, 1).await;
+        let asked = fs::read_to_string(home.join("asked")).unwrap_or_default();
+        assert_eq!(asked, "", "with {installed:?} installed");
+        assert!(!home.join(".local").exists());
+        drop(runner);
+
+        // An old entry names no runtime, so now each one may hold its object.
+        let owner = Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), unix_now() + 3600).unwrap();
+        let ledger = Ledger::in_folder(&node_dir);
+        ledger.record(ObjectKind::Volume, "old", &owner).unwrap();
+        let _runner = Runner::start(&node_dir, &h.core, &token, 1, &bin, &[]);
+        h.polls(id, 1).await;
+        let asked = fs::read_to_string(home.join("asked")).unwrap();
+        for runtime in installed {
+            let path = bin.join(runtime);
+            assert!(asked.contains(&*path.to_string_lossy()), "{asked}");
+        }
+    }
+}
+
+/// Without slots only the node's records lead to a runtime, so they may not forget one too early.
+#[test]
+fn a_host_sweep_reaches_every_leftover_its_records_can_still_mean() {
+    let scratch = Scratch::new("reclaim_host_ledger");
+    let state = install_runtime(&scratch.0, &scratch.0, "podman");
+    let podman = Runtime::new(scratch.0.join("podman"));
+    let node_dir = scratch.0.join("node");
+    fs::create_dir_all(&node_dir).unwrap();
+    let runtimes = OciRuntimes {
+        in_use: vec![podman.clone()],
+        records_decide: true,
+        ..Default::default()
+    };
+    let node_id = node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let owner = Owner::new(run, Some(Uuid::new_v4()), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+    let sweep =
+        || sweep_once_with_assignments(&node_dir, &runtimes, &|_, _| false, &OsProcessTable, now);
+    let image = |file: &str, tag: &str, id: &str| {
+        let row = format!("{tag}\t{id}\t{run}\t{}\t{node_id}\t1\n", owner.expires);
+        fs::write(state.join(file), row).unwrap();
+    };
+
+    let used = node_dir.join(USED_RUNTIMES_FILE);
+
+    // A run built an image twice under one tag. The first one has no name left, and is in use.
+    for named in [true, false] {
+        if named {
+            ledger
+                .record_in_runtime(ObjectKind::Image, "demo:1", &owner, &podman.binary)
+                .unwrap();
+        } else {
+            ledger.record(ObjectKind::Image, "demo:1", &owner).unwrap();
+        }
+        image("demo_1.image", "demo:1", "sha256:second");
+        image("first.image", "<none>:<none>", "sha256:first");
+        fs::write(state.join("sha256_first.busy"), "").unwrap();
+        let report = sweep();
+        assert!(!state.join("demo_1.image").exists(), "{report:?}");
+        assert_eq!(report.remaining_ids, ["sha256:first"], "{report:?}");
+        assert!(ledger.read_all().unwrap().is_empty(), "named: {named}");
+
+        fs::remove_file(state.join("sha256_first.busy")).unwrap();
+        let report = sweep();
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert!(!state.join("first.image").exists(), "named: {named}");
+        fs::remove_file(&used).unwrap();
+    }
+
+    // The node swept while the creation still ran, so the entry went before its object was there.
+    // The other installed runtime, which no run used, would answer with an error.
+    let docker_state = install_runtime(&scratch.0, &scratch.0, "docker");
+    fs::write(docker_state.join("down"), "").unwrap();
+    let both = OciRuntimes {
+        in_use: vec![Runtime::new(scratch.0.join("docker")), podman.clone()],
+        records_decide: true,
+        ..Default::default()
+    };
+    let sweep_both =
+        || sweep_once_with_assignments(&node_dir, &both, &|_, _| false, &OsProcessTable, now);
+    for older_node in [false, true] {
+        ledger
+            .record_in_runtime(ObjectKind::Volume, "late", &owner, &podman.binary)
+            .unwrap();
+        if older_node {
+            // It wrote the entry and kept no names.
+            fs::remove_file(&used).unwrap();
+        }
+        assert!(sweep_both().errors.is_empty());
+        assert!(ledger.read_all().unwrap().is_empty());
+        let row = format!("late\t{run}\t{}\t{node_id}\t1\n", owner.expires);
+        fs::write(state.join("late.volume"), row).unwrap();
+        let report = sweep_both();
+        assert_eq!(report.removed_volumes, ["late"], "{older_node} {report:?}");
+        assert!(report.errors.is_empty(), "{report:?}");
+    }
+
+    // A crash cut the line end of the last name off.
+    fs::write(&used, "podman").unwrap();
+    ledger.remember_runtime(Path::new("docker")).unwrap();
+    assert_eq!(ledger.used_runtimes().unwrap(), ["podman", "docker"]);
+
+    // The entry of a live run leads to its runtime too, whose listing finds what no entry names.
+    let live = Uuid::new_v4();
+    let live_owner = Owner::new(live, Some(Uuid::new_v4()), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone());
+    ledger
+        .record_in_runtime(ObjectKind::Volume, "live", &live_owner, &podman.binary)
+        .unwrap();
+    fs::remove_file(&used).unwrap();
+    image("lost.image", "<none>:<none>", "sha256:lost");
+    let report = sweep_once_with_assignments(
+        &node_dir,
+        &runtimes,
+        &|run, _| run == live,
+        &OsProcessTable,
+        now,
+    );
+    assert_eq!(report.removed_images, ["sha256:lost"], "{report:?}");
+    assert_eq!(ledger.read_all().unwrap().len(), 1);
+
+    // A ledger that cannot be read may have named any runtime.
+    fs::write(ledger.path(), "not an entry\n").unwrap();
+    image("lost.image", "<none>:<none>", "sha256:lost");
+    let report = sweep();
+    assert_eq!(report.removed_images, ["sha256:lost"], "{report:?}");
 }
 
 /// A running program its own user may not inspect, as the engine makes itself: the kernel marks a program whose file
@@ -1809,7 +2269,13 @@ fn a_restarted_node_ends_a_leftover_process_it_may_not_inspect_and_no_other_inst
             .with_claim_generation(1);
         let sweep = || {
             let table = &OsProcessTable;
-            sweep_once_with_assignments(&node_dir, None, false, &|_, _| false, table, now)
+            sweep_once_with_assignments(
+                &node_dir,
+                &OciRuntimes::default(),
+                &|_, _| false,
+                table,
+                now,
+            )
         };
 
         // An earlier process that had the same number.

@@ -68,19 +68,21 @@ from domain_sql_tokens import sql_tokens
 ARROWS = {
     "talk": {"goals", "memory", "world", "permissions", "channels"},
     "goals": {"memory", "world", "permissions"},
-    "memory": {"permissions", "channels"},
+    "memory": {"permissions", "channels", "capture"},
     "world": {"permissions"},
     "permissions": set(),
     "channels": {"talk", "memory", "permissions"},  # Only to start forgetting in talk and memory.
+    "capture": {"memory", "permissions"},  # In memory only to start a withdrawal.
 }
-NODE_API = ("goals::contract", "nodes", "wire", "large_files",
+NODE_API = ("goals::contract", "nodes", "wire", "http_client", "large_files",
             "permissions::keep::remote::Inventory", "permissions::keep::remote::Retention",
             "permissions::keep::remote::Operation", "permissions::keep::remote::Outcome")
 # Shared-platform modules under core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
 # owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.
 PLATFORM = {
     "scheduler": {("public", "routines"), ("public", "fires")},
-    "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes")},
+    "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes"),
+              ("public", "machine_roster")},
 }
 SRC = "core/src"
 NODE_SRC = "services/node/src"

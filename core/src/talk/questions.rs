@@ -2,7 +2,7 @@
 
 use uuid::Uuid;
 
-use crate::goals::{self, EndedBy, Ending, OpenQuestion, TodoId};
+use crate::goals::{self, EndedBy, Ending, HoldSet, OpenQuestion, TodoId};
 use crate::permissions::ask::todo::{Key, clarification, prefix};
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -13,6 +13,57 @@ pub(crate) struct WentAhead {
     pub(crate) todo: TodoId,
     pub(crate) what: String,
     pub(crate) recommend: String,
+}
+
+/// What the person's message did to the open questions of its conversation.
+#[derive(Default)]
+pub(crate) struct Heard {
+    pub(crate) went: Vec<WentAhead>,
+    pub(crate) answered: Vec<AnsweredCard>,
+    /// It put one on hold.
+    pub(crate) held: bool,
+}
+
+/// The messages that put the open question on hold (lina#607). Each one names the decision or the question itself:
+/// "hold on", "wait" or a bare "later" may be about anything, so none of them counts.
+const HOLDS: &[&str] = &[
+    "i'll decide later",
+    "i will decide later",
+    "let me decide later",
+    "i'll choose later",
+    "i will choose later",
+    "i'll answer later",
+    "i will answer later",
+    "don't decide yet",
+    "do not decide yet",
+    "put this question on hold",
+    "나중에 정할게",
+    "나중에 정할게요",
+    "나중에 결정할게",
+    "나중에 결정할게요",
+    "나중에 고를게",
+    "나중에 고를게요",
+    "나중에 답할게",
+    "나중에 답할게요",
+    "아직 정하지 마",
+    "아직 정하지 마세요",
+    "이 질문은 보류해 줘",
+    "이 질문은 보류해 주세요",
+];
+
+/// Whether the whole message is one of [`HOLDS`], apart from case, spacing and a closing full stop or exclamation mark.
+/// Any other word makes it an ordinary message.
+fn says_hold(message: &str) -> bool {
+    let message = message.replace('’', "'").to_lowercase();
+    let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    HOLDS.contains(&message.trim_end_matches(['.', '!']))
+}
+
+async fn put_on_hold(tx: &Transaction<'_>, row: &OpenQuestion) -> Result<bool, StoreError> {
+    Ok(matches!(
+        goals::todo_hold(tx, row.todo, true).await?,
+        HoldSet::Changed(_) | HoldSet::Unchanged
+    ))
 }
 
 async fn chat_answer(
@@ -33,13 +84,19 @@ async fn chat_answer(
 /// or one whose whole text is one of its options, by label or number, when no other open card has that option. Any
 /// other message ends its wait: it goes ahead on its recommendation, which the turn is told. A judgement's card, an approval card, a
 /// secret's card and one not shown yet are left as they are: an approval card ends only on its own approve or reject
-/// (lina#772), whatever the message says or whichever card it replies to.
+/// (lina#772), whatever the message says or whichever card it replies to. A question the person put on hold is answered
+/// only on its card: a message about something else may well be "2" or "yes" while it waits (lina#607).
+///
+/// A message that only says to decide later ([`HOLDS`]) puts the question on hold: the one it replies to, or the only
+/// `clarify` card open here. It does not when a second one or an approval card is open too, or when it is not `plain` (it
+/// carries more than its words, or replies to some other message), since it may then be about that.
 pub(crate) async fn heard(
     tx: &Transaction<'_>,
     conversation: Uuid,
     item: Option<Uuid>,
     words: &str,
-) -> Result<(Vec<WentAhead>, Vec<AnsweredCard>), StoreError> {
+    plain: bool,
+) -> Result<Heard, StoreError> {
     let rows = goals::open_questions(tx, &prefix(conversation)).await?;
     let said = words.trim();
     let number = said.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
@@ -53,20 +110,44 @@ pub(crate) async fn heard(
         options.into_iter().find(|option| option == said)
     };
     let shown_clarify = |r: &OpenQuestion| r.shown && clarification(&r.once_key);
+    let hold = plain && says_hold(said);
+    let held = || Heard {
+        held: true,
+        ..Heard::default()
+    };
     let mut answered = Vec::new();
     if let Some(id) = item
         && let Some(row) = rows.iter().find(|r| shown_clarify(r) && r.todo.0 == id)
     {
-        let answer = matches(row).unwrap_or_else(|| words.to_owned());
+        let option = matches(row);
+        if hold && option.is_none() && put_on_hold(tx, row).await? {
+            return Ok(held());
+        }
+        let answer = option.unwrap_or_else(|| words.to_owned());
         answered.extend(chat_answer(tx, row, &answer).await?);
-        return Ok((Vec::new(), answered));
+        return Ok(Heard {
+            answered,
+            ..Heard::default()
+        });
     }
+    let open: Vec<&OpenQuestion> = rows.iter().filter(|r| r.shown && !r.on_hold).collect();
+    if hold
+        && item.is_none()
+        && let [row] = open.as_slice()
+        && clarification(&row.once_key)
+        && matches(row).is_none()
+        && put_on_hold(tx, row).await?
+    {
+        return Ok(held());
+    }
+    let waiting = |r: &&OpenQuestion| shown_clarify(r) && !r.on_hold;
     let labelled = rows
         .iter()
-        .filter(|r| shown_clarify(r) && matches(r).is_some())
+        .filter(waiting)
+        .filter(|r| matches(r).is_some())
         .count();
     let mut went = Vec::new();
-    for r in rows.iter().filter(|r| shown_clarify(r)) {
+    for r in rows.iter().filter(waiting) {
         if let Some(answer) = matches(r).filter(|_| labelled == 1) {
             answered.extend(chat_answer(tx, r, &answer).await?);
         } else if goals::todo_default(tx, r.todo, Ending::Heard)
@@ -80,7 +161,11 @@ pub(crate) async fn heard(
             });
         }
     }
-    Ok((went, answered))
+    Ok(Heard {
+        went,
+        answered,
+        held: false,
+    })
 }
 
 /// What the turn after a message that did not answer an open question is told about it.
@@ -101,4 +186,46 @@ pub(crate) fn went_ahead_note(went: &[WentAhead]) -> Option<String> {
             lines.join(" ")
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::says_hold;
+
+    #[test]
+    fn only_a_message_that_is_nothing_but_a_hold_on_the_question_says_one() {
+        for message in [
+            "I'll decide later",
+            "I’ll decide later.",
+            "  let me  decide later! ",
+            "Put this question on hold.",
+            "나중에 정할게",
+            "나중에 정할게요.",
+            "아직 정하지 마세요",
+        ] {
+            assert!(says_hold(message), "{message}");
+        }
+        for message in [
+            "",
+            "Later",
+            "Hold on",
+            "Wait.",
+            "나중에",
+            "잠깐만",
+            "I'll decide later?",
+            "I'll decide later, order lunch now.",
+            "I'll decide later whether to come",
+            "She said I'll decide later",
+            "\"I'll decide later\"",
+            "I'll decide",
+            "I won't decide later",
+            "Put this question on hold for the other team",
+            "Don't put this question on hold",
+            "점심은 나중에 정할게",
+            "나중에 정할게 아니라 지금 정하자",
+            "나중에 정할게요?",
+        ] {
+            assert!(!says_hold(message), "{message}");
+        }
+    }
 }

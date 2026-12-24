@@ -66,7 +66,7 @@ test("desktop list belongs to the selected tab", async ({ page }, info) => {
     expect.soft(await page.getByTestId("goal-list").count(), tab).toBe(0);
     await expect(page.locator(".content").getByTestId(`screen-${tab}`)).toBeVisible();
     const rail = await page.getByTestId("sidebar").boundingBox();
-    expect((await page.locator(".content").boundingBox())!.x).toBe(rail!.x + rail!.width);
+    expect((await page.locator(".content").boundingBox())!.x).toBe(rail!.x + rail!.width + 8);
   }
 });
 
@@ -85,14 +85,17 @@ test("a pending request and a change of screen leave the original conversation i
   const source = await photo.evaluate((img: HTMLImageElement) => img.src);
   const turns = page.locator(".agent-talk-turns");
   await settledAnimations(page);
-  await turns.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 700; });
+  // Read up to a to-do's card, cut by the top edge: a phone words that row in its own way.
+  await turns.evaluate((el) => { el.scrollTop += el.querySelector('li:has([data-item="c-todo"])')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 10; });
   await expect(page.getByTestId("talk-jump")).toBeVisible();
   const position = (region = turns) => region.evaluate((el) => {
     const edge = el.getBoundingClientRect().top;
     const first = [...el.querySelectorAll("ol.talk > li")].find((row) => row.getBoundingClientRect().bottom > edge + 1)!;
-    return { text: first.textContent, offset: Math.round(first.getBoundingClientRect().top - edge) };
+    return { key: first.getAttribute("data-thread-key"), title: first.querySelector(".item-card-title")?.textContent, text: first.textContent, offset: Math.round(first.getBoundingClientRect().top - edge) };
   });
   const before = await position();
+  expect(before.key).toBeTruthy();
+  expect(before.title).toBe("세탁소 옷 찾기");
   await agent("Quenna").click();
   await expect(page.getByTestId("agent-talk-name")).toHaveText("Quenna");
   await expect(field).toHaveValue("");
@@ -115,7 +118,8 @@ test("a pending request and a change of screen leave the original conversation i
   await expect(photo).toHaveAttribute("src", source);
   await expect(page.getByTestId("talk-jump")).toBeVisible();
   await settledAnimations(page);
-  await expect.poll(() => position(page.locator(".phone-main"))).toEqual(before);
+  // A phone words a to-do's due day and agent in its own way, so there the row's key and title say it is the same one.
+  await expect.poll(() => position(page.locator(".phone-main"))).toEqual({ ...before, text: expect.stringContaining(before.title!) });
   await page.setViewportSize(desktop);
   await expect(agent("Pesk")).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("talk-jump")).toBeVisible();
@@ -213,14 +217,15 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
     await expect(tabs.locator("button[aria-current=page]")).toHaveAttribute("data-testid", "nav-home");
     if (width < 600) await expect(tabs.locator("button > span:last-of-type")).toHaveText(["홈", "피드", "데스크", "나"]);
     else {
-      await expect(page.getByTestId("sidebar")).toHaveCSS("width", "72px");
-      await expect(page.getByTestId("chat-search").locator("svg")).toHaveCSS("width", "19px");
-      expect(await tabs.locator("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("title")))).toEqual(["홈", "피드", "데스크", "나"]);
+      await expect(page.getByTestId("sidebar")).toHaveCSS("width", "64px");
+      await expect(page.getByTestId("chat-search").locator("svg")).toHaveCSS("width", "20px");
+      expect(await tabs.locator("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("title")))).toEqual(["홈", "피드", "데스크", "검색", "설정", "나"]);
       await expect(tabs.locator("button > span:not(.tab-face)")).toHaveCount(0);
       await expect(page.getByTestId("nav-home")).toHaveCSS("width", "42px");
     }
     await expect(page.getByTestId("goal-list")).toBeVisible();
-    await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".home-todos small").innerText());
+    if (width < 600) await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".home-todos small").innerText());
+    else await expect(page.getByTestId("home-count")).toHaveCount(0);
     await settledAnimations(page);
     await page.screenshot({ path: info.outputPath(`navigation-${theme}-${width}.png`) });
   }
@@ -228,8 +233,16 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
   await toggle.click();
   await expect(page.getByTestId("goal-list")).toHaveCount(0);
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toBeFocused();
+  const strip = page.getByTestId("goal-strip");
+  expect((await strip.boundingBox())!.width).toBe(68);
+  await expect(strip.getByRole("link")).toHaveCount(4);
+  await strip.getByRole("link", { name: /^Quenna 대화/ }).click();
+  await expect(page).toHaveURL(/\/talk\/ag-3$/);
+  await expect(strip.locator("[aria-current=page]")).toHaveAttribute("title", "Quenna");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle).toBeFocused();
   for (const index of [0, 1, 2, 0]) {
     await page.getByTestId(`goal-talk-${index}`).getByRole("link").click();
     await expect(page).toHaveURL(new RegExp(`/talk/ag-${index + 1}$`));

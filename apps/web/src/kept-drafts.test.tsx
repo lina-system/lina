@@ -1,19 +1,22 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
 import { forgetToken, writeToken } from "../../client/src/data/token";
-import { W } from "../../client/src/words";
+import { VIEW_WORD, W } from "../../client/src/words";
 import { App } from "./app";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
-import { restoreDrafts, type KeptDrafts } from "./kept-drafts";
+import { clearKeptDrafts, reloadKeepingDrafts, restoreDrafts, type KeptDrafts } from "./kept-drafts";
 import { navigate } from "./router";
+import { DeskVersions } from "./screens/desk-versions";
 import { keptGoalDrafts } from "./screens/goal-thread";
 import { keptChats } from "./screens/talk";
-import { setWide } from "./test/helpers";
+import { openApp, openGate, setWide, settle } from "./test/helpers";
 import { TokenEntry } from "./token-entry";
+import { Ctx, type AppContext } from "./ui/parts";
 import { talkTarget } from "./ui/talk-target";
+import { AudioTake } from "./views/view-audio";
 
 afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
@@ -96,7 +99,7 @@ test("chat and goal drafts restored for a refused sign-in are gone once another 
   store.credentialRefused();
   render(<App store={store} />);
   await enter("token-b");
-  expect(left()).toEqual([0, 0, undefined]);
+  await waitFor(() => expect(left()).toEqual([0, 0, undefined]));
 });
 
 test("kept drafts are not restored for the account that signs in on the token screen", async () => {
@@ -104,4 +107,172 @@ test("kept drafts are not restored for the account that signs in on the token sc
   await enter("token-b");
   await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
   expect(await fields()).toEqual(["", ""]);
+});
+
+test("the place in an open audio take is no unsaved text, at its start or later", async () => {
+  // This page has no database for drafts, so a reload that nothing holds stops there and is reported.
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const store = new Store(new SyntheticSource()), { container } = render(<AudioTake content="https://core.example/take.wav" name="Take" about={null} />);
+  const place = screen.getByRole("slider") as HTMLInputElement, audio = container.querySelector("audio")!;
+  expect(place.value).toBe("0");
+  expect(await reloadKeepingDrafts(store, null)).toBe("failed");
+  Object.defineProperties(audio, { duration: { value: 90 }, currentTime: { value: 30, writable: true } });
+  fireEvent(audio, new Event("timeupdate"));
+  await waitFor(() => expect(place.value).toBe("30"));
+  expect(await reloadKeepingDrafts(store, null)).toBe("failed");
+});
+
+test("a new version of a Desk file holds the reload until the core answered", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const answer = openGate(), changed = vi.fn(), puts: unknown[] = [];
+  const store = new Store(new HttpSource("web", { fetch: async (url, init) => {
+    if (String(url) === "/api/lina/large-files") return Response.json({ pointer_threshold: 8 * 1024 * 1024 });
+    if (init?.method !== "PUT") return Response.json({ versions: [] });
+    puts.push(init.body);
+    await answer.promise;
+    return Response.json({ commit: "new" });
+  } }));
+  writeToken("token-a");
+  const blob = new Blob(["old"]), upload = new File(["new"], "take.bin");
+  render(<Ctx.Provider value={{ store } as unknown as AppContext}><DeskVersions repo="inbox" path="take.bin" file={{ ok: true, kind: "bytes", blob, size: blob.size, etag: '"old"' }} onChanged={changed} /></Ctx.Provider>);
+  fireEvent.change(screen.getByLabelText("새 버전 올리기"), { target: { files: [upload] } });
+  fireEvent.click(screen.getByRole("button", { name: W.save }));
+  await waitFor(() => expect(puts).toEqual([upload]));
+  expect(await reloadKeepingDrafts(store, "token-a")).toBe("busy");
+  answer.open();
+  await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+  expect(await reloadKeepingDrafts(store, "token-a")).toBe("failed");
+});
+
+test("access given from a view holds the reload until the core answered", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const answer = openGate(), source = new SyntheticSource(), allow = source.allowAccess;
+  const asked = vi.spyOn(source, "allowAccess").mockImplementation(async (...request) => { await answer.promise; return allow(...request); });
+  const { store } = await openApp("#/views/view_3f9a1c20b7de", { source });
+  const panel = await screen.findByTestId("view-sharing");
+  fireEvent.click(within(panel).getByText(VIEW_WORD.share));
+  await waitFor(() => expect(within(panel).getAllByTestId("share-now").some((now) => now.textContent === VIEW_WORD.unchecked)).toBe(false));
+  fireEvent.click(within(within(panel).getAllByTestId("share-file")[0]).getByRole("checkbox"));
+  fireEvent.click(within(panel).getByRole("button", { name: VIEW_WORD.allowRead }));
+  await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+  expect(await reloadKeepingDrafts(store, null)).toBe("busy");
+  await act(async () => answer.open());
+  await within(panel).findByTestId("share-summary");
+  expect(await reloadKeepingDrafts(store, null)).toBe("failed");
+});
+
+test.each([["whose sign-in stands is written", false, 1], ["that another window's sign-out overtakes writes none of the words", true, 0]] as const)("a save for the reload %s", async (_, leaves, written) => {
+  const saved: string[] = [], opened: (() => void)[] = [];
+  const drafts = { put: (text: string) => { saved.push(text); return {}; }, delete: () => ({}), clear: () => ({}) };
+  const database = { close() {}, transaction: () => {
+    const change = { objectStore: () => drafts, oncomplete: () => {} };
+    queueMicrotask(() => change.oncomplete());
+    return change;
+  } };
+  vi.stubGlobal("IDBKeyRange", { upperBound: (key: string) => key });
+  vi.stubGlobal("indexedDB", { open: () => {
+    const opening = { result: database, onsuccess: () => {} };
+    opened.push(() => opening.onsuccess());
+    return opening;
+  } });
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const store = new Store(new HttpSource("web"));
+  restoreDrafts(store, { format: 1, account: "account-a", goals: [], chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }] });
+  const save = reloadKeepingDrafts(store, "token-a");
+  if (leaves) { forgetToken(); void clearKeptDrafts(); }
+  // Holds the page after this save, so that the test does not reload.
+  store.writing = 1;
+  for (const open of opened.splice(0)) open();
+  await waitFor(() => expect(opened.length).toBeGreaterThan(0));
+  for (const open of opened.splice(0)) open();
+  expect(await save).toBe("busy");
+  expect(saved.filter((text) => text.includes(CHAT))).toHaveLength(written);
+});
+
+test("a save that begins between the two steps of another sign-in is not the next person's", async () => {
+  const rows = new Map<string, string>(), opens: (() => void)[] = [], answer = (result?: unknown) => ({ result });
+  const all = { put: (text: string, key: string) => answer(void rows.set(key, text)), get: (key: string) => answer(rows.get(key)), delete: (key: string) => answer(void rows.delete(key)), clear: () => answer(rows.clear()) };
+  vi.stubGlobal("IDBKeyRange", { upperBound: (key: string) => key });
+  vi.stubGlobal("indexedDB", { open: () => {
+    const opening = { result: { close() {}, transaction: () => { const change = { objectStore: () => all, oncomplete: () => {} }; queueMicrotask(() => change.oncomplete()); return change; } }, onsuccess: () => {} };
+    opens.push(() => opening.onsuccess());
+    return opening;
+  } });
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const source = new HttpSource("web"), store = new Store(source);
+  source.signInAs("token-a");
+  restoreDrafts(store, { format: 1, account: "account-a", goals: [], chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }] });
+  void clearKeptDrafts();                      // window 2: the name goes
+  void reloadKeepingDrafts(store, "token-a");  // window 1: a save begins
+  writeToken("token-b");                       // window 2: the token is stored
+  for (let go = opens.shift(); go; go = opens.shift()) { go(); await act(settle); }
+  expect([...rows.values()].join()).not.toContain(CHAT);
+});
+
+test.each([["stays the one stored", "token-b", 1], ["is replaced by another window's", "token-c", 0]] as const)("a token entered goes on only once the older drafts are cleared, and if it %s", async (_, stored, times) => {
+  let answer = () => {};
+  const change = { objectStore: () => ({ delete: () => ({}) }), oncomplete: () => {} };
+  vi.stubGlobal("IDBKeyRange", { upperBound: (key: string) => key });
+  vi.stubGlobal("indexedDB", { open: () => {
+    const opening = { result: { close() {}, transaction: () => { queueMicrotask(() => change.oncomplete()); return change; } }, onsuccess: () => {} };
+    answer = () => opening.onsuccess();
+    return opening;
+  } });
+  writeToken("token-a");
+  const onKept = vi.fn();
+  render(<TokenEntry store={new Store(new HttpSource("web"))} onKept={onKept} />);
+  await enter("token-b");
+  await enter("token-b");
+  await settle();
+  expect(onKept).not.toHaveBeenCalled();
+  writeToken(stored);
+  answer();
+  await settle();
+  expect(onKept).toHaveBeenCalledTimes(times);
+});
+
+test("a save that ends between the two steps of another sign-in is not the next person's", async () => {
+  const rows = new Map<string, string>(), opens: (() => void)[] = [], answer = () => ({ result: undefined });
+  const all = { put: (text: string, key: string) => (rows.set(key, text), answer()), clear: () => (rows.clear(), answer()),
+    delete: (key: string | { upper: string }) => { for (const each of [...rows.keys()]) if (typeof key === "string" ? each === key : each <= key.upper) rows.delete(each); return answer(); } };
+  vi.stubGlobal("IDBKeyRange", { upperBound: (upper: string) => ({ upper }) });
+  vi.stubGlobal("indexedDB", { open: () => {
+    const opening = { result: { close() {}, transaction: () => { const change = { objectStore: () => all, oncomplete: () => {} }; queueMicrotask(() => change.oncomplete()); return change; } }, onsuccess: () => {} };
+    opens.push(() => opening.onsuccess());
+    return opening;
+  } });
+  const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const source = new HttpSource("web"), store = new Store(source), next = new Store(new HttpSource("web"));
+  source.signInAs("token-a");
+  restoreDrafts(store, { format: 1, account: "account-a", goals: [], chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }] });
+  // Window 2 signs in as the entry form does; window 1 presses update between its steps.
+  forgetToken();
+  void clearKeptDrafts();
+  clock.mockReturnValue(now + 1);
+  void reloadKeepingDrafts(store, "token-a");
+  opens.splice(1, 1)[0]!();
+  await Promise.resolve(); await Promise.resolve();
+  writeToken("token-b");
+  for (let go = opens.shift(); go; go = opens.shift()) { go(); await act(settle); }
+  clock.mockRestore();
+  for (const text of rows.values()) restoreDrafts(next, JSON.parse(text));
+  expect([rows.size, keptChats(next).length]).toEqual([0, 0]);
+});
+
+test("no token stands once the account's name is cleared for another sign-in", async () => {
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const remove = Storage.prototype.removeItem, standing: (string | null)[] = [];
+  const spy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key) {
+    if (key === "lina-app:drafts-account") standing.push(localStorage.getItem("lina-app:token"));
+    remove.call(this, key);
+  });
+  render(<TokenEntry store={new Store(new HttpSource("web"))} onKept={() => {}} />);
+  await enter("token-b");
+  spy.mockRestore();
+  expect(standing).toEqual([null]);
 });
