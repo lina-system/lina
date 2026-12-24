@@ -57,6 +57,8 @@ struct CuaTargetGuard: Sendable {
     /// Every other action of `page` runs code or changes a browser that is named by bundle id.
     private static let pageActions: Set<String> = ["get_text", "query_dom", "click_element", "insert_text", "type_keystrokes"]
     private static let pointerTools: Set<String> = ["click", "double_click", "right_click", "drag", "scroll", "move_cursor"]
+    /// The driver takes a pid from `target` for these only.
+    private static let targetTools: Set<String> = ["click", "drag", "scroll", "move_cursor", "type_text", "press_key", "hotkey"]
     /// The names a step may use, with the tool the driver runs for each.
     private static let stepTools: [String: String] = {
         var tools = ["set_value": "set_value", "type_text": "type_text", "press_key": "press_key", "hotkey": "hotkey",
@@ -75,8 +77,8 @@ struct CuaTargetGuard: Sendable {
     private struct Named {
         let process: Bool
         let any: Bool
-        init(_ fields: [String: JSONValue]) {
-            let places = [fields, fields["target"]?.object ?? [:]]
+        init(_ fields: [String: JSONValue], target: Bool) {
+            let places = [fields, target ? fields["target"]?.object ?? [:] : [:]]
             process = places.contains { CuaTargetGuard.has($0, "pid") }
             any = process || places.contains { CuaTargetGuard.has($0, "window_id") }
         }
@@ -85,7 +87,8 @@ struct CuaTargetGuard: Sendable {
     func check(_ name: String, _ args: [String: JSONValue]) throws {
         switch name {
         case "clipboard_write", "launch_app": return // They put no input into a window.
-        case "browser_prepare" where !Named(args).any: return // Starts a browser of the driver's own.
+        // Starts a browser of the driver's own.
+        case "browser_prepare" where !["pid", "window_id", "target"].contains(where: { Self.has(args, $0) }): return
         case "run_script", "replay_trajectory": throw CuaTargetRefusal.freeCode
         case "page" where !Self.pageActions.contains(args["action"]?.string ?? ""): throw CuaTargetRefusal.freeCode
         default: break
@@ -98,7 +101,7 @@ struct CuaTargetGuard: Sendable {
         }
         for process in processes { try check(process) }
         let needsFront = ["run_steps", "run_actions"].contains(name)
-            ? try Self.stepsNeedFront(args) : try Self.needsFront(name, args, Self.named(args))
+            ? try Self.stepsNeedFront(args) : try Self.needsFront(name, args, Self.named(args, target: Self.targetTools.contains(name)))
         if needsFront { try check(owners.front()) }
     }
 
@@ -161,41 +164,38 @@ struct CuaTargetGuard: Sendable {
 
     private static func stepsNeedFront(_ batch: [String: JSONValue]) throws -> Bool {
         guard case .array(let steps) = batch["steps"] else { throw CuaTargetRefusal.unknownTarget }
-        // A step without a target takes the one named last before it, by a check too.
-        var last = try named(batch), front = false
+        // The driver passes a target on from some steps and not from others, so only that of the batch counts here.
+        let shared = try named(batch)
+        var front = false
         for step in steps {
             guard let step = step.object else { throw CuaTargetRefusal.unknownTarget }
-            if let check = step["wait_for"], check != .null { last = try named(inCheck: check) ?? last }
             if let (tool, args) = try action(of: step) {
-                let own = try named(args)
-                if own.any { last = own }
-                // An element given in words is looked for in that process only.
-                if ["role", "name", "label", "nth"].contains(where: { has(args, $0) }), !last.process {
-                    throw CuaTargetRefusal.unknownTarget
-                }
-                if try needsFront(tool, args, last, batch: batch) { front = true }
+                // An element given in words is looked for in the process of the flat pid, not of `target`.
+                let inWords = ["role", "name", "label", "nth"].contains { has(args, $0) }
+                let own = try named(args, target: !inWords && targetTools.contains(tool))
+                let aim = own.any ? own : shared
+                if inWords, !aim.process { throw CuaTargetRefusal.unknownTarget }
+                if try needsFront(tool, args, aim, batch: batch) { front = true }
             }
-            let expected: [JSONValue] = switch step["expect"] ?? .null {
+            var checks: [JSONValue] = switch step["expect"] ?? .null {
             case .null: []
             case .array(let checks): checks
             case let check: [check]
             }
-            for check in expected { last = try named(inCheck: check) ?? last }
+            if let check = step["wait_for"], check != .null { checks.append(check) }
+            for check in checks {
+                guard let fields = check.object else { throw CuaTargetRefusal.unknownTarget }
+                _ = try named(fields)
+            }
         }
         return front
     }
 
     /// In a step the driver looks up an app or a window title by itself, and the result replaces the pid. No single
     /// tool of the pinned release takes such a name; one that did must not pass as a call without a target.
-    private static func named(_ fields: [String: JSONValue]) throws -> Named {
+    private static func named(_ fields: [String: JSONValue], target: Bool = false) throws -> Named {
         guard !["app", "window", "bundle_id", "title"].contains(where: { has(fields, $0) }) else { throw CuaTargetRefusal.unknownTarget }
-        return Named(fields)
-    }
-
-    private static func named(inCheck check: JSONValue) throws -> Named? {
-        guard let fields = check.object else { throw CuaTargetRefusal.unknownTarget }
-        let named = try named(fields)
-        return named.any ? named : nil
+        return Named(fields, target: target)
     }
 
     /// The tool and arguments of `{tool, args}` or `{<tool>: args}`. nil for a step that only reads or checks.

@@ -66,7 +66,7 @@ Under `operate`, the gate at `run/cua.sock` refuses input aimed at a window of L
 | Names none | The window in front is checked. A pointer call for the whole screen (`scope: "desktop"`) and an `element_token` without a `pid` are refused. |
 | Names an app or a window title instead | Refused, also beside a `pid`: only the driver knows which window it finds. |
 | Acts on a point with `delivery_mode: "foreground"` | Refused for the pointer tools, and for text and keys sent with `x` and `y`: the point can lie outside the named window, or under another one. The `error` names what still works: the element by `element_token` with its `pid`, or the background, which is also the default. An app without readable elements therefore takes no foreground clicks by coordinates. |
-| `run_steps` (old name `run_actions`) | Every step is checked by the rules above before the first one runs. One step that is refused, or that the gate does not understand, refuses the whole call. |
+| `run_steps` (old name `run_actions`) | Every step is checked by the rules above before the first one runs. One step that is refused, or that the gate does not understand, refuses the whole call. A step counts as aimed only at the target it names itself or at the `pid` or `window_id` of the batch, never at that of an earlier step. So put the `pid` on the batch when steps have only an `element_token`, or a `role` or `name`. |
 | `run_script`, `replay_trajectory`, and a `page` action that runs code or changes a browser setting | Always refused. |
 | `clipboard_write`, `launch_app`, `browser_prepare` without a target, and reads | Not checked: they put no input into a window. |
 

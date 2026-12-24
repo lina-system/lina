@@ -562,6 +562,7 @@ final class CuaGateTests: XCTestCase {
                      #"{"target":{"kind":"window","pid":900,"window_id":70}}"#, #"{"pid":900,"more":[{"deep":{"pid":700}}]}"#] {
             try assertRefused(call("click", args), Self.ownWindow)
         }
+        try assertRefused(call("browser_prepare", #"{"target":{"kind":"window","pid":700,"window_id":90}}"#), Self.ownWindow)
         for args in [#"{"pid":1}"#, #"{"window_id":1}"#, #"{"window_id":80}"#, #"{"pid":0}"#, #"{"pid":4294967996}"#, #"{"pid":" 900"}"#, #"{"pid":true}"#,
                      // The token brings the pid of its own window, which only the driver knows.
                      #"{"element_token":"s00000001:1"}"#, #"{"window_id":90,"element_token":"s00000001:1"}"#] {
@@ -616,11 +617,38 @@ final class CuaGateTests: XCTestCase {
                       #"{"window_id":90,"steps":[{"click":{"element_token":"s00000001:1"}}]}"#, #"{"app":"LINA","steps":[{"key":{"key":"return"}}]}"#, "{}"] {
             try assertRefused(call("run_steps", steps), Self.unknownTarget)
         }
-        // A step without a target takes the one before it, and the window in front when there is none.
+        // A step without a target takes the one of the batch, and the window in front when there is none.
         try assertRefused(call("run_steps", #"{"steps":[{"type":{"text":"secret","scope":"desktop"}}]}"#), Self.ownWindow, front: 700)
-        for steps in [batch(#"{"return":{}}"#), batch(#"{"click":{"role":"button","name":"Save"},"expect":{"text":"Saved"}}"#),
+        for steps in [batch(#"{"return":{}}"#, #""pid":900,"#), batch(#"{"click":{"role":"button","name":"Save"},"expect":{"text":"Saved"}}"#, #""pid":900,"#),
                       batch(#"{"get_window_state":{}}"#), #"{"pid":900,"steps":[{"click":{"element_token":"s00000001:1"}}],"observe":{}}"#] {
             try assertForwarded(call("run_steps", steps), front: 700)
+        }
+    }
+
+    /// The driver passes on less from step to step than it seems: neither a `target`, nor the window of an `expect` beside an action.
+    func testAStepIsNotAimedByAnEarlierOne() throws {
+        let target = #""target":{"kind":"window","pid":900,"window_id":90}"#, token = #""element_token":"s0000abcd:12""#
+        for first in ["{\"click\":{\(target),\"x\":1,\"y\":1}}",
+                      #"{"type_text":{"text":"a","scope":"desktop"},"expect":{"pid":900,"window_id":90,"text":"a"}}"#,
+                      #"{"wait_for":{"pid":900,"window_id":90,"text":"a"}}"#, #"{"click":{"pid":900,"window_id":90,"x":1,"y":1}}"#] {
+            for step in ["{\"click\":{\(token)}}", #"{"click":{"role":"button","name":"Approval"}}"#] {
+                for front: pid_t in [900, 700] {
+                    try assertRefused(call("run_steps", "{\"steps\":[\(first),\(step)]}"), Self.unknownTarget, front: front)
+                }
+            }
+        }
+        let typed = call("run_steps", "{\"steps\":[{\"click\":{\(target),\"x\":1,\"y\":1}},{\"type_text\":{\"text\":\"secret\"}}]}")
+        try assertRefused(typed, Self.ownWindow, front: 700)
+        try assertForwarded(typed)
+        // The driver takes no pid from `target` for this tool, and looks for an element in words without it.
+        for (tool, args) in [("double_click", "{\(target),\(token)}"), ("click", "{\(target),\"role\":\"button\"}")] {
+            try assertRefused(call("run_steps", "{\"steps\":[{\"\(tool)\":\(args)}]}"), Self.unknownTarget)
+        }
+        try assertRefused(call("double_click", "{\(target),\(token)}"), Self.unknownTarget)
+        for line in [call("run_steps", "{\"pid\":900,\"steps\":[{\"click\":{\(token)}},{\"double_click\":{\(token)}}]}"),
+                     call("run_steps", "{\"steps\":[{\"click\":{\"pid\":900,\(token)}},{\"type\":{\"pid\":900,\"text\":\"a\"}}]}"),
+                     call("run_steps", "{\"steps\":[{\"click\":{\(target),\(token)}}]}"), call("click", "{\(target),\(token)}")] {
+            try assertForwarded(line, front: 700)
         }
     }
 
