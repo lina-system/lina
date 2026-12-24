@@ -73,13 +73,18 @@ impl Store {
             if !clone.status.success() {
                 return Err(io::Error::other("local clone failed"));
             }
+            let commit = &job.base.commit;
+            // `^0` names the commit itself and nothing else.
             let checkout = command(&copy)
-                .args(["checkout", "--detach", &job.base.commit])
+                .args(["checkout", "--detach", &format!("{commit}^0")])
                 .kill_on_drop(true)
                 .output()
                 .await?;
             if !checkout.status.success() {
                 return Err(io::Error::other("base checkout failed"));
+            }
+            if seal::sha(&copy.git_dir(), "HEAD").as_ref() != Some(commit) {
+                return Err(io::Error::other("the checkout is not at the base commit"));
             }
             let blob = command(&copy)
                 .args(["show", "HEAD:.lina/warm.json"])
