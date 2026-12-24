@@ -61,17 +61,19 @@ impl Store {
             for (_, dir) in CACHES {
                 fs::create_dir_all(output.join("cache").join(dir))?;
             }
-            let clone = command(&dir)
+            let source = Seal::of(&job.source)?;
+            let copy = Seal::at(dir.join("source.partial"))?;
+            let clone = command(&copy)
                 .args(["clone", "--local", "--no-hardlinks", "--no-checkout", "--"])
-                .arg(&job.source)
-                .arg(&work)
+                .arg(fs::canonicalize(source.dir())?)
+                .arg(".")
                 .kill_on_drop(true)
                 .output()
                 .await?;
             if !clone.status.success() {
                 return Err(io::Error::other("local clone failed"));
             }
-            let checkout = command(&work)
+            let checkout = command(&copy)
                 .args(["checkout", "--detach", &job.base.commit])
                 .kill_on_drop(true)
                 .output()
@@ -79,10 +81,11 @@ impl Store {
             if !checkout.status.success() {
                 return Err(io::Error::other("base checkout failed"));
             }
-            let blob = command(&work)
+            let blob = command(&copy)
                 .args(["show", "HEAD:.lina/warm.json"])
                 .output()
                 .await?;
+            copy.hand_over(&work)?;
             let recipe = Recipe::parse(&blob.stdout)?;
             let key = hash(&serde_json::to_vec(&(
                 &cfg.image,

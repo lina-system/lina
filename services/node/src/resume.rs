@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use lina_core::goals::contract::resume::{
@@ -12,7 +12,7 @@ use lina_core::large_files::{LARGEST, Pointer};
 use lina_core::permissions::redact;
 use rustix::fs::Mode;
 
-use crate::folder::{Dir, Folder};
+use crate::folder::{Dir, Folder, written};
 use crate::protocol::{Core, Given, Held};
 use crate::secrets::Search;
 
@@ -39,13 +39,14 @@ fn inventory(root: &Path, rel: &Path, paths: &mut BTreeSet<String>) -> Result<()
     Ok(())
 }
 
-fn read(path: &Path, budget: &mut usize, given: &Given) -> Result<(Vec<u8>, bool), Failure> {
-    let f = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| Failure::Workspace)?;
-    read_file(f, budget, given)
+fn read(
+    folder: &Path,
+    name: &str,
+    budget: &mut usize,
+    given: &Given,
+) -> Result<(Vec<u8>, bool), Failure> {
+    let file = written(folder, name).ok().flatten();
+    read_file(file.ok_or(Failure::Workspace)?, budget, given)
 }
 
 fn read_file(f: File, budget: &mut usize, given: &Given) -> Result<(Vec<u8>, bool), Failure> {
@@ -154,7 +155,7 @@ fn files(
         .into_iter()
         .filter(|name| !large.contains_key(name))
         .map(|name| {
-            let (bytes, executable) = read(&folder.work.join(&name), budget, given)?;
+            let (bytes, executable) = read(&folder.work, &name, budget, given)?;
             if let Ok(s) = std::str::from_utf8(&bytes)
                 && redact::stored(s) != s
             {
@@ -178,11 +179,10 @@ fn journal(folder: &Folder, given: &Given, budget: &mut usize) -> Result<String,
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err(Failure::MissingJournal);
     }
-    let path = dir.join("session.jsonl");
-    if !path.exists() {
+    if !dir.join("session.jsonl").exists() {
         return Err(Failure::MissingJournal);
     }
-    let (bytes, _) = read(&path, budget, given).map_err(|_| Failure::Journal)?;
+    let (bytes, _) = read(&dir, "session.jsonl", budget, given).map_err(|_| Failure::Journal)?;
     String::from_utf8(bytes).map_err(|_| Failure::Journal)
 }
 
@@ -272,7 +272,7 @@ pub(super) async fn snapshot(
 ) -> Result<Save, Failure> {
     let assignment = given.checkpoint.as_ref().ok_or(Failure::Snapshot)?;
     let workspace_head = if given.repo.is_some() {
-        Some(folder.revision().await.map_err(|_| Failure::Snapshot)?)
+        Some(folder.revision().map_err(|_| Failure::Snapshot)?)
     } else {
         None
     };
@@ -401,7 +401,7 @@ pub(super) async fn prepare(
     let p = &save.pair;
     check_local_secrets(p, given)?;
     if let Some(head) = &p.workspace_head
-        && folder.revision().await.map_err(|_| Failure::Workspace)? != *head
+        && folder.revision().map_err(|_| Failure::Workspace)? != *head
     {
         return Err(Failure::Workspace);
     }
@@ -494,6 +494,12 @@ mod tests {
         fs::write(root.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
         fs::create_dir_all(&folder.work).unwrap();
         fs::write(folder.work.join("work.txt"), "work").unwrap();
+        // The worker can put a link in the place of a folder after the inventory.
+        std::os::unix::fs::symlink(&home, folder.work.join("swapped")).unwrap();
+        fs::write(home.join("private"), "private").unwrap();
+        assert!(read(&folder.work, "swapped/private", &mut 100, &given).is_err());
+        fs::remove_file(folder.work.join("swapped")).unwrap();
+        fs::remove_file(home.join("private")).unwrap();
         let capture = async || snapshot(&folder, &given, None, &BTreeSet::new()).await;
         let note = notes.join("note.md");
         fs::write(&note, "memo").unwrap();
