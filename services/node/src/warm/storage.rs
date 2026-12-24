@@ -1,5 +1,6 @@
 use super::*;
 use crate::owner::{Ledger, ObjectKind, Owner};
+use lina_core::goals::contract::repository;
 use std::collections::HashSet;
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +92,7 @@ impl Store {
                         && b.base == job.base.base
                         && b.commit == job.base.commit
                 }) || !job.source.is_dir()
+                    || repository::carries_sign_in(&job.base.repo)
                 {
                     fs::remove_file(file)?;
                 } else if self.due(&id, slot::unix_now())? {
