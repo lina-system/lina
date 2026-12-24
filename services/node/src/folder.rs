@@ -2183,6 +2183,68 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn the_secrets_check_does_not_rest_on_the_checkouts_objects() {
+        const VALUE: &str = "a-synthetic-value-for-this-test";
+        let mail = || vec![Handed { item: "mail".into(), env: "MAIL".into(), file: false, value: VALUE.into() }];
+        let mut wrong = Vec::new();
+        for case in ["plain", "branch", "tag"] {
+            let temp = TempDir::new(&format!("scan-objects-{case}"));
+            let (origin, given) = origin_and_run(&temp);
+            let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            write(&origin.join("a.md"), "moved\n");
+            git_at(&origin, &["commit", "-qam", "moved"]);
+            let moved = seal::sha(&origin.join(".git"), "HEAD").unwrap();
+            if case == "tag" {
+                git_at(&origin, &["tag", "-a", "v1", "-m", "v1"]);
+                git_at(&origin, &["reset", "-q", "--hard", "HEAD^"]);
+            }
+            write(&folder.work.join("mail.txt"), VALUE);
+            git_at(&folder.work, &["add", "mail.txt"]);
+            git_at(&folder.work, &["commit", "-qm", "work"]);
+            if case != "plain" {
+                let git = folder.work.join(".git");
+                let object = |id: &str| git.join("objects").join(&id[..2]).join(&id[2..]);
+                git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "next"]);
+                let next = object(&seal::sha(&git, "HEAD").unwrap());
+                git_at(&folder.work, &["reset", "-q", "--hard", "HEAD^"]);
+                fs::create_dir_all(object(&moved).parent().unwrap()).unwrap();
+                fs::rename(next, object(&moved)).unwrap();
+            }
+            let leak = checkout.push(&folder.log, &mail(), async |_: &str| true).await;
+            assert!(case != "plain" || leak.is_some(), "the value is found");
+            if seal::sha(&origin.join(".git"), &format!("refs/heads/{}", checkout.branch)).is_some() {
+                wrong.push(case);
+            }
+        }
+        assert!(wrong.is_empty(), "a handed value reached origin: {wrong:?}");
+    }
+
+    #[tokio::test]
+    async fn the_secrets_check_lets_through_what_origin_already_has() {
+        let temp = TempDir::new("scan-known");
+        let (origin, given) = origin_and_run(&temp);
+        let value = "a-synthetic-value-origin-has";
+        write(&origin.join("known.md"), value);
+        git_at(&origin, &["add", "."]);
+        git_at(&origin, &["commit", "-qm", "known"]);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        write(&origin.join("a.md"), "moved\n");
+        git_at(&origin, &["commit", "-qam", "moved"]);
+        let handed = [Handed { item: "mail".into(), env: "MAIL".into(), file: false, value: value.into() }];
+        for text in ["two\n", "three\n"] {
+            write(&folder.work.join("a.md"), text);
+            git_at(&folder.work, &["commit", "-qam", "work"]);
+            assert!(checkout.push(&folder.log, &handed, async |_: &str| true).await.is_none());
+            let head = seal::sha(&folder.work.join(".git"), "HEAD");
+            assert!(head.is_some());
+            assert_eq!(seal::sha(&origin.join(".git"), &format!("refs/heads/{}", checkout.branch)), head);
+            assert_eq!(checkout.pushed(), head);
+        }
+    }
+
+    #[tokio::test]
     async fn a_checkout_whose_index_cannot_be_read_is_not_clean() {
         let temp = TempDir::new("index-unreadable");
         let origin = temp.path().join("origin");
