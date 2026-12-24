@@ -51,6 +51,7 @@ test.each([
   ["Changed a file with 15 lines added and 0 removed.", "파일 1개 변경, 15줄 추가, 0줄 삭제"],
   ["A command finished successfully.", "명령 실행 완료"],
   ["A command failed.", "명령 실행 실패"],
+  ["Trying again with another model.", "진행 중 · 다시 시도 중"],
   ["Proof 12 is missing.", "12번 증거 누락"],
   ["Proof 2 was not confirmed.", "2번 증거 미확인"],
   ["The report names a proof the task does not have.", "보고서에 작업에서 요구하지 않은 증거가 있음"],
@@ -277,7 +278,7 @@ test("the last usage of each model as one total, sources and proof are visible w
   expect(view.getByRole("link").getAttribute("href")).toBe("https://example.org/data");
   expect(view.getByText("last line").closest("details")?.open).toBe(false);
   expect(view.getAllByText(/ 토큰$/).map((row) => row.textContent)).toEqual(["100 토큰"]);
-  expect(view.container.textContent).not.toMatch(/small|large/);
+  expect(view.container.innerHTML).not.toMatch(/small|large/);
   for (const value of ["topic", "result.txt", "proof.png", "totals"]) expect(view.getByText(value)).toBeTruthy();
 });
 
@@ -314,7 +315,7 @@ test("retries require an agent ID and say only that the agent was tried again, a
     ["editor 1", "editor 1", "editor 2", "editor 3"].map((name) => `${A.retry} ${name}`));
   expect([...view.container.querySelectorAll(".act-row")].map((row) => [".act-main", ".act-sub", ".act-side"].map((part) => row.querySelector(part)?.textContent))).toEqual(
     [["editor 1", "진행 중", "1 토큰"], ["editor 2", "완료", "34 토큰"], ["editor 3", "실패", "1 토큰"]]);
-  expect(view.container.textContent).not.toMatch(/model|requested-id/);
+  expect(view.container.innerHTML).not.toMatch(/model|requested-id/);
 });
 
 test("activity corners use shared radius tokens", () => {
