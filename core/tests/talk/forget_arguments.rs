@@ -5,7 +5,7 @@ use super::*;
 const FORGOTTEN: &str = "This item was forgotten.";
 
 /// The arguments of a call as a request carries them, and the result that follows it.
-fn pair(req: &Request, id: &str) -> (Value, String) {
+pub(super) fn pair(req: &Request, id: &str) -> (Value, String) {
     let msgs = arr(&req.body["messages"]);
     let (at, call) = msgs
         .iter()
@@ -24,13 +24,13 @@ fn pair(req: &Request, id: &str) -> (Value, String) {
     (args, text_of(result))
 }
 
-fn emptied(req: &Request, id: &str) {
+pub(super) fn emptied(req: &Request, id: &str) {
     assert_eq!(pair(req, id), (json!({}), FORGOTTEN.to_owned()), "{id}");
 }
 
 /// The words are in no saved session line, in the arguments of no stored call, and nowhere in the request but its system
 /// prompt, which names a rule that still stands.
-async fn gone_from_calls(db: &Database, req: &Request, words: &str) {
+pub(super) async fn gone_from_calls(db: &Database, req: &Request, words: &str) {
     let lines: Vec<String> = db_col(db, "SELECT line FROM talk.session_lines").await;
     lacks! { &lines.join("\n"); words };
     let calls: Vec<String> = db_col(db, "SELECT tool_calls::text FROM talk.messages WHERE tool_calls IS NOT NULL").await;
@@ -44,7 +44,7 @@ async fn gone_from_calls(db: &Database, req: &Request, words: &str) {
 }
 
 /// The arguments of a call as the store holds them.
-async fn stored_args(db: &Database, id: &str) -> Value {
+pub(super) async fn stored_args(db: &Database, id: &str) -> Value {
     let args: String = db_one(db, &format!("SELECT c #>> '{{function,arguments}}' FROM talk.messages, jsonb_array_elements(tool_calls) AS c WHERE c ->> 'id' = '{id}'")).await;
     serde_json::from_str(&args).unwrap()
 }

@@ -1,6 +1,7 @@
 //! Talk-path forgetting: explicit selection, natural-language deictic resolution, core refusals,
 //! compacted summary invalidation, and pre-dispatch briefing freshness checks (lina#95).
 
+use super::forget_arguments::{emptied, gone_from_calls, pair, stored_args};
 use super::*;
 
 const PAGE: &str = "person:owner";
@@ -5342,12 +5343,15 @@ async fn forget_channel_message_reaches_earlier_search_open_ask_and_expand_resul
 }
 
 /// Forgetting a kept channel message must reach earlier results that quote it, a line drawn from it or the page
-/// text written with it, and leave the rest of those results alone.
+/// text written with it, and leave the rest of those results alone. A remember call that kept such a line loses its
+/// arguments and result, and another call of the same turn keeps both.
 #[tokio::test]
 async fn forget_channel_message_scrubs_earlier_search_and_open_results() {
     const GONE: &str = "Bring a warm jacket, it gets cold up there.";
     const COMPILED: &str = "Mira advises woollen layers for the hike.";
     const KEPT: &str = "I'll bring snacks.";
+    const DRAWN: &str = "The person keeps zither strings in the attic.";
+    const OTHER: &str = "The person keeps coral whistles in the shed.";
     let db = alpha_db("talk_forget_channel_quotes");
     page(&db, PAGE, "*", COMPILED).await;
     db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
@@ -5381,6 +5385,11 @@ async fn forget_channel_message_scrubs_earlier_search_and_open_results() {
             rcall!("call_line", open {"ref": format!("line:{drawn}")}),
             rcall!("call_page", open {"ref": format!("page:{PAGE}")}),
             says("Read all."),
+            rcalls! {
+                "call_drawn" => remember {"text": DRAWN};
+                "call_other" => remember {"text": OTHER};
+            },
+            says("Kept."),
             rcall!("call_forget", forget {"refs": [&gone_ref]}),
             says("Forgotten."),
         },
@@ -5398,10 +5407,27 @@ async fn forget_channel_message_scrubs_earlier_search_and_open_results() {
         assert!(result.contains(quoted), "{call}: {result}");
     }
 
+    say_ok(&core, "I keep zither strings in the attic. I keep coral whistles in the shed.").await;
+    let other = pair(m.requests().last().unwrap(), "call_other");
+    assert_eq!(other.0, json!({"text": OTHER}));
+    assert!(other.1.contains("line:"), "{}", other.1);
+    let linked = db_exec(
+        &db,
+        "INSERT INTO memory.line_channel_sources (line_id, message_id)
+         SELECT line_id, $1 FROM memory.lines WHERE text = $2",
+        &[&id, &DRAWN],
+    )
+    .await;
+    assert_eq!(linked, 1);
+
     say_ok(&core, &format!("Forget {gone_ref}.")).await;
     let next = m.requests().last().unwrap().clone();
     let forgot = paired_tool_result(&next, "call_forget").to_string();
     assert!(forgot.contains("forgotten"), "{forgot}");
+    emptied(&next, "call_drawn");
+    gone_from_calls(&db, &next, DRAWN).await;
+    assert_eq!(pair(&next, "call_other"), other);
+    assert_eq!(stored_args(&db, "call_other").await, other.0);
     let mut left = Vec::new();
     for call in ["call_search", "call_open", "call_line", "call_page"] {
         let sent = paired_tool_result(&next, call).to_string();
