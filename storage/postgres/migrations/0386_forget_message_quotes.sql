@@ -3,9 +3,9 @@
 -- Rollback: DROP TRIGGER forget_withdrawn_finding ON memory.findings; DROP TRIGGER forget_quoting_findings ON
 --     memory.forgotten; DROP TRIGGER forget_quoting_findings ON memory.sources; DROP FUNCTION
 --     memory.forget_withdrawn_finding(), memory.forget_quoting_findings(); restore memory.forget_channel from
---     0321_forget_source.sql, memory.forget_message_results from 0383_forget_expand_ask_results.sql and
+--     0384_channel_records.sql, memory.forget_message_results from 0383_forget_expand_ask_results.sql and
 --     talk.forget_quoted_results from 0385_forget_call_arguments.sql; then DROP FUNCTION memory.source_quotes(bigint, bigint),
---     talk.message_said(bigint), talk.quoted_findings(text),
+--     talk.message_said(bigint), channels.message_said(bigint), talk.quoted_findings(text),
 --     memory.clean_quoting_findings(text, text, text, bigint[], bigint[]),
 --     memory.quote_marks(text[], text[]).
 
@@ -642,7 +642,14 @@ BEGIN
     FROM talk.message_said(msg_id) AS m;
 END $$;
 
--- From 0321, with earlier results and quoting findings cleaned.
+-- The words of a kept channel message.
+CREATE FUNCTION channels.message_said(target bigint) RETURNS text
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT m.text FROM channels.messages AS m WHERE m.message_id = target;
+$$;
+REVOKE ALL ON FUNCTION channels.message_said(bigint) FROM PUBLIC;
+
+-- From 0384, with earlier results and quoting findings cleaned.
 CREATE OR REPLACE FUNCTION memory.forget_channel(target_chan bigint, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, affected_pages bigint[])
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -662,10 +669,8 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT cm.room_id, cm.key, cm.text INTO row_chan
-    FROM memory.channel_messages AS cm
-    WHERE cm.message_id = target_chan
-    FOR UPDATE;
+    SELECT cm.room_id, cm.key INTO row_chan
+    FROM channels.message_for_update(target_chan) AS cm;
     IF NOT FOUND THEN
         IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'chan' AND target_key = 'chan:' || target_chan) THEN
             RETURN QUERY SELECT 'already_forgotten'::text, '{}'::bigint[];
@@ -685,7 +690,7 @@ BEGIN
     PERFORM talk.forget_quoted_results(q.lines, q.spans, '{}'::text[], q.cleared_pages, q.touched_pages, q.entries,
         ARRAY['chan:' || target_chan])
     FROM memory.source_quotes(NULL, target_chan) AS q;
-    PERFORM memory.clean_quoting_findings(row_chan.text, 'owner', 'extract:channel:' || target_chan || ':', q.lines, '{}')
+    PERFORM memory.clean_quoting_findings(channels.message_said(target_chan), 'owner', 'extract:channel:' || target_chan || ':', q.lines, '{}')
     FROM memory.source_quotes(NULL, target_chan) AS q;
 
     FOR affected_slug, first_event IN
@@ -712,7 +717,7 @@ BEGIN
     -- Shared channel extraction records evidence under the agent that ran it.
     DELETE FROM learning.evidence
     WHERE kind = 'page_change' AND starts_with(event_key, 'extract:channel:' || target_chan || ':');
-    DELETE FROM memory.channel_messages WHERE message_id = target_chan;
+    PERFORM channels.delete_message(target_chan);
 
     UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
 

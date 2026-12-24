@@ -5276,7 +5276,7 @@ async fn forget_channel_message_reaches_earlier_search_open_ask_and_expand_resul
     ]);
     let id: i64 = q1(
         &db,
-        "SELECT message_id FROM memory.channel_messages WHERE text = $1",
+        "SELECT message_id FROM channels.messages WHERE text = $1",
         &[&GONE],
     )
     .await;
@@ -5326,7 +5326,7 @@ async fn forget_channel_message_reaches_earlier_search_open_ask_and_expand_resul
     assert!(forgot.contains("forgotten"), "{forgot}");
     let kept: i64 = q1(
         &db,
-        "SELECT (SELECT count(*) FROM memory.channel_messages WHERE message_id = $1)
+        "SELECT (SELECT count(*) FROM channels.messages WHERE message_id = $1)
               + (SELECT count(*) FROM memory.lines WHERE line_id = $2 AND state IN ('current', 'contested'))",
         &[&id, &drawn],
     )
@@ -5365,7 +5365,7 @@ async fn forget_channel_message_scrubs_earlier_search_and_open_results() {
     ]);
     let id: i64 = q1(
         &db,
-        "SELECT message_id FROM memory.channel_messages WHERE text = $1",
+        "SELECT message_id FROM channels.messages WHERE text = $1",
         &[&GONE],
     )
     .await;

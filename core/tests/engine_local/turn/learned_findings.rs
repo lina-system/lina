@@ -1804,16 +1804,16 @@ async fn forgetting_a_message_or_a_channel_message_cleans_a_finding_that_does_no
     let message = say(&c, "spare-note", noted).await;
     c.owner
         .batch_execute(
-            "INSERT INTO memory.channel_accounts (channel, key, read_since) VALUES ('talk', 'local', '2025-01-01');
-             INSERT INTO memory.channel_rooms (account_id, key) SELECT account_id, 'port' FROM memory.channel_accounts;
+            "INSERT INTO channels.accounts (channel, key, read_since) VALUES ('talk', 'local', '2025-01-01');
+             INSERT INTO channels.rooms (account_id, key) SELECT account_id, 'port' FROM channels.accounts;
              INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('stores', '*', 'concept', 'Stores', '')",
         )
         .await
         .unwrap();
     let channel_message: i64 = c
         .scalar(
-            "INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
-             SELECT room_id, 'tag', account_id, now(), $1, true FROM memory.channel_rooms RETURNING message_id",
+            "INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
+             SELECT room_id, 'tag', account_id, now(), $1, true FROM channels.rooms RETURNING message_id",
             &[&sent],
         )
         .await;
