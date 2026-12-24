@@ -306,7 +306,7 @@ async fn a_folder_that_never_answers_fails_the_backup_and_holds_up_neither_the_s
     };
     ok! { said.len() == 1 && said[0].2 == "open" && said[0].1.contains("The folder does not answer"), "{said:?}" };
     let settings = core.agents.replace("/agents", "/settings");
-    let answer = reqwest::Client::new()
+    let answer = lina_core::http_client::new()
         .get(settings)
         .header("x-lina-token", TOKEN)
         .timeout(std::time::Duration::from_secs(30))
