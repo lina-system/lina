@@ -876,6 +876,15 @@ impl Folder {
     }
 
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
+        self.checkout_with(given, disk::free).await
+    }
+
+    /// As [`checkout`](Self::checkout), where `free` tells how much room the disk of a folder has.
+    async fn checkout_with(
+        &self,
+        given: &Given,
+        free: impl Fn(&Path) -> io::Result<u64>,
+    ) -> Result<(bool, Option<Checkout>), SetUp> {
         if self.in_use.kind("work")? == Some(at::FileType::Symlink) {
             note(
                 &self.log,
@@ -950,7 +959,7 @@ impl Folder {
                     let elsewhere =
                         fs::metadata(new.dir())?.dev() != self.in_use.file()?.metadata()?.dev();
                     let made = checkout.make(&new, given, &self.log);
-                    cloned(elsewhere, || disk::free(new.dir()), made).await?;
+                    cloned(elsewhere, || free(new.dir()), made).await?;
                     hold()?;
                     // Across file systems this copies the checkout. The copy keeps the task locked when the run is
                     // stopped meanwhile, so that no later run meets it.
@@ -2771,6 +2780,32 @@ exec "$REAL_GIT" "$@"
                 let as_full = matches!(&end, Err(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
                 let as_step = matches!(&end, Err(SetUp::Git(step)) if step == "checkout");
                 assert_eq!((as_full, as_step), (fills, !fills), "elsewhere {elsewhere}, fills {fills}: {end:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_run_that_started_before_takes_a_failed_clone_for_a_full_disk() {
+        let test = "only_a_run_that_started_before_takes_a_failed_clone_for_a_full_disk";
+        let Some(dir) = with_git_settings(test, "[filter \"f\"]\n\tsmudge = false\n") else { return };
+        for (case, filter, step) in [("repository", "none", "clone"), ("commit", "none", "checkout"), ("filter", "f", "checkout")] {
+            let (folder, mut given, origin) = before_the_first_clone(&dir.join(case), filter);
+            let mut commit = git_at(&origin, &["rev-parse", "HEAD"]);
+            match case {
+                "repository" => given.repo = Some(dir.join("nowhere").display().to_string()),
+                "commit" => (given.base, commit) = (Some("nowhere".into()), "f".repeat(40)),
+                _ => {}
+            }
+            // The first set-up, then the same run taken again, with and without room.
+            for (started, free) in [(false, CLONE_KEEPS_FREE), (true, CLONE_KEEPS_FREE), (true, CLONE_KEEPS_FREE + 1)] {
+                given.pinned = started.then(|| {
+                    serde_json::from_value(serde_json::json!({"node": "n", "setup": "s", "checkout": commit})).unwrap()
+                });
+                let end = folder.checkout_with(&given, |_| Ok(free)).await.err();
+                let as_full = matches!(&end, Some(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
+                let as_step = matches!(&end, Some(SetUp::Git(failed)) if failed == step);
+                let full = started && free == CLONE_KEEPS_FREE;
+                assert_eq!((as_full, as_step), (full, !full), "{case}, started {started}, free {free}: {end:?}");
             }
         }
     }
