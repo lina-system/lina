@@ -679,9 +679,12 @@ describe("change lines as the core records them, one per field and without an em
     for (const now of [after, start]) expect(changedValues(recorded(before, after), now)).toEqual([{ label: `새노드 ${W.fastMachine}`, from: W.switchOff, to: W.switchOn }]);
   });
 
-  test("a first value for a device the settings do not list yet is offered as that value", () => {
-    const mine = diffFields(start, mergePatch(start, { devices: { nodes: { "새노드": { off: true } } } }));
-    expect(changedValues(mine, start)).toEqual([{ label: `새노드 ${W.takesWork}`, from: W.switchOn, to: W.switchOff }]);
+  test.each(["새노드", "pc.two"].flatMap((name) => ([
+    [name, { off: true }, W.takesWork, W.switchOn, W.switchOff], [name, { cap: 3 }, W.concurrency, "1", "3"],
+    [name, { no_repo: true }, W.repoWork, W.switchOn, W.switchOff], [name, { fast: true }, W.fastMachine, W.switchOff, W.switchOn],
+  ] as const)))("a first value for a device the settings do not list yet is offered as that value: %s %j", (name, fields, word, from, to) => {
+    const mine = diffFields(start, mergePatch(start, { devices: { nodes: { [name]: fields } } }));
+    expect(changedValues(mine, start)).toEqual([{ label: `${name} ${word}`, from, to }]);
   });
 
   describe("a changed model or command says that it changed, without a value", () => {
@@ -966,6 +969,7 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     ["paused by its state alone", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "paused", paused: false }); }, ["Claude", none, null, "계정 1 일시 중지됨"]],
     // The core is about to send this state, which the contract does not list yet.
     ["an account the core cannot judge", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "unknown", paused: false }); }, ["Claude", unknown, null]],
+    ["an account in a state the app has no word for", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "resting" }); }, ["Claude", unknown, null]],
     ["paused by its mark alone", (quota) => { quota.quota![0].accounts[0].paused = true; }, ["Claude", none, null, "계정 1 일시 중지됨"]],
     ["an answer with an error", (quota) => { quota.errors = [{ source: "magpie", message: "no answer" }]; }, ["Claude", unknown, null]],
   ])("%s is counted for what it says", async (_, edit, row) => {
