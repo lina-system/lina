@@ -506,7 +506,8 @@ final class CuaGateTests: XCTestCase {
     private static let foreground = "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
     private static let drag = "hands.excluded_app: drag is not available, because its end point cannot be checked"
     private static let browserDrag = "hands.excluded_app: a drag in a web page works only with input_route \"dom_event\" and refs, as a single call"
-    private static let auditErrors = [drag: "hands.excluded_app: drag", browserDrag: "hands.excluded_app: browser drag", ownWindow: "hands.excluded_app", unknownTarget: "hands.excluded_app: unresolved",
+    private static let desktopKeys = "hands.excluded_app: keys and text for the whole desktop can reach any app; leave scope out and name a pid or window_id"
+    private static let auditErrors = [desktopKeys: "hands.excluded_app: desktop keys", drag: "hands.excluded_app: drag", browserDrag: "hands.excluded_app: browser drag", ownWindow: "hands.excluded_app", unknownTarget: "hands.excluded_app: unresolved",
                                       freeCode: "hands.excluded_app: free code", foreground: "hands.excluded_app: foreground pointer"]
 
     /// Sends one line through a gate of its own and returns the reply, what the daemon received, and the log.
@@ -585,7 +586,8 @@ final class CuaGateTests: XCTestCase {
             try assertRefused(call(name, args), Self.ownWindow, front: 700)
             try assertRefused(call(name, args), Self.unknownTarget, front: nil)
             try assertRefused(call(name, args), Self.unknownTarget, front: 800)
-            try assertForwarded(call(name, args))
+            // For the whole desktop, what holds the keyboard gets the keys, and that can be another app than the one in front.
+            if name == "hotkey" { try assertRefused(call(name, args), Self.desktopKeys) } else { try assertForwarded(call(name, args)) }
         }
         // The key goes to the app in front, whatever pid is named beside this scope.
         try assertRefused(call("press_key", #"{"key":"return","pid":900,"scope":"desktop"}"#), Self.ownWindow, front: 700)
@@ -974,6 +976,30 @@ final class CuaGateTests: XCTestCase {
             }
         }
         try assertAllRefused(requests, "keys can reach any app in the foreground", exitCode: .number(77))
+    }
+
+    private func assertRefusedForTheWholeDesktop(_ tool: String, _ input: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        var requests: [String] = []
+        for desktop in [#""scope":"desktop""#, #""scope":"desktop","pid":500"#, #""scope":"desktop","delivery_mode":"background""#,
+                        #""target":{"kind":"desktop","display_id":"primary"}"#] {
+            let args = "{\(input),\(desktop)}"
+            requests.append(call(tool, args))
+            requests.append(call("run_steps", "{\"pid\":500,\"steps\":[{\"\(tool)\":\(args)}]}"))
+            requests.append(call("run_steps", "{\"pid\":500,\"steps\":[{\"tool\":\"\(tool)\",\"args\":\(args)}]}"))
+        }
+        try assertAllRefused(requests, "for the whole desktop can reach any app", exitCode: .number(77), file: file, line: line)
+    }
+
+    func testPressKeyForTheWholeDesktopIsRefused() throws {
+        try assertRefusedForTheWholeDesktop("press_key", #""key":"return""#)
+    }
+
+    func testHotkeyForTheWholeDesktopIsRefused() throws {
+        try assertRefusedForTheWholeDesktop("hotkey", #""keys":["cmd","v"]"#)
+    }
+
+    func testTypeTextForTheWholeDesktopIsRefused() throws {
+        try assertRefusedForTheWholeDesktop("type_text", #""text":"secret""#)
     }
 
     /// The reply a client gets when the daemon sends this one in two parts and keeps the connection open.

@@ -25,7 +25,7 @@ struct WindowOwners: Sendable {
 
 /// Fixed sentences: the audit log writes them as they are, so they never quote the request.
 enum CuaTargetRefusal: Error {
-    case ownWindow, excludedApp, unknownTarget, freeCode, foreground, foregroundKeys, drag, browserDrag
+    case ownWindow, excludedApp, unknownTarget, freeCode, foreground, foregroundKeys, desktopKeys, drag, browserDrag
 
     /// Not the lease's 75: trying again does not help.
     static let exitCode = 77
@@ -37,6 +37,7 @@ enum CuaTargetRefusal: Error {
         case .freeCode: "hands.excluded_app: this tool can reach any window and is not allowed"
         case .foreground: "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
         case .foregroundKeys: "hands.excluded_app: keys can reach any app in the foreground; leave delivery_mode out or use background, without foreground_fallback"
+        case .desktopKeys: "hands.excluded_app: keys and text for the whole desktop can reach any app; leave scope out and name a pid or window_id"
         case .drag: "hands.excluded_app: drag is not available, because its end point cannot be checked"
         case .browserDrag: "hands.excluded_app: a drag in a web page works only with input_route \"dom_event\" and refs, as a single call"
         }
@@ -49,6 +50,7 @@ enum CuaTargetRefusal: Error {
         case .freeCode: "hands.excluded_app: free code"
         case .foreground: "hands.excluded_app: foreground pointer"
         case .foregroundKeys: "hands.excluded_app: foreground keys"
+        case .desktopKeys: "hands.excluded_app: desktop keys"
         case .drag: "hands.excluded_app: drag"
         case .browserDrag: "hands.excluded_app: browser drag"
         }
@@ -118,21 +120,26 @@ struct CuaTargetGuard: Sendable {
         let needsFront = ["run_steps", "run_actions"].contains(name)
             ? try Self.stepsNeedFront(args) : try Self.needsFront(name, args, Self.named(args, target: Self.targetTools.contains(name)))
         if needsFront { try check(owners.front()) }
-        try Self.refuseForegroundKeys(name, args)
+        try Self.refuseUnaimedKeys(name, args)
     }
 
-    /// In the foreground the driver posts these keys to the queue of the whole Mac, which names no process. What holds the
-    /// keyboard gets them, and that can be an open panel of another app than the one in front. `type_text` is posted to the
-    /// named process, except for Screen Sharing and the iOS Simulator.
-    private static func refuseForegroundKeys(_ name: String, _ args: [String: JSONValue]) throws {
+    /// In the foreground, or for the whole desktop, the driver posts keys to the queue of the whole Mac, which names no
+    /// process. What holds the keyboard gets them, and that can be an open panel of another app than the one in front.
+    /// In the foreground `type_text` is posted to the named process, except for Screen Sharing and the iOS Simulator.
+    private static func refuseUnaimedKeys(_ name: String, _ args: [String: JSONValue]) throws {
         var calls = [(name, args)], batch: [String: JSONValue]?
         if ["run_steps", "run_actions"].contains(name), case .array(let steps) = args["steps"] {
             calls = try steps.compactMap { step in try action(of: step.object ?? [:]) }
             batch = args
         }
-        for (tool, args) in calls where ["press_key", "hotkey"].contains(tool) {
-            guard onlyBackground(args, batch: batch) else { throw CuaTargetRefusal.foregroundKeys }
+        for (tool, args) in calls where ["press_key", "hotkey", "type_text"].contains(tool) {
+            guard !wholeDesktop(args) else { throw CuaTargetRefusal.desktopKeys }
+            guard tool == "type_text" || onlyBackground(args, batch: batch) else { throw CuaTargetRefusal.foregroundKeys }
         }
+    }
+
+    private static func wholeDesktop(_ args: [String: JSONValue]) -> Bool {
+        args["scope"] == .string("desktop") || args["target"]?.object?["kind"] == .string("desktop")
     }
 
     private static func onlyBackground(_ args: [String: JSONValue], batch: [String: JSONValue]?) -> Bool {
@@ -192,7 +199,7 @@ struct CuaTargetGuard: Sendable {
     /// Whether the input goes to the window in front. Throws when it goes somewhere this process cannot tell.
     private static func needsFront(_ tool: String, _ args: [String: JSONValue], _ target: Named, batch: [String: JSONValue]? = nil) throws -> Bool {
         try refuseForeground(tool, args, batch: batch)
-        let desktop = args["scope"] == .string("desktop") || args["target"]?.object?["kind"] == .string("desktop")
+        let desktop = wholeDesktop(args)
         // The pointer acts on whatever window is at that point of the screen.
         if desktop, pointerTools.contains(tool) { throw CuaTargetRefusal.unknownTarget }
         // Without a pid the driver takes the one the token was made for, which only the driver knows.
