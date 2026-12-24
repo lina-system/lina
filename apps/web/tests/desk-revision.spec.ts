@@ -21,6 +21,8 @@ test("an earlier version keeps its address over Back and a reload, and a missing
   await file.getByRole("link", { name: "최신 보기", exact: true }).click();
   await expect(page).toHaveURL(/take-1\.txt$/);
   await expect(file).toContainText("drums +1 dB");
+  await expect(file.getByRole("button", { name: "v3 현재", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(file.getByTestId("version-diff")).toHaveCount(0);
   await gotoSynthetic(page, "#/desk/studio/notes/mix/take-1.txt?commit=gone", "&desk=versions");
   await expect(file).toContainText("찾을 수 없음");
   await expect(file).not.toContainText("take 1");

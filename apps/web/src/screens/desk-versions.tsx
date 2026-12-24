@@ -32,6 +32,11 @@ function leftOpen(source: Source) {
 }
 /** An answer still under way keeps the old map, so it cannot bring an edit back for the next person. */
 export const clearFileEdits = (source: Source) => { LEFT.delete(source); };
+/** Who asks for the current file wants to see it, not a compare left open on it. An edit stays. */
+export function dropCompare(source: Source, repo: string, path: string) {
+  const left = leftOpen(source), key = JSON.stringify([repo, path]);
+  if (left.get(key)?.kind === "compare") left.delete(key);
+}
 /** A save or a restore under way, by what was open when it was sent, so that a panel opened again meanwhile waits for the same answer. */
 const SENT = new WeakMap<Panel, Promise<WriteResult<unknown>>>();
 /** A text field knows only LF, so line ends alone are no change. */

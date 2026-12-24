@@ -89,6 +89,34 @@ test("the version being compared is still compared after a visit to a goal", asy
   expect((await file()).getByRole("button", button("v1")).getAttribute("aria-pressed")).toBe("true");
 });
 
+test.each([
+  ["desktop", true, "link", "최신 보기"], ["desktop", true, "button", "v3 현재"], ["phone", false, "link", "최신 보기"], ["phone", false, "button", "v3 현재"],
+] as const)("asking a version's page for the current file ends its compare, on %s (wide: %s) by the %s", async (_, wide, role, name) => {
+  const source = new SyntheticSource({ deskVersions: true });
+  const app = await openApp(address, { source, wide });
+  fireEvent.click(await app.findByRole("button", button("v1")));
+  const opened = (await app.findByRole("link", button("v1 열기"))).getAttribute("href")!;
+  await go(opened);
+  await app.findByRole("link", button("최신 보기"));
+  await go(address);
+  await app.findByTestId("version-diff");
+  await go(opened);
+  const asked = await app.findByRole(role, button(name));
+  await act(async () => { fireEvent.click(asked); });
+  await app.findByRole("button", button("편집"));
+  expect(window.location.hash).toBe(address);
+  await waitFor(() => expect(app.getByRole("button", button("v3 현재")).getAttribute("aria-pressed")).toBe("true"));
+  expect(app.queryByTestId("version-diff")).toBeNull();
+});
+
+test("asking a version's page for the current file keeps an unsaved edit", async () => {
+  const { source, app } = await editing(true), first = (await head(source)).at(-1)!.commit;
+  await go(`${address}?commit=${first}`);
+  const asked = await app.findByRole("link", button("최신 보기"));
+  await act(async () => { fireEvent.click(asked); });
+  expect((await app.findByLabelText("텍스트 편집") as HTMLTextAreaElement).value).toBe("my own line");
+});
+
 test("closing the page warns only while an unsaved edit would be lost", async () => {
   const { file, visitGoal } = await editing(true);
   const warned = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));

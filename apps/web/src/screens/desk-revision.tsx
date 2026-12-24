@@ -6,7 +6,7 @@ import { FILE_VERSION_WORD as V, REPORT_WORD, SEP } from "../../../client/src/wo
 import { href, linkClick, navigate } from "../router";
 import { OutputFace, useApp } from "../ui/parts";
 import { DownloadIcon } from "./desk-icons";
-import { Diff, FailedLine, failureOf, type Frame, ownMessage, type ReadFailure, VersionLine, VersionRow } from "./desk-versions";
+import { Diff, dropCompare, FailedLine, failureOf, type Frame, ownMessage, type ReadFailure, VersionLine, VersionRow } from "./desk-versions";
 import { useResultSource } from "./file-context";
 
 export type Saved = Address & { readonly commit: string };
@@ -66,13 +66,17 @@ export function RevisionPanel({ saved, versions, place: { at, failure }, readAga
   const kind = previewOf(path), text = kind === "text" || kind === "markdown", current = { name: "file", repo, path } as const;
   const comparable = Boolean(api && kind) && listed.length > 0 && at !== 0, open = comparable && comparing, name = shown ? REPORT_WORD.version(number) : V.shown;
   const actions = <div class="file-actions">
-    {toCurrent && <a class="is-main" href={href(current)} onClick={linkClick}>{REPORT_WORD.newest}</a>}
+    {toCurrent && <a class="is-main" href={href(current)} onClick={(event) => { dropCompare(store.source, repo, path); linkClick(event); }}>{REPORT_WORD.newest}</a>}
     {comparable && <button type="button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}>{comparing ? V.closeCompare : V.compareCurrent}</button>}
     {download?.(<>{frame && <DownloadIcon />}{shown ? V.downloadOf(number) : V.downloadShown}</>)}
   </div>;
   const section = <section class="desk-versions" aria-label={V.label}>
     <div class="version-head">
-      <VersionRow versions={listed} shown={shown} pick={(v) => navigate(v === listed[0] ? current : { ...current, commit: v.commit })} />
+      <VersionRow versions={listed} shown={shown} pick={(v) => {
+        if (v !== listed[0]) return navigate({ ...current, commit: v.commit });
+        dropCompare(store.source, repo, path);
+        navigate(current);
+      }} />
       {shown ? <VersionLine version={shown} number={number} /> : typeof versions === "string" || failure ? <FailedLine failure={typeof versions === "string" ? versions : failure!} what={REPORT_WORD.history} busy={reading} retry={readAgain} /> : null}
     </div>
     {message && <p class="version-note">{message}</p>}
