@@ -1902,12 +1902,28 @@ fn sweep_keeps_entries_whose_runtime_cannot_be_asked_or_told() {
     ledger
         .record_in_runtime(ObjectKind::Volume, "elsewhere", &owner, &removed)
         .unwrap();
+    // The runtime of a third is stopped.
+    ledger
+        .record_in_runtime(ObjectKind::Volume, "stopped", &owner, &podman.binary)
+        .unwrap();
 
     fs::write(podman_state.join("down"), "").unwrap();
     let blind = sweep();
-    assert_eq!(left(), ["shared", "elsewhere"]);
+    assert_eq!(left(), ["shared", "elsewhere", "stopped"]);
     assert_eq!(blind.total_removed(), 0, "{blind:?}");
-    assert_eq!(blind.errors.len(), 2, "{:?}", blind.errors);
+    assert_eq!(blind.errors.len(), 3, "{:?}", blind.errors);
+    for (name, runtime) in [
+        ("shared", &podman.binary),
+        ("elsewhere", &removed),
+        ("stopped", &podman.binary),
+    ] {
+        let named = format!(" {name}: {}: ", runtime.display());
+        assert!(
+            blind.errors.iter().any(|e| e.contains(&named)),
+            "{named}: {:?}",
+            blind.errors
+        );
+    }
 
     fs::remove_file(podman_state.join("down")).unwrap();
     let report = sweep();

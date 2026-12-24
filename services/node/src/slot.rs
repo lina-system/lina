@@ -18,7 +18,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1741,12 +1741,7 @@ fn inspect_ownership(
         if says_missing(kind, &stderr) {
             return Ok(Ownership::Missing);
         }
-        let said = if stderr.is_empty() {
-            format!("exit status {}", output.status)
-        } else {
-            stderr
-        };
-        return Err(format!("{}: {said}", runtime.binary.display()));
+        return Err(failure(runtime, output.status, &stderr));
     }
     let owned = parse_labelled_rows(&String::from_utf8_lossy(&output.stdout), node)
         .iter()
@@ -1791,7 +1786,7 @@ fn runtimes_holding(
         return Err(unanswered);
     }
     eprintln!(
-        "lina-node: {} {} is removed where it was found; a copy may be left in a runtime that does not answer: {unanswered}",
+        "lina-node: {} {} will be removed where it was found; a copy may be left in a runtime that does not answer: {unanswered}",
         entry.kind, entry.id
     );
     Ok(holders)
@@ -1830,11 +1825,17 @@ fn run_remove_counted(runtime: &Runtime, kind: ObjectKind, args: &[&str]) -> Res
     if says_missing(kind, &stderr) {
         return Ok(false);
     }
-    Err(if stderr.is_empty() {
-        format!("exit status {}", output.status)
+    Err(failure(runtime, output.status, &stderr))
+}
+
+/// What a failed command of a runtime said, after the runtime's name: a stopped Podman may speak of a Docker socket.
+fn failure(runtime: &Runtime, status: ExitStatus, stderr: &str) -> String {
+    let runtime = runtime.binary.display();
+    if stderr.is_empty() {
+        format!("{runtime}: {status}")
     } else {
-        stderr
-    })
+        format!("{runtime}: {stderr}")
+    }
 }
 
 fn format_cpus(cpus: f64) -> String {
