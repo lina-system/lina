@@ -7,6 +7,8 @@
 //! - the copies of a request in `goals.request_ledger` and `goals.goal_requests`, which lina#1915 clears;
 //! - the title and direction of a goal made from the original: they stay for now, a provisional choice that waits for the
 //!   owner's decision. Naming such a goal in the answer to the forget is covered by lina#1915;
+//! - a person's answer to a question and the decision made from it, which digests print and do not record as quotes;
+//! - the ledger line of a goal that one agent opened for another: its message is in the first agent's chat;
 //! - a later line that quotes the original: only the quote should go, and words not marked as a quote cannot be found.
 
 use std::collections::BTreeSet;
