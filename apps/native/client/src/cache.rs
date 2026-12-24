@@ -6,7 +6,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use lina_native_state::Snapshot;
@@ -64,19 +64,22 @@ impl Cache {
         *self.held()
     }
 
-    /// What was kept. A file that cannot be read, has another format or belongs to another core is deleted, and so is
-    /// what a crash in the middle of a write left alone.
+    /// What was kept. A file that cannot be read, has another format or belongs to another core is deleted. So is what a
+    /// crash in the middle of a write left, also beside a file that is good.
     ///
     /// # Errors
     /// When such a file cannot be deleted.
     pub fn load(&self) -> io::Result<Option<Snapshot>> {
         let _held = self.held();
+        let cut_short = remove(&self.beside());
         let kept = match fs::read(&self.path) {
             Ok(bytes) => serde_json::from_slice::<Kept<Snapshot>>(&bytes).ok(),
             Err(_) => None,
         };
         match kept {
-            Some(kept) if kept.format == FORMAT && kept.server == self.server => Ok(Some(kept.snapshot)),
+            Some(kept) if kept.format == FORMAT && kept.server == self.server => {
+                cut_short.map(|()| Some(kept.snapshot))
+            }
             Some(_) | None => self.delete().map(|()| None),
         }
     }
@@ -121,15 +124,19 @@ impl Cache {
 
     /// A crash can leave the file beside it too.
     fn delete(&self) -> io::Result<()> {
-        let remove = |path: &PathBuf| match fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            Ok(()) | Err(_) => Ok(()),
-        };
         remove(&self.path).and(remove(&self.beside()))
     }
 
     fn held(&self) -> MutexGuard<'_, Generation> {
         self.generation.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Deletes the file at `path`, if there is one.
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Ok(()) | Err(_) => Ok(()),
     }
 }
 
