@@ -4,6 +4,7 @@
 
 use super::lina_node::tip;
 use super::*;
+use crate::run_info;
 
 const COMMIT: &str =
     "git -c user.name=Worker -c user.email=worker@example.invalid commit -q --allow-empty -m";
