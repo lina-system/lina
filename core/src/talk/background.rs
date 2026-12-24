@@ -681,12 +681,15 @@ pub(super) async fn mark_carried(
         .await
 }
 
-const RELEASE: &str = "UPDATE talk.background_jobs SET delivery_turn_id = NULL
-    WHERE conversation_id = $1 AND delivery_turn_id <> $2 AND state = 'queued'";
+const RELEASE: &str = "UPDATE talk.background_jobs AS j SET delivery_turn_id = NULL
+    WHERE j.conversation_id = $1 AND j.delivery_turn_id <> $2 AND j.state = 'queued'
+        AND NOT EXISTS (
+            SELECT 1 FROM talk.messages AS m JOIN talk.turns AS t ON t.turn_id = m.turn_id
+            WHERE t.conversation_id = j.conversation_id AND m.native -> 'background_ids' ? j.job_id::text)";
 
 /// Gives back the findings that earlier turns carried without completing, when the session is rebuilt before `turn_id`.
-/// The rebuilt session holds messages only, so a finding given during a turn is gone from it. One that opened a wake is
-/// still there and is given twice, which is better than losing one.
+/// The rebuilt session comes from the messages, so a finding given during a turn is gone from it. One that opened a wake
+/// is in that wake's message. It is not given back: failing wakes could otherwise release each other's without end.
 pub(super) async fn release_carried(
     tx: &Transaction<'_>,
     conversation_id: Uuid,

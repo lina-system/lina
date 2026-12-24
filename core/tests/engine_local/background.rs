@@ -774,10 +774,29 @@ fn opening_line() -> serde_json::Value {
     json!({"type": "line", "line": line.to_string()})
 }
 
+/// What forgetting a message of the conversation does to its session.
+async fn forget_session(owner: &tokio_postgres::Client) {
+    for sql in [
+        "UPDATE talk.conversations SET stale = true WHERE agent_id = 'alpha'",
+        "DELETE FROM talk.session_lines WHERE agent_id = 'alpha'",
+    ] {
+        owner.execute(sql, &[]).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_finding_whose_wake_fails_is_delivered_once_by_the_next_message() {
-    let stand_in = StandIn::new("engine-bg", "wake-fails");
-    let (db, _magpie, core, store) = start_server("wake_fails", &stand_in).await;
+    finding_of_a_failed_wake("wake_fails", false).await;
+}
+
+#[tokio::test]
+async fn a_finding_that_opened_a_wake_is_not_given_again_when_its_session_is_rebuilt() {
+    finding_of_a_failed_wake("wake_rebuilt", true).await;
+}
+
+async fn finding_of_a_failed_wake(name: &str, rebuilt: bool) {
+    let stand_in = StandIn::new("engine-bg", name);
+    let (db, _magpie, core, store) = start_server(name, &stand_in).await;
     let owner = owner_client(&db).await;
     let agent = AgentId::new("alpha");
     let idle = idle_conversation(&owner, &agent).await;
@@ -794,6 +813,9 @@ async fn a_finding_whose_wake_fails_is_delivered_once_by_the_next_message() {
     let rec = background::job(&store, &agent, job).await.unwrap().unwrap();
     assert_eq!(rec.state, "queued", "a failed reply delivered nothing");
     assert_eq!(in_session(&owner, &agent).await, 1);
+    if rebuilt {
+        forget_session(&owner).await;
+    }
 
     // The refused request ends after the core has sent what it had for the engine.
     stand_in.next(&[
@@ -820,6 +842,7 @@ async fn a_finding_whose_wake_fails_is_delivered_once_by_the_next_message() {
         0,
         "the finding in the session is not given again"
     );
+    assert_eq!(in_session(&owner, &agent).await, 1);
     assert_eq!(turns(&owner, &agent, "failed").await, 1);
 }
 
@@ -954,12 +977,14 @@ async fn finding_of_a_stopped_turn(name: &str, rebuilt: bool) {
         .unwrap();
     let job = found(&store, &agent, (row.get(0), row.get(1)), "c1").await;
     // The refused request shows that the core has read the receipt before it.
-    let given = json!({"type": "custom_message", "id": "f1", "customType": "background", "display": false,
-        "content": "Finding one."});
+    let given =
+        json!({"type": "custom_message", "id": "f1", "customType": "background", "display": false,
+        "content": "Finding one."})
+        .to_string();
     let second = say(json!([
         opening_line(),
         {"type": "wait", "for": "background_result"},
-        {"type": "line", "line": given.to_string()},
+        {"type": "line", "line": given},
         {"type": "detach_task", "id": "d1", "call": "c2", "label": "x", "task": "", "context": ""},
         {"type": "wait", "for": "detach_accepted"},
         {"type": "wait", "for": "stop"},
@@ -1013,16 +1038,16 @@ async fn finding_of_a_stopped_turn(name: &str, rebuilt: bool) {
         assert_eq!(total, 2, "a stop is not followed by a wake, round {round}");
     }
 
-    assert_eq!(in_session(&owner, &agent).await, 1);
+    let kept: i64 = scalar(
+        &owner,
+        "SELECT count(*) FROM talk.session_lines WHERE agent_id = 'alpha' AND line = $1",
+        &[&given],
+    )
+    .await;
+    assert_eq!(kept, 1, "the next turn reads the finding");
     let answer = answer_frame("a3", Some(1), "Here is the finding.");
     let third = if rebuilt {
-        // What forgetting a message of the conversation does to its session.
-        for sql in [
-            "UPDATE talk.conversations SET stale = true WHERE agent_id = 'alpha'",
-            "DELETE FROM talk.session_lines WHERE agent_id = 'alpha'",
-        ] {
-            owner.execute(sql, &[]).await.unwrap();
-        }
+        forget_session(&owner).await;
         say(json!([{"type": "wait", "for": "background_result"}, answer]))
     } else {
         // The refused request ends after the core has sent what it had for the engine.
