@@ -773,7 +773,24 @@ async fn cancelled_worker_exit_survives_a_stale_end_before_stop() {
     let node = h.scripted(&token);
     let mut poll =
         json!({"room":1,"claims":[],"facts":super::facts(),"tools":["claude"],"exited":[]});
+    let first = node.poll_and_start(poll.clone()).await;
+    let superseded: Uuid = text(&first["run"]["claim"]).parse().unwrap();
+    // An expired lease alone does not make an end stale. A requeue replaces the claim.
+    assert!(
+        h.shared(async |tx| {
+            goals::run_waits(
+                tx,
+                run,
+                goals::Claim(superseded),
+                std::time::SystemTime::now() - Duration::from_secs(1),
+                goals::Wait::Unstarted("retry"),
+            )
+            .await
+        })
+        .await
+    );
     let given = node.poll_and_start(poll.clone()).await;
+    assert_eq!(given["run"]["run"], json!(run.0));
     let claim: Uuid = text(&given["run"]["claim"]).parse().unwrap();
     h.shared(async |tx| {
         tx.execute(
@@ -788,8 +805,8 @@ async fn cancelled_worker_exit_survives_a_stale_end_before_stop() {
         .client
         .post(format!("{}/runs/{}/end-report", node.base, run.0))
         .bearer_auth(&token)
-        .header("x-lina-claim", claim.to_string())
-        .json(&json!({"claim":claim,"cause":"exit","exit_code":0}))
+        .header("x-lina-claim", superseded.to_string())
+        .json(&json!({"claim":superseded,"cause":"exit","exit_code":0}))
         .send()
         .await
         .unwrap();
