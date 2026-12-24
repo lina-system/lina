@@ -36,6 +36,14 @@ public enum PeerAuthorization {
         return identity(code)
     }
 
+    /// The verified signing identifier of a running process, nil when it cannot be told.
+    static func identifier(of pid: pid_t) -> String? {
+        var code: SecCode?
+        let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code else { return nil }
+        return identity(code).identifier
+    }
+
     private static func identity(_ code: SecCode) -> CodeIdentity {
         guard SecCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), nil) == errSecSuccess else {
             return CodeIdentity(valid: false, team: nil)

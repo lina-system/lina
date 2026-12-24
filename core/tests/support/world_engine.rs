@@ -221,9 +221,11 @@ for n, step in enumerate(plan["steps"]):
         # What a command of the engine's shell leaves running, as with `setsid`.
         if not attempt:
             none = subprocess.DEVNULL
-            left = subprocess.Popen(["sleep", "120"], stdin=none, stdout=none, stderr=none, start_new_session=True)
+            # A command line no other process has: no other live plan has this port.
+            command = ["sleep", f"120.{plan['port']}"]
+            left = subprocess.Popen(command, stdin=none, stdout=none, stderr=none, start_new_session=True)
             with open(os.path.join(here, "left"), "w") as pid:
-                pid.write(str(left.pid))
+                pid.write(" ".join([str(left.pid), *command]))
     elif step["do"] == "linger":
         lingers = attempt == 0
     elif step["do"] == "read":
@@ -345,9 +347,11 @@ impl Engine {
         self.dir.join("engine.sh")
     }
 
-    /// The process id a `leave` step wrote.
-    pub fn left(&self) -> String {
-        fs::read_to_string(self.dir.join("left")).unwrap()
+    /// The process id and the command line a `leave` step wrote.
+    pub fn left(&self) -> (String, String) {
+        let left = fs::read_to_string(self.dir.join("left")).unwrap();
+        let (pid, command) = left.split_once(' ').unwrap();
+        (pid.to_owned(), command.to_owned())
     }
 
     pub fn played(&self) -> Played {

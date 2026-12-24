@@ -27,8 +27,9 @@ const SETTLE: Duration = Duration::from_secs(1);
 /// How long after a failed backup the next one starts.
 pub const RETRY: chrono::Duration = chrono::Duration::hours(1);
 
-/// Ends the name of an earlier set of a day while a newer one takes the day's name.
-pub const REPLACED: &str = "replaced";
+/// Ends the name of an earlier set of a day while a newer one takes the day's name. No folder a person names
+/// ends like this.
+pub const REPLACED: &str = "lina-replaced";
 /// Starts each line of `lina-core storage backup`'s output that names what the store names and nothing holds.
 pub const LOST: &str = "lost\t";
 /// How many lost files a notice names, the new ones first. An agent reads the notice, so a lost disk must not fill it.
@@ -110,6 +111,24 @@ impl Disk {
             .inspect_err(|e| eprintln!("lina-core: no thread for the backup folder: {e}"))
             .ok()?;
         tokio::time::timeout(ANSWERS_WITHIN, told).await.ok()?.ok()
+    }
+}
+
+/// Writes a file or folder through to the disk. Some network filesystems refuse that for a folder, and on a Mac for a
+/// file too, where a plain `fsync` may still work: a backup that is not synced is better than none.
+pub fn sync(file: &fs::File) -> io::Result<()> {
+    let refused = |e: &io::Error| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+        )
+    };
+    match file.sync_all() {
+        Err(e) if refused(&e) => match rustix::fs::fsync(file).map_err(io::Error::from) {
+            Err(e) if refused(&e) => Ok(()),
+            synced => synced,
+        },
+        synced => synced,
     }
 }
 

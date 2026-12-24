@@ -1,5 +1,6 @@
 import type { ToolTier } from "@lina-agent-runtime/agent-core";
 import { extractUriScheme } from "../internal-urls/parse";
+import { foldParents } from "./approval-cache";
 import { type LineRange } from "./line-ranges";
 import { splitPathAndSel, isReadableUrlPath } from "./details/read";
 import {
@@ -574,11 +575,14 @@ export function assertNotFilesystemRoot(searchPaths: Iterable<string>): void {
 	}
 }
 
-/** Search root for a parsed base path: a registered internal URL as spelled (single-slash alias normalized), else {@link resolveToCwd}. */
+/**
+ * Search root for a parsed base path: a registered internal URL as spelled (single-slash alias normalized), else
+ * {@link resolveToCwd} with its `..` folded as the kernel does, so that a found file is named as it was opened.
+ */
 export function resolveSearchBase(basePath: string, cwd: string): string {
 	const router = InternalUrlRouter.instance();
 	const url = router.normalize(basePath);
-	return router.canHandle(url) ? url : resolveToCwd(basePath, cwd);
+	return router.canHandle(url) ? url : foldParents(resolveToCwd(basePath, cwd));
 }
 
 /**

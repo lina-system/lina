@@ -473,6 +473,9 @@ async fn outcomes(
     let db = support::database(&name);
     db.world_on();
     let own = owner(&db).await;
+    // Rows are read as JSON, where Postgres writes a time in the zone of the session. A cluster of the machine's own
+    // Postgres takes the machine's zone for it.
+    own.batch_execute("SET TimeZone = 'UTC'").await.unwrap();
     let store = Store::connect(&db.app_dsn(), 12).await.unwrap();
     let works = works();
     let judges = Judges::start();

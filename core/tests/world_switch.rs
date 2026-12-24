@@ -598,8 +598,8 @@ async fn a_message_about_an_item_waits_for_a_command_that_runs() {
     let _ = tokio::time::timeout(WAIT, whole)
         .await
         .expect("the turn ends in time");
-    let left = engine.left();
-    let lives = std::path::Path::new("/proc").join(&left).exists();
+    let (left, command) = engine.left();
+    let lives = support::runs(&left, &command);
     let _ = std::process::Command::new("kill").arg(&left).status();
     assert!(lives, "what an earlier command left running was ended");
     let played = engine.played();

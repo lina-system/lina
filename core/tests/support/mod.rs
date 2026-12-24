@@ -112,6 +112,17 @@ fn run(command: &mut Command) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Whether process `pid` still runs `command`. A dead child nobody reaped does not, nor does another process that got the
+/// number, so `command` must be one no other process runs. macOS has no `/proc`; both systems have this `ps`.
+#[allow(dead_code)]
+pub fn runs(pid: &str, command: &str) -> bool {
+    let listed = output(Command::new("ps").args(["-ww", "-o", "stat=", "-o", "args=", "-p", pid]));
+    let line = String::from_utf8_lossy(&listed.stdout);
+    line.trim()
+        .split_once(char::is_whitespace)
+        .is_some_and(|(state, args)| !state.starts_with('Z') && args.trim() == command)
+}
+
 fn docker(args: &[&str]) -> Command {
     let mut command = Command::new("docker");
     command.args(args);
