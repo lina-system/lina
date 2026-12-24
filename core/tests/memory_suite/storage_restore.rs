@@ -1252,6 +1252,71 @@ async fn forgetting_again_withdraws_the_milestones_and_feed_items_that_rested_on
     eq! { resting(&r.restored().await).await, [0, 0, 0, 1], "restored" };
 }
 
+/// The forget of a message takes its words out of what the agent feels and likes, and the forget of a fixed rule ends
+/// what it said about feelings. A restore does both again, and leaves the mood itself.
+#[tokio::test]
+async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationship() {
+    let r = Rig::new("restore_feelings").await;
+    let s = store(&r.db, 2).await;
+    let brain = Git::new(&r.forge(), &r.dir);
+    let said = "You ruined the whole plan with that tin kettle.";
+    let by = Some("person:owner");
+    let (_, message, _) = insert_turn_msg(
+        &r.c,
+        r.conversation,
+        "alpha",
+        "complete",
+        "alpha:plan",
+        by,
+        said,
+    )
+    .await;
+    ex! { r.c, "INSERT INTO world.bonds (agent_id, mood_name, mood_strength, mood_about) VALUES ('alpha', 'hurt', 'strong', 'ruined the whole plan by accident')" };
+    ex! { r.c, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ('about-owner', 'alpha', 'person', 'Owner', 'They plan trips.', 'owner')" };
+    ex! { r.c, "WITH l AS (INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+            VALUES ('alpha', 'about-owner', current_date, 'owner', 'They were angry about the plan.') RETURNING line_id)
+        INSERT INTO memory.line_sources (line_id, message_id, agent_id) SELECT line_id, $1, 'alpha' FROM l", message };
+    let rule = Uuid::new_v4();
+    ex! { r.c, "INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
+    VALUES ($1, 1, 'conduct', 'agent', 'agent:alpha', 'Always tell me how you feel.', 'alpha:film', '2026-01-01', 'agent:alpha', 'active')", rule };
+    sc! { &s, "alpha", |tx| {
+        tx.execute("SELECT FROM world.record_taste_evidence('taste', 'media', 'tin kettle', 'like', 1::smallint, 'conv:1',
+                'conversation', current_date, 'agent_reaction', 'msg:alpha:plan',
+                (SELECT message_id || ':' || xmin FROM talk.messages WHERE message_id = $1), $1, NULL, NULL, NULL, 'real',
+                false, '{}', NULL, '{}', 'with that tin kettle', now())", &[&message]).await?;
+        tx.execute("SELECT memory.set_relationship_line('They were angry about the plan.', repeat('0', 64))", &[]).await?;
+        tx.execute("SELECT world.set_feeling_rule($1, 'high')", &[&rule]).await?;
+        Ok(())
+    } };
+    let words = async |c: &Client| {
+        [
+            cnt!(c, "world.bonds WHERE mood_about LIKE '%plan%'"),
+            cnt!(c, "world.tastes WHERE label = 'tin kettle'"),
+            cnt!(c, "memory.relationship_lines"),
+            cnt!(c, "world.agents WHERE feeling_rule IS NOT NULL"),
+        ]
+    };
+    eq! { words(&r.c).await, [1, 1, 1, 1] };
+    cli_ok(&r.backup());
+
+    for (target, order) in [
+        (
+            TargetRef::Message("alpha:plan".into()),
+            "Forget msg:alpha:plan.",
+        ),
+        (TargetRef::Rule(rule), "Forget that rule."),
+    ] {
+        r.forget(&s, &brain, target, Scope::Item, order).await;
+    }
+    eq! { words(&r.c).await, [0, 0, 0, 0] };
+    cli_ok(&r.storage(&["storage", "withdrawals", r.backups().to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    let restored = r.restored().await;
+    eq! { words(&restored).await, [0, 0, 0, 0], "restored" };
+    eq! { cnt!(restored, "world.bonds WHERE mood_name = 'hurt'"), 1 };
+}
+
 #[tokio::test]
 async fn a_restore_that_starts_over_removes_only_what_a_restore_made() {
     let r = Rig::new("restore_over").await;

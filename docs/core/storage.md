@@ -334,9 +334,10 @@ Run `lina-core node renew <name>` and join it again. A node that first joined af
 invite it. The runs that a removed or replaced node had in progress at the backup are queued again.
 
 What you only said goes back with the store. If you told LINA after the backup not to use an item of the vault any more, the
-restored server does not know it: say it again. Five more choices go back the same way: a capture source you switched off,
-a feed item you took back, an edit of the machine roster, turning on the passkey check for approvals, and putting a question
-on hold, which can then go ahead on its recommendation.
+restored server does not know it: say it again. Seven more choices go back the same way: a capture source you switched off,
+a feed item you took back, an edit of the machine roster, turning on the passkey check for approvals, putting a question
+on hold, which can then go ahead on its recommendation, switching World off, and switching an agent's self refiner off. With
+World on again, agents can form new World events, moods and first messages until you switch it off.
 
 A passkey you removed stays removed, and one you added after the backup is not in the restored store. If the passkey check
 is on and none is left, no approval can be given: the restore says so, and `lina-core passkey off` turns the check off.
