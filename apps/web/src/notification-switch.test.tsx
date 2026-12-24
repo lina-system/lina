@@ -317,3 +317,14 @@ test("the switch stands only in the profile menu, and the scheme chosen there sh
   expect(view.queryByTestId("profile-menu")).toBeNull();
   expect(view.getByRole("button", { name: W.themeLight }).getAttribute("aria-pressed")).toBe("true");
 });
+
+test("the person's dot is lit only while the live connection is open", async () => {
+  const view = await openApp("#/talk", { wide: true });
+  const dot = () => view.getByTestId("tab-presence").getAttribute("data-tone");
+  act(() => view.store.setLive("open"));
+  expect(dot()).toBe("online");
+  act(() => view.store.setLive("connecting"));
+  expect(dot()).toBeNull();
+  act(() => view.store.setLive("down"));
+  expect(dot()).toBeNull();
+});

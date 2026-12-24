@@ -234,7 +234,7 @@ test.describe("chat layout", () => {
   }
 });
 
-test("goals, chat and settings use Pretendard and only the five sizes and two weights", async ({ page }) => {
+test("goals, chat and settings use Pretendard and only the five sizes and four weights", async ({ page }) => {
   for (const { viewport } of [SIZES[0], SIZES[2]]) {
     // Start each layout independently. A mounted wide shell redirects #/threads to the first chat.
     await page.goto("about:blank");
@@ -268,8 +268,7 @@ test("goals, chat and settings use Pretendard and only the five sizes and two we
       const label = `${viewport.width} ${route}`;
       expect(type.sizes.length, label).toBeLessThanOrEqual(5);
       expect(sizes, label).toEqual(expect.arrayContaining(type.sizes));
-      expect(type.weights.length, label).toBeLessThanOrEqual(2);
-      expect(["400", "600"], label).toEqual(expect.arrayContaining(type.weights));
+      expect(["400", "500", "600", "700"], label).toEqual(expect.arrayContaining(type.weights));
       expect(type.families, label).toEqual(["Pretendard Variable"]);
       expect(type.loaded, label).toBe(true);
       if (phone) expect(type.fields.every(size => parseFloat(size) >= 16), label).toBe(true);
@@ -278,12 +277,17 @@ test("goals, chat and settings use Pretendard and only the five sizes and two we
         await expect(page.locator(".talk-name").first()).toHaveCSS("font-weight", "600");
         await expect(page.locator(".talk-time").first()).toHaveCSS("font-variant-numeric", "tabular-nums");
         await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-size", sizes[4]);
-        await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-weight", "600");
+        await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-weight", "700");
         await expect(sample).toHaveCSS("font-size", sizes[3]);
       } else {
-        await expect(sample).toHaveCSS("font-size", sizes[2]);
-        await expect(sample).toHaveCSS("font-weight", "400");
-        await expect(sample).toHaveCSS("line-height", phone ? "21px" : "20px");
+        if (selector === ".goal-agent-name") {
+          await expect(sample).toHaveCSS("font-size", sizes[3]);
+          await expect(sample).toHaveCSS("font-weight", "600");
+        }
+        const label = selector === ".goal-agent-name" ? page.locator(".goal-row:not(:has([aria-current])) .wrap-line").first() : sample;
+        await expect(label).toHaveCSS("font-size", sizes[2]);
+        await expect(label).toHaveCSS("font-weight", selector === ".goal-agent-name" ? "500" : "400");
+        await expect(label).toHaveCSS("line-height", phone ? "21px" : "20px");
       }
     }
   }

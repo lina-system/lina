@@ -1182,7 +1182,7 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
       expect(row(1).querySelector("[data-testid=talk-running]")?.getAttribute("aria-label")).toBe("진행 중");
       expect(row(1).querySelector("[data-testid=talk-stopped]")).toBeNull();
       expect(row(2).querySelector("[data-testid=talk-running]")).toBeNull();
-      expect(row(1).querySelector("[data-testid=talk-wait]")?.getAttribute("aria-hidden")).toBe("true");
+      expect(row(1).querySelector("[data-testid=talk-wait]")).toBeNull();
       expect(row(1).querySelector(".one-line")?.textContent).toBe("Mirel");
       const w = document.createTreeWalker(row(1), NodeFilter.SHOW_TEXT);
       const nums: string[] = [];

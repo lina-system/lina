@@ -44,12 +44,12 @@ test("page headers follow the content column and share a surface", async ({ page
   }
 });
 
-test("phone badge clears the Home glyph and the rail has one toggle icon", async ({ page }) => {
+test("phone badge clears the Home glyph and the tablet rail has one toggle icon", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await gotoSynthetic(page, "#/feed", "&todos=prepared");
   const icon = (await page.getByTestId("nav-home").locator("svg").boundingBox())!;
   expect.soft((await page.getByTestId("home-count").boundingBox())!.x - icon.x - icon.width).toBeGreaterThanOrEqual(3);
-  await page.setViewportSize({ width: 1024, height: 844 });
+  await page.setViewportSize({ width: 768, height: 844 });
   await gotoSynthetic(page, "#/talk", "&chats=demo");
   const toggle = page.getByTestId("toggle-goals");
   const shape = await toggle.locator("svg").innerHTML();
@@ -594,8 +594,8 @@ for (const width of [390, 768, 1024, 1440]) {
       expect.soft(Math.abs(distance - token), `${width} ${from} → ${to}: ${distance}px, --${role}`).toBeLessThanOrEqual(1);
     }
     await open("");
-    await gap(phone ? head : ".goals-head", ".goal-everyone", "control-gap");
-    await gap(".goal-everyone", phone ? ".home-todos" : ".home-todos .icon", "list-start");
+    await gap(phone ? head : ".goals-head", ".goal-everyone + button", "control-gap");
+    await gap(".goal-everyone", ".home-todos", "list-start");
     await open("todos");
     if (!phone) await gap(".goal-everyone", ".home-todos", "list-start");
     await gap(head, ".quick-add-form", "control-gap");
@@ -673,8 +673,8 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap(head, ".talk-waiting", "control-gap");
     if (!phone) {
       await open("threads/ag-1/G1");
-      await gap(".goals-head", ".goal-everyone", "control-gap");
-      await gap(".goal-everyone", ".home-todos .icon", "list-start");
+      await gap(".goals-head", ".goal-everyone + button", "control-gap");
+      await gap(".goal-everyone", ".home-todos", "list-start");
     }
     await open("?page=search");
     await gap(".search-bar", "@.search-heading h2", "heading-before");
