@@ -78,12 +78,13 @@ This does not protect LINA's windows fully:
 
 - LINA's web app in a browser is not recognised (lina#654).
 - A window can change between the check and the input, also between two steps.
-- `browser_prepare` for a running browser can click for real on a checkbox of the browser's settings page, which the driver finds by itself.
 - A LINA build signed with another identifier is not recognised.
 
 The cost: agents cannot drag at all, in any app. A click with modifier keys needs the foreground, so it does not work in any app, and neither do foreground clicks by coordinates.
 
 The gate also refuses input to an app that is not signed, or whose signature does not verify, such as some self-built apps: the gate cannot tell who owns their windows.
+
+To attach to a running browser, `browser_prepare` could click for real on that browser's settings page. The driver refuses this before it touches the browser, because the helper starts it with `--permission-mode standard` and without `--grant existing-profile`. Look at this again before the helper ever passes that grant, another permission mode or an authorization host.
 
 ### Reading the window in front
 
