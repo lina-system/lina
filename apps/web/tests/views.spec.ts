@@ -224,7 +224,6 @@ test.describe("a comparison over HTTP", () => {
     }
   });
 
-
   test("a take plays from its file: its length, its place and its waveform come from the decoded sound", async ({ page }) => {
     const shown = { ...VIEW_EXAMPLES.compare, layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };
     const core = new SyntheticViews().put(shown), files = new Set(shown.sources.mixes.kind === "files" ? shown.sources.mixes.files.map((f) => deskFilePath(f.repo, f.path)) : []);
