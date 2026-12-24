@@ -86,7 +86,7 @@ async fn input(store: &Store, agent: &AgentId) -> Result<Option<Input>, StoreErr
             let Some(source) = bonds::reading_source(tx).await? else {
                 return Ok(None);
             };
-            let rules = briefing::agent_rules(tx, agent).await?;
+            let rules = briefing::agent_rules(tx).await?;
             let text = serde_json::json!({"persona": source.persona, "rules": rules}).to_string();
             let digest = refine::digest(SYSTEM, &text);
             Ok(

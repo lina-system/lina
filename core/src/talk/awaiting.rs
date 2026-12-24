@@ -271,7 +271,7 @@ const LAST_REPLY: &str = "SELECT m.content, a.reply, m.turn_id
     JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id AND c.kind = 'app'
     JOIN LATERAL (SELECT p.content, p.turn_id FROM talk.messages AS p WHERE p.role = 'user' AND p.speaker = 'owner'
         AND (p.turn_id = t.turn_id
-            OR (p.native ->> 'carried' = t.turn_id::text AND NOT p.native ? 'reset_turn'
+            OR (p.native ->> 'carried' = t.turn_id::text AND p.native ->> 'reset_turn' IS DISTINCT FROM t.turn_id::text
                 AND p.turn_id IN (SELECT turn_id FROM talk.turns WHERE conversation_id = $1)
                 AND EXISTS (SELECT FROM talk.messages AS o WHERE o.turn_id = t.turn_id AND o.native -> 'awaiting' = '{}'::jsonb)))
         ORDER BY p.message_id DESC LIMIT 1) AS m ON true

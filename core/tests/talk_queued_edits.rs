@@ -1538,8 +1538,8 @@ async fn holding_a_queued_message_and_a_new_message_to_its_chat_both_go_through(
     }
 }
 
-/// Saving an edit can delete the pasted block of its message, and what goes takes the bond lock. A forget takes that lock
-/// before the lock of events, and a save the other way round, so a save waits for a forget before it locks anything.
+/// Saving an edit can delete the pasted block of its message, and what goes takes the bond lock. A forget and a
+/// save can take that lock and the lock of events in opposite orders, so a save waits for a forget before it locks anything.
 #[tokio::test]
 async fn saving_an_edit_without_its_pasted_block_waits_for_a_forget() {
     let (db, store, _magpie, core) = setup("talk_queued_edit_forget_order").await;

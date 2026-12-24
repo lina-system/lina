@@ -304,11 +304,11 @@ async fn query_rules(
 }
 
 /// The active fixed rules the person gave this agent alone, in the order they were said.
-pub async fn agent_rules(tx: &Transaction<'_>, agent: &AgentId) -> Result<Vec<String>, StoreError> {
+pub async fn agent_rules(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
     Ok(tx
         .query(
             RULES,
-            &[&agent.as_str(), &["active"].as_slice(), &None::<&str>],
+            &[&None::<&str>, &["active"].as_slice(), &None::<&str>],
         )
         .await?
         .iter()

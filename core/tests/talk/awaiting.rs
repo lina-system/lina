@@ -653,6 +653,42 @@ async fn what_a_withheld_turn_carried_comes_with_the_next_message() {
     }
 }
 
+/// A withheld turn took over the message a model limit left unanswered. The reset wakes nothing after that, so history shows
+/// no wait, and the message is still owed once.
+#[tokio::test]
+async fn a_withheld_turn_ends_the_limit_wait_and_still_owes_the_message() {
+    let db = alpha_db("talk_awaiting_withheld_limit");
+    db_batch(&db, FEELING_LIVE).await;
+    let mut checks = rs! { says("Hard to say."), ruling("ok") }.into_iter();
+    let m = judged_by(
+        rs! { Reply::Limited(3600), says("The express."), says("All of it.") },
+        move |point| match point {
+            "bond_reply" => checks.next().expect("no check beyond the scripted ones"),
+            _ => ruling("settled"),
+        },
+    );
+    let core = Core::start(&db, &m);
+    let limited = say(&core, "Which train?").await;
+    assert_eq!(
+        hist(&core).await["awaiting_reset"],
+        vs(&limited[0].data, "message_id")
+    );
+    say(&core, "And now?").await;
+    assert_eq!(stored(&db).await.0, ["failed", "interrupted"]);
+
+    assert!(hist(&core).await.get("awaiting_reset").is_none());
+    let first = db_row(&db, "SELECT resets_at FROM talk.turns ORDER BY seq LIMIT 1").await;
+    let reset: std::time::SystemTime = first.get(0);
+    let woken = lina_core::scheduler::tick::tick(&store(&db).await, reset.into()).await;
+    assert!(woken.turns.is_empty());
+
+    done(&say(&core, "Well?").await);
+    let told = told_in_turns(&m);
+    let last = told.last().unwrap();
+    assert_eq!(last.matches("> Which train?").count(), 1, "{last}");
+    has! { last; "> And now?" };
+}
+
 /// The part was carried before, by a turn that ended well. A withheld turn that completes it still leaves it to the next.
 #[tokio::test]
 async fn a_part_carried_before_comes_again_when_the_turn_that_completed_it_is_withheld() {
