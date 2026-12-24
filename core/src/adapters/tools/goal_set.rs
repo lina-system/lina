@@ -1,4 +1,4 @@
-//! goal_set: stops, resumes, ends, renames, or re-assigns the area of the conversation's goal.
+//! goal_set: stops, asks to resume, ends, renames, or re-assigns the area of the conversation's goal.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ use crate::goals::session::Goal;
 use crate::store::Transaction;
 
 const BUDGET: usize = 4_000;
+const ASKED: &str = "A card asks the person whether the goal goes on. The goal stays stopped until they approve it there from an owner device; no message or other answer resumes it.";
 const NOW: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
 const VERIFIED_RUN_IN_GOAL_TREE: &str = "WITH RECURSIVE completed(task_id) AS (
         SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND state = 'done'
@@ -51,7 +52,7 @@ fn state_refusal<T>(goal: &Goal) -> Result<T, ToolErr> {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "goal_set",
-        "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and cancels its runs on the way, returning pause confirmation status; open resumes a stopped goal only on the person's word; done requires at least one proven or accepted run, every task done, dropped or skipped by its condition, and every run decided. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
+        "Stop or end the goal, ask to resume it, or give it a new title. stopped holds it with the reason and cancels its runs on the way, returning pause confirmation status; open asks the person on a card whether a stopped goal goes on, and only their approval on that card resumes it; done requires at least one proven or accepted run, every task done, dropped or skipped by its condition, and every run decided. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
         obj!({
             "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
             "title": {"type": "string", "description": "The goal's new title. The earlier title stays."},
@@ -240,23 +241,15 @@ async fn set(
             }
         }
         Some(State::Open) => {
-            let Some(gate) = goals::goal_resume_gate(tx, goal.id).await? else {
-                return state_refusal(&goal);
-            };
-            let authorized = gate.person_answered_since
-                || crate::talk::owner_spoke_for_goal_turn(
-                    tx,
-                    agent,
-                    goal.id.0,
-                    gate.conversation,
-                    turn,
-                    gate.stopped_at,
-                )
-                .await?;
-            ensure!(
-                authorized,
-                "only the person can resume a stopped goal; wait for their word or answer"
-            );
+            if let Some(declined) = goals::resume_declined(tx, goal.id).await? {
+                ensure!(
+                    crate::talk::owner_spoke_for_goal_turn(
+                        tx, agent, goal.id.0, conv, turn, declined,
+                    )
+                    .await?,
+                    "the person chose to leave this goal stopped; ask again only after they write about it"
+                );
+            }
             let intake_cfg = crate::intake::load_config(tx).await?;
             if let crate::intake::GroundsCheck::Invalid { reason, .. } =
                 crate::intake::check_resume_grounds(tx, goal.id, &intake_cfg).await?
@@ -266,10 +259,12 @@ async fn set(
                     goal.id.0
                 ));
             }
-            if !goals::goal_resume(tx, goal.id).await? {
+            let Some(card) = goals::resume_ask(tx, goal.id).await? else {
                 return state_refusal(&goal);
-            }
-            answer["goal"] = json!("open");
+            };
+            answer["goal"] = json!("stopped");
+            answer["asked"] = json!(card.0);
+            answer["note"] = json!(ASKED);
         }
         Some(State::Done) => {
             check_end(tx, &goal).await?;

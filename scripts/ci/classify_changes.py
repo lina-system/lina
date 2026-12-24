@@ -67,6 +67,8 @@ _PLATFORM_PREFIXES = (
     "agent-runtime/crates/", "agent-runtime/packages/natives/", "agent-runtime/scripts/bazel-natives.ts",
     "agent-runtime/bun.lock", "agent-runtime/package.json", "agent-runtime/lina/build.ts", "agent-runtime/lina/test/worker-package.test.ts",
     "agent-runtime/packages/coding-agent/scripts/build-binary.ts",
+    # Only the macOS jobs write and read a test archive.
+    ".config/", "scripts/ci/cargo_test_parallel.py",
 )
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 _RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
@@ -132,7 +134,8 @@ def classify(files: list[str]) -> dict[str, bool]:
     every = not files
     wide = every or any(f.startswith(_WIDE_PATHS) for f in files)
     schema = any(f.startswith("contracts/openapi/") and f.endswith(".yaml") for f in files)
-    app = every or schema or any(f.startswith((_APP, *_WIDE_PATHS)) and not _is_plain_doc(f) for f in files)
+    # The App job builds the pgvector of this image and fails when the two versions differ (.github/actions/runner-postgres).
+    app = every or schema or "storage/postgres/compose.yaml" in files or any(f.startswith((_APP, *_WIDE_PATHS)) and not _is_plain_doc(f) for f in files)
     return {
         "helper": wide or any(f.startswith("services/helper/") and not _is_plain_doc(f) for f in files),
         "macos": wide,
