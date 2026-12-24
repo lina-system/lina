@@ -867,6 +867,7 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
         ),
         ("app", call("open", json!({"ref": carrier}))),
         ("app", call("recorded_failure", json!({"ref": run}))),
+        ("app", call("work_list", json!({}))),
         ("app", text("Nothing there.")),
     ]);
     let core = owner_core(&db, &m, "duty-shell", false);
@@ -876,8 +877,9 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
     assert_eq!(results[0]["records"], json!([]), "{}", results[0]);
     let hits = results[1]["hits"].as_array().unwrap();
     assert!(hits.iter().all(|hit| hit["kind"] != "goal"), "{hits:?}");
-    assert_eq!(results.len(), 5);
-    for opened in &results[2..] {
+    assert_eq!(results.len(), 6);
+    assert_eq!(results[5]["runs"], json!([]), "{}", results[5]);
+    for opened in &results[2..5] {
         assert!(opened.to_string().contains("is not readable"), "{opened}");
     }
 }
