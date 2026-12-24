@@ -51,8 +51,8 @@ public final class CuaGate: @unchecked Sendable {
     /// reports windows that any app opened during the action. `page` makes no such report and returns the text of a page.
     private static let filteredTools = inputTools.subtracting(["page"]).union(["list_windows", "list_apps"])
     /// How the pinned release begins that report. Compare them on an upgrade: under other words it would pass.
-    private static let windowNotes = ["\u{1FA9F} Action opened new window(s): ",
-                                      "\u{1FA9F} After the previous action returned, it opened new window(s): "]
+    private static let windowNotes = ["\u{1FA9F} Action opened new window(s):",
+                                      "\u{1FA9F} After the previous action returned, it opened new window(s):"]
     private static let noteLeftOut = "[The report of new windows and any text after it were left out.]"
     private static let filteredReplyLimit = 32 * 1024 * 1024 // A batch can end with a picture of its window.
     private static let uncheckedReply = "the driver's reply could not be checked; the call may have taken effect"
