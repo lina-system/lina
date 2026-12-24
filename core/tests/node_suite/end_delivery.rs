@@ -442,6 +442,96 @@ async fn a_node_keeps_an_end_refused_after_the_lease_until_the_core_takes_it_or_
     }
 }
 
+/// The node stands still past its lease, as after a sleep of its machine, and hands the work in before its next poll.
+#[tokio::test]
+async fn a_node_frozen_past_its_lease_hands_in_the_work_with_its_files() {
+    use rustix::process::{Pid, Signal, kill_process};
+    for (name, code, exit, refused_first) in [
+        ("frozen_done", false, 0, false),
+        ("frozen_failed", false, 3, true),
+        ("frozen_code", true, 0, true),
+    ] {
+        let h = Harness::new(name).await;
+        let (_, token) = h.join("worker").await;
+        let kind = if code {
+            TaskKind::Code {
+                repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+                base: None,
+            }
+        } else {
+            TaskKind::Other { doer: None }
+        };
+        let commit = if code {
+            "git add notes.md; git commit -qm done;"
+        } else {
+            ""
+        };
+        let brief = format!(
+            "echo once >> ../work-count; until test -f ../proceed; do sleep 0.1; done; echo notes > notes.md; {commit} printf 'result: done\\nstands: It is written.\\nnext: Read it.\\nartifacts: notes.md\\n\\nSee it.\\n' > RESULT.md; echo > ../ended; exit {exit}"
+        );
+        let opts = TaskOpts {
+            kind,
+            brief: &brief,
+            ..Default::default()
+        };
+        let (_, task, run) = h.queue_one("work", opts).await;
+        let (relay, url) = Relay::start(&h.core).await;
+        let runner = lina_node::Runner::start_at(&h.dir("worker"), &url, &token, 1, &h.bin, &[]);
+        let folder = h.task_dir("worker", task);
+        eventually("worker did not start", async || {
+            folder.join("work-count").is_file().then_some(())
+        })
+        .await;
+        let node = Pid::from_raw(i32::try_from(runner.pid()).unwrap()).unwrap();
+        kill_process(node, Signal::STOP).unwrap();
+        fs::write(folder.join("proceed"), b"").unwrap();
+        eventually(
+            "the lease did not end while the node stood still",
+            async || {
+                h.shared(async |tx| {
+                    let sql =
+                        "SELECT lease_until < clock_timestamp() FROM goals.runs WHERE run_id=$1";
+                    Ok(tx.query_one(sql, &[&run.0]).await?.get::<_, bool>(0))
+                })
+                .await
+                .then_some(())
+            },
+        )
+        .await;
+        eventually("the tool did not end", async || {
+            folder.join("ended").is_file().then_some(())
+        })
+        .await;
+        // The node can poll first when it goes on, which renews the lease and hides the fault.
+        relay.refuse(&["/poll"]);
+        kill_process(node, Signal::CONT).unwrap();
+        let first = if refused_first {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::ACCEPTED
+        };
+        relay.answered("end-report", first).await;
+        relay.refuse(&[]);
+        let (_, exit_code, result, head) = h.reaches(run, "unverified").await;
+        assert_eq!(exit_code, Some(exit), "{name}");
+        assert!(result.unwrap().contains("It is written."), "{name}");
+        assert_eq!(head.is_some(), code, "{name}");
+        let kept: (i64, i64) = h
+            .shared(async |tx| {
+                let sql = "SELECT (SELECT count(*) FROM goals.artifacts WHERE run_id=$1 AND name='notes.md'),
+                    (SELECT count(*) FROM goals.runs WHERE task_id=$2)";
+                let row = tx.query_one(sql, &[&run.0, &task.0]).await?;
+                Ok((row.get(0), row.get(1)))
+            })
+            .await;
+        assert_eq!(kept, (1, 1), "{name}: the file, and no second run");
+        assert_eq!(
+            fs::read_to_string(folder.join("work-count")).unwrap(),
+            "once\n"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_restarted_node_delivers_its_saved_end_after_the_lease_expired() {
     let mut h = Harness::new("saved_end_after_lease").await;
