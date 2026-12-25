@@ -525,3 +525,76 @@ async fn a_429_is_a_rate_limit_and_the_session_stays_open() {
     })
     .await;
 }
+
+#[test]
+fn parallel_stand_ins_on_one_record_lose_no_frame() {
+    let dir = folder("parallel_record");
+    let record = dir.join("record");
+    let sent_path = dir.join("record.sent");
+    let writers = 4usize;
+    let says_per_writer = 500usize;
+    let pad = "x".repeat(200);
+    let mut children = Vec::with_capacity(writers);
+    for w in 0..writers {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_engine-stand-in"))
+            .arg(dir.join(format!("env-{w}")))
+            .arg(dir.join(format!("pids-{w}")))
+            .arg("hello")
+            .arg(&record)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            use std::io::Read as _;
+            let mut sink = Vec::new();
+            let mut out = stdout;
+            let _ = out.read_to_end(&mut sink);
+        });
+        let pad = pad.clone();
+        let feeder = std::thread::spawn(move || {
+            use std::io::Write as _;
+            writeln!(stdin, "{}", json!({"type": "open", "writer": w})).unwrap();
+            for seq in 0..says_per_writer {
+                let frame = json!({
+                    "type": "say",
+                    "text": "send:[]",
+                    "writer": w,
+                    "seq": seq,
+                    "pad": pad,
+                });
+                writeln!(stdin, "{frame}").unwrap();
+            }
+            stdin.flush().unwrap();
+            drop(stdin);
+            let status = child.wait().unwrap();
+            assert!(status.success(), "stand-in {w} exited {status}");
+            reader.join().unwrap();
+        });
+        children.push(feeder);
+    }
+    for feeder in children {
+        feeder.join().unwrap();
+    }
+    let raw = fs::read_to_string(&sent_path).unwrap();
+    let lines: Vec<&str> = raw.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let parsed: Value = serde_json::from_str(line).unwrap_or_else(|err| {
+            panic!(
+                "corrupt line {idx} in {}: {err}: {line}",
+                sent_path.display()
+            )
+        });
+        assert!(
+            parsed.is_object(),
+            "line {idx} was not a JSON object: {line}"
+        );
+    }
+    assert_eq!(
+        lines.len(),
+        writers * (1 + says_per_writer),
+        "expected every open and say frame to be recorded on its own line"
+    );
+}
