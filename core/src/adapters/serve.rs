@@ -1,11 +1,10 @@
 //! What `lina-core serve` serves under `/api/lina`: token check, shared state, views, events socket, and `Error`
-//! refusals. Each domain lives in a file under `serve/`.
+//! refusals. `talk` and `channels` bring their own routes; the rest are files under `serve/`.
 
 mod access;
 mod agent_skills;
 mod app;
 mod capture;
-mod channels;
 mod decisions;
 mod desk;
 mod device_sign_in;
@@ -150,7 +149,7 @@ pub(crate) struct App {
     mail_periods: Mutex<HashMap<Uuid, crate::scheduler::period::Binding>>,
     mail_endpoint: String,
     owner: Owner,
-    owner_store: OwnerStore,
+    pub(crate) owner_store: OwnerStore,
     previews: preview::Previews,
     push_key: Option<String>,
     /// Pairings removed during this core process; open streams watch it and close immediately.
@@ -159,7 +158,7 @@ pub(crate) struct App {
     spool: Option<PathBuf>,
     stall: crate::goals::Stall,
     /// When this core started. No silent run is taken before one lease after it.
-    started: Instant,
+    pub(crate) started: Instant,
     reports: Mutex<node::live::Reports>,
     /// Agents the owner stopped; subscribed before reference expansion so stops never block on locks.
     pub(crate) stops: broadcast::Sender<AgentId>,
@@ -400,7 +399,7 @@ pub async fn serve_with_routine_clock(
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
         .merge(capture::routes())
-        .merge(channels::routes())
+        .merge(crate::channels::routes::routes())
         .merge(mail_recovery::routes())
         .merge(decisions::routes())
         .merge(desk::routes())

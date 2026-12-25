@@ -2,7 +2,7 @@
 
 > Architecture: [Core](../ARCHITECTURE.md#core) · [Services](../ARCHITECTURE.md#services)
 
-The `channels` domain covers outside messenger accounts, rooms, messages, and delivery. Its module lives in `core/src/channels` and its records in the `channels` schema. [channels.yaml](../../contracts/openapi/channels.yaml) is empty. [platform.yaml](../../contracts/openapi/platform.yaml) still defines the intake and coverage routes.
+The `channels` domain covers outside messenger accounts, rooms, messages, and delivery. Its module lives in `core/src/channels` and its records in the `channels` schema. [channels.yaml](../../contracts/openapi/channels.yaml) defines the intake, coverage and left-out room routes, which `core/src/channels/routes.rs` serves.
 
 Outside accounts, rooms, messages, poll health and import progress live in `channels.accounts`, `channels.rooms`, `channels.messages`, `channels.passes`, `channels.silences`, `channels.backfills` and `channels.collector_names` (migration `0384` moved the first five out of `memory`). Owner-confirmed identity linking stays in `memory` (`people`, `person_links`, `link_proposals`, `link_answers`, `people_joined`) and reads senders through `channels::records`. Only the database owner connection (`LINA_STORE_OWNER_DSN`) writes these tables. `lina_app` has no grant on them. It uses `channels.extract_next(text)`, `channels.extract_history_next(text)`, `channels.add_line(...)`, `channels.notices_due(now)` and `channels.refusals()`.
 
