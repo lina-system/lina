@@ -819,6 +819,151 @@ async fn a_list_stored_after_its_rule_was_forgotten_does_not_reach_the_next_requ
     emptied(&m.requests().pop().unwrap(), "call_keep");
 }
 
+const TOO_LONG: &str = "Too long. Keep it under a page.";
+const LONG_AGAIN: &str = "Too long again. One page, please.";
+const JOIN_BOTH: &str = "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);
+    SELECT memory.keep_habit((array_agg(correction_id ORDER BY at DESC))[1], (array_agg(correction_id ORDER BY at))[1]) FROM memory.corrections;
+    COMMIT;";
+
+/// The result of the later correction quotes the earlier one, and a list quotes both under their habit. The later message
+/// stays, so its call still names its own correction.
+#[tokio::test]
+async fn forgetting_a_corrected_message_takes_it_out_of_the_earlier_ones_and_of_a_listed_habit() {
+    let (db, m, core) = start_alpha(
+        "talk_forget_args_habit",
+        rs! {
+            rcall!("call_first", rule {"action": "correct", "recipient": "Mina"}), says("Noted."),
+            rcall!("call_second", rule {"action": "correct"}), says("Noted."),
+            rcall!("call_list", rule {"action": "list"}), says("Listed."),
+            says("Still here."),
+        },
+    );
+    say_ok(&core, TOO_LONG).await;
+    say_ok(&core, LONG_AGAIN).await;
+    let own = owner(&db).await;
+    own.batch_execute(JOIN_BOTH).await.unwrap();
+    say_ok(&core, "Which habits do you have?").await;
+    let before = m.requests().pop().unwrap();
+    let second: Value = serde_json::from_str(&pair(&before, "call_second").1).unwrap();
+    has! { &second["earlier"].to_string(); TOO_LONG, "Mina" };
+    let listed: Value = serde_json::from_str(&pair(&before, "call_list").1).unwrap();
+    has! { &listed["habits"].to_string(); TOO_LONG, LONG_AGAIN, "Mina" };
+
+    forget_as(&own, "alpha", MESSAGE, TOO_LONG).await;
+    say_ok(&core, "Go on.").await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_list");
+    let (args, result) = pair(&next, "call_second");
+    assert_eq!(args, json!({}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap(),
+        json!({"corrected": true, "id": second["id"], "words": FORGOTTEN})
+    );
+    for words in [TOO_LONG, "Mina"] {
+        gone_from_calls(&db, &next, words).await;
+    }
+    has! { &next.body.to_string(); LONG_AGAIN };
+}
+
+/// The list was read before the message behind a habit was forgotten in another conversation, and is stored after it.
+#[tokio::test]
+async fn a_list_stored_after_the_message_behind_a_habit_was_forgotten_does_not_reach_the_next_request() {
+    let (db, m, core) = start_alpha(
+        "talk_forget_args_habit_late",
+        rs! {
+            rcall!("call_first", rule {"action": "correct"}), says("Noted."),
+            rcall!("call_second", rule {"action": "correct"}), says("Noted."),
+            rcall!("call_keep", rule {"action": "list"}), says("Listed."),
+        },
+    );
+    say_ok(&core, TOO_LONG).await;
+    say_ok(&core, LONG_AGAIN).await;
+    let own = owner(&db).await;
+    own.batch_execute(JOIN_BOTH).await.unwrap();
+    own.batch_execute(HOLD_RESULT).await.unwrap();
+    let forget = async {
+        until("the list to wait", || async {
+            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+        })
+        .await;
+        forget_as(&owner(&db).await, "alpha", MESSAGE, TOO_LONG).await;
+        own.batch_execute("SELECT pg_advisory_unlock(380)")
+            .await
+            .unwrap();
+    };
+    let (frames, ()) = tokio::join!(say(&core, "Which habits do you have?"), forget);
+    done(&frames);
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_keep");
+    gone_from_calls(&db, &next, TOO_LONG).await;
+}
+
+/// The oldest habit has more corrections than a page can quote, and the others fill more than one page.
+#[tokio::test]
+async fn habits_come_in_pages_and_a_forget_finds_the_page_that_shows_one() {
+    let (db, m, core) = start_alpha(
+        "talk_forget_args_habit_pages",
+        rs! { says("Hello."), rcall!("call_first", rule {"action": "list"}), says("Listed.") },
+    );
+    say_ok(&core, "Hello there.").await;
+    let own = owner(&db).await;
+    own.batch_execute(
+        "CREATE TEMP TABLE told AS
+             SELECT n, CASE WHEN n <= 50 THEN 0 ELSE (n - 49) / 2 END AS habit, 'told:' || n || ':' || repeat('u', 60) AS uid,
+                 '수정 ' || n || ': ' || repeat('제목을 짧게 ', 40) AS said, gen_random_uuid() AS correction_id
+             FROM generate_series(1, 90) AS n;
+         CREATE TEMP TABLE kept AS SELECT habit, gen_random_uuid() AS habit_id FROM told GROUP BY habit;
+         INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             SELECT told.uid, 'agent', t.agent_id, t.conversation_id::text, t.conversation_id::text, t.turn_id, 'user', 'owner', 'owner', 'agent', told.said, 'x', now()
+             FROM told, talk.turns AS t;
+         INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, at, holder)
+             SELECT correction_id, t.agent_id, t.conversation_id, uid, said, 'work', '{\"reach\": {\"kind\": \"general\"}}', now() + n * interval '1 minute', 'owner'
+             FROM told, talk.turns AS t;
+         INSERT INTO memory.habits (habit_id, agent_id, holder) SELECT habit_id, 'alpha', 'owner' FROM kept;
+         INSERT INTO memory.habit_sources (correction_id, habit_id, agent_id, holder)
+             SELECT correction_id, habit_id, 'alpha', 'owner' FROM told JOIN kept USING (habit);",
+    )
+    .await
+    .unwrap();
+    say_ok(&core, "Which habits do you have?").await;
+    let page = |sent: &Request, id: &str| -> Value {
+        let said = pair(sent, id).1;
+        assert!(said.len() < 24 * 1024, "{} bytes", said.len());
+        serde_json::from_str(&said).unwrap()
+    };
+    let first = page(&m.requests().pop().unwrap(), "call_first");
+    drop(core);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_second", rule {"action": "list", "next": vs(&first, "next")}), says("Listed."),
+            says("Still here."),
+        },
+    );
+    say_ok(&core, "And the others?").await;
+    let second = page(&m.requests().pop().unwrap(), "call_second");
+    assert!(second.get("next").is_none(), "{second}");
+    let shown: Vec<&Value> = [&first, &second]
+        .into_iter()
+        .flat_map(|page| arr(&page["habits"]))
+        .collect();
+    let told: Vec<&str> = shown.iter().map(|habit| vs(habit, "id")).collect();
+    let all: Vec<String> = db_col(&db, "SELECT habit_id::text FROM memory.habit_sources JOIN memory.corrections USING (correction_id) GROUP BY habit_id ORDER BY max(at) DESC").await;
+    assert_eq!(told, all);
+    // Every correction behind the long habit is named, the older ones without their words.
+    let long = arr(&shown.last().unwrap()["sources"]);
+    assert_eq!(long.len(), 50);
+    has! { &long[0].to_string(); "수정 50:" };
+    assert!(long[49].get("said").is_none(), "{}", long[49]);
+
+    forget_as(&own, "alpha", MESSAGE, "수정 50:").await;
+    say_ok(&core, "Go on.").await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_second");
+    has! { &pair(&next, "call_first").1; "수정 90:" };
+    gone_from_calls(&db, &next, "수정 50:").await;
+}
+
 #[tokio::test]
 async fn forgetting_a_message_takes_the_terms_out_of_a_rule_result() {
     let r = rs! {
