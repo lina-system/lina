@@ -162,6 +162,25 @@ fn closed(syllable: char) -> bool {
     is_syllable(syllable) && !(syllable as u32 - '가' as u32).is_multiple_of(28)
 }
 
+/// Whether a particle fits behind `stem`: one for a last syllable that ends in a consonant, or one for the others. A word in
+/// other letters takes both.
+pub(in crate::memory) fn fits(stem: &str, after_consonant: bool) -> bool {
+    stem.chars()
+        .next_back()
+        .is_some_and(|last| !is_syllable(last) || closed(last) == after_consonant)
+}
+
+/// Whether a word carries a particle that gives it a part in the sentence: "번호는", "안내에만".
+pub(in crate::memory) fn has_particle(word: &str) -> bool {
+    let mut chars = word.chars();
+    match chars.next_back() {
+        Some('은' | '을' | '이' | '과') => fits(chars.as_str(), true),
+        Some('는' | '를' | '가' | '와') => fits(chars.as_str(), false),
+        Some('도' | '만' | '로' | '에') => !chars.as_str().is_empty(),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
