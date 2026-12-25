@@ -1035,9 +1035,9 @@ pub(crate) const OWNER_TURNS: &str = concat!(
     WHERE m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND m.holder = public.lina_current_person()
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
-        AND (m.native -> 'input' IS NULL OR btrim(",
+        AND btrim(",
     typed!(),
-    ") IS DISTINCT FROM '')
+    ") IS DISTINCT FROM ''
         AND t.state IN ('complete', 'failed', 'interrupted')
         AND NOT EXISTS (SELECT FROM talk.turns AS running
                         WHERE running.conversation_id = t.conversation_id AND running.seq < t.seq

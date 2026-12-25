@@ -12,12 +12,13 @@ use crate::quoted;
 use crate::store::{StoreError, Transaction};
 
 /// The text parts of message `m` as the person typed them, empty when they typed none. NULL for a row from before the
-/// parts were kept with their text.
+/// parts were stored or kept with their text, whose `content` says it instead.
 macro_rules! typed {
     () => {
-        "(SELECT CASE WHEN count(*) = count(part ->> 'text') THEN coalesce(string_agg(part ->> 'text', E'\\n\\n' ORDER BY n), '') END
+        "CASE WHEN m.native -> 'input' IS NOT NULL THEN
+            (SELECT CASE WHEN count(*) = count(part ->> 'text') THEN coalesce(string_agg(part ->> 'text', E'\\n\\n' ORDER BY n), '') END
              FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p (part, n)
-             WHERE m.native -> 'input' IS NOT NULL AND part ->> 'type' = 'text')"
+             WHERE part ->> 'type' = 'text') END"
     };
 }
 pub(crate) use typed;
@@ -26,9 +27,9 @@ pub(crate) use typed;
 macro_rules! said {
     () => {
         concat!(
-            "coalesce(m.content, '') AS content, CASE WHEN m.native -> 'input' IS NOT NULL THEN ",
+            "coalesce(m.content, '') AS content, ",
             crate::talk::said::typed!(),
-            " END AS typed, coalesce(m.native ->> 'answers', m.native #>> '{answered_card,id}') AS answers,
+            " AS typed, coalesce(m.native ->> 'answers', m.native #>> '{answered_card,id}') AS answers,
              m.native ? 'answers' IS NOT TRUE AS in_chat,
              coalesce((m.native #>> '{answered_card,at}')::timestamptz,
                       (SELECT made.created_at FROM talk.turns AS made WHERE made.turn_id = m.turn_id)) AS told_at"
