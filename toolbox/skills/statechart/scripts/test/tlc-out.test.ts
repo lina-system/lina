@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { plainText } from "../backends.ts";
 import { readMessages } from "../frontends.ts";
+import { childTestEnv, spawnBounded, statechartEnv, tlcTimeoutMs, writeHangingJava } from "./tlc.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const corpus = path.join(here, "corpus");
@@ -29,16 +29,20 @@ test(
   "each corpus spec's TLC output reads as plain TLC prints it at -workers 1",
   { skip, concurrency: 4 },
   async (t) => {
+    const specs = process.env.STATECHART_TEST_TLC_SPEC
+      ? [process.env.STATECHART_TEST_TLC_SPEC]
+      : fs.readdirSync(corpus);
     await Promise.all(
-      fs.readdirSync(corpus).map((name) =>
+      specs.map((name) =>
         t.test(name, async () => {
           const dir = path.join(corpus, name);
           const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-plain-"));
           const [tool, twin, out] = ["tool", "plain", "out"].map((f) => path.join(tmp, f));
           fs.mkdirSync(tool);
           fs.mkdirSync(twin);
+          const timeoutMs = tlcTimeoutMs();
           const view = path.join(dir, "view.mjs");
-          const child = spawn(
+          const r = await spawnBounded(
             process.execPath,
             [
               path.join(here, "../statechart.ts"),
@@ -48,20 +52,23 @@ test(
               out,
             ],
             {
-              env: {
-                ...process.env,
-                JAVA: path.join(here, "java.ts"),
-                STATECHART_JAVA: process.env.JAVA ?? "java",
-                STATECHART_RECORD: tool,
-                STATECHART_PLAIN: twin,
-              },
-              stdio: ["ignore", "ignore", "pipe"],
+              env: statechartEnv(
+                {
+                  JAVA: path.join(here, "java.ts"),
+                  STATECHART_JAVA: process.env.JAVA ?? "java",
+                  STATECHART_RECORD: tool,
+                  STATECHART_PLAIN: twin,
+                  STATECHART_JAVA_TIMEOUT_MS: String(timeoutMs),
+                },
+                timeoutMs * 3,
+              ),
+              testName: `${t.name} (${name})`,
+              phase: `statechart (${name})`,
+              timeoutMs: timeoutMs * 20,
+              limitMs: timeoutMs,
             },
           );
-          let stderr = "";
-          child.stderr.on("data", (chunk: Buffer) => (stderr += chunk));
-          await once(child, "close");
-          assert.equal(stderr, "");
+          assert.equal(r.stderr, "");
           const runs = fs.readdirSync(twin).filter((f) => f.endsWith(".out"));
           assert.ok(runs.includes("ChartRun.out"), "the drawing run has a plain twin");
           for (const run of runs) {
@@ -88,3 +95,39 @@ test(
     );
   },
 );
+
+test("a hung TLC run inside tlc-out.test.ts fails with the test name and TLC output so far", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-tlc-out-hang-"));
+  try {
+    const fakeJava = writeHangingJava(dir);
+    const jar = path.join(dir, "fake.jar");
+    fs.writeFileSync(jar, "");
+    const r = spawnSync(
+      process.execPath,
+      [
+        "--disable-warning=ExperimentalWarning",
+        "--test",
+        "--test-name-pattern=^each corpus spec|^Login$",
+        fileURLToPath(import.meta.url),
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: childTestEnv({
+          JAVA: fakeJava,
+          TLA2TOOLS: jar,
+          STATECHART_TEST_TLC_TIMEOUT_MS: "400",
+          STATECHART_TEST_TLC_SPEC: "Login",
+        }),
+      },
+    );
+    assert.notEqual(r.status, 0);
+    const combined = `${r.stdout}${r.stderr}`;
+    assert.match(combined, /Login/);
+    assert.match(combined, /timed out after 400 ms/);
+    assert.match(combined, /TLC progress: 42 states found/);
+    assert.match(combined, /hung-step-stderr/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

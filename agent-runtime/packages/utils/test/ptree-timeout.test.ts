@@ -107,7 +107,7 @@ describe("ptree timeout", () => {
 			const launcher = path.join(testRoot, "launcher.sh");
 			await Bun.write(
 				launcher,
-				`#!/bin/sh\nsetsid sleep 30 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' "$!" > ${JSON.stringify(pidFile)}\nsleep 30\n`,
+				`#!/bin/sh\nsetsid sleep 30 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' "$!" > ${JSON.stringify(`${pidFile}.tmp`)} && mv ${JSON.stringify(`${pidFile}.tmp`)} ${JSON.stringify(pidFile)}\nsleep 30\n`,
 			);
 			await fs.chmod(launcher, 0o755);
 
@@ -115,17 +115,27 @@ describe("ptree timeout", () => {
 			using child = spawn([launcher], { signal: controller.signal, subreaper: true });
 			const cleanupProcesses: Process[] = [];
 			try {
-				// A BunFile handle caches a negative `exists()`; stat fresh each poll.
-				const pidFileExists = () => fs.stat(pidFile).then(Boolean, () => false);
+				let workerPid = Number.NaN;
+				let subreaper: Process | undefined;
+				let command: Process | undefined;
+				let worker: Process | undefined;
 				const setupDeadline = Date.now() + 2_000;
-				while (!(await pidFileExists()) && Date.now() < setupDeadline) await Bun.sleep(10);
-				expect(await pidFileExists(), "the launcher must create its worker").toBe(true);
-
-				const workerPid = Number.parseInt((await Bun.file(pidFile).text()).trim(), 10);
-				const subreaper = Process.fromPid(child.pid);
-				const command = subreaper?.children()[0];
-				const worker = Process.fromPid(workerPid);
-				if (!subreaper || !command || !worker) throw new Error("failed to capture the subreaper process tree");
+				while (Date.now() < setupDeadline) {
+					const rawPid = await fs.readFile(pidFile, "utf8").catch(() => "");
+					workerPid = Number.parseInt(rawPid.trim(), 10);
+					subreaper = Process.fromPid(child.pid) ?? undefined;
+					command = subreaper?.children()[0];
+					worker =
+						Number.isInteger(workerPid) && workerPid > 0 ? (Process.fromPid(workerPid) ?? undefined) : undefined;
+					if (subreaper && command && worker) break;
+					await Bun.sleep(10);
+				}
+				expect(Number.isInteger(workerPid) && workerPid > 0, "the launcher must create its worker").toBe(true);
+				if (!subreaper || !command || !worker) {
+					throw new Error(
+						`failed to capture the subreaper process tree (subreaper=${Boolean(subreaper)}, command=${Boolean(command)}, worker=${Boolean(worker)}, workerPid=${workerPid})`,
+					);
+				}
 				cleanupProcesses.push(worker, command, subreaper);
 				expect(worker.ppid, "the worker must initially belong to the supervised command").toBe(command.pid);
 

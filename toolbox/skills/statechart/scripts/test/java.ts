@@ -19,14 +19,26 @@ if (log && config) fs.appendFileSync(log, `## ${name}\n${fs.readFileSync(config,
 
 const TAG = /"chart-[0-9a-f]{32}"/g;
 
+const rawTimeout = Number(process.env.STATECHART_JAVA_TIMEOUT_MS ?? process.env.STATECHART_TLC_TIMEOUT_MS);
+const limit = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : undefined;
+
 const java = (folder: string, args: string[]) => {
   const r = spawnSync(process.env.STATECHART_JAVA ?? "java", args, {
     encoding: "utf8",
     maxBuffer: 1 << 30,
+    ...(limit !== undefined ? { timeout: limit, killSignal: "SIGKILL" } : {}),
   });
-  fs.writeFileSync(path.join(folder, `${name}.out`), (r.stdout + r.stderr).replace(TAG, '"chart"'));
+  const out = r.stdout ?? "";
+  const err = r.stderr ?? "";
+  fs.writeFileSync(path.join(folder, `${name}.out`), (out + err).replace(TAG, '"chart"'));
+  if (r.error && "code" in r.error && r.error.code === "ETIMEDOUT") {
+    fs.writeFileSync(path.join(folder, `${name}.exit`), "124\n");
+    process.stdout.write(out);
+    process.stderr.write(`${err}\ntimed out after ${limit} ms\n`);
+    process.exit(124);
+  }
   if (r.status) fs.writeFileSync(path.join(folder, `${name}.exit`), `${r.status}\n`);
-  return r;
+  return { ...r, stdout: out, stderr: err };
 };
 
 if (record) {

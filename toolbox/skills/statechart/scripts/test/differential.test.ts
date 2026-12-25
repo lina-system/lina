@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
+import { childTestEnv, spawnBounded, statechartEnv, tlcTimeoutMs, writeHangingJava } from "./tlc.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const skip = !process.env.TLA2TOOLS && "set TLA2TOOLS to the path of tla2tools.jar to run TLC";
@@ -262,31 +263,18 @@ function viewOf(v: NonNullable<Model["view"]>, vars: string[], actions: string[]
 
 type Run = { status: number | null; stdout: string; stderr: string };
 
-const run = (command: string, args: string[], cwd: string) =>
-  new Promise<Run>((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, LC_ALL: "C.UTF-8" },
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    child.stdout.on("data", (b: Buffer) => stdout.push(b));
-    child.stderr.on("data", (b: Buffer) => stderr.push(b));
-    child.on("error", reject);
-    child.on("close", (status) =>
-      resolve({
-        status,
-        stdout: Buffer.concat(stdout).toString(),
-        stderr: Buffer.concat(stderr).toString(),
-      }),
-    );
-  });
-
-const plainTlc = (dir: string, c: Case, name: string, lines: string[]) => {
+const plainTlc = (
+  dir: string,
+  c: Case,
+  name: string,
+  lines: string[],
+  testName: string,
+  signal: AbortSignal,
+  running: Promise<unknown>[],
+) => {
   fs.writeFileSync(path.join(dir, `${name}.cfg`), `${[...c.base, ...lines].join("\n")}\n`);
   fs.mkdirSync(path.join(dir, `tmp-${name}`));
-  return run(
+  const run = spawnBounded(
     process.env.JAVA || "java",
     [
       `-Djava.io.tmpdir=${path.join(dir, `tmp-${name}`)}`,
@@ -302,8 +290,17 @@ const plainTlc = (dir: string, c: Case, name: string, lines: string[]) => {
       path.join(dir, `meta-${name}`),
       c.module,
     ],
-    dir,
+    {
+      cwd: dir,
+      env: { ...process.env, LC_ALL: "C.UTF-8" },
+      testName,
+      phase: `plain TLC run (${c.module}/${name})`,
+      timeoutMs: tlcTimeoutMs(),
+      signal,
+    },
   );
+  running.push(run);
+  return run;
 };
 
 type Claim = { breaks: boolean; steps?: number };
@@ -317,37 +314,72 @@ const claimOf = (r: Run, breaks: number[], traced: boolean): Claim => {
   return { breaks: true, steps: Math.max(states, 1) - 1 };
 };
 
-async function plainAnswers(dir: string, c: Case) {
+async function plainAnswers(
+  dir: string,
+  c: Case,
+  testName: string,
+  signal: AbortSignal,
+  running: Promise<unknown>[],
+) {
   const rules = new Map<string, Promise<Claim>>();
   for (const name of c.invariants)
     rules.set(
       name,
-      plainTlc(dir, c, `inv-${name}`, [`INVARIANT ${name}`, "CHECK_DEADLOCK FALSE"]).then((r) =>
-        claimOf(r, [12], true),
-      ),
+      plainTlc(
+        dir,
+        c,
+        `inv-${name}`,
+        [`INVARIANT ${name}`, "CHECK_DEADLOCK FALSE"],
+        testName,
+        signal,
+        running,
+      ).then((r) => claimOf(r, [12], true)),
     );
   if (c.deadlock)
     rules.set(
       "NoDeadlock",
-      plainTlc(dir, c, "deadlock", []).then((r) => claimOf(r, [11], true)),
+      plainTlc(dir, c, "deadlock", [], testName, signal, running).then((r) =>
+        claimOf(r, [11], true),
+      ),
     );
   if (c.property)
     rules.set(
       c.property,
-      plainTlc(dir, c, "property", [`PROPERTY ${c.property}`, "CHECK_DEADLOCK FALSE"]).then((r) =>
-        claimOf(r, [12, 13], false),
-      ),
+      plainTlc(
+        dir,
+        c,
+        "property",
+        [`PROPERTY ${c.property}`, "CHECK_DEADLOCK FALSE"],
+        testName,
+        signal,
+        running,
+      ).then((r) => claimOf(r, [12, 13], false)),
     );
-  const states = plainTlc(dir, c, "states", ["CHECK_DEADLOCK FALSE"]).then((r) => {
-    const found = /([\d,]+) distinct states found/.exec(r.stdout);
-    if (r.status !== 0 || !found)
-      throw new Error(`plain TLC exited ${r.status}:\n${r.stdout}${r.stderr}`);
-    return Number(found[1].replaceAll(",", ""));
-  });
+  const states = plainTlc(
+    dir,
+    c,
+    "states",
+    ["CHECK_DEADLOCK FALSE"],
+    testName,
+    signal,
+    running,
+  ).then(
+    (r) => {
+      const found = /([\d,]+) distinct states found/.exec(r.stdout);
+      if (r.status !== 0 || !found)
+        throw new Error(`plain TLC exited ${r.status}:\n${r.stdout}${r.stderr}`);
+      return Number(found[1].replaceAll(",", ""));
+    },
+  );
+  const entries = [...rules.entries()];
+  const [resolved, count] = await Promise.all([
+    Promise.all(entries.map(([, claim]) => claim)),
+    states,
+  ]);
   const answers = new Map<string, Claim>();
-  for (const [name, claim] of rules) answers.set(name, await claim);
+  entries.forEach(([name], i) => answers.set(name, resolved[i]));
   const broke = [...answers.values()].some((a) => a.breaks);
-  return { status: broke ? 1 : 0, states: await states, rules: answers };
+  return { status: broke ? 1 : 0, states: count, rules: answers };
 }
 
 function compilerAnswers(r: Run, c: Case) {
@@ -371,21 +403,35 @@ function compilerAnswers(r: Run, c: Case) {
   return { status: r.status, states: states ? Number(states[1]) : r.stderr, rules };
 }
 
-async function answer(c: Case) {
+async function answer(c: Case, testName: string) {
+  const timeoutMs = tlcTimeoutMs();
+  const stop = new AbortController();
+  const running: Promise<unknown>[] = [];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-differential-"));
   try {
     fs.writeFileSync(path.join(dir, `${c.module}.tla`), c.tla);
     fs.writeFileSync(path.join(dir, `${c.module}.cfg`), configOf(c));
     if (c.view !== undefined) fs.writeFileSync(path.join(dir, "view.mjs"), c.view);
-    const compile = (view: string[]) =>
-      run(
+    const compile = (view: string[]) => {
+      const run = spawnBounded(
         process.execPath,
         [path.join(here, "../statechart.ts"), `${c.module}.tla`, ...view, "--out", "out"],
-        dir,
+        {
+          cwd: dir,
+          env: statechartEnv({ LC_ALL: "C.UTF-8" }, timeoutMs),
+          testName,
+          phase: `statechart (${c.module})`,
+          timeoutMs: timeoutMs * 4,
+          limitMs: timeoutMs,
+          signal: stop.signal,
+        },
       );
+      running.push(run);
+      return run;
+    };
     const [viewed, plain] = await Promise.all([
       compile(c.view === undefined ? [] : ["--view", "view.mjs"]),
-      plainAnswers(dir, c),
+      plainAnswers(dir, c, testName, stop.signal, running),
     ]);
     const refused =
       c.view !== undefined &&
@@ -395,6 +441,8 @@ async function answer(c: Case) {
     assert.deepEqual(compilerAnswers(compiled, c), plain);
     return compiled.stdout;
   } finally {
+    stop.abort();
+    await Promise.allSettled(running);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -402,10 +450,10 @@ async function answer(c: Case) {
 test(
   "the compiler answers each rule as plain TLC does for generated models",
   { skip },
-  async () => {
+  async (t) => {
     await fc.assert(
       fc.asyncProperty(MODEL.map(caseOf), async (c) => {
-        await answer(c);
+        await answer(c, t.name);
       }),
       {
         numRuns: Number(process.env.STATECHART_DIFFERENTIAL_RUNS ?? 20),
@@ -563,7 +611,162 @@ for (const [what, c, says] of [
     ["## Rules that hold\nOk\n"],
   ],
 ] satisfies [string, Case, string[]][])
-  test(`${what}, as plain TLC answers`, { skip }, async () => {
-    const report = await answer(c);
+  test(`${what}, as plain TLC answers`, { skip }, async (t) => {
+    const report = await answer(c, t.name);
     for (const said of says) assert.ok(report.includes(said), `${said}\nis not in\n${report}`);
   });
+
+test("answer() waits for all started children to settle before removing dir and reports the first error", async (t) => {
+  const savedJava = process.env.JAVA;
+  const savedJar = process.env.TLA2TOOLS;
+  const savedTimeout = process.env.STATECHART_TEST_TLC_TIMEOUT_MS;
+  const outerDir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-diff-settle-"));
+  const siblingPidFile = path.join(outerDir, "sibling.pid");
+  const siblingTmpFile = path.join(outerDir, "sibling.pid.tmp");
+  const compilePidFile = path.join(outerDir, "compile.pid");
+  const compileTmpFile = path.join(outerDir, "compile.pid.tmp");
+  const raceFile = path.join(outerDir, "race.txt");
+  const jar = path.join(outerDir, "fake.jar");
+  const waitAndFail = path.join(outerDir, "wait-and-fail.mjs");
+  const fakeJava = path.join(outerDir, "fake-java.sh");
+  const sh = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+  fs.writeFileSync(jar, "");
+  fs.writeFileSync(
+    waitAndFail,
+    `import fs from "node:fs";
+const dir = ${JSON.stringify(outerDir)};
+const pidFile = ${JSON.stringify(siblingPidFile)};
+let done = false;
+let watcher;
+const finish = (code, msg) => {
+  if (done) return;
+  done = true;
+  clearTimeout(timer);
+  watcher?.close();
+  if (msg) process.stderr.write(msg);
+  process.exit(code);
+};
+const check = () => {
+  if (fs.existsSync(pidFile)) finish(1, "first-failure-sentinel\\n");
+};
+const timer = setTimeout(() => finish(2, "timed out waiting for sibling pid\\n"), 10_000);
+watcher = fs.watch(dir, () => check());
+watcher.on("error", (err) => finish(2, String(err) + "\\n"));
+check();
+`,
+  );
+  fs.writeFileSync(
+    fakeJava,
+    `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    inv-NotString.cfg)
+      trap '' TERM
+      printf '%s\\n' "$$" > ${sh(siblingTmpFile)}
+      mv ${sh(siblingTmpFile)} ${sh(siblingPidFile)}
+      while :; do
+        if ! : > "$PWD/write-check" 2>/dev/null; then
+          printf 'dir-gone\\n' > ${sh(raceFile)}
+          exec sleep 60
+        fi
+      done
+      ;;
+    states.cfg)
+      exec ${sh(process.execPath)} ${sh(waitAndFail)}
+      ;;
+  esac
+done
+printf '%s\\n' "$$" > ${sh(compileTmpFile)}
+mv ${sh(compileTmpFile)} ${sh(compilePidFile)}
+exec sleep 60
+`,
+  );
+  fs.chmodSync(fakeJava, 0o755);
+  const c: Case = {
+    module: "Collide",
+    tla: moduleText(
+      "Collide",
+      "CONSTANT A",
+      "VARIABLE x",
+      'Init == x = "A"',
+      String.raw`ToModel == x = "A" /\ x' = A`,
+      String.raw`Back == x = A /\ x' = "A"`,
+      "Next == ToModel \\/ Back",
+      "Spec == Init /\\ [][Next]_x",
+      'NotString == x # "A"',
+    ),
+    base: ["CONSTANT A = A", "SPECIFICATION Spec"],
+    invariants: ["NotString"],
+    deadlock: false,
+  };
+  process.env.JAVA = fakeJava;
+  process.env.TLA2TOOLS = jar;
+  delete process.env.STATECHART_TEST_TLC_TIMEOUT_MS;
+  try {
+    await assert.rejects(() => answer(c, t.name), /first-failure-sentinel/);
+    assert.equal(
+      fs.existsSync(raceFile),
+      false,
+      "sibling saw dir removed while still writing",
+    );
+    const siblingPid = Number(fs.readFileSync(siblingPidFile, "utf8").trim());
+    assert.throws(() => process.kill(siblingPid, 0), { code: "ESRCH" });
+    if (fs.existsSync(compilePidFile)) {
+      const compilePid = Number(fs.readFileSync(compilePidFile, "utf8").trim());
+      assert.throws(() => process.kill(compilePid, 0), { code: "ESRCH" });
+    }
+  } finally {
+    if (savedJava === undefined) delete process.env.JAVA;
+    else process.env.JAVA = savedJava;
+    if (savedJar === undefined) delete process.env.TLA2TOOLS;
+    else process.env.TLA2TOOLS = savedJar;
+    if (savedTimeout === undefined) delete process.env.STATECHART_TEST_TLC_TIMEOUT_MS;
+    else process.env.STATECHART_TEST_TLC_TIMEOUT_MS = savedTimeout;
+    for (const f of [siblingPidFile, compilePidFile]) {
+      if (fs.existsSync(f)) {
+        const pid = Number(fs.readFileSync(f, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {}
+        }
+      }
+    }
+    fs.rmSync(outerDir, { recursive: true, force: true });
+  }
+});
+
+test("a hung TLC run inside differential.test.ts fails with the test name and TLC output so far", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-diff-hang-"));
+  try {
+    const fakeJava = writeHangingJava(dir);
+    const jar = path.join(dir, "fake.jar");
+    fs.writeFileSync(jar, "");
+    const r = spawnSync(
+      process.execPath,
+      [
+        "--disable-warning=ExperimentalWarning",
+        "--test",
+        "--test-name-pattern=^a string and a model value",
+        fileURLToPath(import.meta.url),
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: childTestEnv({
+          JAVA: fakeJava,
+          TLA2TOOLS: jar,
+          STATECHART_TEST_TLC_TIMEOUT_MS: "400",
+        }),
+      },
+    );
+    assert.notEqual(r.status, 0);
+    const combined = `${r.stdout}${r.stderr}`;
+    assert.match(combined, /a string and a model value with one name are two states/);
+    assert.match(combined, /timed out after 400 ms/);
+    assert.match(combined, /TLC progress: 42 states found/);
+    assert.match(combined, /hung-step-stderr/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
