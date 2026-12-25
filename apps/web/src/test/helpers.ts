@@ -36,7 +36,7 @@ export async function openGoalTab(view: { findByRole(role: string, options: { na
   fireEvent.click(await view.findByRole("tab", { name: GOAL_TAB_WORD[tab] }));
 }
 
-/** The profile menu, opened from the owner's button: the notices, the notification switch and the scheme are in it. */
+/** The profile menu, opened from the owner's button: the notices, the notification switch, the scheme and the way to Settings are in it. */
 export function openProfile(view: { getByTestId(id: string): HTMLElement }): HTMLElement {
   fireEvent.click(view.getByTestId("person"));
   return view.getByTestId("profile-menu");
@@ -50,6 +50,16 @@ export async function openFakeApp(hash = "#/talk/ag-1", source: Source = new Syn
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
   return Object.assign(view, { store, source });
+}
+
+/** An address that comes from outside the app, as a link does: it opens on the token screen too. */
+export async function openLink(hash: string): Promise<void> {
+  if (window.location.hash === hash) return;
+  await act(async () => {
+    const heard = new Promise((done) => window.addEventListener("hashchange", done, { once: true }));
+    window.location.hash = hash;
+    await heard;
+  });
 }
 
 export async function settle(ticks = 20): Promise<void> {
@@ -77,6 +87,14 @@ export function openGate() {
   let open!: () => void;
   const promise = new Promise<void>((resolve) => { open = resolve; });
   return { promise, open };
+}
+
+/** Holds every read of `route` that starts from now on, until `open`. */
+export function holdReads(source: SyntheticSource, route: Parameters<SyntheticSource["read"]>[0]) {
+  const gate = openGate(), read = source.read.bind(source);
+  let waiting = false;
+  vi.spyOn(source, "read").mockImplementation((async (asked: typeof route, id?: string) => { if (asked === route) { waiting = true; await gate.promise; } return read(asked, id); }) as typeof source.read);
+  return { waiting: () => waiting, open: gate.open };
 }
 
 export function makeGoal(fields: Partial<Omit<GoalItem, "goal">> & { goal?: Partial<GoalItem["goal"]> } = {}): GoalItem {

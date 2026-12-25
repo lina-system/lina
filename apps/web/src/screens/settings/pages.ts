@@ -5,18 +5,18 @@ import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { usageWords as U } from "../../../../client/src/usage-words";
 import { W } from "../../../../client/src/words";
 import { pageParts, type Route } from "../../router";
-import { BellIcon, BotIcon, ChartIcon, CpuIcon, HistoryIcon, LaptopIcon, PlugIcon, ServerIcon, SlidersIcon } from "../../ui/icons";
+import { BellIcon, BotIcon, ChartIcon, CpuIcon, HistoryIcon, LanguageIcon, LaptopIcon, PlugIcon, ServerIcon, SlidersIcon } from "../../ui/icons";
 
-export const PAGES = { alerts: W.bell, agents: W.agents, accounts: S.accounts, usage: U.page, connections: U.connections, devices: W.machine, history: W.history, advanced: W.advanced };
+export const PAGES = { alerts: W.bell, agents: W.agents, language: W.language, accounts: S.accounts, usage: U.page, connections: U.connections, devices: W.machine, history: W.history, advanced: W.advanced };
 export type Page = keyof typeof PAGES;
 export type MenuPage = Page | "nodes";
 export const INDEX: readonly { title: string; pages: readonly Page[] }[] = [
-  { title: W.settingsUse, pages: ["alerts", "agents"] },
+  { title: W.settingsUse, pages: ["alerts", "agents", "language"] },
   { title: W.settingsData, pages: ["accounts", "usage", "connections"] },
   { title: W.settingsManage, pages: ["devices", "history", "advanced"] },
 ];
 export const PAGE_ICON: Readonly<Record<MenuPage, () => JSX.Element>> = {
-  alerts: BellIcon, agents: BotIcon, accounts: CpuIcon, usage: ChartIcon, connections: PlugIcon, devices: LaptopIcon, nodes: ServerIcon, history: HistoryIcon, advanced: SlidersIcon,
+  alerts: BellIcon, agents: BotIcon, language: LanguageIcon, accounts: CpuIcon, usage: ChartIcon, connections: PlugIcon, devices: LaptopIcon, nodes: ServerIcon, history: HistoryIcon, advanced: SlidersIcon,
 };
 const PARENT: Readonly<Record<string, Page>> = { "default-runner": "advanced", runner: "advanced", device: "devices", agent: "agents" };
 const PAGE_TITLE: Readonly<Record<string, string>> = { ...PAGES, "default-runner": W.defaultRunner, agent: W.agentSettings };

@@ -30,9 +30,9 @@ export function joinStep(invite: NodeInvite | null, nodes: readonly RecordNode[]
   return node ? { kind: "joined", node } : { kind: "invited", invite };
 }
 
-type FormAction = { word: string; disabled: boolean; run: () => void; testid: string; danger?: boolean };
+export type FormAction = { word: string; disabled: boolean; run: () => void; testid: string; danger?: boolean };
 type NodeFormProps = { title: string; testid: string; step: string; onClose: () => void; busy?: boolean; error?: string; action?: FormAction; children: ComponentChildren };
-function NodeForm({ title, testid, step, onClose, busy, error, action, children }: NodeFormProps) {
+export function NodeForm({ title, testid, step, onClose, busy, error, action, children }: NodeFormProps) {
   const { wide } = useApp();
   useDismiss(wide, onClose);
   const send = (look: string) => action && <button type="button" class={look} disabled={action.disabled} onClick={action.run} data-testid={action.testid}>{action.word}</button>;
@@ -226,8 +226,8 @@ export function NodeActions({ node, locked }: { node: RecordNode; locked: boolea
   return (
     <>
       <Group title={W.nodes}>
-        <SettingRow title={W.nodeName} sub={node.name} testid="node-name" control={act("rename", W.edit, `${W.nodeName} ${W.edit}`, "node-rename")} />
-        <SettingRow title={W.nodeKeeper} sub={keeper} testid="node-keeper" control={act("keeper", W.edit, `${W.nodeKeeper} ${W.edit}`, "node-keeper-edit")} />
+        <SettingRow title={W.nodeName} sub={node.name} testid="node-name" control={act("rename", W.edit, W.act(W.nodeName, W.edit), "node-rename")} />
+        <SettingRow title={W.nodeKeeper} sub={keeper} testid="node-keeper" control={act("keeper", W.edit, W.act(W.nodeKeeper, W.edit), "node-keeper-edit")} />
         <SettingRow title={W.nodeToken} control={act("renew", W.renew, W.nodeRenew, "node-renew")} />
         <SettingRow title={W.nodes} control={act("remove", W.takeOut, W.nodeRemove, "node-remove")} />
       </Group>

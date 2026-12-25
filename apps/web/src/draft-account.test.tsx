@@ -6,8 +6,8 @@ import { forgetToken, SIGN_IN_KEY, TOKEN_KEY, writeToken } from "../../client/sr
 import { W } from "../../client/src/words";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
-import { navigate } from "./router";
-import { makeTodo, openApp, openGate, setWide, settle, signedIn, typeText } from "./test/helpers";
+import { href, navigate } from "./router";
+import { makeTodo, openApp, openLink, openGate, setWide, settle, signedIn, typeText } from "./test/helpers";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -128,11 +128,41 @@ test("a draft stays when the token is only refused and then entered again", asyn
   expect(field().value).toBe("draft of the first account");
 });
 
+test("a goal's draft is gone after signing out, also for the same token", async () => {
+  const thread = { name: "thread", id: "G1", agent: "ag-1" } as const, goalField = async () => within(await screen.findByTestId("goal-thread")).getByRole("textbox") as HTMLTextAreaElement;
+  await openApp("#/threads/ag-1/G1", { source: signedIn(new SyntheticSource()) });
+  typeText(await goalField(), "goal draft of the first account");
+  await act(async () => navigate({ name: "setting", page: "devices" }));
+  await act(async () => navigate(thread));
+  expect((await goalField()).value).toBe("goal draft of the first account");
+  await act(async () => navigate({ name: "setting", page: "devices" }));
+  fireEvent.click(await screen.findByTestId("forget-device"));
+  await openLink(href(thread));
+  await enter("token-a");
+  expect((await goalField()).value).toBe("");
+});
+
+test("a settings change still queued is not sent after signing out, also for the same token", async () => {
+  const core = new SyntheticSource(), gate = openGate(), patch = core.patchSettings.bind(core), saved: Promise<unknown>[] = [];
+  const sent = vi.spyOn(core, "patchSettings").mockImplementation((...args) => { const answer = gate.promise.then(() => patch(...args)); saved.push(answer); return answer; });
+  const { store } = await openApp("#/settings/devices", { source: signedIn(core) });
+  const flip = screen.getByRole("switch", { name: "모래톱 켜기" }), before = store.get("settings")!.revision.id;
+  fireEvent.click(flip);
+  fireEvent.click(flip);
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  fireEvent.click(await screen.findByTestId("forget-device"));
+  await enter("token-a");
+  await act(async () => { gate.open(); await saved[0]; });
+  await waitFor(() => expect(store.get("settings")!.revision.id).not.toBe(before));
+  await act(settle);
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
 test("a draft is gone after signing out, also for the same token", async () => {
   const { restart } = await openWithDraft();
   await act(async () => navigate({ name: "setting", page: "devices" }));
   fireEvent.click(await screen.findByTestId("forget-device"));
-  await act(async () => navigate({ name: "talk", id: "ag-1" }));
+  await openLink("#/talk/ag-1");
   await enter("token-a");
   await screen.findByTestId("agent-talk");
   expect(field().value).toBe("");

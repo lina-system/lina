@@ -19,6 +19,7 @@ import type { OAuthController } from "@lina-agent-runtime/ai/oauth/types";
 import { expandEnvVarsDeep } from "../discovery/helpers";
 import { connectToServer, disconnectServer } from "./client";
 import { readMCPConfigFile, updateMCPServer } from "./config-writer";
+import { sanitizeDiagnosticText, serverAnswer } from "./errors";
 import { MCPManager } from "./manager";
 import {
 	analyzeAuthError,
@@ -445,7 +446,9 @@ export async function resolveMcpOAuthEndpointsFromServer(
 	// connection error. Feed those hints through the same analyzer so
 	// resource_metadata and scope reach protected-resource discovery.
 	const authError = opts.authChallenge
-		? new Error(`${connectionError?.message ?? "HTTP 401"}\n${opts.authChallenge.wwwAuthenticate.join("\n")}`)
+		? new Error(
+				`${connectionError ? serverAnswer(connectionError) : "HTTP 401"}\n${opts.authChallenge.wwwAuthenticate.join("\n")}`,
+			)
 		: connectionError!;
 	const authResult = analyzeAuthError(authError, "url" in config ? config.url : undefined);
 	let oauth = authResult.authType === "oauth" ? (authResult.oauth ?? null) : null;
@@ -530,7 +533,9 @@ export async function runMcpOAuthFlow(opts: McpOAuthFlowRunOptions): Promise<OAu
 		new URL(opts.tokenUrl);
 	} catch {
 		throw new Error(
-			`Invalid OAuth URLs. Please check:\n  Authorization URL: ${opts.authUrl}\n  Token URL: ${opts.tokenUrl}`,
+			sanitizeDiagnosticText(
+				`Invalid OAuth URLs. Please check:\n  Authorization URL: ${opts.authUrl}\n  Token URL: ${opts.tokenUrl}`,
+			),
 		);
 	}
 
@@ -660,7 +665,7 @@ export async function runMcpOAuthFlow(opts: McpOAuthFlowRunOptions): Promise<OAu
 		} else if (errorMsg.includes("ECONNREFUSED") || errorMsg.includes("fetch failed")) {
 			throw new Error("Could not connect to OAuth server. Please check the URLs and your network connection.");
 		} else {
-			throw new Error(`OAuth authentication failed: ${errorMsg}`);
+			throw new Error(`OAuth authentication failed: ${sanitizeDiagnosticText(errorMsg)}`);
 		}
 	} finally {
 		opts.releaseManualInput?.();

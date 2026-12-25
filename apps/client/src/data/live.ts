@@ -2,7 +2,7 @@ import { SETTINGS_HISTORY, type ChangeEvent, type ChangeMessage } from "../api/c
 import type { ChangeSocket } from "./source";
 import type { Store, Want } from "./store";
 
-export const BACKOFF_BASE_MS = 1_000, BACKOFF_MAX_MS = 30_000, LIVE_SETTLE_MS = 3_000, HEAL_TRIES = 8;
+export const BACKOFF_BASE_MS = 1_000, BACKOFF_MAX_MS = 30_000, LIVE_SETTLE_MS = 3_000, HEAL_TRIES = 8, CONNECT_LIMIT_MS = 30_000;
 export const backoffMs = (attempt: number, random: () => number) =>
   Math.round(Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** attempt) * (0.5 + random() / 2));
 
@@ -14,6 +14,7 @@ export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "re
   for (const event of events) {
     if (event.source === "goals") {
       if (event.kind === "preview") routes.push(["previews"]);
+      else if (event.kind === "pairing") routes.push(["pairings"]);
       else if (event.kind === "notice") routes.push(["notices"], ...store.readIds("notices").map((id) => ["notices", id] as const));
       else if (event.kind === "routine") routes.push(...store.readIds("automations").map((agent) => ["automations", agent] as const));
       else routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id], ...(event.kind === "machine" ? ([["devices"]] as const) : []),
@@ -50,6 +51,8 @@ const browserHost = (): LiveHost => ({
 export class Live {
   cursor: string | null = null;
   private socket: ChangeSocket | null = null;
+  /** The stream that came back after an outage and has had its first to-do read answered. */
+  private returned: ChangeSocket | null = null;
   private timer: number | null = null;
   private settling: number | null = null;
   private healing: number | null = null;
@@ -68,10 +71,10 @@ export class Live {
     this.host.document.addEventListener("visibilitychange", onVisibility);
     this.host.addEventListener("online", onResume);
     this.host.addEventListener("pageshow", onResume);
-    const unsubscribe = this.store.subscribe(() => { this.healLater(); this.reconnectIfTaken(); });
+    const unsubscribe = this.store.subscribe(() => { this.healLater(); this.reconnectIfTaken(); this.endOutage(); });
     if (this.store.restored !== null) {
       this.cursor = this.store.restored;
-      if (!this.hidden()) this.connect();
+      if (!this.hidden()) { this.wentDown(); this.connect(); }
       void this.store.invalidate([["settings"]]);
     } else {
       void this.store.refresh();
@@ -100,7 +103,8 @@ export class Live {
 
   private healLater(): void {
     if (!this.store.healable()) { this.healTries = 0; this.clear("healing"); return; }
-    if (this.stopped || this.healing !== null || this.healTries >= HEAL_TRIES || this.store.offline || this.hidden()) return;
+    // With no socket the reconnect reads the failed lists again. A socket that outlived the network brings no reconnect, so those reads go on until one lands.
+    if (this.stopped || this.healing !== null || (this.store.offline ? !this.socket : this.healTries >= HEAL_TRIES) || this.hidden()) return;
     this.healing = this.host.setTimeout(() => { this.healing = null; void this.store.readFailed(); }, backoffMs(this.healTries++, this.host.random));
   }
 
@@ -109,18 +113,25 @@ export class Live {
     this.clear("healing"); this.healTries = 0; void this.store.readFailed();
   }
 
-  /** Its tries are its own: a version that cannot be read must not use up those of the lists. */
+  /**
+   * Its tries are its own: a version that cannot be read must not use up those of the lists. Like theirs, they do not
+   * run out offline. What counts is the state when the read was sent, as it can fail after the network is back.
+   */
   private askCore(refreshing: boolean, tries = 0): void {
-    const socket = this.socket;
+    const socket = this.socket, offline = this.store.offline;
     void this.store.readCore(refreshing).then((failed) => {
-      if (!failed || this.socket !== socket || tries >= HEAL_TRIES) return;
+      if (!failed || this.socket !== socket || (tries >= HEAL_TRIES && !offline)) return;
       this.asking = this.host.setTimeout(() => { this.asking = null; if (!this.store.denied) this.askCore(false, tries + 1); }, backoffMs(tries, this.host.random));
     });
   }
 
   private wentDown(): void {
-    if (this.settling === null && this.store.live === "open") this.settling = this.host.setTimeout(() => { this.settling = null; this.store.setLive("down"); }, LIVE_SETTLE_MS);
+    // A first connection has nothing to lose yet, unless a kept copy is already on screen.
+    if (this.settling === null && (this.store.live === "open" || this.store.catchingUp)) this.settling = this.host.setTimeout(() => { this.settling = null; this.store.setLive("down"); }, LIVE_SETTLE_MS);
   }
+
+  // An outage ends when the to-dos can be read again, not when the stream opens: a network that is still failing is the same outage.
+  private endOutage(): void { if (this.returned !== null && this.returned === this.socket && !this.store.offline) { this.returned = null; this.store.setLive("open"); } }
 
   private connect(): void {
     const since = this.cursor;
@@ -128,9 +139,10 @@ export class Live {
     const socket = this.store.source.changes(since, {
       message: (message) => {
         if (this.socket !== socket) return;
-        const opened = first;
-        if (first) { first = false; this.attempt = 0; this.store.credentialTaken(); this.clear("settling"); this.store.setLive("open"); }
+        const opened = first, lost = first && this.store.live === "down";
+        if (first) { first = false; this.attempt = 0; this.store.credentialTaken(); this.clear("settling"); if (!lost) this.store.setLive("open"); }
         this.receive(message, since === null && this.cursor === null, opened);
+        if (lost) void this.store.invalidate([["items"]]).then(() => { if (this.socket === socket) { this.returned = socket; this.endOutage(); } });
       },
       closed: (refused) => {
         if (this.socket !== socket) return;
@@ -140,6 +152,10 @@ export class Live {
       },
     });
     this.socket = socket;
+    this.host.setTimeout(() => {
+      if (!first || this.socket !== socket) return;
+      socket.close(); this.socket = null; this.wentDown(); this.retry();
+    }, CONNECT_LIMIT_MS);
   }
 
   private receive(message: ChangeMessage, fromTail: boolean, opened: boolean): void {
@@ -165,7 +181,7 @@ export class Live {
       if (routes.length) void this.store.invalidate(routes);
       if (agents.length) { if (!opened) this.store.talksDoubted(agents); this.store.talkChanged(agents); }
       if (reports.length) this.store.reportsChanged(reports);
-      if (opened) this.healNow();
+      if (opened) { this.healNow(); void this.store.invalidate([["pairings"]]); }
     }
     void this.store.caughtUp(message.cursor);
   }

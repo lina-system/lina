@@ -1,5 +1,6 @@
 import type { ToolStep } from "../api/client";
-import { SEP, STATE_WORD, W } from "../words";
+import { say } from "../language";
+import { LOCALE, SEP, STATE_WORD, W } from "../words";
 
 // A run's activity names the engine's own tools. These are the chat's steps for them, as the core words a turn's tools.
 const TOOL_STEP: Readonly<Record<string, ToolStep>> = {
@@ -8,7 +9,7 @@ const TOOL_STEP: Readonly<Record<string, ToolStep>> = {
 };
 export const stepWord = (words: Readonly<Record<ToolStep, string>>, name: string) => Object.hasOwn(TOOL_STEP, name) ? words[TOOL_STEP[name]] : name;
 
-export const A = {
+export const A = say("A", {
   changes: "바뀐 것", commands: "명령", sources: "읽은 곳", agents: W.agents, tokens: "토큰", retry: W.retry,
   proof: "결과", pullRequest: "PR", branch: "브랜치", pictures: "그림",
   raw: "단계 기록", done: STATE_WORD.done, failed: "실패",
@@ -17,6 +18,6 @@ export const A = {
   fileDelta: (added: number, removed: number) => `+${added} −${removed}`,
   tests: (passed: number, failed: number) => (failed ? `통과 ${passed}${SEP}실패 ${failed}` : `통과 ${passed}`),
   exit: (code: number | null) => (code === null ? STATE_WORD.in_progress : `종료 ${code}`),
-  tokenCount: (n: number) => `${n.toLocaleString("ko-KR")} 토큰`,
+  tokenCount: (n: number) => `${n.toLocaleString(LOCALE)} 토큰`,
   agentState: { start: STATE_WORD.in_progress, end: STATE_WORD.done, failed: "실패" },
-} as const;
+});

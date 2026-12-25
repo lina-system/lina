@@ -1,0 +1,27 @@
+[
+  {
+    "step": "try",
+    "by": "worker-2",
+    "version": "lift-line",
+    "path": "versions/lift-line",
+    "premise": "drips-are-short",
+    "hypothesis": "The flash can go without touching how drips are told apart.",
+    "changed": "A quiet line replaces the flash.",
+    "expected": {
+      "wrong": 0,
+      "says": "No row is wrong and nothing flashes."
+    }
+  },
+  {
+    "step": "learn",
+    "by": "worker-2",
+    "says": "Every row is still right and nothing flashes.",
+    "next": "Ask Odile whether this is enough."
+  },
+  {
+    "step": "decide",
+    "by": "Odile Brandt",
+    "chooses": "lift-line",
+    "says": "Right at the end, and quiet."
+  }
+]

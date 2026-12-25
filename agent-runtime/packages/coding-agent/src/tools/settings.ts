@@ -935,6 +935,31 @@ export const cfgLaunchEnabled = register({
 	},
 });
 
+// Off unless a host turns it on: a kernel runs programs, so only a session that may run them has one.
+export const cfgKernelEnabled = register({
+	id: "kernel.enabled",
+	type: "boolean",
+	default: false,
+});
+
+export const cfgKernelDetachAfterMs = register({
+	id: "kernel.detachAfterMs",
+	type: "number",
+	default: 30_000,
+});
+
+export const cfgKernelMemoryMb = register({
+	id: "kernel.memoryMb",
+	type: "number",
+	default: 4096,
+});
+
+export const cfgKernelCpuSeconds = register({
+	id: "kernel.cpuSeconds",
+	type: "number",
+	default: 14_400,
+});
+
 // A service normally ends with the last omp process in its project: the broker shuts
 // down once no client remains and stops every non-persistent service. Print, RPC and
 // ACP hosts override this on: their caller outlives the omp process and uses the
@@ -1565,6 +1590,7 @@ export const cfgBuiltinToolGates = combine({
 	gitlab: cfgGitlabEnabled,
 	glob: cfgGlobEnabled,
 	grep: cfgGrepEnabled,
+	kernel: cfgKernelEnabled,
 	launch: cfgLaunchEnabled,
 	security: cfgSecurityEnabled,
 	taskMaxRecursionDepth: cfgTaskMaxRecursionDepth,

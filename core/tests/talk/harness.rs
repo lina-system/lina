@@ -94,7 +94,7 @@ pub fn typed_after(msg: &str) -> Value {
     body
 }
 
-async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
+pub async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
     b.header("x-lina-token", TOKEN).send().await.unwrap()
 }
 

@@ -9,6 +9,7 @@ import type { CardKind } from "../../../client/src/model/kind";
 import { ago, duration } from "../../../client/src/time";
 import { SEP, STATE_WORD, stateLabel, W } from "../../../client/src/words";
 import type { Outgoing } from "../push";
+import type { ReloadHeld } from "../kept-drafts";
 import { ChevronIcon, CloseIcon, CodeIcon, DeviceKindIcon, DocsIcon, FolderIcon, ResearchIcon } from "./icons";
 import { useLinkClick } from "./side-nav";
 
@@ -18,6 +19,8 @@ export interface AppContext {
   readonly page?: string | null;
   readonly model: Model; readonly store: Store; readonly now: number; readonly wide: boolean;
   readonly selected: string | null; readonly label: AppLabel | null; readonly forgetDevice: (() => void) | null;
+  /** Starts the page again with every unsent draft, and returns only when the page stays, with the reason. */
+  readonly reload: () => Promise<ReloadHeld>;
 }
 
 export function needContext<T>(ctx: Context<T | null>, name: string): T {

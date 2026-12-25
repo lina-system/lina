@@ -563,10 +563,27 @@ export function setHostCommandEnv(env: Record<string, string>, mask?: string): v
 }
 
 /**
+ * The host's variables and the session identity ({@link sessionShellEnv}) of a
+ * program a tool starts, read when its call starts, so `/fork`, `/new`, and
+ * `/resume` take effect on the next call while a call already under way keeps
+ * the session it began in.
+ */
+export function sessionCommandEnv(session: ToolSession): Record<string, string> {
+	const sessionId = owningSessionId(session) ?? "";
+	return {
+		...hostCommandEnv,
+		...sessionShellEnv({ id: sessionId, file: session.getSessionFile() }),
+		// Membership tag for processes the call leaves running, scoped to this omp process
+		// (session-processes.ts).
+		[BASH_SESSION_ENV]: bashSessionTag(sessionId),
+	};
+}
+
+/**
  * Masks the host's values in the stream of one command; undefined when the host gave none to mask. The long lines of a
  * value and the way JSON writes it count too, as in what the node masks: a cut would hide them from it.
  */
-function hostStreamMask(): StreamMask | undefined {
+export function hostStreamMask(): StreamMask | undefined {
 	const { values, mask } = hostCommandValues;
 	if (values.length === 0) return undefined;
 	const lines = values.flatMap(value => (/[\r\n]/.test(value) ? value.split(/\r\n?|\n/) : []));
@@ -577,7 +594,9 @@ function hostStreamMask(): StreamMask | undefined {
 }
 
 /** `sanitize`, then the host's values masked; `sanitize` itself when the host gave none to mask. */
-function maskingHostValues(sanitize: ((text: string) => string) | undefined): ((text: string) => string) | undefined {
+export function maskingHostValues(
+	sanitize: ((text: string) => string) | undefined,
+): ((text: string) => string) | undefined {
 	const { values, mask } = hostCommandValues;
 	if (values.length === 0) return sanitize;
 	// What is masked already stays as it is, also when a value occurs in the mask itself.
@@ -1313,26 +1332,6 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 	}
 
 	/**
-	 * Session identity for a command ({@link sessionShellEnv}), read when its
-	 * tool call starts, so `/fork`, `/new`, and `/resume` take effect on the next
-	 * call while a call already under way keeps the session it began in.
-	 * `PI_TOOL_CALL_ID` is the id this call runs under: the agent's call in the
-	 * transcript, or the eval tool bridge's own id for a call made from an eval
-	 * cell.
-	 */
-	#sessionEnv(toolCallId: string): Record<string, string> {
-		const sessionId = owningSessionId(this.session) ?? "";
-		return {
-			...hostCommandEnv,
-			...sessionShellEnv({ id: sessionId, file: this.session.getSessionFile() }),
-			// Membership tag for processes the call leaves running, scoped to this omp process
-			// (session-processes.ts).
-			[BASH_SESSION_ENV]: bashSessionTag(sessionId),
-			PI_TOOL_CALL_ID: toolCallId,
-		};
-	}
-
-	/**
 	 * Where the session's persistent shell stands, read from a copy of it, for a shell process
 	 * (a service, a pty command) to start from: `env` holds what it exports (PATH included), as a
 	 * child of that shell would see in the host directory `cwd` (its direnv environment
@@ -1667,7 +1666,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		approvalTier: ToolTier;
 		/** Session the call started in; its shell, even if the session changes before the job runs. */
 		sessionId: string | undefined;
-		/** That session's identity for the command (see {@link BashTool.#sessionEnv}). */
+		/** That session's identity for the command (see {@link sessionCommandEnv}). */
 		sessionEnv: Record<string, string>;
 		/** The model's `i` intent on the call, for the job's widget author. */
 		intent?: string;
@@ -1999,7 +1998,9 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// change while the call waits must not move it into the new session's
 		// shell, nor hand it the new session's identity.
 		const sessionId = this.session.getSessionId?.() ?? undefined;
-		const sessionEnv = this.#sessionEnv(toolCallId);
+		// `PI_TOOL_CALL_ID` is the id this call runs under: the agent's call in the transcript, or the eval tool
+		// bridge's own id for a call made from an eval cell.
+		const sessionEnv = { ...sessionCommandEnv(this.session), PI_TOOL_CALL_ID: toolCallId };
 		// Commands run beside the batch's other commands and reads (the executor isolates overlapping runs on one
 		// shell session) but after its earlier writes (edits, writes, a `wait`). A pty takes over the terminal UI,
 		// so it follows every earlier call, an earlier `ask` or pty included.

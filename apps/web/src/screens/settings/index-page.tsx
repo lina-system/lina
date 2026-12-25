@@ -2,15 +2,16 @@ import { useContext } from "preact/hooks";
 import { SETTINGS_HISTORY } from "../../../../client/src/api/client";
 import { devicesOf, historyLine, rulesOf } from "../../../../client/src/model/settings";
 import { usageWords as U } from "../../../../client/src/usage-words";
-import { SEP, W } from "../../../../client/src/words";
+import { LOCALE, SEP, W } from "../../../../client/src/words";
 import { AlertIcon } from "../../ui/icons";
 import { PushCtx } from "../../ui/push-row";
 import { Group, pageHref, SettingRow } from "../settings-parts";
+import { languageName } from "./language";
 import { INDEX, PAGE_ICON, PAGES, type Page } from "./pages";
 import { ReadOnly, StaleNote } from "./parts";
 import { useQuotas, useSettings } from "./state";
 
-// The pages with controls of which a read-only device may use none. Notices are its own, and accounts and usage save nothing.
+// The pages with controls of which a read-only device may use none. Notices and the language are its own, and accounts and usage save nothing.
 const OWNER_ONLY: ReadonlySet<Page> = new Set<Page>(["agents", "connections", "devices", "history", "advanced"]);
 const WARNINGS_SHOWN = 3, NAMES_SHOWN = 3;
 const some = (names: readonly string[]) => [names.slice(0, NAMES_SHOWN).join(", "), names.length > NAMES_SHOWN && W.more(names.length - NAMES_SHOWN)].filter(Boolean).join(" ") || W.empty;
@@ -22,8 +23,9 @@ function useSummary(): Partial<Record<Page, string>> {
   const common: Partial<Record<Page, string>> = {
     alerts: push && push.state !== "loading" ? (push.state === "unknown" ? W.pushUnknown : `${W.pushRow} ${push.state === "on" ? W.switchOn : W.switchOff}`) : undefined,
     agents: agents && some(agents.map((a) => a.name)),
+    language: languageName,
     accounts: quotas.length || listRead === "ok" ? some(quotas.map(({ name }) => name)) : listRead === "pending" ? undefined : W.readFailed(),
-    usage: total && [`${U.today} ${total.today.toLocaleString("ko-KR")}`, `${U.month} ${total.month.toLocaleString("ko-KR")}`].join(SEP),
+    usage: total && [`${U.today} ${total.today.toLocaleString(LOCALE)}`, `${U.month} ${total.month.toLocaleString(LOCALE)}`].join(SEP),
     connections: connections && some(connections.map((c) => c.name)),
   };
   if (!edits.view) return common;

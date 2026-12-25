@@ -341,21 +341,30 @@ describe("an address of a removed model page", () => {
   });
 
   test.each([true, false])("Back never returns to one a session kept from before the page was removed (wide %s)", async (wide) => {
-    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models", "#/settings/usage"] } }));
+    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models", "#/settings/usage"] }, signIn: null }));
     setWide(wide);
-    window.history.replaceState({ i: 0 }, "", "/app/#/me");
-    window.history.pushState({ i: 1 }, "", "#/settings/models");
-    window.history.pushState({ i: 2 }, "", "#/settings/usage");
+    window.history.replaceState({ i: 0, signIn: null }, "", "/app/#/me");
+    window.history.pushState({ i: 1, signIn: null }, "", "#/settings/models");
+    window.history.pushState({ i: 2, signIn: null }, "", "#/settings/usage");
     const view = render(<App store={new Store(makeSrc())} />);
     await waitFor(() => expect(view.getByTestId("setting-page").dataset.page).toBe("usage"));
     await act(async () => { window.history.back(); });
     await settled(view);
   });
 
-  test("a session kept on one opens Settings", async () => {
-    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models"] } }));
+  test("a session from a version that named no sign-in opens the root", async () => {
+    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/usage"] } }));
     setWide(true);
-    window.history.replaceState({ i: 1 }, "", "/app/#/settings/models");
+    window.history.replaceState({ i: 1 }, "", "/app/#/settings/usage");
+    render(<App store={new Store(makeSrc())} />);
+    await waitFor(() => expect(window.location.hash).toBe("#/talk"));
+    expect(sessionStorage.getItem("lina-app:paths")).not.toContain("usage");
+  });
+
+  test("a session kept on one opens Settings", async () => {
+    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models"] }, signIn: null }));
+    setWide(true);
+    window.history.replaceState({ i: 1, signIn: null }, "", "/app/#/settings/models");
     await settled(render(<App store={new Store(makeSrc())} />));
   });
 });
@@ -439,20 +448,20 @@ describe("a change another window beat to the save", () => {
     await waitFor(() => expect(edits.held?.mine.map(({ path }) => path)).toEqual(["devices.nodes.b.off"]));
   });
 
-  test("a lost choice is not offered in place of a newer one made while the settings are read again", async () => {
-    const off = (value: true | null) => ({ devices: { nodes: { a: { off: value } } } }), at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node } } } }) as unknown as SettingsView;
+  test("a lost choice is not offered in place of a newer one made while the settings are read again, and one of another field still is", async () => {
+    const off = (value: true | null, id = "a") => ({ devices: { nodes: { [id]: { off: value } } } }), at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node, b: {} } } } }) as unknown as SettingsView;
     let view = at("r1", {}), saved = view;
     const gate = openGate(), write = vi.fn(async () => { saved = at(`r${write.mock.calls.length + 1}`, { off: true }); return { ok: true, status: 200, data: { revision: saved.revision } }; });
-    // The read after the first save fails, so the choice waiting behind it loses; the read that follows is slow.
+    // The read after the first save fails, so the choices waiting behind it lose; the read that follows is slow.
     const invalidate = vi.fn(async () => { if (invalidate.mock.calls.length === 1) return; await gate.promise; view = saved; });
     const edits = new SettingsEdits({ get: () => view, status: () => "ok", write, invalidate } as unknown as Store, { note: () => {} }, () => {});
-    edits.change("device:a:off", off(true)); edits.change("device:a:off", off(null));
+    edits.change("device:a:off", off(true)); edits.change("device:a:off", off(null)); edits.change("device:b:off", off(true, "b"));
     await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(2));
     edits.change("device:a:off", off(true));
     gate.open();
     await waitFor(() => expect(edits.busy).toBe(false));
     expect(write).toHaveBeenCalledTimes(2);
-    expect(edits.held).toBeNull();
+    expect(edits.held?.mine.map(({ path }) => path)).toEqual(["devices.nodes.b.off"]);
   });
 
   test("an older kept choice is not offered in place of a newer one made while its save runs", async () => {
@@ -561,6 +570,21 @@ test("a change cannot be undone while another is being saved", async () => {
   await waitFor(async () => expect((await button()).disabled).toBe(false));
 });
 
+test("an undo pressed twice is sent once, and is told as soon as it starts", async () => {
+  const gate = openGate(), write = vi.fn(async () => { await gate.promise; view = { ...view, revision: { ...view.revision, id: "r2" } }; return { ok: true, status: 200, data: { revision: view.revision } }; });
+  let view = { writable: true, revision: { id: "r1" }, settings: {} } as unknown as SettingsView;
+  const told: boolean[] = [];
+  const store = { get: () => view, status: () => "ok", write, invalidate: async () => {} } as unknown as Store;
+  const edits: SettingsEdits = new SettingsEdits(store, { note: () => {} }, () => { told.push(edits.busy); });
+  const first = edits.rollback();
+  expect(told).toEqual([true]);
+  const second = edits.rollback();
+  gate.open();
+  await Promise.all([first, second]);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(edits.busy).toBe(false);
+});
+
 test("a conflict another window settled while it was shown does not come back", async () => {
   const at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node } } } }) as unknown as SettingsView;
   let view = at("r1", {});
@@ -571,6 +595,16 @@ test("a conflict another window settled while it was shown does not come back", 
   view = at("r3", { cap: 3, off: true });
   expect(edits.held).toBeNull();
   view = at("r4", { cap: 3 });
+  expect(edits.held).toBeNull();
+});
+
+test("a change kept after a conflict is not offered to someone else who may sign in", async () => {
+  let view = { writable: true, revision: { id: "r1" }, settings: { devices: { nodes: { a: {} } } } } as unknown as SettingsView;
+  const store = { get: () => view, status: () => "ok", write: async () => ({ ok: false, status: 412, detail: null }), invalidate: async () => { view = { ...view, revision: { ...view.revision, id: "r2" } }; } } as unknown as Store;
+  const edits = new SettingsEdits(store, { note: () => {} }, () => {});
+  edits.change("device:a:off", { devices: { nodes: { a: { off: true } } } });
+  await waitFor(() => expect(edits.held?.mine).toHaveLength(1));
+  edits.forget();
   expect(edits.held).toBeNull();
 });
 
@@ -1061,6 +1095,11 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     vi.spyOn(Date, "now").mockImplementation(() => now() + 3 * HOUR * 1000);
     act(() => view.store.notify());
     expect(read(view)).toEqual([["Claude", unknown, null]]);
+    // The core's tag leaves its time out, so the answer to a later read can be that nothing changed.
+    vi.spyOn(view.store.source, "read").mockResolvedValue({ kind: "unchanged", at: Math.floor(Date.now() / 1000) });
+    await act(() => view.store.invalidate([["quota"]]));
+    expect(view.store.source.read).toHaveBeenCalledWith("quota", undefined);
+    expect(read(view)).toEqual([["Claude", unknown, null]]);
   });
 
   test("a service is out while every model of it is, whatever its accounts read, and only by a good read", async () => {
@@ -1243,7 +1282,7 @@ test("on a phone an offline device says so before its settings", async () => {
 test("a read-only device sees a lock on each page it can change nothing on, and cannot start a sign-in or add a node", async () => {
   const view = await open("#/settings", makeSrc("readonly"));
   await view.findByTestId("read-only");
-  const locked = ["alerts", "agents", "accounts", "usage", "connections", "devices", "history", "advanced"].filter((page) => view.getByTestId(`index-${page}`).classList.contains("is-read-only"));
+  const locked = ["alerts", "agents", "language", "accounts", "usage", "connections", "devices", "history", "advanced"].filter((page) => view.getByTestId(`index-${page}`).classList.contains("is-read-only"));
   expect(locked).toEqual(["agents", "connections", "devices", "history", "advanced"]);
   view.unmount();
   const connections = await open("#/settings/connections", makeSrc("readonly"));

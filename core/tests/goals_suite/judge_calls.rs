@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use lina_core::application::inner_layer::StoredInner;
 use lina_core::goals::spend::{
     self, Call as SpendCall, Caps, Charge, JudgmentGate, JudgmentPrices, Manifest, Outcome,
     Proposal, Receipt, judgment_service, reconcile_judgment,
@@ -9,7 +10,7 @@ use lina_core::goals::spend::{
 use lina_core::goals::{self, GoalId, TodoId};
 use lina_core::judge::{Asker, By, Case, Fallback, Judge, Model, Point};
 use lina_core::store::AgentId;
-use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
+use lina_core::talk::bond_guard::BondReplyBoundary;
 use lina_core::talk::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
 use lina_core::world::context::system_clock;
 use serde_json::{Value, json};
@@ -149,7 +150,7 @@ async fn a_reply_no_judge_checked_in_time_is_held_back_not_sent_on_the_default()
     let guard = BondReplyBoundary::new(
         store(&db, 2).await,
         Arc::new(gateway),
-        Arc::new(EmptyInner),
+        Arc::new(StoredInner(store(&db, 2).await)),
         system_clock(),
     );
     let turn = TurnContext {
@@ -159,7 +160,6 @@ async fn a_reply_no_judge_checked_in_time_is_held_back_not_sent_on_the_default()
         message: "How was the walk?".into(),
         routine: false,
         owner_talk: true,
-        eligible_social: true,
         checked: true,
         held_lines: Vec::new(),
         attempt: 0,

@@ -250,6 +250,11 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     expect(v2.getByTestId("freshness-line").textContent).toBe("");
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(v2.getByTestId("freshness-line").textContent).toBe("갱신 지연");
+    expect(v2.getByTestId("connection-banner").textContent).toContain("실시간 연결을 다시 잇는 중");
+    expect(v2.getAllByTestId("todo-row").length).toBeGreaterThan(0);
+    sLive.setStreamDown(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_SETTLE_MS * 4); });
+    expect(v2.queryByTestId("connection-banner")).toBeNull();
   });
 
   test("tab-root heads and install-label placement across narrow and wide viewports", async () => {

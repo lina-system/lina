@@ -16,7 +16,7 @@ The app version is `package.json`'s `version`, the same as the Rust workspace's 
 
 ## Work-only install
 
-`npm run build:work` (`VITE_LINA_MODE=work`) writes a goals / to-do app into `dist-work/`. It keeps the to-do view (`#/todos`) with an item's and a goal's detail beside it, comments, quick-add and owner-done. It has no 대화, 설정, report or Desk screens and no talk SSE. The PWA name is `LINA 작업`. Serve `dist-work` under `/app/` in place of `dist`. Rollback is serving the previous build again. `npm run build` with no flag is the full app, identical to today. `npm run preview:work` serves `dist-work/` under `/app/`. After a work-only build, `LINA_WORK_ONLY=1 npx playwright test -c web/playwright.config.ts web/tests/work-only.spec.ts` checks that talk, settings and the Desk are gone; the default `npm run capture` still serves `dist/` and skips that file.
+`npm run build:work` (`VITE_LINA_MODE=work`) writes a goals / to-do app into `dist-work/`. It keeps the to-do view (`#/todos`) with an item's and a goal's detail beside it, comments, quick-add and owner-done. It has no 대화, 설정, report or Desk screens and no talk SSE. The build names the page and the installed PWA `LINA 작업`; once the app runs, the page title follows its language (`LINA Work` in English). Serve `dist-work` under `/app/` in place of `dist`. Rollback is serving the previous build again. `npm run build` with no flag is the full app, identical to today. `npm run preview:work` serves `dist-work/` under `/app/`. After a work-only build, `LINA_WORK_ONLY=1 npx playwright test -c web/playwright.config.ts web/tests/work-only.spec.ts` checks that talk, settings and the Desk are gone; the default `npm run capture` still serves `dist/` and skips that file.
 
 ## Glasses client
 

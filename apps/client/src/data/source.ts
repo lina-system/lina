@@ -1,4 +1,4 @@
-import type { CallDecision, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, OutgoingBadge, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SeenRequest, SeenResult, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
+import type { CallDecision, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, OutgoingBadge, Paired, PairingRemoved, PairingStarted, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SeenRequest, SeenResult, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 import type { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
@@ -19,6 +19,11 @@ export type ReadResult<T> =
   | { readonly kind: "failed"; readonly offline: boolean; readonly at: number; readonly denied?: boolean; readonly retryable?: true; readonly gone?: true };
 
 export type WriteResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly status: number; readonly detail: string | null; readonly code?: string | null };
+
+/** What a new device checks, in order. A failed pairing names the first that did not hold. */
+export const PAIR_CHECKS = ["address", "core", "code"] as const;
+export type PairCheck = (typeof PAIR_CHECKS)[number];
+export type PairResult = { readonly ok: true; readonly data: Paired } | { readonly ok: false; readonly check: PairCheck };
 
 export type TalkResult<E = AgentTalkEvent> = { readonly ok: true; readonly events: AsyncIterable<E> } | { readonly ok: false; readonly status: number; readonly code: string | null; readonly message?: string | null };
 
@@ -91,6 +96,9 @@ export interface Source {
   inviteNode(name: string): Promise<WriteResult<NodeInvite>>;
   updateNode(name: string, change: NodeUpdate): Promise<WriteResult<NodeDetails>>;
   removeNode(name: string, renew: boolean): Promise<WriteResult<NodeChange>>;
+  startPairing(name: string): Promise<WriteResult<PairingStarted>>;
+  removePairing(id: string): Promise<WriteResult<PairingRemoved>>;
+  pair(code: string): Promise<PairResult>;
   reportImage(id: string, position: number, shownVersion: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   readonly deskVersions?: import("./desk-versions").VersionSource;

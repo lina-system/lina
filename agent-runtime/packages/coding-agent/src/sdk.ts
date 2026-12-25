@@ -517,6 +517,7 @@ function applyMCPEnvironment(result: { exaApiKeys: string[] }): void {
 // Types
 export interface CreateAgentSessionOptions {
 	onCommandStarted?: ToolSession["onCommandStarted"];
+	deliverBackground?: ToolSession["deliverBackground"];
 	/** Working directory for project-local discovery. Default: getProjectDir() */
 	cwd?: string;
 	/** Additional workspace directories beyond cwd (multi-root), absolute or cwd-relative. */
@@ -2226,7 +2227,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// entries capture it at fetch time and are dropped at injection if a newer
 		// mutation (any tool) bumped it in the meantime.
 		const fileMutationVersions = new Map<string, number>();
-		const disposeCallbacks = new Set<() => void>();
+		const disposeCallbacks = new Set<() => void | Promise<void>>();
 		const activeToolNames = new Set<string>();
 		const toolRegistry = new Map<string, Tool & Pick<ToolDefinition, "defaultInactive">>();
 		const setActiveToolNames = (names: Iterable<string>): void => {
@@ -2237,6 +2238,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		};
 		const toolSession: ToolSession = {
 			onCommandStarted: options.onCommandStarted,
+			deliverBackground: options.deliverBackground,
 			get cwd() {
 				return sessionManager.getCwd();
 			},
@@ -5157,7 +5159,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					unsubscribeMcpNotifications?.();
 					unregisterMcpPostmortem?.();
 					try {
-						for (const callback of disposeCallbacks) callback();
+						for (const callback of disposeCallbacks) await callback();
 					} finally {
 						disposeCallbacks.clear();
 					}

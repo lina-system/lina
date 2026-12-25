@@ -172,6 +172,16 @@ test("compaction is the engine's only when open says so", () => {
 	);
 });
 
+test("the kernel limits are read whole, and none is no kernel", () => {
+	const code_kernel = { memory_mib: 1024, cpu_seconds: 600, detach_ms: 50 };
+	expect((parseCoreFrame(open({ code_kernel })) as OpenFrame).code_kernel).toEqual(code_kernel);
+	expect((parseCoreFrame(open()) as OpenFrame).code_kernel).toBeUndefined();
+	for (const bad of [true, {}, { ...code_kernel, memory_mib: 0 }, { ...code_kernel, cpu_seconds: 1.5 }, { ...code_kernel, detach_ms: "50" }])
+		expect(() => parseCoreFrame(open({ code_kernel: bad }))).toThrow(
+			expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"code_kernel"') }),
+		);
+});
+
 test("the tool limit is read in whole seconds, and none is 0", () => {
 	expect((parseCoreFrame(open({ tool_limit: 60 })) as OpenFrame).tool_limit).toBe(60);
 	expect((parseCoreFrame(open()) as OpenFrame).tool_limit).toBe(0);

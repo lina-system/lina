@@ -9,7 +9,7 @@ test("page headers follow the content column and share a surface", async ({ page
     await page.setViewportSize({ width, height: 844 });
     let surface: string | undefined;
     for (const [route, content] of [
-      ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".me-controls"],
+      ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".person-face"],
       ["settings", ".settings-groups"], ["settings/agents", ".settings-page .rows"],
       ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"], ["scenarios/one", ".scenario-detail .empty"],
       ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-title"],
@@ -25,9 +25,9 @@ test("page headers follow the content column and share a surface", async ({ page
       const conversation = route.startsWith("talk/") || route.startsWith("threads/");
       const title = (await header.locator(conversation ? ".talk-head, .thread-title" : "[data-testid=screen-title]").boundingBox())!;
       // The wide Feed header spans the page instead of its reading column.
-      // Beside the settings menu the title starts 20px into the page's own header.
+      // Me's title stands at the wide pane's edge. Beside the settings menu the title starts 20px into the page's own header.
       const side = page.locator(".settings-side"), menu = await side.count() ? await side.boundingBox() : null;
-      const edge = route === "feed" && width >= 900 ? (await page.locator(".list-pane").boundingBox())!.x + 16 : menu ? menu.x + menu.width + 20 : (await body.boundingBox())!.x;
+      const edge = route === "feed" && width >= 900 ? (await page.locator(".list-pane").boundingBox())!.x + 16 : menu ? menu.x + menu.width + 20 : route === "me" && width >= 900 ? (await header.boundingBox())!.x + 20 : (await body.boundingBox())!.x;
       const back = await header.evaluate(el => el.querySelector(".chat-back")?.getBoundingClientRect().toJSON());
       if (conversation) {
         expect.soft(back?.x + back?.width, `${width} ${route}`).toBeLessThanOrEqual(title.x);
@@ -488,11 +488,11 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   await gap(".goal-agent", ".goal-branch", 4);
   await gotoSynthetic(page, "#/me");
   await gap(".navbar", ".person-face", 12);
-  await gap(".person-face", ".me-controls > .person-face + *", 0);
-  await gap(".person-face", ".me-controls .underline-tabs", 12);
-  await gap(".me-controls", ".settings-group", 12);
+  await gap(".person-face", ".me-screen .settings-head", 16);
+  await gap(".me-screen .settings-head", ".me-screen .rows", 8);
+  await gap(".me-column", ".me-column + .me-column", 16);
   await gotoSynthetic(page, "#/me?page=profile");
-  await gap(".phone-page .navbar", ".profile-top", 12);
+  await gap(".phone-page .navbar", ".profile-rows", 12);
   await gotoSynthetic(page, "#/talk/ag-1/automations");
   await gap(".phone-page .navbar", ".agent-work > :first-child", 16);
   await gotoSynthetic(page, "#/desk");
@@ -702,7 +702,34 @@ for (const width of [390, 768, 1024, 1440]) {
   });
 }
 
-test("a notification setting that failed says why in red and keeps its name and switch in place", async ({ page }) => {
+for (const place of ["me-quick", "profile-menu"]) test(`a refused notification setting is announced also after the focus moved on in ${place}`, async ({ page }) => {
+  let refuse!: () => void;
+  const held = new Promise<void>((resolve) => { refuse = resolve; });
+  await serveCore(page, { routes: [...LIST_ROUTES, ["settings"]], onApi: async (route, url) => {
+    if (url.pathname !== "/api/lina/settings" || route.request().method() !== "PATCH") return false;
+    await held;
+    await route.fulfill({ status: 422, json: { error: { code: "invalid", message: "refused" } } });
+    return true;
+  } });
+  await withToken(page, "token", "/app/#/me");
+  if (place === "profile-menu") await page.getByTestId("person").click();
+  const at = page.getByTestId(place), toggle = at.getByTestId("notification-switch"), next = place === "me-quick" ? page.getByTestId("person") : at.getByTestId("bell");
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  const sent = page.waitForRequest((request) => request.method() === "PATCH");
+  await toggle.click();
+  await sent;
+  await next.focus();
+  await expect(at.getByRole("alert")).toHaveCount(0);
+  refuse();
+  await expect(at.getByRole("alert")).toHaveText("refused");
+  await expect(next).toBeFocused();
+  await toggle.focus();
+  await next.focus();
+  await expect(at.getByRole("alert")).toHaveCount(0);
+  await expect(at.getByText("refused")).toBeVisible();
+});
+
+for (const place of ["me-quick", "profile-menu"]) test(`a notification setting that failed says why in red and keeps its name and switch in place in ${place}`, async ({ page }) => {
   const refusal = "This setting can only be changed from a registered device, so nothing was saved. Check this device in the list of devices. " + "reference".repeat(12);
   let unreadable = false;
   await serveCore(page, { routes: [...LIST_ROUTES, ["settings"]], onApi: async (route, url) => {
@@ -713,38 +740,51 @@ test("a notification setting that failed says why in red and keeps its name and 
     return true;
   } });
   await withToken(page, "token", "/app/#/me");
-  const menu = page.getByTestId("profile-menu"), toggle = page.getByTestId("notification-switch");
-  const places = () => toggle.evaluate((row) => [...row.querySelectorAll("span")].map((part) => { const box = part.getBoundingClientRect(), at = row.getBoundingClientRect(); return [box.x - at.x, box.y - at.y, box.width, box.height].map(Math.round); }));
+  const at = page.getByTestId(place), toggle = at.getByTestId("notification-switch"), why = at.locator(".profile-reason");
+  const open = async () => { if (place === "profile-menu") await page.getByTestId("person").click(); };
+  // The name's box fills what the row leaves free, so its text is measured.
+  const places = () => toggle.evaluate((row) => [...row.querySelectorAll("span")].map((part) => { const text = document.createRange(); text.selectNodeContents(part); const box = (part.matches(".switch") ? part : text).getBoundingClientRect(), at = row.getBoundingClientRect(); return [box.x - at.x, box.y - at.y, box.width, box.height].map(Math.round); }));
+  const knobAt = () => toggle.locator(".switch").evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations({ subtree: true }).map((move) => move.finished));
+    return new DOMMatrix(getComputedStyle(el, "::after").transform).m41;
+  });
   const reasonIsRed = async (text: string) => {
-    const reason = menu.getByText(text);
+    const reason = why.getByText(text);
     await expect(reason).toBeVisible();
     expect(await reason.evaluate((el) => { const red = el.parentElement!.appendChild(document.createElement("i")); red.style.color = "var(--red-text)"; const same = getComputedStyle(red).color === getComputedStyle(el).color; red.remove(); return same; })).toBe(true);
     expect(await drawnContrast(reason, { bare: true })).toBeGreaterThanOrEqual(4.5);
-    expect(await findClippedText(menu)).toEqual([]);
-    expect(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await findClippedText(at)).toEqual([]);
+    expect(await at.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   };
-  await page.getByTestId("person").click();
+  await open();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
-  const before = await places();
+  const before = await places(), onAt = await knobAt();
+  expect(onAt).toBeGreaterThan(0);
   await toggle.click();
   await reasonIsRed(refusal);
   // Announced where it was pressed, and no longer once the focus is elsewhere.
-  await expect(menu.getByRole("alert")).toHaveText(refusal);
-  await page.getByTestId("bell").focus();
-  await expect(menu.getByRole("alert")).toHaveCount(0);
+  await expect(at.getByRole("alert")).toHaveText(refusal);
+  await (place === "me-quick" ? page.getByTestId("person") : at.getByTestId("bell")).focus();
+  await expect(at.getByRole("alert")).toHaveCount(0);
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   expect(await places()).toEqual(before);
 
   unreadable = true;
   await page.goto("/app/#/me");
   await page.reload();
-  await page.getByTestId("person").click();
+  await open();
   await reasonIsRed("읽기 실패");
   await expect(toggle).toBeDisabled();
-  await expect(menu.getByRole("switch")).toHaveCount(0);
-  expect((await places()).map(([x, , width]) => [x, width])).toEqual(before.map(([x, , width]) => [x, width]));
+  await expect(at.getByRole("switch")).toHaveCount(0);
+  const unread = await places();
+  expect(unread.map(([x, , width]) => [x, width])).toEqual(before.map(([x, , width]) => [x, width]));
+  // The knob of an unread setting stands in the middle, neither on nor off.
+  expect(await knobAt()).toBe(onAt / 2);
+  // Without a word for its state, the name stands level with the switch.
+  const [name, knob] = unread.map(([, y, , height]) => y + height / 2);
+  expect(Math.abs(name - knob)).toBeLessThanOrEqual(1);
   unreadable = false;
-  await menu.getByRole("button", { name: "다시 시도" }).click();
+  await at.getByRole("button", { name: "다시 시도" }).click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await expect(toggle).toBeFocused();
 });

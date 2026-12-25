@@ -2,6 +2,7 @@ import { waitForEvenAppBridge } from "@evenrealities/even_hub_sdk";
 import { HttpSource } from "../../client/src/data/http-source";
 import { chooseSource } from "../../web/src/data/select";
 import { readToken, writeToken } from "../../client/src/data/token";
+import { LANGUAGE } from "../../client/src/language";
 import { W } from "../../client/src/words";
 import { coreSource } from "./core";
 import { Lens } from "./lens";
@@ -29,6 +30,7 @@ function tokenForm(root: HTMLElement): void {
   root.replaceChildren(form);
 }
 
+document.documentElement.lang = LANGUAGE;
 const root = document.getElementById("app");
 if (!root) throw new Error("missing #app");
 const bridge = await waitForEvenAppBridge();

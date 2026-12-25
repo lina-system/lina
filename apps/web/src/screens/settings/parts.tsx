@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { clock } from "../../../../client/src/time";
-import { CODE_WORD, W } from "../../../../client/src/words";
+import { CODE_WORD, LOCALE, W } from "../../../../client/src/words";
 import { AlertIcon, CloseIcon, CopyIcon, ErrorIcon, LockIcon } from "../../ui/icons";
 import { Link } from "../../ui/parts";
 import { HeaderEnd } from "./shell";
@@ -11,10 +11,10 @@ export const Columns = ({ main, aside, slim = false }: { main: ComponentChildren
   <div class={`settings-columns${slim ? " is-slim" : ""}${aside ? "" : " is-single"}`}><div class="settings-column">{main}</div><div class="settings-column">{aside}</div></div>
 );
 
-export function Stats({ rows, testid }: { rows: readonly { name: string; value: number; unit: string; note?: string }[]; testid: string }) {
+export function Stats({ rows, testid }: { rows: readonly { name: string; value: number; unit: (count: number) => string; note?: string }[]; testid: string }) {
   return (
     <dl class="settings-stats" data-testid={testid}>
-      {rows.map(({ name, value, unit, note }) => <div key={name}><dt>{name}</dt><dd><strong>{value.toLocaleString("ko-KR")}</strong> {unit}{note ? <span class="sub">{note}</span> : null}</dd></div>)}
+      {rows.map(({ name, value, unit, note }) => <div key={name}><dt>{name}</dt><dd><strong>{value.toLocaleString(LOCALE)}</strong> {unit(value)}{note ? <span class="sub">{note}</span> : null}</dd></div>)}
     </dl>
   );
 }
