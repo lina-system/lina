@@ -4251,20 +4251,23 @@ async fn words_that_hold_the_item_only_inside_another_word_are_no_ground() {
 struct Planned {
     _db: Database,
     s: Store,
+    m: Magpie,
     core: String,
     goal: GoalId,
     task: TaskId,
 }
 impl Planned {
-    async fn start(name: &str, replies: Vec<(&'static str, Reply)>) -> Self {
+    /// With `driver` the goal driver queues the tasks and wakes the session.
+    async fn start(name: &str, replies: Vec<(&'static str, Reply)>, driver: bool) -> Self {
         let (db, s) = store(name).await;
         let v = vault(&[("mail", &[("password", MAIL_PW)])]).await;
         let (goal, _, sign_in, _) = mail_and_plain(&s, "Order chairs").await;
         let m = Magpie::keyed(session, replies);
-        let core = serve_core(name, &db, &m, Some(v), false).await;
+        let core = serve_core(name, &db, &m, Some(v), driver).await;
         Self {
             _db: db,
             s,
+            m,
             core,
             goal,
             task: sign_in,
@@ -4276,6 +4279,23 @@ impl Planned {
         let r = authed_req(Method::POST, url, Some(&json!({"parts": parts}))).await;
         let body = r.text().await.unwrap();
         assert!(body.contains("event: run.completed"), "{body}");
+    }
+    /// The agent asks on a card with `choices` whether to use the item, the person picks `answer`, and what they said
+    /// before and on the card is recorded as their decisions on the goal. Returns the card.
+    async fn answers(&self, before: &str, answer: &str) -> Uuid {
+        self.says("agents/alpha", json!([{"type": "text", "text": before}]))
+            .await;
+        let card = todo_by_what(&self.s, ASKED_MAIL).await;
+        let url = format!("{}/api/lina/goals/items/{card}/answer", self.core);
+        let r = authed_req(Method::POST, url, Some(&json!({"option": answer}))).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let q = "SELECT message_id FROM talk.messages WHERE speaker = 'owner' ORDER BY message_id";
+        let said = scoped(&self.s, async |tx| Ok(tx.query(q, &[]).await?)).await;
+        assert_eq!(said.len(), 2);
+        for message in said {
+            decided_on(&self.s, self.goal, "The person decided.", message.get(0)).await;
+        }
+        card
     }
     /// Whether the task may run, and why.
     async fn verdict(&self) -> (bool, Value) {
@@ -4303,7 +4323,7 @@ async fn an_item_named_only_in_an_attached_file_is_no_ground_and_one_the_person_
         .into_iter()
         .flatten()
         .collect();
-    let p = Planned::start("grounds_file", replies).await;
+    let p = Planned::start("grounds_file", replies, false).await;
     let file = json!({"type": "file", "name": "list.txt", "media_type": "text/plain",
         "data": STANDARD.encode("Sign in with the mail account.\nTwo green chairs.\n")});
     let to = format!("goals/items/{}", p.goal.0);
@@ -4325,7 +4345,7 @@ async fn an_item_named_only_in_a_fetched_page_is_no_ground() {
     );
     let page = axum::Router::new().route("/list.txt", axum::routing::get(async || PAGE));
     tokio::spawn(async move { axum::serve(l, page).await.unwrap() });
-    let p = Planned::start("grounds_page", decides(&said).into()).await;
+    let p = Planned::start("grounds_page", decides(&said).into(), false).await;
     let to = format!("goals/items/{}", p.goal.0);
     p.says(&to, json!([{"type": "text", "text": said}])).await;
     let q =
@@ -4335,55 +4355,75 @@ async fn an_item_named_only_in_a_fetched_page_is_no_ground() {
     assert_eq!(p.verdict().await, (false, json!(secrets::NO_WORDS)));
 }
 
+const ASKED_MAIL: &str = "May I sign in with the mail account?";
+/// The turn in which the agent opens the card, and its turn after the answer.
+fn asks_for_mail() -> Vec<(&'static str, Reply)> {
+    let ask = json!({"question": ASKED_MAIL, "choices": ["Use mail", "Do not use mail", "Yes"], "recommend": "Do not use mail", "reason": "The shop asks for it."});
+    vec![
+        ("app", next_call("clarify", ask)),
+        ("app", text("I asked.")),
+        ("app", text("Noted.")),
+    ]
+}
+
 #[tokio::test]
-async fn an_item_named_in_a_cards_question_is_a_ground_only_after_the_persons_yes() {
-    const ASKED: &str = "May I sign in with the mail account?";
+async fn an_answer_on_a_card_allows_the_item_only_when_the_answer_itself_names_it() {
     const PLAIN: &str = "Order two chairs.";
     const NAMED: &str = "Order two chairs with the mail account.";
     let no_yes = (false, json!(secrets::NO_YES));
-    for (name, first, answer, reopen, want) in [
-        ("grounds_card_no", PLAIN, "No", false, no_yes.clone()),
+    for (name, before, answer, reopen, want) in [
         (
-            "grounds_card_yes",
+            "grounds_card_use",
             PLAIN,
-            "Yes",
+            "Use mail",
             false,
             (true, json!(secrets::ALLOWED)),
         ),
-        // The words before the question no longer allow it, also when the person takes the answer back.
-        ("grounds_card_other", NAMED, "Later", false, no_yes.clone()),
-        ("grounds_card_reopened", NAMED, "No", true, no_yes),
+        (
+            "grounds_card_not",
+            NAMED,
+            "Do not use mail",
+            false,
+            (false, json!(secrets::REFUSED)),
+        ),
+        ("grounds_card_yes", NAMED, "Yes", false, no_yes.clone()),
+        // An answer taken back leaves the question open, so what was said before it does not count again.
+        (
+            "grounds_card_reopened",
+            NAMED,
+            "Do not use mail",
+            true,
+            no_yes,
+        ),
     ] {
-        let ask = json!({"question": ASKED, "choices": ["Yes", "No", "Later"], "recommend": "No", "reason": "The shop asks for it."});
-        let replies = vec![
-            ("app", next_call("clarify", ask)),
-            ("app", text("I asked.")),
-            ("app", text("Noted.")),
-        ];
-        let p = Planned::start(name, replies).await;
-        p.says("agents/alpha", json!([{"type": "text", "text": first}]))
-            .await;
-        let card = todo_by_what(&p.s, ASKED).await;
-        let url = format!("{}/api/lina/goals/items/{card}", p.core);
-        let r = authed_req(
-            Method::POST,
-            format!("{url}/answer"),
-            Some(&json!({"option": answer})),
-        )
-        .await;
-        assert_eq!(r.status(), StatusCode::OK);
-        let q = "SELECT message_id FROM talk.messages WHERE speaker = 'owner' ORDER BY message_id";
-        let said = scoped(&p.s, async |tx| Ok(tx.query(q, &[]).await?)).await;
-        assert_eq!(said.len(), 2);
-        for message in said {
-            decided_on(&p.s, p.goal, "The person decided.", message.get(0)).await;
-        }
+        let p = Planned::start(name, asks_for_mail(), false).await;
+        let card = p.answers(before, answer).await;
         if reopen {
-            let r = authed_req(Method::POST, format!("{url}/reopen"), None).await;
+            let url = format!("{}/api/lina/goals/items/{card}/reopen", p.core);
+            let r = authed_req(Method::POST, url, None).await;
             assert_eq!(r.status(), StatusCode::OK);
         }
         assert_eq!(p.verdict().await, want, "{name}");
     }
+}
+
+#[tokio::test]
+async fn a_bare_yes_on_a_card_wakes_the_goal_once_with_what_to_ask_instead() {
+    let mut replies = asks_for_mail();
+    replies.extend([
+        ("goal", text("I need the person's word.")),
+        ("goal", text("I ask again with the item's name.")),
+    ]);
+    let p = Planned::start("grounds_card_wake", replies, true).await;
+    // The first wake is for the task that no words allow yet.
+    wait_goal(&p.m, 1).await;
+    p.answers("Order two chairs.", "Yes").await;
+    wait_goal(&p.m, 2).await;
+    let woken = asked(&p.m, "goal").pop().unwrap().body.to_string();
+    assert!(woken.contains(secrets::NO_YES), "{woken}");
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(asked(&p.m, "goal").len(), 2, "woken once for the answer");
+    assert_eq!(runs(&p.s, p.task).await, 0);
 }
 
 #[tokio::test]
