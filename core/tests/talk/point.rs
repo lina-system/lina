@@ -371,7 +371,8 @@ async fn a_report_over_the_phone_read_is_refused_unsaved_until_its_detail_is_fol
         )
     };
     let (shown, detail) = ("가".repeat(8_000), "나".repeat(4_000));
-    let folded = format!("{shown}\n\n```lina:fold 부록\n{detail}\n```");
+    // The fold title is always shown, so the open text leaves room for 부록.
+    let folded = format!("{}\n\n```lina:fold 부록\n{detail}\n```", "가".repeat(7_998));
     let (model, core) = run(
         &db,
         vec![
@@ -396,6 +397,33 @@ async fn a_report_over_the_phone_read_is_refused_unsaved_until_its_detail_is_fol
     assert_eq!(reports.len(), 1);
     let path = format!("/reports/{}", vs(&reports[0], "id"));
     assert_eq!(get_json(&core, &path).await["body"], folded);
+}
+
+#[tokio::test]
+async fn a_report_is_refused_when_only_the_fold_title_is_over_the_limit() {
+    let db = alpha_db("report_fold_title");
+    let make = |id: &str, body: String| {
+        call1(
+            id,
+            "report",
+            json!({"title":"Plan", "summary":"Steps", "line":"Read it.", "body":body}),
+        )
+    };
+    let title = "가".repeat(8_001);
+    let body = format!("```lina:fold {title}\n나\n```");
+    let (model, core) = run(
+        &db,
+        vec![make("long_title", body), says("Saved.")],
+    );
+    say_ok(&core, "Write the plan.").await;
+    let refused = res_in(&model.requests(), "long_title");
+    let refused = refused["error"].as_str().unwrap();
+    assert!(
+        refused.contains("8001") && refused.contains("lina:fold"),
+        "{refused}"
+    );
+    let listed = get_json(&core, "/reports").await;
+    assert_eq!(listed["reports"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]

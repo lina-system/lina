@@ -39,7 +39,8 @@ static BLOCKS: LazyLock<Blocks> = LazyLock::new(|| {
     }
 });
 
-/// The characters of the markdown outside every fold the app draws, without the lines of fences and the marks of quotes.
+/// The characters of the markdown outside every fold the app draws, with the titles of folds and callouts, without the
+/// other text of fence lines and the marks of quotes.
 /// `toolbox/skills/report-document/scripts/check.mjs` counts the same way, held to it by `length-cases.json`.
 pub(super) fn visible(body: &str) -> usize {
     let body = body.replace("\r\n", "\n").replace('\r', "\n");
@@ -60,8 +61,10 @@ fn count(mut src: Vec<&str>, depth: usize) -> usize {
             let (end, after) = close.unwrap_or((src.len(), ""));
             let inner = &src[at + 1..end];
             sum += match kind(info, inner) {
-                Kind::Fold => 0,
-                Kind::Callout if depth < DEEPEST => count(inner.to_vec(), depth + 1),
+                Kind::Fold => title(info, false),
+                Kind::Callout if depth < DEEPEST => {
+                    title(info, true) + count(inner.to_vec(), depth + 1)
+                }
                 Kind::Callout | Kind::Text => inner.iter().map(|line| chars(line)).sum(),
             };
             at = end + 1;
@@ -138,9 +141,7 @@ fn kind(info: &str, body: &[&str]) -> Kind {
     match name {
         Some("lina:fold") if first.is_some() => Kind::Fold,
         Some("lina:callout") => {
-            let known = first.is_some_and(|word| {
-                ["note", "decision", "warning"].contains(&word.to_lowercase().as_str())
-            });
+            let known = first.is_some_and(names_callout);
             let unknown = first
                 .is_some_and(|word| !known && word.bytes().all(|byte| byte.is_ascii_lowercase()));
             let title = if known { words.next() } else { first };
@@ -153,6 +154,24 @@ fn kind(info: &str, body: &[&str]) -> Kind {
         }
         _ => Kind::Text,
     }
+}
+
+/// The characters of the title the app draws from a fence line: the words after the block's name, and after the kind
+/// of a callout when it names one.
+fn title(info: &str, callout: bool) -> usize {
+    let mut words = info
+        .split(space)
+        .filter(|word| !word.is_empty())
+        .skip(1)
+        .peekable();
+    if callout {
+        words.next_if(|word| names_callout(word));
+    }
+    words.collect::<Vec<_>>().join(" ").chars().count()
+}
+
+fn names_callout(word: &str) -> bool {
+    ["note", "decision", "warning"].contains(&word.to_lowercase().as_str())
 }
 
 /// White space as JavaScript has it.
