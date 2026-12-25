@@ -2572,6 +2572,45 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn no_hook_of_the_persons_settings_starts_when_the_node_clones_updates_or_pushes() {
+        let test = "no_hook_of_the_persons_settings_starts_when_the_node_clones_updates_or_pushes";
+        let settings: String = [
+            "commit-msg", "post-checkout", "post-commit", "post-index-change", "post-merge", "pre-commit",
+            "pre-merge-commit", "pre-push", "prepare-commit-msg", "reference-transaction",
+        ]
+        .map(|event| format!("[hook \"any {event}\"]\n\tcommand = DIR/hook {event}\n\tevent = {event}\n"))
+        .concat();
+        let Some(dir) = with_git_settings(test, &settings) else { return };
+        // The git at origin is no call of the node. An update lets nothing write beside the work folder but in the log.
+        let hook = "#!/bin/sh\ncase \"$PWD\" in DIR/origin*) exit 0;; esac\n{ echo \"hook $1\" >> 'DIR/ran'; } 2>/dev/null || echo \"hook $1\" >&2\n";
+        script(&dir, "hook", &hook.replace("DIR", dir.to_str().unwrap()));
+        let (folder, given, origin) = behind(&dir).await;
+        let started = || -> Vec<String> {
+            let all = [dir.join("ran"), folder.root.join(LOG)].map(|at| fs::read_to_string(at).unwrap_or_default());
+            all.iter().flat_map(|text| text.lines()).filter(|line| line.starts_with("hook ")).map(str::to_owned).collect()
+        };
+        assert_eq!(started(), [""; 0], "the clone");
+        let (continued, checkout) = folder.checkout(&given, None).await.unwrap();
+        assert!(continued && folder.work.join("x.txt").exists(), "set-up: the folder was not updated");
+        assert_eq!(started(), [""; 0], "the update");
+        let checkout = checkout.unwrap();
+        checkout.refresh_index(&Dir::open(&folder.work, "").unwrap(), &folder.log).await.unwrap();
+        assert_eq!(started(), [""; 0], "the new index");
+
+        git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "three"]);
+        for secrets in [&[handed("API", b"made-up-value")][..], &[]] {
+            assert!(checkout.push(&folder.log, secrets, async |_: &str| true).await.is_none());
+            let head = git_at(&folder.work, &["rev-parse", "HEAD"]);
+            assert_eq!(git_at(&origin, &["rev-parse", &format!("lina/{}", given.task)]), head, "set-up: nothing was pushed");
+            assert_eq!(started(), [""; 0], "the push, {} secrets", secrets.len());
+            git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "four"]);
+        }
+        assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "set-up: the checkout is not clean");
+        assert_eq!(started(), [""; 0], "the look at the checkout");
+    }
+
+    #[tokio::test]
     async fn an_update_keeps_an_unsaved_file_whole_when_the_person_lets_git_stash() {
         let test = "an_update_keeps_an_unsaved_file_whole_when_the_person_lets_git_stash";
         let settings = "[merge]\n\tautoStash = true\n[user]\n\tname = a\n\temail = a@example.invalid\n";

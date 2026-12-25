@@ -21,22 +21,37 @@ use crate::folder::{Dir, FILE, FILE_MAX, whole};
 /// only the node's user can open it.
 pub const SEALS: &str = "seals";
 
-/// The events for which a git command of the node can start a hook. From 2.54 on git also takes hooks from the settings of
-/// the node's user, which `core.hooksPath` does not switch off.
-const HOOKS: [&str; 13] = [
+/// Every event that git 2.56 can start a hook for. From 2.54 on git also takes hooks from the settings of the node's user,
+/// which `core.hooksPath` does not switch off. Git has a switch for one hook and for one event, and none for all.
+const HOOKS: [&str; 28] = [
+    "applypatch-msg",
     "commit-msg",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "p4-prepare-changelist",
+    "post-applypatch",
     "post-checkout",
     "post-commit",
     "post-index-change",
     "post-merge",
+    "post-receive",
     "post-rewrite",
+    "post-update",
+    "pre-applypatch",
     "pre-auto-gc",
     "pre-commit",
     "pre-merge-commit",
     "pre-push",
     "pre-rebase",
+    "pre-receive",
     "prepare-commit-msg",
+    "proc-receive",
+    "push-to-checkout",
     "reference-transaction",
+    "sendemail-validate",
+    "update",
 ];
 
 pub struct Seal {
@@ -550,6 +565,46 @@ mod tests {
         }
         found.sort();
         found
+    }
+
+    /// Whether this machine's git takes hooks from its settings.
+    fn hooks_in_settings() -> bool {
+        let said = Command::new("git").arg("--version").output().unwrap().stdout;
+        let said = String::from_utf8(said).unwrap();
+        let mut numbers = said.trim_start_matches("git version ").split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+        (numbers.next().unwrap(), numbers.next().unwrap()) >= (2, 54)
+    }
+
+    #[test]
+    fn a_hook_of_any_name_in_any_settings_starts_for_no_event() {
+        let temp = TempDir::new("seal-hooks");
+        let (dir, ran) = (temp.path(), temp.path().join("ran"));
+        let seal = Seal::create(&dir.join("node")).unwrap();
+        assert!(seal.git().args(["init", "-q"]).status().unwrap().success());
+        let hooks = |whose: &str| -> String {
+            let hook = |event: &&str| {
+                format!("[hook \"{whose} {event}\"]\n\tcommand = \"echo '{whose} {event}' >> '{}'; :\"\n\tevent = {event}\n", ran.display())
+            };
+            HOOKS.iter().map(hook).collect()
+        };
+        for whose in ["user", "system"] { write(&dir.join(whose), hooks(whose)); }
+        let own = seal.git_dir().join("config");
+        let set = fs::read_to_string(&own).unwrap();
+        write(&own, set + &hooks("repository"));
+        let started = |make: &dyn Fn() -> Command| -> usize {
+            for event in HOOKS {
+                let mut git = make();
+                git.args(["hook", "run", "--ignore-missing", event]).current_dir(seal.dir()).stdin(Stdio::null())
+                    .env_remove("GIT_CONFIG_NOSYSTEM").env("GIT_CONFIG_GLOBAL", dir.join("user")).env("GIT_CONFIG_SYSTEM", dir.join("system"));
+                assert!(git.status().unwrap().success(), "{event}");
+            }
+            let all = fs::read_to_string(&ran).unwrap_or_default().lines().count();
+            let _ = fs::remove_file(&ran);
+            all
+        };
+        let every = if hooks_in_settings() { 3 * HOOKS.len() } else { 0 };
+        assert_eq!(started(&|| Command::new("git")), every, "set-up: the hooks git starts by itself");
+        assert_eq!(started(&|| seal.git()), 0, "the node's git started a hook");
     }
 
     #[test]
