@@ -665,7 +665,10 @@ async fn exercise(name: &str, mode: Case) {
         }
         says("Received.")
     });
-    model.embeddings(|_| Some(vec![0.125; lina_core::model::WIDTH]));
+    // Storing a vector keeps forgets out while it waits for its line, and this case locks a line until a forget is done.
+    if mode != Case::Waiting {
+        model.embeddings(|_| Some(vec![0.125; lina_core::model::WIDTH]));
+    }
     let mut args = owner_args(&scratch(name));
     let start = |args: &[String]| {
         Core::start_with_args(
