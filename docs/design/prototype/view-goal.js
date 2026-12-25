@@ -1,3 +1,4 @@
+Object.assign(paths, { pencil: 'M4 20l1-4.5L16.5 4a2.1 2.1 0 0 1 3 3L8 18.5zM14.5 6l3 3' })
 const goalTalk = (() => {
   const sessionKey = storeKey + '.talk'
   let local = {}
@@ -20,13 +21,13 @@ const goalTalk = (() => {
       ? `<div class="turn"><div class="by">${portrait(g.a)}<b>${names[g.a]}</b><small>${esc(time)}</small>${replyMark()}</div><p>${esc(text)}</p></div>`
       : `<div class="mine">${esc(text)}</div>`
   }
+  // One row of the card after the latest answer: a tinted mark, a title over a small line and the way in.
+  const row = (mark, title, line, end = 'next') =>
+    `<span class="gt-mark">${mark}</span><span class="gt-text"><strong>${title}</strong><small>${line}</small></span>${icon(end)}`
+  const ring = (g) =>
+    `<i class="gt-ring" style="--ink:var(--agent-${g.a});--part:${(100 * g.done) / g.steps.length}%"></i>`
   const goalLink = (g, label) =>
-    btn(
-      'goal:' + g.id,
-      `${portrait(g.a)}<span><strong>${g.title}</strong><small>${label} · ${goalStatus(g)}</small></span>${icon('next')}`,
-      'gt-related',
-      label + ' ' + g.title,
-    )
+    btn('goal:' + g.id, row(ring(g), g.title, `${label} · ${goalStatus(g)}`), '', label + ' ' + g.title)
   const progress = (g) => {
     const obj = decision(g)
     const body = g.steps
@@ -35,16 +36,51 @@ const goalTalk = (() => {
           `<div class="g-step ${i < g.done ? 'passed' : ''}">${i < g.done ? icon('check') : '<i></i>'}${step}</div>`,
       )
       .join('')
-    return `<div class="gt-evidence"><details class="gt-progress" ${records[g.id].progress ? 'open' : ''}><summary><i class="gt-ring" style="--ink:var(--agent-${g.a});--part:${(100 * g.done) / g.steps.length}%"></i><span><strong>진행 ${g.done}/${g.steps.length}</strong><small>${esc(obj?.done || obj?.title || g.steps[g.done])}</small></span>${icon('down')}</summary><div>${body}${obj ? `<small>${esc(obj.note)} · ${esc(obj.done || goalStatus(g))}</small>` : ''}</div></details>${g.parent != null ? goalLink(goals[g.parent], '상위 목표') : ''}${goals
-      .filter((c) => c.parent === g.id)
-      .map((c) => goalLink(c, '하위 목표'))
-      .join('')}</div>${g.files.map((i) => btn('file:' + i, fileHead(files[i]), 'fileCard', files[i].name)).join('')}`
+    const linked = [
+      ...(g.parent != null ? [goalLink(goals[g.parent], '상위 목표')] : []),
+      ...goals.filter((c) => c.parent === g.id).map((c) => goalLink(c, '하위 목표')),
+    ]
+    return `<div class="gt-evidence"><details class="gt-progress" ${records[g.id].progress ? 'open' : ''}><summary>${row(ring(g), `진행 ${g.done}/${g.steps.length}`, esc(g.steps[g.done]), 'down')}</summary><div>${body}</div></details>${pending(g) ? btn('go:todo', row(icon(obj.kind === 'approve' ? 'lock' : 'todo'), esc(obj.title), obj.kind === 'approve' ? '할 일 · 승인 대기' : '할 일 · 답을 기다리는 질문'), 'gt-asked', '할 일 ' + obj.title) : ''}${linked.join('')}</div>${g.files.map((i) => btn('file:' + i, fileHead(files[i]), 'fileCard', files[i].name)).join('')}`
   }
+  let renaming = null
+  // The header: the title over who talks here, the state and the start. A phone keeps the ordinary chat in the header.
+  function head(g) {
+    const back = btn('back', icon('back'), 'square', '뒤로')
+    if (renaming === g.id)
+      return `<header class="gt-header">${back}<form id="goal-rename"><input name="title" aria-label="목표 이름" value="${g.title}" autocomplete="off"><button type="submit" class="gt-save" aria-label="저장" title="저장">${icon('check')}</button><button type="button" class="gt-cancel" data-rename="" aria-label="취소" title="취소">${icon('close')}</button></form></header>`
+    const ordinary = names[g.a] + ' 일반 대화'
+    return `<header class="gt-header">${back}<div class="gt-title"><h1>${g.title}</h1><small>${portrait(g.a)}<span>${goalStatus(g)} · 12월 15일 시작</span></small></div><button type="button" class="square" data-rename="${g.id}" aria-label="목표 이름 바꾸기" title="목표 이름 바꾸기">${icon('pencil')}</button><details class="gt-menu"><summary aria-label="목표 메뉴" title="목표 메뉴">${icon('more')}</summary><div>${btn('talk:' + g.a, portrait(g.a) + ordinary)}</div></details>${btn('talk:' + g.a, portrait(g.a), 'gt-general', ordinary)}</header>`
+  }
+  document.addEventListener('click', (e) => {
+    const key = e.target.closest?.('[data-rename]')?.dataset.rename
+    if (key === undefined) return
+    renaming = key === '' ? null : +key
+    refresh()
+    const field = host.querySelector('#goal-rename input')
+    field?.focus()
+    field?.setSelectionRange(field.value.length, field.value.length)
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.isComposing || !e.target.closest?.('#goal-rename')) return
+    renaming = null
+    refresh()
+  })
+  // Before the shared submit handler, which draws the page again.
+  document.addEventListener(
+    'submit',
+    (e) => {
+      if (e.target.id !== 'goal-rename') return
+      const title = e.target.title.value.trim()
+      if (title) goals[renaming].title = esc(title)
+      renaming = null
+    },
+    true,
+  )
   function conversation(id) {
     const g = goals[id],
       rec = records[id],
       destination = g.title + '에 메시지'
-    return `<section class="workspace gt-view"><header class="gt-header">${btn('back', icon('back'), 'square', '뒤로')}<div class="gt-title"><h1>${g.title}</h1><small>${goalStatus(g)}</small></div>${btn('talk:' + g.a, portrait(g.a) + '<span class="keeper-name">' + names[g.a] + '</span>', 'gt-general', names[g.a] + ' 일반 대화')}</header>${coreNotice}<main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><div class="chips">${replyChip('goal:' + id)}</div><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
+    return `<section class="workspace gt-view">${head(g)}${coreNotice}<main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><div class="chips">${replyChip('goal:' + id)}</div><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
   }
   document.addEventListener('input', (e) => {
     if (e.target.name === 'goalText' && current.page === 'goal') {

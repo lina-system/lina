@@ -20,6 +20,7 @@ import {
 	type GrepResult,
 	grep,
 	notebookToEditableText,
+	search,
 } from "@lina-agent-runtime/natives";
 import { prompt, sanitizeText, untilAborted } from "@lina-agent-runtime/utils";
 import { LRUCache } from "@lina-agent-runtime/utils/lru";
@@ -35,7 +36,19 @@ import { sessionResolveContext } from "../internal-urls/context";
 import { InternalUrlRouter } from "../internal-urls/router";
 import { InternalUrlFilesystem } from "../internal-urls/url-filesystem";
 import grepDescription from "../prompts/tools/grep.md" with { type: "text" };
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_COLUMN, type TruncationResult, truncateHead } from "./streaming-output";
+import {
+	DEFAULT_MAX_BYTES,
+	DEFAULT_MAX_COLUMN,
+	type CutText,
+	marginStart,
+	MASK_MARGIN_BYTES,
+	maskedParts,
+	truncateTailBytes,
+	NOT_SHOWN,
+	type TruncationResult,
+	truncateHead,
+	truncateHeadBytes,
+} from "./streaming-output";
 import { sessionDelegationBias } from "../task/prompt-policy";
 import { isScoutSpawnable } from "../task/spawn-policy";
 import { resolveFileDisplayMode } from "../utils/file-display-mode";
@@ -632,6 +645,160 @@ export interface GrepToolOptions {
 	now?: () => number;
 }
 
+/** Width of the lines the search returns to a host that masks them: what is shown and a margin on each side. */
+const MASKED_LINE_BYTES = DEFAULT_MAX_COLUMN + 2 * MASK_MARGIN_BYTES;
+
+/** Offset in `text` of its 1-based character `column`. */
+function columnOffset(text: string, column: number): number {
+	let offset = 0;
+	for (let n = 1; n < column && offset < text.length; n++) offset += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+	return offset;
+}
+
+/** `index`, or the one behind it when it falls within a character of two code units. */
+function characterStart(text: string, index: number): number {
+	const unit = text.charCodeAt(index);
+	return index > 0 && unit >= 0xdc00 && unit <= 0xdfff ? index + 1 : index;
+}
+
+/** Stands for a match of a cut line that cannot be read whole, too near the end of what the search returned. */
+const MATCH_NOT_SHOWN = "[not shown: the match lies too far into a long line to be masked]";
+
+/** The text of `file`; undefined when it is large or cannot be read. */
+async function sourceText(file: string): Promise<string | undefined> {
+	try {
+		const source = Bun.file(file);
+		if (source.size > NATIVE_GREP_MAX_FILE_BYTES) return undefined;
+		// The search counts a byte order mark as a character.
+		return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await source.bytes());
+	} catch {
+		return undefined;
+	}
+}
+
+/** `source` from its 1-based line `lineNumber` on. */
+function fromLine(source: string, lineNumber: number): string | undefined {
+	let line = 0;
+	for (let n = 1; n < lineNumber; n++) {
+		line = source.indexOf("\n", line) + 1;
+		if (line === 0) return undefined;
+	}
+	return source.slice(line);
+}
+
+/**
+ * Cuts the lines wider than {@link DEFAULT_MAX_COLUMN} as the search itself does, after the host has masked them. The
+ * search returned them up to {@link MASKED_LINE_BYTES} wide.
+ */
+async function maskWideLines(
+	session: ToolSession,
+	matches: readonly GrepMatch[],
+	query: { pattern: string; ignoreCase: boolean; multiline: boolean },
+	fileOf: (match: GrepMatch) => string,
+): Promise<void> {
+	const wide = (line: string) => Buffer.byteLength(line) > DEFAULT_MAX_COLUMN;
+	const head = (text: string, bytes: number) => truncateHeadBytes(text, bytes).text;
+	const tornEnd = (line: string) => line.endsWith("...") && Buffer.byteLength(line) > MASKED_LINE_BYTES - 8;
+	const found = matches.filter(match => wide(match.line));
+	const context = matches
+		.flatMap(match => [...(match.contextBefore ?? []), ...(match.contextAfter ?? [])])
+		.filter(entry => wide(entry.line));
+	if (found.length + context.length === 0) return;
+
+	const first = (text: string, maxColumns?: number) => search(text, { ...query, maxCount: 1, maxColumns }).matches[0];
+	const sources = new Map<string, Promise<string | undefined>>();
+	const sourceOf = (file: string) => {
+		const source = sources.get(file) ?? sourceText(file);
+		sources.set(file, source);
+		return source;
+	};
+	/** The whole of a line the search cut, and what it shows of it. Only a line that gives the same result again is it. */
+	const reread = async (match: GrepMatch): Promise<{ line: string; plain: string } | undefined> => {
+		const source = await sourceOf(fileOf(match));
+		const rest = source === undefined ? undefined : fromLine(source, match.lineNumber);
+		if (rest === undefined) return undefined;
+		const text = query.multiline ? rest : rest.split("\n", 1)[0]!;
+		const again = first(text, MASKED_LINE_BYTES);
+		if (again?.lineNumber !== 1 || again.line !== match.line || again.column !== match.column) return undefined;
+		return { line: first(text)!.line, plain: first(text, DEFAULT_MAX_COLUMN)!.line };
+	};
+	/** Offset in `text` of the first place the pattern finds in it, or 0. */
+	const foundAt = (text: string): number => {
+		const found = first(text, 1);
+		if (found?.column === undefined) return 0;
+		const line = fromLine(text, found.lineNumber) ?? text;
+		return text.length - line.length + columnOffset(line, found.column);
+	};
+	/**
+	 * The line to mask and `plain`, what the search shows of it when it holds nothing to mask. Without `plain` a window is
+	 * taken from the part between `from` and `to`.
+	 */
+	const prepare = async (match: GrepMatch): Promise<CutText & { plain: string | undefined }> => {
+		if (!match.truncated) {
+			const text = match.line;
+			const window = first(text, DEFAULT_MAX_COLUMN);
+			match.column = window?.column;
+			const at = window?.column === undefined ? 0 : columnOffset(text, window.column);
+			return { text, at, plain: window?.line ?? `${head(text, DEFAULT_MAX_COLUMN - 3)}...` };
+		}
+		const whole = await reread(match);
+		if (whole) {
+			const { line, plain } = whole;
+			const at = match.column === undefined ? 0 : columnOffset(line, match.column);
+			const start = characterStart(line, Math.max(0, at - 2 * MASK_MARGIN_BYTES));
+			const end = characterStart(line, Math.min(line.length, at + 2 * MASK_MARGIN_BYTES));
+			return {
+				text: line.slice(start, end),
+				from: start > 0 ? characterStart(line, at - MASK_MARGIN_BYTES) - start : undefined,
+				to: end < line.length ? characterStart(line, at + MASK_MARGIN_BYTES) - start : undefined,
+				at: at - start,
+				plain,
+			};
+		}
+		const cutStart = match.line.startsWith("...") && match.column! > 1;
+		const cutEnd = tornEnd(match.line);
+		const text = match.line.slice(cutStart ? 3 : 0, cutEnd ? -3 : undefined);
+		const to = cutEnd ? marginStart(text) : undefined;
+		const from = cutStart ? truncateHeadBytes(text, MASK_MARGIN_BYTES).text.length : undefined;
+		const at = cutStart ? Math.max(from!, foundAt(text)) : columnOffset(text, match.column ?? 1);
+		// No `plain`: the search's own window could reach a value torn before `from` or behind `to`.
+		return { text, from, to, at, plain: to !== undefined && at >= to ? MATCH_NOT_SHOWN : undefined };
+	};
+	const parts = await Promise.all(found.map(prepare));
+	const contextParts = context.map(({ line }): CutText => {
+		const text = tornEnd(line) ? line.slice(0, -3) : line;
+		return { text, to: text === line ? undefined : marginStart(text) };
+	});
+	const masked = await maskedParts(session, [...parts, ...contextParts], [...new Set(matches.map(fileOf))]);
+
+	for (const [index, match] of found.entries()) {
+		const { from = 0, to, plain } = parts[index]!;
+		const shown = masked[index];
+		match.truncated = true;
+		if (!shown || plain === MATCH_NOT_SHOWN || (plain !== undefined && !shown.changed)) {
+			match.line = shown && plain !== undefined ? plain : NOT_SHOWN;
+			continue;
+		}
+		if (from === 0 && to === undefined && !wide(shown.text)) {
+			match.line = shown.text;
+			match.truncated = false;
+			match.column = undefined;
+			continue;
+		}
+		const body = DEFAULT_MAX_COLUMN - 6;
+		const before = truncateTailBytes(shown.text.slice(0, shown.at), body / 2);
+		const after = head(shown.text.slice(shown.at), body - before.bytes);
+		const cutBefore = from > 0 || before.text.length < shown.at;
+		const cutAfter = to !== undefined || shown.at + after.length < shown.text.length;
+		match.line = `${cutBefore ? "..." : ""}${before.text}${after}${cutAfter ? "..." : ""}`;
+	}
+	for (const [index, entry] of context.entries()) {
+		const shown = masked[found.length + index];
+		const cut = contextParts[index]!.to !== undefined || (shown !== undefined && wide(shown.text));
+		entry.line = shown ? (cut ? `${head(shown.text, DEFAULT_MAX_COLUMN - 3)}...` : shown.text) : NOT_SHOWN;
+	}
+}
+
 export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails> {
 	readonly name = "grep";
 	readonly approval = searchPathTier;
@@ -916,6 +1083,8 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				const baseDisplayMode = resolveFileDisplayMode(this.session);
 
 				const effectiveOutputMode = GrepOutputMode.Content;
+				const masks = this.session.getArtifactManager?.()?.streams === false;
+				const lineBytes = masks ? MASKED_LINE_BYTES : DEFAULT_MAX_COLUMN;
 				const isMultiScope = isDirectory || Boolean(exactFilePaths) || Boolean(multiTargets);
 				const perFileMatchCap = isMultiScope ? MULTI_FILE_PER_FILE_MATCHES : SINGLE_FILE_MATCHES;
 				// Range filtering happens in JS after the native fetch, so out-of-range
@@ -1074,7 +1243,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 										maxCount: targetMaxCount,
 										contextBefore: normalizedContextBefore,
 										contextAfter: normalizedContextAfter,
-										maxColumns: DEFAULT_MAX_COLUMN,
+										maxColumns: lineBytes,
 										mode: effectiveOutputMode,
 										maxCountPerFile: targetMaxCountPerFile,
 										exclude: exclusionsForRoot(exclusions, this.session.cwd, target.basePath),
@@ -1187,7 +1356,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 									maxCount: nativeMaxCount,
 									contextBefore: normalizedContextBefore,
 									contextAfter: normalizedContextAfter,
-									maxColumns: DEFAULT_MAX_COLUMN,
+									maxColumns: lineBytes,
 									mode: effectiveOutputMode,
 									maxCountPerFile: nativeMaxCountPerFile,
 									exclude: exclusionsForRoot(exclusions, this.session.cwd, searchPath),
@@ -1300,7 +1469,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 										gitignore: false,
 										contextBefore: normalizedContextBefore,
 										contextAfter: normalizedContextAfter,
-										maxColumns: DEFAULT_MAX_COLUMN,
+										maxColumns: lineBytes,
 										mode: effectiveOutputMode,
 										maxCountPerFile: nativeMaxCountPerFile,
 										signal: scanSignal,
@@ -1463,6 +1632,18 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				if (cap !== undefined && selectedMatches.length > cap) {
 					selectedMatches.length = cap;
 					totalMatchLimitReached = true;
+				}
+				if (masks) {
+					await maskWideLines(
+						this.session,
+						selectedMatches,
+						{
+							pattern: normalizedPattern,
+							ignoreCase,
+							multiline: effectiveMultiline,
+						},
+						match => path.resolve(isMultiScope ? resolveSearchResultPath(searchPath, match.path) : searchPath),
+					);
 				}
 				const nextSkip = skipFiles + windowLists.length;
 				const limitMessage = fileLimitReached
