@@ -17,7 +17,7 @@
 --     goals.todo_replies(uuid); delete the `reply` rows; restore goals.todo_evidence_shown(uuid), the primary key, the
 --     kind check and both NOT NULL as in 0282 and 0384; DROP FUNCTION
 --     channels.thread_replies(text, text, text, bigint), channels.message_thread(bigint), channels.message_free(bigint),
---     channels.message_shown(bigint);
+--     channels.message_shown(bigint), channels.lock_named_messages(bigint[]);
 --     DROP INDEX channels.rooms_key, goals.todo_evidence_settles; drop the constraint todo_evidence_reply_check.
 
 ALTER TABLE goals.todo_evidence
@@ -90,6 +90,16 @@ BEGIN
     RETURN FOUND;
 END $$;
 REVOKE ALL ON FUNCTION channels.message_free(bigint) FROM PUBLIC;
+
+-- Locks the messages a forget names, in one order, before the forget takes the events lock: attach_replies below takes that
+-- lock while its transaction still holds the row of the message it stored.
+CREATE FUNCTION channels.lock_named_messages(ids bigint[]) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM FROM channels.messages AS m WHERE m.message_id = ANY (ids) ORDER BY m.message_id FOR UPDATE;
+END $$;
+REVOKE ALL ON FUNCTION channels.lock_named_messages(bigint[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION channels.lock_named_messages(bigint[]) TO lina_app;
 
 -- A stored message as the board may show it, and no row while it may not. A message with no text shows its attachments'
 -- names.

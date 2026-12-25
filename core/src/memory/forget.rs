@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::channels::records as channels;
 use crate::events;
 use crate::forge::Git;
 use crate::memory::{impact, pages};
@@ -444,19 +445,27 @@ async fn run_tx(
     if let Some(uid) = records::lock_to_forget(tx, &uids).await? {
         return Err(not_permitted(&TargetRef::Message(uid)));
     }
+    // Storing a changed outside message holds its row and takes the events lock when it commits (lina#1595).
+    let outside: Vec<i64> = refs
+        .iter()
+        .filter_map(|target| match target {
+            TargetRef::Channel(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    if !outside.is_empty() {
+        tx.execute(channels::LOCK_NAMED, &[&outside]).await?;
+    }
     tx.execute(events::LOCK, &[]).await?;
     tx.execute(impact::LOCK_GRAPH, &[]).await?;
 
-    // Record each explicit child before deleting a parent can cascade through it. Outside messages go before talk
-    // messages: a forgotten talk message takes the events lock, which intake takes only after the message's row. A line
-    // that a stored result quotes takes it too and still comes first, since a message can take its lines along.
+    // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
     plan.sort_by_key(|(_, target)| match target {
         TargetRef::Line(_) => 0,
         TargetRef::Span(_) => 1,
         TargetRef::Source(_) | TargetRef::Rule(_) | TargetRef::Style(_) => 2,
-        TargetRef::Channel(_) => 3,
-        TargetRef::Message(_) | TargetRef::Page(_) => 4,
+        TargetRef::Message(_) | TargetRef::Page(_) | TargetRef::Channel(_) => 3,
     });
     let mut removed = vec![false; refs.len()];
     for (index, target) in plan {
