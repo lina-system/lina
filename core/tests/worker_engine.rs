@@ -193,7 +193,7 @@ esac
     .await
     .unwrap();
     drop(worker);
-    let path = task.0.join(&spec.session).join("session.jsonl");
+    let path = task.0.join(format!("{}.jsonl", spec.session));
     let interrupt = || {
         fs::OpenOptions::new()
             .append(true)
@@ -268,9 +268,7 @@ IFS= read -r closing || exit 0
 fn recovery_rejects_a_corrupt_complete_record_even_before_a_partial_write() {
     let task = Task::new();
     let run = Uuid::new_v4();
-    let dir = task.0.join(run.to_string());
-    fs::create_dir(&dir).unwrap();
-    let path = dir.join("session.jsonl");
+    let path = task.0.join(format!("{run}.jsonl"));
     fs::write(
         &path,
         format!("bad record\n{{\"usage\":{}", " ".repeat(8192)),
@@ -299,7 +297,7 @@ printf '%s\n' '{"type":"line","line":"{\"value\":\"test\\u002dkey\"}"}'
     );
     drop(worker);
     assert!(
-        fs::read(task.0.join(&spec.session).join("session.jsonl"))
+        fs::read(task.0.join(format!("{}.jsonl", spec.session)))
             .unwrap()
             .is_empty()
     );
