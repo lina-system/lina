@@ -435,6 +435,15 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
     )
     .await;
 
+    let mail = json!({"mcpServers": {"mail": {
+        "url": "https://example.org/mcp", "auth": "oauth",
+        "oauth": {"client_id": "mail", "authorization_endpoint": "https://example.org/login",
+            "token_endpoint": "https://example.org/token"}
+    }}});
+    fs::write(h.join("mcp.json"), mail.to_string()).unwrap();
+    let beta = ["agent", "set", "beta", "--model", "test-model"];
+    db.lina_core(&[&beta[..], &["--mcp-servers", "mail"]].concat());
+
     let mut args = crate::server::owner_args(&folder);
     args.extend(["--forge".to_owned(), forge.url.clone()]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -447,6 +456,18 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
         [note_id.as_str()],
         "the scan needs a stored receipt"
     );
+
+    let machines = json!({"base": "r0", "reason": "Synthetic",
+        "machines": [{"name": "phone", "roles": ["user_computer"]}]});
+    let stored = client()
+        .put(format!("{}/machines", api(&core)))
+        .header("x-lina-token", crate::server::TOKEN)
+        .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        .json(&machines)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stored.status(), 200, "{}", stored.text().await.unwrap());
 
     let file = format!("repo=inbox&path={}", desk::PLAN);
     let (from, to) = (&forge.first, &forge.second);
@@ -484,6 +505,15 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
         (
             "/scenarios/{id}",
             "/scenarios/compare-contract-revisions".to_owned(),
+        ),
+        (
+            "/channels/left-out",
+            "/channels/left-out?channel=messages".to_owned(),
+        ),
+        ("/machines/history/{rev}", "/machines/history/r1".to_owned()),
+        (
+            "/mcp/connections/impact",
+            "/mcp/connections/impact?route=mail".to_owned(),
         ),
         ("/settings/history/{rev}", "/settings/history/r1".to_owned()),
     ]);
