@@ -2926,7 +2926,7 @@ esac
     #[tokio::test]
     async fn an_agents_version_check_uses_the_home_of_its_run() {
         let temp = TempDir::new("agent_check_home");
-        let root = temp.path();
+        let root = &fs::canonicalize(temp.path()).unwrap();
         script(root, "oci", r#"#!/bin/sh
 cd "$(dirname "$0")"
 case "$*" in

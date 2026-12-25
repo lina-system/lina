@@ -49,6 +49,10 @@ test.each([
 			command: `printf '%s\\033[01;3' "\${DEPLOY_TOKEN:0:8}"; sleep 0.3; printf '1m%s\\n' "\${DEPLOY_TOKEN:8}"; echo "$DEPLOY_TOKEN"`,
 		},
 	],
+	[
+		"an unfinished control sequence ends at",
+		{ command: `for open in '[31' '[' ']0;t' 'Pq' '('; do printf 'a\\033%s\\n%s\\n' "$open" "$DEPLOY_TOKEN"; done` },
+	],
 	["a background command's output is cut at", { command: `printf '%750s%s\\n' "" "$DEPLOY_TOKEN"`, async: true }],
 ])(
 	"a secret at the point %s leaves no piece",
