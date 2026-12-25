@@ -474,6 +474,8 @@ pub struct Folder {
     in_use: Dir,
     /// The task's folder under [`JOURNALS`](journals::JOURNALS), locked as long too, for when a run moves the task's away.
     journals: Dir,
+    /// Pinned commit found absent from origin or the existing checkout on the last failed set-up.
+    missing_commit: Mutex<Option<String>>,
 }
 
 pub struct Checkout {
@@ -1106,7 +1108,16 @@ impl Folder {
             lock,
             in_use,
             journals,
+            missing_commit: Mutex::new(None),
         }))
+    }
+
+    /// The pinned commit that the last failed checkout reported missing, if any.
+    pub fn missing_commit(&self) -> Option<String> {
+        self.missing_commit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The locks that keep the task from a later run and from the disk sweep, for work that can outlive this run.
@@ -1222,6 +1233,10 @@ impl Folder {
         F: FnMut(Duration) -> Fut,
         Fut: Future<Output = ()>,
     {
+        *self
+            .missing_commit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         // The core refuses such an address in a new plan, but a task stored before may still have one. An address the
         // core serves does not take the place of the task's own here: both are looked at.
         if [
@@ -1321,6 +1336,14 @@ impl Folder {
                                                 .store(true, std::sync::atomic::Ordering::Relaxed);
                                             SetUp::Git(step)
                                         }
+                                        MakeError::MissingCommit(commit) => {
+                                            *self
+                                                .missing_commit
+                                                .lock()
+                                                .unwrap_or_else(PoisonError::into_inner) =
+                                                Some(commit);
+                                            SetUp::Git("checkout".into())
+                                        }
                                         MakeError::Other(err) => err,
                                     })
                             };
@@ -1387,6 +1410,22 @@ impl Folder {
                     if !self.opened(given.run)
                         && head != given.workspace_head.as_deref().unwrap_or(base)
                     {
+                        let target = given.workspace_head.as_deref().unwrap_or(base);
+                        let seal = Seal::of(&self.node, &work.path()?)?;
+                        let spec = format!("{target}^{{tree}}");
+                        if git_bytes(command(&seal).args(["cat-file", "-e", &spec]))
+                            .await
+                            .is_none()
+                        {
+                            note(
+                                &self.log,
+                                format_args!("pinned commit {target} is not in the checkout"),
+                            );
+                            *self
+                                .missing_commit
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = Some(target.to_owned());
+                        }
                         return Err(SetUp::Git("different checkout".into()));
                     }
                     if head != base {
@@ -1531,6 +1570,7 @@ async fn while_room(
 
 enum MakeError {
     Transient(String),
+    MissingCommit(String),
     Other(SetUp),
 }
 
@@ -1673,9 +1713,20 @@ impl Checkout {
         };
         let heeded = heed_filters(into, log).await.map_err(MakeError::Other)?;
         // The clone already has the branch when origin itself stands on it.
-        git(into, log, "checkout", &["-B", &self.branch, &start])
-            .await
-            .map_err(MakeError::Other)?;
+        if let Err(err) = git(into, log, "checkout", &["-B", &self.branch, &start]).await {
+            if let Some(commit) = given.pinned.as_ref().and_then(|p| p.checkout.as_deref()) {
+                let target = given.workspace_head.as_deref().unwrap_or(commit);
+                let spec = format!("{target}^{{tree}}");
+                if git_bytes(command(into).args(["cat-file", "-e", &spec]))
+                    .await
+                    .is_none()
+                {
+                    note(log, format_args!("pinned commit {target} is not in origin"));
+                    return Err(MakeError::MissingCommit(target.to_owned()));
+                }
+            }
+            return Err(MakeError::Other(err));
+        }
         // The clone becomes the worker's, with its settings as they were before this checkout.
         for (key, before) in heeded {
             match &before {
@@ -5471,5 +5522,42 @@ exec "$REAL_GIT" "$@"
             String::from_utf8_lossy(&real_out.stdout),
             String::from_utf8_lossy(&real_out.stderr)
         );
+    }
+
+    #[tokio::test]
+    async fn a_missing_pinned_commit_is_recorded_without_masking_a_full_disk() {
+        let temp = TempDir::new("missing-pinned-commit");
+        let (folder, mut given, _origin) = before_the_first_clone(temp.path(), "none");
+        let missing = "e".repeat(40);
+        given.pinned = Some(
+            serde_json::from_value(serde_json::json!({"node": "n", "setup": "s", "checkout": missing}))
+                .unwrap(),
+        );
+        let err = folder
+            .checkout_with(&given, None, |_| Ok(CLONE_KEEPS_FREE + 1))
+            .await
+            .err();
+        assert!(matches!(err, Some(SetUp::Git(ref step)) if step == "checkout"), "{err:?}");
+        assert_eq!(folder.missing_commit().as_deref(), Some(missing.as_str()));
+        let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
+        assert!(
+            log.contains(&format!("pinned commit {missing} is not in origin")),
+            "{log}"
+        );
+        let full = folder
+            .checkout_with(&given, None, |_| Ok(CLONE_KEEPS_FREE))
+            .await
+            .err();
+        assert!(
+            matches!(full, Some(SetUp::Io(ref e)) if e.kind() == io::ErrorKind::StorageFull),
+            "{full:?}"
+        );
+        // Clearing on the next attempt prevents stale state from leaking to unrelated failures.
+        given.pinned = None;
+        given.repo = Some(temp.path().join("nowhere").display().to_string());
+        let _ = folder
+            .checkout_with(&given, None, |_| Ok(CLONE_KEEPS_FREE + 1))
+            .await;
+        assert_eq!(folder.missing_commit(), None);
     }
 }

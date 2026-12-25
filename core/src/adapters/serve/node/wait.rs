@@ -64,14 +64,13 @@ pub(super) async fn wait(
             // Arm before reading. The first read reconciles commits between
             // /poll and /wait, including a reconnect with the same epoch.
             changes.mark_unchanged();
-            let (offer, build, skills, fleet) = {
+            let (offer, build, skills, fleet, backed_off, next_backoff) = {
                 let reports = app.reports.lock().await;
                 let Some(idle) = reports.idle.get(&machine.0).filter(|i| i.epoch == epoch) else {
                     return Ok(Json(None));
                 };
-                let fleet = idle
-                    .live
-                    .then(|| reports.fresh(SystemTime::now(), app.lease));
+                let now = SystemTime::now();
+                let fleet = idle.live.then(|| reports.fresh(now, app.lease));
                 if fleet.as_ref().is_some_and(|f| !f.contains_key(&machine.0)) {
                     return Ok(Json(None));
                 }
@@ -80,6 +79,8 @@ pub(super) async fn wait(
                     idle.build.clone(),
                     idle.skills,
                     fleet,
+                    reports.backed_off(now),
+                    reports.next_backoff(machine, now),
                 )
             };
             let start = Instant::now();
@@ -95,6 +96,7 @@ pub(super) async fn wait(
                                 fleet: fleet.as_ref(),
                                 skills,
                                 build: &build,
+                                backed_off: (!backed_off.is_empty()).then_some(&backed_off),
                             },
                         )
                         .await
@@ -113,15 +115,20 @@ pub(super) async fn wait(
                             .map(|i| i.epoch),
                     ));
                 }
-                Check::Wait(Some(delay)) => {
-                    if let Some(at) = start.checked_add(delay) {
+                Check::Wait(sql_delay) => {
+                    let delay = match (sql_delay, next_backoff) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    if let Some(delay) = delay
+                        && let Some(at) = start.checked_add(delay)
+                    {
                         match timeout_at(at, changes.changed()).await {
                             Ok(Err(_)) => return Ok(Json(None)),
                             Ok(Ok(())) | Err(_) => continue,
                         }
                     }
                 }
-                Check::Wait(None) => {}
             }
             if changes.changed().await.is_err() {
                 return Ok(Json(None));

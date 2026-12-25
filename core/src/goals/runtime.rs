@@ -175,7 +175,7 @@ pub(crate) async fn reserve(
         .as_ref()
         .is_some_and(|r| r["node"] != node || r["setup"] != setup)
     {
-        release(tx, claim.run.0, claim.claim.0, machine).await?;
+        release(tx, claim.run.0, claim.claim.0, machine, None).await?;
         return Ok(None);
     }
     let mut prepare = json!({"run":claim.run.0,"claim":claim.claim.0,"claim_generation":claim.claim_generation,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"repo_from_core":claim.repo_from_core,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first,"workspace_head":row.get::<_,Option<String>>("workspace_head")});
@@ -267,18 +267,48 @@ pub(crate) async fn not_handed(
     Ok(())
 }
 
+pub(crate) struct Released {
+    pub offer: String,
+    pub missing_commit: bool,
+}
+
 pub(crate) async fn release(
     tx: &Transaction<'_>,
     run: Uuid,
     claim: Uuid,
     machine: Uuid,
-) -> Result<(), StoreError> {
-    tx.execute("UPDATE goals.runs SET state='queued', state_at=now(), claim=NULL,
-        node_id=NULL,gpu=NULL,lease_until=NULL,runtime_offer=NULL, cause='runtime unavailable', tool=t.tool
-        FROM goals.tasks t WHERE goals.runs.task_id=t.task_id AND run_id=$1 AND claim=$2
-        AND node_id=$3 AND NOT start_accepted AND goals.runs.state='running'
-        RETURNING pg_notify('lina_run_queued', '')",&[&run,&claim,&machine]).await?;
-    Ok(())
+    missing_commit: Option<&str>,
+) -> Result<Option<Released>, StoreError> {
+    let missing = missing_commit.filter(|c| hex(c, 40) || hex(c, 64));
+    let row = tx
+        .query_opt(
+            "WITH prior AS (
+                SELECT r.run_id, r.runtime_offer, r.started_runtime, r.resume_revision
+                FROM goals.runs r
+                WHERE r.run_id=$1 AND r.claim=$2 AND r.node_id=$3
+                  AND NOT r.start_accepted AND r.state='running'
+                FOR UPDATE
+            ), updated AS (
+                UPDATE goals.runs r SET state='queued', state_at=now(), claim=NULL,
+                    node_id=NULL, gpu=NULL, lease_until=NULL, runtime_offer=NULL,
+                    cause=CASE WHEN $4::text IS NOT NULL AND p.started_runtime IS NOT NULL
+                               THEN 'runtime unavailable: missing commit ' || $4
+                               ELSE 'runtime unavailable' END,
+                    tool=t.tool
+                FROM goals.tasks t, prior p
+                WHERE r.run_id=p.run_id AND r.task_id=t.task_id
+                RETURNING pg_notify('lina_run_queued', '')
+            )
+            SELECT coalesce(p.runtime_offer::text, '') || '|' || coalesce(p.started_runtime::text, '') || '|' || coalesce(p.resume_revision::text, ''),
+                   ($4::text IS NOT NULL AND p.started_runtime IS NOT NULL)
+            FROM prior p, updated",
+            &[&run, &claim, &machine, &missing],
+        )
+        .await?;
+    Ok(row.map(|r| Released {
+        offer: r.get(0),
+        missing_commit: r.get(1),
+    }))
 }
 fn hex(s: &str, n: usize) -> bool {
     s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -354,7 +384,7 @@ pub(crate) async fn accept(
         .compatible(&offer, engine, row.get::<_, Option<&str>>(6).is_some())
         || current != start.observed.setup
     {
-        release(tx, start.run, start.claim, machine).await?;
+        release(tx, start.run, start.claim, machine, None).await?;
         return Ok(None);
     }
     // Ended, not released: the queue would hand the run to the same program again (lina#2036).
@@ -377,7 +407,7 @@ pub(crate) async fn accept(
         first != observation
     });
     if differs {
-        release(tx, start.run, start.claim, machine).await?;
+        release(tx, start.run, start.claim, machine, None).await?;
         return Ok(None);
     }
     if !row.get::<_, bool>("start_accepted") {
