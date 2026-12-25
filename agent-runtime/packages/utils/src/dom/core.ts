@@ -646,6 +646,59 @@ export class DocumentFragment extends Node {
 	}
 }
 
+/** HTML template whose parsed descendants live in a document fragment, out of reach of queries on the document. */
+export class HTMLTemplateElement extends HTMLElement {
+	readonly content: DocumentFragment;
+
+	constructor(tagName: string, ownerDocument: Document | null = null, namespaceURI: string | null = HTML_NAMESPACE) {
+		super(tagName, ownerDocument, namespaceURI);
+		this.content = new DocumentFragment(ownerDocument);
+	}
+
+	override get innerHTML(): string {
+		return serializeChildren(this.content);
+	}
+
+	override set innerHTML(value: string) {
+		this.content.replaceChildren();
+		parseInto(value, this.documentForCreation(), this.content);
+	}
+
+	override get textContent(): string {
+		return this.content.textContent ?? "";
+	}
+
+	override set textContent(value: string | null) {
+		this.content.textContent = value;
+	}
+
+	override appendChild<T extends Node>(child: T): T {
+		return this.content.appendChild(child);
+	}
+
+	override insertBefore<T extends Node>(child: T, reference: Node | null): T {
+		return this.content.insertBefore(child, reference);
+	}
+
+	override replaceChild<T extends Node>(child: Node, previous: T): T {
+		return this.content.replaceChild(child, previous);
+	}
+
+	override removeChild<T extends Node>(child: T): T {
+		return this.content.removeChild(child);
+	}
+
+	override cloneNode(deep = false): HTMLTemplateElement {
+		const clone = new HTMLTemplateElement(this.qualifiedName, this.ownerDocument, this.namespaceURI);
+		for (let index = this.attributes.length - 1; index >= 0; index--) {
+			const attr = this.attributes[index];
+			clone.setAttribute(attr.name, attr.value);
+		}
+		if (deep) for (const child of this.content.childNodes) clone.content.appendChild(child.cloneNode(true));
+		return clone;
+	}
+}
+
 export class Document extends Node {
 	defaultView: DOMWindow | null = null;
 	URL = "about:blank";
@@ -696,7 +749,8 @@ export class Document extends Node {
 	override set textContent(_value: string | null) {}
 
 	createElement(tagName: string, _options?: ElementCreationOptions): HTMLElement {
-		return new HTMLElement(tagName, this, HTML_NAMESPACE);
+		const type = tagName.toLowerCase() === "template" ? HTMLTemplateElement : HTMLElement;
+		return new type(tagName, this, HTML_NAMESPACE);
 	}
 
 	createElementNS(namespace: string | null, tagName: string): Element {
@@ -811,7 +865,8 @@ export function serializeNode(node: Node): string {
 	opening += ">";
 	if (VOID_ELEMENTS.has(node.localName)) return opening;
 	const raw = node.localName === "script" || node.localName === "style";
-	return `${opening}${serializeChildren(node, raw)}</${node.qualifiedName}>`;
+	const content = serializeChildren(node instanceof HTMLTemplateElement ? node.content : node, raw);
+	return `${opening}${content}</${node.qualifiedName}>`;
 }
 
 function childElements(parent: Node): Element[] {
@@ -865,8 +920,9 @@ function collectText(children: Node[]): string {
 			continue;
 		}
 		if (node instanceof Document) continue;
-		if (!node.hasChildNodes()) continue;
-		const nested = node.childNodes;
+		const owner = node instanceof HTMLTemplateElement ? node.content : node;
+		if (!owner.hasChildNodes()) continue;
+		const nested = owner.childNodes;
 		for (let index = nested.length - 1; index >= 0; index--) pending.push(nested[index]);
 	}
 	return text;
