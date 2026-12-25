@@ -221,6 +221,87 @@ async fn a_yes_from_another_device_answers_the_question_but_grants_nothing() {
     }
 }
 
+/// The card keeps the option the person typed, by label or number and as a reply or not. The act still needs a yes with no
+/// file beside it, also when the message names a Desk view too.
+#[tokio::test]
+async fn a_yes_beside_a_file_is_kept_without_the_files_text_and_grants_nothing() {
+    let act = "chmod 777 no-such-file";
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "Run it twice.");
+    let file = json!({"type": "file", "name": "note.txt", "media_type": "text/plain", "data": data});
+    let view = json!({"type": "reference", "kind": "view", "target": "view_0123456789ab"});
+    for (name, yes, reply, beside) in [
+        ("label", "Yes, run it", true, vec![file.clone()]),
+        ("number", "1", true, vec![file.clone()]),
+        ("no_reply", "Yes, run it", false, vec![file.clone()]),
+        ("view", "Yes, run it", true, vec![file, view]),
+    ] {
+        let script = rs! { question(act), says("I asked."), bash("attempt", act), says("Waiting.") };
+        let (db, m, core) = start_alpha(&format!("act_yes_beside_{name}"), script);
+        say_ok(&core, "Do it.").await;
+        let card = on_person(&core).await.remove(0);
+        let id = vs(&card, "id");
+        let mut parts = vec![json!({"type": "text", "text": yes})];
+        parts.extend(beside);
+        let body = json!({"parts": parts});
+        done(&say_parts(&core, OWNER_ADDRESS, reply.then_some(id), &body).await);
+        assert_eq!(item_json(&core, id).await["todo"]["answer"], "Yes, run it", "{name}");
+        assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0, "{name}");
+        assert_eq!(result(&m, "attempt"), CARD_FULL, "{name}");
+    }
+}
+
+/// A reply without words does not stay as the answer once the person gives one.
+#[tokio::test]
+async fn words_after_a_file_alone_become_the_answer_of_the_question() {
+    let script = rs! { question("chmod 777 no-such-file"), says("I asked."), says("Noted."), says("Noted.") };
+    let (db, _m, core) = start_alpha("act_file_then_words", script);
+    say_ok(&core, "Do it.").await;
+    let card = on_person(&core).await.remove(0);
+    let id = vs(&card, "id");
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "Yes, run it");
+    let body = json!({"parts": [{"type": "file", "name": "a.txt", "media_type": "text/plain", "data": data}]});
+    done(&say_parts(&core, OWNER_ADDRESS, Some(id), &body).await);
+    let reopen = client().post(format!("{}/goals/items/{id}/reopen", api(&core)));
+    let reopen = reopen.header("x-lina-token", TOKEN).header("x-forwarded-for", OWNER_ADDRESS);
+    assert_eq!(reopen.send().await.unwrap().status(), 200);
+    ans_ok(&core, id, json!({"option": "No"})).await;
+    let answered = "talk.tool_calls WHERE call_id = 'call_ask' AND answer = 'No'";
+    assert_eq!(db_cnt(&db, answered).await, 1);
+}
+
+#[tokio::test]
+async fn a_file_alone_answers_the_question_of_a_card() {
+    let script = rs! { question("chmod 777 no-such-file"), says("I asked."), says("Noted.") };
+    let (db, _m, core) = start_alpha("act_file_alone", script);
+    say_ok(&core, "Do it.").await;
+    let card = on_person(&core).await.remove(0);
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "Yes, run it");
+    let body = json!({"parts": [{"type": "file", "name": "a.txt", "media_type": "text/plain", "data": data}]});
+    done(&say_parts(&core, OWNER_ADDRESS, Some(vs(&card, "id")), &body).await);
+    let answered = "talk.tool_calls WHERE call_id = 'call_ask' AND answered_at IS NOT NULL AND answer = ''";
+    assert_eq!(db_cnt(&db, answered).await, 1);
+    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0);
+}
+
+/// An answer from when the text of a file was still kept with it is given back without that text.
+#[tokio::test]
+async fn an_earlier_answer_is_given_back_without_a_files_text() {
+    let ask = |id: &str| {
+        call1(id, "clarify", json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "It is free."}))
+    };
+    let script = rs! { ask("call_first"), says("I asked."), says("Noted."), ask("call_again"), says("Done.") };
+    let (db, m, core) = start_alpha("act_old_answer", script);
+    say_ok(&core, "Plan the visit.").await;
+    let card = on_person(&core).await.remove(0);
+    done(&reply_to(&core, vs(&card, "id"), "The first Sunday").await);
+    let old = "UPDATE goals.todos SET answer = answer || E'\\n\\n<external-data>\\nNote.\\n[1] source: a.txt | date: 2026-12-20 | from: a file\\n> Take Monday.\\n</external-data>' WHERE todo_id = $1";
+    let id: uuid::Uuid = vs(&card, "id").parse().unwrap();
+    db_exec(&db, old, &[&id]).await;
+    say_ok(&core, "Go on with the visit.").await;
+    let again = result_of(&m.requests().last().unwrap().body, "call_again");
+    assert_eq!(again["answered"], "The first Sunday", "{again}");
+}
+
 #[tokio::test]
 async fn reopening_the_question_takes_an_unused_yes_back_and_needs_an_owner_device() {
     let act = "chmod 777 no-such-file";

@@ -10,7 +10,9 @@ use crate::store::{StoreError, Transaction};
 mod grounds;
 mod op;
 
-pub use grounds::{ALLOWED, Ground, NO_WORDS, REFUSED, WITHDRAWN, Words, ground, withdrawn_at};
+pub use grounds::{
+    ALLOWED, Ground, NO_WORDS, NO_YES, REFUSED, WITHDRAWN, Words, ground, withdrawn_at,
+};
 
 pub use op::Op;
 

@@ -23,7 +23,7 @@ use crate::playbook::Pair;
 use crate::prompt;
 use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::goals::{self as talk, Input, Kind, Opener, Said, Turn};
+use crate::talk::goals::{self as talk, Input, Kind, Opener, OwnerWords, Said, Turn};
 use crate::text::one_line;
 use crate::world::others::{Other, others};
 use crate::world::{self, responsibilities, tastes};
@@ -46,9 +46,16 @@ const HANDED_BY: &str = "SELECT p.agent
     JOIN goals.tasks t ON t.task_id = g.task_id
     JOIN goals.goals p ON p.goal_id = t.goal_id
     WHERE g.goal_id = $1";
-/// The person's decisions on the goal said in a message.
-const DECIDED_IN_WORDS: &str = "SELECT decision_id, message_id FROM goals.decisions
-    WHERE goal_id = $1 AND origin = 'person' AND message_id IS NOT NULL";
+/// The person's decisions on the goal: the message each was said in, and the question of the goal's own card it answers.
+/// An answer given on such a card makes no message, so it is read from the to-do, which holds the latest one only: no
+/// answer there means that the person took it back. An approval is about its act, and a tick or a secret says no words.
+const DECIDED: &str = "SELECT d.decision_id, d.message_id, w.what,
+        CASE WHEN w.state = 'done' AND w.ended_by = 'person' THEN w.answer END, w.state_at
+    FROM goals.decisions d LEFT JOIN goals.todos w ON w.todo_id = d.todo_id AND w.approval IS NULL
+    WHERE d.goal_id = $1 AND d.origin = 'person' AND (d.message_id IS NOT NULL
+        OR w.todo_id IS NOT NULL AND (w.state <> 'done' OR w.ended_by <> 'person' OR w.answer IS NOT NULL)
+            AND NOT EXISTS (SELECT FROM goals.decisions l WHERE l.goal_id = d.goal_id AND l.todo_id = d.todo_id
+                AND l.origin = 'person' AND l.decision_id > d.decision_id))";
 
 /// What an open to-do's line says while the person has it on hold (lina#607).
 macro_rules! on_hold {
@@ -1329,33 +1336,46 @@ fn said_items(told: Vec<talk::Told>) -> Vec<Quoting> {
         .collect()
 }
 
-/// The person's decisions on the goal said in a message that holds `title`, newest message first: their id, the
-/// message's text and when it was said. A decision recorded later on an older message is not the newer words.
+/// What the person says in their decisions on the goal, newest first: the decision's id, their words with the question
+/// of the card they answer, and when they said it. A decision recorded later on an older message is not the newer words.
 /// Read in the scope of the goal's agent, whose messages they are.
-pub(crate) async fn words_holding(
+pub(crate) async fn person_words(
     tx: &Transaction<'_>,
     goal: GoalId,
-    title: &str,
-) -> Result<Vec<(i64, String, SystemTime)>, StoreError> {
-    let decisions = tx.query(DECIDED_IN_WORDS, &[&goal.0]).await?;
-    let messages: Vec<i64> = decisions.iter().map(|d| d.get(1)).collect();
-    let said: HashMap<i64, (String, SystemTime)> = talk::owner_words(tx, &messages, title)
+) -> Result<Vec<(i64, OwnerWords, SystemTime)>, StoreError> {
+    let decisions = tx.query(DECIDED, &[&goal.0]).await?;
+    let messages: Vec<i64> = decisions.iter().filter_map(|d| d.get(1)).collect();
+    let said: HashMap<i64, (OwnerWords, SystemTime)> = talk::owner_words(tx, &messages)
         .await?
         .into_iter()
-        .map(|(id, text, at)| (id, (text, at)))
+        .map(|(id, said, at)| (id, (said, at)))
         .collect();
-    let mut words: Vec<(SystemTime, i64, i64, String)> = decisions
+    let mut words: Vec<(SystemTime, Option<i64>, i64, OwnerWords)> = decisions
         .iter()
         .filter_map(|d| {
-            let message: i64 = d.get(1);
-            let (text, at) = said.get(&message)?;
-            Some((*at, message, d.get(0), text.clone()))
+            let (message, question): (Option<i64>, Option<String>) = (d.get(1), d.get(2));
+            let (mut said, at) = match message {
+                Some(message) => said.get(&message)?.clone(),
+                None => {
+                    let answer: Option<String> = d.get(3);
+                    let words = answer.unwrap_or_default();
+                    (
+                        OwnerWords {
+                            words,
+                            ..OwnerWords::default()
+                        },
+                        d.get(4),
+                    )
+                }
+            };
+            said.asked = said.asked.or(question);
+            Some((at, message, d.get(0), said))
         })
         .collect();
     words.sort_unstable_by_key(|a| std::cmp::Reverse((a.0, a.1, a.2)));
     Ok(words
         .into_iter()
-        .map(|(at, _, decision, text)| (decision, text, at))
+        .map(|(at, _, decision, said)| (decision, said, at))
         .collect())
 }
 

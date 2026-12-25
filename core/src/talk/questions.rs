@@ -20,6 +20,8 @@ pub(crate) struct WentAhead {
 pub(crate) struct Heard {
     pub(crate) went: Vec<WentAhead>,
     pub(crate) answered: Vec<AnsweredCard>,
+    /// The card the message answered.
+    pub(crate) card: Option<Uuid>,
     /// It put one on hold.
     pub(crate) held: bool,
 }
@@ -66,22 +68,26 @@ async fn put_on_hold(tx: &Transaction<'_>, row: &OpenQuestion) -> Result<bool, S
     ))
 }
 
+/// Closes the card with `answer`, which is an option or what the person typed. `said` is what may approve an act: the
+/// whole message when the core put the text of a file or a page beside the words, so a yes there approves none.
 async fn chat_answer(
     tx: &Transaction<'_>,
     row: &OpenQuestion,
     answer: &str,
+    said: &str,
 ) -> Result<Option<AnsweredCard>, StoreError> {
     // A concurrent answer or timeout may have won since open_questions.
     if goals::todo_close(tx, row.todo, Some(answer), EndedBy::Person, None).await? {
         let key = Key::parse(&row.once_key);
-        return Ok(Some((row.keeper.clone(), key, answer.to_owned())));
+        return Ok(Some((row.keeper.clone(), key, said.to_owned())));
     }
     Ok(None)
 }
 
 /// The person's next message in `conversation`, against its open questions (lina#112, the explicit answers of
-/// lina#134). A clarification question shown on a card is answered only by a message sent as a reply to it (`item`)
-/// or one whose whole text is one of its options, by label or number, when no other open card has that option. Any
+/// lina#134). `words` is the whole message and `typed` what the person typed in it, from which alone an option is picked
+/// and an answer kept. A clarification question shown on a card is answered only by a message sent as a reply to it
+/// (`item`) or one whose typed text is one of its options, by label or number, when no other open card has that option. Any
 /// other message ends its wait: it goes ahead on its recommendation, which the turn is told. A judgement's card, an approval card, a
 /// secret's card and one not shown yet are left as they are: an approval card ends only on its own approve or reject
 /// (lina#772), whatever the message says or whichever card it replies to. A question the person put on hold is answered
@@ -95,10 +101,15 @@ pub(crate) async fn heard(
     conversation: Uuid,
     item: Option<Uuid>,
     words: &str,
+    typed: &str,
     plain: bool,
 ) -> Result<Heard, StoreError> {
     let rows = goals::open_questions(tx, &prefix(conversation)).await?;
-    let said = words.trim();
+    let said = typed.trim();
+    let approves = |answer: &str| {
+        let alone = words.trim() == said;
+        if alone { answer } else { words }.to_owned()
+    };
     let number = said.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
     let matches = |row: &OpenQuestion| -> Option<String> {
         let mut options = row.options.clone();
@@ -123,9 +134,10 @@ pub(crate) async fn heard(
         if hold && option.is_none() && put_on_hold(tx, row).await? {
             return Ok(held());
         }
-        let answer = option.unwrap_or_else(|| words.to_owned());
-        answered.extend(chat_answer(tx, row, &answer).await?);
+        let answer = option.unwrap_or_else(|| typed.to_owned());
+        answered.extend(chat_answer(tx, row, &answer, &approves(&answer)).await?);
         return Ok(Heard {
+            card: (!answered.is_empty()).then_some(id),
             answered,
             ..Heard::default()
         });
@@ -146,10 +158,11 @@ pub(crate) async fn heard(
         .filter(waiting)
         .filter(|r| matches(r).is_some())
         .count();
-    let mut went = Vec::new();
+    let (mut went, mut card) = (Vec::new(), None);
     for r in rows.iter().filter(waiting) {
         if let Some(answer) = matches(r).filter(|_| labelled == 1) {
-            answered.extend(chat_answer(tx, r, &answer).await?);
+            answered.extend(chat_answer(tx, r, &answer, &approves(&answer)).await?);
+            card = (!answered.is_empty()).then_some(r.todo.0);
         } else if goals::todo_default(tx, r.todo, Ending::Heard)
             .await?
             .is_some()
@@ -164,6 +177,7 @@ pub(crate) async fn heard(
     Ok(Heard {
         went,
         answered,
+        card,
         held: false,
     })
 }

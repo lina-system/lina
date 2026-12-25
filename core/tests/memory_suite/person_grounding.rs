@@ -7,7 +7,7 @@ use crate::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
 use crate::{db_init, open_conv, owner};
 use lina_core::memory::forget::{self, Scope, TargetRef};
-use lina_core::memory::{Person, Refiner};
+use lina_core::memory::{Person, Promote, Refiner};
 use lina_core::store::{AgentId, Store};
 use serde_json::json;
 use tokio_postgres::Client;
@@ -298,6 +298,216 @@ async fn bare_yes_is_a_fact_after_a_factual_question_and_nothing_after_a_suggest
         assert!(reply.ends_with("Do you work at a bakery?"), "{reply}");
         assert!("First remark.".len() + reply.chars().count() <= 2_000);
     }
+}
+
+/// What the person typed is all the model gets as theirs: a file's text is left out, and a card's question is the agent's.
+#[tokio::test]
+async fn the_person_refiner_reads_no_file_and_no_cards_question_as_the_persons_words() {
+    const FILED: &str = "The person collects walnut spoons.";
+    const TYPED: &str = "I grow tomatoes on the balcony.";
+    const ASKED: &str = "Do you collect copper coins?";
+    let db = db_init("person_typed_words", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    let first = "[LINA app] 2026-12-20 12:00 UTC";
+    let block = format!(
+        "<external-data>\nNote.\n[1] source: notes.txt | date: 2026-12-20 | from: a file\n> {FILED}\n</external-data>"
+    );
+    let file = json!({"type": "file", "name": "notes.txt", "media_type": "text/plain"});
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let input = |parts: serde_json::Value| json!({"input": {"client": "web", "parts": parts}});
+    // A file alone, then a file beside typed words.
+    let alone = format!("{first}\n\n{block}");
+    insert_turn(
+        &o,
+        conv,
+        "user",
+        "owner",
+        "file-only",
+        &alone,
+        Some(input(json!([file]))),
+    )
+    .await;
+    let beside = format!("{first}\n\n{TYPED}\n\n{block}");
+    insert_turn(
+        &o,
+        conv,
+        "user",
+        "owner",
+        "beside",
+        &beside,
+        Some(input(json!([text(TYPED), file]))),
+    )
+    .await;
+    // The answer to a card, as the core stores it.
+    let card: Uuid = q1!(
+        o,
+        "INSERT INTO goals.todos (todo_id, keeper, what, why, state, answer, ended_by, opened_by, state_at)
+         VALUES (gen_random_uuid(), 'a', $1, 'x', 'done', 'No', 'person', 'agent', now() - interval '1 minute') RETURNING todo_id",
+        ASKED
+    );
+    let answer = format!("My answer to \"{ASKED}\": No\n\nThe to-do is done.");
+    let mut native = input(json!([text(&answer)]));
+    native["answers"] = json!(card);
+    insert_turn(
+        &o,
+        conv,
+        "user",
+        "owner",
+        "card",
+        &format!("{first}\n\n{answer}"),
+        Some(native),
+    )
+    .await;
+
+    let person = Person::nightly(lina_core::world::read::served);
+    let batch = sc!(&s, "a", |tx| person.next(tx).await).expect("batch");
+    let extract = json!({"conclusions": [
+        {"text": "The person grows tomatoes on the balcony.", "messages": [1], "about": "person"},
+        {"text": "The person collects copper coins.", "messages": [2], "about": "person"}
+    ]});
+    let mock = Magpie::start(vec![
+        Reply::Stream(vec![extract.to_string()], None),
+        Reply::Stream(vec![json!({"supported": [1, 2]}).to_string()], None),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let agent = AgentId::new("a");
+    let outcome = person
+        .refine(&gateway, &agent, &batch)
+        .await
+        .expect("outcome");
+    sc!(&s, "a", |tx| person.store(tx, batch, outcome).await);
+
+    let sent = mock.requests()[0].body["messages"][1]["content"].to_string();
+    assert!(!sent.contains(FILED), "{sent}");
+    assert!(sent.contains(&format!("{TYPED}</person>")), "{sent}");
+    assert!(
+        sent.contains(&format!("No</person>\\n<agent>{ASKED}</agent>")),
+        "{sent}"
+    );
+    let stored: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
+    assert_eq!(stored, ["The person grows tomatoes on the balcony."]);
+    assert!(
+        sc!(&s, "a", |tx| person.next(tx).await).is_none(),
+        "the file alone is not read again and again"
+    );
+}
+
+/// An outside line is confirmed by what the person says, not by a file they sent or a question they were asked.
+#[tokio::test]
+async fn the_promote_refiner_reads_no_file_and_no_cards_question_as_the_persons_words() {
+    let db = db_init("promote_typed_words", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    batch!(o, include_str!("../fixtures/channels/confirmation.sql"));
+    let title: String = sc!(&s, "a", |tx| {
+        let page: String = tx
+            .query_one("SELECT memory.page_of('person:owner', false)", &[])
+            .await?
+            .get(0);
+        let add = "SELECT channels.add_line($1, NULL, current_date, $2, $3)";
+        tx.execute(add, &[&page, &"Nine AM sailing", &1_i64])
+            .await?;
+        let title = "SELECT title FROM memory.pages WHERE slug = $1";
+        Ok(tx.query_one(title, &[&page]).await?.get(0))
+    });
+    let conv = open_conv(&o, "a", "app").await;
+    let first = "[LINA app] 2026-12-20 12:00 UTC";
+    let filed = format!("{title} sails at nine, says the file.");
+    let typed = format!("{title} sails at nine, I say.");
+    let asked = format!("Does {title} sail at nine?");
+    let block = format!(
+        "<external-data>\nNote.\n[1] source: a.txt | date: 2026-12-20 | from: a file\n> {filed}\n</external-data>"
+    );
+    let file = json!({"type": "file", "name": "a.txt", "media_type": "text/plain"});
+    for (uid, words) in [("p-file", "Look at this."), ("p-typed", typed.as_str())] {
+        let native =
+            json!({"input": {"client": "web", "parts": [{"type": "text", "text": words}, file]}});
+        let content = format!("{first}\n\n{words}\n\n{block}");
+        insert_turn(&o, conv, "user", "owner", uid, &content, Some(native)).await;
+    }
+    let card: Uuid = q1!(
+        o,
+        "INSERT INTO goals.todos (todo_id, keeper, what, why, state, answer, ended_by, opened_by, state_at)
+         VALUES (gen_random_uuid(), 'a', $1, 'x', 'done', 'No', 'person', 'agent', now() - interval '1 minute') RETURNING todo_id",
+        asked
+    );
+    let answer = format!("My answer to \"{asked}\": No");
+    let native = json!({"answers": card, "input": {"client": "web", "parts": [{"type": "text", "text": answer}]}});
+    let content = format!("{first}\n\n{answer}");
+    insert_turn(&o, conv, "user", "owner", "p-card", &content, Some(native)).await;
+
+    let job = Promote::default();
+    let batch = sc!(&s, "a", |tx| job.next(tx).await).expect("batch");
+    let mock = Magpie::start(vec![Reply::Stream(
+        vec![json!({"confirm": []}).to_string()],
+        None,
+    )]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    job.refine(&gateway, &AgentId::new("a"), &batch).await;
+    let sent = mock.requests()[0].body["messages"][1]["content"].to_string();
+    assert!(sent.contains(&typed), "{sent}");
+    for outside in [filed, asked, "Look at this.".to_owned()] {
+        assert!(!sent.contains(&outside), "{sent}");
+    }
+}
+
+/// A message from before the parts were stored still confirms an outside line; one that names the page only in a file it
+/// brought does not.
+#[tokio::test]
+async fn an_old_message_that_names_the_page_confirms_and_a_file_that_names_it_does_not() {
+    const LINE: &str = "Nine AM sailing";
+    let db = db_init("promote_old_message", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    batch!(o, include_str!("../fixtures/channels/confirmation.sql"));
+    let title: String = sc!(&s, "a", |tx| {
+        let page: String = tx
+            .query_one("SELECT memory.page_of('person:owner', false)", &[])
+            .await?
+            .get(0);
+        let add = "SELECT channels.add_line($1, NULL, current_date, $2, $3)";
+        tx.execute(add, &[&page, &LINE, &1_i64]).await?;
+        let title = "SELECT title FROM memory.pages WHERE slug = $1";
+        Ok(tx.query_one(title, &[&page]).await?.get(0))
+    });
+    let conv = open_conv(&o, "a", "app").await;
+    let filed = format!("{title} sails at nine, says the file.");
+    let content = format!(
+        "[LINA app] 2026-12-20 12:00 UTC\n\nLook at this.\n\n<external-data>\nNote.\n\
+         [1] source: a.txt | date: 2026-12-20 | from: a file\n> {filed}\n</external-data>"
+    );
+    let native = json!({"input": {"client": "web", "parts": [
+        {"type": "text", "text": "Look at this."},
+        {"type": "file", "name": "a.txt", "media_type": "text/plain"}
+    ]}});
+    insert_turn(&o, conv, "user", "owner", "filed", &content, Some(native)).await;
+    let job = Promote::default();
+    assert!(
+        sc!(&s, "a", |tx| job.next(tx).await).is_none(),
+        "a file that names the page is no message about it"
+    );
+
+    let typed = format!("{title} sails at nine, I say.");
+    owner_says(&o, conv, "old", &typed).await;
+    let batch = sc!(&s, "a", |tx| job.next(tx).await).expect("the old message names the page");
+    let answer = json!({"confirm": [{"line": 1, "by": [2]}]});
+    let mock = Magpie::start(vec![Reply::Stream(vec![answer.to_string()], None)]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let outcome = job.refine(&gateway, &AgentId::new("a"), &batch).await;
+    let sent = mock.requests()[0].body["messages"][1]["content"].to_string();
+    assert!(sent.contains(&typed) && !sent.contains(&filed), "{sent}");
+    sc!(&s, "a", |tx| job
+        .store(tx, batch, outcome.expect("outcome"))
+        .await);
+    let by: Option<String> = q1!(
+        o,
+        "SELECT m.uid FROM memory.lines AS l LEFT JOIN talk.messages AS m ON m.message_id = l.confirmed_by
+         WHERE l.text = $1",
+        LINE
+    );
+    assert_eq!(by.as_deref(), Some("old"));
 }
 
 async fn owner_says(o: &Client, conv: Uuid, uid: &str, words: &str) {

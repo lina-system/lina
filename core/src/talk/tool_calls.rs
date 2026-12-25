@@ -190,9 +190,10 @@ pub(crate) async fn record_question(
     Ok(())
 }
 
-/// `$3` is NULL for a secret answer, which is never stored.
+/// `$3` is NULL for a secret answer, which is never stored, and empty for a reply without words, which later words replace.
 const ANSWERED: &str = "UPDATE talk.tool_calls SET answer = $3, answered_at = $5
-    WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4 AND answered_at IS NULL";
+    WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4
+        AND (answered_at IS NULL OR answer = '')";
 
 pub(crate) async fn answered(
     tx: &Transaction<'_>,

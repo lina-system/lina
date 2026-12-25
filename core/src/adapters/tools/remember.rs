@@ -95,6 +95,10 @@ fn line_ref(name: &str, reference: Option<&str>) -> Result<Option<i64>, Value> {
         .transpose()
 }
 
+fn refs(texts: &[String]) -> Vec<&str> {
+    texts.iter().map(String::as_str).collect()
+}
+
 async fn remember(
     tx: &Transaction<'_>,
     ctx: &Ctx,
@@ -129,22 +133,37 @@ async fn remember(
         }
     };
     let tz = agent::turn_zone(tx, &ctx.agent).await?;
-    let (source, date, content) = crate::talk::queries::remember_source_message(tx, ctx.turn, &tz)
+    let source = crate::talk::queries::remember_source_message(tx, ctx.turn, &tz)
         .await?
         .ok_or_else(|| err(NO_MESSAGE))?;
     if let Some(reason) = admission::screen(text) {
         return Ok(reason);
     }
-    let words = crate::talk::words(&content);
-    let outside = crate::talk::records::outside_texts(tx, ctx.turn).await?;
-    let prev_reply = crate::talk::records::prev_reply(tx, source).await?;
-    let outside_refs: Vec<&str> = outside.iter().map(String::as_str).collect();
-    if let Some(reason) = admission::ground(text, words, &outside_refs, prev_reply.as_deref()) {
+    let mut outside = crate::talk::records::outside_texts(tx, ctx.turn).await?;
+    // What the agent wrote before the person's words, first what the message answers: a card's question, or its last reply.
+    let mut replies: Vec<String> = source.said.asked.into_iter().collect();
+    replies.extend(crate::talk::records::prev_reply(tx, source.message_id).await?);
+    outside.push(source.said.attached);
+    outside.extend(source.earlier.iter().map(|said| said.attached.clone()));
+    let earlier: Vec<(&str, &str)> = source
+        .earlier
+        .iter()
+        .map(|said| (&*said.words, said.asked.as_deref().unwrap_or_default()))
+        .collect();
+    if let Some(reason) = admission::ground(
+        text,
+        &source.said.words,
+        &refs(&outside),
+        &refs(&replies),
+        &earlier,
+    ) {
         return Ok(reason);
     }
     tx.batch_execute("SAVEPOINT candidate").await?;
     let page: String = tx.query_one(PAGE, &[&subject, &own]).await?.get(0);
-    if let Some(reason) = admission::review(tx, &page, &date, text, words, subject_key).await? {
+    if let Some(reason) =
+        admission::review(tx, &page, &source.date, text, &source.content, subject_key).await?
+    {
         tx.batch_execute("ROLLBACK TO candidate").await?;
         return Ok(reason);
     }
@@ -153,9 +172,9 @@ async fn remember(
             REMEMBER,
             &[
                 &page,
-                &date,
+                &source.date,
                 &text,
-                &source,
+                &source.message_id,
                 &replaces,
                 &keeps,
                 &subject_key,

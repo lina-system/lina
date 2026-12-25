@@ -56,6 +56,20 @@ pub fn block_noted(note: &str, items: &[Quoted<'_>]) -> String {
     lines.join("\n")
 }
 
+/// Where the first block in `text` starts.
+pub(crate) fn first_block(text: &str) -> Option<usize> {
+    let whole_line = |&at: &usize| text[..at].is_empty() || text[..at].ends_with('\n');
+    text.match_indices(&format!("{OPEN}\n"))
+        .map(|(at, _)| at)
+        .find(whole_line)
+}
+
+/// The quoted lines of the blocks in `text`, without their notes and labels.
+pub(crate) fn quotes(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix(QUOTE)).collect();
+    lines.join("\n")
+}
+
 pub(crate) fn run_line(run: uuid::Uuid, origin: &str, text: &str) -> String {
     let text = escaped(&text.replace(BREAKS, " "));
     format!(

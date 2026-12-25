@@ -11,6 +11,8 @@ use uuid::Uuid;
 use crate::goals::handoff;
 use crate::store::{AgentId, StoreError, Transaction};
 
+pub(crate) use super::said::read as read_said;
+use super::said::{said, typed};
 pub(crate) use super::{Turn, agent, words};
 pub(crate) use crate::goals::finished_goals;
 
@@ -1013,22 +1015,34 @@ pub(crate) const MESSAGE_TEXT: &str = "SELECT message_id, content FROM talk.mess
 
 /// Pick the newest revision before filtering forgotten messages so an old revision cannot return.
 pub(crate) const OWNER_MESSAGES: &str = "SELECT DISTINCT ON (split_part(uid, '#', 1))
-        message_id, uid, ts, observed_at, content, forgotten_at
+        message_id, uid, ts, observed_at, content, forgotten_at, native, turn_id
     FROM talk.messages
     WHERE agent_id = public.lina_current_agent() AND speaker = 'owner' AND grade = 'owner'
         AND holder = public.lina_current_person()
     ORDER BY split_part(uid, '#', 1), message_id DESC";
+/// The columns [`read_said`] takes of a row `m` of [`OWNER_MESSAGES`], and what the person typed in it. Both open the
+/// stored parts, which can hold whole files.
+pub(crate) const SAID: &str = said!();
+pub(crate) const TYPED: &str = typed!();
 
-pub(crate) const OWNER_TURNS: &str = "SELECT t.conversation_id, t.seq, m.message_id, m.content,
-        coalesce(m.ts, m.observed_at) AS at, char_length(coalesce(m.content, '')) AS chars
+/// The person's messages in ended turns, for [`read_said`]. One in which they typed nothing, such as a
+/// file alone, is left out.
+pub(crate) const OWNER_TURNS: &str = concat!(
+    "SELECT t.conversation_id, t.seq, m.message_id, ",
+    said!(),
+    ", coalesce(m.ts, m.observed_at) AS at, char_length(coalesce(m.content, '')) AS chars
     FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
     WHERE m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND m.holder = public.lina_current_person()
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
+        AND btrim(",
+    typed!(),
+    ") IS DISTINCT FROM ''
         AND t.state IN ('complete', 'failed', 'interrupted')
         AND NOT EXISTS (SELECT FROM talk.turns AS running
                         WHERE running.conversation_id = t.conversation_id AND running.seq < t.seq
-                            AND running.state NOT IN ('complete', 'failed', 'interrupted'))";
+                            AND running.state NOT IN ('complete', 'failed', 'interrupted'))"
+);
 
 pub(crate) const ACTIVITY: &str = "SELECT conversation_id, coalesce(ts, observed_at) AS at
     FROM talk.messages";
