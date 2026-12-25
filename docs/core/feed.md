@@ -115,7 +115,7 @@ Forgetting the source, its message or the passage deletes the contributions that
 
 ## What the person chooses
 
-The person chooses the topics and sources their agents follow, and says what they think of single items. Migration `0443` keeps both. Every row belongs to the person (`holder`), so the choices stay when the person changes agents. A name that gives the value of a detail the person asked LINA not to keep ([pages.md](pages.md)), such as "my room number is 1207", is refused, and the answer says how to lift that. "Room number signs" is accepted, and a value without the name of its detail is not recognized.
+The person chooses the topics and sources their agents follow, and says what they think of single items. Migration `0443` keeps both. Every row belongs to the person (`holder`), so the choices stay when the person changes agents. A name that gives the value of a detail the person asked LINA not to keep ([pages.md](pages.md)), such as "my room number is 1207", is refused, and the answer says how to lift that. "Room number signs" is accepted, and a value without the name of its detail is not recognized. Neither is a number of fewer than four signs ("my room number is 312"), or a value without "is" or ":" before it ("wifi password sunflower").
 
 | Table | Holds |
 | --- | --- |
