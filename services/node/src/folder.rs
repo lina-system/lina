@@ -490,8 +490,9 @@ impl Remote {
     /// [`command`] for the git commands that talk to origin, and for no other. The core's headers go to git in its
     /// environment, so that they are in no argument list, file or log. They are bound to the repository's address: git
     /// sends them to no other, wherever an answer would lead it. What git starts inherits them, so it reads no settings of
-    /// the node's user or the machine here, which can name programs, a proxy and a log, and takes none of those from its
-    /// environment either. No such command may write files of the repository: that needs the user's settings, for filters.
+    /// the node's user or the machine here, which can name programs, a proxy and a log. From its environment it takes no
+    /// settings, program for a sign-in or log either, and always checks the core's certificate. A proxy named there counts,
+    /// as it does for the node's own requests to the core. No such command may write files of the repository: that needs the user's settings, for filters.
     fn command(&self, seal: &Seal) -> Command {
         const HEADERS: [&str; 2] = ["LINA_GIT_HEADER_NODE", "LINA_GIT_HEADER_CLAIM"];
         let mut cmd = command(seal);
@@ -507,6 +508,7 @@ impl Remote {
                 .env_remove("GIT_CONFIG_PARAMETERS")
                 .env("GIT_ASKPASS", "")
                 .env("GIT_ALLOW_PROTOCOL", "http:https")
+                .env_remove("GIT_SSL_NO_VERIFY")
                 .env_remove("GIT_CURL_VERBOSE")
                 .env_remove("GIT_TRACE_CURL")
                 .envs(["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"].map(|log| (log, "0")));
@@ -3239,6 +3241,35 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn a_core_whose_certificate_nobody_signed_gets_no_request_whatever_the_nodes_environment_says() {
+        use std::io::BufRead as _;
+        let test = "a_core_whose_certificate_nobody_signed_gets_no_request_whatever_the_nodes_environment_says";
+        let Some(dir) = with_git_settings(test, "") else { return };
+        // SAFETY: this process runs only this test, which has started no thread yet.
+        unsafe { std::env::set_var("GIT_SSL_NO_VERIFY", "1") };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let leaf = crate::outbound::ca::OutboundCa::generate().leaf_for("127.0.0.1");
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = rustls::ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap()
+            .with_no_client_auth().with_cert_resolver(std::sync::Arc::new(rustls::sign::SingleCertAndKey::from(leaf)));
+        let tls = std::sync::Arc::new(tls);
+        let core = crate::protocol::Core::new(&format!("https://{}", listener.local_addr().unwrap()), TOKEN.to_owned()).unwrap();
+        let (reached, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let connection = rustls::ServerConnection::new(std::sync::Arc::clone(&tls)).unwrap();
+                let first = io::BufReader::new(rustls::StreamOwned::new(connection, stream)).lines().next();
+                reached.send(first.and_then(Result::ok)).unwrap();
+            }
+        });
+        let (_, _, given) = area_and_run(&dir);
+        let folder = Folder::open(&dir.join("node"), given.task).unwrap();
+        assert!(folder.checkout(&given, core.repository(&given)).await.is_err(), "set-up: this core serves nothing");
+        let first = asked.recv_timeout(Duration::from_secs(30)).expect("set-up: git did not come to the core");
+        assert_eq!(first, None, "a request to a core whose certificate git did not check");
+    }
+
+    #[tokio::test]
     async fn a_sign_in_helper_of_the_persons_git_template_never_starts_for_the_core() {
         let test = "a_sign_in_helper_of_the_persons_git_template_never_starts_for_the_core";
         let Some(dir) = with_git_settings(test, "[init]\n\ttemplateDir = DIR/template\n") else { return };
@@ -3292,13 +3323,19 @@ exec "$REAL_GIT" "$@"
     async fn a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_settings() {
         let test = "a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_settings";
         let Some(dir) = with_git_settings(test, "[http]\n\tsslVerify = false\n") else { return };
-        let (settings, met) = proxy();
+        let ((settings, met), (named, also_met)) = (proxy(), proxy());
         write(&dir.join("settings"), settings);
+        // The node's environment can hold settings as well.
+        let address = named.trim_end().rsplit(' ').next().unwrap();
+        for (name, value) in [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "http.proxy"), ("GIT_CONFIG_VALUE_0", address)] {
+            // SAFETY: this process runs only this test, and its two other threads only wait for a connection.
+            unsafe { std::env::set_var(name, value) };
+        }
         let (_, bare, given) = area_and_run(&dir);
         let core = serve(&bare, given.claim);
         let folder = Folder::open(&dir.join("node"), given.task).unwrap();
         let made = folder.checkout(&given, core.repository(&given)).await;
-        assert_eq!(met.try_iter().collect::<Vec<_>>(), [], "requests for the core that went to the proxy");
+        assert_eq!(met.try_iter().chain(also_met.try_iter()).collect::<Vec<_>>(), [], "requests for the core that went to the proxy");
         assert!(made.is_ok(), "{:?}", made.err());
     }
 
