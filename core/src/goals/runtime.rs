@@ -279,6 +279,7 @@ pub(crate) async fn release(
     machine: Uuid,
     missing_commit: Option<&str>,
 ) -> Result<Option<Released>, StoreError> {
+    lock(tx).await?;
     let missing = missing_commit.filter(|c| hex(c, 40) || hex(c, 64));
     let row = tx
         .query_opt(
