@@ -315,7 +315,11 @@ mod tests {
                     let made = Command::new("mkfifo").arg(&at).status().unwrap();
                     assert!(made.success());
                 }
-                "a second name of the journal" => fs::hard_link(&other, &at).unwrap(),
+                "a second name of the journal" => {
+                    // Not `other`: the links have to be refused for being links.
+                    write(&elsewhere.join("named"), "{\"line\":\"{}\"}\n");
+                    fs::hard_link(elsewhere.join("named"), &at).unwrap();
+                }
                 _ => {
                     fs::write(&at, "").unwrap();
                     fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();

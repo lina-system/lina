@@ -1547,10 +1547,11 @@ mod tests {
         drop(node);
         let own = Uuid::new_v4();
         claims.upgraded(&unreported(own));
-        crate::test_support::write(&claims.old_place(), unreported(Uuid::new_v4()));
-        crate::ready(&claims.temp.path().join("node")).unwrap();
-        let node = claims.node("node");
+        // The second claim finds the moved journal. The third finds none, because the second set it aside.
         for generation in [2, 3] {
+            crate::test_support::write(&claims.old_place(), unreported(Uuid::new_v4()));
+            crate::ready(&claims.temp.path().join("node")).unwrap();
+            let node = claims.node("node");
             let mut given = claims.given(generation, None);
             claims.take(&node, &mut given).await.unwrap();
         }
