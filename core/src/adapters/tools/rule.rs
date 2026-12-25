@@ -63,7 +63,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "scope":{"type":"string","enum":["agent","all","goal"],"description":"Defaults to this agent. Use goal when the rule holds only for one goal."},
             "goal":{"type":"string","description":"Goal id when scope is goal outside that goal's conversation."},
             "id":{"type":"string","description":"Rule or term correction id to change or end"},
-            "next":{"type":"string","description":"For list: the next of the answer before, to read on."},
+            "next":{"type":"string","description":"For list: the next of the answer before, to read on. Repeat goal if you gave it."},
             "card":{"type":"string","description":"Declined card correction id to explain or derive a rule from"},
             "reason":{"type":"string","description":"Quote their reason if given."},
             "about":{"type":"string","enum":["work","style"],"description":"For correct: work (default) or style for how you talked."},
