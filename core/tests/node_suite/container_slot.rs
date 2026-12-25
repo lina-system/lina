@@ -364,7 +364,7 @@ async fn container_slot_enforces_labels_limits_and_reclaims_after_normal_exit_an
 
 #[tokio::test]
 async fn container_slot_reclaims_after_node_sigkill_in_one_sweep() {
-    let h = Harness::with_args("slot_kill", &["--lease", LEASE]).await;
+    let h = Harness::new("slot_kill").await;
     let scratch = Scratch::new("slot_kill_rt");
     let state_dir = scratch.0.join("rt_state");
     let log_file = scratch.0.join("rt.log");

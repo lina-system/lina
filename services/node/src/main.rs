@@ -323,6 +323,8 @@ struct Holding {
 struct Runner {
     /// Until when the node takes no run, because a disk was full.
     no_room: Arc<Mutex<Option<std::time::Instant>>>,
+    /// When the last poll was sent and the renewal interval it returned.
+    last_poll: Option<(std::time::Instant, Duration)>,
     check: Option<forge_check::Active>,
     pressure: pressure::Monitor,
     policy: Option<capacity::Policy>,
@@ -608,6 +610,14 @@ impl Runner {
 
     /// Sweeps. Only polls renew leases, so while a sweep takes long the node goes on polling, without room: what the
     /// sweep frees is not free yet.
+    fn sweep_grace(&self) -> Duration {
+        let Some((sent, renewal)) = self.last_poll else {
+            return SWEEP_GRACE;
+        };
+        let remaining = renewal.saturating_sub(sent.elapsed());
+        SWEEP_GRACE.min(remaining).max(Duration::from_millis(20))
+    }
+
     async fn sweep(&mut self) {
         // A task of its own: it holds the gate, and must go on while a poll below is awaited.
         let mut sweep = tokio::spawn(run_sweep(
@@ -622,7 +632,7 @@ impl Runner {
                 sweep_gate: Arc::clone(&self.sweep_gate),
             },
         ));
-        let mut wait = SWEEP_GRACE;
+        let mut wait = self.sweep_grace();
         while tokio::time::timeout(wait, &mut sweep).await.is_err() {
             if self.held.is_empty() {
                 let _ = sweep.await;
@@ -1272,6 +1282,8 @@ impl PollDriver for Runner {
             self.run_probe(given);
         }
         let wait = Duration::try_from_secs_f64(answer.lease / 3.0).unwrap_or(PAUSE);
+        self.last_poll = Some((sent, wait));
+        let wait = wait.saturating_sub(sent.elapsed());
         let wait = if self.policy.is_some() && !self.held.is_empty() {
             wait.min(Duration::from_secs(1))
         } else {
@@ -1833,6 +1845,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     )?;
     let runner = Runner {
         no_room: Arc::default(),
+        last_poll: None,
         pressure: pressure::Monitor::default(),
         folder: folder_path,
         policy: state.capacity,
@@ -2482,6 +2495,7 @@ mod tests {
         let (tool_notes, _) = mpsc::unbounded_channel();
         Runner {
             no_room: Arc::default(),
+            last_poll: None,
             pressure: pressure::Monitor::default(),
             folder: folder.to_owned(),
             policy: None,
@@ -2769,5 +2783,30 @@ mod tests {
         // The node asks once for the lock on this folder, and offers no room when it is taken.
         assert!(test_support::freed(&dir.path().join("tasks")), "the first disk check keeps its lock");
         assert_eq!(runner.available_room().await, 1, "the node never takes a run again");
+    }
+
+    #[tokio::test]
+    async fn sweep_grace_accounts_for_elapsed_time_since_last_poll() {
+        let dir = test_support::TempDir::new("sweep-grace");
+        let (core, serving) = serve(axum::Router::new()).await;
+        let mut runner = runner(dir.path(), core);
+        assert_eq!(runner.sweep_grace(), SWEEP_GRACE);
+
+        runner.last_poll = Some((std::time::Instant::now(), Duration::from_secs(60)));
+        assert_eq!(runner.sweep_grace(), SWEEP_GRACE);
+
+        runner.last_poll = Some((
+            std::time::Instant::now() - Duration::from_secs(2),
+            Duration::from_millis(666),
+        ));
+        assert_eq!(runner.sweep_grace(), Duration::from_millis(20));
+
+        runner.last_poll = Some((std::time::Instant::now(), Duration::from_millis(120)));
+        let grace = runner.sweep_grace();
+        assert!(
+            grace >= Duration::from_millis(20) && grace <= Duration::from_millis(120),
+            "unexpected grace: {grace:?}"
+        );
+        serving.abort();
     }
 }
