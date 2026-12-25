@@ -2692,7 +2692,8 @@ async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only
         INSERT INTO goals.artifacts (run_id, name, sha256, bytes)
             VALUES ('{collected}', 'notes.md', decode(repeat('01', 32), 'hex'), 5);
     ") };
-    let saved = "SELECT to_jsonb(t) FROM goals.tasks t ORDER BY n";
+    // `prepares` comes with a later migration.
+    let saved = "SELECT to_jsonb(t) - 'prepares' FROM goals.tasks t ORDER BY n";
     let before: Vec<Value> = rows! { c, saved };
 
     store.migrate("lina");
