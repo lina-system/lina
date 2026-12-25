@@ -1955,6 +1955,7 @@ async fn launch(
             && !setup.final_record
             && !super::transfer_show::review(turn)
             && setup.background_ids.is_empty(),
+        code_kernel: None,
         takes_over,
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
