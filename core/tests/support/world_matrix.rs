@@ -20,7 +20,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::future::BoxFuture;
@@ -35,6 +35,8 @@ use lina_core::world::context::Provider;
 use lina_mock_magpie::{Magpie, Reply};
 use regex::Regex;
 use serde_json::{Value, json};
+use tokio::runtime::Handle;
+use tokio::sync::Semaphore;
 use tokio_postgres::Client;
 
 use crate::support;
@@ -596,10 +598,16 @@ fn first_steps(work: &Work, trouble: Trouble) -> Vec<Value> {
         .collect()
 }
 
+/// The conversations that go on at once in the whole program, one for each worker of the runtime. The matrices of two
+/// tests run side by side, and with more than the machine can carry a tool call passes the limit of the tests' services.
+static ROOM: OnceLock<Semaphore> = OnceLock::new();
+
 async fn each(runs: Vec<Run>, work: impl AsyncFn(&mut Run)) -> Vec<Run> {
     let work = &work;
+    let room = ROOM.get_or_init(|| Semaphore::new(Handle::current().metrics().num_workers()));
     stream::iter(runs)
         .map(|mut run| async move {
+            let _place = room.acquire().await.unwrap();
             work(&mut run).await;
             run
         })
