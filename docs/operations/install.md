@@ -104,7 +104,7 @@ split at 8 MiB, so upgrade every `lina-node` and `lina-telegram` before you chan
 Turn daily backups on, with a folder on another disk if you can:
 
 ```sh
-(export $(grep -E '^LINA_' ~/lina-server/env | grep -v LINA_SERVE_FLAGS); ./lina-core storage schedule /mnt/backup/lina)
+(export $(grep -E '^LINA_STORE_DSN=' ~/lina-server/env); ./lina-core storage schedule /mnt/backup/lina)
 ```
 
 The store of an install made by the install command runs in Docker, so also add `--store-container lina-server-db-1` to
