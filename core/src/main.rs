@@ -2500,6 +2500,22 @@ async fn main() -> ExitCode {
             _ => ExitCode::FAILURE,
         };
     }
+    if let Some([flag, name, id, deadline]) = args.as_deref()
+        && flag == "--duty-check"
+    {
+        let (Ok(id), Ok(deadline)) = (id.parse(), deadline.parse()) else {
+            return ExitCode::FAILURE;
+        };
+        let checked = lina_core::scheduler::supervised_duty_check(name, id, deadline).await;
+        let (said, code) = match &checked {
+            Ok(output) => (output.as_slice(), ExitCode::SUCCESS),
+            Err(why) => (why.as_bytes(), ExitCode::FAILURE),
+        };
+        return match std::io::Write::write_all(&mut std::io::stdout(), said) {
+            Ok(()) => code,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let res = match args {
         Some(args) => run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await,
         None => Err(Error::Usage),

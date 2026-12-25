@@ -1136,17 +1136,20 @@ pub async fn sync_added_task(
     .await
 }
 
-/// Lists every run owned by `agent` with its core-recorded `last_report_at`.
+/// Lists every run owned by `agent` with its core-recorded `last_report_at`, but no run of a duty's shell check.
 pub async fn lead_runs(tx: &Transaction<'_>, agent: &AgentId) -> Result<Vec<OwnedRun>, StoreError> {
     let sql = format!(
-        "SELECT r.run_id, g.goal_id, g.title, t.task_id, t.n, t.title, r.attempt,
+        concat!(
+            "SELECT r.run_id, g.goal_id, g.title, t.task_id, t.n, t.title, r.attempt,
                 r.state, r.cause, m.name, r.last_report_at, r.state_at
          FROM goals.runs r
          JOIN goals.tasks t USING (task_id)
          JOIN goals.goals g USING (goal_id)
          LEFT JOIN {} m ON m.node_id = r.node_id
-         WHERE g.agent = $1
-         ORDER BY coalesce(r.last_report_at, r.state_at) DESC, r.attempt DESC, r.run_id",
+         WHERE g.agent = $1 AND NOT ",
+            super::duty::carries_check!("g.goal_id"),
+            " ORDER BY coalesce(r.last_report_at, r.state_at) DESC, r.attempt DESC, r.run_id"
+        ),
         crate::nodes::NODE_NAMES
     );
     Ok(tx

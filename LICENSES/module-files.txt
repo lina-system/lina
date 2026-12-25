@@ -62,6 +62,7 @@ excluded core/src/memory/briefing.rs: assembles the stored system prompt
 excluded core/src/memory/corrections.rs: the person's corrections, stored as records
 excluded core/src/memory/exclusion.rs: what the person asked not to keep, and its checks
 excluded core/src/memory/feed.rs: news items agents propose, stored as records
+excluded core/src/memory/feed/cards.rs: reads and corrects the cards of the feed, grouped by the store
 excluded core/src/memory/feed/preferences.rs: what a person follows in their feed and their feedback, stored as records
 excluded core/src/memory/forget.rs: forgetting and its access checks
 excluded core/src/memory/forget/korean.rs: forgetting and its access checks
@@ -82,6 +83,7 @@ excluded core/src/memory/routine_outputs.rs: expected and missing outputs of rou
 excluded core/src/memory/source_times.rs: times of the sources a turn used
 excluded core/src/memory/sources.rs: originals an agent read
 excluded core/src/memory/sources/dates.rs: originals an agent read
+excluded core/src/memory/sources/entries.rs: originals an agent read
 excluded core/src/memory/style.rs: talking style: the person's own sentences and signals from reply length
 excluded core/src/memory/terms.rs: term corrections of one person
 excluded core/src/world/agent.rs: agent identity, needed with World off

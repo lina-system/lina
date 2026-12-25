@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::memory::forget;
 use crate::quoted::{self, Quoted};
 use crate::store::{StoreError, Transaction};
 
@@ -848,6 +849,8 @@ pub async fn edit_passage(
     field: &str,
     new_text: &str,
 ) -> Result<EditOutcome, StoreError> {
+    // The new version copies the other passages, so a running forget must finish first, or wait and clean the copy.
+    tx.execute(forget::LOCK, &[]).await?;
     let row = tx
         .query_one(
             EDIT_PASSAGE,
@@ -871,6 +874,8 @@ pub async fn revert_passage(
     from_version: i32,
     passage_id: &str,
 ) -> Result<RevertOutcome, StoreError> {
+    // As in edit_passage.
+    tx.execute(forget::LOCK, &[]).await?;
     let row = tx
         .query_one(REVERT_PASSAGE, &[&finding_id, &from_version, &passage_id])
         .await?;
@@ -930,6 +935,8 @@ pub async fn restore_version(
     finding_id: Uuid,
     target_version: i32,
 ) -> Result<RestoreOutcome, StoreError> {
+    // As in edit_passage.
+    tx.execute(forget::LOCK, &[]).await?;
     let row = tx
         .query_one(RESTORE_VERSION, &[&finding_id, &target_version])
         .await?;

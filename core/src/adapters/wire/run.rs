@@ -1109,6 +1109,7 @@ impl Run {
             | Event::Unasked(_)
             | Event::ReportCard(_)
             | Event::Read(_)
+            | Event::ReadFailed(_)
             | Event::Held
             | Event::Subagent(_)
             | Event::SubagentProgress(_)
@@ -1116,6 +1117,7 @@ impl Run {
             | Event::McpListed(_)
             | Event::CommandDeclared { .. }
             | Event::CommandStarted { .. }
+            | Event::Arrived { .. }
             | Event::Stopped => Vec::new(),
         }
     }

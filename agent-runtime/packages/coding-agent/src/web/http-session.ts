@@ -47,6 +47,11 @@ interface HttpRequest {
 	signal?: AbortSignal;
 }
 
+/** A response, or for status 0 the kinds of transport failure a caller tells apart. */
+export type SessionResponse = ReaderResponse & { failure?: "timeout" | "private_address" };
+
+class PrivateAddressError extends Error {}
+
 interface StoredCookie {
 	pair: string;
 	domain: string;
@@ -75,7 +80,7 @@ function pathMatches(requestPath: string, cookiePath: string): boolean {
 }
 
 /** Retry-After as a non-negative delay, or undefined when absent or unreadable. */
-function retryAfterMs(value: string | null): number | undefined {
+export function retryAfterMs(value: string | null | undefined): number | undefined {
 	if (!value) return undefined;
 	const seconds = Number(value);
 	const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now();
@@ -115,7 +120,7 @@ export class HttpSession {
 		const host = bareHost(url.hostname);
 		if (host === asked) return;
 		if (isPrivateHostName(host))
-			throw new Error(`Refusing ${url.host}: it is on this machine or its private network`);
+			throw new PrivateAddressError(`Refusing ${url.host}: it is on this machine or its private network`);
 		if (net.isIP(host)) return;
 		let addresses: string[];
 		try {
@@ -125,7 +130,7 @@ export class HttpSession {
 			return;
 		}
 		if (addresses.some(isPrivateIp))
-			throw new Error(`Refusing ${url.host}: its name leads to this machine or its private network`);
+			throw new PrivateAddressError(`Refusing ${url.host}: its name leads to this machine or its private network`);
 	}
 
 	#storeCookies(url: URL, headers: string[]): void {
@@ -184,7 +189,7 @@ export class HttpSession {
 	}
 
 	/** Follow validated redirects and read at most `maxBytes`; transport failures use status 0. */
-	async request(request: HttpRequest): Promise<ReaderResponse> {
+	async request(request: HttpRequest): Promise<SessionResponse> {
 		let currentUrl = request.url;
 		let body = request.body;
 		let signal: AbortSignal | undefined;
@@ -284,11 +289,14 @@ export class HttpSession {
 				};
 			}
 		} catch (error) {
+			const timedOut = signal?.aborted && !request.signal?.aborted;
+			const failure = timedOut ? "timeout" : error instanceof PrivateAddressError ? "private_address" : undefined;
 			return {
 				status: 0,
 				url: currentUrl,
 				headers: [],
 				error: errorMessage(signal?.aborted ? signal.reason : error),
+				...(failure && { failure }),
 			};
 		} finally {
 			if (body instanceof ReadableStream) discard(body);

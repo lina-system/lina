@@ -333,6 +333,43 @@ async fn an_appraisal_of_an_ended_goal_is_told_whether_it_was_completed() {
     assert!(asked[2].body.to_string().contains(told));
 }
 
+/// A duty's shell check runs in a goal of its own that no person or model sees (lina#2115). Its end is no event.
+#[tokio::test]
+async fn the_end_of_a_duty_s_check_is_not_appraised() {
+    let (db, owner) = open_owner("inner_events_duty_check").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    owner
+        .batch_execute(
+            "INSERT INTO goals.duties (duty_id, agent, title, target, criteria, check_file, cron, zone, next_due, state_at, created_at)
+             VALUES ('00000000-0000-0000-0000-0000000000d1', 'alpha', 'CI', 'main', 'green', 'ci', '0 9 * * *', 'UTC', now(), now(), now())",
+        )
+        .await
+        .unwrap();
+    for state in ["done", "stopped"] {
+        let check = seed_goal(&owner, "Check: CI", state, t0).await;
+        let carries = "INSERT INTO goals.duty_checks (duty_id, revision, due, started_at, deadline, goal_id, result, evidence, ended_at)
+            VALUES ('00000000-0000-0000-0000-0000000000d1', 1, now(), now(), now(), $1, 'ok', 'green', now())";
+        owner.execute(carries, &[&check]).await.unwrap();
+    }
+    seed_goal(&owner, "Sort the shelf", "done", t0).await;
+    let magpie = Magpie::start(vec![answer(
+        json!({"kind": null, "felt": "calm", "plain_unsaid": "It is over"}),
+    )]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    let now = t0 + TimeDelta::minutes(1);
+    inner_events::pass(&store, &gateway, &AgentId::new("alpha"), now, CONFIG())
+        .await
+        .unwrap();
+    let asked = magpie.requests();
+    assert_eq!(asked.len(), 1, "a duty's check was appraised");
+    assert!(asked[0].body.to_string().contains("Sort the shelf"));
+    assert_eq!(jobs(&owner).await.len(), 1);
+}
+
 /// A goal the person took up again has not ended, whether that is seen before the model is asked or after it answered.
 #[tokio::test]
 async fn a_goal_that_is_open_again_is_not_appraised_as_ended() {

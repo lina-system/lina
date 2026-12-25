@@ -50,6 +50,7 @@ pub mod deadline;
 pub mod delivery;
 pub mod drift;
 pub(crate) mod drive;
+mod duty;
 pub(crate) mod end;
 mod evidence;
 mod fit;
@@ -304,6 +305,11 @@ pub use deadline::{
 };
 pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
+pub(crate) use duty::carries_check;
+pub use duty::{
+    Answer as DutyAnswer, CheckSpec, DutyChange, DutyCheck, DutyError, DutyMove, duties,
+    duty_agent, duty_move, duty_set, tick as duties_tick,
+};
 pub use end::{Ended, admit as ends};
 pub(crate) use end::{ended_since, told_ending};
 pub use evidence::{TodosChecked, todos_check};
@@ -314,8 +320,9 @@ pub use goal::{
     decision_add_id, goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done,
     goal_done_and_verified, goal_done_by_person, goal_done_rechecked, goal_expect, goal_folders,
     goal_follow, goal_known, goal_open, goal_pause, goal_rename, goal_rename_by_person,
-    goal_resume, goal_seen, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
-    goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
+    goal_resume, goal_seen, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_line,
+    goal_stop_with_reason, goal_undo_done, goal_wake, item_has_active_run, line_set,
+    standalone_shell_run, valid_area,
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered, unfinished};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
@@ -386,7 +393,7 @@ macro_rules! id_types {
     };
 }
 
-id_types!(GoalId, TaskId, RunId(Hash), TodoId);
+id_types!(GoalId, TaskId, RunId(Hash), TodoId, DutyId);
 
 /// The token of one claim of a run; only its holder may end the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,6 +405,7 @@ str_enum!(enum Kind [Clone, Copy] {
     Run => "run",
     Todo => "todo",
     Act => "act",
+    Duty => "duty",
 });
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];

@@ -30,7 +30,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Records one signal. Read, save and hide name an item, exclude names a topic or a source, and fewer names any of them. Excluding an address keeps its items out of the list. Excluding a topic or a source named in words only keeps agents from checking it, and the explanation says so. Opening a card sends at most read, which is no preference and grants nothing. A signal that already stands is answered with repeated and not recorded again. */
+        /** @description Records one signal. Read, save and hide name an item, exclude names a topic or a source, and fewer names any of them. Excluding an address keeps its items out of the list. Excluding a topic or a source named in words keeps agents from checking it, and the explanation says what can still appear. Opening a card sends at most read, which is no preference and grants nothing. A signal that already stands is answered with repeated and not recorded again. */
         post: operations["addFeedFeedback"];
         delete?: never;
         options?: never;
@@ -138,6 +138,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/feed/turns/{turn}/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description How each web address an agent read in one turn answered, and whether the turn brought news (lina#816). Owner device only. A turn that is unknown or not the person's answers nothing_read. */
+        get: operations["getFeedCoverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -147,6 +164,27 @@ export interface components {
                 code: string;
                 message: string;
             };
+        };
+        FeedAddressRead: {
+            /** @description The address the agent asked for, with any credential masked. */
+            address: string;
+            /**
+             * @description Why it failed. Null: it did not.
+             * @enum {string|null}
+             */
+            code: "timeout" | "rate_limited" | "refused" | "blocked" | "not_found" | "server_error" | "http_error" | "unreadable_feed" | "unreadable_document" | "needs_javascript" | "private_address" | "unreachable" | null;
+            /** @description The entries of a feed the agent saw. Null: no feed. */
+            entries_shown: number | null;
+            /** @description All entries the feed held. More than entries_shown: the agent did not see the rest. */
+            entries_total: number | null;
+            http_status: number | null;
+            /**
+             * @description empty: it answered with a page that says nothing, or with a feed that has no entries. unchecked: it answered with text that cannot be checked: a page too large to keep, a feed whose entries were lost to masking, or what a page shows before its scripts run. no_text: it answered with an image, sound or video, or a binary file in an archive, whose content is not checked. raw: the agent saw only its source, as served.
+             * @enum {string}
+             */
+            outcome: "read" | "empty" | "unchecked" | "no_text" | "raw" | "failed";
+            /** @description The wait the site asked for, in seconds. */
+            retry_after_s: number | null;
         };
         FeedAgent: {
             id: string;
@@ -210,6 +248,20 @@ export interface components {
              * @description Send it as before for the next page. Null at the end.
              */
             next: number | null;
+        };
+        FeedCoverage: {
+            /**
+             * Format: int64
+             * @description The items the turn added, also when the outcome is partial.
+             */
+            added: number;
+            /** @description One for each address, with its best answer in the turn. */
+            addresses: components["schemas"]["FeedAddressRead"][];
+            /**
+             * @description partial: some addresses did not answer or gave no text to check, so there may be news beside what the turn added. no_changes: all answered with a page or feed and the turn added nothing. It does not say how the turn itself ended.
+             * @enum {string}
+             */
+            outcome: "nothing_read" | "failed" | "partial" | "no_changes" | "updated";
         };
         FeedFeedback: {
             /** Format: date-time */
@@ -675,6 +727,33 @@ export interface operations {
                     "application/json": components["schemas"]["FeedSettings"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getFeedCoverage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The turn_id of a contribution or a message. */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedCoverage"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
             500: components["responses"]["StoreError"];

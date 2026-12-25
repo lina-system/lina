@@ -24,10 +24,13 @@ const QUOTE_CAP: usize = 160;
 const SECTION_CAP: usize = 1_200;
 /// Provisional: how many earlier corrections the agent is shown at most to compare a new one with, a habit counted as one.
 const EARLIER_SHOWN: i64 = 20;
-/// Provisional: how many characters they take in the result of `rule`, which is replaced by a preview above 4,000.
+/// Provisional: how many characters they take in the result of `rule`.
 const EARLIER_CAP: usize = 3_500;
 /// Provisional: how many corrections without a habit keep a place when the habits alone would fill the list.
 const EARLIER_SINGLE: i64 = 3;
+/// Provisional: how many corrections of one habit a list quotes, so that a habit fits a page. It names the others too: a
+/// forget finds the list by them.
+const LIST_QUOTED: usize = 10;
 /// Provisional: how long the name of a recipient may be.
 const RECIPIENT_CAP: usize = 80;
 
@@ -184,10 +187,13 @@ pub async fn active(tx: &Transaction<'_>) -> Result<Vec<Habit>, StoreError> {
 
 pub(crate) async fn list(tx: &Transaction<'_>) -> Result<Vec<Value>, StoreError> {
     let shown = |habit: Habit| {
-        let sources = habit
-            .sources
-            .iter()
-            .map(|s| json!({"correction": s.id, "message": s.message, "said": quote(&s.said)}));
+        let sources = habit.sources.iter().enumerate().map(|(n, s)| {
+            let mut source = json!({"correction": s.id, "message": s.message});
+            if n < LIST_QUOTED {
+                source["said"] = json!(quote(&s.said));
+            }
+            source
+        });
         json!({"id": habit.id, "general": habit.general, "recipient": habit.recipient, "recipient_missing": habit.recipient_missing, "goal": habit.goal, "sources": sources.collect::<Vec<_>>()})
     };
     Ok(active(tx).await?.into_iter().map(shown).collect())

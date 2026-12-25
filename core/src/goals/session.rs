@@ -102,7 +102,7 @@ const PLANNED_TOOLS: &str = "SELECT DISTINCT tool FROM goals.tasks WHERE goal_id
 const GOALS: &str = concat!(
     "SELECT g.goal_id, g.title, s.reading, s.detail, g.line, coalesce(a.name, g.agent), w.watches
     FROM goals.goals g JOIN ",
-    super::stands!(concat!("WHERE agent = $1 OR ", world::read::watches!("$1"))),
+    super::stands!(concat!("agent = $1 OR ", world::read::watches!("$1"))),
     " s USING (goal_id) ",
     world::read::join_listed!("g.agent"),
     "
@@ -935,6 +935,8 @@ async fn digest(
         .collect();
     let ledger = ledger_items(tx, goal.id).await?;
     let (tasks, results) = plan(&tasks);
+    let (runs, wakes): (i64, i32) = (record.get(5), record.get(6));
+    lines.extend(super::duty::digest_lines(tx, goal.id, runs, wakes).await?);
     let start = lines.join("\n");
     lines.clear();
     let ledger_quotes = quoting_sections(&mut lines, vec![("Request ledger:", ledger)]);
@@ -948,7 +950,6 @@ async fn digest(
         "Answered by the person since your last turn:",
         &texts(&answered),
     );
-    let (runs, wakes): (i64, i32) = (record.get(5), record.get(6));
     lines.push(format!(
         "Limits used: {runs} of {} runs, {wakes} of {} wakes.",
         LIMITS.runs, LIMITS.wakes

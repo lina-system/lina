@@ -85,6 +85,7 @@ const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
             AND (g.state = 'open' OR news.unseen
                 OR g.goal_id IN (SELECT t.goal_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
                     WHERE r.state IN ('running', 'checking', 'queued')))
+            AND NOT ", super::duty::carries_check!("g.goal_id"), "
     ), stands AS (
         SELECT *, top AND NOT asked AND CASE state
                 WHEN 'stopped' THEN limit_reason IS NOT NULL OR failed IS NOT NULL OR (live IS NULL AND NOT by_person)

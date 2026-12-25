@@ -146,6 +146,7 @@ fn core_frame(kind: &str) -> ToEngine {
             id: "a1".into(),
             verdict: Verdict::Allow,
             note: Some("Note: this is the third identical `read` call in this turn. A fourth will not run, and a fifth ends the turn.".into()),
+            gate: false,
         },
         "masked" => ToEngine::Masked {
             id: "m1".into(),
@@ -178,6 +179,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::ReportCard(_) => "report_card",
         FromEngine::Usage(_) => "usage",
         FromEngine::Read(_) => "read",
+        FromEngine::ReadFailed(_) => "read_failed",
         FromEngine::Settled(_) => "settled",
         FromEngine::Held => "held",
         FromEngine::Noted { .. } => "noted",
@@ -197,7 +199,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 19);
+    assert_eq!(engine.len(), 24);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()

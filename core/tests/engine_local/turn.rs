@@ -503,10 +503,11 @@ fn arguments(tool: &str) -> Value {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
         }
         "day_start" => json!({"hour": 6}),
+        "duty" => json!({"action": "list"}),
         "exclude" => json!({"action": "list"}),
         "expand" => json!({"ref": "sum:999999999"}),
         "feed_propose" => {
-            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near."})
+            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near.", "topics": ["Doors"], "publisher": "Example"})
         }
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {

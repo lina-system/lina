@@ -540,6 +540,119 @@ async fn a_summary_found_by_search_is_a_ground() {
     assert!(why(&s, todo).await.contains(WITHDRAWN));
 }
 
+/// A finding that rests on two other sources and repeats the words of a message. Forgetting the message withdraws it,
+/// though none of its passages goes (lina#2505).
+#[tokio::test]
+async fn a_finding_that_only_quotes_the_forgotten_text_is_a_ground() {
+    const CODE: &str = "The gate code is TB99871 now.";
+    let (db, s) = store("grounds_quoting").await;
+    let o = owner(&db).await;
+    let (_, conversation, task) = one_task(&s).await;
+    let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
+    let chat = turn(&o, goal_conv(&s, "alpha").await, "complete").await;
+    let mut spans: Vec<i64> = Vec::new();
+    for body in ["Live source one.", "Live source two."] {
+        let message = told(&o, body, Some(chat)).await;
+        let keep = "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+            VALUES ('alpha', $1, $2, 'file', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), octet_length($3), $3)
+            RETURNING source_id";
+        let row = o.query_one(keep, &[&chat, &message, &body]).await.unwrap();
+        let source: i64 = row.get(0);
+        spans.push(sq1(&s, "alpha", "SELECT memory.add_span($1, 0, 16)", &[&source]).await);
+    }
+    let passages = json!([{"id": "summary", "field": "summary", "text": "Open the gate with TB99871.",
+        "by": "review", "span_ids": spans}]);
+    let save = "SELECT finding_id FROM memory.save_finding('gate', NULL, 'Gate', $1, NULL)";
+    let finding: Uuid = sq1(&s, "alpha", save, &[&passages]).await;
+    let reader = turn(&o, conversation, "complete").await;
+    scoped(&s, "alpha", async |tx| {
+        let receipt = "INSERT INTO memory.reads (turn_id, via, finding_id, finding_version) VALUES ($1, 'open', $2, 1)";
+        tx.execute(receipt, &[&reader, &finding]).await?;
+        Ok(())
+    })
+    .await;
+    told(&o, "told-code", None).await;
+    let say = "UPDATE talk.messages SET content = $1 WHERE uid = 'told-code'";
+    o.execute(say, &[&CODE]).await.unwrap();
+    let todo = card(ask(&s, run, claim, &draft()).await);
+    approve(&s, todo, "approve").await;
+
+    let (_, order) = ordered(&o, &s).await;
+    let message = "talk.forget_message($1, $2, 'owner')";
+    forget_item(&o, message, &"told-code", order).await;
+    let left = "SELECT status, (SELECT count(*) FROM memory.spans) FROM memory.findings WHERE finding_id = $1";
+    let left = o.query_one(left, &[&finding]).await.unwrap();
+    let left: (String, i64) = (left.get(0), left.get(1));
+    assert_eq!(left, ("withdrawn".to_owned(), 2));
+    assert_eq!(
+        ask(&s, run, claim, &draft()).await,
+        waits(todo),
+        "an act that rests on a finding withdrawn for its words started"
+    );
+    assert!(why(&s, todo).await.contains(WITHDRAWN));
+}
+
+/// A call that still runs repeats the text of a forgotten line. It is emptied when its turn ends, long after the request,
+/// and the summary of that turn goes only then (lina#2505).
+#[tokio::test]
+async fn a_summary_withdrawn_when_a_running_turn_ends_is_a_ground() {
+    let (db, s) = store("grounds_late").await;
+    let o = owner(&db).await;
+    let (_, conversation, task) = one_task(&s).await;
+    let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
+    let chat = goal_conv(&s, "alpha").await;
+    let kept = turn(&o, chat, "complete").await;
+    let message = told(&o, "told-kept", Some(kept)).await;
+    let add = "SELECT memory.add_line(memory.page_of('person:vendor', false), NULL, current_date, $1, ARRAY[$2::bigint])";
+    let line = sq1::<i64>(&s, "alpha", add, &[&TOLD, &message]).await;
+    let runs = turn(&o, chat, "running").await;
+    let calls = json!([{"id": "call_1", "type": "function",
+        "function": {"name": "remember", "arguments": json!({"text": TOLD}).to_string()}}]);
+    for by in [kept, runs] {
+        let made = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_calls)
+            VALUES ('made-' || $1::uuid, 'agent', 'alpha', $2, $2, $1, 'assistant', 'agent', '', 'x', now(), $3)";
+        o.execute(made, &[&by, &chat.to_string(), &calls])
+            .await
+            .unwrap();
+    }
+    let result = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+        VALUES ('result', 'agent', 'alpha', $2, $2, $1, 'tool', 'agent', $3, 'x', now(), 'call_1', 'remember')";
+    let answer = json!({"kept": format!("line:{line}")}).to_string();
+    o.execute(result, &[&kept, &chat.to_string(), &answer])
+        .await
+        .unwrap();
+    let summary = "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+        SELECT 'alpha', conversation_id, 0, seq, seq, $2 FROM talk.turns WHERE turn_id = $1 RETURNING summary_id";
+    let summary: i64 = o.query_one(summary, &[&runs, &TOLD]).await.unwrap().get(0);
+    let reader = turn(&o, conversation, "complete").await;
+    scoped(&s, "alpha", async |tx| {
+        let receipt =
+            "INSERT INTO memory.reads (turn_id, via, summary_id) VALUES ($1, 'summary', $2)";
+        tx.execute(receipt, &[&reader, &summary]).await?;
+        Ok(())
+    })
+    .await;
+
+    let (_, order) = ordered(&o, &s).await;
+    let forget_line = "memory.forget_line($1, $2, 'owner', NULL)";
+    forget_item(&o, forget_line, &line, order).await;
+    let left = "SELECT count(*) FROM memory.summaries";
+    let count = async || -> i64 { o.query_one(left, &[]).await.unwrap().get(0) };
+    assert_eq!(count().await, 1, "the call still runs");
+    let todo = card(ask(&s, run, claim, &draft()).await);
+    approve(&s, todo, "approve").await;
+
+    let end = "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1";
+    o.execute(end, &[&runs]).await.unwrap();
+    assert_eq!(count().await, 0, "the emptied call takes the summary along");
+    assert_eq!(
+        ask(&s, run, claim, &draft()).await,
+        waits(todo),
+        "an act that rests on a summary withdrawn at the end of a turn started"
+    );
+    assert!(why(&s, todo).await.contains(WITHDRAWN));
+}
+
 #[tokio::test]
 async fn leaving_a_room_out_holds_an_approved_act() {
     let (db, s) = store("grounds_room").await;

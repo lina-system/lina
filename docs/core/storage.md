@@ -390,6 +390,7 @@ this list of settings to look at again:
   One you raised is as low as before. A message from another agent that was already waiting for its turn at the backup still
   runs.
 - **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
+  A [standing duty](goals.md#standing-duties) you paused, changed or ended is as it was at the backup.
 - **Notices.** Those you switched off, or a browser you unsubscribed, are back. If a backup you ran yourself had failed and the set
   is from the good one after it, the alert of that failure is open again: run one by hand under the same `--record` name.
   An alert of a [refused sign-in](channels.md#refused-sign-ins) that was open at the backup is open again too. If the restore
@@ -403,7 +404,7 @@ A newer `lina-core` that migrates such a store can write settings too, and then 
 
 What you only said goes back too. If you told LINA after the backup not to use an item of the vault any more, the restored
 server does not know it: say it again. The same holds for a capture source you switched off, a feed item you took back,
-what you chose for the feed (follows, exclusions and other feedback), an edit of the machine roster, turning on the passkey check for approvals, and putting a question on hold, which can then go
+what you chose for the feed (follows, exclusions, joined or split cards and other feedback), an edit of the machine roster, turning on the passkey check for approvals, and putting a question on hold, which can then go
 ahead on its recommendation.
 
 A passkey you removed stays removed, and one you added after the backup is not in the restored store. If the passkey check

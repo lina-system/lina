@@ -266,6 +266,13 @@ impl Reducer {
             Event::Rewrite { lines, .. } => lines.iter().for_each(|l| self.scan(l.as_bytes())),
             Event::Usage(usage) => self.usage(usage, now),
             Event::Read(read) => self.read(read, now),
+            // It gave no source to show, but its addresses are checked for a secret value as a read's is.
+            Event::ReadFailed(failed) => {
+                self.scan(failed.source.as_bytes());
+                if let Some(url) = &failed.final_url {
+                    self.scan(url.as_bytes());
+                }
+            }
             Event::ToolCall(call) => call
                 .arguments
                 .values()
@@ -291,6 +298,7 @@ impl Reducer {
             | Event::Settled { .. }
             | Event::Held
             | Event::Steered { .. }
+            | Event::Arrived { .. }
             | Event::Stopped => {}
         }
     }
@@ -605,6 +613,9 @@ impl Reducer {
 
     fn read(&mut self, read: &Read, now: Stamp) {
         self.scan(read.source.as_bytes());
+        if let Some(url) = &read.final_url {
+            self.scan(url.as_bytes());
+        }
         if let Body::Text { text } = &read.body {
             self.scan(text.as_bytes());
         }

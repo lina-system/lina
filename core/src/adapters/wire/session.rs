@@ -8,9 +8,9 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, BackgroundDelivered, BackgroundItem, Body, Broken, Call, DetachTask, FromEngine, Hold,
-    McpListed, Open, Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress,
-    ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
+    Ask, BackgroundDelivered, BackgroundItem, Broken, Call, DetachTask, FromEngine, Hold,
+    McpListed, Open, Outcome, Read, ReadFailed, ReportCard, Retry, Settled, Subagent,
+    SubagentProgress, ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,11 +24,13 @@ pub enum Event {
     Steered { ack: uuid::Uuid },
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     ReportCard(ReportCard),
-    Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
+    Piece { answer: String, text: String }, Usage(Usage), Read(Read), ReadFailed(ReadFailed), Settled { says: u32, outcome: Outcome }, Held,
     Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), McpListed(McpListed), CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
     DetachTask(DetachTask),
     BackgroundDelivered(BackgroundDelivered),
+    /// Placed by `talk::kept` as soon as the engine wrote a tool result's line, before that line is stored.
+    Arrived { call: String, tool: String },
     /// Placed by `talk::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,
@@ -225,12 +227,18 @@ impl Session {
             FromEngine::CommandStarted { call, until } => emit(Event::CommandStarted { call, until }),
             FromEngine::Read(mut read) => {
                 read.source = redact::exact(&self.secrets, &read.source);
-                if let Body::Text { text } = &mut read.body { *text = redact::exact(&self.secrets, text); }
+                read.final_url = read.final_url.map(|url| redact::exact(&self.secrets, &url));
+                read.mask(|text| redact::exact(&self.secrets, text));
                 emit(Event::Read(read))
+            }
+            FromEngine::ReadFailed(mut failed) => {
+                failed.source = redact::exact(&self.secrets, &failed.source);
+                failed.final_url = failed.final_url.map(|url| redact::exact(&self.secrets, &url));
+                emit(Event::ReadFailed(failed))
             }
             // What the engine sent before it read the stop is still the stopped turn's: refused here, no host acts on it.
             FromEngine::ToolCall(Call { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::ToolResult { id, text: STOPPED.into(), is_error: true, note: None, gate: false })],
-            FromEngine::Ask(Ask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { reason: STOPPED.into() }, note: None })],
+            FromEngine::Ask(Ask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { reason: STOPPED.into() }, note: None, gate: false })],
             FromEngine::DetachTask(DetachTask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::DetachAccepted { id, job_id: None, error: Some(STOPPED.into()) })],
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
@@ -374,11 +382,17 @@ impl Session {
     /// Until a stopped turn settles, every open ask is that turn's, so an approval that comes late allows nothing.
     #[rustfmt::skip]
     pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
+        self.verdict_gated(id, verdict, note, false)
+    }
+
+    /// As [`Self::verdict`], and with `gate` the engine's next request waits for the result of the call.
+    #[rustfmt::skip]
+    pub fn verdict_gated(&mut self, id: String, verdict: Verdict, note: Option<String>, gate: bool) -> Vec<Act> {
         let verdict = match verdict {
             Verdict::Allow if self.stopping() => Verdict::Block { reason: STOPPED.into() },
             verdict => verdict,
         };
-        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
+        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note, gate })).into_iter().collect()
     }
 
     #[rustfmt::skip]
@@ -547,8 +561,10 @@ mod tests {
         let mut s = started(CommandEnv::default());
         s.say("one", When::Now, None);
         s.frame(ask("a1"));
+        s.frame(ask("b1"));
         s.stop();
         assert!(matches!(&s.verdict("a1".into(), Verdict::Allow, None)[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "a1"));
+        assert!(matches!(&s.verdict_gated("b1".into(), Verdict::Allow, None, true)[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "b1"));
 
         // The session goes on: a turn said after the stop asks and is allowed as any other.
         s.frame(settled(1, Outcome::Stopped));

@@ -436,6 +436,16 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
     )
     .await;
 
+    // Not due while the scan runs, so nothing checks it.
+    let duty: Uuid = q1(
+        &db,
+        "INSERT INTO goals.duties (agent, title, target, criteria, check_file, cron, zone, next_due, state_at, created_at)
+         VALUES ('alpha', 'Watch the marmots', 'main', 'none missing', 'count', '0 9 * * *', 'UTC', now() + interval '1 day', now(), now())
+         RETURNING duty_id",
+        &[],
+    )
+    .await;
+
     let mail = json!({"mcpServers": {"mail": {
         "url": "https://example.org/mcp", "auth": "oauth",
         "oauth": {"client_id": "mail", "authorization_endpoint": "https://example.org/login",
@@ -457,6 +467,12 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
         [note_id.as_str()],
         "the scan needs a stored receipt"
     );
+    let turn: Uuid = q1(
+        &db,
+        "SELECT turn_id FROM memory.reads WHERE via = 'inner'",
+        &[],
+    )
+    .await;
 
     let machines = json!({"base": "r0", "reason": "Synthetic",
         "machines": [{"name": "phone", "roles": ["user_computer"]}]});
@@ -494,6 +510,11 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
             "/forge/repos/{repo}/branches",
             "/forge/repos/inbox/branches".to_owned(),
         ),
+        (
+            "/feed/turns/{turn}/coverage",
+            format!("/feed/turns/{turn}/coverage"),
+        ),
+        ("/goals/duties/{id}", format!("/goals/duties/{duty}")),
         ("/goals/items/{id}", format!("/goals/items/{goal}")),
         (
             "/goals/items/{id}/sources",
@@ -566,6 +587,7 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
         "/agents/{agent}/notebook",
         "/agents/{agent}/notebook/{id}",
         "/agents/{agent}/talk",
+        "/goals/duties/{id}",
         "/goals/items",
         "/goals/items/{id}",
     ] {

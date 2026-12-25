@@ -70,13 +70,18 @@ macro_rules! decision_data {
 }
 
 /// `goals.goal_stand`, worked out once whatever plan PostgreSQL picks. A plain join lets it work the view out again for
-/// each goal, because it expects about one goal behind the row policy.
+/// each goal, because it expects about one goal behind the row policy. `$where` narrows the goals, and one that only
+/// carries a duty's check is left out. The goals are picked in a subquery of their own: only then does PostgreSQL work
+/// out no standing for the ones left out.
 macro_rules! stands {
     ($where:expr) => {
         concat!(
-            "(WITH once AS MATERIALIZED (SELECT * FROM goals.goal_stand ",
+            "(WITH once AS MATERIALIZED (SELECT * FROM goals.goal_stand WHERE goal_id = ANY (ARRAY(
+                SELECT g.goal_id FROM goals.goals g WHERE NOT ",
+            $crate::goals::carries_check!("g.goal_id"),
+            " AND (",
             $where,
-            ") SELECT * FROM once)"
+            ")))) SELECT * FROM once)"
         )
     };
 }
@@ -398,7 +403,7 @@ fn filled(sql: &str) -> String {
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6", "$7", "WHERE $2::text IS NULL OR agent = $2"),
+        item_select!("$5", "$6", "$7", "$2::text IS NULL OR agent = $2"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
@@ -406,14 +411,14 @@ static ITEMS: LazyLock<String> = LazyLock::new(|| {
 });
 static FINISHED: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6", "$8", "WHERE $2::text IS NULL OR agent = $2"),
+        item_select!("$5", "$6", "$8", "$2::text IS NULL OR agent = $2"),
         item_filter!(),
         " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $7"
     ))
 });
 static BY_ID: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$2", "$3", "$4", "WHERE goal_id = ANY($1)"),
+        item_select!("$2", "$3", "$4", "goal_id = ANY($1)"),
         " WHERE i.item_id = ANY($1)"
     ))
 });
@@ -1010,7 +1015,11 @@ pub(crate) async fn has_running_goal(
 ) -> Result<bool, StoreError> {
     Ok(tx
         .query_one(
-            "SELECT EXISTS (SELECT FROM goals.goals WHERE agent = $1 AND state NOT IN ('done', 'stopped'))",
+            concat!(
+                "SELECT EXISTS (SELECT FROM goals.goals g WHERE agent = $1 AND state NOT IN ('done', 'stopped') AND NOT ",
+                super::duty::carries_check!("g.goal_id"),
+                ")"
+            ),
             &[&agent.as_str()],
         )
         .await?

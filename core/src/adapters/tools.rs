@@ -27,6 +27,7 @@ mod budget;
 mod cache_breaks;
 mod check_review;
 mod day_start;
+mod duty;
 mod exclude;
 mod expand;
 mod feed_propose;
@@ -425,7 +426,7 @@ impl Tools {
                         mcp::register(&mut t, needs);
                         request_parts::register(&mut t, needs);
                     }
-                    reg!(t, needs; agent_skill, cache_breaks, check_review, day_start, feed_propose, goal_tell, notebook, notifications_set, recorded_failure, report, report_guide, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
+                    reg!(t, needs; agent_skill, cache_breaks, check_review, day_start, duty, feed_propose, goal_tell, notebook, notifications_set, recorded_failure, report, report_guide, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }
         }
@@ -433,6 +434,7 @@ impl Tools {
             t.read_only(name);
         }
         t.mutating_by("agent_skill", is_agent_skill_mutating);
+        t.mutating_by("duty", is_duty_mutating);
         t.mutating_by("exclude", exclude::is_mutating);
         t.mutating_by("plan", is_plan_mutating);
         t.mutating_by("secrets", is_secrets_mutating);
@@ -664,6 +666,10 @@ fn is_plan_mutating(args: &Value) -> bool {
     !(args.get("read").is_some_and(|v| !v.is_null()) && !has_op)
 }
 
+fn is_duty_mutating(args: &Value) -> bool {
+    args["action"].as_str() != Some("list")
+}
+
 fn is_secrets_mutating(args: &Value) -> bool {
     args["action"].as_str() != Some("list")
 }
@@ -762,7 +768,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "agent_skill=other area_page=memory ask=memory cache_breaks=other calculate=other check_review=goal clarify=asking_the_person day_start=other exclude=memory expand=memory feed_propose=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other notifications_set=other open=memory plan=goal recorded_failure=other remember=memory report=report report_guide=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "agent_skill=other area_page=memory ask=memory cache_breaks=other calculate=other check_review=goal clarify=asking_the_person day_start=other duty=goal exclude=memory expand=memory feed_propose=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other notifications_set=other open=memory plan=goal recorded_failure=other remember=memory report=report report_guide=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));
@@ -889,6 +895,8 @@ mod tests {
         assert!(!app.mutating("notebook", &json!({"action": "search", "query": "q"})));
         assert!(app.mutating("notebook", &json!({"action": "open"})));
         assert!(app.mutating("notebook", &json!({})));
+        assert!(!app.mutating("duty", &json!({"action": "list"})));
+        assert!(app.mutating("duty", &json!({"action": "end"})));
         assert!(!app.mutating("view", &json!({"do": "guide"})));
         assert!(!app.mutating("view", &json!({"do": "open", "id": "v"})));
         assert!(app.mutating("view", &json!({"do": "make"})));

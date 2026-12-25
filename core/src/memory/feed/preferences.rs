@@ -318,7 +318,7 @@ fn trim_address(name: &str) -> &str {
 
 /// *name* as the store compares it, apart from case. None when it names nothing. An address, with or without its scheme,
 /// is where it leads. A name in words keeps its words and never starts with a slash, as an address does here.
-fn compared(kind: Target, name: &str) -> Option<String> {
+pub(super) fn compared(kind: Target, name: &str) -> Option<String> {
     if kind == Target::Item {
         return Some(name.to_owned());
     }
@@ -354,7 +354,7 @@ fn compared(kind: Target, name: &str) -> Option<String> {
         .then_some(words)
 }
 
-fn all_compared(kind: Target, names: &[String]) -> Vec<String> {
+pub(super) fn all_compared(kind: Target, names: &[String]) -> Vec<String> {
     names
         .iter()
         .filter_map(|name| compared(kind, name))
@@ -718,7 +718,7 @@ impl FeedbackChange {
             Target::Item => "this item".to_owned(),
             Target::Topic | Target::Source => format!("the {} \"{target}\"", target_kind.as_str()),
         };
-        // The feed's list names addresses. A topic or a source named in words is only kept from being checked.
+        // An address covers every page below it. A topic or a source named in words covers what agents name so.
         let pages = match target_kind {
             Target::Source => pages(target),
             Target::Item | Target::Topic => None,
@@ -732,8 +732,8 @@ impl FeedbackChange {
             (Signal::Save, false, _) => "Saved. Nothing else in your feed changes.".to_owned(),
             (Signal::Save, true, _) => "No longer saved.".to_owned(),
             (Signal::Hide, false, _) => {
-                "Marked as hidden, also after a refresh. The list of what agents proposed can still show it. Other items \
-                 are not affected."
+                "Marked as hidden, also after a refresh and when another agent reports the same. The list of what agents \
+                 proposed can still show it. Other items are not affected, so a later change to the event still appears."
                     .to_owned()
             }
             (Signal::Hide, true, _) => "No longer marked as hidden.".to_owned(),
@@ -745,10 +745,12 @@ impl FeedbackChange {
                 format!("Nothing from {pages} enters your feed, whichever agent finds it.")
             }
             (Signal::Exclude, false, None) if *target_kind == Target::Source => format!(
-                "No agent checks {what}. Items from its pages can still appear until you exclude its address too."
+                "No agent checks {what}, and what agents report under that name leaves your cards. Items from its pages can \
+                 still appear under another name until you exclude its address too."
             ),
             (Signal::Exclude, false, None) => format!(
-                "No agent checks {what}. Items already proposed or found another way can still appear."
+                "No agent checks {what}, and every event an agent reported under that topic or name leaves your cards. Items \
+                 about it that no agent named so can still appear."
             ),
             (Signal::Exclude, true, _) if self.state.excluded => format!(
                 "Undone, but your {others} still {} {}.",
