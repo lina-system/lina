@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { type EngineProcess, type Layout, makeLayout, openFrame, say, useHarness } from "./engine-process";
+import { answerOf, type EngineProcess, type Layout, makeLayout, openFrame, say, useHarness, userTexts } from "./engine-process";
 
 const h = useHarness();
 
@@ -109,7 +109,7 @@ describe("concurrent engine startup in a new home", () => {
 		for (const engine of [creator, ...peers]) expect(engine.framesOf("error")).toEqual([]);
 	}, 60_000);
 
-	test("sessions stopped, closed on stdin, or terminated while waiting end at once", async () => {
+	test("sessions ended by EOF, EOF after stop, malformed frame, or SIGTERM while waiting end at once", async () => {
 		const layout = await makeLayout();
 		const preload = await writePreload(layout);
 		const ready = path.join(layout.tmp, "cancel-ready");
@@ -126,35 +126,132 @@ describe("concurrent engine startup in a new home", () => {
 		await waitForFile(ready, creator);
 		await waitForInitLock(layout.engineHome);
 
-		const stopped = await h.start(layout);
 		const closed = await h.start(layout);
+		const stoppedThenClosed = await h.start(layout);
 		const termed = await h.start(layout);
-		stopped.send(openFrame(h.recorder, { session: "cancel-stop" }));
-		stopped.send(say("wait"));
+		const malformed = await h.start(layout);
 		closed.send(openFrame(h.recorder, { session: "cancel-eof" }));
+		stoppedThenClosed.send(openFrame(h.recorder, { session: "cancel-stop-eof" }));
+		stoppedThenClosed.send(say("drop"));
 		termed.send(openFrame(h.recorder, { session: "cancel-term" }));
+		malformed.send(openFrame(h.recorder, { session: "cancel-malformed" }));
 		await Bun.sleep(250);
 
 		const t0 = Date.now();
-		stopped.send({ type: "stop" });
 		closed.endInput();
+		stoppedThenClosed.send({ type: "stop" });
 		process.kill(termed.pid, "SIGTERM");
+		malformed.send({ type: "line", line: "late" });
 
-		const [stopFrame, stopExit, eofExit, termExit] = await Promise.all([
-			stopped.untilSettled(2_000),
-			stopped.exited,
+		const stopFrame = await stoppedThenClosed.untilSettled(2_000);
+		stoppedThenClosed.endInput();
+
+		const [eofExit, stopEofExit, termExit, malformedError, malformedExit] = await Promise.all([
 			closed.exited,
+			stoppedThenClosed.exited,
 			termed.exited,
+			malformed.nextOfType("error", 2_000),
+			malformed.exited,
 		]);
 		const elapsed = Date.now() - t0;
 		expect(stopFrame).toEqual({ type: "settled", says: 1, outcome: "stopped" });
-		expect(stopExit).toBe(0);
 		expect(eofExit).toBe(0);
+		expect(stopEofExit).toBe(0);
 		expect(termExit).toBeDefined();
+		expect(malformedError).toMatchObject({ type: "error", name: "malformed" });
+		expect(malformedExit).not.toBe(0);
 		expect(elapsed).toBeLessThan(1_500);
 
 		await Bun.write(release, "go");
 		expect(await creator.untilSettled(30_000)).toMatchObject({ type: "settled", outcome: "completed" });
+	}, 60_000);
+
+	test("stop during startup settles prior says at once and keeps the session open for later says", async () => {
+		const layout = await makeLayout();
+		const preload = await writePreload(layout);
+		const ready = path.join(layout.tmp, "resume-ready");
+		const release = path.join(layout.tmp, "resume-release");
+		h.recorder.script(
+			{ text: "reply-1" },
+			{ text: "reply-2" },
+			{ text: "reply-3" },
+			{ text: "reply-4" },
+		);
+
+		const creator = await h.start(
+			layout,
+			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
+			{ preload },
+		);
+		creator.send(openFrame(h.recorder, { session: "resume-creator" }));
+		creator.send(say("hold"));
+		await waitForFile(ready, creator);
+		await waitForInitLock(layout.engineHome);
+
+		const resumed = await h.start(layout);
+		const multi = await h.start(layout);
+		const idleStop = await h.start(layout);
+		resumed.send(openFrame(h.recorder, { session: "resume-one-stop-two" }));
+		multi.send(openFrame(h.recorder, { session: "resume-multi" }));
+		idleStop.send(openFrame(h.recorder, { session: "resume-idle-stop" }));
+		await Bun.sleep(250);
+
+		resumed.send(say("one"));
+		resumed.send({ type: "stop" });
+		resumed.send(say("two"));
+
+		multi.send(say("drop-a"));
+		multi.send(say("drop-b"));
+		multi.send({ type: "stop" });
+		multi.send({ type: "stop" });
+		multi.send(say("drop-c"));
+		multi.send({ type: "stop" });
+		multi.send(say("final-after-stops"));
+
+		idleStop.send({ type: "stop" });
+		idleStop.send(say("after-idle-stop"));
+
+		// Prior says settle stopped immediately while agent.db is still held.
+		expect(await resumed.untilSettled(2_000)).toEqual({ type: "settled", says: 1, outcome: "stopped" });
+		expect(await multi.untilSettled(2_000)).toEqual({ type: "settled", says: 2, outcome: "stopped" });
+		expect(await multi.untilSettled(2_000)).toEqual({ type: "settled", says: 1, outcome: "stopped" });
+		await Bun.sleep(150);
+		expect(resumed.framesOf("settled")).toEqual([{ type: "settled", says: 1, outcome: "stopped" }]);
+		expect(multi.framesOf("settled")).toEqual([
+			{ type: "settled", says: 2, outcome: "stopped" },
+			{ type: "settled", says: 1, outcome: "stopped" },
+		]);
+		expect(idleStop.framesOf("settled")).toEqual([]);
+
+		// Release agent.db; every session finishes starting on the same process and answers its queued say.
+		await Bun.write(release, "go");
+
+		const [creatorSettled, resumedSettled, multiSettled, idleSettled] = await Promise.all([
+			creator.untilSettled(30_000),
+			resumed.untilSettled(30_000),
+			multi.untilSettled(30_000),
+			idleStop.untilSettled(30_000),
+		]);
+		expect(creatorSettled).toMatchObject({ type: "settled", outcome: "completed" });
+		expect(resumedSettled).toEqual({ type: "settled", says: 1, outcome: "completed" });
+		expect(multiSettled).toEqual({ type: "settled", says: 1, outcome: "completed" });
+		expect(idleSettled).toEqual({ type: "settled", says: 1, outcome: "completed" });
+
+		for (const engine of [creator, resumed, multi, idleStop]) expect(engine.framesOf("error")).toEqual([]);
+		expect(resumed.framesOf("settled")).toHaveLength(2);
+		expect(multi.framesOf("settled")).toHaveLength(3);
+		expect(idleStop.framesOf("settled")).toHaveLength(1);
+		expect(answerOf(resumed.seen).length).toBeGreaterThan(0);
+		expect(answerOf(multi.seen).length).toBeGreaterThan(0);
+		expect(answerOf(idleStop.seen).length).toBeGreaterThan(0);
+
+		const sent = userTexts(h.recorder.chatBodies);
+		expect(sent).toContain("two");
+		expect(sent).toContain("final-after-stops");
+		expect(sent).toContain("after-idle-stop");
+		for (const dropped of ["one", "drop-a", "drop-b", "drop-c"]) {
+			expect(sent).not.toContain(dropped);
+		}
 	}, 60_000);
 
 	test("SIGKILL of the creating session lets waiting sessions open cleanly", async () => {

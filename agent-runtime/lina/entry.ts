@@ -60,8 +60,7 @@ export async function runLinaAgentRuntime(): Promise<void> {
 
 		const startAbort = new AbortController();
 		const queued: FollowingFrame[] = [];
-		let queuedSays = 0;
-		let startupEnded: "stopped" | "eof" | undefined;
+		let startupEof = false;
 		let startupError: unknown;
 		const reader = (async () => {
 			try {
@@ -69,7 +68,7 @@ export async function runLinaAgentRuntime(): Promise<void> {
 					const next = await lines.next();
 					if (next.done) {
 						if (!engine) {
-							startupEnded = "eof";
+							startupEof = true;
 							startAbort.abort(new Error("input closed"));
 						}
 						return;
@@ -83,12 +82,23 @@ export async function runLinaAgentRuntime(): Promise<void> {
 					}
 					if (!engine) {
 						if (frame.type === "stop") {
-							startupEnded = "stopped";
-							if (queuedSays > 0) sendFrame({ type: "settled", says: queuedSays, outcome: "stopped" });
-							startAbort.abort(new Error("session stopped"));
-							return;
+							let dropped = 0;
+							const kept: FollowingFrame[] = [];
+							for (const pending of queued) {
+								if (pending.type === "say" || pending.type === "retry") {
+									dropped++;
+									if (pending.type === "say" && pending.ack !== undefined) {
+										sendFrame({ type: "steered", ack: pending.ack });
+									}
+								} else {
+									kept.push(pending);
+								}
+							}
+							queued.length = 0;
+							queued.push(...kept);
+							if (dropped > 0) sendFrame({ type: "settled", says: dropped, outcome: "stopped" });
+							continue;
 						}
-						if (frame.type === "say" || frame.type === "retry") queuedSays++;
 						queued.push(frame);
 					} else {
 						engine.handle(frame);
@@ -109,14 +119,14 @@ export async function runLinaAgentRuntime(): Promise<void> {
 			engine = await Engine.start(openFrame, home, stored, startAbort.signal);
 		} catch (error) {
 			if (startupError !== undefined) throw startupError;
-			if (startupEnded !== undefined && startAbort.signal.aborted) {
+			if (startupEof && startAbort.signal.aborted) {
 				await reader.catch(() => {});
 				process.exit(0);
 			}
 			throw error;
 		}
 		if (startupError !== undefined) throw startupError;
-		if (startupEnded === "stopped") {
+		if (startupEof) {
 			await engine.close();
 			process.exit(0);
 		}
