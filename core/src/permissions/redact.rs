@@ -396,6 +396,9 @@ fn looks_secret(value: &str) -> bool {
     (len >= 8 && letters && digits) || (len >= 16 && flips >= 3)
 }
 const FIELD_NAME: &str = r"[A-Za-z_][A-Za-z0-9_.\-]*";
+/// The anchor and the tag YAML allows before a value: `&name`, `!!str`. A value without quotes is not looked for behind
+/// them: `!secret name` and `&str` are no secrets.
+const YAML_MARKS: &str = r"(?:(?:[&!][A-Za-z0-9_./!-]*|!<[^\s<>]*>)[ \t]+){0,2}";
 
 /// A field with its value in quotes: the pattern of a closed value, and of one no quote closes before the text ends.
 struct Quoted {
@@ -407,13 +410,14 @@ struct Quoted {
 
 static FIELD_PATTERNS: LazyLock<(Vec<Quoted>, Regex)> = LazyLock::new(|| {
     let f = FIELD_NAME;
+    let plain = format!(r"(?P<name>{f})[ \t]*:(?:[ \t]*\r?\n)?[ \t]*{YAML_MARKS}");
     let quoted = [
         (format!(r#""(?P<name>{f})"\s*:\s*"#), '"', false),
         (format!(r"'(?P<name>{f})'\s*:\s*"), '\'', false),
         (format!(r"(?P<name>{f})\s*=\s*"), '"', false),
         (format!(r"(?P<name>{f})\s*=\s*"), '\'', false),
-        (format!(r"(?P<name>{f})[ \t]*:[ \t]*"), '"', true),
-        (format!(r"(?P<name>{f})[ \t]*:[ \t]*"), '\'', true),
+        (plain.clone(), '"', true),
+        (plain, '\'', true),
     ];
     let colon = format!(r#"(?im)(?P<name>{f})\s*:\s*(?P<value>[^\s,;&|"']+)[ \t]*\r?(?:$|[,;&])"#);
     let quoted = quoted.into_iter().map(|(field, q, plain)| Quoted {
@@ -824,10 +828,24 @@ fn plain_value(text: &str, name: Match, start: usize, end: usize) -> bool {
         return false;
     }
     let after = text[end..].trim_start_matches(['"', '\'']);
+    if text[name.end()..start].contains('\n') && !next_line(text, name.start(), start - 1, after) {
+        return false;
+    }
     let password = named(name.as_str(), "PASSWORD PASSWD PASS PW PASSCODE PIN");
     let ends = after.starts_with(['.', '!', '?', '<', '*'])
         || value.contains(|c: char| c.is_ascii_digit());
     AFTER.is_match(after) || (!spaced && (looks_secret(value) || (password && ends)))
+}
+
+/// Whether the quote at `quote` opens the value of the name at `name` on the line before, as in YAML: the name stands alone
+/// on its line, the value stands deeper, and it is no name of its own, which a colon in `after` would follow.
+fn next_line(text: &str, name: usize, quote: usize, after: &str) -> bool {
+    let before = |at: usize| &text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at];
+    let blanks = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
+    let field = before(name);
+    field.trim_matches([' ', '\t', '-']).is_empty()
+        && blanks(before(quote)) > blanks(field)
+        && !after.trim_start_matches([' ', '\t']).starts_with(':')
 }
 
 /// Whether `value` is a name of something under a field called key, as in `request_key: "open-1"` or `key: "toolName"`:
@@ -1594,6 +1612,49 @@ mod tests {
             "오늘의 할 일: \"우유 사기\"",
             "Meeting pw: \"12:30\"",
             "It's the pass: 'mountain road'",
+        ];
+        for text in kept {
+            assert_eq!(file_content(text, false), text);
+        }
+    }
+
+    #[test]
+    fn a_yaml_value_on_the_next_line_or_behind_an_anchor_or_a_tag_is_masked() {
+        let masked = [
+            ("password:\n  \"hunter2\"", "password:\n  \"{S}\""),
+            ("db:\n  password:\n    'hunter2'\n  user: 'kim'", "db:\n  password:\n    '{S}'\n  user: 'kim'"),
+            ("- token:\r\n    \"abc123xyz\"\r\n", "- token:\r\n    \"{S}\"\r\n"),
+            ("password: &pw \"hunter2\"", "password: &pw \"{S}\""),
+            ("password: !!str 'two words'", "password: !!str '{S}'"),
+            ("api_key: &k !vault \"abc123xyz\"  # note", "api_key: &k !vault \"{S}\"  # note"),
+            ("password: !<tag:example.org:str> \"hunter2\"", "password: !<tag:example.org:str> \"{S}\""),
+            ("password: &pw \"hunter2", "password: &pw \"{S}"),
+            ("password:\n  hunter2", "password:\n  {S}"),
+            ("note: !token: \"hunter2\"", "note: !token: \"{S}\""),
+        ];
+        for (text, masked) in masked {
+            assert_eq!(file_content(text, false), masked.replace("{S}", SECRET), "{text}");
+        }
+        let kept = [
+            "password:\n  \"length\": 12",
+            "token:\n  \"v1\": \"a\"\n  \"v2\": \"b\"",
+            "token:\n  - \"first\"\n  - \"second\"",
+            "token:\n\"next\"",
+            "  password:\n  \"next\"",
+            "He asked for the password:\n  \"What is it for?\"",
+            "Type the token:\n  \"next\"",
+            "if token:\n    \"none\"",
+            "class Password:\n    'Holds a password.'",
+            "title:\n  \"Release 12 notes\"",
+            "name: &n \"casey\"",
+            "label: !!str \"Kim 1234\"",
+            "fn f(token: &mut String, key: &dyn Name) {}",
+            "fn f(token: &str) -> &str {",
+            "const PIN: &str = \"SELECT 1\";",
+            "password: !secret mqtt_password",
+            "MasterUserPassword: !Ref DbPassword",
+            "Er fragte nach dem Token:\n  \"Ist es noch gültig?\"",
+            "비밀번호 규칙:\n  \"여덟 글자\"",
         ];
         for text in kept {
             assert_eq!(file_content(text, false), text);
