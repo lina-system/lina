@@ -385,7 +385,7 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     await within(chat).findByTestId("talk-reply");
     const grow = () => {
       box.grow(49);
-      for (const resize of observers.get(chat.querySelector(".talk-controls")!) ?? []) resize();
+      for (const resize of observers.get(chat) ?? []) resize();
     };
     box.to(1600);
     grow();

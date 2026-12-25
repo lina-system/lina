@@ -365,45 +365,37 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
       if (box && seen.current.lines.length) box.reading = atEnd.current ? undefined : readingPosition();
     };
   }, []);
-  // On a phone, the chat's outer box holds report cards under a goal's thread, so watching it scrolls the latest answer
-  // out of view when those cards arrive (lina#2743). Watch the waiting line and the controls instead; the waiting line
-  // can mount after the thread once lists arrive.
+  const reconcile = () => {
+    const scroller = list.current && scrollerOf(list.current);
+    if (!scroller || !(seen.current.lines.length || waiting.current)) return;
+    // Only a move up counts as the owner reading up: a move down is the layout's, and the anchor below brings it back.
+    if (scroller.scrollTop < lastTop.current) moved(scroller);
+    if (!atEnd.current) keepPlace(scroller);
+    else if (!springing.current) pin(scroller);
+  };
+  useResize(() => {
+    const scroller = list.current && scrollerOf(list.current);
+    const chat = list.current?.closest(".agent-talk");
+    return scroller ? [scroller, list.current, wide ? chat?.querySelector(".agent-talk-form") : chat, !wide ? list.current?.parentElement : null] : [];
+  }, reconcile, [wide]);
+  // A thread that shrinks lowers scrollTop by itself. If it grows again before the scroll event, that reads as the owner
+  // scrolling up. When a DOM change in the chat shrinks it and a separate, later one grows it, the lowered place is noted
+  // here in between, while it is still the end. Following the end stays with the size observer above (lina#2043).
   useLayoutEffect(() => {
-    const thread = list.current, chat = thread?.closest(".agent-talk");
-    if (!thread || !chat) return;
-    const onResize = () => {
-      const scroller = list.current && scrollerOf(list.current);
-      if (!scroller || !(seen.current.lines.length || waiting.current)) return;
-      // Only a move up counts as the owner reading up: a move down is the layout's, and the anchor below brings it back.
-      if (scroller.scrollTop < lastTop.current) moved(scroller);
-      if (!atEnd.current) keepPlace(scroller);
-      else if (!springing.current) pin(scroller);
-    };
-    onResize();
-    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(onResize) : null;
-    for (const el of [scrollerOf(thread), thread, wide ? chat.querySelector(".agent-talk-form") : chat.querySelector(".talk-controls")]) if (el) resize?.observe(el);
+    const chat = list.current?.closest(".agent-talk");
+    if (!list.current || !chat) return;
     let waitingBar = wide ? null : chat.querySelector(".talk-waiting");
-    if (waitingBar) resize?.observe(waitingBar);
-    // A thread that shrinks lowers scrollTop by itself. If it grows again before the scroll event, that reads as the owner
-    // scrolling up. When a DOM change in the chat shrinks it and a separate, later one grows it, the lowered place is noted
-    // here in between, while it is still the end. Following the end stays with the size observer above (lina#2043).
     const observer = new MutationObserver(() => {
       if (!wide) {
         const next = chat.querySelector(".talk-waiting");
-        if (next !== waitingBar) {
-          if (waitingBar) resize?.unobserve(waitingBar);
-          if (next) resize?.observe(next);
-          waitingBar = next;
-          onResize();
-          return;
-        }
+        if (next !== waitingBar) { waitingBar = next; reconcile(); return; }
       }
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || !(seen.current.lines.length || waiting.current) || !atEnd.current) return;
       if (scroller.scrollTop < lastTop.current && atEndOf(scroller)) moved(scroller);
     });
     observer.observe(chat, { subtree: true, childList: true, characterData: true, attributes: true });
-    return () => { resize?.disconnect(); observer.disconnect(); };
+    return () => observer.disconnect();
   }, [wide]);
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
   const opened = useRef<ReadonlySet<string> | null>(null);
