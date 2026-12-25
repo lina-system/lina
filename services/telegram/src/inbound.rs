@@ -48,6 +48,15 @@ pub(crate) struct Inbound {
     pub(crate) attachment: Option<Attachment>,
 }
 
+impl Inbound {
+    /// The owner's own message with these words and nothing else.
+    pub(crate) fn is_only(&self, words: &str) -> bool {
+        self.forwarded.is_none()
+            && self.attachment.is_none()
+            && self.words.as_deref().map(str::trim) == Some(words)
+    }
+}
+
 /// Where a forwarded message was first written, in plain words, and when.
 pub(crate) struct Origin {
     pub(crate) from: String,

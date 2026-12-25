@@ -241,20 +241,23 @@ const GOAL_LINES: &str = "SELECT m.message_id, NULL::uuid AS turn_id, m.uid, m.r
         NULL::text AS cause, NULL::bigint AS resets_at, NULL::jsonb AS forwarded, m.native -> 'input' AS input,
         NULL::text AS kind_label, false AS awaiting_reset,
         m.native ->> 'reply_to' AS reply_to, NULL::text AS retry_of, false AS edit_held,
-        NULL::bigint AS edit_version, (m.forgotten_at IS NOT NULL) AS forgotten, NULL::uuid AS reply_turn
+        NULL::bigint AS edit_version, (m.forgotten_at IS NOT NULL) AS forgotten, NULL::text AS steered_into,
+        NULL::uuid AS reply_turn
     FROM talk.messages AS m JOIN talk.conversations AS c ON c.conversation_id::text = m.session_id
     WHERE m.agent_id = $1 AND c.agent_id = $1 AND c.kind = 'goal' AND m.role = 'user' AND m.speaker = 'owner'
         AND m.native -> 'ref' ->> 'kind' = 'item'
     ORDER BY m.message_id";
 const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
         cause, resets_at, forwarded, input, kind_label, awaiting_reset, reply_to, retry_of, edit_held, edit_version, forgotten,
-        place, reply_turn
+        place, steered_into, reply_turn
     FROM (
         SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
             NULL::jsonb AS data, answers,
             CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at,
-            forwarded, input, kind_label, awaiting_reset, reply_to, retry_of, edit_held, edit_version, forgotten, reply_turn
+            forwarded, input, kind_label, awaiting_reset, reply_to, retry_of, edit_held, edit_version, forgotten,
+            CASE WHEN role = 'user' AND speaker = 'owner' AND NOT note THEN nullif(opener, uid) END AS steered_into,
+            reply_turn
         FROM (
             SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id,
                 CASE WHEN messages.native ? 'reset_stopped' THEN 'interrupted' ELSE coalesce(reply.state, turns.state) END AS state,
@@ -271,7 +274,11 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 (messages.role = 'user' AND messages.speaker = 'owner' AND qe.edit_id IS NOT NULL) AS edit_held,
                 CASE WHEN messages.native ->> 'edit_version' ~ '^[0-9]+$'
                     THEN (messages.native ->> 'edit_version')::bigint END AS edit_version,
-                (messages.forgotten_at IS NOT NULL) AS forgotten,
+                (messages.forgotten_at IS NOT NULL) AS forgotten, messages.speaker,
+                -- Named after its turn; a goal's turn stores the goal's state before it. Only an agent's note has another name.
+                CASE WHEN messages.turn_id IS NOT NULL THEN first_value(messages.uid) OVER (PARTITION BY messages.turn_id
+                    ORDER BY messages.uid = 'agent:' || messages.agent_id || ':' || replace(messages.turn_id::text, '-', '')
+                        DESC NULLS LAST, messages.message_id) END AS opener,
                 coalesce(reply.turn_id, messages.turn_id, asked.turn_id) AS reply_turn,
                 coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
@@ -305,7 +312,8 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
             NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
-            NULL, NULL, NULL, NULL, NULL, false, NULL::text, NULL::text, false, NULL::bigint, false, calls.turn_id
+            NULL, NULL, NULL, NULL, NULL, false, NULL::text, NULL::text, false, NULL::bigint, false, NULL::text,
+            calls.turn_id
         FROM talk.tool_calls AS calls JOIN talk.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM talk.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -532,6 +540,9 @@ pub(crate) struct Entry {
     /// Monotonic version incremented on each saved edit to a queued message.
     #[serde(skip_serializing_if = "Option::is_none")]
     edit_version: Option<i64>,
+    /// On an owner message that joined a running turn only: the id of the message that opened it. The reply is that one's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    steered_into: Option<String>,
     #[serde(skip)]
     forgotten: bool,
 }
@@ -990,6 +1001,7 @@ fn entry(row: &Row) -> Entry {
         retry_of: row.get("retry_of"),
         edit_held: row.get("edit_held"),
         edit_version: row.get("edit_version"),
+        steered_into: row.get("steered_into"),
         forgotten: row.get("forgotten"),
     }
 }

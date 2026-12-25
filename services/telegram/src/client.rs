@@ -1,18 +1,27 @@
+use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::sync::Mutex;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
+use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::RETRY;
-use crate::delivery::Delivery;
+use crate::delivery::{Delivery, Message};
 use crate::error::Error;
 use crate::files::{Body, Fetched};
 use crate::inbound::{Inbound, Origin};
-use crate::receipts::Receipts;
+use crate::receipts::{Receipts, Record, lock};
 
 const MAX_MESSAGE_UTF16: usize = 4096;
+/// How often at most the chat is brought up to date once it shows an unfinished message.
+const REFRESH: Duration = Duration::from_secs(5);
+/// The message that stops the replies the bridge is waiting for.
+const STOP: &str = "/stop";
 /// About 30 seconds of [`RETRY`]: a message the store can never take must not hold back the later ones.
 const MAX_CORE_FAILURES: u32 = 30;
 
@@ -28,6 +37,8 @@ pub(crate) struct Client {
     pub(crate) core: String,
     pub(crate) agent: String,
     pub(crate) owner: i64,
+    /// How long an answer may take before the chat shows its unfinished message.
+    pub(crate) preview_after: Duration,
 }
 
 impl Client {
@@ -140,12 +151,24 @@ impl Client {
         uuid::Builder::from_custom_bytes(id).into_uuid()
     }
 
-    /// Asks until the core answers: a lost answer or a 5xx does not say whether it took the message, and `id` makes
+    /// Asks until the core answers: a lost answer or a 5xx does not say whether it took the message, and its id makes
     /// asking again safe. Gives up after [`MAX_CORE_FAILURES`] 5xx with no working look at the history between them.
-    async fn talk(&self, agent: &str, id: Uuid, parts: &[Value]) -> Result<Vec<String>, Error> {
+    /// `accepted` is dropped once the core has the message in its place, or will not take it.
+    async fn talk(
+        &self,
+        agent: &str,
+        message: &Value,
+        accepted: oneshot::Sender<()>,
+        reply: &mut Delivery,
+        record: &Record<'_>,
+    ) -> Result<Vec<Message>, Error> {
+        let mut accepted = Some(accepted);
         let mut failures = 0;
         loop {
-            match self.ask_core(agent, id, parts, &mut failures).await {
+            match self
+                .ask_core(agent, message, &mut accepted, &mut failures, reply, record)
+                .await
+            {
                 Err(error @ Error::CoreFailed(_)) => {
                     self.log(&error);
                     failures += 1;
@@ -166,29 +189,97 @@ impl Client {
     async fn ask_core(
         &self,
         agent: &str,
-        id: Uuid,
-        parts: &[Value],
+        message: &Value,
+        accepted: &mut Option<oneshot::Sender<()>>,
         failures: &mut u32,
-    ) -> Result<Vec<String>, Error> {
+        reply: &mut Delivery,
+        record: &Record<'_>,
+    ) -> Result<Vec<Message>, Error> {
         let resp = self
             .core_post(&format!("agents/{agent}/talk"))
-            .json(&json!({"id": id.to_string(), "parts": parts}))
+            .json(message)
             .send()
             .await
             .map_err(Error::http)?;
         if !resp.status().is_success() {
             return Err(refusal(resp).await);
         }
-        let events = events(&resp.text().await.map_err(Error::http)?);
-        if !events.iter().any(|(name, _)| name == "done") {
-            return Err(Error::CutOff);
+        // The core orders a message before it starts to answer.
+        drop(accepted.take());
+        let mut body = resp.bytes_stream();
+        let mut tick = tokio::time::interval_at(
+            Instant::now() + self.preview_after,
+            self.preview_after.min(REFRESH),
+        );
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let (mut unread, mut said) = (Vec::new(), Vec::new());
+        let mut writing = Message::default();
+        let mut failed = None;
+        loop {
+            let chunk = tokio::select! {
+                chunk = body.next() => chunk,
+                _ = tick.tick() => {
+                    self.preview(reply, &writing.text, |now| record.save(now)).await?;
+                    continue;
+                }
+            };
+            unread.extend_from_slice(&chunk.ok_or(Error::CutOff)?.map_err(Error::http)?);
+            while let Some(end) = unread.windows(2).position(|w| w == b"\n\n") {
+                let block: Vec<u8> = unread.drain(..end + 2).collect();
+                let Some((name, data)) = event(&String::from_utf8_lossy(&block)) else {
+                    continue;
+                };
+                match name.as_str() {
+                    "talk.started" if data["delivery"] == "duplicate" => {
+                        let message = data["message_id"].as_str().unwrap_or_default();
+                        return self.answered_before(agent, message, failures, record).await;
+                    }
+                    // The core completes its own messages only when the turn ends, but starts one only after the last. One
+                    // it broke off to start over for a correction looks the same and goes out as far as it came.
+                    "message.started" => {
+                        let whole = std::mem::take(&mut writing);
+                        self.say(reply, &mut said, whole, record).await?;
+                    }
+                    "assistant.delta" => {
+                        writing.id = data["message_id"].as_str().unwrap_or_default().to_owned();
+                        writing.text += data["delta"].as_str().unwrap_or_default();
+                    }
+                    "assistant.completed" => {
+                        writing = Message::default();
+                        let whole = Message::new(&data["message_id"], &data["content"]);
+                        self.say(reply, &mut said, whole, record).await?;
+                    }
+                    "error" => failed = Some(Error::failure(&data)),
+                    "done" => {
+                        // A stopped or failed answer keeps what it had said, and why it failed comes after that.
+                        note(&mut said, writing);
+                        said.extend(failed.as_ref().map(Message::from));
+                        return Ok(said);
+                    }
+                    _ => {}
+                }
+            }
         }
-        let taken_before = events.iter().find_map(|(_, data)| {
-            (data["delivery"] == "duplicate").then(|| data["message_id"].as_str())?
-        });
-        match taken_before {
-            Some(message) => self.answered_before(agent, message, failures).await,
-            None => Ok(answers(&events)),
+    }
+
+    /// Sends a message of an answer that goes on.
+    async fn say(
+        &self,
+        reply: &mut Delivery,
+        said: &mut Vec<Message>,
+        whole: Message,
+        record: &Record<'_>,
+    ) -> Result<(), Error> {
+        reply.push(&whole);
+        note(said, whole);
+        match self.send(reply, |now| record.save(now)).await {
+            Err(error @ Error::Receipts(_)) => Err(error),
+            // What is left goes out with the rest of the answer.
+            Err(error) => {
+                self.log(error);
+                Ok(())
+            }
+            Ok(()) => Ok(()),
         }
     }
 
@@ -199,7 +290,8 @@ impl Client {
         agent: &str,
         message: &str,
         failures: &mut u32,
-    ) -> Result<Vec<String>, Error> {
+        record: &Record<'_>,
+    ) -> Result<Vec<Message>, Error> {
         loop {
             let resp = self
                 .core_get(&format!("agents/{agent}/talk"))
@@ -213,32 +305,100 @@ impl Client {
             *failures = 0;
             let mut entries = history["messages"].as_array().into_iter().flatten();
             // A message the core sent on to a goal is not among them and gets no reply here.
-            let Some(taken) = entries.find(|entry| entry["id"] == message) else {
+            let Some(own) = entries.find(|entry| entry["id"] == message) else {
                 return Ok(Vec::new());
             };
-            match taken["state"].as_str() {
+            // The message that opened the turn gets the reply to both.
+            if !own["steered_into"].is_null() {
+                return Ok(Vec::new());
+            }
+            match own["state"].as_str() {
                 Some("queued" | "running") => tokio::time::sleep(RETRY).await,
-                Some("complete") => {
+                Some(ended @ ("complete" | "interrupted")) => {
                     // Not up to the next user entry: the person may have steered this turn, and a turn the core
                     // opened by itself shows none.
-                    return Ok(entries
+                    let mut said: Vec<Message> = entries
                         .filter(|entry| {
-                            entry["role"] == "assistant" && entry["turn_id"] == taken["turn_id"]
+                            entry["role"] == "assistant" && entry["turn_id"] == own["turn_id"]
                         })
-                        .filter_map(|entry| words(&entry["content"]))
-                        .collect());
+                        .map(|entry| Message::new(&entry["id"], &entry["content"]))
+                        .collect();
+                    // A core that stopped with the turn running leaves it interrupted, and no one else tells the owner.
+                    if ended == "interrupted" && !record.is_stopped() {
+                        said.push(Message::from(&Error::Unanswered));
+                    }
+                    return Ok(said);
                 }
-                // A core that stopped with the turn running leaves it interrupted, and no one else tells the owner.
-                Some(_) => return Err(Error::Unanswered),
+                Some(_) => return Err(Error::failure(own)),
                 None => return Ok(Vec::new()),
             }
         }
     }
 
-    pub(crate) async fn take(&self, receipts: &mut Receipts, update: &Value) -> Result<(), Error> {
-        let Some(id) = update["update_id"].as_i64() else {
-            return Ok(());
-        };
+    /// Stops the turns that `messages` opened, and what waits behind them. One that ended or opened none is unaffected,
+    /// so each is asked for until the core has done it. Gives up after [`MAX_CORE_FAILURES`] rounds with a 5xx.
+    async fn stop(
+        &self,
+        agent: &str,
+        mut messages: BTreeMap<i64, Uuid>,
+        receipts: &Mutex<Receipts>,
+    ) -> Result<(), Error> {
+        let (mut failures, mut refused) = (0, false);
+        loop {
+            let (mut left, mut failed) = (BTreeMap::new(), false);
+            for (update, message) in messages {
+                match self.stop_once(agent, message).await {
+                    Ok(()) => lock(receipts).stopped(update)?,
+                    Err(error) => {
+                        self.log(&error);
+                        if matches!(error, Error::Core(_)) {
+                            refused = true;
+                            continue;
+                        }
+                        failed |= matches!(error, Error::CoreFailed(_));
+                        left.insert(update, message);
+                    }
+                }
+            }
+            failures += u32::from(failed);
+            if failures == MAX_CORE_FAILURES || (left.is_empty() && refused) {
+                return Err(Error::StopFails);
+            }
+            if left.is_empty() {
+                return Ok(());
+            }
+            messages = left;
+            tokio::time::sleep(RETRY).await;
+        }
+    }
+
+    async fn stop_once(&self, agent: &str, message: Uuid) -> Result<(), Error> {
+        let target = format!("agent:{agent}:{}", message.simple());
+        let resp = self
+            .core_post(&format!("agents/{agent}/talk/stop"))
+            .query(&[("message_id", &target)])
+            .send()
+            .await
+            .map_err(Error::http)?;
+        if !resp.status().is_success() {
+            return Err(refusal(resp).await);
+        }
+        Ok(())
+    }
+
+    /// Waits for the message `ahead` to be accepted by the core, so messages reach a turn in the order they were sent.
+    /// `waiting` has the messages whose answers are not finished, by update, so the opener of a turn is stopped first.
+    pub(crate) async fn take(
+        &self,
+        receipts: &Mutex<Receipts>,
+        id: i64,
+        update: &Value,
+        ahead: oneshot::Receiver<()>,
+        accepted: oneshot::Sender<()>,
+        waiting: &Mutex<BTreeMap<i64, Uuid>>,
+    ) -> Result<(), Error> {
+        // Nothing is ever sent: the other end is dropped.
+        let _ = ahead.await;
         let msg = &update["message"];
         if msg["from"]["id"].as_i64() != Some(self.owner) {
             return Ok(());
@@ -246,26 +406,47 @@ impl Client {
         let Some(inbound) = Inbound::from_message(msg) else {
             return Ok(());
         };
-        let Some(mut held) = receipts.take(id, &self.agent)? else {
+        let Some(mut held) = lock(receipts).take(id, &self.agent)? else {
             return Ok(());
         };
         let mut reply = match held.reply.take() {
-            Some(reply) => reply,
-            None => {
-                let answered = match self.parts(&inbound).await {
+            Some(reply) => reply.resumed(),
+            None => Delivery::begin(inbound.chat),
+        };
+        let record = Record {
+            receipts,
+            id,
+            held: &held,
+        };
+        if reply.is_open() {
+            let answered = if inbound.is_only(STOP) {
+                let messages = lock(waiting).clone();
+                self.stop(&held.agent, messages, receipts)
+                    .await
+                    .map(|()| Vec::new())
+            } else {
+                match self.parts(&inbound).await {
                     Ok(parts) => {
                         let message = self.message_id(id, &inbound);
-                        self.talk(&held.agent, message, &parts).await
+                        lock(waiting).insert(id, message);
+                        let body = json!({"id": message.to_string(), "parts": parts});
+                        let answered = self
+                            .talk(&held.agent, &body, accepted, &mut reply, &record)
+                            .await;
+                        lock(waiting).remove(&id);
+                        answered
                     }
                     Err(error) => Err(error),
-                };
-                let texts = answered.unwrap_or_else(|e| vec![e.to_string()]);
-                Delivery::new(inbound.chat, &texts, false)
+                }
+            };
+            match answered {
+                Ok(said) => reply.finish(&said),
+                Err(error @ Error::Receipts(_)) => return Err(error),
+                Err(error) => reply.fail(&error),
             }
-        };
+        }
         let sent = loop {
-            let save = |now: &Delivery| receipts.hold(id, &held, now);
-            match self.send(&mut reply, save).await {
+            match self.send(&mut reply, |now| record.save(now)).await {
                 Err(Error::Http(error)) => self.log(error),
                 done => break done,
             }
@@ -274,7 +455,7 @@ impl Client {
         if let Err(error @ Error::Receipts(_)) = sent {
             return Err(error);
         }
-        receipts.settle(id, held, &reply)?;
+        lock(receipts).settle(id, held, &reply)?;
         sent
     }
 }
@@ -293,31 +474,21 @@ pub(crate) async fn refusal(resp: reqwest::Response) -> Error {
     }
 }
 
-fn events(body: &str) -> Vec<(String, Value)> {
-    body.split("\n\n")
-        .filter_map(|block| {
-            let field = |name: &str| block.lines().find_map(|l| l.strip_prefix(name));
-            let data = serde_json::from_str(field("data: ")?).unwrap_or_default();
-            Some((field("event: ")?.to_owned(), data))
-        })
-        .collect()
+fn event(block: &str) -> Option<(String, Value)> {
+    let field = |name: &str| block.lines().find_map(|l| l.strip_prefix(name));
+    let data = serde_json::from_str(field("data: ")?).unwrap_or_default();
+    Some((field("event: ")?.to_owned(), data))
 }
 
-fn answers(events: &[(String, Value)]) -> Vec<String> {
-    events
-        .iter()
-        .filter_map(|(name, data)| match name.as_str() {
-            "assistant.completed" => words(&data["content"]),
-            "error" => words(&data["message"]),
-            _ => None,
-        })
-        .collect()
-}
-
-fn words(text: &Value) -> Option<String> {
-    text.as_str()
-        .filter(|t| !t.trim().is_empty())
-        .map(str::to_owned)
+/// Adds `message` to what the core `said`, or puts its final words in place of the ones already there.
+fn note(said: &mut Vec<Message>, message: Message) {
+    if message.text.trim().is_empty() {
+        return;
+    }
+    match said.iter_mut().find(|m| m.id == message.id) {
+        Some(earlier) => *earlier = message,
+        None => said.push(message),
+    }
 }
 
 pub(crate) fn split(text: &str) -> Vec<&str> {

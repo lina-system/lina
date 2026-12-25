@@ -732,6 +732,8 @@ export interface components {
             role: "user" | "assistant" | "clarify" | "approval";
             /** @enum {string} */
             state?: "queued" | "running" | "complete" | "failed" | "interrupted";
+            /** @description On an owner message that joined a running turn only: the id of the message that opened the turn, whose reply answers both. */
+            steered_into?: string;
             target?: string;
             /** @description On the owner's message only: what the person typed, masked, without the first line and without anything the core added to it. Absent on a message stored before the core kept it. */
             text?: string;

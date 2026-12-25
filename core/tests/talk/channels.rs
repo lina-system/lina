@@ -140,6 +140,9 @@ struct Bot {
     downloads: Vec<String>,
     /// What becomes of the next `sendMessage`.
     lose: Option<Lost>,
+    /// What becomes of the next `editMessageText`: a held one changes the chat and answers only once the test lets it.
+    lose_edit: Option<Lost>,
+    late_edit: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -161,17 +164,37 @@ async fn bot_method(
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let mut lost = None;
-    let res = {
+    let mut res = {
         let mut b = bots[&path].lock().unwrap();
         if method == "sendMessage" {
             lost = b.lose.take();
         }
-        if matches!(lost, Some(Lost::Flooded)) {
+        if method == "editMessageText" {
+            lost = b.lose_edit.take();
+        }
+        let delayed = method == "editMessageText" && matches!(lost, Some(Lost::Held));
+        if delayed {
+            b.late_edit = Some(body.clone());
+        }
+        if delayed || matches!(lost, Some(Lost::Flooded)) {
             Value::Null
         } else {
             bot_answer(&mut b, &method, &body)
         }
     };
+    if res.is_null() && matches!(lost, Some(Lost::Held)) {
+        lost = None;
+        until("the delayed edit to arrive", || async {
+            bots[&path]
+                .lock()
+                .unwrap()
+                .late_edit
+                .is_none()
+                .then_some(())
+        })
+        .await;
+        res = json!(true);
+    }
     match lost {
         Some(Lost::Flooded) => (
             StatusCode::TOO_MANY_REQUESTS,
@@ -185,8 +208,21 @@ async fn bot_method(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok": false, "error_code": 500, "description": "Internal Server Error"})),
         ),
+        None if res.is_null() => (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"ok": false, "error_code": 400, "description": "Bad Request: message is not modified"}),
+            ),
+        ),
         None => (StatusCode::OK, Json(json!({"ok": true, "result": res}))),
     }
+}
+
+/// The delayed edit reaches the chat now.
+fn land(bot: &Arc<Mutex<Bot>>) {
+    let mut b = bot.lock().unwrap();
+    let late = b.late_edit.take().expect("an edit is on its way");
+    bot_answer(&mut b, "editMessageText", &late);
 }
 
 fn bot_answer(b: &mut Bot, method: &str, body: &Value) -> Value {
@@ -202,6 +238,16 @@ fn bot_answer(b: &mut Bot, method: &str, body: &Value) -> Value {
             b.sent
                 .push((body["chat_id"].as_i64().unwrap(), vs(body, "text").into()));
             json!({"message_id": b.sent.len()})
+        }
+        // `sent` is what the chat shows, so an edit changes it in place.
+        "editMessageText" => {
+            let shown = &mut b.sent[body["message_id"].as_u64().unwrap() as usize - 1];
+            assert_eq!(shown.0, body["chat_id"].as_i64().unwrap());
+            if shown.1 == vs(body, "text") {
+                return Value::Null;
+            }
+            shown.1 = vs(body, "text").into();
+            json!(true)
         }
         "getFile" => {
             let id = vs(body, "file_id");
@@ -279,6 +325,13 @@ fn start_tg_at(bot_api: &str, core: &str, dir: &Path) -> TgClient {
     )
 }
 
+/// Like `start_tg`, but shows an answer while it is written.
+fn start_previewing(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
+    let bot = ["--agent", "alpha", "--preview-after", "1"];
+    let token = [("TELEGRAM_BOT_TOKEN", BOT_TOKEN)];
+    start_bridge(bot_api, &api(core), dir, &bot, &token)
+}
+
 fn start_bridge(
     bot_api: &str,
     core: &str,
@@ -297,6 +350,8 @@ fn start_bridge(
     let child = Command::new(crate::support::sibling_bin("lina-telegram"))
         .args(["--core", core, "--owner", &OWNER.to_string()])
         .args(["--bot-api", bot_api])
+        // No test sees a partial answer unless it asks for one, however slow the machine is.
+        .args(["--preview-after", "3600"])
         .args(bots)
         .arg("--receipts")
         .arg(dir.join("receipts.json"))
@@ -940,12 +995,16 @@ enum Gap {
     AfterTheAnswer,
     /// The connection of the first message breaks once its turn has begun; everything after it passes.
     AfterTheStart,
+    /// Nothing is lost.
+    Nowhere,
     /// The core takes and answers the first message and the bridge hears a 500; everything after it passes.
     ServerError,
     /// Every try of a message that holds [`NEVER_STORED`] gets a 500 and does not reach the core; the others pass.
     AlwaysFails,
     /// As [`Gap::AfterTheStart`], and of the first [`FAILING_LOOKS`] looks at the history only the 15th passes.
     LooksFail,
+    /// The first request to stop gets a 500 and does not reach the core; everything else passes.
+    FirstStopFails,
 }
 
 /// 30 failures, as many as the bridge takes in a row, and one look that works.
@@ -964,7 +1023,7 @@ fn store_failed() -> Response {
 struct Hop {
     core: String,
     gap: Gap,
-    /// The requests under `/agents/`, each once it got as far as it will.
+    /// The requests under `/agents/`, each once it got as far as it will, or once the core took it when nothing is lost.
     seen: Mutex<Vec<(Method, String)>>,
 }
 
@@ -1008,6 +1067,14 @@ async fn pass(
     {
         return store_failed();
     }
+    // Only the message that is to be stopped came before it.
+    if matches!(hop.gap, Gap::FirstStopFails)
+        && uri.path().ends_with("/talk/stop")
+        && hop.count(&Method::POST) == 1
+    {
+        see();
+        return store_failed();
+    }
     if talk && method == Method::GET && matches!(hop.gap, Gap::LooksFail) {
         see();
         let look = hop.count(&Method::GET);
@@ -1032,6 +1099,11 @@ async fn pass(
         see();
         let cut = futures_util::stream::iter([Ok(start), Err(std::io::Error::other("cut"))]);
         return Response::new(Body::from_stream(cut));
+    }
+    if message && matches!(hop.gap, Gap::Nowhere | Gap::FirstStopFails) {
+        see();
+        let body = Body::from_stream(answer.bytes_stream());
+        return Response::builder().status(status).body(body).unwrap();
     }
     let whole = answer.bytes().await.unwrap();
     if message || (talk && !matches!(hop.gap, Gap::LooksFail)) {
@@ -1236,7 +1308,10 @@ async fn telegram_goes_on_after_a_message_the_core_always_fails_on() {
         "the core keeps failing, and it may or may not have your message",
         "Hello, owner.",
     ];
-    assert_eq!(bot.lock().unwrap().sent, texts.map(|t| (CHAT, t.into())));
+    // The second message starts as soon as the first is given up, so either text may reach the chat first.
+    let mut sent = bot.lock().unwrap().sent.clone();
+    sent.sort_by(|a, b| b.1.cmp(&a.1));
+    assert_eq!(sent, texts.map(|t| (CHAT, t.into())));
 }
 
 #[tokio::test]
@@ -1466,6 +1541,325 @@ async fn telegram_prints_no_token_named_by_mistake_as_a_variable() {
     lacks! { &log; BOT_TOKEN, "synthetic-bot-token" };
 }
 
+#[tokio::test]
+async fn telegram_a_correction_reaches_the_turn_that_is_still_running() {
+    let (release, gate) = mpsc::channel();
+    let db = database("telegram_correction");
+    for agent in ["alpha", "beta"] {
+        db.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    let mut first = Some(Reply::Gated(vec!["Looking at Monday.".into()], gate));
+    let m = Magpie::concurrent(move |req| {
+        if req.body.to_string().contains("Plan the week.") {
+            return says("The beta plan.");
+        }
+        first.take().unwrap_or_else(|| says("Booked for Tuesday."))
+    });
+    let core = Core::start(&db, &m);
+    let (url, [bot, other]) = start_bots([BOT_TOKEN, BETA_TOKEN]).await;
+    let (through, hop) = Hop::start(&core, Gap::Nowhere).await;
+    let _cl = start_bridge(
+        &url,
+        &through,
+        &scratch("telegram_correction"),
+        &["--bot", "alpha=ALPHA_BOT", "--bot", "beta=BETA_BOT"],
+        &[("ALPHA_BOT", BOT_TOKEN), ("BETA_BOT", BETA_TOKEN)],
+    );
+    deliver(&bot, 1, OWNER, "Book it for Monday.");
+    until_requests(&m, 1).await;
+    // Another agent's conversation goes on while the turn waits.
+    deliver(&other, 1, OWNER, "Plan the week.");
+    confirmed(&other, 0, 1).await;
+    deliver(&bot, 2, OWNER, "Make it Tuesday.");
+    // The core answers a steered message at once, and the first one only when its turn ends.
+    until("the correction to reach the running turn", || async {
+        (hop.count(&Method::POST) == 3).then_some(())
+    })
+    .await;
+    release.send(()).unwrap();
+
+    confirmed(&bot, 0, 2).await;
+    let asked = m.requests();
+    assert_eq!(asked.len(), 3);
+    let corrected = asked[2].body.to_string();
+    assert_eq!(corrected.matches("Make it Tuesday.").count(), 1);
+    assert_eq!((owner_rows(&db).await, turns(&db).await.len()), (3, 2));
+    let sent = bot.lock().unwrap().sent.clone();
+    let last = (CHAT, "Booked for Tuesday.".to_owned());
+    assert_eq!(sent.last(), Some(&last));
+    assert_eq!(sent.iter().filter(|s| **s == last).count(), 1);
+    assert_eq!(
+        other.lock().unwrap().sent,
+        [(CHAT, "The beta plan.".into())]
+    );
+    lacks! { &history(&core, "beta").await.to_string(); "Monday", "Tuesday" };
+}
+
+#[tokio::test]
+async fn telegram_a_corrected_turn_is_answered_once_after_both_answers_are_lost() {
+    let (release, gate) = mpsc::channel();
+    let (db, m, core) = start_alpha(
+        "telegram_correction_lost",
+        rs! { Reply::Gated(vec!["Looking at Monday.".into()], gate), says("Booked for Tuesday.") },
+    );
+    let dir = scratch("telegram_correction_lost");
+    let (url, bot) = start_bot().await;
+    let (through, hop) = Hop::start(&core, Gap::Nowhere).await;
+    let start = |core: &str| {
+        let token = [("TELEGRAM_BOT_TOKEN", BOT_TOKEN)];
+        start_bridge(&url, core, &dir, &["--agent", "alpha"], &token)
+    };
+    let cl = start(&through);
+    deliver(&bot, 1, OWNER, "Book it for Monday.");
+    until_requests(&m, 1).await;
+    deliver(&bot, 2, OWNER, "Make it Tuesday.");
+    until("the correction to reach the running turn", || async {
+        (hop.count(&Method::POST) == 2).then_some(())
+    })
+    .await;
+    // The bridge stops before the core has answered either.
+    drop(cl);
+    release.send(()).unwrap();
+    ended_turns(&db, 1).await;
+    assert!(bot.lock().unwrap().sent.is_empty());
+
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start(&api(&core));
+    confirmed(&bot, polls, 2).await;
+    let sent = bot.lock().unwrap().sent.clone();
+    let last = (CHAT, "Booked for Tuesday.".to_owned());
+    assert_eq!(sent.last(), Some(&last));
+    assert_eq!(sent.iter().filter(|s| **s == last).count(), 1);
+    assert_eq!((owner_rows(&db).await, m.requests().len()), (2, 2));
+}
+
+#[tokio::test]
+async fn telegram_a_reply_with_a_report_is_whole_after_a_restart_in_the_middle() {
+    let (release, gate) = mpsc::channel();
+    let line = "Read the plan and tell me yes or no.";
+    let plan = json!({"title": "Plan", "summary": "Three steps.", "body": "Copy, check, switch.", "line": line});
+    let call = ("call_report".into(), "report".into(), plan.to_string());
+    let (db, m, core) = start_alpha(
+        "telegram_report_restart",
+        rs! {
+            Reply::Said(vec!["I wrote the plan.".into()], vec![call]),
+            Reply::Gated(vec!["Tell me when you have read it.".into()], gate)
+        },
+    );
+    let dir = scratch("telegram_report_restart");
+    let (url, bot) = start_bot().await;
+    let cl = start_tg(&url, &core, &dir);
+    deliver(&bot, 1, OWNER, "Plan the calendar move.");
+    until("the report's line in the chat", || async {
+        let sent = bot.lock().unwrap().sent.clone();
+        sent.iter().any(|(_, text)| text == line).then_some(())
+    })
+    .await;
+    drop(cl);
+    until_requests(&m, 2).await;
+    release.send(()).unwrap();
+    ended_turns(&db, 1).await;
+
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start_tg(&url, &core, &dir);
+    confirmed(&bot, polls, 1).await;
+    let whole = ["I wrote the plan.", line, "Tell me when you have read it."];
+    assert_eq!(bot.lock().unwrap().sent, whole.map(|t| (CHAT, t.into())));
+}
+
+async fn shows(bot: &Arc<Mutex<Bot>>, text: &str) {
+    until(&format!("the chat to show {text:?}"), || async {
+        (bot.lock().unwrap().sent == [(CHAT, text.to_owned())]).then_some(())
+    })
+    .await;
+}
+
+async fn delayed_edit(bot: &Arc<Mutex<Bot>>) {
+    until("a partial edit on its way", || async {
+        bot.lock().unwrap().late_edit.is_some().then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn telegram_a_late_partial_edit_never_replaces_the_final_answer() {
+    for late_after_final in [false, true] {
+        let name = format!("telegram_late_edit_{late_after_final}");
+        let (release, gate) = mpsc::channel();
+        let chunks = ["The hall", " is free", " on Friday."].map(str::to_owned);
+        let (db, m, core) = start_alpha(&name, rs! { Reply::Stepped(chunks.to_vec(), gate) });
+        let dir = scratch(&name);
+        let (url, bot) = start_bot().await;
+        let cl = start_previewing(&url, &core, &dir);
+        deliver(&bot, 1, OWNER, "When is the hall free?");
+        shows(&bot, "The hall \u{2026}").await;
+        bot.lock().unwrap().lose_edit = Some(Lost::Held);
+        release.send(()).unwrap();
+        delayed_edit(&bot).await;
+        release.send(()).unwrap();
+        ended_turns(&db, 1).await;
+        drop(cl);
+
+        if !late_after_final {
+            land(&bot);
+        }
+        let polls = bot.lock().unwrap().offsets.len();
+        // The final edit takes effect and its answer is lost.
+        bot.lock().unwrap().lose_edit = Some(Lost::ServerError);
+        let _cl = start_previewing(&url, &core, &dir);
+        shows(&bot, "The hall is free on Friday.").await;
+        if late_after_final {
+            land(&bot);
+            shows(&bot, "The hall is free \u{2026}").await;
+        }
+        confirmed(&bot, polls, 1).await;
+        let answer = "The hall is free on Friday.";
+        assert_eq!(bot.lock().unwrap().sent, [(CHAT, answer.to_owned())]);
+        let kept = said(&hist(&core).await);
+        assert_eq!((kept.len(), &kept[1].2), (2, &json!(answer)));
+        assert_eq!(m.requests().len(), 1);
+    }
+}
+
+/// A turn then fails when the core stores its answer.
+async fn refuse_answers(db: &Database) {
+    db_batch(
+        db,
+        "CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'no replies today'; END $$;
+         CREATE TRIGGER refuse BEFORE INSERT ON talk.messages FOR EACH ROW WHEN (NEW.role = 'assistant')
+            EXECUTE FUNCTION memory.refuse();",
+    )
+    .await;
+}
+
+const NOT_SAVED: &str = "the answer broke off: the conversation could not be saved";
+
+#[tokio::test]
+async fn telegram_a_failed_answer_keeps_its_words_and_says_why_it_failed() {
+    let (release, gate) = mpsc::channel();
+    let (db, _m, core) = start_alpha(
+        "telegram_failed_answer",
+        rs! { Reply::Gated(vec!["The hall is free".into()], gate) },
+    );
+    refuse_answers(&db).await;
+    let (url, bot) = start_bot().await;
+    let _cl = start_previewing(&url, &core, &scratch("telegram_failed_answer"));
+    deliver(&bot, 1, OWNER, "When is the hall free?");
+    shows(&bot, "The hall is free \u{2026}").await;
+    release.send(()).unwrap();
+    confirmed(&bot, 0, 1).await;
+    let chat = ["The hall is free", NOT_SAVED];
+    assert_eq!(bot.lock().unwrap().sent, chat.map(|t| (CHAT, t.into())));
+}
+
+#[tokio::test]
+async fn telegram_a_failed_answer_reads_alike_after_a_restart() {
+    let (release, gate) = mpsc::channel();
+    let (db, _m, core) = start_alpha(
+        "telegram_failed_restart",
+        rs! { Reply::Gated(vec!["The hall is free".into()], gate) },
+    );
+    refuse_answers(&db).await;
+    let dir = scratch("telegram_failed_restart");
+    let (url, bot) = start_bot().await;
+    let cl = start_previewing(&url, &core, &dir);
+    deliver(&bot, 1, OWNER, "When is the hall free?");
+    let begun = "The hall is free \u{2026}";
+    shows(&bot, begun).await;
+    // The id of the message in the chat is on record, so the bridge could still edit it.
+    until("the message on record", || async {
+        (!kept_receipts(&dir)["1"]["reply"]["shown"].is_null()).then_some(())
+    })
+    .await;
+    drop(cl);
+    release.send(()).unwrap();
+    assert_eq!(ended_turns(&db, 1).await, ["failed"]);
+
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start_previewing(&url, &core, &dir);
+    confirmed(&bot, polls, 1).await;
+    let chat = [begun, NOT_SAVED];
+    assert_eq!(bot.lock().unwrap().sent, chat.map(|t| (CHAT, t.into())));
+}
+
+fn kept_receipts(dir: &Path) -> Value {
+    serde_json::from_slice(&fs::read(dir.join("receipts.json")).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn telegram_stop_leaves_the_answer_at_its_cutoff() {
+    let cut = "The hall is free";
+    for restart_before_final in [false, true] {
+        let name = format!("telegram_stop_{restart_before_final}");
+        let (release, gate) = mpsc::channel();
+        let chunks = ["The hall", " is free", " on Friday."].map(str::to_owned);
+        let (db, m, core) = start_alpha(&name, rs! { Reply::Stepped(chunks.to_vec(), gate) });
+        let dir = scratch(&name);
+        let (url, bot) = start_bot().await;
+        let cl = start_previewing(&url, &core, &dir);
+        deliver(&bot, 1, OWNER, "When is the hall free?");
+        shows(&bot, "The hall \u{2026}").await;
+        bot.lock().unwrap().lose_edit = Some(Lost::Held);
+        release.send(()).unwrap();
+        delayed_edit(&bot).await;
+        deliver(&bot, 2, OWNER, "/stop");
+        assert_eq!(ended_turns(&db, 1).await, ["interrupted"]);
+        let _ = release.send(());
+        if restart_before_final {
+            // The core confirmed the stop, and the answer still waits for its last edit.
+            until("the stop to be done", || async {
+                kept_receipts(&dir)["2"].is_u64().then_some(())
+            })
+            .await;
+        } else {
+            land(&bot);
+            confirmed(&bot, 0, 2).await;
+        }
+        drop(cl);
+
+        let polls = bot.lock().unwrap().offsets.len();
+        let _cl = start_previewing(&url, &core, &dir);
+        if restart_before_final {
+            shows(&bot, cut).await;
+            land(&bot);
+        } else {
+            deliver(&bot, 2, OWNER, "/stop");
+        }
+        confirmed(&bot, polls, 2).await;
+        assert_eq!(bot.lock().unwrap().sent, [(CHAT, cut.to_owned())]);
+        let kept = said(&hist(&core).await);
+        assert_eq!((kept.len(), &kept[1].2), (2, &json!(cut)));
+        assert_eq!((owner_rows(&db).await, m.requests().len()), (1, 1));
+    }
+}
+
+#[tokio::test]
+async fn telegram_stop_is_tried_again_after_the_core_fails_on_it() {
+    // Never released: only a stop ends the turn.
+    let (_release, gate) = mpsc::channel();
+    let (db, _m, core) = start_alpha(
+        "telegram_stop_fails",
+        rs! { Reply::Gated(vec!["The hall is free".into()], gate) },
+    );
+    let (url, bot) = start_bot().await;
+    let (lossy, _hop) = Hop::start(&core, Gap::FirstStopFails).await;
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &scratch("telegram_stop_fails"),
+        &["--agent", "alpha", "--preview-after", "1"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    deliver(&bot, 1, OWNER, "When is the hall free?");
+    shows(&bot, "The hall is free \u{2026}").await;
+    deliver(&bot, 2, OWNER, "/stop");
+    assert_eq!(ended_turns(&db, 1).await, ["interrupted"]);
+    confirmed(&bot, 0, 2).await;
+    let cut = "The hall is free";
+    assert_eq!(bot.lock().unwrap().sent, [(CHAT, cut.into())]);
+}
+
 const THRESHOLD: usize = 2_000_000;
 
 fn deliver_file(bot: &Arc<Mutex<Bot>>, id: i64, name: &'static str, bytes: &[u8]) {
@@ -1532,7 +1926,7 @@ async fn telegram_splits_files_at_8_mib_for_a_core_that_publishes_no_threshold()
     let said = Arc::<Mutex<Vec<Value>>>::default();
     let hear = async |State(said): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| {
         said.lock().unwrap().push(body["parts"][0].clone());
-        "event: assistant.completed\ndata: {\"content\":\"Seen.\"}\n\nevent: done\ndata: {}\n\n"
+        "event: assistant.completed\ndata: {\"message_id\":\"seen\",\"content\":\"Seen.\"}\n\nevent: done\ndata: {}\n\n"
     };
     let older = Router::new()
         .route(
