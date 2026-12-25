@@ -704,29 +704,33 @@ async fn forgetting_a_rule_takes_an_earlier_list_out_and_the_others_can_be_liste
     gone_from_calls(&db, &next, RULE).await;
 }
 
-/// A list saved to a file would leave only a preview, in which a forget cannot find the rule.
+/// A list saved to a file would leave only a preview, in which a forget cannot find the rule. The person never typed this
+/// rule's words, so no other line may hold them: a message that states a rule stays when only the rule is forgotten.
 #[tokio::test]
 async fn forgetting_a_rule_takes_a_long_list_out() {
     let (db, m, core) = start_alpha(
         "talk_forget_args_rule_list_long",
         rs! {
-            rcall!("call_rule", rule {"action": "add", "text": RULE}), says("Saved."),
+            says("Hello."),
             rcall!("call_list", rule {"action": "list"}), says("Listed."),
             says("Still here."),
         },
     );
-    say_ok(&core, RULE).await;
+    say_ok(&core, "Hello there.").await;
     let own = owner(&db).await;
     // Newer rules come first in a list, so these fill the preview.
-    own.batch_execute(
+    own.execute(
         "INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
-         SELECT gen_random_uuid(), 1, 'conduct', 'agent', 'agent:alpha', 'Rule ' || n || ': ' || repeat('keep the ledger tidy ', 8),
-             (SELECT uid FROM talk.messages WHERE speaker = 'owner' LIMIT 1), now() + interval '1 hour', 'agent:alpha', 'active'
-         FROM generate_series(1, 30) AS n",
+         SELECT gen_random_uuid(), 1, 'conduct', 'agent', 'agent:alpha',
+             CASE n WHEN 0 THEN $1 ELSE 'Rule ' || n || ': ' || repeat('keep the ledger tidy ', 8) END,
+             (SELECT uid FROM talk.messages WHERE speaker = 'owner'), now() + n * interval '1 minute', 'agent:alpha', 'active'
+         FROM generate_series(0, 30) AS n",
+        &[&RULE],
     )
     .await
     .unwrap();
     say_ok(&core, "Which rules hold?").await;
+    has! { &pair(&m.requests().pop().unwrap(), "call_list").1; RULE };
     forget_as(&own, "alpha", RULE_ITSELF, RULE).await;
     say_ok(&core, "Go on.").await;
     let next = m.requests().pop().unwrap();
