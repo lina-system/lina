@@ -49,33 +49,36 @@ pub fn placed(task: &Path) -> io::Result<PathBuf> {
     Ok(fs::canonicalize(tasks)?.join(name))
 }
 
-impl Worker {
-    pub fn start(program: &Path, root: &Path, open: Open, start: Start<'_>) -> io::Result<Self> {
-        Self::start_with_env(program, root, open, start, Vec::new(), None)
-    }
+/// The folders of one task.
+#[derive(Clone, Copy)]
+pub struct Folders<'a> {
+    /// The task folder, which its runs may change.
+    pub task: &'a Path,
+    /// Holds the journals of its runs. No run may be given this folder.
+    pub journals: &'a Path,
+}
 
-    pub fn start_with_env(
-        program: &Path,
-        root: &Path,
-        open: Open,
-        start: Start<'_>,
-        variables: Vec<(&'static str, String)>,
-        tmp: Option<&Path>,
-    ) -> io::Result<Self> {
+impl Worker {
+    /// Keeps the journal in `root` itself.
+    pub fn start(program: &Path, root: &Path, open: Open, start: Start<'_>) -> io::Result<Self> {
+        let folders = Folders {
+            task: root,
+            journals: root,
+        };
         Self::start_with_outbound(
             program,
-            root,
+            folders,
             open,
             start,
-            variables,
-            tmp,
+            Vec::new(),
+            None,
             Access::default(),
         )
     }
 
     pub fn start_with_outbound(
         program: &Path,
-        root: &Path,
+        folders: Folders<'_>,
         open: Open,
         start: Start<'_>,
         variables: Vec<(&'static str, String)>,
@@ -83,7 +86,7 @@ impl Worker {
         access: Access,
     ) -> io::Result<Self> {
         let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
-        let root = &placed(root)?;
+        let root = &placed(folders.task)?;
         let dir = root.join(run.to_string());
         if matches!(start, Start::First(_)) {
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
@@ -99,18 +102,19 @@ impl Worker {
         launch.variables = variables;
         launch.outbound_ports = access.ports;
         launch.readable = access.readable;
-        Self::start_launch(root, run, open, start, launch)
+        Self::start_launch(folders.journals, run, open, start, launch)
     }
 
     pub fn start_contained(
         runtime: &Path,
         runtime_args: Vec<OsString>,
         build: String,
-        root: &Path,
+        folders: Folders<'_>,
         open: Open,
         start: Start<'_>,
     ) -> io::Result<Self> {
         let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
+        let root = folders.task;
         let dir = root.join(run.to_string());
         if matches!(start, Start::First(_)) {
             if !dir.exists() {
@@ -128,11 +132,11 @@ impl Worker {
             dir.join("home"),
         );
         launch.expected_build = Some(build);
-        Self::start_launch(root, run, open, start, launch)
+        Self::start_launch(folders.journals, run, open, start, launch)
     }
 
     fn start_launch(
-        root: &Path,
+        journals: &Path,
         run: Uuid,
         mut open: Open,
         start: Start<'_>,
@@ -146,7 +150,7 @@ impl Worker {
             .filter(|s| !s.is_empty())
             .cloned()
             .collect();
-        let mut journal = Journal::open(root, run, matches!(start, Start::First(_)), hidden)?;
+        let mut journal = Journal::open(journals, run, matches!(start, Start::First(_)), hidden)?;
         journal.request_ids = open.request_ids;
         let lines = match start {
             Start::First(_) => Vec::new(),
@@ -274,8 +278,13 @@ impl Journal {
         self.write(Change::Recorded(request_id))
     }
 
-    pub fn recover_usage(root: &Path, run: Uuid) -> io::Result<Self> {
-        let mut journal = Self::open(root, run, false, Vec::new())?;
+    /// The name of the run's journal in the folder that holds it.
+    pub fn name(run: Uuid) -> String {
+        format!("{run}.jsonl")
+    }
+
+    pub fn recover_usage(journals: &Path, run: Uuid) -> io::Result<Self> {
+        let mut journal = Self::open(journals, run, false, Vec::new())?;
         for row in BufReader::new(journal.file.try_clone()?).lines() {
             let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
             if matches!(change, Change::Usage(_) | Change::Recorded(_)) {
@@ -285,8 +294,8 @@ impl Journal {
         Ok(journal)
     }
 
-    fn open(root: &Path, run: Uuid, create: bool, hidden: Vec<String>) -> io::Result<Self> {
-        let path = root.join(run.to_string()).join("session.jsonl");
+    fn open(journals: &Path, run: Uuid, create: bool, hidden: Vec<String>) -> io::Result<Self> {
+        let path = journals.join(Self::name(run));
         let mut options = OpenOptions::new();
         options
             .read(true)
@@ -311,8 +320,8 @@ impl Journal {
             .replay(BufReader::new(self.file.try_clone()?), false)
     }
 
-    pub fn completed_lines(root: &Path, run: Uuid) -> io::Result<Vec<String>> {
-        let path = root.join(run.to_string()).join("session.jsonl");
+    pub fn completed_lines(journals: &Path, run: Uuid) -> io::Result<Vec<String>> {
+        let path = journals.join(Self::name(run));
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
@@ -479,7 +488,7 @@ mod tests {
     {
         let root = std::env::temp_dir().join(format!("lina-journal-id-{}", Uuid::new_v4()));
         let run = Uuid::new_v4();
-        fs::create_dir_all(root.join(run.to_string())).unwrap();
+        fs::create_dir_all(&root).unwrap();
         let mut journal = Journal::open(&root, run, true, Vec::new()).unwrap();
         let sent = Uuid::new_v4();
         let frame = |request: Option<Uuid>| {
@@ -530,7 +539,7 @@ mod tests {
         ] {
             let root = std::env::temp_dir().join(format!("lina-journal-empty-{}", Uuid::new_v4()));
             let run = Uuid::new_v4();
-            fs::create_dir_all(root.join(run.to_string())).unwrap();
+            fs::create_dir_all(&root).unwrap();
             let mut journal = Journal::open(&root, run, true, Vec::new()).unwrap();
             journal.request_ids = request_ids;
             let mut line = empty.clone();
@@ -558,7 +567,7 @@ mod tests {
     fn dropping_a_journal_releases_its_lock_even_with_a_cloned_fd() {
         let root = std::env::temp_dir().join(format!("lina-journal-lock-{}", Uuid::new_v4()));
         let run = Uuid::new_v4();
-        fs::create_dir_all(root.join(run.to_string())).unwrap();
+        fs::create_dir_all(&root).unwrap();
 
         let journal = Journal::open(&root, run, true, Vec::new()).unwrap();
         let inherited = journal.file.try_clone().unwrap();
