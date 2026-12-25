@@ -289,17 +289,21 @@ export async function maskText(
 	masks: Replies<MaskedFrame>,
 	text: string,
 	wait: AbortSignal = AbortSignal.timeout(MASK_WAIT_MS),
+	files: readonly string[] = [],
 ): Promise<string> {
-	const answer = await masks.request(id => ({ type: "mask", id, texts: [text] }), wait);
+	const answer = await masks.request(
+		id => ({ type: "mask", id, texts: [text], ...(files.length > 0 && { files: [...files] }) }),
+		wait,
+	);
 	if (answer.texts.length !== 1) throw new Error("masked does not answer the text");
 	return answer.texts[0]!;
 }
 
 /** The session's way to keep text in its folder: masked by the core, or not kept when the core does not answer in time. */
 export function keepMasked(masks: Replies<MaskedFrame>, kept: Set<string>): KeepText {
-	return async text => {
+	return async (text, files) => {
 		if (Buffer.byteLength(text) > SAVED_MAX_BYTES) return undefined;
-		const masked = await maskText(masks, text);
+		const masked = await maskText(masks, text, undefined, files);
 		kept.add(digest(masked));
 		return masked;
 	};
@@ -577,9 +581,16 @@ function touchesFolder(agent: string, toolName: string, input: unknown, folder: 
 /** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */
 function outsideSource(toolName: string, details: unknown): string | undefined {
 	if (toolName === "web_search" || toolName === "browser") return toolName;
-	const d = details as (WithReadOriginals & WithMcpOriginal & Partial<Discovery> & { serverName?: string; mcpToolName?: string }) | undefined;
+	const d = details as
+		| (WithReadOriginals & WithMcpOriginal & Partial<Discovery> & { serverName?: string; mcpToolName?: string })
+		| undefined;
 	const server = d?.mcpToolName && typeof d.serverName === "string" ? d.serverName : undefined;
-	return d?.[kDiscovery]?.server ?? d?.[kMcpOriginal]?.source ?? server ?? d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source;
+	return (
+		d?.[kDiscovery]?.server ??
+		d?.[kMcpOriginal]?.source ??
+		server ??
+		d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source
+	);
 }
 
 function strings(value: unknown, found: string[] = []): string[] {
@@ -641,10 +652,7 @@ export function createScratchNoteExtension(write?: string): ExtensionFactory {
 			if (!event.content.some(p => p.type === "text" && p.text.includes("Permission denied"))) {
 				return undefined;
 			}
-			const details =
-				typeof event.details === "object" && event.details !== null
-					? event.details
-					: undefined;
+			const details = typeof event.details === "object" && event.details !== null ? event.details : undefined;
 			const exitCode = details && "exitCode" in details ? details.exitCode : undefined;
 			const failed = event.isError || (typeof exitCode === "number" && exitCode !== 0);
 			return {

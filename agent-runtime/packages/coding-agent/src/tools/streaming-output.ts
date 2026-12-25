@@ -796,12 +796,112 @@ export const NOT_SHOWN = "[not shown: the core did not redact it]";
 
 /**
  * `text` as a host that keeps the session's text masks it, for a caller about to shorten it: a value that a cut
- * shortens is not recognised later. Without such a host, `text` itself.
+ * shortens is not recognised later. `files` are the files it comes from. Without such a host, `text` itself.
  */
-export async function maskedWhole(session: ToolSession, text: string): Promise<string> {
+export async function maskedWhole(session: ToolSession, text: string, files?: readonly string[]): Promise<string> {
 	const artifacts = session.getArtifactManager?.();
 	if (!artifacts || artifacts.streams || text === "") return text;
-	return (await artifacts.keep(text)) ?? NOT_SHOWN;
+	return (await artifacts.keep(text, files)) ?? NOT_SHOWN;
+}
+
+/** Text a tool takes on each side of what it shows, so that a value there is masked whole. */
+export const MASK_MARGIN_BYTES = 8 * 1024;
+
+/** A text cut out of a longer one. Before `from` and behind `to` it may hold a torn value and is not to be shown. */
+export interface CutText {
+	text: string;
+	from?: number;
+	to?: number;
+	/** A place in `text` to find again in the masked text. */
+	at?: number;
+}
+
+/** What of a {@link CutText} may be shown, and where `at` is in it. */
+export interface MaskedText {
+	text: string;
+	at: number;
+	/** Whether the host masked anything in the whole of it. */
+	changed: boolean;
+}
+
+/** Each of `texts` as {@link maskedWhole} masks it, in one request; undefined when the host did not. */
+async function maskedEach(
+	session: ToolSession,
+	texts: readonly string[],
+	files?: readonly string[],
+): Promise<string[] | undefined> {
+	const lines = (await maskedWhole(session, texts.join("\n"), files)).split("\n");
+	const counts = texts.map(text => text.split("\n").length);
+	if (lines.length !== counts.reduce((sum, count) => sum + count, 0)) return undefined;
+	const masked = counts.map(count => lines.splice(0, count).join("\n"));
+	return masked.length === 1 && masked[0] === NOT_SHOWN && texts[0] !== NOT_SHOWN ? undefined : masked;
+}
+
+function commonStart(a: string, b: string): number {
+	const max = Math.min(a.length, b.length);
+	let n = 0;
+	while (n < max && a.charCodeAt(n) === b.charCodeAt(n)) n++;
+	return n;
+}
+
+function commonEnd(a: string, b: string): number {
+	const max = Math.min(a.length, b.length);
+	let n = 0;
+	while (n < max && a.charCodeAt(a.length - 1 - n) === b.charCodeAt(b.length - 1 - n)) n++;
+	return n;
+}
+
+/**
+ * Masks each part whole and then takes its torn ends off. A mask changes lengths, so a place is found again by what
+ * the masked text shares with the mask of the text up to it or from it on: a value across the place differs there.
+ */
+export async function maskedParts(
+	session: ToolSession,
+	parts: readonly CutText[],
+	files?: readonly string[],
+): Promise<Array<MaskedText | undefined>> {
+	if (parts.length === 0) return [];
+	const whole = await maskedEach(
+		session,
+		parts.map(part => part.text),
+		files,
+	);
+	if (!whole) return parts.map(() => undefined);
+	const sides: string[] = [];
+	const side = (text: string) => sides.push(text) - 1;
+	const asked = parts.map(({ text, from = 0, to = text.length, at = from }, index) =>
+		whole[index] === text
+			? undefined
+			: {
+					from: from > 0 ? side(text.slice(from)) : undefined,
+					to: to < text.length ? side(text.slice(0, to)) : undefined,
+					at: at > 0 ? side(text.slice(at)) : undefined,
+				},
+	);
+	const maskedSides = sides.length > 0 ? await maskedEach(session, sides, files) : [];
+	return parts.map(({ text, from = 0, to = text.length, at = from }, index) => {
+		const places = asked[index];
+		if (!places) return { text: text.slice(from, to), at: at - from, changed: false };
+		if (!maskedSides) return undefined;
+		const masked = whole[index]!;
+		const behind = (place: number | undefined) =>
+			place === undefined ? 0 : masked.length - commonEnd(masked, maskedSides[place]!);
+		const start = behind(places.from);
+		const end = Math.max(
+			start,
+			places.to === undefined ? masked.length : commonStart(masked, maskedSides[places.to]!),
+		);
+		return {
+			text: masked.slice(start, end),
+			at: Math.min(Math.max(behind(places.at), start), end) - start,
+			changed: true,
+		};
+	});
+}
+
+/** Where the last {@link MASK_MARGIN_BYTES} of `text` begin. */
+export function marginStart(text: string): number {
+	return truncateHeadBytes(text, Math.max(0, Buffer.byteLength(text, "utf-8") - MASK_MARGIN_BYTES)).text.length;
 }
 
 /**

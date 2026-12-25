@@ -503,7 +503,7 @@ export async function readJson(
 		// UTF-8-safe byte prefix as one partial line instead of an empty result.
 		const newline = output.indexOf("\n");
 		const firstLine = newline === -1 ? output : output.slice(0, newline);
-		const snippet = truncateHeadBytes(await maskedWhole(session, firstLine), maxBytes);
+		const snippet = truncateHeadBytes(await maskedWhole(session, firstLine, file && [file.absolutePath]), maxBytes);
 		truncation = {
 			...truncation,
 			content: snippet.text,

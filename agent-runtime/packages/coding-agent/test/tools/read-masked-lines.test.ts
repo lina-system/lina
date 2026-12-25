@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Database } from "bun:sqlite";
 import { ArtifactManager } from "../../src/session/artifacts";
 import { ReadTool } from "../../src/tools/read";
 import { resultText, toolSession } from "../helpers/Ucodingagen5";
@@ -22,7 +23,11 @@ beforeAll(async () => {
 });
 afterAll(() => fs.rm(dir, { recursive: true, force: true }));
 
-async function read(file: string, selector: string, keep?: (text: string) => Promise<string | undefined>) {
+async function read(
+	file: string,
+	selector: string,
+	keep?: (text: string, files?: readonly string[]) => Promise<string | undefined>,
+) {
 	const manager = keep && new ArtifactManager(path.join(dir, "kept"), null, undefined, keep);
 	const session = toolSession(dir, manager && { getArtifactManager: () => manager });
 	const shown = resultText(await new ReadTool(session).execute("read", { path: `${file}${selector}` }));
@@ -90,5 +95,45 @@ it("shows a file without a secret as it does without a host that masks", async (
 		for (const selector of [":1-60", ":1-5,50-60", ":raw"]) {
 			expect(await read(file, selector, async full => full)).toBe(await read(file, selector));
 		}
+	}
+});
+
+it("shows the masks of a wide line in a large file that holds little else", async () => {
+	const file = path.join(dir, "masks.txt");
+	for (const [length, expected] of [
+		[8, "# # #"],
+		[200, "begins with a long masked value"],
+	] as const) {
+		const value = SECRET.repeat(length);
+		await Bun.write(file, `${`${value} `.repeat(200)}\n${"filler\n".repeat(800_000)}`);
+		const shown = await read(file, ":1-1", async text => text.replaceAll(value, "#"));
+		expect(shown).toContain(expected);
+		expect(leaks(shown)).toBe(false);
+	}
+});
+
+it("names the read file to the host that masks", async () => {
+	const file = path.join(dir, "key-lines.txt");
+	await Bun.write(file, `${`${"k".repeat(1600)}\n`.repeat(6)}`);
+	const shown = await read(file, ":4-4", async (text, files) =>
+		files?.includes(file) ? text.replaceAll(/k{1600}/g, "#") : text,
+	);
+	expect(shown).toContain("#");
+	expect(shown).not.toContain("kkkk");
+});
+
+it("masks the cells of a database before a table cuts them", async () => {
+	const file = path.join(dir, "cells.sqlite");
+	const db = new Database(file);
+	db.run("CREATE TABLE conn (id INTEGER PRIMARY KEY, url TEXT, note TEXT)");
+	const url = `https://${SECRET.repeat(2)}@git.example/app`;
+	db.run("INSERT INTO conn VALUES (1, ?, 'plain'), (2, ?, NULL)", [url, `${"w".repeat(40_000)}${SECRET}`]);
+	db.close();
+	const byAddress = async (text: string) => text.replaceAll(/\/\/[^@\s]+@/g, "//#@");
+	for (const selector of [":conn", ":conn:1", ":conn?limit=1", "?q=SELECT url FROM conn"]) {
+		const shown = await read(file, selector, byAddress);
+		expect(shown).toContain("//#@");
+		expect(leaks(shown)).toBe(false);
+		expect(await read(file, selector, async full => full)).toBe(await read(file, selector));
 	}
 });

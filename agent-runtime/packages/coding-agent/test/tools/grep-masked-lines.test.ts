@@ -18,7 +18,11 @@ beforeAll(async () => {
 });
 afterAll(() => fs.rm(dir, { recursive: true, force: true }));
 
-async function grep(file: string, pattern: string, keep?: (text: string) => Promise<string | undefined>) {
+async function grep(
+	file: string,
+	pattern: string,
+	keep?: (text: string, files?: readonly string[]) => Promise<string | undefined>,
+) {
 	const manager = keep && new ArtifactManager(path.join(dir, "kept"), null, undefined, keep);
 	const tool = new GrepTool(
 		toolSession(dir, {
@@ -52,11 +56,11 @@ it.each([0, 3000, 40_000])(
 	},
 );
 
-it("shows no part of a masked value that the pattern matches", async () => {
+it("shows the mask, and no part of the value, where the pattern matches within it", async () => {
 	const file = path.join(dir, "value.txt");
 	await Bun.write(file, `${"y".repeat(700)}${SECRET}${"y".repeat(700)}\n`);
 	const shown = await grep(file, SECRET.slice(4, 9), mask);
-	expect(shown).toContain("not shown");
+	expect(shown).toContain("y#y");
 	expect(leaks(shown)).toBe(false);
 });
 
@@ -71,4 +75,60 @@ it("shows lines without a secret as it does without a host that masks", async ()
 		for (const pattern of ["needle", "ne+dle.*", "\\bneedle|needle$"])
 			expect(await grep(file, pattern, async full => full)).toBe(await grep(file, pattern));
 	}
+});
+
+const MARK = "«redacted-secret»";
+/** As a host that knows values by their form: only a whole one is recognised. */
+const byForm = async (text: string) =>
+	text.replaceAll(/"(?:eyJ)?[A-Za-z0-9_-]{40}(?:\.[A-Za-z0-9_-]{1700})?"/g, `"${MARK}"`);
+const token = (n: number, length: number) =>
+	Array.from({ length }, (_, i) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[(n * 7 + i * i + i * 3) % 32]).join("");
+const tornTokens = (shown: string) => shown.replaceAll(/needle|secret|rotation|redacted/g, "").match(/[A-Z0-9]{8,}/g);
+
+it("shows no torn value where masks shorten the text around a match", async () => {
+	const file = path.join(dir, "tokens.json");
+	for (let pad = 0; pad < 40; pad++) {
+		const long = Array.from({ length: 15 }, (_, n) => `{"t":"${token(n, 40)}.${token(n + 1, 1700)}"}`).join(",");
+		await Bun.write(file, `["${"p ".repeat(pad)}",${long},{"needle":1},${long}]\n`);
+		const wide = await grep(file, "needle", byForm);
+		expect(wide).toContain('{"needle":1}');
+		expect(tornTokens(wide)).toBeNull();
+
+		const short = Array.from({ length: 450 }, (_, n) => `{"token":"${token(n, 40)}"}`).join(",");
+		await Bun.write(file, `["${"p ".repeat(pad)}",${short},{"note":"the secret rotation"},${short}]\n`);
+		const named = await grep(file, "secret", byForm);
+		// The match itself, not the word within a mask.
+		expect(named).toContain("the secret rotation");
+		expect(tornTokens(named)).toBeNull();
+	}
+});
+
+it("masks a value torn by the start of a match wider than the window", async () => {
+	const file = path.join(dir, "wide-match.txt");
+	for (const before of [100, 9000, 30_000]) {
+		await Bun.write(file, `first\n${"é ".repeat(before)}${SECRET} ${"x".repeat(20_000)} end ${"y".repeat(20_000)}\n`);
+		const shown = await grep(file, `${SECRET.slice(6)}.*end`, mask);
+		expect(shown).toContain("# xxx");
+		expect(leaks(shown)).toBe(false);
+	}
+});
+
+it("shows a match wider than what the search returns as it does without a host that masks", async () => {
+	const file = path.join(dir, "function.js");
+	for (const before of ["", "a;".repeat(30), "a;".repeat(20_000)]) {
+		await Bun.write(file, `${before}function a(){${"x".repeat(17_000)}return 1}${"z".repeat(20_000)}\n`);
+		const shown = await grep(file, "function.*return", async full => full);
+		expect(shown).toContain("function a(){xxx");
+		expect(shown).toBe(await grep(file, "function.*return"));
+	}
+});
+
+it("names the searched file to the host that masks", async () => {
+	const file = path.join(dir, "named.txt");
+	await Bun.write(file, `${"k".repeat(1600)}\n`);
+	const shown = await grep(file, "kkk", async (text, files) =>
+		files?.includes(file) ? text.replaceAll(/k{1600}/g, MARK) : text,
+	);
+	expect(shown).toContain(MARK);
+	expect(shown).not.toContain("kkkk");
 });

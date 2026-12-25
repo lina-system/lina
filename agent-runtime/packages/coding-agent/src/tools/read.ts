@@ -42,7 +42,9 @@ import { parseInternalUrl } from "../internal-urls/parse";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
-	maskedWhole,
+	marginStart,
+	MASK_MARGIN_BYTES,
+	maskedParts,
 	NOT_SHOWN,
 	type TruncationResult,
 	truncateHead,
@@ -426,15 +428,17 @@ function blockContextLineText(
 	};
 }
 
-/** Read past a cut, so that a value the end of the captured text tears is never within what is shown. */
-const MASK_MARGIN_BYTES = 8 * 1024;
 /** With room for a character that the end of the capture splits. */
 const PREVIEW_MARGIN_BYTES = MASK_MARGIN_BYTES + 4;
+
+/** Stands for the start of a line that one masked value fills up to where the reading of the line ended. */
+const ONE_VALUE = "[not shown: the line begins with a long masked value]";
 
 /** The lines wider than `maxColumns`, by number, as the host masks them; empty without such a host. */
 async function maskedWideLines(
 	session: ToolSession,
 	maxColumns: number,
+	file: string,
 	lines: Iterable<readonly [number, string]>,
 	isPrefix?: (lineNumber: number) => boolean,
 ): Promise<Map<number, string>> {
@@ -442,14 +446,12 @@ async function maskedWideLines(
 	if (maxColumns <= 0 || !artifacts || artifacts.streams) return new Map();
 	const wide = [...lines].filter(([, line]) => line.length > maxColumns);
 	if (wide.length === 0) return new Map();
-	const masked = (await maskedWhole(session, wide.map(([, line]) => line).join("\n"))).split("\n");
-	return new Map(
-		wide.map(([lineNumber], i) => {
-			if (masked.length !== wide.length) return [lineNumber, NOT_SHOWN];
-			const line = masked[i]!;
-			return [lineNumber, isPrefix?.(lineNumber) ? withoutMargin(line, line.length) : line];
-		}),
-	);
+	const parts = wide.map(([lineNumber, text]) => ({
+		text,
+		to: isPrefix?.(lineNumber) ? marginStart(text) : undefined,
+	}));
+	const masked = await maskedParts(session, parts, [file]);
+	return new Map(wide.map(([lineNumber], i) => [lineNumber, masked[i] ? masked[i].text || ONE_VALUE : NOT_SHOWN]));
 }
 
 /** The wide lines that block context adds to `spans`, as {@link maskedWideLines} gives them. */
@@ -466,13 +468,7 @@ function maskedContextLines(
 			if (entry.kind === "line" && entry.context) context.push([entry.lineNumber, entry.text]);
 		}
 	}
-	return maskedWideLines(session, maxColumns, context);
-}
-
-/** `text`, captured with the margin, within `maxBytes` and without the margin. */
-function withoutMargin(text: string, maxBytes: number): string {
-	const end = Math.max(0, Buffer.byteLength(text, "utf-8") - MASK_MARGIN_BYTES);
-	return truncateHeadBytes(text, Math.min(maxBytes, end)).text;
+	return maskedWideLines(session, maxColumns, source.path, context);
 }
 
 /** The start of a first line too long to show, masked and then cut to `maxBytes`. */
@@ -480,13 +476,13 @@ async function maskedPreview(
 	session: ToolSession,
 	preview: { text: string; bytes: number } | undefined,
 	maxBytes: number,
+	file: string,
 ): Promise<{ text: string; bytes: number } | undefined> {
 	if (!preview) return undefined;
-	const masked = await maskedWhole(session, preview.text);
 	const torn = preview.bytes >= maxBytes + MASK_MARGIN_BYTES;
-	const text =
-		torn && masked !== NOT_SHOWN ? withoutMargin(masked, maxBytes) : truncateHeadBytes(masked, maxBytes).text;
-	return { text, bytes: Buffer.byteLength(text, "utf-8") };
+	const part = { text: preview.text, to: torn ? marginStart(preview.text) : undefined };
+	const [masked] = await maskedParts(session, [part], [file]);
+	return truncateHeadBytes(masked?.text ?? NOT_SHOWN, maxBytes);
 }
 
 /** Prefix the suffix-match notice to the first text block of `content` when the path was suffix-resolved. */
@@ -1946,6 +1942,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 							await maskedWideLines(
 								this.session,
 								maxColumns,
+								absolutePath,
 								collectedLines.map((line, i) => [range.startLine + i, line] as const),
 								lineNumber => prefixLines?.has(lineNumber - range.startLine) ?? false,
 							),
@@ -2330,7 +2327,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 
 			const sqlitePath = await resolveSqliteReadPath(this.session, readPath, suffixCache, signal);
 			if (sqlitePath) {
-				return readSqlite(sqlitePath, signal);
+				return readSqlite(this.session, sqlitePath, signal);
 			}
 			// local:// locates backing files without its URL query;
 			// restore it only for JSON reads, leaving other schemes' query semantics alone.
@@ -2705,7 +2702,11 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			if (looksBinary) {
 				// A database without a `.db`/`.sqlite` name (`state.vscdb`, Chrome's `History`) lists its tables.
 				if (parsed.kind === "none" && (await isSqliteFile(absolutePath))) {
-					return readSqlite({ absolutePath, sqliteSubPath: "", queryString: "", suffixResolution }, signal);
+					return readSqlite(
+						this.session,
+						{ absolutePath, sqliteSubPath: "", queryString: "", suffixResolution },
+						signal,
+					);
 				}
 				return toolResult<ReadToolDetails>({ resolvedPath: absolutePath, suffixResolution })
 					.text(
@@ -2982,6 +2983,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 									await maskedWideLines(
 										this.session,
 										maxColumns,
+										absolutePath,
 										collectedLines.map((line, i) => [startLineDisplay + i, line] as const),
 										lineNumber => prefixLines?.has(lineNumber - startLineDisplay) ?? false,
 									),
@@ -3039,7 +3041,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					// delivered partial line rather than reporting zero over the
 					// ~50 KB shown on screen.
 					const firstLinePreview = firstLineExceedsLimit
-						? await maskedPreview(this.session, capturedPreview, maxBytesForRead)
+						? await maskedPreview(this.session, capturedPreview, maxBytesForRead, absolutePath)
 						: undefined;
 					const previewBytes = firstLinePreview?.bytes ?? 0;
 

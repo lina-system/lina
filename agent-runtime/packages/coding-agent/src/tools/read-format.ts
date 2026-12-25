@@ -525,7 +525,10 @@ export async function buildInMemoryTextResult(
 	if (truncation.firstLineExceedsLimit) {
 		const firstLine = allLines ? (allLines[startLine] ?? "") : selectedRange.split("\n", 1)[0];
 		const firstLineBytes = Buffer.byteLength(firstLine, "utf-8");
-		const snippet = truncateHeadBytes(await maskedWhole(session, firstLine), maxBytes);
+		const snippet = truncateHeadBytes(
+			await maskedWhole(session, firstLine, options.sourcePath ? [options.sourcePath] : undefined),
+			maxBytes,
+		);
 
 		if (shouldAddHashLines) {
 			outputText = `[Line ${startLineDisplay} is ${formatBytes(
