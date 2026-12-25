@@ -624,18 +624,44 @@ fn request(sentence: &str) -> Option<Asked> {
 /// one detail the message states, or after the message `earlier` when this one states none.
 fn asked_about(text: &str, earlier: &str, detail: &str) -> Option<Asked> {
     let mut before = String::new();
-    for found in SENTENCE.find_iter(text) {
-        let raw = plain(found.as_str()).trim().to_lowercase();
-        if let Some(sentence) = spoken(&raw)
+    let all: Vec<String> = SENTENCE
+        .find_iter(text)
+        .map(|found| plain(found.as_str()).trim().to_lowercase())
+        .collect();
+    for (at, raw) in all.iter().enumerate() {
+        if let Some(sentence) = spoken(raw)
             && let Some(asked) = request(&sentence)
             && is_about(&sentence, &before, earlier, detail)
+            && !all[..at].iter().any(|other| keeps_elsewhere(other, detail))
+            && !all[at + 1..]
+                .iter()
+                .any(|other| keeps_elsewhere(other, detail) || TAKEN_BACK.is_match(other))
         {
             return Some(asked);
         }
-        before.push_str(&raw);
+        before.push_str(raw);
         before.push('\n');
     }
     None
+}
+
+/// "Actually, keep it" after the request.
+static TAKEN_BACK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:(?:actually|no|wait|sorry),?\s+)*(?:please\s+)?(?:keep|save|store|remember)\s+(?:it|them)(?:\s+after\s+all|,?\s+please)?[.!]*$",
+    )
+    .unwrap()
+});
+
+/// Whether another sentence of the message wants the detail kept in a place of the person's own: "save it in my contacts".
+fn keeps_elsewhere(sentence: &str, detail: &str) -> bool {
+    static PLACED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"\b(?:keep|save|store|remember|record|put|add)\s+(?:it|them)\s+(?:in|to)\s+my\b|에\s*(?:저장|기록|추가)\s*해",
+        )
+        .unwrap()
+    });
+    PLACED.is_match(sentence) && (!KIND.is_match(sentence) || beside(sentence, detail).is_some())
 }
 
 /// What "it" stands for in a request.
@@ -683,7 +709,7 @@ fn is_about(sentence: &str, before: &str, earlier: &str, detail: &str) -> bool {
     static GOES_ON: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?x)\b(?:but|because|since|though|although)\b
-            |,\s+(?:only|just|instead|rather|unlike|besides|not)\b
+            |,\s+(?:only|just|instead|rather|unlike|besides|not|i\s+(?:just|only))\b
             |(?:,|\b(?:and|or|then|please))\s+(?:please\s+)?
                 (?:do|do\s+not|don't|never|always|keep|remember|save|store|record|retain|memorize|forget|note)\b
             |,\s+(?:it|this|that)(?:'s|\s+is)\b|\s-+\s|[–—:(]",
@@ -694,7 +720,7 @@ fn is_about(sentence: &str, before: &str, earlier: &str, detail: &str) -> bool {
     static LIMITS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?x)\b(?:secret|private|hidden|confidential|out|away|from|waiting|yourself|together|separately|same
-                |only|just|without|until|yet|however)\b",
+                |only|just|without|until|yet|however|as|side\s+by\s+side|(?:in|on)\s+(?:the|an?))\b",
         )
         .unwrap()
     });
@@ -705,6 +731,11 @@ fn is_about(sentence: &str, before: &str, earlier: &str, detail: &str) -> bool {
         )
         .unwrap()
     });
+    /// "Do not save or share my number".
+    static OR_SHARE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*or\s+(?:share|keep|remember|save|store|record)\b").unwrap()
+    });
+    static AGAIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bagain\b").unwrap());
     /// "I don't remember my number anymore" without the "I".
     static FORGOT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:do\s+not|don['’]?t)\s+remember\b.*\b(?:anymore|any\s+(?:more|longer))\b")
@@ -732,11 +763,13 @@ fn is_about(sentence: &str, before: &str, earlier: &str, detail: &str) -> bool {
         let verb = start + found.name("verb").expect("the pattern has one").start();
         let object = found.name("object").expect("the pattern has one");
         start += object.start();
-        let asked = GOES_ON
-            .splitn(object.as_str(), 2)
-            .next()
-            .unwrap_or_default();
-        let asked = ASIDE.replace_all(asked, " ");
+        let object = OR_SHARE.replace(object.as_str(), "");
+        let asked = GOES_ON.splitn(&object, 2).next().unwrap_or_default();
+        let mut asked = ASIDE.replace_all(asked, " ").into_owned();
+        // "Don't save it again" may only mean not twice.
+        if sentence[verb..].starts_with("never") {
+            asked = AGAIN.replace_all(&asked, " ").into_owned();
+        }
         if LIMITS.is_match(&asked) {
             continue;
         }
@@ -769,8 +802,10 @@ fn is_about(sentence: &str, before: &str, earlier: &str, detail: &str) -> bool {
 /// Whether an English sentence also asks to keep "it": "don't save my number in your notes, save it in my contacts".
 fn keeps_it(sentence: &str) -> bool {
     static KEEPS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\b(?:keep|remember|save|store|record|retain|memorize)\s+(?:it|them)\b")
-            .unwrap()
+        Regex::new(
+            r"\b(?:(?:keep|remember|save|store|record|retain|memorize)\s+(?:it|them)|(?:put|add)\s+(?:it|them)\s+(?:in|to)\s+my)\b",
+        )
+        .unwrap()
     });
     static CLAUSE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[,:(–—]|\b(?:and|but|then)\b").unwrap());
@@ -846,11 +881,14 @@ fn beside(text: &str, detail: &str) -> Option<Vec<String>> {
 
 /// Whether `part` names `detail` and nothing beside it.
 fn names_alone(part: &str, detail: &str) -> bool {
+    // The value itself, "my phone number 5550199". A digit before the detail narrows it: "my 2024 salary".
+    let valued = part
+        .find(|c: char| c.is_ascii_digit())
+        .is_some_and(|at| beside(&part[..at], detail).is_some());
     beside(part, detail).is_some_and(|left| {
         left.iter().all(|word| {
             korean_aside(word)
-                // The value itself: "my phone number 5550199".
-                || word.contains(|c: char| c.is_ascii_digit())
+                || valued && word.contains(|c: char| c.is_ascii_digit())
                 || matches!(
                     &**word,
                     "my" | "our"
@@ -912,6 +950,7 @@ fn korean_aside(word: &str) -> bool {
             | "따로"
             | "어디에도"
             | "메모리에"
+            | "기록에"
             | "내"
             | "제"
             | "우리"
@@ -935,7 +974,13 @@ fn korean_is_about(sentence: &str, before: &str, earlier: &str, detail: &str) ->
         )
         .unwrap()
     });
+    /// "Not without asking me" is a condition: "물어보지 않고 저장하지 마".
+    static LIMITS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"않고|(?:^|\s)안\s+\S+고(?:\s|$)|없이").unwrap());
     let body = korean::before_not_kept(sentence);
+    if LIMITS.is_match(body) {
+        return false;
+    }
     let words: Vec<&str> = body.split_whitespace().collect();
     let last = clause_ends(&words, detail)
         .iter()
@@ -996,16 +1041,36 @@ fn joins<'a>(word: &'a str, detail: &str) -> (&'a str, bool) {
         .split_whitespace()
         .any(|own| own == bare);
     // 신랑, 치과 and 안과 are nouns.
-    let is_noun = ["안과", "인과", "학과", "결과", "효과", "사랑"]
-        .iter()
-        .any(|noun| bare.ends_with(noun));
-    let stem = ["하고", "이랑", "랑", "와", "과"]
+    let is_noun = [
+        "안과",
+        "인과",
+        "정신과",
+        "경과",
+        "성과",
+        "학과",
+        "결과",
+        "효과",
+        "사랑",
+    ]
+    .iter()
+    .any(|noun| bare.ends_with(noun));
+    // "번호나" is "number or", but 유나 is a name.
+    let is_detail = |stem: &str| {
+        KIND.is_match(stem)
+            || detail
+                .to_lowercase()
+                .split_whitespace()
+                .any(|own| own == stem)
+    };
+    let stem = ["하고", "이랑", "랑", "와", "과", "이나", "나"]
         .iter()
         .find_map(|join| {
             let stem = bare.strip_suffix(join)?;
             let fits = match *join {
                 "랑" | "와" => korean::fits(stem, false),
                 "과" => korean::fits(stem, true),
+                "이나" => korean::fits(stem, true) && is_detail(stem),
+                "나" => korean::fits(stem, false) && is_detail(stem),
                 _ => !stem.is_empty(),
             };
             fits.then_some(stem)
@@ -1021,7 +1086,7 @@ fn clause_ends(words: &[&str], detail: &str) -> Vec<bool> {
         Regex::new(r"(?:고|지만|데|니까?|니라|달리|며|야|예요|에요|이다|입니다|되|(?:해|아|어|라)서|대신|외에는?|밖에|(?:해|줘|돼|둬)요?|세요|십시오|(?:^|지)마요?|[있없했됐]어요?)$").unwrap()
     });
     static SURE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:아니라|달리|대신|말고|외에는?|밖에|쓰고|(?:기억|저장|기록|보관|사용)(?:하고|하지만|해|해줘|해요))$")
+        Regex::new(r"(?:아니라|달리|대신|말고|외에는?|밖에|쓰고|\S(?:니까|지만|는데|인데)|[해아어]주고|(?:기억|저장|기록|보관|사용)(?:하고|하지만|해|해줘|해요))$")
             .unwrap()
     });
     static NOUN: LazyLock<Regex> =
@@ -1085,6 +1150,14 @@ fn points_to(before: &str, lead: &str, earlier: &str, detail: &str, back: Back) 
         .collect();
     // "Look up Dana's phone number" and "the wifi password is orchid" name something else that "it" may mean.
     let is_other = |clause: &String| KIND.is_match(clause) && !names(clause);
+    // "The doctor is Dana Reed" says so of anything, but "words: text, file" is a list.
+    let is_told = |clause: &String| {
+        !names(clause)
+            && tells(clause)
+            && LINK
+                .captures(clause)
+                .is_none_or(|link| link.name("subject").is_some())
+    };
     let Some((last, stated)) = sentences.last() else {
         return !earlier.is_empty()
             && points_to(&plain(earlier).to_lowercase(), "", "", detail, back);
@@ -1105,9 +1178,11 @@ fn points_to(before: &str, lead: &str, earlier: &str, detail: &str, back: Back) 
                         .enumerate()
                         .any(|(after, (sentence, _))| {
                             let in_request = has_words(lead) && at + after + 1 == sentences.len();
-                            clauses(sentence)
-                                .iter()
-                                .any(|one| (after > 0 || in_request || tells(one)) && is_other(one))
+                            clauses(sentence).iter().any(|one| {
+                                (after > 0 || in_request) && is_other(one)
+                                    || is_told(one)
+                                    || tells(one) && is_other(one)
+                            })
                         })
             }
             Back::Many if all.len() > 1 => {
@@ -1129,7 +1204,24 @@ fn points_to(before: &str, lead: &str, earlier: &str, detail: &str, back: Back) 
     }) {
         return false;
     }
-    !earlier.is_empty() && points_to(&plain(earlier).to_lowercase(), "", "", detail, back)
+    // "Draft a letter to Dana" gives "it" another meaning, "thanks" does not.
+    let is_aside = |sentence: &str| {
+        let left = ASIDE.replace_all(sentence, " ");
+        let words: Vec<&str> = left
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .filter(|word| !word.is_empty() && !korean_aside(word))
+            .collect();
+        words.len() < 3
+            || words.iter().any(|word| {
+                matches!(*word, "it" | "that" | "this" | "it's" | "that's")
+                    || ["그거", "그건", "그걸", "이거", "이건", "이걸"]
+                        .iter()
+                        .any(|own| word.starts_with(own))
+            })
+    };
+    !earlier.is_empty()
+        && sentences.iter().all(|(sentence, _)| is_aside(sentence))
+        && points_to(&plain(earlier).to_lowercase(), "", "", detail, back)
 }
 
 /// The parts of a sentence, in small letters and without the sign at the end of a Korean one.
@@ -1181,6 +1273,18 @@ fn tells(clause: &str) -> bool {
 fn states(clause: &str, detail: &str) -> bool {
     static IS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\s(?:is|are|was|were)\s|\s*=\s*|:\s").unwrap());
+    // "My new room number is QZ4471" states the room number.
+    let detail_words = detail.to_lowercase();
+    let clause: Vec<&str> = clause
+        .split_whitespace()
+        .filter(|word| {
+            !matches!(
+                *word,
+                "new" | "current" | "now" | "새" | "새로운" | "현재" | "지금" | "오늘"
+            ) || detail_words.split_whitespace().any(|own| own == *word)
+        })
+        .collect();
+    let clause = &*format!(" {}", clause.join(" "));
     let own = OWN.find_iter(clause).map(|found| &clause[found.start()..]);
     std::iter::once(clause).chain(own).any(|told| {
         if !is_korean(told)
@@ -2246,6 +2350,138 @@ mod tests {
                 &["방 번호"],
                 &[],
             ),
+            (
+                "From now on, don't save my phone number in your notes. Save it in my contacts.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "From now on, don't save my phone number to your notes, put it in my contacts.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "From now on, don't keep my phone number. Actually, keep it.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "Never store my name and phone number as plain text.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "Never store my name and phone number on the shared page.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "Never save my phone number, I want to be asked first without exception.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "앞으로 전화번호는 물어보지 않고 저장하지 마.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 나한테 안 물어보고 저장하지 마.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 내 허락을 받지 않고 전화번호를 저장하지 마.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 내 허락 없이 전화번호를 저장하지 마.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 연락처에 저장해.",
+                &[],
+                &["전화번호"],
+            ),
+            ("앞으로 유나 전화번호는 저장하지 마.", &[], &["전화번호"]),
+            ("앞으로 광주고 전화번호는 저장하지 마.", &[], &["전화번호"]),
+            (
+                "앞으로 정신과 전화번호는 저장하지 마.",
+                &["정신과 전화번호"],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 신경과 전화번호는 저장하지 마.",
+                &["신경과 전화번호"],
+                &["전화번호"],
+            ),
+            ("From now on, don't keep my 2024 salary.", &[], &["salary"]),
+            ("앞으로 2024년 연봉은 저장하지 마.", &[], &["연봉"]),
+            (
+                "My room number is QZ4471. The doctor is Dana Reed. Don't keep it.",
+                &[],
+                &["room number"],
+            ),
+            (
+                "My room number is QZ4471 and the doctor is Dana Reed. Don't keep it.",
+                &[],
+                &["room number"],
+            ),
+            (
+                "방 번호는 QZ4471이야. 담당 의사는 김하늘이야. 기억하지 마.",
+                &[],
+                &["방 번호"],
+            ),
+            (
+                "From now on, don't keep my room number, I just need it for today.",
+                &["room number"],
+                &[],
+            ),
+            (
+                "My room number is QZ4471. Don't keep it, I only need it for today.",
+                &["room number"],
+                &[],
+            ),
+            ("Never store my room number again.", &["room number"], &[]),
+            (
+                "My new room number is QZ4471. Don't keep it.",
+                &["room number"],
+                &[],
+            ),
+            (
+                "From now on, do not save or share my room number.",
+                &["room number"],
+                &[],
+            ),
+            (
+                "My phone number is 5550199, save it in my contacts. From now on, don't keep my room number.",
+                &["room number"],
+                &[],
+            ),
+            (
+                "방 번호는 QZ4471이야. 이건 비밀이니까 저장하지 마.",
+                &["방 번호"],
+                &[],
+            ),
+            (
+                "방 번호는 QZ4471이야. 길 안내 해주고 기억하지 마.",
+                &["방 번호"],
+                &[],
+            ),
+            ("새 방 번호는 QZ4471이야. 기억하지 마.", &["방 번호"], &[]),
+            ("방 번호는 QZ4471이야. 기록에 남기지 마.", &["방 번호"], &[]),
+            (
+                "전화번호는 연락처에 저장해. 앞으로 방 번호는 기억하지 마.",
+                &["방 번호"],
+                &[],
+            ),
+            (
+                "앞으로 방 번호나 전화번호는 저장하지 마.",
+                &["방 번호", "전화번호"],
+                &[],
+            ),
         ] {
             for (details, wanted) in [(about, true), (not_about, false)] {
                 for detail in details {
@@ -2268,9 +2504,15 @@ mod tests {
         for text in [
             "The wifi password is orchid. From now on, don't keep it.",
             "Here is Dana's address. From now on, don't keep it.",
+            "Draft a letter to Dana. From now on, don't keep it.",
         ] {
             assert_eq!(asked_about(text, stated, room), None, "{text}");
         }
+        assert!(asked_about("Thanks. From now on, don't keep it.", stated, room).is_some());
+        let stated = "방 번호는 QZ4471이야.";
+        assert!(asked_about("고마워. 앞으로 그건 저장하지 마.", stated, "방 번호").is_some());
+        let letter = "편지 초안 써줘. 앞으로 그건 저장하지 마.";
+        assert_eq!(asked_about(letter, stated, "방 번호"), None);
         let two = "My room number is QZ4471 and my phone number is 5550199.";
         assert_eq!(asked_about("From now on, don't keep it.", two, room), None);
         let table = "Book a table with my phone number.";
