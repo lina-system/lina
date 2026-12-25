@@ -355,7 +355,6 @@ function useKeptAcrossShells(shell: "talk" | "wide" | "phone", chat: string | nu
     const held = at?.closest("[role=menu]")?.parentElement?.querySelector("[aria-haspopup=menu]") ?? at;
     drawn.current = shell;
     const twin = held && held !== document.body ? twinOf(held) : null, words = resized ? selectedWords() : null;
-    const select = words ? () => words(!twin) : resized ? waiting.current : null;
     const caret = held instanceof HTMLTextAreaElement ? ([held.selectionStart, held.selectionEnd] as const) : null;
     restore.current = () => {
       if (twin && (resized || document.activeElement === document.body)) {
@@ -365,6 +364,8 @@ function useKeptAcrossShells(shell: "talk" | "wide" | "phone", chat: string | nu
         next?.focus({ preventScroll: true });
         if (caret && next instanceof HTMLTextAreaElement) next.setSelectionRange(...caret);
       }
+      // Read here and not as this shell is drawn: the shell before it may only just have left its words waiting.
+      const select = words ? () => words(!twin) : resized ? waiting.current : null;
       waiting.current = select && !select() ? select : null;
     };
   }

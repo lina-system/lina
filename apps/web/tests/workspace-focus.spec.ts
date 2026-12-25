@@ -244,6 +244,34 @@ test("words selected in a chat stay selected in this device's copy and when the 
   expect(await selected(page), "in the latest messages").toBe(CHAT_WORDS);
 });
 
+test("words selected in a chat come back when the width crosses the layout switch twice before the next frame", async ({ page }) => {
+  await page.addInitScript((wide) => {
+    const real = window.matchMedia.bind(window), lists: MediaQueryList[] = [];
+    window.matchMedia = (query) => { const list = real(query); if (query === wide) lists.push(list); return list; };
+    (window as unknown as { __cross: (to: boolean) => void }).__cross = (to) => {
+      for (const list of lists) { Object.defineProperty(list, "matches", { configurable: true, value: to }); list.dispatchEvent(new Event("change")); }
+    };
+  }, "(min-width: 900px)");
+  let held: Promise<void> | null = null, release = () => {};
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openCore(page, "#/talk/ag-1", { onApi: async (_route, url) => { if (url.pathname === "/api/lina/agents/ag-1/talk") await held; return false; } });
+  await expect(goalCard(page)).toBeVisible();
+  await select(page.locator(".agent-talk-turns"), CHAT_WORDS);
+  held = new Promise((resolve) => { release = resolve; });
+  const shells = await page.evaluate(async () => {
+    for (const key of Object.keys(localStorage)) if (key.endsWith(":talks")) localStorage.removeItem(key);
+    const cross = (window as unknown as { __cross: (to: boolean) => void }).__cross, seen: string[] = [];
+    // Each shell is drawn in a microtask, and the effects of a drawing wait for the frame.
+    for (const to of [false, true]) { cross(to); for (let i = 0; i < 5; i += 1) await Promise.resolve(); seen.push(document.querySelector(".stack") ? "phone" : "wide"); }
+    return seen;
+  });
+  expect(shells).toEqual(["phone", "wide"]);
+  await expect(byId(page, "talk-loading")).toBeVisible();
+  release();
+  await chatDrawn(page);
+  expect(await selected(page)).toBe(CHAT_WORDS);
+});
+
 test("words waiting for their chat give way to what the person selects meanwhile", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const release = await holdChatAnew(page);
