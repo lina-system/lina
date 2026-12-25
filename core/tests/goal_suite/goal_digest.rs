@@ -303,3 +303,31 @@ async fn input_sent_from_a_goal_screen_is_received_by_goals_before_any_turn_runs
     assert_eq!(turns_after, turns_before);
     assert_eq!(asked(&m, "goal").len(), 1);
 }
+
+#[tokio::test]
+async fn the_goal_session_reads_a_result_masked_in_its_digest_and_in_the_plan() {
+    let (db, s) = store("digest_masked").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let spec = new_task("Read the list", other());
+    let (_, conv, _) = open_goal(&s, "alpha", "Find vendors", "Read the list", &[spec]).await;
+    let m = keyed(vec![
+        ("goal", call_id("read_run", "plan", json!({"read": 1}))),
+        ("goal", gset("stopped", "enough")),
+        ("goal", text("Stopped.")),
+    ]);
+    let core = driver(&db, &m);
+    let runner = Runner::new(&core, &token);
+    let secret = format!("ghp_{}", "a1B2c3".repeat(6));
+    let report = format!(
+        "result: blocked\nstands: The list refused {secret}.\nnext: Ask later.\n\nTried {secret} twice.\n"
+    );
+    runner.take_exit(&report).await;
+    wait_asked(&m, "goal", 2).await;
+    wait_settled(&s, conv).await;
+    let opening = digest(&m, 0);
+    let page = tool_result(&asked(&m, "goal")[1], "read_run");
+    for (place, words) in [("digest", &opening), ("plan", &page["text"].to_string())] {
+        assert!(words.contains("The list refused"), "{place}: {words}");
+        assert!(!words.contains("a1B2c3"), "{place}: {words}");
+    }
+}
