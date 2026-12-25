@@ -996,7 +996,7 @@ mod tests {
     use lina_core::goals::contract::node_tools::ENGINE;
 
     use super::*;
-    use crate::test_support::{TempDir, stand_in_cmd};
+    use crate::test_support::{TempDir, script, stand_in_cmd};
     use lina_core::nodes::Permissions;
 
     const FIRST: ProbedGpu = ProbedGpu {
@@ -1249,8 +1249,7 @@ mod tests {
             (format!("2.1.4 {token}"), "2.1.4 «redacted:ghp_…»".to_owned()),
             ("2.1.4\n-----BEGIN PRIVATE KEY-----\nQk9sQk9s".to_owned(), "2.1.4\n[REDACTED PRIVATE KEY]\n[REDACTED PRIVATE KEY]".to_owned()),
         ] {
-            fs::write(&path, format!("#!/bin/sh\necho '{said}'\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            script(temp.path(), "tool", &format!("#!/bin/sh\necho '{said}'\n"));
             assert_eq!(version(tool, &path, None).await, Ok(sent));
         }
         // A pin that the mask changed would refuse its tool at every start.
@@ -1264,10 +1263,8 @@ mod tests {
         let temp = TempDir::new("masked_failure");
         let tool = |name: &str| lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == name).unwrap();
         let program = |name: &str, body: String| {
-            let path = temp.path().join(name);
-            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            path
+            script(temp.path(), name, &format!("#!/bin/sh\n{body}\n"));
+            temp.path().join(name)
         };
         let token = format!("ghp_{}", "aB3d".repeat(9));
         let rest = "z".repeat(Failure::TAIL_MAX - 20);

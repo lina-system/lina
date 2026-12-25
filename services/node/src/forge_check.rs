@@ -197,7 +197,8 @@ async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use crate::test_support::script;
+    use std::{fs, process::Command};
     use uuid::Uuid;
 
     #[tokio::test]
@@ -274,9 +275,9 @@ mod tests {
             None
         } else {
             // The normal CI fixture checks the stream and exit contract without a daemon.
-            let bin = root.join("runtime");
-            fs::write(
-                &bin,
+            script(
+                &root,
+                "runtime",
                 r#"#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
@@ -288,10 +289,8 @@ while [ "$#" -gt 2 ]; do shift; done
 git show "$1:input"
 exit 7
 "#,
-            )
-            .unwrap();
-            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-            Some(bin)
+            );
+            Some(root.join("runtime"))
         };
         let config = ContainerConfig {
             runtime,
