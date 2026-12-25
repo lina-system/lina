@@ -158,6 +158,33 @@ test("a report opened from a goal's own conversation keeps the way back through 
   await expect(page).toHaveURL(/#\/threads\/ag-1\/G1$/);
 });
 
+test("a scroll whose event comes only after the width has changed keeps the heading being read", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openCore(page, "#/threads/ag-1/G1");
+  await byId(page, "thread-menu").click();
+  await byId(page, "thread-detail").click();
+  await page.getByRole("tab", { name: "결과" }).click();
+  await byId(page, "detail-pane").getByTestId("report-card").first().click();
+  await expect(byId(page, "report-lead")).toBeVisible();
+  await expect(page.locator(".report-diagram[aria-busy], .report-image.is-loading")).toHaveCount(0);
+  // The browser may announce a scroll in the frame that already has the new width: here it always does.
+  await page.evaluate(() => {
+    const seen = { bars: [] as number[] }, bar = () => document.querySelector(".report-bar, .report-tools")!.getBoundingClientRect().height;
+    (window as unknown as { __late: typeof seen }).__late = seen;
+    let late: EventTarget | null = null;
+    const hold = (event: Event) => { if (!(event.target as Node).contains(document.querySelector(".report"))) return; late = event.target; seen.bars[0] = bar(); event.stopImmediatePropagation(); };
+    window.addEventListener("scroll", hold, true);
+    window.addEventListener("resize", () => { window.removeEventListener("scroll", hold, true); seen.bars[1] = bar(); late!.dispatchEvent(new Event("scroll")); }, { once: true });
+  });
+  await readHeading(page);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __late: { bars: number[] } }).__late.bars.length), { message: "the scroll's event is held back" }).toBe(1);
+  await page.setViewportSize({ width: 899, height: 900 });
+  await expect(page.locator(".stack").getByTestId("report-lead")).toBeVisible();
+  const [before, after] = await page.evaluate(() => (window as unknown as { __late: { bars: number[] } }).__late.bars);
+  expect(after - before, "the report's bar is taller at the new width").toBeGreaterThan(2);
+  await expect.poll(async () => Math.abs((await readingGap(page)) - 8)).toBeLessThanOrEqual(2);
+});
+
 for (const [from, widths] of [[1280, [899, 390, 900, 1280]], [899, [900, 899]]] as const) {
   test(`${from}: words selected in a report at its own address stay selected across widths`, async ({ page }) => {
     await page.setViewportSize({ width: from, height: 900 });

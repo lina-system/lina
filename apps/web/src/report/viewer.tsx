@@ -77,38 +77,40 @@ let left: { readonly key: string; readonly place: Place | null } | null = null;
 
 function useReadingPlace(report: { current: HTMLElement | null }, key: string, drawn: boolean, revision: string): void {
   const place = useRef<Place | null>(null), put = useRef(-1), seen = useRef(-1), size = useRef(""), shown = useRef(revision);
-  const laid = useRef<readonly { readonly block: Element; readonly top: number; readonly height: number }[]>([]);
+  // The bar's height belongs to the blocks' places: a new width changes both.
+  const laid = useRef<{ readonly bar: number; readonly blocks: readonly { readonly block: Element; readonly top: number; readonly height: number }[] }>({ bar: 0, blocks: [] });
   const sizeNow = () => `${report.current!.offsetWidth}x${report.current!.offsetHeight}`;
   const read = () => {
     const el = report.current!;
     let scroller = el.parentElement!;
     while (scroller.parentElement && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
-    return { scroller, blocks: [...el.querySelectorAll(BLOCKS)], edge: el.querySelector(".report-bar, .report-tools")!.getBoundingClientRect().bottom, top: el.getBoundingClientRect().top };
+    const bar = el.querySelector(".report-bar, .report-tools")!.getBoundingClientRect();
+    return { scroller, blocks: [...el.querySelectorAll(BLOCKS)], bar, top: el.getBoundingClientRect().top };
   };
   // Kept from the report's own top, so neither a scroll nor a notice that moves the whole pane changes them.
-  const measure = (blocks: readonly Element[]) => {
+  const measure = (blocks: readonly Element[], bar: number) => {
     const from = report.current!.getBoundingClientRect().top;
     size.current = sizeNow();
-    laid.current = blocks.map((block) => { const box = block.getBoundingClientRect(); return { block, top: box.top - from, height: box.height }; });
+    laid.current = { bar, blocks: blocks.map((block) => { const box = block.getBoundingClientRect(); return { block, top: box.top - from, height: box.height }; }) };
   };
   const note = () => {
-    const { scroller, blocks, edge, top: from } = read(), own = scroller.scrollTop === put.current;
+    const { scroller, blocks, bar, top: from } = read(), own = scroller.scrollTop === put.current;
     put.current = -1;
     seen.current = scroller.scrollTop;
     if (own) return;
     // The width can change, or an image can be drawn, between a scroll and its event. The person scrolled in the layout before it, so the place is read there, and `hold` then finds it in the new one.
-    if (!size.current || sizeNow() === size.current) measure(blocks);
-    const line = edge - from, at = laid.current.findIndex(({ top, height }) => top + height > line + 1), found = laid.current[at];
-    place.current = found ? { text: found.block.textContent, at, fromEnd: laid.current.length - at, gap: found.top - line, height: found.height } : null;
+    if (!size.current || sizeNow() === size.current) measure(blocks, bar.height);
+    const { bar: barHeight, blocks: were } = laid.current, line = bar.top + barHeight - from, at = were.findIndex(({ top, height }) => top + height > line + 1), found = were[at];
+    place.current = found ? { text: found.block.textContent, at, fromEnd: were.length - at, gap: found.top - line, height: found.height } : null;
   };
   const renew = () => { size.current = ""; note(); };
   const hold = () => {
     if (!place.current) return renew();
-    const { scroller, blocks, edge } = read(), { gap, height } = place.current, box = blocks[sameBlock(blocks, place.current)]?.getBoundingClientRect();
+    const { scroller, blocks, bar } = read(), { gap, height } = place.current, box = blocks[sameBlock(blocks, place.current)]?.getBoundingClientRect();
     if (!box) return renew();
-    scroller.scrollTop += box.top - edge - (gap < 0 ? (gap * box.height) / height : gap);
+    scroller.scrollTop += box.top - bar.bottom - (gap < 0 ? (gap * box.height) / height : gap);
     put.current = seen.current = scroller.scrollTop;
-    measure(blocks);
+    measure(blocks, bar.height);
   };
   // Read while the last version is still drawn: a scroll whose event comes after the new one would be placed in the wrong text.
   if (shown.current !== revision) {
