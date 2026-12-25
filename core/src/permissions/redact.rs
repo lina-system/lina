@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::sync::LazyLock;
 
-use regex::{Captures, Regex, bytes};
+use regex::{Captures, Match, Regex, bytes};
 use serde_json::Value;
 
 mod numbers;
@@ -401,18 +401,23 @@ const FIELD_NAME: &str = r"[A-Za-z_][A-Za-z0-9_.\-]*";
 struct Quoted {
     closed: Regex,
     open: Regex,
+    /// A name without quotes before a colon, as in YAML: sentences and code hold it too, so [`plain_value`] judges it.
+    plain: bool,
 }
 
 static FIELD_PATTERNS: LazyLock<(Vec<Quoted>, Regex)> = LazyLock::new(|| {
     let f = FIELD_NAME;
     let quoted = [
-        (format!(r#""(?P<name>{f})"\s*:\s*"#), '"'),
-        (format!(r"'(?P<name>{f})'\s*:\s*"), '\''),
-        (format!(r"(?P<name>{f})\s*=\s*"), '"'),
-        (format!(r"(?P<name>{f})\s*=\s*"), '\''),
+        (format!(r#""(?P<name>{f})"\s*:\s*"#), '"', false),
+        (format!(r"'(?P<name>{f})'\s*:\s*"), '\'', false),
+        (format!(r"(?P<name>{f})\s*=\s*"), '"', false),
+        (format!(r"(?P<name>{f})\s*=\s*"), '\'', false),
+        (format!(r"(?P<name>{f})[ \t]*:[ \t]*"), '"', true),
+        (format!(r"(?P<name>{f})[ \t]*:[ \t]*"), '\'', true),
     ];
     let colon = format!(r#"(?im)(?P<name>{f})\s*:\s*(?P<value>[^\s,;&|"']+)[ \t]*\r?(?:$|[,;&])"#);
-    let quoted = quoted.into_iter().map(|(field, q)| Quoted {
+    let quoted = quoted.into_iter().map(|(field, q, plain)| Quoted {
+        plain,
         closed: Regex::new(&format!(r"(?i){field}{q}(?P<value>(?:\\.|[^{q}\\])*){q}")).unwrap(),
         open: Regex::new(&format!(
             r"(?i){field}{q}(?P<value>(?s:\\.|[^{q}\\])*\\?)\z"
@@ -493,17 +498,19 @@ fn code_phrases(text: &str) -> Cow<'_, str> {
     })
 }
 
+// A leading Hangul syllable is allowed before the password words (`임시비밀번호`) but not before the bare `키`, which ends `스키`.
+// 토큰 is a hint: in Korean AI talk it also counts model tokens (`토큰 3000개`).
+const KOREAN_SECRET: &str =
+    r"비밀번호|비번|암호|패스워드|패스코드|(?:핀|pin)\s?(?:번호|코드)|api\s?키";
+const KOREAN_HINT: &str = r"토큰|인증\s?키|비밀\s?키|시크릿(?:\s?키)?|(?:^|[^\p{Hangul}])키";
+// A sign-in code; a booking's 확인번호 and a card payment's 승인번호 are work text. ASCII bound as in CODE_PHRASE.
+const KOREAN_CODE: &str =
+    r"인증\s?(?:번호|코드)|보안\s?코드|일회용\s?(?:번호|코드)|(?-u:\b)otp(?:\s?(?:번호|코드))?";
+
 static KOREAN_LABEL: LazyLock<Regex> = LazyLock::new(|| {
-    // A leading Hangul syllable is allowed before the password words (`임시비밀번호`) but not before the bare `키`, which ends `스키`.
-    // 토큰 is a hint: in Korean AI talk it also counts model tokens (`토큰 3000개`).
-    let secret = r"비밀번호|비번|암호|패스워드|패스코드|(?:핀|pin)\s?(?:번호|코드)|api\s?키";
-    let hint = r"토큰|인증\s?키|비밀\s?키|시크릿(?:\s?키)?|(?:^|[^\p{Hangul}])키";
-    // A sign-in code; a booking's 확인번호 and a card payment's 승인번호 are work text. ASCII bound as in CODE_PHRASE.
-    let code =
-        r"인증\s?(?:번호|코드)|보안\s?코드|일회용\s?(?:번호|코드)|(?-u:\b)otp(?:\s?(?:번호|코드))?";
     // The value is an ASCII run so a particle after it (`hunter2야`) stays outside.
     Regex::new(&format!(
-        r#"(?i)(?:(?P<secret>{secret})|(?P<code>{code})|(?P<hint>{hint}))(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+)["'“‘]?(?P<value>[^\s\p{{Hangul}},;&|"'”’]+)"#
+        r#"(?i)(?:(?P<secret>{KOREAN_SECRET})|(?P<code>{KOREAN_CODE})|(?P<hint>{KOREAN_HINT}))(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+)["'“‘]?(?P<value>[^\s\p{{Hangul}},;&|"'”’]+)"#
     ))
     .unwrap()
 });
@@ -639,13 +646,17 @@ fn form_pair(text: &str, at: usize) -> Option<usize> {
 
 /// Masks the values of quoted fields. A value may hold line ends, but one cut before its end quote takes the quote that
 /// opens the next field for it. Where the two cannot be told apart, the text is read both ways and what either reading
-/// finds is masked.
+/// finds is masked. The end quote of a value can be taken for an opening one too, so what stands after it is read again.
 fn quoted_fields<'a>(text: &'a str, patterns: &[Quoted]) -> Cow<'a, str> {
     let mut found = Vec::new();
-    for cut in [false, true] {
+    let mut again = false;
+    for (cut, inside) in [(false, false), (true, false), (false, true), (true, true)] {
+        if inside && !again {
+            break;
+        }
         let mut read = Cow::Borrowed(text);
         for pattern in patterns {
-            let values = quoted_values(&read, pattern, cut);
+            let values = quoted_values(&read, pattern, cut, inside, &mut again);
             if values.is_empty() {
                 continue;
             }
@@ -676,8 +687,15 @@ fn quoted_fields<'a>(text: &'a str, patterns: &[Quoted]) -> Cow<'a, str> {
 }
 
 /// Where the secret values of quoted fields stand. `cut` takes a value over several lines for one cut at a line end when
-/// its end quote can also open a value.
-fn quoted_values(text: &str, pattern: &Quoted, cut: bool) -> Vec<(usize, usize)> {
+/// its end quote can also open a value. A value that ends in `=` can be the text before the next field, which sets `again`;
+/// `inside` then looks for fields within the values that are not masked.
+fn quoted_values(
+    text: &str,
+    pattern: &Quoted,
+    cut: bool,
+    inside: bool,
+    again: &mut bool,
+) -> Vec<(usize, usize)> {
     let (mut found, mut at) = (Vec::new(), 0);
     while let Some(caps) = pattern.closed.captures_at(text, at) {
         let value = caps.name("value").unwrap();
@@ -686,15 +704,26 @@ fn quoted_values(text: &str, pattern: &Quoted, cut: bool) -> Vec<(usize, usize)>
         if let Some(line_end) = value.as_str().rfind('\n') {
             let line_end = value.start() + line_end;
             if opens_field(&text[line_end + 1..], end - line_end - 1)
+                || (pattern.plain && ends_in_name(&text[line_end + 1..end]))
                 || (cut && opens_value(text, end))
             {
                 at = line_end;
                 end = value.start() + text[value.start()..line_end].trim_end_matches('\r').len();
             }
         }
-        if conceal(&caps["name"], &text[value.start()..end], false) {
+        *again |= value.as_str().trim_end().ends_with('=');
+        let name = caps.name("name").unwrap();
+        if conceal(name.as_str(), &text[value.start()..end], pattern.plain)
+            && !(inside && between(value.as_str()))
+            && (!pattern.plain || plain_value(text, name, value.start(), end))
+        {
             found.push((value.start(), end));
+        } else if inside || pattern.plain {
+            at = value.start();
         }
+    }
+    if inside {
+        return found;
     }
     if let Some(caps) = pattern.open.captures(text) {
         let (name, value) = (&caps["name"], caps.name("value").unwrap());
@@ -705,11 +734,23 @@ fn quoted_values(text: &str, pattern: &Quoted, cut: bool) -> Vec<(usize, usize)>
         } else {
             line
         };
-        if !closes(text, value.start() - 1, at) && conceal(name, judged, false) {
+        let from = caps.name("name").unwrap();
+        if !closes(text, value.start() - 1, at)
+            && conceal(name, judged, pattern.plain)
+            && (!pattern.plain
+                || plain_value(text, from, value.start(), value.start() + judged.len()))
+        {
             found.push((value.start(), text.len()));
         }
     }
     found
+}
+
+/// Whether `text`, from one quote to the next, stands between two quoted texts and is no value: it begins with a space, a
+/// closing sign, a quote mark or a sign that joins texts, as in `"token="+value`, or it ends in the sign it begins with.
+fn between(text: &str) -> bool {
+    let joins = |c: char| !c.is_alphanumeric() && text.len() > 1 && text.ends_with(c);
+    text.starts_with(|c: char| c.is_whitespace() || ")]}>,;/<\\`'\"+.".contains(c) || joins(c))
 }
 
 /// Whether the last quote of `text`, at `at`, closes a text and opens none: it ends a value read up to `read`, it is the
@@ -726,15 +767,107 @@ fn closes(text: &str, at: usize, read: usize) -> bool {
     {
         return true;
     }
-    let quote = text.as_bytes()[at];
-    let line = &text.as_bytes()[text[..at].rfind('\n').map_or(0, |end| end + 1)..at];
+    at < read || second_of_pair(&text.as_bytes()[..=at])
+}
+
+/// Whether the quote at the end of `text` follows an odd number of the same quotes on its line. An apostrophe in a word
+/// is none.
+fn second_of_pair(text: &[u8]) -> bool {
+    let (&quote, before) = text.split_last().expect("ends in a quote");
+    let line = &before[before
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |end| end + 1)..];
     let word = |i: usize| line.get(i).is_some_and(u8::is_ascii_alphanumeric);
     let quotes = (0..line.len()).filter(|&i| {
         let escaped = i > 0 && line[i - 1] == b'\\';
         let apostrophe = quote == b'\'' && i > 0 && word(i - 1) && word(i + 1);
         line[i] == quote && !escaped && !apostrophe
     });
-    at < read || quotes.count() % 2 == 1
+    quotes.count() % 2 == 1
+}
+
+/// Whether the text in quotes from `start` to `end` is the value of the plain name at `name`. A field ends after its
+/// value: at the line's end, a comment, a closing sign or the next field. Before other text the value must look like a
+/// secret, or be a password that holds a digit or ends its sentence. After a word of a sentence, or where the quote can
+/// close a text of code, a value also holds no space and is no text between two quoted ones. Only a password can hold
+/// words or letters beyond ASCII: `appToken: "App token"` is a label.
+fn plain_value(text: &str, name: Match, start: usize, end: usize) -> bool {
+    static AFTER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r#"\A(?:[ \t]*(?:\r?\n|\r?\z|[,;&)\]}}"'`\\]|#|//)|[ \t]+{FIELD_NAME}[ \t]*[:=])"#
+        ))
+        .unwrap()
+    });
+    let value = &text[start..end];
+    // A cut value can run on into other lines, so its first line tells what it is.
+    let first = value.trim_start().lines().next().unwrap_or("");
+    let spaced = first.trim_end().contains(char::is_whitespace);
+    let sentence = || {
+        let blank = [' ', '\t'];
+        let before = text[..name.start()].trim_end_matches(blank);
+        // The number of a line, as `cat -n` shows it, is no word.
+        let line = before
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .trim_end_matches(blank);
+        before.ends_with(char::is_alphanumeric) && !(line.is_empty() || line.ends_with('\n'))
+    };
+    // Looks back a bounded way, so a long line of fields stays O(n).
+    let pair = || second_of_pair(&text.as_bytes()[(start - 1).saturating_sub(1024)..start]);
+    if (spaced || between(value)) && (sentence() || pair()) {
+        return false;
+    }
+    if (spaced || !first.is_ascii()) && !named(name.as_str(), "PASSWORD PASSWD PASS PW PASSCODE") {
+        return false;
+    }
+    if readable_key(name.as_str(), value) {
+        return false;
+    }
+    let after = text[end..].trim_start_matches(['"', '\'']);
+    let password = named(name.as_str(), "PASSWORD PASSWD PASS PW PASSCODE PIN");
+    let ends = after.starts_with(['.', '!', '?', '<', '*'])
+        || value.contains(|c: char| c.is_ascii_digit());
+    AFTER.is_match(after) || (!spaced && (looks_secret(value) || (password && ends)))
+}
+
+/// Whether `value` is a name of something under a field called key, as in `request_key: "open-1"` or `key: "toolName"`:
+/// words and short numbers. A name with another secret word in it, as `secret_key`, holds none.
+fn readable_key(name: &str, value: &str) -> bool {
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| {
+        let part = r"(?:[A-Za-z]+\d{0,2}|\d{1,6}[A-Za-z]?)";
+        Regex::new(&format!(r"\A(?:[A-Za-z]+|{part}(?:[-_:.]{part})+)\z")).unwrap()
+    });
+    let words = name_words(name);
+    let secret = |w: &String| has_part(SECRET_NAMES, w) || has_part(HINT_NAMES, w);
+    if !named(name, "KEY")
+        || label(&words, false) != Some(Label::Hint)
+        || words[..words.len() - 1].iter().any(secret)
+    {
+        return false;
+    }
+    // Random letters change case every few letters, words do not.
+    let b = value.as_bytes();
+    let flips = b
+        .windows(2)
+        .filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+        .count();
+    NAMES.is_match(value)
+        && value.len() >= 4 * (flips + 1)
+        && value
+            .split(|c: char| !c.is_ascii_lowercase())
+            .any(|w| w.len() >= 3)
+}
+
+/// Whether `line` ends in what stands before a value: a plain field name alone, or a label of [`korean_labels`] or
+/// [`code_phrases`]. A quote after it opens a value.
+fn ends_in_name(line: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?i)\A(?:(?:\d+\|)?[ \t{{\[(,-]*{FIELD_NAME}[ \t]*:|.*(?:{KOREAN_SECRET}|{KOREAN_CODE}|{KOREAN_HINT})(?:은|는|이|가)?[ \t]*[:=：]?|.*[a-z0-9][ \t-]code(?:[ \t]*[:=：]|[ \t]+is))[ \t]*\z"
+        ))
+        .unwrap()
+    });
+    NAME.is_match(line)
 }
 
 /// Whether the quote at `at` of `line` opens the first field name of the line, as in `{"name":`.
@@ -1341,6 +1474,126 @@ mod tests {
             "They said \"wait here\nand left at 12:30",
             "{\"key\":\"apples and pears\nsold 12 today",
             "echo 'one\ntwo TOKEN=' and the rest stays",
+        ];
+        for text in kept {
+            assert_eq!(file_content(text, false), text);
+        }
+    }
+
+    #[test]
+    fn a_quoted_field_is_masked_whatever_value_stands_before_it() {
+        let masked = [
+            ("{\"user\":\"QUJDRUY=\"} password=\"hunter2\"", "{\"user\":\"QUJDRUY=\"} password=\"{S}\""),
+            ("{'user': 'QUJDRUY='} password='hunter2'", "{'user': 'QUJDRUY='} password='{S}'"),
+            ("[\"QUJDRUY=\"] DB_PASSWORD=\"hunter2\" and more", "[\"QUJDRUY=\"] DB_PASSWORD=\"{S}\" and more"),
+            ("user: \"QUJDRUY=\", password = \"hunter2\"", "user: \"QUJDRUY=\", password = \"{S}\""),
+            ("id=\"QUJDRUY=\" password=\"hunter2\"", "id=\"QUJDRUY=\" password=\"{S}\""),
+            ("id='QUJDRUY=' password='hunter2'", "id='QUJDRUY=' password='{S}'"),
+            ("{\"user\":\"QUJDRUY=\"} {\"password\":\"hunter2\"}", "{\"user\":\"QUJDRUY=\"} {\"password\":\"{S}\"}"),
+            ("{'user':'QUJDRUY='} {'password':'hunter2'}", "{'user':'QUJDRUY='} {'password':'{S}'}"),
+            ("{\"user\":\"QUJDRUY=\"} api_key=\"MIIB\nabcd\nefgh=\"", "{\"user\":\"QUJDRUY=\"} api_key=\"{S}\""),
+        ];
+        for (text, masked) in masked {
+            assert_eq!(file_content(text, false), masked.replace("{S}", SECRET), "{text}");
+        }
+        let kept = [
+            "{\"user\":\"QUJDRUY=\"} note=\"plain words\"",
+            "<a href=\"/l?page=2&token=\" class=\"big\" title=\"x\">text</a>",
+            "url=\"https://x.test/?page=2&token=\"+tok+\"&page=\"+n+\".\"",
+            "{\"q\":\"a=\"} b=\"c=\" d=\"e\"",
+            "note=\"say password=\" and then name=\"casey\"",
+            "url=\"https://x.test/?token=\"+token\nr=get(url, headers={\"a\":\"b\"})",
+            "var u=\"/l?token=\"+t;f(\"a\");",
+            "fetch(url=\"/x?token=\"+tok,\"GET\")",
+            "$u=\"/x?token=\".$tok;\necho \"done\";",
+            "He wrote 'a=' and then b='c'",
+        ];
+        for text in kept {
+            assert_eq!(file_content(text, false), text);
+        }
+    }
+
+    #[test]
+    fn a_plain_name_with_a_quoted_value_is_masked_and_ordinary_text_stays() {
+        let masked = [
+            ("password: \"hunter2\"", "password: \"{S}\""),
+            ("db_password: 'hunter2'", "db_password: '{S}'"),
+            ("api_key: \"abc123xyz\"  # note", "api_key: \"{S}\"  # note"),
+            ("- token: \"abc123xyz\"", "- token: \"{S}\""),
+            ("users:\n  - name: 'kim'\n    password: 'hunter2'\n    role: 'admin'", "users:\n  - name: 'kim'\n    password: '{S}'\n    role: 'admin'"),
+            ("{ user: \"kim\", password: \"two words\" }", "{ user: \"kim\", password: \"{S}\" }"),
+            ("12|  password: \"/hunt2\"", "12|  password: \"{S}\""),
+            ("config.yml:12:password: \"hunter2\"", "config.yml:12:password: \"{S}\""),
+            ("The password: \"hunter2\"", "The password: \"{S}\""),
+            ("Here's the password: 'hunter2', keep it.", "Here's the password: '{S}', keep it."),
+            ("Das neue password: \"abc123xyz\" gilt ab heute.", "Das neue password: \"{S}\" gilt ab heute."),
+            ("새 password: \"hunter2\"", "새 password: \"{S}\""),
+            ("p = input(\"Password: \")\npassword: \"hunter2\"", "p = input(\"Password: \")\npassword: \"{S}\""),
+            ("password: \"hunter2", "password: \"{S}"),
+            ("name: 'kim'\ntoken: 'abc123", "name: 'kim'\ntoken: '{S}"),
+            ("password: \"hunt\nuser: \"bob\"", "password: \"{S}\nuser: \"bob\""),
+            ("token: \"abc123\nuser: bob\nnote: \"x\"", "token: \"{S}\nnote: \"x\""),
+            ("secret_key: \"correct-horse-12\"", "secret_key: \"{S}\""),
+            ("key: \"aBcDeFgHiJkLmNoP\"", "key: \"{S}\""),
+            ("key: \"abcd12-9f8e7d6c\"", "key: \"{S}\""),
+            ("key: \"horsebattery12\"", "key: \"{S}\""),
+            ("user: \"kim\" password: \"hunter2\" host: \"db\"", "user: \"kim\" password: \"{S}\" host: \"db\""),
+            ("password: \"summer\" host=db", "password: \"{S}\" host=db"),
+            ("The password: \"summer\".", "The password: \"{S}\"."),
+            ("The password: \"hunter2\" works until Friday.", "The password: \"{S}\" works until Friday."),
+            ("**password: \"summer\"**", "**password: \"{S}\"**"),
+            ("<li>password: \"summer\"</li>", "<li>password: \"{S}\"</li>"),
+            ("token: \"abc123\n비밀번호: \"hunter2\"", "token: \"{S}\n비밀번호: \"{S}\""),
+            ("token: \"abc123\nverification code: \"482913\"", "token: \"{S}\nverification code: \"{S}\""),
+            ("    12\tpassword: \"two words\"", "    12\tpassword: \"{S}\""),
+            ("license_key: \"ABCDE-12345-FGHIJ-67890\"", "license_key: \"{S}\""),
+            ("name: \"cut\npassword: \"hunter2\"", "name: \"cut\npassword: \"{S}\""),
+            ("password: \"맑은 하늘 7\"", "password: \"{S}\""),
+            ("secret: \"wJalrXUtnFEMI/K7MDENG\"", "secret: \"{S}\""),
+            ("key: \"a8Fk29dLq0\"", "key: \"{S}\""),
+            ("id: \"QUJDRUY=\" password: \"hunter2\"", "id: \"QUJDRUY=\" password: \"{S}\""),
+            ("api_key: \"MIIB\n  abcd\n  efgh=\"", "api_key: \"{S}\""),
+        ];
+        for (text, masked) in masked {
+            assert_eq!(file_content(text, false), masked.replace("{S}", SECRET), "{text}");
+        }
+        let kept = [
+            "name: \"casey\"",
+            "title: \"Say hello\"",
+            "description: 'What the agent does'",
+            "appToken: \"App token\", typeToken: \"Enter an app token\",",
+            "nodeToken: \"토큰\"",
+            "token: '앱 토큰',",
+            "request_key: \"digest-open-1\".into(),",
+            "source_key: \"src:shared-01\",",
+            "key: \"no_answer:q-2\"",
+            "episode_key: \"msg:iso-a1\"",
+            "key: \"lfm2.5-230m\"",
+            "key: \"toolSchemasInContext\"",
+            "The key: \"simplicity\"",
+            "key: \"ArrowDown\"",
+            "password: \"\"",
+            "password: \"${DB_PASSWORD}\"",
+            "token: '$TOKEN'",
+            "token_file: \"/run/token\"",
+            "type Token = { token: \"access\" | \"refresh\" };",
+            "log(\"token: \" + token + \".\")",
+            "console.log('password: ', pw, 'user: ', user)",
+            "p = input(\"Password: \")\nq = input(\"Again: \")",
+            "print(\"Token: \")\nprint(\"done\")",
+            "let s = \"password: \"+pw+\"&\";",
+            "grep 'password: ' app.log | grep 'user: '",
+            "Look for `password: \"` in the file, then report.",
+            "She asked for the password: \"what is it for?\" and left.",
+            "He said the token: \"is it still valid today?\"",
+            "Write the token: \"refresh\" or \"access\".",
+            "Er fragte nach dem Token: \"Ist es noch gültig?\"",
+            "Der Hinweis zum Passwort: \"Bitte ändern\"",
+            "회의 메모: \"비밀번호 규칙을 정하자\"",
+            "그가 말한 token: \"아직 쓸 수 있나요?\"",
+            "오늘의 할 일: \"우유 사기\"",
+            "Meeting pw: \"12:30\"",
+            "It's the pass: 'mountain road'",
         ];
         for text in kept {
             assert_eq!(file_content(text, false), text);
