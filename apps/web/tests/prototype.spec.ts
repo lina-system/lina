@@ -556,12 +556,12 @@ test("holding Space previews a goal in a list unfolded beside the panel while th
   await expect(page).toHaveURL(origin + "#talk/0/state");
 });
 
-test("the profile opens the notice list, and Escape closes only the list", async ({ page }) => {
+test("Me opens the notice list in the profile menu, and Escape closes only the menu", async ({ page }) => {
   const phone = (page.viewportSize()?.width ?? 0) <= 900;
   const notices = page.getByRole("region", { name: "알림" });
   const open = async () => {
-    await button(page, "김서연 프로필").click();
-    await button(page, "알림").click();
+    if (!page.url().endsWith("#me")) await button(page, "김서연 프로필").click();
+    await page.locator(".me").getByRole("button", { name: /^알림/ }).click();
     await expect(notices.getByRole("listitem")).toHaveCount(3);
   };
   await page.goto(origin + (phone ? "#menu" : "#talk/0/state"));
@@ -569,8 +569,8 @@ test("the profile opens the notice list, and Escape closes only the list", async
   if (!phone) {
     await page.keyboard.press("Escape");
     await expect(notices).toHaveCount(0);
-    await expect(page).toHaveURL(origin + "#talk/0/state");
-    await expect(button(page, "김서연 프로필")).toBeFocused();
+    await expect(page).toHaveURL(origin + "#me");
+    await expect(page.locator(".me").getByRole("button", { name: /^알림/ })).toBeFocused();
     await page.reload();
     await open();
   }

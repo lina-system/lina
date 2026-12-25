@@ -336,6 +336,7 @@ function positionProfile() {
   profileMenu.style.top = Math.max(10, Math.min(innerHeight - profileMenu.offsetHeight - 10, at.bottom - 6)) + 'px'
 }
 window.addEventListener('resize', positionProfile)
+window.addEventListener('popstate', () => profileMenu.close())
 document.addEventListener('click', (e) => {
   const dialog = $('#share')
   const outside = [dialog, profileMenu].find((box) => e.target === box)
@@ -357,6 +358,7 @@ document.addEventListener('click', (e) => {
     return
   }
   if (k === 'profile' || k === 'notices') {
+    if (k === 'notices') noticesOpening()
     if (mobile.matches) return go(k)
     noticesOpen = k === 'notices'
     profileMenu.innerHTML = profileBox()

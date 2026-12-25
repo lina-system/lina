@@ -54,7 +54,7 @@ test("Me centres its columns on the tinted pane and every card fills its column"
     return { ground: getComputedStyle(el.parentElement!).backgroundColor, left: all[0].getBoundingClientRect().left - pane.left, right: pane.right - all.at(-1)!.getBoundingClientRect().right,
       columns: all.map(column => [column.getBoundingClientRect().width, ...[...column.querySelectorAll(".group-card")].map(card => card.getBoundingClientRect().width)]) };
   });
-  expect(ground).toMatch(page.viewportSize()!.width > 900 ? /^rgb\((239, 244, 241|32, 37, 42)\)$/ : /^rgb\(243, 246, 244\)$/);
+  expect(ground).toMatch(page.viewportSize()!.width > 900 ? /^rgb\((238, 241, 250|30, 32, 41)\)$/ : /^rgb\((244, 246, 252|26, 28, 36)\)$/);
   expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
   for (const [column, ...cards] of columns) expect(cards).toEqual([column, column]);
 });
