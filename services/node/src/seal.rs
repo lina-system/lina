@@ -21,6 +21,24 @@ use crate::folder::{Dir, FILE, FILE_MAX, whole};
 /// only the node's user can open it.
 pub const SEALS: &str = "seals";
 
+/// The events for which a git command of the node can start a hook. From 2.54 on git also takes hooks from the settings of
+/// the node's user, which `core.hooksPath` does not switch off.
+const HOOKS: [&str; 13] = [
+    "commit-msg",
+    "post-checkout",
+    "post-commit",
+    "post-index-change",
+    "post-merge",
+    "post-rewrite",
+    "pre-auto-gc",
+    "pre-commit",
+    "pre-merge-commit",
+    "pre-push",
+    "pre-rebase",
+    "prepare-commit-msg",
+    "reference-transaction",
+];
+
 pub struct Seal {
     dir: PathBuf,
     /// Locked as long as the seal is in use, so that [`sweep`] leaves it alone. A crash gives the lock back.
@@ -156,6 +174,11 @@ impl Seal {
             "-c",
             "submodule.recurse=false",
         ])
+        .args(
+            HOOKS
+                .iter()
+                .flat_map(|event| ["-c".to_owned(), format!("hook.{event}.enabled=false")]),
+        )
         .current_dir(&self.dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
