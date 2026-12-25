@@ -125,6 +125,7 @@ fn refuse(refused: &Refused, names: &Names) -> Response {
         Refused::UnknownAgent(id) => Refusal::unknown_agent(&AgentId::new(id)).into_response(),
         Refused::Name
         | Refused::Secret
+        | Refused::Excluded
         | Refused::Agents
         | Refused::TooOften
         | Refused::TooRare

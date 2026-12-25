@@ -8,6 +8,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{place, place_contributions};
+use crate::memory::exclusion;
 use crate::permissions::redact;
 use crate::scheduler::cron::MINUTES;
 use crate::store::{StoreError, Transaction};
@@ -191,6 +192,10 @@ pub enum Refused {
     Name,
     #[error("the name holds a password, key or token; leave it out")]
     Secret,
+    #[error(
+        "this names a detail you asked LINA not to keep; to use it here, first tell LINA in a chat that it may keep that detail again"
+    )]
+    Excluded,
     #[error("name 1 to {MOST_AGENTS} agents that check it")]
     Agents,
     #[error("no agent has the id {0}")]
@@ -371,6 +376,11 @@ fn check_name(kind: Target, name: &str) -> Result<String, Refused> {
     Ok(compared)
 }
 
+/// Whether the name states a detail the person asked not to keep. No turn's end erases what is stored here.
+async fn is_excluded(tx: &Transaction<'_>, name: &str) -> Result<bool, StoreError> {
+    Ok(exclusion::without(tx, name, None).await? != name)
+}
+
 fn check_agents(agents: &[String]) -> Result<(), Refused> {
     let fits = (1..=MOST_AGENTS).contains(&agents.len()) && agents.iter().all(|a| !a.is_empty());
     fits.then_some(()).ok_or(Refused::Agents)
@@ -404,6 +414,9 @@ pub async fn follow(
         Ok(checked) => checked,
         Err(refused) => return Ok(Err(refused)),
     };
+    if is_excluded(tx, subject).await? {
+        return Ok(Err(Refused::Excluded));
+    }
     let known: Vec<&str> = names.keys().map(String::as_str).collect();
     let Json(answer): Json<Answer<FollowChange>> = tx
         .query_one(
@@ -479,6 +492,9 @@ pub async fn signal(
         Ok(compared) => compared,
         Err(refused) => return Ok(Err(refused)),
     };
+    if kind != Target::Item && is_excluded(tx, target).await? {
+        return Ok(Err(Refused::Excluded));
+    }
     let Json(answer): Json<Answer<FeedbackChange>> = tx
         .query_one(
             SIGNAL,

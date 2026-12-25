@@ -882,7 +882,10 @@ CREATE FUNCTION memory.erase_withheld_sources(messages bigint[], wide text[]) RE
     LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     DELETE FROM memory.sources AS s
     WHERE s.message_id = ANY (messages)
-        AND EXISTS (SELECT FROM (SELECT t AS body, memory.signs(t) AS signs FROM concat_ws(' ', s.origin, s.body) AS t OFFSET 0) AS b, unnest(wide) AS w
+        -- The address a redirect led to stands in no column of the source, but a feed contribution keeps it.
+        AND EXISTS (SELECT FROM (SELECT t AS body, memory.signs(t) AS signs
+                                 FROM talk.web_page_read(s.turn_id, s.message_id, s.source_id) AS r,
+                                     concat_ws(' ', s.origin, r.landed, s.body) AS t OFFSET 0) AS b, unnest(wide) AS w
                     -- CASE keeps the order.
                     WHERE CASE WHEN strpos(b.signs, memory.signs(w)) > 0 THEN memory.writes(b.body, w) END);
     -- A search or open under way reads again instead of delivering what it already fetched.
