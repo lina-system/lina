@@ -14,7 +14,7 @@ use lina_core::goals::contract::run_result::RunResult;
 use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict, When};
 use lina_core::wire::pump::{Report as Frame, WORKER_PATH, runtime_env};
 use lina_core::wire::session::{End, Event};
-use lina_core::wire::worker::{Journal, Start, Worker};
+use lina_core::wire::worker::{Folders, Journal, Start, Worker};
 use reqwest::StatusCode;
 use rustix::process::Pid;
 use serde_json::Value;
@@ -138,8 +138,8 @@ async fn record(core: &Core, held: Held, journal: &mut Journal) -> Result<(), Fa
 }
 
 /// Reports the usage that an earlier claim of the run left unacknowledged in its journal.
-pub(super) async fn recover_usage(core: &Core, root: &Path, held: Held) -> io::Result<()> {
-    let mut journal = Journal::recover_usage(root, held.run)?;
+pub(super) async fn recover_usage(core: &Core, folder: &Folder, held: Held) -> io::Result<()> {
+    let mut journal = Journal::recover_usage(&folder.journals().path()?, held.run)?;
     record(core, held, &mut journal)
         .await
         .map_err(io::Error::other)
@@ -178,7 +178,7 @@ impl Session {
             if !prepared.continued {
                 return Err(io::Error::other("the previous work folder is missing"));
             }
-            recover_usage(core, &folder.root, held).await?;
+            recover_usage(core, folder, held).await?;
             Start::Resume
         } else {
             Start::First(&prepared.brief)
@@ -373,7 +373,10 @@ impl Session {
                 &slot.runtime().binary,
                 slot.start_args(),
                 build,
-                &task_root,
+                Folders {
+                    task: &task_root,
+                    journals: &folder.journals().path()?,
+                },
                 open,
                 start,
             )?;
@@ -467,7 +470,10 @@ impl Session {
                 &launch_bin,
                 launch_args,
                 build,
-                &folder.root,
+                Folders {
+                    task: &folder.root,
+                    journals: &folder.journals().path()?,
+                },
                 open,
                 start,
             )?;
@@ -508,7 +514,10 @@ impl Session {
             }
             let worker = Worker::start_with_outbound(
                 program,
-                &folder.root,
+                Folders {
+                    task: &folder.root,
+                    journals: &folder.journals().path()?,
+                },
                 open,
                 start,
                 variables,
