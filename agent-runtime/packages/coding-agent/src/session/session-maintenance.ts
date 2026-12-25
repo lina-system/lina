@@ -858,7 +858,7 @@ export class SessionMaintenance {
 			shared: {
 				keepBoundaryId: string | undefined;
 				cacheLookbackPositions: number | undefined;
-				convertToLlm: (messages: AgentMessage[]) => ReturnType<typeof convertToLlm>;
+				convertToLlm: (messages: AgentMessage[]) => Message[];
 			},
 			model: Model | undefined,
 		) => PruneResult,

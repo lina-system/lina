@@ -8,7 +8,7 @@
  * shutdown. Existing masked files remain readable in the same turn and in later turns; files
  * outside the session folder are untouched.
  */
-import type { Dirent, Stats } from "node:fs";
+import type * as nodeFs from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEexist, isEnoent, isFsError } from "@lina-agent-runtime/utils/fs-error";
@@ -93,14 +93,14 @@ async function pathExists(target: string): Promise<boolean> {
 
 interface WalkFile {
 	readonly path: string;
-	readonly stat?: Stats;
+	readonly stat?: nodeFs.Stats;
 }
 
 // On FUSE/network filesystems `readdir(..., { withFileTypes: true })` may yield DT_UNKNOWN where
 // all three predicates return false; fall back to `lstat` so directories still descend and symlinks stay skipped.
 async function classifyEntries(
 	root: string,
-	entries: readonly Dirent[],
+	entries: readonly nodeFs.Dirent[],
 ): Promise<{ dirs: string[]; files: WalkFile[] }> {
 	const dirs: string[] = [];
 	const files: WalkFile[] = [];
@@ -113,7 +113,7 @@ async function classifyEntries(
 		else unknown.push(child);
 	}
 	await mapBatched(unknown, async child => {
-		let stat: Stats;
+		let stat: nodeFs.Stats;
 		try {
 			stat = await fs.lstat(child);
 		} catch (error) {
@@ -146,7 +146,7 @@ async function lockTree(root: string, state?: { hasEntries: boolean }, isRoot = 
 			if (!isEnoent(error)) throw error;
 		});
 	}
-	let entries: Dirent[];
+	let entries: nodeFs.Dirent[];
 	try {
 		entries = await fs.readdir(root, { withFileTypes: true });
 	} catch (error) {
@@ -200,7 +200,7 @@ export async function unlockSessionTree(root: string): Promise<void> {
 		return;
 	}
 	await chmodIfNeeded(root, stat.mode, DIR_WRITABLE);
-	let entries: Dirent[];
+	let entries: nodeFs.Dirent[];
 	try {
 		entries = await fs.readdir(root, { withFileTypes: true });
 	} catch (error) {

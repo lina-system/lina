@@ -17,6 +17,7 @@ import {
 } from "@lina-agent-runtime/coding-agent/task/executor";
 import * as executorModule from "@lina-agent-runtime/coding-agent/task/executor";
 import { TaskTool } from "@lina-agent-runtime/coding-agent/task/index";
+import { Semaphore } from "@lina-agent-runtime/coding-agent/task/parallel";
 import type { AgentProgress } from "@lina-agent-runtime/coding-agent/task/task-details";
 import { applyNestedPatches } from "@lina-agent-runtime/coding-agent/task/worktree";
 import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
@@ -301,13 +302,15 @@ describe("executor fallback, sidecar, ownership wait, and progress regressions",
 	});
 
 	it("TaskTool re-resolves policy after waiting on the spawn semaphore", async () => {
-		let releaseFirst!: () => void;
-		let firstStarted!: () => void;
-		const firstStartedP = new Promise<void>(resolve => {
-			firstStarted = resolve;
-		});
-		const firstGate = new Promise<void>(resolve => {
-			releaseFirst = resolve;
+		const firstStarted = Promise.withResolvers<void>();
+		const firstGate = Promise.withResolvers<void>();
+		const secondQueued = Promise.withResolvers<void>();
+		const origAcquire = Semaphore.prototype.acquire;
+		let acquireCalls = 0;
+		vi.spyOn(Semaphore.prototype, "acquire").mockImplementation(function (this: Semaphore, signal?: AbortSignal) {
+			const acquired = origAcquire.call(this, signal);
+			if (++acquireCalls === 2) secondQueued.resolve();
+			return acquired;
 		});
 		const calls: string[] = [];
 		const settings = Settings.isolated({
@@ -339,8 +342,8 @@ describe("executor fallback, sidecar, ownership wait, and progress regressions",
 			const label = opts.task.includes("first") ? "first" : "second";
 			calls.push(label);
 			if (label === "first") {
-				firstStarted();
-				await firstGate;
+				firstStarted.resolve();
+				await firstGate.promise;
 			}
 			return {
 				index: opts.index,
@@ -360,21 +363,21 @@ describe("executor fallback, sidecar, ownership wait, and progress regressions",
 		try {
 			const p1 = tool.execute("c1", { agent: "task", task: "first" });
 			const started = await Promise.race([
-				firstStartedP.then(() => "started" as const),
+				firstStarted.promise.then(() => "started" as const),
 				p1.then(r => ({ early: r })),
 			]);
 			if (started !== "started") throw new Error(`c1 returned early: ${JSON.stringify(started.early)}`);
 			const p2 = tool.execute("c2", { agent: "task", task: "second" });
-			// Give c2 time to complete preflight and park on the semaphore slot held by c1.
-			await Bun.sleep(40);
+			// Wait until c2 completes preflight and parks on the semaphore slot held by c1.
+			await secondQueued.promise;
 			spawns = "";
-			releaseFirst();
+			firstGate.resolve();
 			await p1;
 			const r2 = await p2;
 			expect(calls).toEqual(["first"]);
 			expect(r2.content.map(c => (c.type === "text" ? c.text : "")).join("\n")).toContain("disabled");
 		} finally {
-			releaseFirst();
+			firstGate.resolve();
 			await fs.rm(artifactsDir, { recursive: true, force: true });
 		}
 	});

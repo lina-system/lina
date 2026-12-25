@@ -607,22 +607,26 @@ describe("external command writes without OS sandboxing", () => {
 		await fs.chmod(innerFile, 0o600);
 
 		const realReaddir = nodeFs.promises.readdir.bind(nodeFs.promises);
-		const spy = spyOn(nodeFs.promises, "readdir").mockImplementation(async (dir, opts) => {
-			const result = await realReaddir(dir, opts as any);
-			if (path.resolve(String(dir)) !== path.resolve(sessionFolder) || !(opts as any)?.withFileTypes) {
-				return result;
+		const spy = spyOn(nodeFs.promises, "readdir").mockImplementation((async (
+			dir: nodeFs.PathLike,
+			opts?: { encoding?: BufferEncoding | "buffer" | null; withFileTypes?: boolean; recursive?: boolean },
+		) => {
+			if (opts?.withFileTypes) {
+				const result = await realReaddir(dir, { ...opts, withFileTypes: true });
+				if (path.resolve(String(dir)) !== path.resolve(sessionFolder)) return result;
+				return [
+					{
+						name: "dt-dir",
+						parentPath: String(dir),
+						path: String(dir),
+						isDirectory: () => false,
+						isFile: () => false,
+						isSymbolicLink: () => false,
+					} as unknown as nodeFs.Dirent,
+				];
 			}
-			return [
-				{
-					name: "dt-dir",
-					parentPath: String(dir),
-					path: String(dir),
-					isDirectory: () => false,
-					isFile: () => false,
-					isSymbolicLink: () => false,
-				} as unknown as nodeFs.Dirent,
-			];
-		});
+			return realReaddir(dir, opts as Parameters<typeof realReaddir>[1]);
+		}) as typeof nodeFs.promises.readdir);
 		try {
 			await lockSessionTree(sessionFolder);
 			expect((await fs.lstat(dtDir)).mode & 0o777).toBe(0o500);
@@ -798,7 +802,8 @@ describe("external command writes without OS sandboxing", () => {
 		allowW1End.resolve();
 		await w1;
 		if (startedOrSettled === "unlock-started") {
-			await Bun.sleep(20);
+			await Promise.resolve();
+			expect(enteredDuringFail).toBe(false);
 			allowUnlockFail.resolve();
 		}
 
