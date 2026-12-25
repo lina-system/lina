@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use lina_core::goals::contract::browser::{Closing, Lease};
 use lina_core::wire::frame::Browser;
@@ -34,8 +34,9 @@ const START_LIMIT: Duration = Duration::from_secs(60);
 pub const SAVE_LIMIT: Duration = Duration::from_secs(60);
 /// How long a Chromium may take to end once its host is killed.
 const LEAVE_LIMIT: Duration = Duration::from_secs(10);
-/// How long to re-check a live process whose `/proc/<pid>/cmdline` is still empty.
-const START_SETTLE: Duration = Duration::from_millis(20);
+/// How long after fork a live process with an empty `/proc/<pid>/cmdline` can still be starting.
+/// Empty command lines lasted 0.15-0.31 ms in local measurements; 5 s leaves room for slow starts under load.
+const JUST_STARTED: Duration = Duration::from_secs(5);
 const PF_EXITING: u64 = 0x0000_0004;
 const PF_KTHREAD: u64 = 0x0020_0000;
 /// What the host reads of this node's own environment. No display is among them: a window goes to one of the host's own.
@@ -94,7 +95,19 @@ fn has_folder(cmdline: &[u8], flag: &[u8]) -> bool {
     cmdline.split(|byte| *byte == 0).any(|arg| arg == flag)
 }
 
-fn may_be_starting(process: &Path, uid: u32) -> bool {
+fn clock_ticks_per_second() -> u64 {
+    // SAFETY: `sysconf(_SC_CLK_TCK)` takes no pointers and has no preconditions.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    u64::try_from(ticks).ok().filter(|&n| n > 0).unwrap_or(100)
+}
+
+fn proc_uptime(proc: &Path) -> Option<Duration> {
+    let text = fs::read_to_string(proc.join("uptime")).ok()?;
+    let secs: f64 = text.split_whitespace().next()?.parse().ok()?;
+    Duration::try_from_secs_f64(secs).ok()
+}
+
+fn may_be_starting(process: &Path, uid: u32, uptime: Duration, hz: u64) -> bool {
     let Ok(meta) = fs::metadata(process) else {
         return false;
     };
@@ -107,57 +120,38 @@ fn may_be_starting(process: &Path, uid: u32) -> bool {
     let Some((_, rest)) = stat.rsplit_once(')') else {
         return false;
     };
-    let mut fields = rest.split_whitespace();
-    let Some(state) = fields.next() else {
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let Some(&state) = fields.first() else {
         return false;
     };
     if matches!(state, "Z" | "X" | "x") {
         return false;
     }
-    let Some(flags) = fields.nth(5).and_then(|value| value.parse::<u64>().ok()) else {
+    let Some(flags) = fields.get(6).and_then(|value| value.parse::<u64>().ok()) else {
         return false;
     };
-    flags & (PF_EXITING | PF_KTHREAD) == 0
-}
-
-struct ProcScan {
-    browsers: Vec<Pid>,
-    starting: Vec<PathBuf>,
-}
-
-fn scan_proc(proc: &Path, folder: &Path) -> ProcScan {
-    let flag = flag_for(folder);
-    let uid = rustix::process::geteuid().as_raw();
-    let mut scan = ProcScan {
-        browsers: Vec::new(),
-        starting: Vec::new(),
-    };
-    let Ok(entries) = fs::read_dir(proc) else {
-        return scan;
-    };
-    for process in entries.flatten() {
-        let Some(pid) = process.file_name().to_str().and_then(|s| s.parse().ok()) else {
-            continue;
-        };
-        let path = process.path();
-        let Ok(line) = fs::read(path.join("cmdline")) else {
-            continue;
-        };
-        if line.is_empty() {
-            if may_be_starting(&path, uid) {
-                scan.starting.push(path);
-            }
-        } else if has_folder(&line, &flag)
-            && let Some(pid) = Pid::from_raw(pid)
-        {
-            scan.browsers.push(pid);
-        }
+    if flags & (PF_EXITING | PF_KTHREAD) != 0 {
+        return false;
     }
-    scan
+    let Some(start_ticks) = fields.get(19).and_then(|value| value.parse::<u64>().ok()) else {
+        return false;
+    };
+    let nanos = (u128::from(start_ticks % hz) * 1_000_000_000) / u128::from(hz);
+    let started = Duration::new(start_ticks / hz, nanos as u32);
+    uptime.saturating_sub(started) <= JUST_STARTED
 }
 
 fn browsers_in(proc: &Path, folder: &Path) -> Vec<Pid> {
-    scan_proc(proc, folder).browsers
+    let flag = flag_for(folder);
+    let on_folder = |process: fs::DirEntry| {
+        let pid = process.file_name().to_str()?.parse().ok()?;
+        let line = fs::read(process.path().join("cmdline")).ok()?;
+        has_folder(&line, &flag).then(|| Pid::from_raw(pid))?
+    };
+    fs::read_dir(proc).map_or_else(
+        |_| Vec::new(),
+        |all| all.flatten().filter_map(on_folder).collect(),
+    )
 }
 
 fn in_use(folder: &Path) -> bool {
@@ -165,40 +159,38 @@ fn in_use(folder: &Path) -> bool {
 }
 
 fn in_use_in(proc: &Path, folder: &Path) -> bool {
-    let scan = scan_proc(proc, folder);
-    if !scan.browsers.is_empty() {
-        return true;
-    }
-    if scan.starting.is_empty() {
-        return false;
-    }
     let flag = flag_for(folder);
     let uid = rustix::process::geteuid().as_raw();
-    let deadline = Instant::now() + START_SETTLE;
-    let mut pending = scan.starting;
-    loop {
-        let mut next = Vec::new();
-        for path in pending {
-            let Ok(line) = fs::read(path.join("cmdline")) else {
-                continue;
-            };
-            if line.is_empty() {
-                if may_be_starting(&path, uid) {
-                    next.push(path);
-                }
-            } else if has_folder(&line, &flag) {
+    let hz = clock_ticks_per_second();
+    let mut uptime: Option<Option<Duration>> = None;
+    let Ok(entries) = fs::read_dir(proc) else {
+        return false;
+    };
+    for process in entries.flatten() {
+        if process
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+            .is_none()
+        {
+            continue;
+        }
+        let path = process.path();
+        let Ok(line) = fs::read(path.join("cmdline")) else {
+            continue;
+        };
+        if line.is_empty() {
+            let now = *uptime.get_or_insert_with(|| proc_uptime(proc));
+            if let Some(now) = now
+                && may_be_starting(&path, uid, now, hz)
+            {
                 return true;
             }
-        }
-        if next.is_empty() {
-            return false;
-        }
-        if Instant::now() >= deadline {
+        } else if has_folder(&line, &flag) {
             return true;
         }
-        pending = next;
-        std::thread::yield_now();
     }
+    false
 }
 
 async fn left(folder: &Path) {
@@ -578,15 +570,20 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_stays_busy_while_a_starting_process_has_no_command_line_yet() {
+    fn a_profile_stays_busy_while_a_young_starting_process_has_no_command_line_yet() {
         let dir = TempDir::new("browser-profile-starting");
         let proc = dir.path().join("proc");
         let entry = proc.join("4242");
         fs::create_dir_all(&entry).unwrap();
+        fs::write(proc.join("uptime"), "1000.00 2000.00\n").unwrap();
+        let hz = clock_ticks_per_second();
         fs::write(entry.join("cmdline"), b"").unwrap();
         fs::write(
             entry.join("stat"),
-            "4242 (chromium) R 1 1 1 0 -1 4194304 5 0 0 0 0 0 0 0 20 0 1 0 100 57344\n",
+            format!(
+                "4242 (chromium) R 1 1 1 0 -1 4194304 5 0 0 0 0 0 0 0 20 0 1 0 {} 57344\n",
+                999 * hz
+            ),
         )
         .unwrap();
 
@@ -618,10 +615,13 @@ mod tests {
     }
 
     #[test]
-    fn a_zombie_or_kernel_thread_with_empty_command_line_does_not_hold_a_profile() {
+    fn an_old_zombie_or_kernel_thread_with_empty_command_line_does_not_hold_a_profile() {
         let dir = TempDir::new("browser-profile-ignored-empty");
         let proc = dir.path().join("proc");
-        let write_entry = |pid: &str, cmdline: &[u8], stat: &str| {
+        fs::create_dir_all(&proc).unwrap();
+        fs::write(proc.join("uptime"), "1000.00 2000.00\n").unwrap();
+        let hz = clock_ticks_per_second();
+        let write_entry = |pid: &str, cmdline: &[u8], stat: String| {
             let entry = proc.join(pid);
             fs::create_dir_all(&entry).unwrap();
             fs::write(entry.join("cmdline"), cmdline).unwrap();
@@ -629,25 +629,45 @@ mod tests {
         };
 
         write_entry(
+            "4242",
+            b"",
+            format!(
+                "4242 (cleared) R 1 1 1 0 -1 4194304 5 0 0 0 0 0 0 0 20 0 1 0 {} 0\n",
+                100 * hz
+            ),
+        );
+        write_entry(
             "4243",
             b"",
-            "4243 (gsettings) Z 1 1 1 0 -1 4227084 219 0 0 0 0 0 0 0 20 0 1 0 731 0\n",
+            format!(
+                "4243 (gsettings) Z 1 1 1 0 -1 4227084 219 0 0 0 0 0 0 0 20 0 1 0 {} 0\n",
+                999 * hz
+            ),
         );
         write_entry(
             "4244",
             b"",
-            "4244 (kworker/0:1) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 10 0\n",
+            format!(
+                "4244 (kworker/0:1) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 {} 0\n",
+                999 * hz
+            ),
         );
         write_entry(
             "4245",
             b"",
-            "4245 (sh (1)) R 1 1 1 0 -1 4194308 5 0 0 0 0 0 0 0 20 0 1 0 100 0\n",
+            format!(
+                "4245 (sh (1)) R 1 1 1 0 -1 4194308 5 0 0 0 0 0 0 0 20 0 1 0 {} 0\n",
+                999 * hz
+            ),
         );
         let person = dir.path().join("person");
         write_entry(
             "4246",
             format!("chromium\0--user-data-dir={}\0", person.display()).as_bytes(),
-            "4246 (chromium) S 1 1 1 0 -1 4194304 5 0 0 0 0 0 0 0 20 0 1 0 100 0\n",
+            format!(
+                "4246 (chromium) S 1 1 1 0 -1 4194304 5 0 0 0 0 0 0 0 20 0 1 0 {} 0\n",
+                999 * hz
+            ),
         );
 
         let id = Uuid::new_v4();
