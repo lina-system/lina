@@ -48,6 +48,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "check_review",
     "clarify",
     "day_start",
+    "exclude",
     "expand",
     "feed_propose",
     "forget",

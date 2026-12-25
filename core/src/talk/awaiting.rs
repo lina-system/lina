@@ -71,14 +71,34 @@ pub(crate) async fn cancel(
     message: Option<&str>,
 ) -> Result<(), StoreError> {
     // With both `reset_passed` and `reset_turn` the reset's own wake never started, and the message was handed back.
-    let cancelled = tx.execute(
-        "UPDATE talk.messages SET native = native || jsonb_build_object('carried', turn_id, 'reset_stopped', true)
-         WHERE agent_id = $1 AND ($2::text IS NULL OR uid = $2)
+    macro_rules! waiting {
+        () => {
+            "agent_id = $1 AND ($2::text IS NULL OR uid = $2)
            AND native ?| array['await_reset','reset_passed'] AND NOT native ? 'carried'
-           AND (native ? 'reset_passed' OR NOT native ? 'reset_turn')",
-        &[&agent.as_str(), &message],
-    )
-    .await?;
+           AND (native ? 'reset_passed' OR NOT native ? 'reset_turn')"
+        };
+    }
+    let waits = concat!("SELECT FROM talk.messages WHERE ", waiting!(), " LIMIT 1");
+    if tx
+        .query_opt(waits, &[&agent.as_str(), &message])
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    // Lock order: the forget lock, the events' lock, then the messages. Whoever erases an ended turn takes them so, and a
+    // forget, which locks its messages before the events, is kept out by the first.
+    tx.execute(crate::memory::forget::LOCK, &[]).await?;
+    tx.execute(crate::events::LOCK, &[]).await?;
+    let cancelled = tx
+        .execute(
+            concat!(
+                "UPDATE talk.messages SET native = native || jsonb_build_object('carried', turn_id, 'reset_stopped', true) WHERE ",
+                waiting!()
+            ),
+            &[&agent.as_str(), &message],
+        )
+        .await?;
     if cancelled > 0 {
         crate::events::append(tx, agent).await?;
     }

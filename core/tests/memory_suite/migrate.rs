@@ -1265,6 +1265,42 @@ fn clusters_started_together_in_one_process_get_no_shared_folder() {
     eq! { distinct.len(), names.len(), "two clusters were given one folder" };
 }
 
+#[test]
+fn a_cluster_whose_port_was_taken_after_it_was_chosen_starts_on_another() {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = held.local_addr().unwrap().port();
+    let mut first = Some(taken);
+    let Some(store) = support::unmigrated_on(|| first.take().unwrap_or_else(support::free_port))
+    else {
+        eprintln!("not run: this machine's stores are containers, whose port Docker chooses");
+        return;
+    };
+    ok! { first.is_none(), "the taken port was never tried" };
+    ok! { !store.owner_dsn("lina").contains(&format!("port={taken} ")) };
+    store.sh("psql -qX -v ON_ERROR_STOP=1 -d lina -c 'SELECT 1'");
+}
+
+#[test]
+fn a_cluster_that_fails_for_another_reason_is_not_started_again_and_shows_the_servers_log() {
+    let mut starts = 0;
+    let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Postgres refuses port 0 as a setting, before it opens a socket.
+        support::unmigrated_on(|| {
+            starts += 1;
+            0
+        })
+        .is_some()
+    }));
+    let Err(failure) = started else {
+        ok! { starts == 0, "a cluster started on port 0" };
+        eprintln!("not run: this machine's stores are containers, whose port Docker chooses");
+        return;
+    };
+    let failure = failure.downcast::<String>().unwrap();
+    ok! { failure.contains("outside the valid range for parameter \"port\""), "{failure}" };
+    eq! { starts, 1 };
+}
+
 const DECISION_ROWS: &str = "
     INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence, undo) VALUES
         ('ada', 'kept', 'rm -r build', 'ran it after keeping a snapshot of what it may change', '{\"rules\": [\"recursive_delete\"]}', '{\"id\": \"h1\"}'),

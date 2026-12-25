@@ -15,6 +15,7 @@ use super::{
     GoalId, NewTask, Prepared, Proof, ProofKind, RunId, TaskId, TaskKind, TaskNeeds, TodoId, drive,
     exec, goal_set_work_plan, ledger, lock, plan_change, query_col, query_opt_col, todo_prepare,
 };
+use crate::memory::exclusion;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::{day, outgoing, settings};
 
@@ -178,17 +179,27 @@ pub(super) async fn record_result(tx: &Transaction<'_>, run: RunId) -> Result<()
     };
     let uploaded: Vec<String> = row.get(3);
     let file = report.artifacts.iter().find(|name| uploaded.contains(name));
-    let Some(line) = [Some(&report.stands), Some(&report.title), file]
+    // No turn's end erases a to-do, so a line that states an excluded detail is not its line.
+    let mut line = None;
+    for told in [Some(&report.stands), Some(&report.title), file]
         .into_iter()
         .flatten()
-        .find(|line| line_fault(line).is_none())
-    else {
+    {
+        if line_fault(told).is_none()
+            && exclusion::without(tx, told, Some(&report.stands)).await? == *told
+        {
+            line = Some(told);
+            break;
+        }
+    }
+    let Some(line) = line else {
         return Ok(());
     };
+    let needs = exclusion::without(tx, &report.needs, Some(&report.stands)).await?;
     let prepared = Prepared {
         line,
         file: file.map(|name| (run, name.as_str())),
-        needs: Some(report.needs.as_str()).filter(|needs| !needs.is_empty()),
+        needs: Some(needs.as_str()).filter(|needs| !needs.is_empty()),
     };
     let by = AgentId::new(row.get::<_, &str>(1));
     todo_prepare(tx, TodoId(row.get(0)), &by, prepared).await?;

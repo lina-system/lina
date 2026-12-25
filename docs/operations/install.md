@@ -140,7 +140,7 @@ needs no app and no account:
    repository inbox: 1 refs, as in the set
    repository brain: 1 refs, as in the set
    files: 11 of 612751058 bytes, each as the backup read it
-   withdrawals since the backup: 0 forgotten, 1 rooms left out, 0 access revoked, known through 2026-12-23 16:49:22 UTC
+   withdrawals since the backup: 0 forgotten, 0 exclusions, 1 rooms left out, 0 access revoked, known through 2026-12-23 16:49:22 UTC
    head inbox 328f20173aab88f5869d3820b04a40a079868402
    head brain 4649008536ea8c40cc078b76f77f185fa5de99b2
    references: every other one has its commit or file
@@ -159,8 +159,10 @@ needs no app and no account:
 
    All sets of a folder share one `withdrawals.json`, so another day does not help when that file is the problem. If it is
    gone for good and the old store does not answer, `--missing-withdrawals accept` opens the set without it. If it is damaged
-   or another installation's, move it out of the folder first and keep it. What you made LINA forget after that backup may
-   then be back, so forget it again.
+   or another installation's, move it out of the folder first and keep it. What you made LINA forget, left out
+   or revoked after that backup, such as a room or a lost phone, may then be back: forget it, leave it out or revoke it
+   again. If you told LINA after that backup not to keep a detail, it may keep it. If you told it that it may keep a detail again,
+   it may still refuse. Tell it again.
 4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Check the owner
    devices in `LINA_SERVE_FLAGS` and `LINA_APP_TOKEN` there too: a device you took off the line, or a token you changed after
    the backup, is back. Check `mcp.json` in `$LINA_HOME` too: a tool server you took out of it after the backup is back, and
@@ -260,11 +262,12 @@ It stops the server, restores the database, puts back the old programs and servi
 the name the old release uses ([docs/core/engine.md](../core/engine.md#engine-state)), and starts the old release.
 If it is cut short, run it again; the install command refuses until it has finished.
 
-**What you made LINA forget, left out or revoked after the backup stays that way.** The script sets the store in place
+**What you made LINA forget, told it not to keep, left out or revoked after the backup stays that way.** The script sets the store in place
 aside, puts the old one back and makes sure of this before the server can start. When the old release and the one in place
-both keep the [list of withdrawals](../core/storage.md#lina-core-storage-withdrawals), the old release applies it. Releases
-up to `v0.1.0-alpha.2` cannot, so there the script compares the two stores and goes back only when nothing was forgotten and
-no room left out since, and the store in place still has every access that the old one gives. Tool servers of an agent,
+both keep the [list of withdrawals](../core/storage.md#lina-core-storage-withdrawals), the old release applies it.
+An old release that does not know exclusions refuses a list that holds one, and the old store then stays closed. Releasing
+the detail again does not open it. Releases up to `v0.1.0-alpha.2` cannot apply a list, so there the script compares the two stores and goes back only when nothing was forgotten or
+excluded and no room left out since, and the store in place still has every access that the old one gives. Tool servers of an agent,
 messengers, mail and calendars that the server reads, accept modes, spending allowances and spending limits count too: one
 that you took away, switched off or lowered since stops the way back, and so does a reader whose account or vault item you
 changed. One that you added or raised does not.

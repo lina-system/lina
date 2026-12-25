@@ -8,6 +8,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{place, place_contributions};
+use crate::memory::exclusion;
 use crate::permissions::redact;
 use crate::scheduler::cron::MINUTES;
 use crate::store::{StoreError, Transaction};
@@ -191,6 +192,10 @@ pub enum Refused {
     Name,
     #[error("the name holds a password, key or token; leave it out")]
     Secret,
+    #[error(
+        "this names a detail you asked LINA not to keep; to use it here, first tell LINA in a chat that it may keep that detail again"
+    )]
+    Excluded,
     #[error("name 1 to {MOST_AGENTS} agents that check it")]
     Agents,
     #[error("no agent has the id {0}")]
@@ -382,7 +387,7 @@ pub async fn settings(tx: &Transaction<'_>) -> Result<Settings, StoreError> {
 }
 
 /// Follows a topic or source. A retry with the same `request` gets the first answer and adds nothing, also when an agent
-/// it names is no longer among `names`, the agents there are.
+/// it names is no longer among `names`, the agents there are. A detail excluded in between is refused all the same.
 pub async fn follow(
     tx: &Transaction<'_>,
     request: Uuid,
@@ -404,6 +409,10 @@ pub async fn follow(
         Ok(checked) => checked,
         Err(refused) => return Ok(Err(refused)),
     };
+    // No turn's end erases what is stored here.
+    if exclusion::gives_value(tx, subject).await? {
+        return Ok(Err(Refused::Excluded));
+    }
     let known: Vec<&str> = names.keys().map(String::as_str).collect();
     let Json(answer): Json<Answer<FollowChange>> = tx
         .query_one(
@@ -479,6 +488,9 @@ pub async fn signal(
         Ok(compared) => compared,
         Err(refused) => return Ok(Err(refused)),
     };
+    if kind != Target::Item && exclusion::gives_value(tx, target).await? {
+        return Ok(Err(Refused::Excluded));
+    }
     let Json(answer): Json<Answer<FeedbackChange>> = tx
         .query_one(
             SIGNAL,

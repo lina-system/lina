@@ -153,3 +153,35 @@ async fn a_page_reached_by_a_redirect_is_proposed_by_the_address_its_result_show
         json!({"contribution": shown["contribution"], "added": false})
     );
 }
+
+/// A proposal by the address asked for keeps the one a redirect led to as well.
+#[tokio::test]
+async fn a_proposal_whose_redirect_led_to_an_excluded_value_goes_with_it() {
+    let c = TurnCtx::new("feed-redirect-excluded").await;
+    let (asked, landed) = ("https://example.com/moved", "https://example.com/QZ4471");
+    let mut page = read("page", "read", "web_page", asked, PAGE);
+    page[2] = line_frame(json!({"type": "message", "id": "result-page", "message": {
+        "role": "toolResult", "toolCallId": "page", "toolName": "read", "content": [{"type": "text", "text": format!("URL: {landed}")}],
+        "details": {"kind": "url", "url": asked, "finalUrl": landed}, "isError": false}}));
+    let exclude = vec![
+        tool_call(
+            "ex",
+            "exclude",
+            json!({"action": "exclude", "detail": "studio room number", "values": ["QZ4471"]}),
+        ),
+        json!({"type": "wait", "for": "tool_result"}),
+    ];
+    let mut frames: Vec<Value> = [page, propose("asked", asked), exclude].concat();
+    frames.push(answer_frame("done", None, "Checked."));
+    c.stand_in.next(&frames);
+    c.post("Look at the news. My studio room number is QZ4471. Don't keep it.")
+        .await;
+    assert_eq!(result(&c, "asked")["added"], true);
+    assert_eq!(result(&c, "ex")["excluded"], "studio room number");
+    let kept: i64 = c
+        .scalar("SELECT count(*) FROM memory.feed_contributions", &[])
+        .await;
+    assert_eq!(kept, 0);
+    let left: Vec<String> = c.col(support::HOLDERS, &[&"QZ4471"]).await;
+    assert_eq!(left, Vec::<String>::new());
+}

@@ -514,8 +514,18 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                         routine: false,
                         mode: talk::Mode::App,
                     };
+                    // In a transaction of its own: the next one takes the forget lock first, when something is withheld.
+                    if let Err(error) = dummy
+                        .scoped(&app.services.store, async |tx| {
+                            talk::records::withhold_own(tx, dummy.id, false).await
+                        })
+                        .await
+                    {
+                        crate::store::report(&error);
+                    }
                     let _ = dummy
                         .scoped(&app.services.store, async |tx| {
+                            talk::records::lock_to_erase(tx, dummy.id).await?;
                             talk::awaiting::stopped(tx, &dummy).await?;
                             if talk::interrupted(tx, &dummy).await? {
                                 crate::events::append(tx, &dummy.agent).await?;
