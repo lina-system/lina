@@ -172,6 +172,14 @@ function isAbortError(error: unknown): boolean {
 	return (error instanceof Error || error instanceof DOMException) && error.name === "AbortError";
 }
 
+async function waitWithSignal(delayMs: number, signal?: AbortSignal): Promise<void> {
+	if (signal) {
+		await scheduler.wait(delayMs, { signal });
+	} else {
+		await Bun.sleep(delayMs);
+	}
+}
+
 function isFileBackedSqlitePath(dbPath: string): boolean {
 	return dbPath.length > 0 && dbPath !== ":memory:" && !dbPath.startsWith("file:");
 }
@@ -223,7 +231,7 @@ async function acquireInitLock(dbPath: string, options: SqliteOpenOptions): Prom
 				errno: 5,
 			});
 		}
-		await scheduler.wait(Math.min(INIT_LOCK_RETRY_DELAY_MS, remaining), { signal: options.signal });
+		await waitWithSignal(Math.min(INIT_LOCK_RETRY_DELAY_MS, remaining), options.signal);
 	}
 }
 
@@ -322,7 +330,7 @@ async function openWithBusyRetries<T>(
 					acquiredInitLock = await acquireInitLock(dbPath, options);
 					continue;
 				}
-				await scheduler.wait(BUSY_BASE_DELAY_MS * 2 ** attempt, { signal: options.signal });
+				await waitWithSignal(BUSY_BASE_DELAY_MS * 2 ** attempt, options.signal);
 			}
 		}
 	} finally {

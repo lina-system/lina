@@ -2,7 +2,19 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { answerOf, type EngineProcess, type Layout, makeLayout, openFrame, say, useHarness, userTexts } from "./engine-process";
+import {
+	answerOf,
+	call,
+	type EngineProcess,
+	HOST_SEARCH,
+	type Layout,
+	makeLayout,
+	openFrame,
+	say,
+	toolResult,
+	useHarness,
+	userTexts,
+} from "./engine-process";
 
 const h = useHarness();
 
@@ -252,6 +264,140 @@ describe("concurrent engine startup in a new home", () => {
 		for (const dropped of ["one", "drop-a", "drop-b", "drop-c"]) {
 			expect(sent).not.toContain(dropped);
 		}
+	}, 60_000);
+
+	test("stop during startup drops and counts a queued note and runs a note queued after it", async () => {
+		const layout = await makeLayout();
+		const preload = await writePreload(layout);
+		const ready = path.join(layout.tmp, "note-ready");
+		const release = path.join(layout.tmp, "note-release");
+		h.recorder.script({ text: "creator-reply" }, { text: "note-reply" });
+
+		const creator = await h.start(
+			layout,
+			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
+			{ preload },
+		);
+		creator.send(openFrame(h.recorder, { session: "note-creator" }));
+		creator.send(say("hold"));
+		await waitForFile(ready, creator);
+		await waitForInitLock(layout.engineHome);
+
+		const noteOnly = await h.start(layout);
+		noteOnly.send(openFrame(h.recorder, { session: "resume-note", worker_activity: true }));
+		await Bun.sleep(250);
+
+		const droppedNoteId = crypto.randomUUID();
+		const keptNoteId = crypto.randomUUID();
+		noteOnly.send({ type: "note", note_id: droppedNoteId, text: "dropped note before stop" });
+		noteOnly.send({ type: "stop" });
+		noteOnly.send({ type: "note", note_id: keptNoteId, text: "kept note after stop" });
+
+		expect(await noteOnly.untilSettled(2_000)).toEqual({ type: "settled", says: 1, outcome: "stopped" });
+		expect(noteOnly.framesOf("noted")).toEqual([]);
+
+		await Bun.write(release, "go");
+
+		const noted = await noteOnly.nextOfType("noted", 30_000);
+		const [creatorSettled, noteSettled] = await Promise.all([
+			creator.untilSettled(30_000),
+			noteOnly.untilSettled(30_000),
+		]);
+		expect(creatorSettled).toMatchObject({ type: "settled", outcome: "completed" });
+		expect(noted).toEqual({ type: "noted", note_id: keptNoteId, outcome: "queued" });
+		expect(noteSettled).toEqual({ type: "settled", says: 1, outcome: "completed" });
+		expect(noteOnly.framesOf("noted")).toEqual([{ type: "noted", note_id: keptNoteId, outcome: "queued" }]);
+		expect(noteOnly.framesOf("error")).toEqual([]);
+
+		const sent = userTexts(h.recorder.chatBodies);
+		expect(sent.some(t => t.includes("kept note after stop"))).toBe(true);
+		expect(sent.some(t => t.includes("dropped note before stop"))).toBe(false);
+	}, 60_000);
+
+	test("stop during startup clears queued background_result and hold frames alongside say and note", async () => {
+		const layout = await makeLayout();
+		const preload = await writePreload(layout);
+		const ready = path.join(layout.tmp, "mixed-ready");
+		const release = path.join(layout.tmp, "mixed-release");
+		h.recorder.script(call("search", { query: "status" }), { text: "mixed-ok" });
+
+		const creator = await h.start(
+			layout,
+			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
+			{ preload },
+		);
+		creator.send(openFrame(h.recorder, { session: "mixed-creator" }));
+		await waitForFile(ready, creator);
+		await waitForInitLock(layout.engineHome);
+
+		const mixed = await h.start(layout);
+		mixed.send(
+			openFrame(h.recorder, {
+				session: "resume-mixed",
+				worker_activity: true,
+				async_jobs: true,
+				tools: [HOST_SEARCH],
+			}),
+		);
+		await Bun.sleep(250);
+
+		const now = Date.now();
+		const droppedNoteId = crypto.randomUUID();
+		const droppedJobId = "44444444-4444-4444-8444-444444444444";
+		const keptJobId = "55555555-5555-4555-8555-555555555555";
+		mixed.send(say("dropped say before stop"));
+		mixed.send({ type: "note", note_id: droppedNoteId, text: "dropped mixed note" });
+		mixed.send({
+			type: "background_result",
+			items: [
+				{
+					id: droppedJobId,
+					label: "Dropped job",
+					status: "completed",
+					text: "dropped background finding",
+					observed_at: now - 10,
+					queued_at: now,
+				},
+			],
+		});
+		mixed.send({ type: "hold", hard: true });
+		mixed.send({ type: "stop" });
+		mixed.send(say("kept say after stop"));
+		mixed.send({
+			type: "background_result",
+			items: [
+				{
+					id: keptJobId,
+					label: "Kept job",
+					status: "completed",
+					text: "kept background finding",
+					observed_at: now - 10,
+					queued_at: now,
+				},
+			],
+		});
+
+		expect(await mixed.untilSettled(2_000)).toEqual({ type: "settled", says: 2, outcome: "stopped" });
+
+		await Bun.write(release, "go");
+
+		const tc = await mixed.nextOfType("tool_call", 30_000);
+		mixed.send(toolResult(tc.id, "green"));
+		const delivered = await mixed.nextOfType("background_delivered", 30_000);
+		expect(delivered.ids).toEqual([keptJobId]);
+		expect(await mixed.untilSettled(30_000)).toEqual({ type: "settled", says: 1, outcome: "completed" });
+		expect(mixed.framesOf("held")).toEqual([]);
+		expect(mixed.framesOf("noted")).toEqual([]);
+		expect(mixed.framesOf("error")).toEqual([]);
+		const deliveredIds = mixed.framesOf("background_delivered").flatMap(f => f.ids as string[]);
+		expect(deliveredIds).toEqual([keptJobId]);
+
+		const sent = h.recorder.chatBodies.flatMap(body => body.messages).map(m => JSON.stringify(m.content));
+		expect(sent.some(t => t.includes("kept say after stop"))).toBe(true);
+		expect(sent.some(t => t.includes("kept background finding"))).toBe(true);
+		expect(sent.some(t => t.includes("dropped say before stop"))).toBe(false);
+		expect(sent.some(t => t.includes("dropped mixed note"))).toBe(false);
+		expect(sent.some(t => t.includes("dropped background finding"))).toBe(false);
 	}, 60_000);
 
 	test("SIGKILL of the creating session lets waiting sessions open cleanly", async () => {

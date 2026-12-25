@@ -83,19 +83,14 @@ export async function runLinaAgentRuntime(): Promise<void> {
 					if (!engine) {
 						if (frame.type === "stop") {
 							let dropped = 0;
-							const kept: FollowingFrame[] = [];
-							for (const pending of queued) {
-								if (pending.type === "say" || pending.type === "retry") {
+							for (const pending of queued.splice(0)) {
+								if (pending.type === "say" || pending.type === "retry" || pending.type === "note") {
 									dropped++;
 									if (pending.type === "say" && pending.ack !== undefined) {
 										sendFrame({ type: "steered", ack: pending.ack });
 									}
-								} else {
-									kept.push(pending);
 								}
 							}
-							queued.length = 0;
-							queued.push(...kept);
 							if (dropped > 0) sendFrame({ type: "settled", says: dropped, outcome: "stopped" });
 							continue;
 						}
