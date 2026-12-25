@@ -320,11 +320,20 @@ struct Holding {
     notes: mpsc::UnboundedSender<Noted>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiskFit {
+    Fits,
+    Full,
+    Busy,
+}
+
 struct Runner {
     /// Until when the node takes no run, because a disk was full.
     no_room: Arc<Mutex<Option<std::time::Instant>>>,
     /// When the last poll was sent and the renewal interval it returned.
     last_poll: Option<(std::time::Instant, Duration)>,
+    /// True when the last room check found the disk gate held by another operation.
+    gate_busy: bool,
     check: Option<forge_check::Active>,
     pressure: pressure::Monitor,
     policy: Option<capacity::Policy>,
@@ -581,7 +590,7 @@ impl Runner {
         )
     }
 
-    async fn fits(&mut self) -> bool {
+    async fn fits(&mut self) -> DiskFit {
         let (folder, gib) = (self.folder.clone(), self.limits.disk);
         let swept = tokio::task::spawn_blocking(move || {
             const BY: &str = "disk sweep";
@@ -593,19 +602,20 @@ impl Runner {
             disk::sweep(&folder, disk::bytes(gib), 0, downloads.is_ok()).map(Some)
         })
         .await;
-        let fits = match swept.map_err(io::Error::other).and_then(|r| r) {
-            Ok(Some(fits)) => fits,
-            Ok(None) => false,
+        let fit = match swept.map_err(io::Error::other).and_then(|r| r) {
+            Ok(Some(true)) => DiskFit::Fits,
+            Ok(Some(false)) => DiskFit::Full,
+            Ok(None) => return DiskFit::Busy,
             Err(e) => {
                 eprintln!("lina-node: could not measure the disk: {e}");
-                false
+                DiskFit::Full
             }
         };
-        if !fits && !self.full {
+        if fit == DiskFit::Full && !self.full {
             eprintln!("lina-node: {}", Full(gib));
         }
-        self.full = !fits;
-        fits
+        self.full = fit == DiskFit::Full;
+        fit
     }
 
     fn sweep_grace(&self) -> Duration {
@@ -1030,6 +1040,9 @@ enum PollStep {
 
 trait PollDriver {
     async fn available_room(&mut self) -> u32;
+    fn gate_busy(&self) -> bool {
+        false
+    }
     async fn poll_once(&mut self, avail: u32) -> PollStep;
 }
 
@@ -1042,6 +1055,11 @@ async fn drain_poll(driver: &mut impl PollDriver) -> (Duration, Option<Uuid>) {
             PollStep::Claimed(wait) => {
                 avail = driver.available_room().await;
                 if avail == 0 {
+                    let wait = if driver.gate_busy() {
+                        wait.min(Duration::from_secs(1))
+                    } else {
+                        wait
+                    };
                     return (wait, None);
                 }
             }
@@ -1052,7 +1070,12 @@ async fn drain_poll(driver: &mut impl PollDriver) -> (Duration, Option<Uuid>) {
 }
 
 impl PollDriver for Runner {
+    fn gate_busy(&self) -> bool {
+        self.gate_busy
+    }
+
     async fn available_room(&mut self) -> u32 {
+        self.gate_busy = false;
         if let Some(policy) = self.policy {
             let folder = self.folder.clone();
             let charges = self.charges();
@@ -1124,9 +1147,16 @@ impl PollDriver for Runner {
             &self.facts,
             self.held.values().map(|h| h.gpu).chain(reclaiming_gpus),
         );
-        // Poll with room=0 when full so held leases still renew.
-        if avail > 0 && !self.fits().await {
-            0
+        // Poll with room=0 when full or busy so held leases still renew.
+        if avail > 0 {
+            match self.fits().await {
+                DiskFit::Fits => avail,
+                DiskFit::Full => 0,
+                DiskFit::Busy => {
+                    self.gate_busy = true;
+                    0
+                }
+            }
         } else {
             avail
         }
@@ -1289,7 +1319,7 @@ impl PollDriver for Runner {
         let wait = Duration::try_from_secs_f64(answer.lease / 3.0).unwrap_or(PAUSE);
         self.last_poll = Some((sent, wait));
         let wait = wait.saturating_sub(sent.elapsed());
-        let wait = if self.policy.is_some() && !self.held.is_empty() {
+        let wait = if (self.policy.is_some() && !self.held.is_empty()) || self.gate_busy {
             wait.min(Duration::from_secs(1))
         } else {
             wait
@@ -1851,6 +1881,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     let runner = Runner {
         no_room: Arc::default(),
         last_poll: None,
+        gate_busy: false,
         pressure: pressure::Monitor::default(),
         folder: folder_path,
         policy: state.capacity,
@@ -2320,6 +2351,8 @@ mod tests {
         responses: std::collections::VecDeque<FakeReply>,
         lease_secs: f64,
         seen_avail: Vec<u32>,
+        busy_after: Option<usize>,
+        gate_busy: bool,
     }
 
     impl FakePollDriver {
@@ -2330,13 +2363,24 @@ mod tests {
                 responses: responses.into_iter().collect(),
                 lease_secs: 30.0,
                 seen_avail: Vec::new(),
+                busy_after: None,
+                gate_busy: false,
             }
         }
     }
 
     impl PollDriver for FakePollDriver {
         async fn available_room(&mut self) -> u32 {
+            if self.busy_after == Some(self.held.len()) {
+                self.gate_busy = true;
+                return 0;
+            }
+            self.gate_busy = false;
             room(&self.facts, self.held.iter().copied())
+        }
+
+        fn gate_busy(&self) -> bool {
+            self.gate_busy
         }
 
         async fn poll_once(&mut self, avail: u32) -> PollStep {
@@ -2501,6 +2545,7 @@ mod tests {
         Runner {
             no_room: Arc::default(),
             last_poll: None,
+            gate_busy: false,
             pressure: pressure::Monitor::default(),
             folder: folder.to_owned(),
             policy: None,
@@ -2819,5 +2864,61 @@ mod tests {
             "unexpected grace: {grace:?}"
         );
         serving.abort();
+    }
+
+    #[tokio::test]
+    async fn a_busy_disk_gate_shortens_the_next_poll_without_marking_the_node_full() {
+        use axum::{Json, Router, extract::State, routing::post};
+        let dir = test_support::TempDir::new("busy-disk-gate");
+        let rooms = Arc::new(Mutex::new(Vec::new()));
+        let server = Router::new()
+            .route(
+                "/api/lina/node/poll",
+                post(
+                    move |State(rooms): State<Arc<Mutex<Vec<u64>>>>,
+                          Json(poll): Json<serde_json::Value>| async move {
+                        rooms.lock().unwrap().push(poll["room"].as_u64().unwrap());
+                        Json(serde_json::json!({
+                            "prepare": null, "protected": "unknown", "run": null, "stop": [],
+                            "notes": [], "lease": 90.0,
+                        }))
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&rooms));
+        let (core, serving) = serve(server).await;
+        let mut runner = runner(dir.path(), core);
+
+        let gate = disk::Lock::Gate.hold(dir.path(), "another holder").unwrap();
+        let (wait, epoch) = drain_poll(&mut runner).await;
+        assert!(
+            wait <= Duration::from_secs(1),
+            "expected wait <= 1s when gate is busy, got {wait:?}"
+        );
+        assert!(epoch.is_none());
+        assert!(!runner.full, "busy gate must not mark the node full");
+        assert_eq!(rooms.lock().unwrap().last().copied(), Some(0));
+
+        drop(gate);
+        assert_eq!(runner.available_room().await, 1);
+        assert!(!runner.full);
+        let (wait, _) = drain_poll(&mut runner).await;
+        assert!(
+            wait > Duration::from_secs(1),
+            "expected normal idle wait after gate release, got {wait:?}"
+        );
+        assert_eq!(rooms.lock().unwrap().last().copied(), Some(1));
+        serving.abort();
+    }
+
+    #[tokio::test]
+    async fn drain_poll_shortens_wait_when_gate_is_busy_after_a_claim() {
+        let mut driver = FakePollDriver::new(2, [FakeReply::Run(None)]);
+        driver.lease_secs = 90.0;
+        driver.busy_after = Some(1);
+        let (wait, epoch) = drain_poll(&mut driver).await;
+        assert_eq!(driver.held.len(), 1);
+        assert_eq!(driver.seen_avail, vec![2]);
+        assert_eq!((wait, epoch), (Duration::from_secs(1), None));
     }
 }
