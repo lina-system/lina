@@ -2615,6 +2615,22 @@ async fn the_handoff_work_obligations_migration_preserves_rows_and_tracks_uncert
     assert_ne!(rev_after, rev_before);
 }
 
+/// lina#2146: a device already shows each stored push under its tag, so the tag stays the id that replaces or closes it.
+#[tokio::test]
+async fn the_push_wake_ids_migration_keeps_every_shown_push_under_its_tag_and_gives_new_ones_a_random_id()
+ {
+    let rows = "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth)
+            VALUES (repeat('a', 32), 'https://push.example/phone', decode(repeat('04', 65), 'hex'), decode(repeat('07', 16), 'hex'));
+        INSERT INTO public.pushes (subscription_id, tag, message) VALUES (repeat('a', 32), 'todo:1', '{\"title\": \"Venue\"}');";
+    let (_store, c) = migrated_from_below(&number_of("_push_wake_ids.sql"), rows, false).await;
+    batch! { c, "INSERT INTO public.pushes (subscription_id, tag) VALUES (repeat('a', 32), 'todo:2')" };
+    let kept: String =
+        q1! { c, "SELECT wake_id || ' ' || message FROM public.pushes WHERE tag = 'todo:1'" };
+    eq! { kept, "todo:1 {\"title\": \"Venue\"}" };
+    let new: String = q1! { c, "SELECT wake_id FROM public.pushes WHERE tag = 'todo:2'" };
+    ok! { Uuid::parse_str(&new).is_ok(), "{new}" };
+}
+
 #[tokio::test]
 async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rules() {
     let (store, c) = store_below(&number_of("_routine_promises.sql")).await;

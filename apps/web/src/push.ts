@@ -58,6 +58,16 @@ export class Push {
   constructor(private readonly source: Source, private readonly host: PushHost, private readonly onChange: () => void) {}
   private set(state: PushState, error: string | null = null): void { this.state = state; this.error = error; this.busy = false; this.onChange(); }
 
+  /**
+   * The core took the subscription. For one it did not know it has new ids (lina#2146), so no later push names what an
+   * earlier subscription showed here: those notifications are closed now.
+   */
+  private kept(subscription: PushSubscriptionLike, created: boolean): void {
+    if (created) this.host.close({ prefixes: [""] });
+    this.subscription = subscription;
+    this.set("on");
+  }
+
   /** The device was forgotten: it gets no more notifications. The next sign-in reads the state again. */
   signedOut(): void {
     this.signOuts += 1; this.subscription = null; this.set("unknown");
@@ -81,8 +91,7 @@ export class Push {
     const saved = await this.source.savePushSubscription(body);
     if (signOuts !== this.signOuts) return;
     if (!saved.ok && saved.status === 503) return this.set("off");
-    this.subscription = current;
-    this.set("on");
+    this.kept(current, saved.ok && saved.data.created);
   }
 
   async turnOn(): Promise<void> {
@@ -99,7 +108,7 @@ export class Push {
     try { subscription = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(this.key) }); }
     catch (error) { console.warn("push: subscribe failed", error); return this.set("ready", W.pushOnFailed); }
     const body = subscriptionBody(subscription), saved = body ? await this.source.savePushSubscription(body) : null;
-    if (saved?.ok && signOuts === this.signOuts) { this.subscription = subscription; return this.set("on"); }
+    if (saved?.ok && signOuts === this.signOuts) return this.kept(subscription, saved.data.created);
     if (mayChange(this.source)) await subscription.unsubscribe();
     if (signOuts !== this.signOuts) return;
     if (saved && !saved.ok && saved.status === 503) this.set("off"); else this.set("ready", W.pushOnFailed);
