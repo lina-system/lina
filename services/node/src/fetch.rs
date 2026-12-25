@@ -9,13 +9,13 @@
 
 use std::env;
 use std::fs::{self, Permissions};
-use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::io::{self, Read as _};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt as _, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{Duration, SystemTime};
 
-use lina_core::large_files::{Pointer, Sha256};
+use lina_core::large_files::{LARGEST, Pointer, Sha256};
 use reqwest::Response;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256 as Hasher};
@@ -27,8 +27,9 @@ use tokio::net::{UnixListener, UnixStream};
 use uuid::Uuid;
 
 use crate::State;
-use crate::disk::{self, Full, UnlockOnDrop};
-use crate::protocol::{CallError, Core, LargeError, unreachable};
+use crate::disk::{self, Full, Held, Lock, present};
+use crate::folder::Dir;
+use crate::protocol::{CallError, Core, LargeError, hash_file, unreachable};
 use crate::slot::{FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, SlotMount};
 
 pub const FETCH_SOCKET_ENV: &str = "LINA_FETCH_SOCKET";
@@ -36,6 +37,10 @@ pub const FETCH_TOKEN_ENV: &str = "LINA_FETCH_TOKEN";
 pub const FETCH_ROOT_ENV: &str = "LINA_FETCH_ROOT";
 const FETCH_IPC_MAX_LINE: u64 = 4096;
 const FETCH_IPC_IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a fetch checks a cached file that keeps changing before it downloads the file instead.
+const LOOKS: usize = 3;
+/// How exact the time of a cached file's last use is.
+const USE_STEP: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
@@ -112,9 +117,7 @@ impl FetchServer {
         let id = &short[..12];
         let pin_dir = abs_node.join(disk::FETCH_PINS_DIR).join(id);
         let pin_lock = {
-            let gate = disk::gate(&abs_node)?;
-            gate.lock()?;
-            let _gate = UnlockOnDrop(gate);
+            let _gate = Lock::Gate.hold(&abs_node, "fetch server start")?;
             let created = (|| -> io::Result<fs::File> {
                 fs::create_dir_all(abs_node.join(disk::FETCH_PINS_DIR))?;
                 fs::DirBuilder::new().mode(0o700).create(&pin_dir)?;
@@ -375,6 +378,8 @@ async fn write_verified(
         return Err(FetchError::Differs);
     }
     file.set_permissions(Permissions::from_mode(0o444)).await?;
+    // Before the rename: a power loss must not keep the name without the bytes.
+    file.sync_all().await?;
     Ok(())
 }
 
@@ -388,7 +393,7 @@ async fn ask(folder: &Path, sha256: Sha256) -> Result<(Response, u64), FetchErro
     let core = Core::new(&state.core, state.token).map_err(CallError::from)?;
     let url = core.large_file_url(sha256).await?;
     // No whole-request timeout: large files may take long to transfer.
-    let resp = reqwest::Client::new()
+    let resp = lina_core::http_client::new()
         .get(url)
         .send()
         .await
@@ -402,9 +407,14 @@ async fn ask(folder: &Path, sha256: Sha256) -> Result<(Response, u64), FetchErro
     Ok((resp, floor))
 }
 
-fn touch(kept: &Path) -> io::Result<()> {
-    // Update mtime so the LRU sweep tracks last use.
-    fs::File::open(kept)?.set_modified(SystemTime::now())
+/// Notes the use for the LRU sweep. A recent note is left as it is: a new one counts as a change of the file, so every
+/// fetch that is checking it at the time would have to begin again.
+fn touch(kept: &fs::File) -> io::Result<()> {
+    let noted = kept.metadata()?.modified()?;
+    if noted.elapsed().is_ok_and(|age| age < USE_STEP) {
+        return Ok(());
+    }
+    kept.set_modified(SystemTime::now())
 }
 
 fn link_only(kept: &Path, dest: &Path) -> io::Result<()> {
@@ -415,11 +425,6 @@ fn link_only(kept: &Path, dest: &Path) -> io::Result<()> {
         fs::remove_file(dest)?;
     }
     symlink(kept, dest)
-}
-
-fn link(kept: &Path, dest: &Path) -> io::Result<()> {
-    touch(kept)?;
-    link_only(kept, dest)
 }
 
 struct PartialFile(Option<PathBuf>);
@@ -443,30 +448,70 @@ fn pin_blob(pin_dir: &Path, sha256: Sha256) -> io::Result<()> {
     Ok(())
 }
 
-fn try_hit(
-    folder: &Path,
+/// Which file is at a name, and when it last changed.
+#[derive(Debug, PartialEq)]
+struct Stamp {
+    file: (u64, u64),
+    size: u64,
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            file: (meta.dev(), meta.ino()),
+            size: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+
+    fn at(path: &Path) -> io::Result<Option<Self>> {
+        Ok(present(fs::symlink_metadata(path))?.map(|meta| Self::of(&meta)))
+    }
+}
+
+/// What is at `kept`, and that file opened when its content is the expected one. Any other file is a miss, and the
+/// download replaces it. This can take long, so never call it with a disk lock held.
+async fn look(
+    kept: &Path,
+    sha256: Sha256,
+    size: Option<u64>,
+) -> io::Result<(Option<Stamp>, Option<fs::File>)> {
+    let seen = Stamp::at(kept)?;
+    let files = kept.parent().unwrap_or(kept);
+    let Some(files) = present(Dir::open(files, ""))? else {
+        return Ok((seen, None));
+    };
+    // A cached file that cannot be opened or read is a miss too: the download needs only its name to replace it.
+    let Ok(Some(file)) = files.regular(sha256.to_string()) else {
+        return Ok((seen, None));
+    };
+    let meta = file.metadata()?;
+    let fits = size.map_or(meta.len() <= LARGEST, |size| size == meta.len());
+    if !fits || seen != Some(Stamp::of(&meta)) {
+        return Ok((seen, None));
+    }
+    let read = hash_file(file.try_clone()?.take(meta.len())).await;
+    let good = read.is_ok_and(|(found, _)| found == sha256);
+    Ok((seen, good.then_some(file)))
+}
+
+/// Links and pins the cached file `file`, which is at `kept`. The caller holds the gate, so no sweep removes it before.
+fn hand_out(
+    file: &fs::File,
     kept: &Path,
     sha256: Sha256,
     dest: Option<&Path>,
     pin_dir: Option<&Path>,
-) -> io::Result<bool> {
-    let gate = disk::gate(folder)?;
-    gate.lock()?;
-    let _gate = UnlockOnDrop(gate);
-    let hit = if kept.exists() {
-        if let Some(at) = dest {
-            link(kept, at)?;
-        } else {
-            touch(kept)?;
-        }
-        if let Some(pins) = pin_dir {
-            pin_blob(pins, sha256)?;
-        }
-        true
-    } else {
-        false
-    };
-    Ok(hit)
+) -> io::Result<()> {
+    touch(file)?;
+    if let Some(at) = dest {
+        link_only(kept, at)?;
+    }
+    if let Some(pins) = pin_dir {
+        pin_blob(pins, sha256)?;
+    }
+    Ok(())
 }
 
 pub(super) async fn restore_cache(
@@ -474,13 +519,10 @@ pub(super) async fn restore_cache(
     pointer: Pointer,
     disk: u64,
 ) -> Result<(), FetchError> {
-    crate::folder::Dir::open(folder, "files")?;
+    Dir::open(folder, "files")?;
     let cached = folder.join("files").join(pointer.sha256.to_string());
-    match fs::symlink_metadata(&cached) {
-        Ok(meta) if !meta.is_file() => return Err(FetchError::Differs),
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e.into()),
+    if present(fs::symlink_metadata(&cached))?.is_some_and(|meta| !meta.is_file()) {
+        return Err(FetchError::Differs);
     }
     ensure_cached(folder, pointer.sha256, Some(pointer.size), disk, None, None).await
 }
@@ -495,29 +537,36 @@ async fn ensure_cached(
 ) -> Result<(), FetchError> {
     let files = folder.join("files");
     let kept = files.join(sha256.to_string());
-    if try_hit(folder, &kept, sha256, dest, pin_dir)? {
-        return Ok(());
-    }
+    let mut looks = 0;
     // Serialize downloads so each measures only its own incoming bytes.
-    let folder_for_lock = folder.to_path_buf();
-    let _downloads = UnlockOnDrop(
-        tokio::task::spawn_blocking(move || -> io::Result<fs::File> {
-            let file = disk::downloads(&folder_for_lock)?;
-            file.lock()?;
-            Ok(file)
+    let _downloads = loop {
+        let (seen, good) = look(&kept, sha256, size).await?;
+        looks += 1;
+        if let Some(file) = good {
+            let _gate = Lock::Gate.hold(folder, "large-file cache lookup")?;
+            // Only the file that was checked, as it was then: it can have changed or been swept since.
+            if Stamp::at(&kept)? == seen {
+                return Ok(hand_out(&file, &kept, sha256, dest, pin_dir)?);
+            }
+            if looks < LOOKS {
+                continue;
+            }
+        }
+        let folder = folder.to_path_buf();
+        let held = tokio::task::spawn_blocking(move || -> io::Result<Held> {
+            Lock::Downloads.hold(&folder, "large-file download")
         })
         .await
-        .map_err(io::Error::other)??,
-    );
-    if try_hit(folder, &kept, sha256, dest, pin_dir)? {
-        return Ok(());
-    }
+        .map_err(io::Error::other)??;
+        // While this one waited, another download can have put the file there. It is checked without the lock.
+        if looks == LOOKS || Stamp::at(&kept)? == seen {
+            break held;
+        }
+    };
     let (response, floor) = ask(folder, sha256).await?;
     let incoming = response.content_length().or(size).unwrap_or(0);
     let allowance = {
-        let gate = disk::gate(folder)?;
-        gate.lock()?;
-        let _gate = UnlockOnDrop(gate);
+        let _gate = Lock::Gate.hold(folder, "large-file download admission")?;
         let remaining = disk::Budget::load(folder, disk::bytes(disk), floor)?
             .download(incoming, true)?
             .ok_or(Full(disk))?;
@@ -531,20 +580,17 @@ async fn ensure_cached(
     ));
     let mut partial_guard = PartialFile(Some(partial.clone()));
     write_verified(response, &partial, sha256, allowance).await?;
-    let gate = disk::gate(folder)?;
-    gate.lock()?;
-    let _gate = UnlockOnDrop(gate);
+    let _gate = Lock::Gate.hold(folder, "large-file download publish")?;
     fs::rename(&partial, &kept)?;
     partial_guard.disarm();
-    if let Some(at) = dest {
-        link(&kept, at)?;
-    } else {
-        touch(&kept)?;
-    }
-    if let Some(pins) = pin_dir {
-        pin_blob(pins, sha256)?;
-    }
-    Ok(())
+    fs::File::open(&files)?.sync_all()?;
+    Ok(hand_out(
+        &fs::File::open(&kept)?,
+        &kept,
+        sha256,
+        dest,
+        pin_dir,
+    )?)
 }
 
 async fn fetch_in(
@@ -636,6 +682,248 @@ mod tests {
         let (_, result) = tokio::join!(server, fetch);
         assert!(matches!(result, Err(FetchError::Full(_))), "{result:?}");
         assert_eq!(disk::size(&root.path().join("files")).unwrap(), 0);
+    }
+
+    /// A node whose cached copy of `payload` lost its second half, and a core that serves it whole.
+    async fn node_with_truncated_cache(
+        payload: &'static str,
+    ) -> (TempDir, Pointer, tokio::task::JoinHandle<()>) {
+        let root = TempDir::new("fetch-damaged");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        fs::write(
+            root.path().join("state.json"),
+            format!(r#"{{"core":"http://{addr}","token":"test","room":1}}"#),
+        )
+        .unwrap();
+        let pointer = Pointer {
+            sha256: Sha256(Hasher::digest(payload).into()),
+            size: payload.len() as u64,
+        };
+        fs::create_dir(root.path().join("files")).unwrap();
+        let cached = root.path().join("files").join(pointer.sha256.to_string());
+        fs::write(&cached, &payload[..payload.len() / 2]).unwrap();
+        fs::set_permissions(&cached, Permissions::from_mode(0o444)).unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let n = socket.read(&mut request).await.unwrap();
+                let body = if request[..n].starts_with(b"GET /blob ") {
+                    payload.to_owned()
+                } else {
+                    format!(r#"{{"url":"http://{addr}/blob"}}"#)
+                };
+                let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (root, pointer, server)
+    }
+
+    #[tokio::test]
+    async fn fetch_replaces_a_cached_file_of_another_size_under_a_live_run() {
+        let payload = "the whole file, not the half a power loss left behind";
+        let (root, pointer, server) = node_with_truncated_cache(payload).await;
+        let cached = root.path().join("files").join(pointer.sha256.to_string());
+        let live = root.path().join("tasks/live/work/large/film.mp4");
+        link_only(&cached, &live).unwrap();
+        let already_open = fs::File::open(&live).unwrap();
+        let work = root.path().join("tasks/next/work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("film.mp4"), pointer.bytes()).unwrap();
+
+        let fetch = fetch_in(&work, "film.mp4", 50, None, None);
+        tokio::time::timeout(Duration::from_secs(10), fetch)
+            .await
+            .expect("fetch ended")
+            .unwrap();
+
+        let fetched = fs::read_to_string(work.join("large/film.mp4")).unwrap();
+        assert_eq!(fetched, payload);
+        assert_eq!(fs::read_to_string(&live).unwrap(), payload);
+        // The live run's open file keeps its bytes: they are not cut or rewritten in place.
+        assert_eq!(
+            io::read_to_string(already_open).unwrap(),
+            payload[..payload.len() / 2]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn no_task_is_handed_a_cached_file_of_the_right_size_with_other_content() {
+        let payload = "the file the pointer names, as the core has it";
+        let mut wrong = Vec::new();
+        for case in ["host", "container"] {
+            let (root, pointer, server) = node_with_truncated_cache(payload).await;
+            let cached = root.path().join("files").join(pointer.sha256.to_string());
+            // Another file of the same size at the name.
+            fs::remove_file(&cached).unwrap();
+            fs::write(&cached, "x".repeat(payload.len())).unwrap();
+            fs::set_permissions(&cached, Permissions::from_mode(0o444)).unwrap();
+            let work = root.path().join("tasks/next/work");
+            fs::create_dir_all(&work).unwrap();
+            fs::write(work.join("film.mp4"), pointer.bytes()).unwrap();
+            let host = FetchServer::start(root.path().to_path_buf(), 50)
+                .await
+                .unwrap();
+            let (socket, token) = match case {
+                "host" => (None, None),
+                _ => (Some(host.socket_path.as_path()), Some(host.token.clone())),
+            };
+
+            let fetch = fetch_in(&work, "film.mp4", 50, socket, token);
+            tokio::time::timeout(Duration::from_secs(10), fetch)
+                .await
+                .expect("fetch ended")
+                .unwrap();
+
+            if fs::read_to_string(work.join("large/film.mp4")).unwrap() != payload {
+                wrong.push(case);
+            }
+            server.abort();
+        }
+        assert!(
+            wrong.is_empty(),
+            "a task was handed content of another sha256: {wrong:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cached_file_is_checked_when_the_fetch_names_no_size() {
+        let payload = "the file a bare sha256 names";
+        for case in ["cut short", "a link"] {
+            let (root, pointer, server) = node_with_truncated_cache(payload).await;
+            let sha256 = pointer.sha256.to_string();
+            let cached = root.path().join("files").join(&sha256);
+            if case == "a link" {
+                let other = root.path().join("other");
+                fs::write(&other, payload).unwrap();
+                fs::remove_file(&cached).unwrap();
+                symlink(&other, &cached).unwrap();
+            }
+            let work = root.path().join("tasks/next/work");
+            fs::create_dir_all(&work).unwrap();
+
+            let fetch = fetch_in(&work, &sha256, 50, None, None);
+            tokio::time::timeout(Duration::from_secs(10), fetch)
+                .await
+                .expect("fetch ended")
+                .unwrap();
+
+            let fetched = fs::read_to_string(work.join("large").join(&sha256)).unwrap();
+            assert_eq!(fetched, payload, "{case}");
+            let kept = fs::symlink_metadata(&cached).unwrap();
+            assert!(kept.is_file(), "{case}: the cache holds no file of its own");
+            server.abort();
+        }
+    }
+
+    /// The runtime has one thread for blocking work, and it is busy until the change is made. The fetch is polled first,
+    /// so by then it has looked at the cache and waits for that thread: to hash the file, or for the downloads lock.
+    #[test]
+    fn a_cached_file_that_changes_during_a_fetch_is_checked_again() {
+        let payload = "the file as the core has it";
+        let run = async |case: &str| {
+            let (root, pointer, server) = node_with_truncated_cache(payload).await;
+            let cached = root.path().join("files").join(pointer.sha256.to_string());
+            let dest = root.path().join("tasks/next/work/large/film.mp4");
+            let next = root.path().join("next");
+            fs::remove_file(&cached).unwrap();
+            if case == "replaced while it is checked" {
+                fs::write(&cached, payload).unwrap();
+                fs::write(&next, "x".repeat(payload.len())).unwrap();
+            } else {
+                // Without a core, so that only the file made meanwhile can be used.
+                server.abort();
+                fs::write(&next, payload).unwrap();
+            }
+            let (changed, busy) = std::sync::mpsc::channel::<()>();
+            let blocked = tokio::task::spawn_blocking(move || busy.recv());
+
+            let size = Some(pointer.size);
+            let fetch = ensure_cached(root.path(), pointer.sha256, size, 50, Some(&dest), None);
+            let change = async {
+                for lock in [Lock::Gate, Lock::Downloads] {
+                    let free = lock.try_hold(root.path(), "test").unwrap();
+                    assert!(free.is_ok(), "{case}: others wait for this fetch: {free:?}");
+                }
+                fs::rename(&next, &cached).unwrap();
+                drop(changed);
+            };
+            let both = async { tokio::join!(biased; fetch, change).0 };
+            let ended = tokio::time::timeout(Duration::from_secs(10), both).await;
+
+            let ended = ended.expect("fetch ended");
+            assert!(ended.is_ok(), "{case}: {ended:?}");
+            assert_eq!(fs::read_to_string(&dest).unwrap(), payload, "{case}");
+            assert!(blocked.await.unwrap().is_err());
+            server.abort();
+        };
+        for case in ["replaced while it is checked", "made while the fetch waits"] {
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            let runtime = runtime.enable_all().max_blocking_threads(1).build();
+            runtime.unwrap().block_on(run(case));
+        }
+    }
+
+    /// Mode 0000 does not keep root from reading. Run as root, this shows only that the fetch gives the right content.
+    #[tokio::test]
+    async fn a_cached_file_that_cannot_be_read_is_downloaded_again() {
+        let payload = "the file as the core has it";
+        for case in ["of another size", "of the right size"] {
+            let (root, pointer, server) = node_with_truncated_cache(payload).await;
+            let cached = root.path().join("files").join(pointer.sha256.to_string());
+            if case == "of the right size" {
+                fs::remove_file(&cached).unwrap();
+                fs::write(&cached, payload).unwrap();
+            }
+            fs::set_permissions(&cached, Permissions::from_mode(0o000)).unwrap();
+            let dest = root.path().join("tasks/next/work/large/film.mp4");
+
+            let size = Some(pointer.size);
+            let fetch = ensure_cached(root.path(), pointer.sha256, size, 50, Some(&dest), None);
+            let ended = tokio::time::timeout(Duration::from_secs(10), fetch).await;
+
+            let ended = ended.expect("fetch ended");
+            assert!(ended.is_ok(), "{case}: {ended:?}");
+            assert_eq!(fs::read_to_string(&dest).unwrap(), payload, "{case}");
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_downloads_a_cached_file_with_other_content_again() {
+        let payload = "the whole file a resumed run was promised";
+        let (root, pointer, server) = node_with_truncated_cache(payload).await;
+        let cached = root.path().join("files").join(pointer.sha256.to_string());
+        fs::remove_file(&cached).unwrap();
+        fs::write(&cached, "x".repeat(payload.len())).unwrap();
+
+        let restore = restore_cache(root.path(), pointer, 50);
+        tokio::time::timeout(Duration::from_secs(10), restore)
+            .await
+            .expect("restore ended")
+            .unwrap();
+
+        assert_eq!(fs::read_to_string(&cached).unwrap(), payload);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn restore_replaces_a_cached_file_of_another_size() {
+        let payload = "the whole file a resumed run was promised";
+        let (root, pointer, server) = node_with_truncated_cache(payload).await;
+        let cached = root.path().join("files").join(pointer.sha256.to_string());
+
+        let restore = restore_cache(root.path(), pointer, 50);
+        tokio::time::timeout(Duration::from_secs(10), restore)
+            .await
+            .expect("restore ended")
+            .unwrap();
+
+        assert_eq!(fs::read_to_string(&cached).unwrap(), payload);
+        server.abort();
     }
 
     #[test]
@@ -786,6 +1074,31 @@ mod tests {
         assert!(fs::symlink_metadata(&linked_sha).unwrap().is_symlink());
         assert_eq!(fs::read(&linked_sha).unwrap(), payload);
         assert_eq!(meta_calls.load(Ordering::SeqCst), 1);
+
+        // So does a fetch by pointer, which also notes the use of a file not used for long. The next one leaves the
+        // file as it is, so that it disturbs no other fetch that is checking the file.
+        let long_ago = SystemTime::UNIX_EPOCH;
+        let file = fs::File::open(&cached).unwrap();
+        file.set_modified(long_ago).unwrap();
+        let mut stamps = Vec::new();
+        for _ in 0..2 {
+            fetch_in(
+                &slot_work,
+                "clips/film.mp4",
+                50,
+                Some(&fetch_server.socket_path),
+                Some(fetch_server.token.clone()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(meta_calls.load(Ordering::SeqCst), 1);
+            stamps.push(Stamp::at(&cached).unwrap());
+        }
+        assert_ne!(file.metadata().unwrap().modified().unwrap(), long_ago);
+        assert_eq!(
+            stamps[0], stamps[1],
+            "a second use soon after changed the file"
+        );
 
         let sock_dir = fetch_server.socket_dir.clone();
         let pin_dir = fetch_server.pin_dir.clone();
@@ -990,6 +1303,10 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+
+        let busy = Lock::Downloads.try_hold(host_dir.path(), "test").unwrap();
+        let busy = busy.err().unwrap().to_string();
+        assert!(busy.contains("by large-file download (pid"), "{busy}");
 
         // Dropping FetchServer must abort the in-flight handler, release the downloads lock, and
         // remove its partial file.

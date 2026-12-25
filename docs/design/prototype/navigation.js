@@ -1,11 +1,13 @@
 const host = $('#app'),
   stack = [],
-  scrollAreas = ['main', '.daily .reader', '.rail', '.digest', '.pins', '.scrollX', '.hints', '.faces']
+  scrollAreas = ['main', '.agent-state', '.daily .reader', '.rail', '.digest', '.pins', '.scrollX', '.hints', '.faces']
 let current,
+  shownKey = null, // the conversation on screen
   depth = 0,
   drag = null,
   under = null
 const lastKey = 'lina.demo.lastTalk'
+views.compose = compose
 // A desktop opens on the conversation last seen, the first agent's at first.
 function lastTalk() {
   try {
@@ -20,10 +22,16 @@ function parse(route) {
   // The goal list is home on both layouts. A phone shows it as its first page; a desktop keeps it beside the body.
   if (p === 'goals') p = 'home'
   if (!mobile.matches && ['home', 'menu'].includes(p)) return parse('talk/' + lastTalk())
+  if (p === 'compose') return { page: p, id: 'new', key: p, route: p }
   if (p === 'home') return m4 ? parse('menu') : { page: p, key: p, route: p }
   if (['goal', 'related'].includes(p) && /^\d+$/.test(n) && goals[+n])
     return { page: p, id: +n, key: `${p}/${+n}`, route: `${p}/${+n}` }
-  const pages = { settings: settingPages, nodes: machines, view: tools }[p]
+  if (p === 'report' && /^\d+$/.test(n) && reports[+n]) return { page: p, id: +n, key: `${p}/${+n}`, route: `${p}/${+n}` }
+  if (p === 'picture' && /^\d+$/.test(n) && pictureRuns[+n]) {
+    const at = pictureRuns[+n].files[sub] ? +sub : 0
+    return { page: p, id: +n, at, key: `${p}/${+n}`, route: `${p}/${+n}/${at}` }
+  }
+  const pages = { settings: settingPages, nodes: nodePages, view: tools }[p]
   if (pages && Object.keys(pages).includes(n)) return { page: p, id: n, key: `${p}/${n}`, route: `${p}/${n}` }
   if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p))
     return parse(mobile.matches ? (m4 ? 'menu' : 'home') : 'talk/' + lastTalk())
@@ -37,7 +45,7 @@ function parse(route) {
     !(
       (collections[p] && ['comments', 'share'].includes(sub)) ||
       (p === 'talk' &&
-        (['assign', 'attach'].includes(sub) || isRun || (sub === 'monitor' && monitors.some((m) => m.a === id))))
+        (['assign', 'attach', ...besideChat].includes(sub) || isRun || (sub === 'monitor' && monitors.some((m) => m.a === id))))
     )
   )
     sub = undefined
@@ -47,19 +55,29 @@ function parse(route) {
   return { page: p, id, key, sub, pick, route: pick ? base + '/' + pick : base }
 }
 function capture() {
+  if (shownKey) readingPlace.save(shownKey, host.querySelector('main'))
   const scroll = {}
   for (const s of scrollAreas) {
     const el = host.querySelector(s)
     if (el) scroll[s] = [el.scrollLeft, el.scrollTop]
   }
-  return { scroll, compare, calculator, more, picker, repeatRun }
+  return { scroll, compare, opened, calculator, more, picker, repeatRun }
 }
 function reference(key) {
   return { ...item(key), ...capture(), route: current.page === 'world' ? current.route : key }
 }
+// A conversation returns to its own reading place, not to the offset its visit had.
+function placeScroll(root, key, scroll = {}) {
+  for (const [s, [x, y]] of Object.entries(scroll)) root.querySelector(s)?.scrollTo(x, y)
+  if (key) readingPlace.restore(key, root.querySelector('main'))
+}
 function draw(route, state = {}) {
+  const key = conversationKey(route),
+    redrawn = route === current && key === shownKey
   current = route
+  shownKey = key
   compare = state.compare ?? null
+  opened = !!state.opened
   calculator = !!state.calculator
   more = state.more || ''
   picker = !!state.picker
@@ -71,7 +89,7 @@ function draw(route, state = {}) {
     } catch {}
   goalSidebar.mount()
   document.title = 'LINA · ' + ($('h1')?.textContent || '메뉴')
-  for (const [s, [x, y]] of Object.entries(state.scroll || {})) host.querySelector(s)?.scrollTo(x, y)
+  placeScroll(host, key, state.scroll)
   const main = $('main'),
     bar = $('header.large'),
     big = $('.big')
@@ -85,17 +103,15 @@ function draw(route, state = {}) {
     main.onscroll = shrink
     shrink()
   }
-  if (target != null) {
+  // Going up to a chat already in history redraws the page being left first; the target waits for the chat.
+  if (target != null && page === 'talk') {
     const el = $('#task' + target)
     el?.scrollIntoView({ block: 'center' })
     el?.classList.add('highlight')
     target = null
-  } else if (
-    !state.scroll?.main &&
-    (route.sub === 'comments' || (page === 'talk' && !route.sub && messages[agent].length))
-  )
-    main.scrollTop = main.scrollHeight
-  if (route.page === 'goal' && !state.scroll?.main) goalTalk.restore(route.id, main)
+  } else if (redrawn) main.scrollTop = state.scroll.main[1]
+  else if (!state.scroll?.main && route.sub === 'comments') main.scrollTop = main.scrollHeight
+  pictureFocus(route)
   if (state.title) {
     const anchor = host
       .querySelector(`[data-item="${state.key}"]`)
@@ -151,16 +167,22 @@ function transition(route, state, backwards = false, still = false) {
 }
 // History holds the way up, not the visit order. A page's ancestors sit below it, a sibling replaces it.
 // On a phone, conversations, goals and the menu sit under home; the menu's destinations sit under the menu.
-const listed = ['home', 'menu', 'talk', 'goal', 'related']
+const listed = ['home', 'menu', 'talk', 'goal', 'related', 'report', 'picture']
 function ancestors(route) {
   const up = []
   const root = mobile.matches ? (m4 ? 'menu' : 'home') : null
   if (root && route.page !== root) up.push(root)
   if (root === 'home' && !listed.includes(route.page)) up.push('menu')
+  // A report and a run's pictures sit under the conversation of the agent that made them.
+  if (route.page === 'report' || route.page === 'picture')
+    up.push('talk/' + (route.page === 'report' ? reports : pictureRuns)[route.id].a)
   if (route.page === 'original') up.push('feed/' + route.id)
+  else if (route.page === 'compose') up.push('feed')
   else if (route.page === 'view') up.push('desk')
   else if (route.id != null && !listed.includes(route.page)) up.push(route.page)
   if (route.sub) up.push(route.key)
+  if (besideChat.indexOf(route.sub) > 0) up.push(route.key + '/state')
+  if (/^note\d/.test(route.sub)) up.push(route.key + '/notebook')
   if (route.pick) up.push(route.key + '/' + route.sub)
   return up
 }
@@ -169,7 +191,6 @@ function go(path, state = {}, { replace = false } = {}) {
   const route = parse(path)
   if (current.route === route.route) return
   const prev = capture()
-  if (current.page === 'goal') goalTalk.rememberPosition(current.id, $('main'))
   stack[depth] = { route: current, ...prev }
   const up = stack.slice(0, depth).findLastIndex((s) => s.route.route === route.route)
   if (up >= 0) {
@@ -186,6 +207,8 @@ function go(path, state = {}, { replace = false } = {}) {
   state.scroll = {
     '.rail': prev.scroll['.rail'] || [0, 0],
     ...(page === 'feed' && route.page === 'feed' ? { '.digest': prev.scroll['.digest'] || [0, 0] } : {}),
+    // The chat keeps its place while the panel beside it changes.
+    ...(!mobile.matches && route.key === current.key && besideChat.includes(route.sub) ? { main: prev.scroll.main } : {}),
     ...state.scroll,
   }
   transition(route, state, false, sibling)
@@ -198,7 +221,6 @@ function back() {
 function sync() {
   const route = parse(location.hash.slice(1))
   if (history.state?.depth === depth && current.route === route.route) return
-  if (current.page === 'goal') goalTalk.rememberPosition(current.id, $('main'))
   drag = null
   $('#share').close()
   stack[depth] = { route: current, ...capture() }
@@ -247,6 +269,7 @@ function previewBack() {
   translate(under, -30)
   const now = capture()
   compare = prev.compare ?? null
+  opened = !!prev.opened
   calculator = !!prev.calculator
   more = prev.more || ''
   picker = !!prev.picker
@@ -254,9 +277,9 @@ function previewBack() {
   under.innerHTML = screen(prev.route)
   page = current.page
   agent = oldAgent
-  ;({ compare, calculator, more, picker, repeatRun } = now)
+  ;({ compare, opened, calculator, more, picker, repeatRun } = now)
   under.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'))
-  for (const [s, [x, y]] of Object.entries(prev.scroll || {})) under.querySelector(s)?.scrollTo(x, y)
+  placeScroll(under, conversationKey(prev.route), prev.scroll)
   if (under.querySelector('main').scrollTop > 48)
     under.querySelector('header')?.style.setProperty('--small', 1)
   host.style.transition = 'none'

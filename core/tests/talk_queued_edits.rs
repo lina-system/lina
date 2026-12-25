@@ -6,8 +6,12 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use lina_core::Tools;
+use lina_core::intake::{self, IntakeConfig, IntakeRequest, Source};
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::permissions::redact::SECRET;
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::{TestServices, Turn, presend};
 use lina_mock_magpie as magpie;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -29,7 +33,7 @@ use support::Database;
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()
@@ -1208,6 +1212,592 @@ async fn saving_goal_edit_refreshes_later_queued_goal_digests() {
     );
 }
 
+/// Only the forget holds its own lock alone. Its query is a wait, as in other loops of the core.
+const FORGET: &str = "EXISTS (SELECT FROM pg_locks AS l, hashtextextended('talk.forget_quoted_results', 0) AS key
+    WHERE l.pid = a.pid AND l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock' AND l.objsubid = 1
+        AND (l.classid::bigint << 32 | l.objid::bigint) = key)";
+/// Kept out by the forget, or already past the edit's row. Other loops of the core may wait for the events lock too.
+const EDIT: &str =
+    "query LIKE '%lock_shared%forget_quoted_results%' OR EXISTS (SELECT FROM pg_locks AS l
+    WHERE l.pid = a.pid AND l.relation = 'talk.queued_edits'::regclass)";
+
+/// Returns once a session that `session` selects waits for a lock.
+async fn blocked(owner: &tokio_postgres::Client, session: &str) {
+    let waiting = format!(
+        "SELECT EXISTS (SELECT FROM pg_stat_activity AS a
+         WHERE datname = current_database() AND wait_event_type = 'Lock' AND ({session}))"
+    );
+    timeout(Duration::from_secs(5), async {
+        while !owner
+            .query_one(&waiting, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the session never waited for a lock");
+}
+
+/// The second change of one digest in a transaction makes PostgreSQL lock the digest's turn, which the edit holds.
+#[tokio::test]
+async fn holding_goal_edit_while_a_forget_withdraws_two_quoted_summaries_settles_both() {
+    let (db, store, _magpie, core) = setup("talk_queued_goal_hold_forget").await;
+    let alpha = AgentId::new("alpha");
+    let app = seed_app_conversation(&store, "alpha").await;
+    let goal = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal],
+            )
+            .await?;
+            lina_core::goals::goal_open(tx, &alpha, goal, "Vendors", "Find five", None, None)
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let connect = async || {
+        let (client, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    let (owner, row) = (connect().await, connect().await);
+    let (mut target, mut quoted) = (Vec::new(), String::new());
+    let mut summaries: Vec<i64> = Vec::new();
+    for words in ["The birch is at Mill Lane.", "The pine is at Dock Road."] {
+        let (turn, _, uid) =
+            seed_turn_message(&store, "alpha", goal, "complete", "user", words, json!({})).await;
+        let summary: i64 = owner
+            .query_one(
+                "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+                 SELECT 'alpha', conversation_id, 0, seq, seq, $2 FROM talk.turns WHERE turn_id = $1
+                 RETURNING summary_id",
+                &[&turn, &words],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        target.push(TargetRef::Message(uid));
+        quoted += &format!("- [sum:{summary}] {words}\n");
+        summaries.push(summary);
+    }
+    let (turn, _, edited) = seed_turn_message(
+        &store,
+        "alpha",
+        goal,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal A",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original A"}]}}),
+    )
+    .await;
+    let digest: i64 = owner
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                 scope, content, content_sha256, ts, native)
+             SELECT 'digest', source, agent_id, session_id, conversation_id, turn_id, role, 'gateway', scope, $2, 'sha',
+                 now(), $3 FROM talk.messages WHERE turn_id = $1 RETURNING message_id",
+            &[
+                &turn,
+                &format!("[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Vendors\n{quoted}\nWhy you are woken: The person sent a message."),
+                &json!({"note": {}, "digest": {}, "digest_summaries": summaries}),
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let refs: Vec<String> = target.iter().map(TargetRef::display).collect();
+    let words = format!("Forget {}.", refs.join(" and "));
+    let (order, _, _) =
+        seed_turn_message(&store, "alpha", app, "running", "user", &words, json!({})).await;
+
+    // The forget has the events lock and waits to change the digest for the first time. The hold starts then.
+    row.batch_execute(&format!(
+        "BEGIN; SELECT FROM talk.messages WHERE message_id = {digest} FOR UPDATE"
+    ))
+    .await
+    .unwrap();
+    let forgetting = forget::run(&store, None, &alpha, order, &target, Scope::Item);
+    let holding = async {
+        blocked(&owner, FORGET).await;
+        post_edit(&core, "alpha", &edited, "hold", json!({})).await
+    };
+    let release = async {
+        blocked(&owner, EDIT).await;
+        row.batch_execute("COMMIT").await.unwrap();
+    };
+    let (forgotten, held, ()) = tokio::join!(forgetting, holding, release);
+    assert_eq!(forgotten.unwrap().forgotten, refs);
+    assert_eq!(held.status(), 200, "{}", held.text().await.unwrap());
+    let stored: String = owner
+        .query_one(
+            "SELECT content FROM talk.messages WHERE message_id = $1",
+            &[&digest],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(stored.contains("Why you are woken"), "{stored}");
+    for place in ["Mill Lane", "Dock Road"] {
+        assert!(!stored.contains(place), "{stored}");
+    }
+}
+
+#[tokio::test]
+async fn holding_goal_edit_while_a_wake_is_queued_settles_both() {
+    let (db, store, _magpie, core) = setup("talk_queued_goal_hold_wake").await;
+    let alpha = AgentId::new("alpha");
+    let goal = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal],
+            )
+            .await?;
+            lina_core::goals::goal_open(tx, &alpha, goal, "Vendors", "Find five", None, None)
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let connect = async || {
+        let (client, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    let (owner, row) = (connect().await, connect().await);
+    let (_, _, edited) = seed_turn_message(
+        &store,
+        "alpha",
+        goal,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal A",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original A"}]}}),
+    )
+    .await;
+
+    // This lock stops the wake at the conversation, where it has the events lock, and lets the new edit row pass.
+    row.batch_execute(&format!(
+        "BEGIN; SELECT FROM talk.conversations WHERE conversation_id = '{goal}' FOR KEY SHARE"
+    ))
+    .await
+    .unwrap();
+    let pid: i32 = row
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let waking = store.scoped(&alpha, async |tx| {
+        lina_core::goals::test_admit_wake(tx, &alpha, goal).await
+    });
+    let holding = async {
+        blocked(&owner, &format!("{pid} = ANY(pg_blocking_pids(a.pid))")).await;
+        post_edit(&core, "alpha", &edited, "hold", json!({})).await
+    };
+    let release = async {
+        blocked(&owner, EDIT).await;
+        row.batch_execute("COMMIT").await.unwrap();
+    };
+    let (woken, held, ()) = tokio::join!(waking, holding, release);
+    assert!(woken.unwrap().contains("Vendors"));
+    assert_eq!(held.status(), 200, "{}", held.text().await.unwrap());
+}
+
+/// The edit locks the message and then waits for the events lock. The wake holds that lock and would tell the message.
+#[tokio::test]
+async fn holding_an_app_message_while_a_wake_tells_it_settles_both_and_the_next_wake_tells_it() {
+    let (db, store, _magpie, core) = setup("talk_queued_hold_told").await;
+    let alpha = AgentId::new("alpha");
+    let app = seed_app_conversation(&store, "alpha").await;
+    let session = Uuid::new_v4();
+    let goal = store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&session],
+            )
+            .await?;
+            lina_core::goals::goal_open(tx, &alpha, session, "Vendors", "Find five", None, None)
+                .await
+        })
+        .await
+        .unwrap();
+    let words = "Skip the vendor in Busan";
+    let (_, _, edited) = seed_turn_message(
+        &store,
+        "alpha",
+        app,
+        "queued",
+        "user",
+        &format!("[LINA app 2026-12-21 11:00 UTC]\n\n{words}"),
+        json!({"ref": {"kind": "goal", "id": goal.0}, "input": {"client": "web", "parts": [{"type": "text", "text": words}]}}),
+    )
+    .await;
+    let connect = async || {
+        let (client, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    let (owner, row) = (connect().await, connect().await);
+    // Stops the wake at the goal's conversation, where it has the events lock and has yet to reach the message.
+    row.batch_execute(&format!(
+        "BEGIN; SELECT FROM talk.conversations WHERE conversation_id = '{session}' FOR KEY SHARE"
+    ))
+    .await
+    .unwrap();
+    let pid: i32 = row
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let wake = || {
+        store.scoped(&alpha, async |tx| {
+            lina_core::goals::test_admit_wake(tx, &alpha, session).await
+        })
+    };
+    let holding = async {
+        blocked(&owner, &format!("{pid} = ANY(pg_blocking_pids(a.pid))")).await;
+        post_edit(&core, "alpha", &edited, "hold", json!({"edit_id": "told"})).await
+    };
+    let release = async {
+        blocked(&owner, EDIT).await;
+        row.batch_execute("COMMIT").await.unwrap();
+    };
+    let (woken, held, ()) = tokio::join!(wake(), holding, release);
+    let woken = woken.unwrap();
+    assert_eq!(held.status(), 200, "{}", held.text().await.unwrap());
+    assert!(!woken.contains(words), "{woken}");
+    let cancelled = post_edit(
+        &core,
+        "alpha",
+        &edited,
+        "cancel",
+        json!({"edit_id": "told"}),
+    )
+    .await;
+    assert_eq!(cancelled.status(), 200);
+    let next = wake().await.unwrap();
+    assert!(next.contains(words), "{next}");
+}
+
+#[tokio::test]
+async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both() {
+    let (db, store, _magpie, core) = setup("talk_queued_goal_forget").await;
+    let alpha = AgentId::new("alpha");
+    let app = seed_app_conversation(&store, "alpha").await;
+    let goal = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal],
+            )
+            .await?;
+            lina_core::goals::goal_open(tx, &alpha, goal, "Vendors", "Find five", None, None)
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let connect = async || {
+        let (client, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    // A transaction sees one frozen pg_stat_activity, so the lock is held on a second connection.
+    let (owner, events) = (connect().await, connect().await);
+    let line: i64 = owner
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+             VALUES ('*', current_date, 'owner', 'Lives at a private address.', 'person:owner') RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    // An older turn searched the line, a summary retells the turn, and a queued digest quotes the summary and a message.
+    let code = "The door code is 4711.";
+    let words = format!("[LINA app 2026-12-21 10:59 UTC]\n\n{code}");
+    let (_, coded, coded_uid) =
+        seed_turn_message(&store, "alpha", goal, "complete", "user", &words, json!({})).await;
+    let hits = json!({"hits": [{"ref": format!("line:{line}"), "kind": "line", "excerpt": "Lives at a private address."}]});
+    let (searching, searched, _) = seed_turn_message(
+        &store,
+        "alpha",
+        goal,
+        "complete",
+        "tool",
+        &hits.to_string(),
+        json!({}),
+    )
+    .await;
+    owner
+        .execute(
+            "UPDATE talk.messages SET tool_name = 'search', tool_call_id = 'call-1' WHERE message_id = $1",
+            &[&searched],
+        )
+        .await
+        .unwrap();
+    let summary: i64 = owner
+        .query_one(
+            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+             SELECT 'alpha', conversation_id, 0, seq, seq, 'Named a private address.'
+             FROM talk.turns WHERE turn_id = $1 RETURNING summary_id",
+            &[&searching],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let (_, _, edited) = seed_turn_message(
+        &store,
+        "alpha",
+        goal,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal A",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original A"}]}}),
+    )
+    .await;
+    let why = "\n\nWhy you are woken: The person sent a message.";
+    let (_, digest, _) = seed_turn_message(
+        &store,
+        "alpha",
+        goal,
+        "queued",
+        "user",
+        &format!("[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Vendors\n- [sum:{summary}] Named a private address.\nEarlier in this conversation:\n- person: {code}{why}"),
+        json!({"note": {}, "digest": {}, "digest_summaries": [summary],
+            "quoted": [{"message": coded, "from": code.len() + why.len(), "to": why.len()}]}),
+    )
+    .await;
+    let (order, _, _) = seed_turn_message(
+        &store,
+        "alpha",
+        app,
+        "running",
+        "user",
+        &format!("Forget line:{line} and msg:{coded_uid}."),
+        json!({}),
+    )
+    .await;
+    let held: Value = post_edit(&core, "alpha", &edited, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+
+    // The forget is first in line for the events lock, which it needs before it reaches the digest. The save starts then.
+    events
+        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    let target = [TargetRef::Line(line), TargetRef::Message(coded_uid)];
+    let forgetting = forget::run(&store, None, &alpha, order, &target, Scope::Item);
+    let saving = async {
+        blocked(&owner, FORGET).await;
+        let body =
+            json!({"edit_id": held["edit_id"], "parts": [{"type": "text", "text": "Updated A"}]});
+        post_edit(&core, "alpha", &edited, "save", body).await
+    };
+    let release = async {
+        blocked(&owner, EDIT).await;
+        events.batch_execute("COMMIT").await.unwrap();
+    };
+    let (forgotten, saved, ()) = tokio::join!(forgetting, saving, release);
+    assert_eq!(
+        forgotten.unwrap().forgotten,
+        target.map(|target| target.display())
+    );
+    assert_eq!(saved.status(), 200, "{}", saved.text().await.unwrap());
+    let stored: String = owner
+        .query_one(
+            "SELECT content FROM talk.messages WHERE message_id = $1",
+            &[&digest],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(stored.contains("Updated A"), "{stored}");
+    assert!(!stored.contains("private address"), "{stored}");
+    assert!(!stored.contains(code), "{stored}");
+}
+
+/// An agent can read a digest that still waits. A saved edit then renders it again, with other summaries.
+#[tokio::test]
+async fn a_copy_of_an_earlier_render_of_a_digest_loses_the_words_of_a_summary_the_edit_dropped() {
+    let (db, store, _magpie, core) = setup("talk_queued_goal_dropped").await;
+    let alpha = AgentId::new("alpha");
+    let app = seed_app_conversation(&store, "alpha").await;
+    let goal = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal],
+            )
+            .await?;
+            lina_core::goals::goal_open(tx, &alpha, goal, "Vendors", "Find five", None, None)
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let line: i64 = owner
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+             VALUES ('*', current_date, 'owner', 'Lives at a private address.', 'person:owner') RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let hits = json!({"hits": [{"ref": format!("line:{line}"), "kind": "line", "excerpt": "Lives at a private address."}]});
+    // One summary retells a turn that searched the line, the other a turn that did not.
+    let mut summaries = Vec::new();
+    for (role, content, text) in [
+        ("tool", hits.to_string(), "Named a private address."),
+        ("user", "Which wood?".to_owned(), "Compared birch and pine."),
+    ] {
+        let (turn, message, _) =
+            seed_turn_message(&store, "alpha", goal, "complete", role, &content, json!({})).await;
+        if role == "tool" {
+            owner
+                .execute(
+                    "UPDATE talk.messages SET tool_name = 'search', tool_call_id = 'call-1' WHERE message_id = $1",
+                    &[&message],
+                )
+                .await
+                .unwrap();
+        }
+        let id: i64 = owner
+            .query_one(
+                "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+                 SELECT 'alpha', conversation_id, 0, seq, seq, $2 FROM talk.turns WHERE turn_id = $1
+                 RETURNING summary_id",
+                &[&turn, &text],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        summaries.push((id, text));
+    }
+    let digest = async |state: &str, (id, text): (i64, &str)| {
+        let content = format!(
+            "[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Vendors\n- [sum:{id}] {text}\n\nWhy you are woken: The person sent a message."
+        );
+        let native = json!({"note": {}, "digest": {}, "digest_summaries": [id]});
+        seed_turn_message(&store, "alpha", goal, state, "user", &content, native)
+            .await
+            .2
+    };
+    let kept = digest("complete", summaries[1]).await;
+    let (_, _, edited) = seed_turn_message(
+        &store,
+        "alpha",
+        goal,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal A",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original A"}]}}),
+    )
+    .await;
+    let waiting = digest("queued", summaries[0]).await;
+
+    let words = format!("Forget line:{line}.");
+    let (order, _, said) =
+        seed_turn_message(&store, "alpha", app, "running", "user", &words, json!({})).await;
+    let turn = Turn::test_new(alpha.clone(), app, order, said, words, false);
+    let services = TestServices::new(
+        store.clone(),
+        env!("CARGO_TARGET_TMPDIR").into(),
+        std::sync::Arc::new(presend::Disabled),
+    );
+    let read = async |uid: &str, tool: &str, arguments: Value| {
+        let answer = Tools::test_run(&services, &turn, tool, &arguments).await;
+        owner
+            .execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                     scope, content, content_sha256, ts, tool_call_id, tool_name)
+                 VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'tool', 'gateway', 'agent', $4, 'sha', now(), $1, $5)",
+                &[&uid, &app.to_string(), &order, &answer.to_string(), &tool],
+            )
+            .await
+            .unwrap();
+    };
+    let stored = async |uid: &str| -> String {
+        owner
+            .query_one("SELECT content FROM talk.messages WHERE uid = $1", &[&uid])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    read("opened", "open", json!({"ref": format!("msg:{waiting}")})).await;
+    read("found", "search", json!({"query": "private address"})).await;
+    read("other", "open", json!({"ref": format!("msg:{kept}")})).await;
+    assert!(
+        stored("found")
+            .await
+            .contains(&format!("\"msg:{waiting}\""))
+    );
+
+    let held: Value = post_edit(&core, "alpha", &edited, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let body =
+        json!({"edit_id": held["edit_id"], "parts": [{"type": "text", "text": "Updated A"}]});
+    let saved = post_edit(&core, "alpha", &edited, "save", body).await;
+    assert_eq!(saved.status(), 200, "{}", saved.text().await.unwrap());
+    let rendered = stored(&waiting).await;
+    assert!(rendered.contains("Updated A"), "{rendered}");
+    assert!(!rendered.contains("private address"), "{rendered}");
+    read("fresh", "open", json!({"ref": format!("msg:{waiting}")})).await;
+    let (other, fresh) = (stored("other").await, stored("fresh").await);
+    assert!(other.contains("Compared birch and pine."), "{other}");
+    for uid in ["opened", "found"] {
+        let text = stored(uid).await;
+        assert!(text.contains("Named a private address."), "{uid}: {text}");
+    }
+
+    let target = [TargetRef::Line(line)];
+    let forgotten = forget::run(&store, None, &alpha, order, &target, Scope::Item).await;
+    assert_eq!(forgotten.unwrap().forgotten, [format!("line:{line}")]);
+    for (uid, name) in [("opened", "a copy by open"), ("found", "a copy by search")] {
+        let text = stored(uid).await;
+        assert!(
+            !text.contains("private address"),
+            "{name} of the earlier render keeps it: {text}"
+        );
+    }
+    assert_eq!(stored("other").await, other, "a copy of another digest");
+    assert_eq!(stored("fresh").await, fresh, "a copy of the new render");
+}
+
 #[tokio::test]
 async fn saving_goal_edit_and_holding_later_turn_share_lock_order() {
     let (_db, store, _magpie, core) = setup("talk_queued_goal_lock_order").await;
@@ -1371,4 +1961,449 @@ async fn saving_goal_edit_and_holding_later_turn_share_lock_order() {
         .unwrap();
     assert!(refreshed.contains("Updated A"), "{refreshed}");
     assert!(!refreshed.contains("Original A"), "{refreshed}");
+}
+
+/// Lets a hold of `queued` and `rival` queue for the events' lock, in the order `rival_first` names, before either gets
+/// it. `pid` is the session `rival` runs on.
+async fn hold_beside<T: Send + 'static>(
+    db: &Database,
+    core: &Core,
+    queued: &str,
+    (pid, rival): (i32, impl Future<Output = T> + Send + 'static),
+    rival_first: bool,
+) -> (reqwest::Response, T) {
+    let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let blocked = async |what: &str, waiting: &str| {
+        let sql =
+            format!("SELECT EXISTS (SELECT FROM pg_locks AS w WHERE NOT w.granted AND {waiting})");
+        timeout(Duration::from_secs(20), async {
+            while !owner.query_one(&sql, &[]).await.unwrap().get::<_, bool>(0) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what} never waited, rival first: {rival_first}"));
+    };
+    let rival_waits = format!("w.pid = {pid}");
+    // Only a hold locks a row of talk.queued_edits. pg_stat_activity would stand still in the transaction that asks.
+    let hold_waits = "EXISTS (SELECT FROM pg_locks AS l WHERE l.pid = w.pid AND l.granted
+        AND l.mode = 'RowShareLock' AND l.relation = 'talk.queued_edits'::regclass
+        AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    let hold = post_edit(core, "alpha", queued, "hold", json!({}));
+    tokio::pin!(hold);
+
+    owner
+        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    let mut rival = Some(rival);
+    let mut running = None;
+    if rival_first {
+        running = rival.take().map(tokio::spawn);
+        blocked("the rival", &rival_waits).await;
+    }
+    tokio::select! {
+        early = &mut hold => panic!("the hold did not wait: {:?}", early.text().await),
+        () = blocked("the hold", hold_waits) => {}
+    }
+    if let Some(rival) = rival {
+        running = Some(tokio::spawn(rival));
+        blocked("the rival", &rival_waits).await;
+    }
+    owner.batch_execute("COMMIT").await.unwrap();
+    (hold.await, running.unwrap().await.unwrap())
+}
+
+/// A store with one connection, and the session it runs on.
+async fn one_session(db: &Database) -> (Store, i32) {
+    let one = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let pid = one
+        .shared(async |tx| Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0)))
+        .await
+        .unwrap();
+    (one, pid)
+}
+
+#[tokio::test]
+async fn holding_and_forgetting_the_same_queued_message_share_lock_order() {
+    for (name, forget_first) in [("edit_forget_first", true), ("edit_hold_first", false)] {
+        let (db, store, _magpie, core) = setup(name).await;
+        let conv = seed_app_conversation(&store, "alpha").await;
+        let seed = async |state, text: String| {
+            seed_turn_message(&store, "alpha", conv, state, "user", &text, json!({})).await
+        };
+        let (_, _, queued) = seed("queued", "I like green tea.".into()).await;
+        let (asking, _, _) = seed("running", format!("Forget msg:{queued}")).await;
+
+        let (one, pid) = one_session(&db).await;
+        let refs = [TargetRef::Message(queued.clone())];
+        let forget = async move {
+            forget::run(
+                &one,
+                None,
+                &AgentId::new("alpha"),
+                asking,
+                &refs,
+                Scope::Item,
+            )
+            .await
+        };
+        let (held, forgotten) = hold_beside(&db, &core, &queued, (pid, forget), forget_first).await;
+
+        assert_eq!(
+            forgotten
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+                .forgotten,
+            [format!("msg:{queued}")],
+            "{name}"
+        );
+        // A message that is already forgotten is no longer queued; that is the hold's own answer, not a failure.
+        let status = held.status();
+        let body = held.text().await.unwrap();
+        assert_eq!(
+            status,
+            if forget_first { 409 } else { 200 },
+            "{name}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn holding_a_queued_message_and_a_new_message_to_its_chat_both_go_through() {
+    const TEXT: &str = "Please also look at the lemon tree.";
+    for (name, message_first) in [("edit_message_first", true), ("edit_message_second", false)] {
+        let (db, store, _magpie, core) = setup(name).await;
+        let conv = seed_app_conversation(&store, "alpha").await;
+        let (_, _, queued) = seed_turn_message(
+            &store,
+            "alpha",
+            conv,
+            "queued",
+            "user",
+            "I like green tea.",
+            json!({}),
+        )
+        .await;
+
+        let (one, pid) = one_session(&db).await;
+        let request = IntakeRequest {
+            request_key: Uuid::new_v4().to_string(),
+            agent: "alpha".into(),
+            source: Source::Owner,
+            sender: "owner".into(),
+            text: TEXT.into(),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        };
+        let message = async move {
+            intake::receive(&one, &request, &IntakeConfig::default())
+                .await
+                .map(drop)
+                .map_err(|error| format!("{error:?}"))
+        };
+        let (held, received) =
+            hold_beside(&db, &core, &queued, (pid, message), message_first).await;
+
+        let status = held.status();
+        let body = held.text().await.unwrap();
+        assert_eq!((status.as_u16(), received), (200, Ok(())), "{name}: {body}");
+        let stored: i64 = store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                let sql = "SELECT count(*) FROM talk.turns JOIN talk.messages USING (turn_id)
+                    WHERE talk.turns.conversation_id = $1 AND state = 'queued' AND strpos(content, $2) > 0";
+                Ok(tx.query_one(sql, &[&conv, &TEXT]).await?.get(0))
+            })
+            .await
+            .unwrap();
+        assert_eq!(stored, 1, "{name}");
+    }
+}
+
+/// Waits until `n` backends of this database wait for a lock.
+async fn waiting(db: &tokio_postgres::Client, n: i64) {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            db.execute("SELECT pg_stat_clear_snapshot()", &[])
+                .await
+                .unwrap();
+            let waits: i64 = db
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waits >= n {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the backends must wait for a lock");
+}
+
+#[tokio::test]
+async fn removing_pasted_text_never_deadlocks_with_a_correction_and_captures_its_claims() {
+    let (db, store, _magpie, core) = setup("talk_queued_edit_pasted").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let (turn, _, uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:00 UTC]\n\nSee below",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "See below"}]}}),
+    )
+    .await;
+    let connect = async || {
+        let (client, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    let (owner, writer) = (connect().await, connect().await);
+    owner
+        .batch_execute(&format!(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                 scope, content, content_sha256, ts, native)
+             VALUES ('pasted', 'agent', 'alpha', '{conv}', '{conv}', '{turn}', 'user', 'outside',
+                 'agent', 'Dates', 'sha', now(), '{{\"pasted\": [{{\"text\": \"Dates\"}}]}}');
+             INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+                 VALUES ('album', '*', 'project', 'Album', '');
+             INSERT INTO memory.lines (agent_id, at, grade, text, who)
+                 SELECT '*', '2026-12-01', 'owner', 'Delivery ' || n, 'person:owner' FROM generate_series(1, 2) n;
+             INSERT INTO memory.line_sources (line_id, message_id, agent_id)
+                 SELECT line_id, message_id, '*' FROM memory.lines, talk.messages WHERE uid = 'pasted' ORDER BY line_id"
+        ))
+        .await
+        .unwrap();
+    let mut held: Vec<(Uuid, i64)> = Vec::new();
+    for (n, name) in ["Original", "Remix"].into_iter().enumerate() {
+        let row = owner
+            .query_one(
+                "SELECT memory.milestone_for((SELECT page_id FROM memory.pages WHERE slug = 'album'), $1, 'demo', 1, true),
+                     (SELECT line_id FROM memory.lines ORDER BY line_id OFFSET $2 LIMIT 1)",
+                &[&name, &(n as i64)],
+            )
+            .await
+            .unwrap();
+        held.push((row.get(0), row.get(1)));
+    }
+    let correct = "SELECT seq FROM memory.correct_milestone($1, NULL, '2026-12-23', NULL, $2, 'original', $3)";
+    owner
+        .query_one(correct, &[&held[0].0, &held[0].1, &"start"])
+        .await
+        .unwrap();
+    let work = Uuid::new_v4();
+    owner
+        .execute(
+            "SELECT memory.depend('task', $1, 'milestone', $2, NULL)",
+            &[&work, &held[0].0],
+        )
+        .await
+        .unwrap();
+
+    let hold: Value = post_edit(&core, "alpha", &uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    // The save reaches the first line's claim, and the correction the second line, before either gets the scope.
+    owner
+        .batch_execute("BEGIN; SELECT FROM memory.graph_scopes FOR UPDATE")
+        .await
+        .unwrap();
+    let body =
+        json!({"edit_id": hold["edit_id"], "parts": [{"type": "text", "text": "Never mind"}]});
+    let (saved, corrected, ()) = tokio::join!(
+        post_edit(&core, "alpha", &uid, "save", body),
+        async {
+            waiting(&owner, 1).await;
+            writer
+                .query_one(correct, &[&held[1].0, &held[1].1, &"moved"])
+                .await
+        },
+        async {
+            waiting(&owner, 2).await;
+            owner.batch_execute("COMMIT").await.unwrap();
+        }
+    );
+    assert_eq!(saved.status(), 200);
+    assert_eq!(
+        corrected.unwrap_err().code(),
+        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    let left: (i64, i64, i64) = owner
+        .query_one(
+            "SELECT (SELECT count(*) FROM talk.messages WHERE uid = 'pasted'), (SELECT count(*) FROM memory.claims),
+                 (SELECT count(*) FROM memory.impact_captures WHERE consumer_id = $1 AND settled_at IS NULL)",
+            &[&work],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .unwrap();
+    assert_eq!(left, (0, 0, 1));
+}
+
+/// Without that wait, changing or removing the part can deadlock with a forget or with `remember`.
+#[tokio::test]
+async fn only_an_edit_of_a_message_with_pasted_text_waits_for_a_forget() {
+    let (db, store, _magpie, core) = setup("talk_queued_edit_waits").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let text = json!({"type": "text", "text": "Never mind"});
+    let pasted = json!({"type": "pasted", "text": "New dates"});
+    for (name, had_part, parts) in [
+        ("plain", false, json!([text])),
+        ("removed", true, json!([text])),
+        ("replaced", true, json!([text, pasted])),
+    ] {
+        let (turn, _, uid) = seed_turn_message(
+            &store,
+            "alpha",
+            conv,
+            "queued",
+            "user",
+            "[LINA app 2026-12-21 10:00 UTC]\n\nSee below",
+            json!({"input": {"client": "web", "parts": [{"type": "text", "text": "See below"}]}}),
+        )
+        .await;
+        if had_part {
+            owner
+                .execute(
+                    "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role,
+                         speaker, scope, content, content_sha256, ts, native)
+                     VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'outside', 'agent', 'Dates', 'sha', now(),
+                         '{\"pasted\": [{\"text\": \"Dates\"}]}')",
+                    &[&name, &conv.to_string(), &turn],
+                )
+                .await
+                .unwrap();
+        }
+        let hold: Value = post_edit(&core, "alpha", &uid, "hold", json!({}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let body = json!({"edit_id": hold["edit_id"], "parts": parts});
+        // What a running forget holds.
+        owner
+            .batch_execute(
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+            )
+            .await
+            .unwrap();
+        let save = post_edit(&core, "alpha", &uid, "save", body);
+        let saved = if had_part {
+            let (saved, ()) = tokio::join!(save, async {
+                waiting(&owner, 1).await;
+                owner.batch_execute("COMMIT").await.unwrap();
+            });
+            saved
+        } else {
+            let saved = timeout(Duration::from_secs(10), save).await.expect(name);
+            owner.batch_execute("COMMIT").await.unwrap();
+            saved
+        };
+        assert_eq!(saved.status(), 200, "{name}");
+    }
+}
+
+/// Saving an edit can delete the pasted block of its message, and what goes takes the bond lock. A forget and a
+/// save can take that lock and the lock of events in opposite orders, so a save waits for a forget before it locks anything.
+#[tokio::test]
+async fn saving_an_edit_without_its_pasted_block_waits_for_a_forget() {
+    let (db, store, _magpie, core) = setup("talk_queued_edit_forget_order").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let (_, _, uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nRead this.",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Read this."}]}}),
+    )
+    .await;
+    let (forget, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    forget
+        .batch_execute(&format!(
+            "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native)
+                 SELECT uid || ':outside', source, agent_id, holder, session_id, conversation_id, turn_id, role, 'outside', scope, 'A pasted block.', 'sha', now(),
+                     '{{\"pasted\": [\"A pasted block.\"]}}'
+                 FROM talk.messages WHERE uid = '{uid}';
+             INSERT INTO memory.inner_notes (agent_id, holder, source_kind, source_timer_key, felt, plain_unsaid)
+                 VALUES ('alpha', 'owner', 'timer', 'night', 'calm', 'Unsaid');"
+        ))
+        .await
+        .unwrap();
+    let hold: Value = post_edit(&core, "alpha", &uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let body =
+        json!({"edit_id": hold["edit_id"], "parts": [{"type": "text", "text": "Never mind."}]});
+
+    // Stands for a forget that is still running: it holds its own lock and the bond.
+    forget
+        .batch_execute(
+            "BEGIN;
+             SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
+             SELECT pg_advisory_xact_lock(hashtextextended('alpha' || E'\\x1f' || 'owner', 179));",
+        )
+        .await
+        .unwrap();
+    let forgets = async {
+        timeout(Duration::from_secs(5), async {
+            let waits =
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+            while !forget
+                .query_one(waits, &[])
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the save did not wait for the forget");
+        forget
+            .batch_execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0)); COMMIT",
+            )
+            .await
+            .expect("a save and a forget deadlocked");
+    };
+    let (saved, ()) = tokio::join!(post_edit(&core, "alpha", &uid, "save", body), forgets);
+    assert_eq!(saved.status(), 200, "a save and a forget deadlocked");
+    let blocks: i64 = forget
+        .query_one(
+            "SELECT count(*) FROM talk.messages WHERE speaker = 'outside'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(blocks, 0);
 }

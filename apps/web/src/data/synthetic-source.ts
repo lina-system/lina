@@ -2,7 +2,7 @@ import { readScenarios, readScenario } from "../../../client/src/api/unbuilt";
 import { syntheticFeed } from "./synthetic-feed";
 import type { PersonalPost } from "../../../client/src/model/feed";
 import { NOTEBOOK } from "../fixtures/notebook";
-import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../../../client/src/api/client";
+import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type OutgoingBadge, type SeenRequest, type SeenResult, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../../../client/src/api/client";
 import type { Lookup, VersionSource } from "../../../client/src/data/desk-versions";
 import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
@@ -18,8 +18,8 @@ import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../../.
 import { SyntheticAccess } from "./synthetic-access";
 import { SyntheticVersions } from "./synthetic-desk-versions";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "./synthetic-views";
-import { layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
-import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
+import { LAYOUT_IDS, layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
+import { currentSettings, historyView, invalidDetail, modelsView, quotaView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 
 import { agentFinalOf, FINAL_LIMIT, newMessageId, type Automation, type AutomationAction } from "../../../client/src/api/client";
 
@@ -93,11 +93,25 @@ function noticePage(notices: readonly Notice[], id?: string): { notices: Notice[
   return cursor ? { notices: ordered.filter((n) => olderThan(n, cursor)).slice(0, NOTICE_PAGE), unread } : undefined;
 }
 
-function syntheticDnd(state: DndState): DndStatus {
-  const { until, daily_start, daily_end, zone, override_until_next_window } = state;
-  const enabled = until ? Date.parse(until) > Date.now() : Boolean(state.enabled);
-  return { enabled, active: enabled, daily_start: daily_start ?? undefined, daily_end: daily_end ?? undefined, zone: zone ?? undefined,
-    until: enabled && until || undefined, ends_at: enabled && until || undefined, override_until_next_window: override_until_next_window ?? undefined };
+type Usage = Routes["agentUsage"];
+type Windows = Usage["total"]["failed"];
+const windows = (today = 0, week = 0, month = 0): Windows => ({ today, week, month });
+/** With `usage=demo`: what two agents and no agent spent on each purpose. Every sum is added up from these rows, as the core does. */
+const SPENT: readonly (readonly [agent: number | null, purpose: Usage["purposes"][number]["purpose"], tokens: Windows, unmeasured?: Windows, failed?: Windows])[] = [
+  [0, "goal_turn", windows(21_400, 168_200, 512_400)], [1, "worker", windows(18_600, 97_300, 380_000), windows(0, 1, 3)],
+  [0, "turn", windows(16_900, 88_100, 301_700)], [1, "turn", windows(4_100, 27_500, 116_500), windows(), windows(1, 1, 2)],
+  [1, "subagent", windows(9_200, 61_400, 214_100)], [0, "judge", windows(1_100, 9_800, 50_000)],
+  [0, "summary", windows(2_300, 11_600, 38_200)], [0, "extraction", windows(800, 5_200, 19_400)],
+  [0, "index", windows(600, 3_900, 14_100)], [null, "probe", windows(0, 0, 0), windows(), windows(0, 1, 1)], [1, "sentence", windows(90, 410, 1_600)],
+];
+function usageOf(scene: Scene, at: number, spent: typeof SPENT): Usage {
+  const plus = (a: Windows, b: Windows = windows()) => windows(a.today + b.today, a.week + b.week, a.month + b.month);
+  const sum = (rows: typeof SPENT) => rows.reduce((all, [, , tokens, unmeasured, failed]) => ({ ...plus(all, tokens), unmeasured: plus(all.unmeasured, unmeasured), failed: plus(all.failed, failed) }), { ...windows(), unmeasured: windows(), failed: windows() });
+  return {
+    version: 1, at, zone: "UTC", refinersIncluded: true, total: sum(spent), noAgent: sum(spent.filter(([agent]) => agent === null)),
+    agents: spent.length ? scene.agents.agents.map(({ id }, index) => ({ agent: id, ...sum(spent.filter(([agent]) => agent === index)) })) : [],
+    purposes: [...new Set(spent.map(([, purpose]) => purpose))].map((purpose) => ({ purpose, ...sum(spent.filter((row) => row[1] === purpose)) })),
+  };
 }
 
 function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
@@ -109,16 +123,7 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "settings": return settingsView(scene.settings, sec);
     case "settingsHistory": return historyView(scene.settings, Number(id ?? SETTINGS_HISTORY.recent), sec);
     case "settingsModels": return modelsView(scene.settings, sec);
-    case "dnd": return syntheticDnd(currentSettings(scene.settings).dnd ?? {});
-    case "modelUses": {
-      const choices = currentSettings(scene.settings).model_uses;
-      return { version: 1, at: sec, writable: scene.settings.writable, uses: { goal: choices?.goal ?? null, subagent: choices?.subagent ?? {}, embedding: { model: scene.settings.models[0]?.id ?? "model-a" } } } satisfies Routes["modelUses"];
-    }
-    case "agentUsage": {
-      const counts = { today: 0, week: 0, month: 0 };
-      const total = { ...counts, failed: counts, unmeasured: counts };
-      return { version: 1, at: sec, zone: "UTC", refinersIncluded: false, agents: [], purposes: [], noAgent: total, total } satisfies Routes["agentUsage"];
-    }
+    case "quota": return quotaView(scene.settings, sec);
     case "connections": return { connections: [] };
     case "devices": return scene.devices;
     case "report": { const [report, version] = (id ?? "").split("@"), found = scene.reports[report]; return found ? reportOf(found, version ? Number(version) : undefined) : undefined; }
@@ -167,6 +172,7 @@ const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>
 const DESK_VERSIONS: Readonly<Record<string, readonly string[]>> = {
   "studio/notes/mix/take-1.txt": ["take 1\nvocal -2 dB\nbass flat\n", "take 1\nvocal -3 dB\nbass flat\n", DESK_TEXTS["studio/notes/mix/take-1.txt"][1]],
   "studio/notes/plan.md": ["# 녹음 계획\n\n- 드럼 먼저\n", DESK_TEXTS["studio/notes/plan.md"][1]],
+  "inbox/G1/changes.md": ["# 변경 목록\n\n- 검색 속도 개선\n", DESK_TEXTS["inbox/G1/changes.md"][1]],
 };
 
 const reportsOf = (scene: Scene) => syntheticReports(scene.now, scene.agents.agents.map((a) => a.id), { item: "k-101" });
@@ -337,6 +343,7 @@ export class SyntheticSource implements Source {
   private readonly todoCards: boolean;
   private readonly cardsDemo: boolean;
   private readonly chatsDemo: boolean;
+  private readonly usageDemo: boolean;
   private readonly attachedDemo: boolean;
   private readonly layoutDemo: boolean;
   private readonly longDemo: boolean;
@@ -352,13 +359,14 @@ export class SyntheticSource implements Source {
   core: string;
   reads = 0;
   readonly push: SyntheticPush;
+  readonly outgoing: { now: number; readonly seen: SeenRequest[] } = { now: 0, seen: [] };
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean; core?: string } = {}) {
-    this.core = options.core ?? SYNTHETIC_CORE_VERSION;
+  constructor(options: { device?: "owner" | "other"; twoApprovals?: boolean; seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; usage?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean; core?: string } = {}) {
+    this.core = options.core ?? SYNTHETIC_CORE_VERSION; this.device = options.device ?? "owner";
     if (options.deskVersions) this.deskVersions = this.versionDemo = new SyntheticVersions(DESK_VERSIONS, nowSeconds);
-    this.reportsDemo = options.reports ?? false; this.todoCards = Boolean(options.todoList || options.preparedTodos); this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
+    this.reportsDemo = options.reports ?? false; this.todoCards = Boolean(options.todoList || options.preparedTodos); this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.usageDemo = options.usage ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
     this.longDemo = options.long ?? false;
     this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; const script = options.talk ?? null; this.talkLoses = script === "lost" || script === "arrived" ? script : null; this.talkRefusal = this.talkLoses ? null : script as TalkRefusal | null;
@@ -371,9 +379,13 @@ export class SyntheticSource implements Source {
     });
     const reported = this.reportsDemo ? reportsScene(scene) : scene;
     this.scene = this.cardsDemo ? cardsScene(reported) : reported;
+    const delivered = this.versionDemo && this.scene.rows.find((row) => row.id === "k-101");
+    if (delivered?.kind === "task") delivered.task.runs[0].artifacts = ["changes.md"];
     this.feed = syntheticFeed(this.scene, options.newPosts);
     const lead = this.scene.agents.agents[0]?.id;
     if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
+    // The newest waiting approval is docked, so a second one waits inside the thread.
+    if (options.twoApprovals) for (const row of this.scene.rows) if (row.id === LAYOUT_IDS.approved && row.kind === "todo") { Object.assign(row, { state: "waiting", on_person: true }); Object.assign(row.todo, { answer: null, answered_by: null }); }
   }
 
   async reportImage(id: string, position: number, shownVersion: number): Promise<ReportImage> {
@@ -383,6 +395,7 @@ export class SyntheticSource implements Source {
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
   }
 
+  callDecision: Source["callDecision"] = async (id) => ({ kind: "data", at: 0, data: { id, agent: "ag-1", conversation_id: null, kind: "allowed", what: "", choice: "", evidence: {}, label: "읽기만 하는 명령", standing: false, at: 0, spent_by: null } });
   async goalSources(goal: string, _instruction?: string): Promise<ReadResult<GoalSources>> {
     return { kind: "data", data: { goal, sources: [] }, at: nowSeconds() };
   }
@@ -394,7 +407,7 @@ export class SyntheticSource implements Source {
       if (repo !== "inbox" || row.kind !== "task" || !row.goal_id) continue;
       for (const run of row.task.runs) {
         if (run.artifacts.some((name) => `${row.goal_id}/${name}` === path)) {
-          artifacts.push({ repo, path, goal: row.goal_id, task: row.id, run: run.run, kind: "final", commit: `saved-${run.run}` });
+          artifacts.push({ repo, path, goal: row.goal_id, task: row.id, run: run.run, kind: "final", commit: this.versionDemo?.first(repo, path)?.commit ?? `saved-${run.run}` });
         }
       }
     }
@@ -421,12 +434,16 @@ export class SyntheticSource implements Source {
     return { kind: "data", at, data: { hits } };
   }
 
-  async deskFile(repo: string, path: string): Promise<DeskFile> {
+  async deskFile(repo: string, path: string, commit?: string): Promise<DeskFile> {
     if (this.tokenRefused) return { ok: false, status: 401 };
     const key = `${repo}/${path}`;
     if (key === "studio/media/session.wav" || VIEW_FILES.has(key)) return { ok: true, kind: "large", size: 734003200, url: null };
     const found = DESK_TEXTS[key];
     if (!found) return { ok: false, status: 404 };
+    if (commit !== undefined) {
+      const read = await this.versionDemo?.download({ repo, path }, commit);
+      return read?.ok ? { ok: true, kind: "bytes", size: read.blob.size, blob: new Blob([read.blob], { type: found[0] }) } : { ok: false, status: 404 };
+    }
     const head = this.versionDemo?.head(repo, path), blob = new Blob([head?.text ?? found[1]], { type: found[0] });
     return { ok: true, kind: "bytes", size: blob.size, blob, ...(head ? { etag: head.commit } : {}) };
   }
@@ -487,7 +504,7 @@ export class SyntheticSource implements Source {
   async runFile(run: string, name: string): Promise<DeskFile> {
     if (this.tokenRefused) return { ok: false, status: 401 };
     const known = this.scene.rows.find((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
-    if (known?.goal_id && DESK_TEXTS[`inbox/${known.goal_id}/${name}`]) return this.deskFile("inbox", `${known.goal_id}/${name}`);
+    if (known?.goal_id && DESK_TEXTS[`inbox/${known.goal_id}/${name}`]) return this.deskFile("inbox", `${known.goal_id}/${name}`, this.versionDemo?.first("inbox", `${known.goal_id}/${name}`)?.commit);
     return known ? runFixture(name, syntheticPdf) : { ok: false, status: 404 };
   }
 
@@ -520,11 +537,26 @@ export class SyntheticSource implements Source {
   reportImagesChangedElsewhere = (id: string) => this.touchReport(id, (r) => { r.imageRevision = (r.imageRevision ?? 0) + 1; });
   reportEditedElsewhere = (id: string) => this.touchReport(id, (r) => editedReport(r, Math.floor(nowSeconds())));
 
+  /** What the core knows of the device that asks: one of the person's own, another one, or one it could not find out (lina#1770). */
+  private device: "owner" | "other" | "unknown";
+  /** The rights of this device change: the core sends it a resync and no event (docs/core/events.md). */
+  deviceBecomes(device: "owner" | "other" | "unknown"): void { this.device = device; versions.set(this.scene, (versions.get(this.scene) ?? 0) + 1); this.resyncStreams(); }
+  private refusal(row: TodoItem): "not_owner_device" | "device_unknown" | null { return !row.todo.approval || this.device === "owner" ? null : this.device === "other" ? "not_owner_device" : "device_unknown"; }
+  private judgeCards(): void {
+    for (const row of this.scene.rows) {
+      if (row.kind !== "todo") continue;
+      const { todo } = row, open = !closedItem(row) || todo.went_ahead, reason = !open ? "not_open" : todo.approval && !todo.options.length ? "no_answer" : this.refusal(row);
+      const again = row.state === "done" && todo.answered_by === "person" ? this.refusal(row) : "not_reopenable";
+      Object.assign(todo, { accepts: { options: reason ? [] : [...todo.options], reason }, reopen: { allowed: again === null, reason: again } });
+    }
+  }
+
   async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
     const at = nowSeconds();
     this.reads += 1;
     if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
-    const body = name === "status" ? { version: 1, at, core_version: this.core, engines: { running: 0, waiting: 0 }, checks: [] } satisfies Routes["status"] : bodyOf(this.scene, name, id);
+    if (name === "items" || name === "item") this.judgeCards();
+    const body = name === "status" ? { version: 1, at, core_version: this.core, engines: { running: 0, waiting: 0 }, checks: [] } satisfies Routes["status"] : name === "agentUsage" ? usageOf(this.scene, Math.floor(at), this.usageDemo ? SPENT : []) : bodyOf(this.scene, name, id);
     if (body === undefined) return { kind: "missing", at };
     const key = `${name}:${id ?? (name === "status" ? this.core : "")}`, version = versions.get(this.scene) ?? 0;
     if (name === "settings") this.settingsRead = revisionOf(this.scene.settings).id;
@@ -536,6 +568,7 @@ export class SyntheticSource implements Source {
   async answer(id: string, body: Answer): Promise<WriteResult<Items>> {
     const row = this.scene.rows.find((each) => each.id === id);
     if (!row || row.kind !== "todo") return fail(404, `no wait ${id}`);
+    if (this.refusal(row)) return fail(403, "only an owner device answers this card", "not_owner_device");
     // A question that went ahead on its recommendation can still be answered: another option corrects it (lina#709).
     if (!row.on_person && !row.todo.went_ahead) return fail(409, `${id} is not waiting on the person`);
     if (["option", "text", "rest"].filter((k) => k in body).length !== 1) return fail(400, "answer takes exactly one of option, text and rest");
@@ -582,7 +615,7 @@ export class SyntheticSource implements Source {
     const id = `T${Math.max(0, ...this.scene.rows.flatMap((r) => (/^T\d+$/.test(r.id) ? [Number(r.id.slice(1))] : []))) + 1}`;
     const row: TodoItem = {
       id, kind: "todo", title: text, state: "waiting", detail: [], since: Math.floor(nowSeconds()), line: "", agent: keeper, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: body.due ?? null,
-      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null },
+      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null, accepts: { options: [], reason: null }, reopen: { allowed: false, reason: "not_reopenable" } },
     };
     this.scene.rows.push(row); this.changed(work("created", id));
     return okData(row);
@@ -713,6 +746,7 @@ export class SyntheticSource implements Source {
   async reopen(id: string): Promise<WriteResult<Item>> {
     const row = this.scene.rows.find((e) => e.id === id);
     if (!row || row.kind !== "todo") return fail(404, "no to-do has this id");
+    if (this.refusal(row)) return fail(403, "only an owner device reopens this card", "not_owner_device");
     if (row.state !== "done" || row.todo.answered_by !== "person") return fail(409, "the to-do is open, or an answer or the core ended it");
     Object.assign(row, { state: "waiting", on_person: true, since: Math.floor(nowSeconds()) });
     Object.assign(row.todo, { answer: null, answered_by: null });
@@ -788,6 +822,8 @@ export class SyntheticSource implements Source {
     const notice = this.scene.notices.find((e) => e.id === id);
     if (notice && notice.sentence !== sentence) { notice.sentence = sentence; this.changed(work("notice", id)); }
   }
+  /** The core's dispatcher sent notifications, which leaves `now` open items to count; no list changes with it. */
+  outgoingDispatched(now: number): void { this.outgoing.now = now; this.changed({ source: "outgoing", kind: "dispatched", id: "batch" }); }
   noticeArrives(notice: Omit<Notice, "read">): void { this.scene.notices.unshift({ ...notice, read: false }); this.changed(work("notice", notice.id)); }
 
   stopAgentTalk(agent: string, message?: string): Promise<WriteResult<null>> {
@@ -955,6 +991,8 @@ export class SyntheticSource implements Source {
     return okData({ ok: true, id: ([...this.push.subscriptions.keys()].indexOf(body.endpoint) + 1).toString(16).padStart(32, "0"), created });
   }
   removePushSubscription = async (body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> => ({ ok: true, data: { ok: true, removed: (this.push.removes += 1, this.push.subscriptions.delete(body.endpoint)) } });
+  async outgoingBadge(): Promise<ReadResult<OutgoingBadge>> { return { kind: "data", data: { count: this.outgoing.now }, at: nowSeconds() }; }
+  async markOutgoingSeen(body: SeenRequest): Promise<WriteResult<SeenResult>> { this.outgoing.seen.push(body); return okData({ ok: true, dropped: 0 }); }
 
   private oauthFlow?: OAuth["OAuthStatus"];
   async oauthStatus(id: string): Promise<ReadResult<OAuth["OAuthStatus"]>> {
@@ -1096,11 +1134,6 @@ export class SyntheticSource implements Source {
     return { ok: true, data: card };
   }
 
-  async putDnd(state: DndState): Promise<WriteResult<DndStatus>> {
-    const saved = this.settingsPatchedElsewhere({ dnd: { enabled: false, until: null, daily_start: null, daily_end: null, zone: null, override_until_next_window: null, ...state } });
-    return saved.ok ? { ok: true, data: syntheticDnd(state) } : fail(422, saved.detail);
-  }
-  patchModelUses(patch: ModelUsesPatch, revision: string) { return this.patchSettings({ model_uses: patch }, revision); }
   async patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
     if (this.settingsRead !== null && this.settingsRead !== revision) return NOT_THE_READ;
     return this.writeSettings("patch", () => mergePatch(currentSettings(this.scene.settings), patch), { kind: "app", principal: SETTINGS_WRITER.principal, device: SETTINGS_WRITER.device });

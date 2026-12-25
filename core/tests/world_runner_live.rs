@@ -47,8 +47,8 @@ const SESSION_AND_WORK_TABLES: &[&str] = &[
 struct StaticProvider(context::Snapshot);
 
 impl context::Provider for StaticProvider {
-    fn snapshot(&self, _agent: &str) -> context::Snapshot {
-        self.0.clone()
+    fn snapshot<'a>(&'a self, _agent: &'a AgentId) -> context::SnapshotFuture<'a> {
+        Box::pin(async { Ok(self.0.clone()) })
     }
 }
 
@@ -121,6 +121,7 @@ async fn real_model_world_runner_pair_group_day_and_speech_boundaries() {
             cheap: model.clone(),
             strong: model.clone(),
         },
+        app_store.clone(),
     ));
     let runner = WorldRunner::new(owner_store.clone(), app_store.clone(), client);
 

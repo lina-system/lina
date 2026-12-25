@@ -31,6 +31,8 @@ use crate::runtimes::{self, Runtimes};
 use crate::slot::{self, ContainerConfig, SlotContainer, SlotError, SlotMount, SlotSpec};
 use crate::{PAUSE, seal};
 
+#[cfg(any(target_os = "macos", test))]
+mod loopback;
 #[cfg(target_os = "linux")]
 mod network;
 
@@ -339,9 +341,57 @@ async fn observe(
     (reading, failure)
 }
 
+/// Opens `tasks/<task>/work` step by step. What holds the task folder is the node's and may be a link of the operator;
+/// a link in the place of the task folder or of `work` may be a run's, and is not followed.
 fn work_dir(work: &Path) -> Result<OwnedFd, &'static str> {
-    open(work, READ_FLAGS | OFlags::DIRECTORY, Mode::empty())
+    let folders = || {
+        let task = work.parent()?;
+        Some((task.parent()?, task.file_name()?, work.file_name()?))
+    };
+    let (tasks, task, name) = folders().ok_or("the work folder has no task folder")?;
+    let kept = READ_FLAGS.difference(OFlags::NOFOLLOW) | OFlags::DIRECTORY;
+    open(tasks, kept, Mode::empty())
+        .and_then(|tasks| openat(&tasks, task, READ_FLAGS | OFlags::DIRECTORY, Mode::empty()))
+        .and_then(|task| openat(&task, name, READ_FLAGS | OFlags::DIRECTORY, Mode::empty()))
         .map_err(|_| "the work folder could not be opened")
+}
+
+/// Why a check on this machine would not get its private network, tried the way a check does it.
+#[cfg(target_os = "linux")]
+pub async fn network_ready() -> Result<(), String> {
+    let Err(reason) = network::ready().await else {
+        return Ok(());
+    };
+    let restricted = fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        .is_ok_and(|on| on.trim() == "1");
+    match std::env::current_exe() {
+        Ok(exe) if restricted => Err(with_advice(reason, &exe)),
+        _ => Err(reason),
+    }
+}
+
+/// Adds what to do when AppArmor refused the step because of the path in `exe`. No path explains another step.
+#[cfg(target_os = "linux")]
+fn with_advice(reason: String, exe: &Path) -> String {
+    const INSTALLED: &str = "/usr/local/bin/lina-node";
+    let exe = exe.to_string_lossy();
+    if !reason.contains(network::LO_UP) || exe == INSTALLED {
+        return reason;
+    }
+    // The kernel marks a program whose file was replaced or removed while it runs.
+    if let Some(path) = exe.strip_suffix(" (deleted)") {
+        return format!("{reason}. {path} was replaced while this node ran: restart the node");
+    }
+    format!(
+        "{reason}. This node runs from {exe}, and its AppArmor profile covers only {INSTALLED}: \
+         install it there with install-node.sh"
+    )
+}
+
+/// macOS checks get no private network.
+#[cfg(target_os = "macos")]
+pub async fn network_ready() -> Result<(), String> {
+    Ok(())
 }
 
 /// A temp folder only one command check can use, removed when the check ends.
@@ -511,15 +561,15 @@ fn deny(filter: &[libc::sock_filter]) -> std::io::Result<()> {
 }
 
 /// The command writes only its work and temp folders, reads nothing else in the node folder or home but the files of
-/// `runtimes`, and has no network.
-#[cfg(target_os = "macos")]
-fn sealed_command(
-    binary: &Path,
+/// `runtimes`, and has no network but TCP on the leased loopback `ports`.
+#[cfg(any(target_os = "macos", test))]
+fn profile(
     work: &Path,
     temp: &Path,
     kept: &[PathBuf],
     runtimes: &[PathBuf],
-) -> Result<Command, &'static str> {
+    ports: &[u16],
+) -> Result<String, &'static str> {
     let quoted = |p: &Path| {
         let p = p.to_str().ok_or("a folder name is not UTF-8")?;
         Ok::<_, &'static str>(format!(
@@ -548,9 +598,38 @@ fn sealed_command(
             quoted(files)?
         ));
     }
+    // `localhost` is every address of this machine, so the port is all that keeps the host's listeners out. The lease
+    // covers TCP only.
+    for port in ports {
+        profile.push_str(&format!(
+            "(allow network-bind (local tcp \"localhost:{port}\"))\n\
+             (allow network-inbound (local tcp \"localhost:{port}\"))\n\
+             (allow network-outbound (remote tcp \"localhost:{port}\"))\n"
+        ));
+    }
+    Ok(profile)
+}
+
+#[cfg(target_os = "macos")]
+fn sealed_command(
+    work: &Path,
+    binary: &Path,
+    profile: String,
+    loopback: &loopback::Loopback,
+) -> Command {
+    use std::os::unix::ffi::OsStrExt as _;
+
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    cmd.arg("-p").arg(profile).arg(binary);
-    Ok(cmd)
+    cmd.arg("-p").arg(profile);
+    // macOS drops DYLD_ variables when it starts a system program such as sandbox-exec, so `env` sets them after it.
+    // `env` would read a program path that holds `=` as one more variable: that program starts without the library.
+    if !binary.as_os_str().as_bytes().contains(&b'=')
+        && !loopback::starts_system_program(work, binary)
+    {
+        cmd.arg("/usr/bin/env").arg(loopback.library());
+    }
+    cmd.arg(binary);
+    cmd
 }
 
 async fn command(
@@ -810,13 +889,16 @@ async fn host_command(
         )
     };
     let temp = Temp::new()?;
+    #[cfg(target_os = "macos")]
+    let loopback = loopback::Loopback::new()?;
     let spawn = |mut cmd: Command| {
         let dir = dir.try_clone()?;
         // SAFETY: fchdir is async-signal-safe. Pin the same directory across both attempts.
         unsafe { cmd.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into)) };
-        cmd.args(args)
-            .env_clear()
-            .env("PATH", &search)
+        cmd.args(args).env_clear();
+        #[cfg(target_os = "macos")]
+        cmd.env("LINA_LOOPBACK_PORTS", loopback.list());
+        cmd.env("PATH", &search)
             .env("TMPDIR", &temp.0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -848,9 +930,9 @@ async fn host_command(
     #[cfg(target_os = "macos")]
     let child = {
         let _ = failure;
-        spawn(sealed_command(
-            &binary, &writable, &temp.0, kept, &readable,
-        )?)
+        readable.push(loopback.folder().to_owned());
+        let profile = profile(&writable, &temp.0, kept, &readable, &loopback.ports())?;
+        spawn(sealed_command(&writable, &binary, profile, &loopback))
     };
     let mut child = child.map_err(|_| "the command could not start")?;
     let group = Group::of(&child);
@@ -924,4 +1006,4 @@ fn file(work: &Path, path: &Path) -> Result<Option<Vec<u8>>, &'static str> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

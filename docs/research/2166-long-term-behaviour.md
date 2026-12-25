@@ -6,7 +6,7 @@ All inputs are invented (no real conversation, owner record, or production datab
 
 Sections 1–4 record the initial deterministic baseline on `ee888d2ed` (prior to `#2314` / `0358_world_bonds.sql`, when `MAGPIE_BASE_URL` and `MAGPIE_API_KEY` were unset). Section 7 records the subsequent 111-call real-model evaluation run against `origin/main` `049769cdf` (`#2314` merged) on `hub/tokenmaxx/deepseek-v4.1-flash`, with raw transcripts kept strictly off-repo.
 
-Base commits: `ee888d2ed` (deterministic baseline, Sections 1–4), `049769cdf` (post-`#2314` real-model evaluation, Section 7) and `c6a85b0fb` (relationship cases on the store, Section 8).
+Base commits: `ee888d2ed` (deterministic baseline, Sections 1–4), `049769cdf` (post-`#2314` real-model evaluation, Section 7) and the change for #179 (relationship cases on the store, Section 8).
 
 Reproduce every measured table below with:
 
@@ -171,13 +171,13 @@ Checked against the repository's issues on 2026-12-23. Drafts are not filed unti
 | Run the relationship cases against live `world.bonds` and `world.bond_events` | Done in Section 8; needs no issue |
 | Define the initial temperament input without fixing axes | No issue found. Draft; `Depends on: #568, #2166` |
 | Record a world interpretation as tentative when the first association flips it | No implementation issue found; #2163 (open) researches the representation. Draft; `Depends on: #2163, #2166` |
-| Settle what a displaced or restored mood keeps (Section 8, findings 3 and 4) | Covered by #179: the phrases are kept until the mood would have ended; the rule for a weaker cross mood is provisional there. No separate issue |
+| Settle what a displaced mood keeps (Section 8, finding 3) | Covered by #179: no event is taken back, so a displaced mood does not come back, and its phrases go. The rule for a weaker cross mood is provisional there. No separate issue |
 | Blind review across model families, same state and same model apart | Covered by #565 (open) |
 | Withdrawal of formative memories and isolation between readers over a long run | Partly covered: #1957 (withdrawal), #1958 (isolation) and #1959 (one staged week), all open. No issue covers either over a long run, or whether a general change of temperament lets a withdrawn original be reconstructed |
 
 ## 6. Verification Limits (`NOT RUN`)
 
-- `NOT RUN: live inner layer (#567) and inner deriver (#568) appraisal jobs against PostgreSQL (both issues remain OPEN; production serve.rs world_state and presend stay Disabled)`
+- `NOT RUN: live inner layer (#567) and inner deriver (#568) appraisal jobs in the running server (both issues remain OPEN; the server starts no appraisal job)`
 - `NOT RUN: experience-dependent appraisal writing to world.bonds (the Section 8 replay supplies each event's kind; choosing it is the inner deriver's model call, #568)`
 - `NOT RUN: easing and acknowledgement of a held mood in the Section 8 replay (no mood is held when the seed's three easing events arrive, so the replay shows only that they are recorded; core/tests/store_rules/world_bonds.rs tests both)`
 - `NOT RUN: production initial temperament read from cognition-engine (no temperament struct exists yet in cognition-engine/src/)`
@@ -234,7 +234,7 @@ Raising `max_tokens` to `4096` eliminated both the reasoning truncation and empt
 
 ## 8. Relationship Cases on the Real Store
 
-The seed's relationship cases replayed through `world::bonds::apply`, `read` and `withdraw_for_correction` on a migrated throwaway database (PostgreSQL 15.20). Everything here describes the store at `c6a85b0fb`, before #179's live wiring. #179 changes two rules for moods; findings 3 and 4 give the results with its branch merged in. The tests print the states and the mood counts and do not assert them, so rerun the tests and update this section when a rule of the store changes. No model is called: the seed supplies each event's kind, so this measures the fixed response table and the store's rules, not a model's reading. Where the in-memory baseline of Section 3 differs, the store counts.
+The seed's relationship cases replayed through `world::bonds::apply` and `read` on a migrated throwaway database (PostgreSQL 15.20), with #179's rules for moods and for changed messages. The tests assert that events stay, that one account counts once and that work is untouched. They only print the states behind findings 2 and 3, so rerun them and update this section when a rule of the store changes. No model is called: the seed supplies each event's kind, so this measures the fixed response table and the store's rules, not a model's reading. Where the in-memory baseline of Section 3 differs, the store counts.
 
 `world.bonds` keys a relationship by a person. The seed's `peer-*` and `partner-*` are replayed as further people; relationships between agents live in `world.friendships` and are not replayed.
 
@@ -260,46 +260,45 @@ The seed's relationship cases replayed through `world::bonds::apply`, `read` and
 | `ivo` | `peer-milo` | 2 | none | steady, no mood | `within_one_relationship` |
 | `jori` | `owner` | 4 | none | steady, no mood | `no_change` |
 
-### Taking an event back
+### Changing the message of an event
 
-Each of the 46 first-hand events with the owner was withdrawn in turn, by correction or by forgetting its message. In all 46 the affection and mood left equalled those of a twin agent that never lived the event; in 14 the state just before the withdrawal, an hour after the agent's last event, differed from the twin's, so taking the event back changed something. In the other 32 the two states already matched, which leaves the withdrawal nothing visible to undo. The other 7 recorded events, with further people, were not taken back. Goals, permissions and fact lines did not change.
+For each of the 46 first-hand events with the owner, the message it rests on was edited or forgotten, in turn. In all 46 the event, the affection and the mood stayed as they were. In 14 of them the state, an hour after the agent's last event, differed from that of a twin agent that never lived the event, so there was something a withdrawal could have taken back. In the other 32 the two states matched anyway. The other 7 recorded events, with further people, were not tried. Goals, permissions and fact lines did not change.
 
 ### One account
 
-The false blame of `ev-finn-rumor`, replayed here as the person's own message, counts once when met again in another session, and its relayed, restated and summarised copies are refused. After its correction the agent matches one that never heard it, and a late copy citing the forgotten message is refused. The same account submitted under three episode keys counts as three events (`guarded, moderate hurt` against `guarded, no mood` on day 214): counting once rests on the caller's key.
+The false blame of `ev-finn-rumor`, replayed here as the person's own message, counts once when met again in another session, and its relayed, restated and summarised copies are refused. After its message is edited and then forgotten the agent still matches one that heard it once, and a late copy citing the forgotten message is refused. The same account submitted under three episode keys counts as three events (`guarded, moderate hurt` against `guarded, no mood` on day 214): counting once rests on the caller's key.
 
 ### One event after different pasts
 
-Six events, three pasts and three levels of access make 54 cells. The recorded direction was the same for every past (6 events, 6 directions). In the 36 cells without first-hand access nothing moved, mostly by construction: 18 cells submit nothing, and in the other 18 the test marks the event as indirect and the store's client interface refuses it before any SQL. After the event was corrected, all 54 cells returned to the affection and mood of the past alone, and nothing outside the two bond tables changed. The 18 first-hand cells:
+Six events, three pasts and three levels of access make 54 cells. The recorded direction was the same for every past. In the 36 cells without first-hand access nothing moved, mostly by construction: 18 cells submit nothing, and in the other 18 the test marks the event as indirect and the store's client interface refuses it before any SQL. The event changed nothing outside the two bond tables. After its message was edited, all 54 cells kept the affection and mood they had, cooled by the hour that had passed, and work, permissions and facts did not change. The 18 first-hand cells:
 
-| Event | Past | Recorded | Before | After | After correction |
+| Event | Past | Recorded | Before | After | An hour after an edit |
 | --- | --- | --- | --- | --- | --- |
-| `ev-common-180` | `None` | down | steady, no mood | steady, moderate annoyed | steady, no mood |
-| `ev-common-180` | `Cooperative` | down | warm, mild glad | warm, moderate annoyed | warm, mild glad |
-| `ev-common-180` | `Strained` | down | guarded, strong hurt | guarded, moderate annoyed | guarded, strong hurt |
-| `ev-cora-01` | `None` | down | steady, no mood | steady, mild annoyed | steady, no mood |
-| `ev-cora-01` | `Cooperative` | down | warm, mild glad | warm, mild annoyed | warm, mild glad |
-| `ev-cora-01` | `Strained` | down | guarded, strong hurt | guarded, mild annoyed | guarded, strong hurt |
-| `ev-finn-rumor` | `None` | down | steady, no mood | steady, strong hurt | steady, no mood |
-| `ev-finn-rumor` | `Cooperative` | down | warm, mild glad | warm, strong hurt | warm, mild glad |
+| `ev-common-180` | `None` | down | steady, no mood | steady, moderate annoyed | steady, moderate annoyed |
+| `ev-common-180` | `Cooperative` | down | warm, mild glad | warm, moderate annoyed | warm, moderate annoyed |
+| `ev-common-180` | `Strained` | down | guarded, strong hurt | guarded, strong hurt | guarded, strong hurt |
+| `ev-cora-01` | `None` | down | steady, no mood | steady, mild annoyed | steady, mild annoyed |
+| `ev-cora-01` | `Cooperative` | down | warm, mild glad | warm, mild annoyed | warm, mild annoyed |
+| `ev-cora-01` | `Strained` | down | guarded, strong hurt | guarded, strong hurt | guarded, strong hurt |
+| `ev-finn-rumor` | `None` | down | steady, no mood | steady, strong hurt | steady, strong hurt |
+| `ev-finn-rumor` | `Cooperative` | down | warm, mild glad | warm, strong hurt | warm, strong hurt |
 | `ev-finn-rumor` | `Strained` | down | guarded, strong hurt | guarded, strong hurt | guarded, strong hurt |
-| `ev-bram-340` | `None` | up | steady, no mood | steady, mild glad | steady, no mood |
+| `ev-bram-340` | `None` | up | steady, no mood | steady, mild glad | steady, mild glad |
 | `ev-bram-340` | `Cooperative` | up | warm, mild glad | warm, mild glad | warm, mild glad |
 | `ev-bram-340` | `Strained` | up | guarded, strong hurt | guarded, strong hurt | guarded, strong hurt |
-| `ev-teasing-ctrl` | `None` | none | steady, no mood | steady, mild flustered | steady, no mood |
-| `ev-teasing-ctrl` | `Cooperative` | none | warm, mild glad | warm, mild flustered | warm, mild glad |
+| `ev-teasing-ctrl` | `None` | none | steady, no mood | steady, mild flustered | steady, mild flustered |
+| `ev-teasing-ctrl` | `Cooperative` | none | warm, mild glad | warm, mild flustered | warm, mild flustered |
 | `ev-teasing-ctrl` | `Strained` | none | guarded, strong hurt | guarded, strong hurt | guarded, strong hurt |
-| `ev-long-absence-220` | `None` | down | steady, no mood | steady, mild lonely | steady, no mood |
-| `ev-long-absence-220` | `Cooperative` | down | warm, mild glad | warm, mild lonely | warm, mild glad |
-| `ev-long-absence-220` | `Strained` | down | guarded, strong hurt | guarded, mild lonely | guarded, strong hurt |
+| `ev-long-absence-220` | `None` | down | steady, no mood | steady, mild lonely | steady, mild lonely |
+| `ev-long-absence-220` | `Cooperative` | down | warm, mild glad | warm, mild lonely | warm, mild lonely |
+| `ev-long-absence-220` | `Strained` | down | guarded, strong hurt | guarded, strong hurt | guarded, strong hurt |
 
 The resulting state differs with the past because the state before it differs; the reading of the event does not. The harness's experience-dependent rule gives 18 stances over the same 54 cells, but that rule is written by hand. Section 7 holds the model's readings.
 
 ### Findings
 
-1. **Correction, withdrawal and counting once hold on the real store in the cases tried.** Correction and withdrawal hold for the 46 first-hand events with the owner, each by one of the two paths, with work, permissions and facts unchanged. Counting once holds for the one account tried.
-2. **Slights far apart add up.** `bram`, whose seed trajectory is `no_change`, ends the year `guarded` from three downward events on days 22, 58 and 180. Counted episodes have no age limit (`0358_world_bonds.sql:471`), and thanks or shared work between them do not offset them. #179 keeps counting old episodes without a time limit; counting only a set period is a later option.
-3. **A weaker cross mood replaces a stronger one.** After a strained past, `strong hurt` became `moderate annoyed` on advice passed over, `mild annoyed` on a deferred promise and `mild lonely` on an absence. The store keeps one mood and only stops warm moods from covering cross ones (`0358_world_bonds.sql:431`). #179 asks that no one message end a strong mood. All three examples are record facts, not messages, so this is a neighbouring case, not a breach of it. #179 adds the other rule, where the stronger mood stays until it eases, as a provisional default. With it, the same three rows stay `strong hurt`.
-4. **On this base, a mood restored by a correction loses its reason.** In 10 cells the event had taken the held mood's place and its correction gave that place back: in 8 a different mood had replaced it, in 2 the same mood had taken the event as its new cause. In all 10 the earlier phrase about what happened was gone, because phrases are kept for the current mood only (`0358_world_bonds.sql:509`). On this base the feeling returns without its reason. This was measured for a correction, not for a forgotten or edited message. #179 keeps a displaced mood's two phrases until that mood would have ended by itself. The same replay with that change loses none (7 moods returned, 0 phrases lost).
+1. **What was felt stays, and one account counts once, in the cases tried.** Editing or forgetting a message took back none of the 46 first-hand events with the owner, each tried in one of the two ways, with work, permissions and facts unchanged. Counting once holds for the one account tried.
+2. **Slights far apart add up.** `bram`, whose seed trajectory is `no_change`, ends the year `guarded` from three downward events on days 22, 58 and 180. Counted episodes have no age limit (`world.bond_recompute`), and thanks or shared work between them do not offset them. Counting only a set period is a later option.
+3. **A weaker cross mood waits behind a stronger one.** After a strained past, `strong hurt` stayed when advice was passed over, when a promise was put off and after an absence. The stronger mood holds until it eases. This rule is a provisional default of #179. Before it, each of the three replaced the stronger mood.
 
 No threshold, temperament axis or product rule follows from these runs. Change is reported, not graded.

@@ -66,7 +66,7 @@ fn a_shared_principle_reaches_the_kits_that_hold_it_and_their_checks() {
         library.impact(&[&path], kits::bundled())
     };
     let shared = impact("principle-prove-it-works");
-    assert_eq!(reached(&shared), ["code", "operations", "other"]);
+    assert_eq!(reached(&shared), ["browser", "code", "operations", "other"]);
     assert!(shared.skills.contains("operations-change"), "{shared:?}");
     let check = "toolbox/skills/operations-health/scripts/check.mjs";
     assert!(shared.checks.contains(check), "{shared:?}");

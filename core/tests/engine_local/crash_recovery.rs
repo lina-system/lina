@@ -1,6 +1,7 @@
 //! Crash recovery for unfinished mutating tool calls (lina#653).
 
 use std::fs;
+use std::os::unix::process::ExitStatusExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,14 +11,16 @@ use lina_core::goals::{
 };
 use lina_core::nodes;
 use lina_core::store::{AgentId, CoreLock, Store};
-use lina_core::wire::frame::{Ask, Call, Tier, Verdict};
+use lina_core::wire::frame::{Ask, Call, Tier};
 use lina_core::{CallDispatch, Host, Tools};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{StandIn, alpha, owner_client, scalar, support, wait_until};
+use super::magpie::Magpie;
+use super::server::{GOAL_DRIVER_ON, TOKEN};
+use super::{StandIn, alpha, client, owner_client, scalar, support, wait_until};
 
-fn new_host<'a>(
+pub(super) fn new_host<'a>(
     store: &'a Store,
     agent: &'a AgentId,
     conversation: Uuid,
@@ -39,11 +42,13 @@ fn new_host<'a>(
         role: "planner".into(),
         settling: Default::default(),
         staged_asks: Default::default(),
+        hosted: Default::default(),
         mutations_blocked: Default::default(),
+        saves: Default::default(),
     }
 }
 
-fn counting_tools(home: &std::path::Path, counter: Arc<AtomicUsize>) -> Tools {
+pub(super) fn counting_tools(home: &std::path::Path, counter: Arc<AtomicUsize>) -> Tools {
     let mut tools = Tools::new(home.to_path_buf(), std::time::Duration::from_secs(10));
     tools.test_register(
         "mutate_target",
@@ -64,7 +69,7 @@ fn counting_tools(home: &std::path::Path, counter: Arc<AtomicUsize>) -> Tools {
     tools
 }
 
-async fn seed_turn(
+pub(super) async fn seed_turn(
     owner: &tokio_postgres::Client,
     agent: &str,
     conv: Uuid,
@@ -506,8 +511,9 @@ async fn local_edit_interrupt_records_outcome_unknown_without_goal_and_preserves
     seed_turn(&owner, "alpha", conv, turn, "app", "running").await;
 
     let tmp = std::env::temp_dir().join(format!("lina-crash-edit-{}", Uuid::new_v4()));
-    fs::create_dir_all(&tmp).unwrap();
-    let target = tmp.join("note.txt");
+    let work = tmp.join("work").join(conv.to_string());
+    fs::create_dir_all(&work).unwrap();
+    let target = work.join("note.txt");
     fs::write(&target, "before\n").unwrap();
 
     let host = new_host(
@@ -516,7 +522,7 @@ async fn local_edit_interrupt_records_outcome_unknown_without_goal_and_preserves
         conv,
         turn,
         Tools::new(tmp.clone(), std::time::Duration::from_secs(10)),
-        tmp.clone(),
+        work,
         tmp.clone(),
     );
     let ask = Ask {
@@ -531,7 +537,7 @@ async fn local_edit_interrupt_records_outcome_unknown_without_goal_and_preserves
         search: false,
     };
     let mut edit_count = 0usize;
-    assert!(matches!(host.ask(&ask).await, Verdict::Allow));
+    assert!(host.ask(&ask).await.is_ok());
     fs::write(&target, "after\n").unwrap();
     edit_count += 1;
 
@@ -865,8 +871,9 @@ async fn subagent_allowed_mutation_does_not_stage_row_and_respects_turn_halt() {
     seed_turn(&owner, "alpha", conv, turn, "app", "running").await;
 
     let tmp = std::env::temp_dir().join(format!("lina-crash-subagent-{}", Uuid::new_v4()));
-    fs::create_dir_all(&tmp).unwrap();
-    let target = tmp.join("note.txt");
+    let work = tmp.join("work").join(conv.to_string());
+    fs::create_dir_all(&work).unwrap();
+    let target = work.join("note.txt");
     fs::write(&target, "before").unwrap();
     let host = new_host(
         &store,
@@ -874,7 +881,7 @@ async fn subagent_allowed_mutation_does_not_stage_row_and_respects_turn_halt() {
         conv,
         turn,
         Tools::new(tmp.clone(), std::time::Duration::from_secs(10)),
-        tmp.clone(),
+        work,
         tmp.clone(),
     );
     let sub_ask = Ask {
@@ -889,7 +896,7 @@ async fn subagent_allowed_mutation_does_not_stage_row_and_respects_turn_halt() {
         search: false,
     };
 
-    assert!(matches!(host.ask(&sub_ask).await, Verdict::Allow));
+    assert!(host.ask(&sub_ask).await.is_ok());
     assert_eq!(
         scalar::<i64>(
             &owner,
@@ -911,7 +918,7 @@ async fn subagent_allowed_mutation_does_not_stage_row_and_respects_turn_halt() {
     );
 
     host.mutations_blocked.store(true, Ordering::SeqCst);
-    assert!(matches!(host.ask(&sub_ask).await, Verdict::Block { .. }));
+    assert!(host.ask(&sub_ask).await.is_err());
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -1146,4 +1153,62 @@ async fn old_claim_cannot_settle_reassigned_attempt() {
         "started",
         "stale claim report must leave the replacement attempt unresolved"
     );
+}
+
+#[tokio::test]
+async fn a_panic_in_the_goal_driver_ends_the_core_and_the_next_start_names_it() {
+    let db = support::database("crash_panic");
+    alpha(&db);
+    let owner = owner_client(&db).await;
+    let stand_in = StandIn::new("crash", "panic");
+    let magpie = Magpie::start(Vec::new());
+    let mut core = stand_in.core(&db, &magpie, GOAL_DRIVER_ON);
+    let talk = client()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-lina-token", TOKEN)
+        .json(&json!({"parts": [{"type": "text", "text": "stoppable"}]}));
+    let talking = tokio::spawn(async move { talk.send().await?.text().await });
+    wait_until("the turn never reached the engine", async || {
+        (!stand_in.of("say").is_empty()).then_some(())
+    })
+    .await;
+
+    // A reading the driver does not know, which no migration makes, panics in its pass.
+    owner
+        .batch_execute(
+            "ALTER VIEW goals.goal_stand RENAME TO real_stand;
+             CREATE VIEW goals.goal_stand WITH (security_invoker = true) AS
+             SELECT goal_id, 'unheard-of'::text AS reading, detail, since FROM goals.real_stand;
+             GRANT SELECT ON goals.goal_stand TO lina_app;
+             WITH held AS (
+                INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                VALUES (gen_random_uuid(), 'alpha', 'goal', 'A goal') RETURNING conversation_id
+             ) INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+             SELECT gen_random_uuid(), 'alpha', conversation_id, 'A goal', 'Check' FROM held",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        core.ended().await.signal(),
+        Some(rustix::process::Signal::ABORT.as_raw())
+    );
+    let _ = talking.await.unwrap();
+    let state = "SELECT state FROM talk.turns JOIN talk.conversations USING (conversation_id) WHERE kind <> 'goal'";
+    assert_eq!(scalar::<String>(&owner, state, &[]).await, "running");
+    let record = lina_core::panics::last(&stand_in.home).unwrap().unwrap();
+    assert_eq!(record.task.as_deref(), Some("goal driver"));
+    assert_eq!(record.message, None);
+
+    owner
+        .batch_execute(
+            "DROP VIEW goals.goal_stand; ALTER VIEW goals.real_stand RENAME TO goal_stand;",
+        )
+        .await
+        .unwrap();
+    let again = stand_in.core(&db, &magpie, &[]);
+    again
+        .logged("the last run ended on a panic in the task \"goal driver\" at core/src/goals/")
+        .await;
+    assert_eq!(scalar::<String>(&owner, state, &[]).await, "interrupted");
+    assert_eq!(lina_core::panics::last(&stand_in.home).unwrap(), None);
 }

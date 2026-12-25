@@ -21,8 +21,8 @@ pub(super) fn models() -> Reply {
         {"id": "cursor/m-cur", "object": "model"}, {"id": "unprefixed", "object": "model"}, {"object": "model"},
     ]}))
 }
-pub(super) fn quotas() -> Reply {
-    ok(json!({"object": "list", "data": [
+pub(super) fn quotas() -> Value {
+    json!({"object": "list", "data": [
         {"provider": "claude", "name": "owner@example.invalid", "kind": "subscription", "plan": "max", "windows": [
             {"name": "5 hours", "used": 12, "resetsAt": "2026-11-12T15:00:00Z"},
             {"name": "7 days", "used": 40, "remaining": 60, "resetsAt": "2026-11-15T00:00:00Z"},
@@ -32,7 +32,7 @@ pub(super) fn quotas() -> Reply {
         {"provider": "grok", "name": "spare", "kind": "subscription", "plan": "basic", "windows": []},
         {"provider": "zai", "name": "key", "kind": "subscription", "windows": [{"name": "30 days", "used": 100, "resetsAt": "2026-11-16T00:00:00Z"}]},
         {"provider": "openrouter", "name": "key", "kind": "balance", "windows": [], "balance": "$12 left"},
-    ]}))
+    ]})
 }
 pub(super) fn usage() -> Reply {
     ok(json!({
@@ -83,15 +83,12 @@ async fn the_models_quota_usage_and_model_check_are_what_magpie_says_and_an_unch
     let magpie = Magpie::start(vec![
         models(),
         models(),
-        quotas(),
-        quotas(),
         usage(),
         usage(),
         models(),
-        quotas(),
         models(),
-        quotas(),
     ]);
+    magpie.quotas(quotas());
     let core = Core::start(&db, &magpie);
 
     let state = read_twice(&core, "GET /models/state", "/models/state").await;
@@ -105,13 +102,14 @@ async fn the_models_quota_usage_and_model_check_are_what_magpie_says_and_an_unch
     let accts = col(&usage["byAccount"], "account");
     let view = read_twice(&core, "GET /settings/models", "/settings/models").await;
     let (models, runners) = (&view["models"], &view["runners"]);
-    let reqs = magpie.requests();
+    let mut reqs = magpie.requests();
+    reqs.extend(magpie.quota_requests());
     let (paths, auth) = (mapv(&reqs, |r| r.path.as_str()), format!("Bearer {KEY}"));
 
     seq! {
         check!(state; "errors" => json!([]), "enabled" => 6, "disabled" => 0);
         eq! { listed[0] => (&json!("claude"), &json!("claude/claude-opus-5-5")); listed[5] => (&json!(null), &json!("unprefixed")); }
-        eq! { quota["errors"] => json!([]); col(&quota["quota"], "service") => ["OpenAI", "Claude", "Grok", "zai"]; quota["missing"] => json!(["Gemini", "Antigravity", "Cursor"]); col(wins, "key") => ["weekly", "custom:7 days · Fable"]; !acct.to_string().contains("owner@example.invalid") => true; }
+        eq! { quota["errors"] => json!([]); col(&quota["quota"], "service") => ["OpenAI", "Claude", "Grok", "zai"]; quota["missing"] => json!(["Gemini", "Antigravity", "Cursor"]); col(wins, "key") => ["weekly", "custom:7 days · Fable"]; col(&acct["shortWindows"], "key") => ["fiveHour"]; !acct.to_string().contains("owner@example.invalid") => true; }
         check!(claude; "percent" => 40.0, "ratePerHour" => Value::Null); check!(acct; "plan" => "max", "mainWindow" => "weekly");
         check!(wins[0]; "percent" => 40.0, "left" => 60.0, "resetAt" => 1_794_700_800.0, "ratePerHour" => Value::Null, "warn" => false);
         check!(usage; "errors" => json!([]), "range" => "7d", "requests" => 7, "costUsd" => 0.42);
@@ -139,12 +137,15 @@ async fn unread_view(core: &Core, op: &str, path: &str) -> Value {
 async fn a_magpie_that_cannot_be_read_leaves_the_models_quota_and_usage_unknown_not_zero() {
     let db = support::database("contract_magpie_unread");
     revisions(&db, &[settings()]).await;
-    let port = TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let base = format!("http://127.0.0.1:{port}/v1");
+    // It closes every connection without an answer. It keeps its port, so no other test's mock is given that port and
+    // gets this core's reads.
+    let unread = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://{}/v1", unread.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for connection in unread.incoming() {
+            drop(connection);
+        }
+    });
     let core = Core::start_with(&db, &Magpie::start(vec![]), &[("MAGPIE_BASE_URL", &base)]);
     let (state, quota, usage, view) = (
         unread_view(&core, "GET /models/state", "/models/state").await,
@@ -165,5 +166,5 @@ async fn a_range_that_is_not_today_7d_or_30d_is_refused() {
     let db = support::database("contract_magpie_range");
     let magpie = Magpie::start(vec![]);
     let core = Core::start(&db, &magpie);
-    seq! { assert_err(&get(&core, "GET /usage", "/usage?range=year").await, 400, "invalid_range"); assert!(magpie.requests().is_empty()); }
+    seq! { assert_err(&get(&core, "GET /usage", "/usage?range=year").await, 400, "invalid_range"); assert!(magpie.requests().is_empty(), "{:?}", magpie.requests()); }
 }

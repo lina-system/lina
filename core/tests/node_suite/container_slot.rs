@@ -18,7 +18,6 @@ use super::slot::{
     FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, OUTBOUND_CA_IN_CONTAINER,
     OUTBOUND_SOCK_IN_CONTAINER, container_name, sweep_once, unix_now,
 };
-use super::support::s3::hex;
 use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 /// Stand-in OCI runtime that enforces `--label`, records create argv, executes the container's
@@ -477,8 +476,7 @@ fn fake_container_runtime_preserves_claim_generation_across_sweep() {
     // assignment must not be treated as a legacy gen-0 container by sweep.
     let report = super::slot::sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &super::slot::OciRuntimes::only(&runtime),
         &|r, g| r == run && g == 1,
         &super::reclaim::OsProcessTable,
         now,
@@ -555,6 +553,63 @@ async fn a_runs_answers_folder_is_mounted_read_only_in_its_own_container_and_the
     }
 }
 
+/// An old work folder with unsaved files is kept in `kept-work` of its task folder. The container of an external tool
+/// gets the whole task folder, so an empty folder covers that one, whether there are old files or not.
+#[tokio::test]
+async fn an_external_tools_container_gets_an_empty_folder_over_the_old_files_of_its_task() {
+    let h = Harness::with_args("slot_kept", &["--lease", LEASE]).await;
+    let scratch = Scratch::new("slot_kept_rt");
+    let log_file = scratch.0.join("rt.log");
+    let rt_bin = fake_container_runtime(&scratch.0, &scratch.0.join("rt_state"), &log_file);
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+    let (_, token) = h.join("slot-kept-box").await;
+    let flags = [
+        "--container-image",
+        "lina-slot:test",
+        "--container-runtime",
+        &rt_str,
+    ];
+    let _runner = h.runner("slot-kept-node", &token, 1, &flags);
+    let node_dir = h.dir("slot-kept-node");
+    let opts = TaskOpts {
+        kind: TaskKind::Other { doer: None },
+        done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+        brief: READ_ANSWERS,
+        ..Default::default()
+    };
+    let (_, task, run) = h.queue_one("Cover old files", opts).await;
+    wait_proven(&h, &node_dir, run, task).await;
+
+    let task = fs::canonicalize(node_dir.join(format!("tasks/{}", task.0))).unwrap();
+    let log = fs::read_to_string(&log_file).unwrap();
+    let create_line = log
+        .lines()
+        .find(|l| l.starts_with("create ") && l.contains(&container_name(run.0)))
+        .expect("create invocation recorded");
+    let mounts: Vec<&str> = create_line
+        .split(' ')
+        .filter(|part| part.starts_with("type=bind,"))
+        .collect();
+    let own = format!("type=bind,source={0},target={0}", task.display());
+    let own = mounts
+        .iter()
+        .position(|mount| *mount == own)
+        .expect("the task folder is mounted");
+    let target = format!(",target={}/kept-work,readonly", task.display());
+    let cover = mounts
+        .iter()
+        .position(|mount| mount.ends_with(&target))
+        .unwrap_or_else(|| panic!("nothing covers the old files: {mounts:?}"));
+    assert!(own < cover, "{mounts:?}");
+    let runs = fs::canonicalize(node_dir.join("runs")).unwrap();
+    let runs = format!(
+        "type=bind,source={}/",
+        runs.join(run.0.to_string()).display()
+    );
+    assert!(mounts[cover].starts_with(&runs), "{mounts:?}");
+    assert_eq!(fs::read_dir(task.join("kept-work")).unwrap().count(), 0);
+}
+
 async fn wait_proven(
     h: &Harness,
     node_dir: &Path,
@@ -587,8 +642,8 @@ async fn container_slot_fetches_uncached_large_file_via_host_for_external_and_en
     let home = scratch.0.join("lina_home");
     let payload_ext = b"external-tool container large file payload ".repeat(256);
     let payload_eng = b"lina-engine container large file payload ".repeat(256);
-    let sha_ext = hex(&Sha256::digest(&payload_ext));
-    let sha_eng = hex(&Sha256::digest(&payload_eng));
+    let sha_ext = base16ct::lower::encode_string(&Sha256::digest(&payload_ext));
+    let sha_eng = base16ct::lower::encode_string(&Sha256::digest(&payload_eng));
     fs::create_dir_all(home.join("large-files/files")).unwrap();
     fs::write(home.join("large-files/files").join(&sha_ext), &payload_ext).unwrap();
     fs::write(home.join("large-files/files").join(&sha_eng), &payload_eng).unwrap();
@@ -966,6 +1021,7 @@ async fn container_slot_passes_amd_rocm_devices_and_env_while_preserving_nvidia(
 
 #[cfg(target_os = "linux")]
 mod real_linux_container {
+    use std::io::{self, Write as _};
     use std::process::Command;
 
     use lina_core::goals::Needs;
@@ -988,32 +1044,55 @@ mod real_linux_container {
         None
     }
 
-    fn find_local_image(runtime: &Path) -> Option<String> {
-        let candidates: Vec<String> = std::env::var("LINA_SLOT_TEST_IMAGE")
-            .ok()
-            .into_iter()
-            .chain(
-                [
-                    "python:3.12-slim",
-                    "python:3.11-slim",
-                    "debian:bookworm-slim",
-                    "ubuntu:24.04",
-                    "alpine:3.20",
-                ]
-                .into_iter()
-                .map(str::to_owned),
-            )
-            .collect();
-        for image in candidates {
-            let ok = Command::new(runtime)
-                .args(["image", "inspect", &image])
+    /// The first local image that has every one of `programs`; only `LINA_SLOT_TEST_IMAGE` when that is set.
+    fn find_local_image(runtime: &Path, programs: &[&str]) -> Option<String> {
+        let candidates = match std::env::var("LINA_SLOT_TEST_IMAGE") {
+            Ok(named) => vec![named],
+            Err(_) => [
+                "python:3.12-slim",
+                "python:3.11-slim",
+                "debian:bookworm-slim",
+                "ubuntu:24.04",
+                "alpine:3.20",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        };
+        candidates.into_iter().find(|image| {
+            let local = Command::new(runtime)
+                .args(["image", "inspect", image])
                 .output()
                 .is_ok_and(|o| o.status.success());
-            if ok {
-                return Some(image);
+            local && has_programs(runtime, image, programs)
+        })
+    }
+
+    /// The container runtime and the image a test runs on. Without them the test says that it is skipped, on the real
+    /// standard error: the harness hides what a passing test prints. `LINA_SLOT_TEST_REQUIRE_REAL=1` fails it instead.
+    fn real_slot(test: &str, programs: &[&str]) -> Option<(PathBuf, String)> {
+        let found = find_real_runtime()
+            .ok_or_else(|| "no docker/podman daemon is available".to_owned())
+            .and_then(|runtime| {
+                let image = find_local_image(&runtime, programs).ok_or_else(|| {
+                    format!(
+                        "no local container image with {} is available",
+                        programs.join(" and ")
+                    )
+                })?;
+                Ok((runtime, image))
+            });
+        match found {
+            Ok(slot) => Some(slot),
+            Err(missing) => {
+                assert!(
+                    std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() != Ok("1"),
+                    "LINA_SLOT_TEST_REQUIRE_REAL=1 but {missing}"
+                );
+                let line = format!("skipped: {test}: {missing}\n");
+                io::stderr().write_all(line.as_bytes()).unwrap();
+                None
             }
         }
-        None
     }
 
     fn container_exists(runtime: &Path, name: &str) -> bool {
@@ -1033,9 +1112,10 @@ mod real_linux_container {
         arr[0].clone()
     }
 
-    fn has_python3_in_image(runtime: &Path, image: &str) -> bool {
+    fn has_programs(runtime: &Path, image: &str, programs: &[&str]) -> bool {
+        let find = format!("command -v {}", programs.join(" && command -v "));
         Command::new(runtime)
-            .args(["run", "--rm", image, "/bin/sh", "-c", "command -v python3"])
+            .args(["run", "--rm", image, "/bin/sh", "-c", &find])
             .output()
             .is_ok_and(|o| o.status.success())
     }
@@ -1046,19 +1126,10 @@ mod real_linux_container {
     ///    reclaimed in one sweep after (a) normal exit, (b) stop, and (c) node SIGKILL.
     #[tokio::test]
     async fn real_linux_container_slot_enforces_limits_and_reclaims_all_exit_modes_in_one_sweep() {
-        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
-        let Some(runtime) = find_real_runtime() else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available");
-            }
-            eprintln!("skipping real Linux container test: no docker/podman daemon available");
-            return;
-        };
-        let Some(image) = find_local_image(&runtime) else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no local container image is available");
-            }
-            eprintln!("skipping real Linux container test: no local image available");
+        let Some((runtime, image)) = real_slot(
+            "real_linux_container_slot_enforces_limits_and_reclaims_all_exit_modes_in_one_sweep",
+            &["perl"],
+        ) else {
             return;
         };
         let rt_str = runtime.to_string_lossy().into_owned();
@@ -1204,22 +1275,10 @@ mod real_linux_container {
     /// container through `lina-node` while zero ports are opened on the host.
     #[tokio::test]
     async fn real_linux_container_slot_preview_serves_without_host_port() {
-        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
-        let Some(runtime) = find_real_runtime() else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available");
-            }
-            return;
-        };
-        let Some(image) =
-            find_local_image(&runtime).filter(|img| has_python3_in_image(&runtime, img))
-        else {
-            if require_real {
-                panic!(
-                    "LINA_SLOT_TEST_REQUIRE_REAL=1 but no local image with python3 is available"
-                );
-            }
-            eprintln!("skipping real Linux container preview test: no local image with python3");
+        let Some((runtime, image)) = real_slot(
+            "real_linux_container_slot_preview_serves_without_host_port",
+            &["perl", "python3"],
+        ) else {
             return;
         };
         let rt_str = runtime.to_string_lossy().into_owned();
@@ -1268,7 +1327,7 @@ mod real_linux_container {
             ],
         );
 
-        let client = reqwest::Client::builder()
+        let client = lina_core::http_client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
@@ -1352,17 +1411,10 @@ mod real_linux_container {
     #[tokio::test]
     async fn real_linux_container_run_reads_its_answers_and_cannot_change_them_or_read_another_runs()
      {
-        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
-        let Some(runtime) = find_real_runtime() else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available");
-            }
-            return;
-        };
-        let Some(image) = find_local_image(&runtime) else {
-            if require_real {
-                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no local container image is available");
-            }
+        let Some((runtime, image)) = real_slot(
+            "real_linux_container_run_reads_its_answers_and_cannot_change_them_or_read_another_runs",
+            &["perl"],
+        ) else {
             return;
         };
         let rt_str = runtime.to_string_lossy().into_owned();
@@ -1430,31 +1482,83 @@ mod real_linux_container {
         assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
     }
 
+    /// A tool in a real container neither reads nor changes the old files kept for its task, and cannot make their folder
+    /// itself when there are none.
+    #[tokio::test]
+    async fn real_linux_container_run_cannot_reach_the_old_files_of_its_task() {
+        let test = "real_linux_container_run_cannot_reach_the_old_files_of_its_task";
+        let Some((runtime, image)) = real_slot(test, &["perl"]) else {
+            return;
+        };
+        let rt_str = runtime.to_string_lossy().into_owned();
+        let h = Harness::with_args("real_slot_kept", &["--lease", LEASE]).await;
+        let scratch = Scratch::new("real_slot_kept_bin");
+        let bin = lina_node::stand_in(&scratch.0);
+        let node_dir = h.dir("kept-node");
+        let (_, token) = h.join("kept-box").await;
+        let probe = "k=../kept-work\n\
+            t() { what=$1; shift; if \"$@\" > /dev/null 2>&1; then echo \"allowed: $what\" >> notes.md; fi; }\n\
+            echo \"container $(cat /etc/hostname)\" > notes.md\n\
+            t read cat $k/old/plan.md\n\
+            t list sh -c \"ls -A $k | grep .\"\n\
+            t 'make the folder' mkdir $k\n\
+            t 'make a file' touch $k/new\n\
+            t 'make a folder in it' mkdir $k/new\n\
+            t write sh -c \"echo forged > $k/old/plan.md\"\n\
+            t 'rename a copy' mv $k/old ../moved\n\
+            t 'remove a copy' rm -r $k/old\n\
+            t 'rename the folder' mv $k ../moved\n\
+            t 'remove the folder' rmdir $k\n\
+            printf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md\n";
+        let mut runs = Vec::new();
+        for title in ["No old files", "Old files"] {
+            let opts = TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+                brief: probe,
+                ..Default::default()
+            };
+            let (_, task, run) = h.queue_one(title, opts).await;
+            runs.push((node_dir.join(format!("tasks/{}", task.0)), run));
+        }
+        let plan = runs[1].0.join("kept-work/old/plan.md");
+        fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        fs::write(&plan, "unsaved\n").unwrap();
+        let flags = [
+            "--container-image",
+            image.as_str(),
+            "--container-runtime",
+            rt_str.as_str(),
+        ];
+        let _runner = Runner::start(&node_dir, &h.core, &token, 1, &bin, &flags);
+        for (task, run) in &runs {
+            let (cause, exit_code, _, _) = h.reaches(*run, "proven").await;
+            assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+            let notes = fs::read_to_string(task.join("work/notes.md")).unwrap();
+            assert!(!notes.contains("allowed:"), "{notes}");
+            let line = format!("{test}: image {image}, run {}, {notes}", run.0);
+            io::stderr().write_all(line.as_bytes()).unwrap();
+        }
+        assert_eq!(
+            fs::read_dir(runs[0].0.join("kept-work")).unwrap().count(),
+            0
+        );
+        assert_eq!(fs::read_to_string(&plan).unwrap(), "unsaved\n");
+    }
+
     /// lina#2083: Docker 29 leaves the Volumes key out of an image that declares none. The slot still starts from such
     /// an image, and still refuses an image whose declared volume no mount covers.
     #[test]
     fn real_image_volume_check_starts_an_image_without_volumes_and_refuses_an_uncovered_one() {
-        use std::io::Write as _;
         use std::process::Stdio;
         use std::time::Duration;
 
         use super::super::owner::{ContainerOp, ObjectSpec, Owner, OwnerError};
 
-        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
-        let Some(runtime) = find_real_runtime() else {
-            assert!(
-                !require_real,
-                "LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available"
-            );
-            eprintln!("skipping real Linux container test: no docker/podman daemon available");
-            return;
-        };
-        let Some(image) = find_local_image(&runtime) else {
-            assert!(
-                !require_real,
-                "LINA_SLOT_TEST_REQUIRE_REAL=1 but no local container image is available"
-            );
-            eprintln!("skipping real Linux container test: no local image available");
+        let Some((runtime, image)) = real_slot(
+            "real_image_volume_check_starts_an_image_without_volumes_and_refuses_an_uncovered_one",
+            &["true"],
+        ) else {
             return;
         };
         let scratch = Scratch::new("real_image_volumes");

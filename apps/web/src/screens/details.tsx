@@ -1,10 +1,11 @@
 import type { ComponentChildren } from "preact";
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { WorkerActivity } from "../activity/WorkerActivity";
 import type { Answer, GoalItem, Item } from "../../../client/src/api/client";
 import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
 import { chatHolding, itemChoices, itemContext, itemLine, itemWords, ownTitle, storedTitle, type Model } from "../../../client/src/model";
+import { optionAnswer } from "../../../client/src/model/card";
 import { nowMayShow } from "../../../client/src/model/fold";
 import { endable, stopResult } from "../../../client/src/model/items";
 import { plainText } from "../../../client/src/model/plain";
@@ -15,7 +16,7 @@ import { currentPath, back, baseOf, href, isFrame, navigate, openTodoPanel, pars
 import { ago, dayLabel } from "../../../client/src/time";
 import { useActions } from "../ui/actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
-import { agentName, Box, CloseButton, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
+import { agentName, Box, CloseButton, ErrorLine, itemTime, Link, Refused, refusedProps, useApp, useDismiss } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../../../client/src/words";
 import { SendButton } from "./comments";
@@ -52,22 +53,23 @@ export function FrameClose() {
 
 const itemHead = (model: Model, item: Item) => itemContext(model.items, item) || item.title;
 
-function AnswerPlace({ answerKey, target, label, choices = [], labelOf = (c) => c, recommended = null, draft = null, onSend, testid }: { answerKey: string; target: { kind: "item" | "card"; id: string }; label: string; choices?: readonly string[]; labelOf?: (c: string) => string; recommended?: string | null; draft?: string | null; onSend?: (a: string) => void; testid: string }) {
-  const actions = useActions(), error = actions.error(answerKey), busy = actions.busy(answerKey), [text, setText] = useState(error?.text ?? draft ?? "");
+function AnswerPlace({ answerKey, target, label, choices = [], answerFor = (option) => ({ option }), labelOf = (c) => c, recommended = null, refused = null, draft = null, onSend, testid }: { answerKey: string; target: { kind: "item" | "card"; id: string }; label: string; choices?: readonly string[]; answerFor?: (option: string) => Answer; labelOf?: (c: string) => string; recommended?: string | null; refused?: string | null; draft?: string | null; onSend?: (a: string) => void; testid: string }) {
+  const actions = useActions(), error = actions.error(answerKey), busy = actions.busy(answerKey), why = useId(), [text, setText] = useState(error?.text ?? draft ?? "");
   const send = (answer: string) => {
     const body = answer.trim();
-    if (!body || busy) return;
+    if (!body || busy || refused) return;
     onSend?.(body);
-    actions.answer(answerKey, target, choices.includes(body) ? { option: body } : { text: body } satisfies Answer);
+    actions.answer(answerKey, target, choices.includes(body) ? answerFor(body) : { text: body });
   };
   return (
     <div class="answer-place" data-testid={testid}>
       {choices.length ? (
         <div class="choices" role="group" aria-label={label}>
-          {[...choices].sort((a, b) => Number(b === recommended) - Number(a === recommended)).map((c) => <button key={c} type="button" class={`choice${c === recommended ? " is-filled" : ""}`} disabled={busy} onClick={() => send(c)}>{labelOf(c)}</button>)}
+          {[...choices].sort((a, b) => Number(b === recommended) - Number(a === recommended)).map((c) => <button key={c} type="button" class={`choice${c === recommended ? " is-filled" : ""}`} disabled={busy} {...refusedProps(!!refused, why)} onClick={() => send(c)}>{labelOf(c)}</button>)}
           {busy ? <span class="send-why" data-testid="send-why">{W.sendWhyBusy}</span> : null}
         </div>
-      ) : <form class="comment-form" onSubmit={(e) => { e.preventDefault(); send(text); }}><KoreanInput label={label} value={text} onValue={setText} inline /><SendButton busy={busy} empty={!text.trim()} /></form>}
+      ) : <form class="comment-form" onSubmit={(e) => { e.preventDefault(); send(text); }}><KoreanInput label={label} value={text} onValue={setText} refusedWhy={refused ? why : undefined} inline /><SendButton busy={busy} empty={!!refused || !text.trim()} /></form>}
+      <Refused id={why} line={refused} />
       <ErrorLine line={error?.line} />
     </div>
   );
@@ -88,7 +90,7 @@ function ItemDecision({ item }: { item: Item }) {
   return (
     <>
       <Box testid="decision"><span class="sub">{agentName(model, item.agent)}</span></Box>
-      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: item.id }} label={W.answerField} choices={itemChoices(item)} labelOf={labelOf} recommended={item.todo.recommend || null} draft={sent} onSend={setSent} testid="decision-answer" />
+      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: item.id }} label={W.answerField} choices={itemChoices(item)} answerFor={(option) => optionAnswer(item, option)} labelOf={labelOf} recommended={item.todo.recommend || null} refused={item.todo.accepts.reason && W.answerRefused[item.todo.accepts.reason]} draft={sent} onSend={setSent} testid="decision-answer" />
     </>
   );
 }
@@ -179,7 +181,7 @@ function TodoBody({ item }: { item: Item }) {
   return (
     <article class="detail" data-testid="screen-item">
       <Header title={title}><DoneHead item={item} /><DueLine item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
-      {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected />}
+      {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected reasonShown />}
       {item.kind === "todo" && <PreparedLines item={item} class="prepared" box />}
       {(item.kind === "task" || (item.kind === "todo" && item.task_id)) && <CardResults item={item} />}
       <StoryBoxes id={item.id} />

@@ -20,10 +20,21 @@ const ASK: &str =
 const ENDED: &str = "UPDATE permissions.write_grants
     SET ended_at = now(), granted_at = CASE WHEN $2 THEN now() END
     WHERE todo_id = $1 AND ended_at IS NULL AND run_id IS NULL";
-const REOPEN_HELD: &str = "SELECT EXISTS (SELECT FROM permissions.write_grants w
-    JOIN permissions.write_grants other ON other.task_id = w.task_id AND other.todo_id <> w.todo_id
-    WHERE w.todo_id = $1 AND w.run_id IS NULL
-        AND other.run_id IS NULL AND (other.ended_at IS NULL OR other.granted_at IS NOT NULL))";
+/// Whether reopening the card would give its task a second write pending: its write is not taken, and another card of the
+/// task is unanswered or granted and not taken. A to-do that asks no write is never held.
+macro_rules! reopen_held {
+    ($row:literal) => {
+        concat!(
+            "EXISTS (SELECT FROM permissions.write_grants own
+                JOIN permissions.write_grants pending ON pending.task_id = own.task_id AND pending.todo_id <> own.todo_id
+                WHERE own.todo_id = ",
+            $row,
+            "todo_id AND own.run_id IS NULL
+                    AND pending.run_id IS NULL AND (pending.ended_at IS NULL OR pending.granted_at IS NOT NULL))"
+        )
+    };
+}
+pub(crate) use reopen_held;
 const REOPENED: &str = "UPDATE permissions.write_grants SET ended_at = NULL, granted_at = NULL
     WHERE todo_id = $1 AND run_id IS NULL";
 const TAKE: &str = "UPDATE permissions.write_grants SET run_id = $2, taken_at = now()
@@ -101,12 +112,6 @@ pub async fn card_ended(
 ) -> Result<(), StoreError> {
     tx.execute(ENDED, &[&todo, &approved]).await?;
     Ok(())
-}
-
-/// Whether reopening the card `todo` would give its task a second write pending: its write is not taken, and another
-/// card of the task is unanswered or granted and not taken. A to-do that asks no write is never held.
-pub async fn reopen_held(tx: &Transaction<'_>, todo: Uuid) -> Result<bool, StoreError> {
-    Ok(tx.query_one(REOPEN_HELD, &[&todo]).await?.get(0))
 }
 
 /// A card reopened before a run took its write grants nothing until it ends on an approve again.

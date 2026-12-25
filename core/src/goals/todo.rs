@@ -1,36 +1,44 @@
 //! To-dos kept by an agent and answered by the person or resolved by the agent/core.
 
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::{
     Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TodoId, decision_add, emit, event,
-    exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
+    exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col,
+    query_standing, touch,
 };
 use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError, OutgoingSync};
 use crate::permissions::ask::todo::{Key, Kind as QuestionKind, prefix as question_prefix};
+use crate::permissions::floor::Code;
 use crate::store::{AgentId, StoreError, Transaction};
 
+/// A question that is the same decision (`$13`) as one on hold opens on hold too (lina#607).
 const OPEN: &str = "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
-                                           once_key, options, due, judgement, same_as, opened_by, shown_at)
+                                           once_key, options, due, judgement, same_as, opened_by, shown_at, on_hold_since)
     VALUES ($1, $2, coalesce((SELECT goal_id FROM goals.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9,
-            $10, $11::text::date, $12, $13, $14, CASE WHEN $15 THEN NULL ELSE now() END)
+            $10, $11::text::date, $12, $13, $14, CASE WHEN $15 THEN NULL ELSE now() END,
+            CASE WHEN NOT $12 AND $7 <> '' THEN (SELECT min(other.on_hold_since) FROM goals.todos other
+                WHERE other.keeper = $2 AND other.state = 'open' AND coalesce(other.same_as, other.todo_id) = $13) END)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 const APPROVAL: &str = "UPDATE goals.todos SET approval = $2 WHERE todo_id = $1";
-/// An open clarification card of the conversation is shown (`$1` its question prefix); a secret's card is not one.
+/// An open clarification card of the conversation is shown (`$1` its question prefix); a secret's card is not one, nor
+/// is one on hold, which would keep every later question back.
 const CARD_OPEN: &str = "SELECT EXISTS (SELECT FROM goals.todos WHERE state = 'open' AND shown_at IS NOT NULL
+    AND on_hold_since IS NULL
     AND starts_with(once_key, $1 || 'clarify:') AND split_part(substr(once_key, length($1) + 9), ':', 2) = '')";
 const NEXT_HELD: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = (
         SELECT todo_id FROM goals.todos WHERE state = 'open' AND shown_at IS NULL
             AND starts_with(once_key, $1 || 'clarify:')
         ORDER BY created_at, todo_id LIMIT 1)
     RETURNING todo_id, recommend";
-const OPEN_HERE: &str = "SELECT todo_id, once_key, options, recommend, shown_at IS NOT NULL, what, keeper
+const OPEN_HERE: &str = "SELECT todo_id, once_key, options, recommend, shown_at IS NOT NULL, what, keeper, on_hold_since IS NOT NULL
     FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
 macro_rules! due {
@@ -74,11 +82,7 @@ macro_rules! busy {
                      WHERE t.goal_id = ", $goal, " AND r.state IN ('queued', 'running', 'checking'))
               OR EXISTS (SELECT FROM goals.tasks t
                      WHERE t.goal_id = ", $goal, " AND t.task_id IS DISTINCT FROM ", $task,
-            " AND t.state = 'planned' AND t.doer IS NULL
-                       AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
-                       AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d
-                                            WHERE d.goal_id = t.goal_id AND d.state = 'done')
-                       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'))
+            " AND t.state = 'planned' AND goals.step_ready(t.task_id))
               OR EXISTS (SELECT FROM goals.tasks t JOIN goals.goals l ON l.task_id = t.task_id AND l.state = 'open'
                      WHERE t.goal_id = ", $goal, " AND t.state = 'planned'))"
         )
@@ -107,14 +111,25 @@ const PREPARE: &str = "UPDATE goals.todos
     WHERE todo_id = $1 AND assigned_agent = $2 AND state = 'open'";
 // A person's answer can start waiting for the events lock before the turn that misses it
 // gets its timestamp. Stamp the answer under the lock so the driver sees it as newer.
-const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5,
+const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, on_hold_since = NULL,
         state_at = CASE WHEN $3 = 'person' THEN clock_timestamp() ELSE now() END
     WHERE todo_id = $1 AND state = 'open'
         AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
+        AND (NOT starts_with(coalesce(once_key, ''), 'connection:') OR $3 = 'core')
         AND (NOT starts_with(coalesce(once_key, ''), 'resume:') OR $3 = 'core' OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
     RETURNING goal_id, what, judgement, once_key, created_at, state_at";
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
-const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open'";
+const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open' AND on_hold_since IS NULL";
+/// Puts on hold a question that goes ahead by itself: one with a wait, one that went ahead in its goal's session, or a
+/// conversation's clarification. An approval, a judgement and a matching of accounts wait for the person anyway.
+const HOLD: &str = "UPDATE goals.todos SET on_hold_since = now(), auto_at = NULL
+    WHERE todo_id = $1 AND state = 'open' AND shown_at IS NOT NULL AND recommend <> '' AND NOT judgement
+        AND (auto_at IS NOT NULL OR goals.went_ahead(todo_id) OR once_key ~ '^question:[^:]+:clarify:[^:]+$')";
+const LIFT: &str = "UPDATE goals.todos SET on_hold_since = NULL WHERE todo_id = $1";
+const HOLD_ROW: &str =
+    "SELECT state = 'open', on_hold_since IS NOT NULL, goal_id, once_key, recommend
+    FROM goals.todos WHERE todo_id = $1";
+const AHEAD: &str = "SELECT goals.went_ahead($1)";
 const DUE_DEFAULT: &str =
     "SELECT todo_id FROM goals.todos WHERE state = 'open' AND auto_at <= $1 AND NOT judgement
         AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
@@ -122,30 +137,75 @@ const DUE_DEFAULT: &str =
     ORDER BY auto_at, todo_id";
 /// The answer by default: the recommendation, the person's own word nowhere in it. With a time ($2), only a question
 /// still due then, and never one that already went ahead in its goal's session. Never one with evidence: only the person
-/// ends it (lina#56), so it is not due either. Never a judgement: silence does not settle one (lina#114).
+/// ends it (lina#56), so it is not due either. Never a judgement: silence does not settle one (lina#114). Never one on
+/// hold (lina#607).
 const DEFAULTED: &str =
     "UPDATE goals.todos SET state = 'done', answer = recommend, ended_by = 'core', state_at = now()
-    WHERE todo_id = $1 AND state = 'open' AND recommend <> '' AND NOT judgement
+    WHERE todo_id = $1 AND state = 'open' AND recommend <> '' AND NOT judgement AND on_hold_since IS NULL
         AND ($2::timestamptz IS NULL OR auto_at <= $2) AND NOT goals.went_ahead(todo_id)
         AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
     RETURNING goal_id, what, recommend, once_key, created_at, state_at";
 const WENT_AHEAD: &str =
     "SELECT recommend FROM goals.decisions d JOIN goals.todos w USING (todo_id)
     WHERE d.todo_id = $1 AND d.origin = 'default' ORDER BY d.decision_id DESC LIMIT 1";
-const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
-    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
-        AND NOT starts_with(coalesce(once_key, ''), 'spend:')
-        AND NOT starts_with(coalesce(once_key, ''), 'resume:')
-        AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
-        AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
-        AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
-    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' OR once_key LIKE 'outward:%' THEN keeper END, once_key, what";
+/// The same question was asked again since and has its own open card, which is the one to answer.
+macro_rules! asked_again {
+    ($row:literal) => {
+        concat!(
+            "EXISTS (SELECT FROM goals.todos other WHERE other.once_key = ",
+            $row,
+            "once_key AND other.state = 'open')"
+        )
+    };
+}
+pub(super) use asked_again;
+/// The earlier cards of the same question that went ahead: whether they take an answer depends on this one.
+const EARLIER: &str = "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND todo_id <> $2
+    AND state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> ''";
+/// The person ended the to-do and may take that back. Item reads and the reopening both ask here. A task asks for one
+/// write at a time (lina#403), so a write card is not reopened beside another pending write.
+macro_rules! reopenable {
+    ($row:literal) => {
+        concat!(
+            "(",
+            $row,
+            "state = 'done' AND ",
+            $row,
+            "ended_by = 'person'
+                AND NOT starts_with(coalesce(",
+            $row,
+            "once_key, ''), 'spend:')
+                AND NOT starts_with(coalesce(",
+            $row,
+            "once_key, ''), 'resume:')
+                AND NOT starts_with(coalesce(",
+            $row,
+            "once_key, ''), 'intake:routine_proposal:')
+                AND ",
+            $row,
+            "approval->>'code' IS DISTINCT FROM 'mcp_connect'
+                AND NOT ",
+            $crate::goals::todo::asked_again!($row),
+            "
+                AND NOT ",
+            $crate::permissions::write_grant::reopen_held!($row),
+            ")"
+        )
+    };
+}
+pub(super) use reopenable;
+const REOPEN: &str = concat!("UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
+    WHERE todo_id = $1 AND ", reopenable!("goals.todos."), "
+    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' OR once_key LIKE 'outward:%' THEN keeper END, once_key, what");
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
     WHERE w.todo_id = $1 AND t.state = 'planned')";
+/// A question that loses its recommendation loses its wait too. Only a judgement ends its hold (lina#607): the agent could
+/// otherwise drop the recommendation, ask again with one, and go ahead against the person's word.
 const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
-        auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
-    WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD')";
+        auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END,
+        on_hold_since = CASE WHEN $4 = '' AND judgement THEN NULL ELSE on_hold_since END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
+    WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD'), on_hold_since IS NOT NULL";
 /// A card that asks for a write outside a task's folder (lina#403) holds an approval and is never asked again in place.
 const ASKED: &str = "SELECT todo_id, judgement FROM goals.todos
     WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent' AND approval IS NULL
@@ -154,29 +214,68 @@ const ASKED: &str = "SELECT todo_id, judgement FROM goals.todos
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
+/// The core ended the to-do on its recommendation, so the person's answer still replaces that. Item reads and the
+/// answer both ask here.
+macro_rules! defaulted {
+    ($row:literal) => {
+        concat!(
+            "(coalesce(",
+            $row,
+            "state = 'done' AND ",
+            $row,
+            "ended_by = 'core' AND ",
+            $row,
+            "answer = ",
+            $row,
+            "recommend AND ",
+            $row,
+            "recommend <> '', false) AND NOT ",
+            $crate::goals::todo::asked_again!($row),
+            ")"
+        )
+    };
+}
+pub(super) use defaulted;
+/// The to-do asks for an approval, so only the person's own choice of one of its options ends it, from an owner device
+/// (`AnswerGate`). The key alone says so too, also when no approval is set on the card.
+macro_rules! approval {
+    ($row:literal) => {
+        concat!(
+            "(",
+            $row,
+            "approval IS NOT NULL OR coalesce(",
+            $row,
+            "once_key LIKE ANY (ARRAY['question:%:approval:%', 'outward:%']), false))"
+        )
+    };
+}
+pub(super) use approval;
 /// Read the clock after acquiring the card. A wait for the row can outlast the request.
-const STATE: &str = "WITH card AS MATERIALIZED (
+const STATE: &str = concat!("WITH card AS MATERIALIZED (
         SELECT state, options, recommend, goal_id, judgement, ended_by, answer, once_key,
-            approval IS NOT NULL AS is_approval, approval #> '{data,valid_until}' AS deadline
+            ", approval!(""), " AS is_approval, approval #> '{data,valid_until}' AS deadline
         FROM goals.todos WHERE todo_id = $1 FOR UPDATE
-    ) SELECT state, options, recommend, goal_id, judgement,
-        coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false),
-        is_approval OR coalesce(once_key LIKE 'question:%:approval:%', false),
+    ) SELECT state, options, recommend, goal_id, judgement, ", defaulted!("card."), ",
+        is_approval,
         CASE WHEN deadline IS NULL THEN false
              WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
-             ELSE true END
-    FROM card";
-/// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
+             ELSE true END,
+        starts_with(coalesce(once_key, ''), 'connection:')
+    FROM card");
+/// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again. Runs on
+/// the row that `STATE` locked and read as defaulted.
 const UNDEFAULT: &str =
     "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
-    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'core' AND answer = recommend
-        AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))";
+    WHERE todo_id = $1";
 const NO_WAIT: &str = "UPDATE goals.todos SET auto_at = NULL WHERE todo_id = $1";
 const CORRECTED: &str = "UPDATE goals.todos SET note = $2 WHERE todo_id = $1 AND goal_id IS NULL";
 const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM goals.items WHERE item_id = $1)";
-const RECOMMENDED: &str = "SELECT todo_id, recommend FROM goals.todos
-    WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
-    ORDER BY created_at, todo_id";
+const RECOMMENDED: &str = concat!(
+    "SELECT todo_id, recommend FROM goals.todos
+    WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement AND on_hold_since IS NULL AND NOT ",
+    approval!(""),
+    " ORDER BY created_at, todo_id"
+);
 const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
     FROM goals.todos w LEFT JOIN goals.goals g ON g.goal_id = w.goal_id LEFT JOIN goals.tasks t ON t.task_id = w.task_id
     WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND w.opened_by = 'agent'
@@ -195,7 +294,7 @@ const GROUP: &str =
     "SELECT other.todo_id FROM goals.todos other JOIN goals.todos todo ON todo.todo_id = $1
     WHERE other.todo_id <> todo.todo_id AND other.keeper = todo.keeper AND other.state = 'open'
         AND coalesce(other.same_as, other.todo_id) = coalesce(todo.same_as, todo.todo_id)
-        AND NOT (other.judgement AND $2)
+        AND NOT ((other.judgement OR other.on_hold_since IS NOT NULL) AND $2)
     ORDER BY other.created_at, other.todo_id";
 
 #[derive(Clone, Copy, Debug)]
@@ -255,6 +354,8 @@ pub enum Answered {
     NoRecommendation,
     Judgement,
     NotEndable,
+    /// A goal step waits for a connection, and only the agent's own read ends that.
+    WaitsForRead,
     Refused(String),
 }
 
@@ -325,12 +426,35 @@ impl EndedBy {
     }
 }
 
+/// Makes a to-do an approval card for the act `code` names, with what else the card shows in `approval`.
 pub async fn todo_approval(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    code: Code,
+    approval: &Value,
+) -> Result<(), StoreError> {
+    let mut approval = approval.clone();
+    approval["code"] = code.as_str().into();
+    store_approval(tx, todo, &approval).await
+}
+
+/// Stores what the card asks for. Every approval has a `revision`, the one an answer names to show it was made on this
+/// content: the given one, else the digest of its data, else a hash of the whole request.
+async fn store_approval(
     tx: &Transaction<'_>,
     todo: TodoId,
     approval: &Value,
 ) -> Result<(), StoreError> {
-    exec(tx, APPROVAL, &[&todo.0, approval]).await?;
+    let mut approval = approval.clone();
+    if approval["revision"].as_str().is_none_or(str::is_empty) {
+        let digest = approval.pointer("/data/digest").and_then(Value::as_str);
+        let revision = digest.map_or_else(
+            || crate::permissions::ask::todo::content_version("approval", &approval),
+            str::to_owned,
+        );
+        approval["revision"] = json!(revision);
+    }
+    exec(tx, APPROVAL, &[&todo.0, &approval]).await?;
     outgoing::mark_todo_approval(tx, todo.0).await?;
     Ok(())
 }
@@ -343,6 +467,7 @@ pub struct QuestionCard<'a> {
     pub options: &'a [String],
     pub recommend: &'a str,
     pub judgement: bool,
+    /// As [`crate::permissions::ask::todo::Todo`] makes it from an approval question, which always has a code.
     pub approval: Option<&'a Value>,
     pub asking: bool,
     pub secret: bool,
@@ -356,6 +481,7 @@ pub struct OpenQuestion {
     pub shown: bool,
     pub what: String,
     pub keeper: AgentId,
+    pub on_hold: bool,
 }
 
 pub async fn open_questions(
@@ -370,6 +496,7 @@ pub async fn open_questions(
         shown: row.get(4),
         what: row.get(5),
         keeper: AgentId::new(row.get::<_, &str>(6)),
+        on_hold: row.get(7),
     })
     .await
 }
@@ -401,7 +528,7 @@ pub async fn question_open(
         return Ok(None);
     };
     if let Some(approval) = card.approval {
-        todo_approval(tx, todo, approval).await?;
+        store_approval(tx, todo, approval).await?;
     }
     if held {
         return Ok(None);
@@ -476,6 +603,18 @@ pub async fn todo_open(
     insert(tx, keeper, new, None).await
 }
 
+/// A card opened or ended. An earlier card of the same question changes with it, so it is told too.
+async fn card_event(tx: &Transaction<'_>, todo: TodoId) -> Result<(), StoreError> {
+    event(tx, Kind::Todo, todo.0).await?;
+    let Some(once_key) = query_col::<Option<String>>(tx, ONCE_KEY, &[&todo.0]).await? else {
+        return Ok(());
+    };
+    for earlier in query_map(tx, EARLIER, &[&once_key, &todo.0], |r| r.get::<_, Uuid>(0)).await? {
+        event(tx, Kind::Todo, earlier).await?;
+    }
+    Ok(())
+}
+
 async fn insert(
     tx: &Transaction<'_>,
     keeper: &AgentId,
@@ -515,7 +654,7 @@ async fn insert(
     else {
         return Ok(None);
     };
-    event(tx, Kind::Todo, todo.0).await?;
+    card_event(tx, todo).await?;
     if new.opened_by == OpenedBy::Agent {
         let todo_str = todo.0.to_string();
         let once_key = format!("todo:{todo_str}");
@@ -569,8 +708,30 @@ pub async fn todos_due(
     query_map(tx, DUE_HELD, &[&SystemTime::from(at), &zone], kept_row).await
 }
 
+/// Which of `todos` are open and still held back, so that the person does not see them yet.
+pub(crate) async fn todos_hidden(
+    tx: &Transaction<'_>,
+    todos: &[&str],
+) -> Result<HashSet<String>, StoreError> {
+    let sql = "SELECT todo_id::text FROM goals.todos
+        WHERE state = 'open' AND shown_at IS NULL AND todo_id::text = ANY($1)";
+    let hidden = query_map(tx, sql, &[&todos], |row| row.get(0)).await?;
+    Ok(hidden.into_iter().collect())
+}
+
+/// Which of `todos` are over: answered, withdrawn or closed, by any path.
+pub(crate) async fn todos_closed(
+    tx: &Transaction<'_>,
+    todos: &[String],
+) -> Result<Vec<String>, StoreError> {
+    let sql = "SELECT todo_id::text FROM goals.todos
+        WHERE state <> 'open' AND todo_id::text = ANY($1)";
+    query_map(tx, sql, &[&todos], |row| row.get(0)).await
+}
+
 pub async fn todos_idle(tx: &Transaction<'_>) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
-    query_map(tx, IDLE, &[], kept_row).await
+    let rows = query_standing(tx, IDLE, &[]).await?;
+    Ok(rows.iter().map(kept_row).collect())
 }
 
 pub async fn goal_busy(
@@ -663,8 +824,8 @@ pub async fn todo_same(
     {
         emit(tx, Kind::Todo, same_as.0, goal).await?;
     }
-    // A question merged into a judgement loses its recommendation, its wait and the recommended choice of its push
-    // (lina#114): a judgement waits for the person's own answer. So does an older judgement that still carries one,
+    // A question merged into a judgement loses its recommendation, its wait, its hold and the recommended choice of its
+    // push (lina#114): a judgement waits for the person's own answer. So does an older judgement that still carries one,
     // whatever is merged into it (lina#2033).
     let (kept_judgement, recommends): (bool, bool) = (row.get(3), row.get(7));
     if new.judgement && !kept_judgement || kept_judgement && recommends {
@@ -730,10 +891,6 @@ pub enum Reopened {
 
 pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened, StoreError> {
     lock(tx).await?;
-    // A task asks for one write at a time (lina#403): a write card is not reopened beside another pending write.
-    if crate::permissions::write_grant::reopen_held(tx, todo.0).await? {
-        return Ok(Reopened::Refused);
-    }
     let Some(row) = tx.query_opt(REOPEN, &[&todo.0]).await? else {
         return Ok(if exists(tx, ROW, &[&todo.0]).await? {
             Reopened::Refused
@@ -748,7 +905,11 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
         })
         .await?;
     }
-    emit(tx, Kind::Todo, todo.0, row.get(0)).await?;
+    outgoing::reopen_for_item(tx, "todo", &todo.0.to_string()).await?;
+    card_event(tx, todo).await?;
+    if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
+        touch(tx, GoalId(goal)).await?;
+    }
     Ok(Reopened::Open)
 }
 
@@ -815,7 +976,7 @@ async fn close_checked(
         }
         return Ok(CloseOutcome::NotOpen);
     };
-    event(tx, Kind::Todo, todo.0).await?;
+    card_event(tx, todo).await?;
     outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     // A write the card asks for (lina#403) is allowed only by the person's own approve, while its task is planned.
     let approved = matches!(ended_by, EndedBy::Person)
@@ -892,13 +1053,69 @@ pub fn question_wait() -> std::time::Duration {
 }
 
 /// Has the open question `todo` go ahead on its recommendation at `until` when nobody answers it before. The store
-/// refuses it on a question at the gate: an approval card or a matching of people's accounts.
+/// refuses it on a question at the gate: an approval card or a matching of people's accounts. One on hold takes none.
 pub async fn todo_wait(
     tx: &Transaction<'_>,
     todo: TodoId,
     until: SystemTime,
 ) -> Result<(), StoreError> {
     exec(tx, WAIT, &[&todo.0, &until]).await
+}
+
+/// What [`todo_hold`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HoldSet {
+    /// The hold was set or lifted. The goal is the one whose session works on the recommendation: it did until the hold,
+    /// or it does again now.
+    Changed(Option<GoalId>),
+    Unchanged,
+    Unknown,
+    Refused,
+}
+
+/// The person puts an open question on hold, or lifts the hold (lina#607). While it stands the question never goes ahead
+/// on its recommendation; only an answer, lifting it, or asking it as a judgement ends it. A lifted question that still has
+/// a recommendation waits again from now, or goes on where its goal's session had gone ahead.
+pub async fn todo_hold(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    hold: bool,
+) -> Result<HoldSet, StoreError> {
+    lock(tx).await?;
+    let Some(row) = tx.query_opt(HOLD_ROW, &[&todo.0]).await? else {
+        return Ok(HoldSet::Unknown);
+    };
+    if !row.get::<_, bool>(0) {
+        return Ok(HoldSet::Refused);
+    }
+    if row.get::<_, bool>(1) == hold {
+        return Ok(HoldSet::Unchanged);
+    }
+    let goal: Option<Uuid> = row.get(2);
+    let ahead = if hold {
+        let ahead: bool = query_col(tx, AHEAD, &[&todo.0]).await?;
+        if !exec_hit(tx, HOLD, &[&todo.0]).await? {
+            return Ok(HoldSet::Refused);
+        }
+        // Nothing more is sent about it, and it waits for the person, so the icon counts it.
+        outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
+        outgoing::reopen_for_item(tx, "todo", &todo.0.to_string()).await?;
+        if let Some(once_key) = row.get::<_, Option<&str>>(3) {
+            show_next(tx, once_key).await?;
+        }
+        ahead
+    } else {
+        exec(tx, LIFT, &[&todo.0]).await?;
+        let ahead: bool = query_col(tx, AHEAD, &[&todo.0]).await?;
+        if ahead {
+            outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
+        } else if !row.get::<_, &str>(4).is_empty() {
+            todo_wait(tx, todo, SystemTime::now() + question_wait()).await?;
+        }
+        ahead
+    };
+    emit(tx, Kind::Todo, todo.0, goal).await?;
+    Ok(HoldSet::Changed(goal.filter(|_| ahead).map(GoalId)))
 }
 
 /// The open to-dos whose wait for the person ended by `now`.
@@ -929,7 +1146,7 @@ pub async fn todo_default(
     let Some(row) = tx.query_opt(DEFAULTED, &[&todo.0, &due]).await? else {
         return Ok(None);
     };
-    event(tx, Kind::Todo, todo.0).await?;
+    card_event(tx, todo).await?;
     outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     let (what, recommend): (&str, &str) = (row.get(1), row.get(2));
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
@@ -1125,7 +1342,8 @@ async fn revise_with_outgoing(
             purpose,
             attention,
             due_at,
-            requeue,
+            // The person said to wait (lina#607), so asking again adds no notification. One not sent yet stays.
+            requeue: requeue && !row.get::<_, bool>(3),
             promote_blocking,
         },
         outgoing::now_utc(),
@@ -1135,7 +1353,10 @@ async fn revise_with_outgoing(
     if let Err(OutgoingError::Store(err)) = res {
         return Err(err);
     }
-    emit(tx, Kind::Todo, todo.0, goal).await?;
+    card_event(tx, todo).await?;
+    if let Some(goal) = goal {
+        touch(tx, GoalId(goal)).await?;
+    }
     Ok(true)
 }
 
@@ -1298,6 +1519,9 @@ pub async fn todo_answer(
     if row.get::<_, &str>(0) != "open" && !(defaulted && !matches!(answer, Answer::Rest)) {
         return Ok(Answered::NotOpen);
     }
+    if row.get::<_, bool>(8) {
+        return Ok(Answered::WaitsForRead);
+    }
     if row.get::<_, bool>(7)
         && matches!(
             answer,
@@ -1328,14 +1552,14 @@ pub async fn todo_answer(
         }
         Answer::Rest if row.get(4) => return Ok(Answered::Judgement),
         Answer::Rest if recommend.is_empty() => return Ok(Answered::NoRecommendation),
+        Answer::Rest if row.get(6) => return Ok(Answered::NotAnOption),
         Answer::Option(words) | Answer::Text(words) => words,
         Answer::Rest => recommend,
     };
     let rest = matches!(answer, Answer::Rest);
     let mut ended = Vec::new();
-    // The same question asked again since has its own open card, which is the one to answer.
-    if defaulted && !exec_hit(tx, UNDEFAULT, &[&todo.0]).await? {
-        return Ok(Answered::NotOpen);
+    if defaulted {
+        exec(tx, UNDEFAULT, &[&todo.0]).await?;
     }
     if let Some(reason) = person_close(tx, todo, closing, rest, &mut ended).await? {
         return Ok(Answered::Refused(reason));

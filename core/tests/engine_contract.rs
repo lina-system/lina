@@ -75,6 +75,7 @@ fn open(magpie: &Magpie) -> Open {
     let p = json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]});
     Open {
         system_prompt: PROMPT.into(),
+        subagent_prompt: None,
         tools: vec![Tool {
             name: "search".into(),
             description: "Searches the notes.".into(),
@@ -110,6 +111,7 @@ fn open(magpie: &Magpie) -> Open {
         request_ids: false,
         async_jobs: false,
         code_kernel: None,
+        takes_over: false,
     }
 }
 fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {
@@ -238,7 +240,7 @@ impl Served {
         db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
         let core = server::Core::start_with_args(&db, &m, extra);
         let owner = owner_of(&db).await;
-        let http = Http::builder()
+        let http = lina_core::http_client::builder()
             .no_proxy()
             .default_headers(support::client_headers("web"))
             .build()
@@ -379,10 +381,13 @@ async fn oauth_turn_sends_only_the_proxy_to_the_real_engine() {
             key,
             upstream_url: upstream.clone(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 1,
             active: true,
+            ended: None,
             tokens: TokenPair {
                 access_token: ACCESS.into(),
                 refresh_token: Some(REFRESH.into()),
@@ -729,7 +734,7 @@ async fn three_turns_keep_the_prompt_bytes_and_each_turns_notes_stay_in_its_mess
         assert_eq!(asked["role"], "user");
         let full = text_of(asked);
         let notes = full.strip_suffix(&format!("\n\n{opening}")).unwrap();
-        assert!(notes.starts_with("Today is ") && notes.contains("Model: test-model."));
+        assert!(notes.starts_with("Today is ") && !notes.contains("test-model"));
     }
     for pair in reqs.windows(2) {
         let (earlier, later) = (msgs(&pair[0]), msgs(&pair[1]));

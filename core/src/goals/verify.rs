@@ -14,10 +14,11 @@ use crate::goals::agent_skills::{self, RecordedRunSkill, SkillSource};
 use crate::goals::check::record::{self, Evidence};
 use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
-use crate::goals::kit::{self, Verdict, operations, research};
+use crate::goals::kit::{self, Verdict, browser, operations, research};
 use crate::goals::private_kits::{self, PrivateKitVersion};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::run_skills::{Folder, Skills};
+use crate::goals::steps::{self, OUTPUTS_FILE, Recorded};
 use crate::goals::{self, Artifact, Check, End, RunId, node_tools};
 use crate::kits::Proof;
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -87,6 +88,7 @@ fn check(
     done_when: &str,
     uploaded: &HashMap<String, i64>,
     evidence: &Evidence,
+    outputs: Option<&Recorded>,
 ) -> Found {
     let rr = match reported(ended, report) {
         Ok(rr) => rr,
@@ -106,6 +108,19 @@ fn check(
         .find(|name| !uploaded.contains_key(*name))
     {
         return Found::Rejected(format!("{ended}: {name} was not uploaded"));
+    }
+    match outputs {
+        Some(Recorded::Invalid(why)) => {
+            return Found::Rejected(format!("{ended}: {OUTPUTS_FILE}: {why}"));
+        }
+        // Another attempt would read the same result, so the goal session decides. It cannot accept the run.
+        Some(Recorded::Failed(why)) => {
+            return Found::Unverified(format!("{ended}: {OUTPUTS_FILE}: {why}"));
+        }
+        Some(Recorded::Unread(why)) => {
+            return Found::Unverified(format!("{ended}: {OUTPUTS_FILE} was not read: {why}"));
+        }
+        Some(Recorded::Valid(_)) | None => {}
     }
     let condition = check::parse_condition(done_when).ok().flatten();
     if rr.artifacts.is_empty() && matches!(condition, None | Some(Condition::NonemptyFiles(_))) {
@@ -199,12 +214,7 @@ async fn upload_mismatch(
     for (item, reading) in pairs {
         if let (Condition::File { path, .. }, check::Reading::File { sha256, .. }) = (item, reading)
             && let Some(file) = goals::artifact(tx, run, path).await?
-            && !file
-                .sha256
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-                .eq_ignore_ascii_case(sha256)
+            && !base16ct::lower::encode_string(&file.sha256).eq_ignore_ascii_case(sha256)
         {
             return Ok(Some(format!(
                 "the uploaded {path} differs from the checked file"
@@ -221,6 +231,8 @@ enum Rerun {
     Research,
     /// #1236: the operations kit's health check.
     Operations,
+    /// #540: the browser and computer kit's record check.
+    Browser,
 }
 
 impl Rerun {
@@ -231,6 +243,8 @@ impl Rerun {
             Some(Self::Research)
         } else if operations::asked(skills) {
             Some(Self::Operations)
+        } else if browser::asked(skills) {
+            Some(Self::Browser)
         } else {
             None
         }
@@ -240,6 +254,7 @@ impl Rerun {
         match self {
             Self::Research => research::checker(),
             Self::Operations => operations::checker(),
+            Self::Browser => browser::checker(),
         }
     }
 
@@ -251,6 +266,7 @@ impl Rerun {
             Self::Operations => operations::Config::from_settings(settings)
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
+            Self::Browser => Ok(()),
         }
     }
 
@@ -258,6 +274,7 @@ impl Rerun {
         match self {
             Self::Research => research::rerun(skills, uploaded, research::RERUN_LIMIT).await,
             Self::Operations => operations::rerun(skills, uploaded, operations::RERUN_LIMIT).await,
+            Self::Browser => browser::rerun(skills, uploaded, browser::RERUN_LIMIT).await,
         }
     }
 
@@ -279,6 +296,15 @@ impl Rerun {
                     "{} of {} healthy after the change",
                     counted(checks, "health check"),
                     counted(services, "service")
+                )
+            }
+            Self::Browser => {
+                let [reads, choices, changes] = browser::listed(file("record.json"));
+                format!(
+                    "{}, {} and {} settled",
+                    counted(reads, "read"),
+                    counted(choices, "choice"),
+                    counted(changes, "change")
                 )
             }
         }
@@ -608,6 +634,7 @@ async fn one_opt(
     forge: Option<&Git>,
     at: Option<SystemTime>,
 ) -> Result<(), StoreError> {
+    let outputs = steps::read_outputs(store, home, run, forge).await?;
     let rerunning = store
         .shared(async |tx| {
             goals::lock(tx).await?;
@@ -619,6 +646,9 @@ async fn one_opt(
             if matches!(evidence, Evidence::Pending) {
                 return Ok(None);
             }
+            if let Some(Recorded::Valid(values)) = &outputs {
+                steps::keep_outputs(tx, run, values).await?;
+            }
             let end = End {
                 cause: r.get("cause"),
                 exit_code: r.get("exit_code"),
@@ -627,10 +657,18 @@ async fn one_opt(
             };
             let found = if r.get::<_, &str>("kind") == "code" {
                 let pushed = r.get("pushed");
+                let done = reported(end.cause, end.result.and_then(RunResult::parse)).is_ok();
+                let found = code::check(end, r.get("tool"), pushed);
                 if let Some(timeout) =
                     code::verification_timeout(tx, run, r.get("waited"), at).await?
                 {
                     timeout
+                } else if let Some(Recorded::Invalid(why)) = &outputs
+                    && done
+                    && matches!(found, Found::Unverified(_))
+                {
+                    // Its branch is good, but `accept` would be refused, so it goes back with the difference.
+                    Found::Rejected(format!("{}: {OUTPUTS_FILE}: {why}", end.cause))
                 } else if pushed
                     && let Some(repo) = forge.and_then(|git| git.repo_named(r.get("repo")))
                     && goals::area_repos(tx).await?.contains(&repo)
@@ -638,7 +676,7 @@ async fn one_opt(
                     // The Forge records the checks, pull request and decision in one transaction.
                     return Ok(None);
                 } else {
-                    with_branch_check(code::check(end, r.get("tool"), pushed), spec, &evidence)
+                    with_branch_check(found, spec, &evidence)
                 }
             } else if let Some(failure) = worker_failure(end.cause) {
                 failure
@@ -651,6 +689,7 @@ async fn one_opt(
                     spec,
                     &uploaded,
                     &evidence,
+                    outputs.as_ref(),
                 )
             };
             // The worker can change a file between upload and observation. A check of a

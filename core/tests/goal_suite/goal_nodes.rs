@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::common::*;
-use lina_core::nodes::{FailingTool, Failure, FailureKind};
+use lina_core::nodes::{FailingTool, Failure, FailureKind, roster};
 
 const NO_MACHINE: &str = "   run 1: queued; no machine can take it";
 const QUEUED: &str = "   run 1: queued";
@@ -35,6 +35,53 @@ fn add_as(title: &str, tool: Option<&str>) -> Value {
 }
 fn add(tool: &str) -> Value {
     add_as("Collect vendors", Some(tool))
+}
+
+#[tokio::test]
+async fn a_new_run_has_no_machine_while_only_a_node_of_the_previous_release_fits() {
+    let (db, s) = store("goal_behind").await;
+    let tasks = [
+        new_task("Collect vendors", other()),
+        new_task("Collect prices", other()),
+    ];
+    let (goal, _, tasks) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &tasks).await;
+    let replies = vec![
+        ("app", goal_tell(goal)),
+        ("app", text("I passed that on.")),
+        ("goal", text("One waits for an upgrade.")),
+    ];
+    let m = Magpie::keyed(local_session, replies);
+    let core = driver(&db, &m);
+    let wait = ["queued: Collect vendors", "queued: Collect prices"];
+    reads(&s, goal, Reading::Waiting, &wait).await;
+
+    let previous = crate::releases::previous();
+    let started = "UPDATE goals.runs SET started_runtime = jsonb_build_object('node', $2::text) WHERE task_id = $1";
+    assert_eq!(exec(&s, started, &[&tasks[1].0, &previous]).await, 1);
+    let (_, token) = invite_join(&s, "older").await;
+    let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 8, "memory": 32000, "slots": 1, "steady": true, "fast_link": true});
+    let poll =
+        json!({"build": previous, "room": 0, "tools": ["claude"], "claims": [], "facts": facts});
+    let answer = http()
+        .post(format!("{}/node/poll", api(&core)))
+        .bearer_auth(&token)
+        .json(&poll)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), reqwest::StatusCode::OK);
+
+    for (task, no_node) in [(tasks[0], true), (tasks[1], false)] {
+        let read = item(&core, task.0).await;
+        assert_eq!(read["task"]["runs"][0]["no_node"], json!(no_node), "{read}");
+    }
+    talk(&core, "Also name each vendor's city.").await;
+    until("the goal session was not woken", async || {
+        asked_goal(&m).len() == 1
+    })
+    .await;
+    let digest = digest_of(&m, 0);
+    assert_eq!(run_lines(&digest), [NO_MACHINE, QUEUED], "{digest}");
 }
 
 #[tokio::test]
@@ -225,6 +272,25 @@ async fn a_digest_says_which_proven_tool_reads_the_web_on_which_machine() {
     ] {
         join_machine(&s, name, tools, web).await;
     }
+    // A machine that only reports takes no run, so the plan must not count on its tool.
+    join_machine(&s, "phone", &["codex"], &[]).await;
+    shared(&s, async |tx| {
+        let now = roster::current(tx).await?;
+        let mut machines = json!(now.machines);
+        for entry in machines.as_array_mut().unwrap() {
+            if entry["name"] == "phone" {
+                entry["roles"] = json!(["user_computer"]);
+            }
+        }
+        let (edit, by) = (roster::Edit::Replace(&machines), json!({"kind": "cli"}));
+        let written = roster::edit(tx, now.rev, edit, &by, "It only reports").await?;
+        assert!(
+            matches!(written, roster::Written::Written(_)),
+            "{written:?}"
+        );
+        Ok(())
+    })
+    .await;
     open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
     let m = keyed(vec![("goal", text("I see which tools read the web."))]);
     let _core = driver(&db, &m);
@@ -246,4 +312,52 @@ async fn a_digest_says_which_proven_tool_reads_the_web_on_which_machine() {
         "- transcribe on side",
     ];
     assert_eq!(tools, exp, "{body}");
+}
+
+#[tokio::test]
+async fn plan_refuses_an_account_without_a_browser_profile_and_makes_one_where_a_browser_host_is() {
+    let (db, s) = store("goal_browser_profile").await;
+    join_machine(&s, "box", &["claude"], &[]).await;
+    let (host, _) = join_machine(&s, "host", &["claude"], &[]).await;
+    let sql = "UPDATE public.nodes SET facts = facts || '{\"browser\": true}' WHERE node_id = $1";
+    exec(&s, sql, &[&host.0]).await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Read the orders", "do it well", &[]).await;
+
+    let mut task = add("claude");
+    task["profile"] = json!({"site": "https://shop.example", "item": "shop login"});
+    let profile = json!({"name": "Shop", "site": "https://Shop.example/", "item": "shop login"});
+    let m = keyed(vec![
+        ("goal", call("plan", json!({"add": [task.clone()]}))),
+        (
+            "goal",
+            call("plan", json!({"profiles": [profile], "add": [task]})),
+        ),
+        ("goal", text("The orders are being read.")),
+    ]);
+    let vault = temp_dir("goal_browser_profile").join("vault.json");
+    std::fs::write(
+        &vault,
+        r#"{"shop login": {"password": "synthetic-password"}}"#,
+    )
+    .unwrap();
+    let args = [GOAL_DRIVER_ON, &["--secrets", "test-vault"]].concat();
+    let env = [("LINA_CORE_STAND_IN", vault.to_str().unwrap())];
+    let _core = Core::launch(&db, &m, &env, &args);
+    wait_asked(&m, "goal", 3).await;
+
+    let results = tool_results(&asked(&m, "goal")[2]);
+    let refused = results[0]["error"].as_str().unwrap_or_default();
+    assert!(refused.contains("shop login"), "{results:?}");
+    assert!(results[1].get("error").is_none(), "{results:?}");
+    let profiles: Vec<Uuid> = col1(
+        &s,
+        "SELECT profile_id FROM goals.browser_profiles WHERE node_id = $1
+            AND site = 'https://shop.example' AND item = 'shop login' AND run_id IS NULL",
+        &[&host.0],
+    )
+    .await;
+    assert_eq!(profiles.len(), 1);
+    let sql = "SELECT needs->'browser' FROM goals.tasks WHERE goal_id = $1";
+    let needs: Vec<Value> = col1(&s, sql, &[&goal.0]).await;
+    assert_eq!(needs, [json!({"profile": profiles[0], "node": host.0})]);
 }

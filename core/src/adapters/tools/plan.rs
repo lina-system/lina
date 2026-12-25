@@ -14,6 +14,9 @@ use super::{
 };
 use crate::events;
 use crate::forge::Git;
+use crate::goals::browser_profiles;
+use crate::goals::connection;
+use crate::goals::contract::repository;
 use crate::goals::guidance::Task;
 use crate::goals::handoff::{self, Taker};
 use crate::goals::node_tools;
@@ -22,9 +25,10 @@ use crate::goals::session;
 use crate::goals::worker;
 use crate::goals::{
     self, CheckDirection, CheckOrigin, Content, Decision, GoalId, GoalTitle, NewDatedCheck,
-    NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind, TodoId,
+    NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind, TodoId, steps,
 };
 use crate::memory::briefing;
+use crate::permissions::mcp_oauth::{McpOAuthRuntime, Version};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::playbook::{self, Pair};
 use crate::skills;
@@ -55,10 +59,6 @@ const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id, t.task_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
-const PROVEN: &str = "SELECT DISTINCT k FROM public.nodes m,
-        jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
-    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
-    ORDER BY k";
 /// A task an earlier attempt at this turn's instruction saved under the same title, whatever became of it since: a
 /// retry keeps the one it has (lina#827). `$4` holds the numbers already matched in this call.
 const KEPT: &str = "SELECT n, title, state FROM goals.tasks
@@ -85,6 +85,42 @@ struct Arguments {
     line: Option<String>,
     expected: Option<String>,
     playbook: Option<Playbook>,
+    #[serde(default)]
+    profiles: Vec<NewProfile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewProfile {
+    name: String,
+    #[serde(flatten)]
+    account: Account,
+}
+
+/// The site and vault item that name one account. A profile is found by them alone.
+#[derive(Clone, Deserialize, PartialEq, Eq, Hash)]
+struct Account {
+    #[serde(deserialize_with = "site")]
+    site: String,
+    item: String,
+}
+
+fn site<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let raw = String::deserialize(d)?;
+    browser_profiles::site(&raw).ok_or_else(|| {
+        serde::de::Error::custom(format!(
+            "the site of a browser profile is an https address with no path, like https://shop.example, and '{raw}' is not"
+        ))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskProfile {
+    #[serde(flatten)]
+    account: Account,
+    #[serde(default)]
+    headed: bool,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +151,7 @@ struct Add {
     after: Vec<i32>,
     #[serde(default)]
     waits_on: Option<Vec<String>>,
+    waits_for_connection: Option<Connection>,
     #[serde(default)]
     needs: Value,
     #[serde(default)]
@@ -127,6 +164,25 @@ struct Add {
     paths: Vec<String>,
     #[serde(default)]
     at_delivery: bool,
+    #[serde(default)]
+    outputs: Vec<goals::Output>,
+    #[serde(default)]
+    uses: Vec<goals::Uses>,
+    #[serde(default)]
+    order_only: Vec<i32>,
+    run_when: Option<goals::RunWhen>,
+    profile: Option<TaskProfile>,
+}
+
+/// An MCP server on the agent's list and the owner's label of its account.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connection {
+    route: String,
+    account: Option<String>,
+    /// As [`find_connections`] found it.
+    #[serde(skip)]
+    now: Option<Version>,
 }
 
 #[derive(Deserialize)]
@@ -251,6 +307,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.role.to_owned(),
         needs.services.secrets.clone(),
         needs.services.forge.clone(),
+        needs.services.mcp_oauth.clone(),
     );
     let mut task = obj!({
                     "title": {"type": "string", "description": "A short title of the task"},
@@ -268,15 +325,15 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "outward": {"type": "array", "items": {"type": "string", "enum": ["push", "pull_request", "comment"]}, "description": "The outward steps the task allows; none when left out. It allows and approves nothing by itself: the rules of the run and the person's approval still decide each step. Not on a part handed to an agent"},
                     "kind": {"type": "string", "enum": ["code", "research", "operations", "other"], "description": "Use code for a branch checked by its forge, research for a sourced report, operations for a checked change to a running service (requires change.md, health-before.json and health-after.json), other for remaining work including plain file tasks."},
                     "replaces": {"type": "integer", "minimum": 1, "description": "Number of the done or dropped task whose promised result needs fresh proof. Drop pending work in this call. Repeat its purpose. For an owner's file correction cite their decision in this call, use a file condition checking the corrected content, and upload that file."},
-                    "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
+                    "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable. An address with a password, a token or another sign-in is refused: the work machine is signed in to Git by its owner"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "For a code task: the only files and folders, from the repository root, its branch may change, e.g. 'src/parser/' or 'docs/parser.md'; any when left out. A branch that changes another file, or moves one in or out of them, is rejected and comes back to you"},
                     "at_delivery": {"type": "boolean", "description": "Only with a url done_when check on a direct task: set true when the page is mutable and promised to still match at goal delivery. Leave false or omitted for snapshots, files, commands, and receipts of earlier submissions."},
-                    "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
+                    "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave. For code on the person's Forge leave out any push or pull request, even one the person asked for: the node does both after the worker's report, and the branch proof covers them"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Only for an explicit multi-model request from the [LINA skills] index: arena, swarm or interrogate."},
                     "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine; an external agent ('omo', for long orchestration) runs as named, on a machine that enabled it, and only when named"},
-                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
-                    "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
+                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool, after, uses or order_only. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
+                    "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first. Name each one in uses or in order_only too"},
                     "waits_on": {"type": "array", "items": {"type": "string"}, "description": "Held judgements this task waits on: the said text of an agent tier 3 decided entry (in this call or an earlier call on this goal) or a judgement to-do id. Pass [] only when this task does not depend on any judgement in this call; leave it out when unclear, and the task waits on every judgement this call opens or reuses."},
                     "needs": {
                         "type": "object",
@@ -304,10 +361,55 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         }, "item", "field", "env")
                     }
     }, "title", "purpose", "done_when", "proof", "kind", "brief");
+    task["properties"]["profile"] = obj!({
+        "site": {"type": "string", "description": "The https address the account signs in to, with no path"},
+        "item": {"type": "string", "description": "The title of the account's vault item"},
+        "headed": {"type": "boolean", "description": "true only when the site does not work without a browser window. One run at a time on a machine has one"}
+    }, "site", "item");
+    task["properties"]["profile"]["description"] = json!(
+        "For work on a site as a signed-in account of the person: the browser that keeps this account's sign-in. Runs on one account take turns. A profile that is not there is refused: make it in profiles, in the same call or before"
+    );
     task["properties"]["review_of"] = json!({"type": "integer", "minimum": 1, "description": "For a read-only diff review use kind other and the accepted code task number. The core supplies the diff. Omit repo, base, tool and outward. Require file proof and done_when {\"nonempty_files\":[\"review.md\"]}. For a replacement also set replaces to the prior review task."});
+    task["properties"]["outputs"] = json!({
+        "type": "array",
+        "description": "Fields the run must record for later tasks, read by the core and never by a model. The run writes them to outputs.json and is sent back when one is missing or has another type. Not on a part handed to an agent",
+        "items": obj!({
+            "name": {"type": "string", "description": "Lowercase letters, digits and _, e.g. 'approved'"},
+            "type": {"type": "string", "enum": ["boolean", "integer", "string"]},
+            "values": {"type": "array", "items": {"type": "string"}, "description": "For a string: the only texts it may hold. With one text it is the verdict of a check: name the passing text alone, and any other verdict leaves the task undone and holds the tasks after it"}
+        }, "name", "type")
+    });
+    task["properties"]["uses"] = json!({
+        "type": "array",
+        "description": "What the result takes from tasks in after. The core compares it with a field of this task's own outputs, and a run whose field differs is sent back, whatever its report says. Give output or file, not both. Not on a part handed to an agent, nor of its result",
+        "items": obj!({
+            "task": {"type": "integer", "minimum": 1, "description": "The number of a task that is also in after"},
+            "output": {"type": "string", "description": "One of that task's outputs, which field must repeat"},
+            "file": {"type": "string", "description": "One of that task's files, whose SHA-256 field must hold; then field is a string"},
+            "field": {"type": "string", "description": "The field of this task's own outputs"}
+        }, "task", "field")
+    });
+    task["properties"]["order_only"] = json!({"type": "array", "items": {"type": "integer"}, "description": "The tasks in after that this one only waits for, taking nothing from their result. The run is given none of their files. A task that checks what a part handed to an agent brought names that part here and declares a verdict in outputs, and a task that uses the result comes after the check; the check's brief gets what that agent reported"});
+    let mut run_when = obj!({
+        "task": {"type": "integer", "minimum": 1, "description": "The number of a task that is also in after"},
+        "field": {"type": "string", "description": "One of that task's outputs"},
+        "equals": {"type": ["boolean", "integer", "string"], "description": "The value the field must hold"}
+    }, "task", "field", "equals");
+    run_when["description"] = json!(
+        "Start the task only when a field an earlier task recorded holds this value. When it holds another one, the core skips this task and every task after it, and the goal can end without them."
+    );
+    task["properties"]["run_when"] = run_when;
+    let mut connection = obj!({
+        "route": {"type": "string", "description": "The connection's exact name"},
+        "account": {"type": "string", "description": "Its account label; the one it has when left out"}
+    }, "route");
+    connection["description"] = json!(
+        "Only for a task that must not start before a connection of yours works. The person signs in if it needs that, then you make one read through it with a read-only tool, here or in your own conversation: that read starts the task, and a sign-in, an answer, another agent's read or a subagent's read does not. A connection holds nothing if your last read through it since its sign-in worked. The worker itself gets no connection. Not on a part handed to an agent."
+    );
+    task["properties"]["waits_for_connection"] = connection;
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected, playbook or line. To read a task and its results instead, give only read and optionally at.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done; a task that replaces one of them stands in for it. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected, playbook or line. To read a task and its results instead, give only read and optionally at.",
         obj!({
             "add": {
                 "type": "array",
@@ -342,6 +444,15 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     }, "what", "direction", "threshold", "unit", "due_date")
                 }, "said", "tier")
             },
+            "profiles": {
+                "type": "array",
+                "description": "Browser profiles to make, one for each account of a site that a task needs signed in for the first time. An account that has one keeps it. The person sets nothing up",
+                "items": obj!({
+                    "name": {"type": "string", "description": "A short name, e.g. 'work mail'"},
+                    "site": {"type": "string", "description": "The https address the account signs in to, with no path"},
+                    "item": {"type": "string", "description": "The title of the account's vault item"}
+                }, "name", "site", "item")
+            },
             "read": {"type": "integer", "minimum": 1, "description": "Task number in this goal. Read the next page by passing next as at."},
             "at": {"type": "integer", "minimum": 0, "description": "Character offset for read, starting at zero."},
             "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"},
@@ -352,9 +463,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Some(RESULT_BUDGET),
         |args| format!("+{} -{}", args["add"].as_array().map_or(0, Vec::len), args["drop"].as_array().map_or(0, Vec::len)),
         ctx,
-        |(ctx, home, role, vault, forge), args, _| async move {
-            let arguments = parse_args::<Arguments>("plan", args)?;
-            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.playbook.is_some() || arguments.line.is_some();
+        |(ctx, home, role, vault, forge, oauth), args, _| async move {
+            let mut arguments = parse_args::<Arguments>("plan", args)?;
+            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.playbook.is_some() || arguments.line.is_some() || !arguments.profiles.is_empty();
             if let Some(n) = arguments.read {
                 ensure!(!has_op, "read a task separately from changing the plan");
                 let at = arguments.at.unwrap_or(0);
@@ -370,7 +481,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }).await);
             }
             ensure!(arguments.at.is_none(), "at needs a task number in read");
-            ensure!(has_op, "plan needs at least one of add, drop, decided, expected, playbook or line");
+            ensure!(has_op, "plan needs at least one of add, drop, decided, expected, playbook, profiles or line");
+            ensure!(arguments.profiles.iter().all(|p| !p.name.trim().is_empty()), "every browser profile needs a name");
             let blank = arguments.expected.as_deref().is_some_and(|e| e.trim().is_empty());
             ensure!(!blank, "plan's expected is one concrete example of what done looks like; leave it out to keep the current line");
             let playbook = match &arguments.playbook {
@@ -388,6 +500,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 Vec::new()
             };
             let mut add = tasks_with_agent(&arguments.add, &agent_skills)?;
+            find_connections(&mut arguments.add, &ctx, oauth.as_deref()).await?;
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
@@ -400,15 +513,73 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(arguments.drop.iter().all(|r| !r.why.trim().is_empty()), "every dropped task needs a why");
             join_skills_with_agent(&home, &role, &mut add, &agent_skills)?;
             let mut asked: Vec<&str> = Vec::new();
-            for entry in add.iter().flat_map(|t| &t.secrets) {
-                if asked.contains(&entry.item.as_str()) { continue; }
-                asked.push(&entry.item);
+            let items = add.iter().flat_map(|t| &t.secrets).map(|e| &e.item);
+            for item in items.chain(arguments.profiles.iter().map(|p| &p.account.item)) {
+                if asked.contains(&item.as_str()) { continue; }
+                asked.push(item);
                 let v = vault.as_deref().ok_or_else(|| err(SecretsError::Off.to_string()))?;
-                v.list(Some(&entry.item)).await.map_err(|e| err(e.to_string()))?;
+                v.list(Some(item)).await.map_err(|e| err(e.to_string()))?;
             }
             Ok(ctx.tx(async |tx| change(tx, &ctx, &arguments, &add, &dec_checks, playbook, forge.as_deref()).await).await)
         },
     );
+}
+
+/// Finds the connection each task waits for among the agent's own and fills in its account and how it is now.
+async fn find_connections(
+    add: &mut [Add],
+    ctx: &Ctx,
+    oauth: Option<&McpOAuthRuntime>,
+) -> Result<(), Value> {
+    if add.iter().all(|task| task.waits_for_connection.is_none()) {
+        return Ok(());
+    }
+    let oauth = oauth.ok_or_else(|| err("connections are not available here"))?;
+    let mut listed = crate::services::mcp::connections(oauth, &ctx.store)
+        .await
+        .map_err(|_| err("your connections cannot be read now, so no task can wait for one"))?;
+    listed.retain(|one| one.row["agent"] == ctx.agent.as_str());
+    for task in add {
+        let Some(wanted) = &mut task.waits_for_connection else {
+            continue;
+        };
+        let Some(found) = listed.iter().find(|one| one.row["route"] == wanted.route) else {
+            let names: Vec<&str> = listed
+                .iter()
+                .filter_map(|one| one.row["route"].as_str())
+                .collect();
+            return Err(err(format!(
+                "waits_for_connection of '{}' names '{}', which is not a connection of yours; you have: {}",
+                task.title,
+                wanted.route,
+                if names.is_empty() {
+                    "none".to_owned()
+                } else {
+                    names.join(", ")
+                }
+            )));
+        };
+        let row = &found.row;
+        if let Some(why) = row["unusable"].as_str() {
+            return Err(err(format!(
+                "the connection '{}' of '{}' cannot be used: {why}",
+                wanted.route, task.title
+            )));
+        }
+        let account = row["account"].as_str();
+        ensure!(
+            wanted.account.is_none() || wanted.account.as_deref() == account,
+            format!(
+                "the connection '{}' of '{}' has the account {}",
+                wanted.route,
+                task.title,
+                account.unwrap_or("none")
+            )
+        );
+        wanted.account = account.map(str::to_owned);
+        wanted.now = found.now.clone();
+    }
+    Ok(())
 }
 
 async fn change(
@@ -459,8 +630,10 @@ async fn change(
         .filter(|t| !node_tools::outside(t))
         .collect();
     if !named.is_empty() {
-        let rows = tx.query(PROVEN, &[]).await?;
-        let proven: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+        let offers = crate::nodes::proven_tools(tx).await?;
+        let mut proven: Vec<String> = offers.into_iter().map(|(_, tool, _)| tool).collect();
+        proven.sort();
+        proven.dedup();
         if let Some(tool) = named.into_iter().find(|t| !proven.iter().any(|o| o == t)) {
             let offered = if proven.is_empty() {
                 "none".to_owned()
@@ -472,11 +645,13 @@ async fn change(
             ));
         }
     }
+    let (accounts, new_profiles) = accounts(tx, args).await?;
     // A turn that retries an instruction an earlier turn already read keeps what that turn saved (lina#827).
     let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv).await?;
     let mut kept = Vec::new();
     let mut fresh = Vec::with_capacity(add.len());
     let mut fresh_waits = Vec::with_capacity(add.len());
+    let mut fresh_connections = Vec::with_capacity(add.len());
     for (task, raw) in add.iter().zip(&args.add) {
         let matched: Vec<i32> = kept
             .iter()
@@ -491,8 +666,17 @@ async fn change(
         match row {
             Some(r) => kept.push(json!({"n": r.get::<_, i32>(0), "title": r.get::<_, &str>(1), "state": r.get::<_, &str>(2)})),
             None => {
-                fresh.push(task.clone());
+                let mut task = task.clone();
+                task.needs.browser =
+                    raw.profile
+                        .as_ref()
+                        .map(|p| browser_profiles::Need {
+                            headed: p.headed,
+                            ..accounts[&p.account]
+                        });
+                fresh.push(task);
                 fresh_waits.push(raw.waits_on.as_deref());
+                fresh_connections.push(raw.waits_for_connection.as_ref());
             }
         }
     }
@@ -585,6 +769,12 @@ async fn change(
             ));
         }
     }
+    if !add.is_empty() {
+        let removed: Vec<_> = dropped.iter().map(|(id, _)| *id).collect();
+        if let Err(why) = steps::check_plan(tx, goal.id, add, &removed).await? {
+            return refuse(why);
+        }
+    }
     let (conv_s, goal_s) = (ctx.conv.to_string(), goal.id.0.to_string());
     let mut drop_cited = Vec::new();
     for r in &args.drop {
@@ -666,6 +856,10 @@ async fn change(
     }
     if !ref_fields.is_empty() {
         ensure_no_internal_refs(tx, &goal.agent, ctx.conv, Some(goal.id), &ref_fields).await?;
+    }
+    for (profile, need) in &new_profiles {
+        let Account { site, item } = &profile.account;
+        browser_profiles::make(tx, need, profile.name.trim(), site, item).await?;
     }
     // Before the new tasks are saved: they are planned by the corrected criteria.
     let mut recheck = match &playbook {
@@ -832,7 +1026,7 @@ async fn change(
             grounds_by_said.entry(d.said.trim()).or_default().push(todo);
         }
     }
-    for (task, waits) in added.iter().zip(&fresh_waits) {
+    for ((task, waits), wanted) in added.iter().zip(&fresh_waits).zip(&fresh_connections) {
         let mut hold = match waits {
             None => grounds.clone(),
             Some(refs) => {
@@ -849,6 +1043,13 @@ async fn change(
                 ids
             }
         };
+        if let Some(wanted) = wanted {
+            let account = wanted.account.as_deref();
+            let now = wanted.now.as_ref();
+            hold.extend(
+                connection::wait(tx, goal.id, &goal.agent, &wanted.route, account, now).await?,
+            );
+        }
         let mut seen = HashSet::new();
         hold.retain(|id| seen.insert(id.0));
         if !hold.is_empty() {
@@ -890,6 +1091,59 @@ async fn change(
         });
     }
     Ok(out)
+}
+
+type Accounts = HashMap<Account, browser_profiles::Need>;
+
+/// The profile of each account the call names, and the ones to make. The caller makes them once nothing can refuse the
+/// call any more, because a refused call still commits.
+async fn accounts<'a>(
+    tx: &Transaction<'_>,
+    args: &'a Arguments,
+) -> Result<(Accounts, Vec<(&'a NewProfile, browser_profiles::Need)>), ToolErr> {
+    let mut known = Accounts::new();
+    let mut new = Vec::new();
+    for profile in &args.profiles {
+        let account = &profile.account;
+        if known.contains_key(account) {
+            continue;
+        }
+        let need = match browser_profiles::find(tx, &account.site, &account.item).await? {
+            Some(need) => need,
+            None => {
+                let Some(node) = browser_profiles::place(tx).await? else {
+                    return refuse(
+                        "no joined machine can keep a signed-in browser: the person sets one up with a browser host first",
+                    );
+                };
+                let need = browser_profiles::Need {
+                    profile: Uuid::new_v4(),
+                    node,
+                    headed: false,
+                };
+                new.push((profile, need));
+                need
+            }
+        };
+        known.insert(account.clone(), need);
+    }
+    for account in args
+        .add
+        .iter()
+        .filter_map(|t| t.profile.as_ref().map(|p| &p.account))
+    {
+        if known.contains_key(account) {
+            continue;
+        }
+        let Some(need) = browser_profiles::find(tx, &account.site, &account.item).await? else {
+            return refuse(format!(
+                "there is no browser profile for the account '{}' of {}: make it in profiles, in this same call",
+                account.item, account.site
+            ));
+        };
+        known.insert(account.clone(), need);
+    }
+    Ok((known, new))
 }
 
 async fn resolve_waits<'a>(
@@ -1045,21 +1299,28 @@ fn tasks_with_agent(
         };
         if task.agent.is_some() {
             ensure!(!matches!(task.kind, AddKind::Code), format!("only a part of kind other is handed to an agent, and '{}' is code", task.title));
-            ensure!(task.tool.is_none() && task.after.is_empty(), "a handed part takes no tool or after; hand a part when it can start: plan it in a later stage");
+            ensure!(task.uses.is_empty(), steps::refuse_handed(&task.title));
+            ensure!(task.tool.is_none() && task.after.is_empty() && task.order_only.is_empty(), "a handed part takes no tool, after or order_only; hand a part when it can start: plan it in a later stage");
             ensure!(needs.is_empty(), format!("the part '{}' is handed to an agent and takes no needs", task.title));
         }
         ensure!(task.secrets.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no secrets", task.title));
+        ensure!(task.waits_for_connection.is_none() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no waits_for_connection: the agent has its own connections", task.title));
         ensure!(task.outward.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no outward: the agent plans its own tasks", task.title));
         if let Some(e) = task.secrets.iter().find(|e| bad_env(e)) {
             return Err(err(format!("a secret's env is a variable name of capital letters, digits and _, and '{}' is not", e.env)));
         }
         let kind = match (&task.kind, &task.repo) {
+            (AddKind::Code, Some(repo)) if repository::carries_sign_in(repo) => return Err(err(repository::SIGN_IN_REFUSED)),
             (AddKind::Code, Some(repo)) => TaskKind::Code { repo: repo.clone(), base: task.base.clone() },
             (AddKind::Code, None) => return Err(err(format!("the code task '{}' needs a repo", task.title))),
             _ => TaskKind::Other { doer: task.agent.as_deref().map(AgentId::new) },
         };
 
         let tool = task.agent.is_none().then(|| node_tools::for_new_work(task.tool.as_deref()));
+        ensure!(
+            task.profile.is_none() || tool.as_deref() == Some(node_tools::ENGINE),
+            format!("'{}' names a browser profile, which only a run of the worker engine can use: leave out tool and agent", task.title)
+        );
         if tool.as_deref() == Some(node_tools::SHELL) {
             ensure!(
                 task.skills.is_empty(),
@@ -1087,6 +1348,19 @@ fn tasks_with_agent(
         needs.review_of = task.review_of;
         needs.paths = task.paths.clone();
         needs.at_delivery = task.at_delivery;
+        ensure!(task.outputs.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and declares no outputs", task.title));
+        steps::check_outputs(&task.outputs)
+            .map_err(|why| err(format!("the outputs of '{}': {why}", task.title)))?;
+        needs.outputs = task.outputs.clone();
+        needs.uses = task.uses.clone();
+        needs.order_only = task.order_only.clone();
+        needs.run_when = task.run_when.clone();
+        needs.planned_kind = Some(match task.kind {
+            AddKind::Code => goals::PlannedKind::Code,
+            AddKind::Research => goals::PlannedKind::Research,
+            AddKind::Operations => goals::PlannedKind::Operations,
+            AddKind::Other => goals::PlannedKind::Other,
+        });
         let mut skills = task.skills.clone();
         let kit = match task.kind {
             AddKind::Research => Some("research"),
@@ -1456,6 +1730,26 @@ mod tests {
     }
 
     #[test]
+    fn a_part_handed_to_an_agent_cannot_claim_to_use_an_earlier_result() {
+        let part = |more: Value| {
+            let mut part = json!({
+                "title": "Ask the vendors", "purpose": "Their prices", "brief": "Ask them.", "kind": "other",
+                "agent": "beta", "done_when": "Every vendor answered", "proof": [{"kind": "file", "what": "the prices"}],
+            });
+            let fields = part.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            refusal(part)
+        };
+        let uses = json!([{"task": 1, "file": "vendors.csv", "field": "read"}]);
+        for more in [json!({"uses": uses}), json!({"after": [1], "uses": uses})] {
+            assert_eq!(part(more), steps::refuse_handed("Ask the vendors"));
+        }
+        // Its goal opens at once, so it cannot wait for a task either.
+        let waits = part(json!({"after": [1], "order_only": [1]}));
+        assert!(waits.contains("plan it in a later stage"), "{waits}");
+    }
+
+    #[test]
     fn code_sources_must_identify_a_web_or_uploaded_source_before_dispatch() {
         let plan = |kind: &str, what: &str| {
             let input: Vec<Add> = serde_json::from_value(json!([{
@@ -1508,6 +1802,18 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(tasks(&add).unwrap()[0].proof.len(), 1);
+    }
+
+    #[test]
+    fn a_misspelled_field_of_a_browser_profile_is_refused_and_not_ignored() {
+        let account = json!({"site": "https://shop.example", "item": "shop login"});
+        let with = |field: &str| {
+            let mut profile = account.clone();
+            profile[field] = json!(true);
+            serde_json::from_value::<TaskProfile>(profile).map(|p| p.headed)
+        };
+        assert!(with("headed").unwrap());
+        assert!(with("headless").is_err());
     }
 
     #[test]

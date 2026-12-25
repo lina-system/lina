@@ -64,6 +64,8 @@ async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
         stall: lina_core::goals::STALL,
         store,
         preview_life: Duration::from_secs(1800),
+        public_url: None,
+        screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
         tool_limit: Duration::from_secs(60),
@@ -461,7 +463,7 @@ async fn a_runner_asked_for_a_file_by_an_older_core_starts_no_tool_and_writes_no
     c._runner = None;
     let old = OldCore {
         core: c.core.as_ref().unwrap().0.clone(),
-        client: reqwest::Client::new(),
+        client: lina_core::http_client::new(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let through = format!("http://{}", listener.local_addr().unwrap());

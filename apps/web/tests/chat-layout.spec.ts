@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { talkPath, type CoreReportSummary } from "../../client/src/api/client";
+import { type AgentTalkHistory, type CoreReportSummary, routePath, talkPath } from "../../client/src/api/client";
+import { SyntheticSource } from "../src/data/synthetic-source";
 import { drawnContrast, gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations } from "./helpers";
 import { longTalk } from "./long-talk";
 
@@ -100,7 +101,12 @@ async function openLayout(page: Page, panel: boolean): Promise<void> {
   if (panel) await expect(page.getByTestId("side-head")).toBeVisible();
   await settledAnimations(page);
   const scroller = page.locator((page.viewportSize()?.width ?? 0) < 900 ? ".phone-main" : ".agent-talk-turns");
-  await expect.poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
+  // The approval card makes the controls taller before the browser reports that size and the app makes room for it. Until
+  // then the thread can stand at its end with its last lines under the card, so the end counts only with that room made.
+  await expect.poll(() => scroller.evaluate((el) => {
+    const controls = document.querySelector<HTMLElement>(".talk-controls"), room = document.documentElement.style.getPropertyValue("--chat-controls-height");
+    return controls && room === `${controls.offsetHeight}px` ? Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) : Infinity;
+  })).toBeLessThanOrEqual(1);
 }
 
 type JumpWindow = typeof window & { jumpTrace: ReturnType<typeof traceJump> };
@@ -175,6 +181,8 @@ test.describe("chat layout", () => {
             await expect(page.locator(".phone-main")).toBeVisible();
             expect(await page.locator(".phone-main").evaluate(el => el.scrollTop)).toBe(position);
             await expect(side).toHaveCount(0);
+            // The way back covers the page until its view transition ends, also before its animations have started.
+            await expect(page.locator("html")).not.toHaveAttribute("data-nav", /.+/);
             await settledAnimations(page);
           }
           const m = await page.evaluate(measure, false);
@@ -233,7 +241,7 @@ test.describe("chat layout", () => {
   }
 });
 
-test("goals, chat and settings use Pretendard and only the five sizes and two weights", async ({ page }) => {
+test("goals, chat and settings use Pretendard and only the five sizes and four weights", async ({ page }) => {
   for (const { viewport } of [SIZES[0], SIZES[2]]) {
     // Start each layout independently. A mounted wide shell redirects #/threads to the first chat.
     await page.goto("about:blank");
@@ -267,8 +275,7 @@ test("goals, chat and settings use Pretendard and only the five sizes and two we
       const label = `${viewport.width} ${route}`;
       expect(type.sizes.length, label).toBeLessThanOrEqual(5);
       expect(sizes, label).toEqual(expect.arrayContaining(type.sizes));
-      expect(type.weights.length, label).toBeLessThanOrEqual(2);
-      expect(["400", "600"], label).toEqual(expect.arrayContaining(type.weights));
+      expect(["400", "500", "600", "700"], label).toEqual(expect.arrayContaining(type.weights));
       expect(type.families, label).toEqual(["Pretendard Variable"]);
       expect(type.loaded, label).toBe(true);
       if (phone) expect(type.fields.every(size => parseFloat(size) >= 16), label).toBe(true);
@@ -277,12 +284,17 @@ test("goals, chat and settings use Pretendard and only the five sizes and two we
         await expect(page.locator(".talk-name").first()).toHaveCSS("font-weight", "600");
         await expect(page.locator(".talk-time").first()).toHaveCSS("font-variant-numeric", "tabular-nums");
         await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-size", sizes[4]);
-        await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-weight", "600");
+        await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-weight", "700");
         await expect(sample).toHaveCSS("font-size", sizes[3]);
       } else {
-        await expect(sample).toHaveCSS("font-size", sizes[2]);
-        await expect(sample).toHaveCSS("font-weight", "400");
-        await expect(sample).toHaveCSS("line-height", phone ? "21px" : "20px");
+        if (selector === ".goal-agent-name") {
+          await expect(sample).toHaveCSS("font-size", sizes[3]);
+          await expect(sample).toHaveCSS("font-weight", "600");
+        }
+        const label = selector === ".goal-agent-name" ? page.locator(".goal-row:not(:has([aria-current])) .wrap-line").first() : sample;
+        await expect(label).toHaveCSS("font-size", sizes[2]);
+        await expect(label).toHaveCSS("font-weight", selector === ".goal-agent-name" ? "500" : "400");
+        await expect(label).toHaveCSS("line-height", phone ? "21px" : "20px");
       }
     }
   }
@@ -452,7 +464,7 @@ test.describe("conversation surfaces", () => {
     }
   });
 
-  test("the agent panel close button shares the identity row and the ground fills the panel", async ({ page }) => {
+  test("the agent panel close button shares the identity row and the page's ground fills the panel", async ({ page }) => {
     for (const width of [1024, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       await gotoSynthetic(page, "#/talk/ag-1/me", "&chats=demo&todos=prepared");
@@ -463,7 +475,7 @@ test.describe("conversation surfaces", () => {
         return box.top + box.height / 2;
       });
       expect.soft(await center("side-close")).toBeCloseTo(await center("side-agent"), 0);
-      await expect.soft(panel).toHaveCSS("background-color", await page.locator(".agent-talk-turns").evaluate(el => getComputedStyle(el).backgroundColor));
+      await expect.soft(panel).toHaveCSS("background-color", await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor));
     }
   });
 
@@ -515,7 +527,7 @@ test.describe("conversation surfaces", () => {
       await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared&chat=long");
       const dock = page.locator(".talk-dock");
       await expect(dock).toBeVisible();
-      for (const group of [dock, page.locator(".talk-card:has(.item-card-star)").first()]) {
+      for (const group of [dock, page.locator(".talk-card:has(.item-card-pick)").first()]) {
         const buttons = group.locator(".item-card-tile");
         const primary = await buttons.first().evaluate(el => {
           const style = getComputedStyle(el);
@@ -551,8 +563,8 @@ test.describe("conversation surfaces", () => {
       expect.soft(details.date).not.toBe("none");
       expect.soft(details.input).not.toBe("rgba(0, 0, 0, 0)");
       expect.soft(details.bottom).toBeGreaterThanOrEqual(8);
-      const [red, green] = details.bubbleChannels;
-      expect.soft(green - red).toBeGreaterThanOrEqual(12);
+      const [red, , blue] = details.bubbleChannels;
+      expect.soft(blue - red).toBeGreaterThanOrEqual(12);
     });
   }
 
@@ -571,7 +583,7 @@ test.describe("conversation surfaces", () => {
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
         await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
-        const reference = await page.locator(".talk-card .item-card.is-row:has(.item-card-ring)").first().evaluate(surface);
+        const reference = await page.locator(".talk-card .item-card.is-todo.is-row:has(.prepared)").first().evaluate(surface);
         await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo&todos=prepared");
         const rows = page.locator(".thread-context > ul:first-child > li");
         await expect(rows.nth(1)).toContainText("할 일");
@@ -611,14 +623,14 @@ test.describe("conversation surfaces", () => {
       const left = (selector: string) => el.querySelector(selector)!.getBoundingClientRect().left;
       const dash = el.querySelector(".item-card-ring-dash")!;
       return {
-        ground: getComputedStyle(el).backgroundColor, chat: getComputedStyle(document.querySelector(".agent-talk-turns")!).backgroundColor,
-        edge: left(".group-card") - left("h3"), divider: left(".row") - left(".item-card-ring"),
+        ground: getComputedStyle(el.closest(".side-panel")!).backgroundColor, page: getComputedStyle(document.body).backgroundColor,
+        edge: left(".rows.group-card") - left("h3"), inset: left(".row-mark") - left(".row"),
         dash: dash.getBoundingClientRect().width, ink: getComputedStyle(dash).stroke,
       };
     });
-    expect.soft(panel.ground).toBe(panel.chat);
+    expect.soft(panel.ground).toBe(panel.page);
     expect.soft(panel.edge).toBe(0);
-    expect.soft(panel.divider).toBe(0);
+    expect.soft(panel.inset).toBe(12);
     expect.soft(panel.dash).toBeGreaterThanOrEqual(12);
     expect.soft(panel.ink).not.toContain("rgba");
     for (const selector of [".talk-waiting button span", ".talk-card .item-card-status span"]) {
@@ -673,6 +685,8 @@ test.describe("conversation surfaces", () => {
   for (const colorScheme of ["light", "dark"] as const) {
     test(`${colorScheme}: transcript cards stand apart from the page and message bubbles`, async ({ page }) => {
       await page.emulateMedia({ colorScheme });
+      // The scene's messages are minutes old: shortly after midnight a date line would part the two cards.
+      await page.clock.setFixedTime(new Date(2026, 11, 20, 12));
       await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
       const chat = page.getByTestId("agent-talk");
       await expect(chat.locator(".talk-card .is-question").first()).toBeVisible();
@@ -758,7 +772,7 @@ test.describe("conversation surfaces", () => {
 
   test("the file list distinguishes the filter and active sort from inactive columns", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
+    await gotoSynthetic(page, "#/desk");
     const filter = page.getByRole("button", { name: "필터", exact: true });
     await expect(filter).toBeVisible();
     const ink = (pressed: boolean) => page.locator(`.desk-columns [aria-pressed="${pressed}"]`).first().evaluate(el => getComputedStyle(el).color);
@@ -769,7 +783,7 @@ test.describe("conversation surfaces", () => {
     await filter.click();
     await expect(filter).toHaveAttribute("aria-expanded", "true");
     expect(await fill()).not.toBe(closed);
-    await expect(page.locator(".desk-filter select")).toHaveCount(2);
+    await expect(page.locator(".desk-filter").getByRole("combobox")).toHaveCount(2);
   });
 
   test("light table stripes, code header and kind labels keep text contrast", async ({ page }, info) => {
@@ -859,6 +873,53 @@ test.describe("reading up while the thread changes size (lina#745)", () => {
       expect(after.sized, JSON.stringify(after)).toBeLessThanOrEqual(30);
       expect(after.top, JSON.stringify(after)).toBeLessThanOrEqual(30);
       await expect(page.getByTestId("talk-jump")).toBeVisible();
+    });
+  }
+});
+
+test.describe("lists that arrive after the chat is drawn (lina#2665)", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of [SIZES[0], SIZES[1], SIZES[2]]) for (const up of [false, true]) {
+    test(`${size.name}: a chat ${up ? "read further up stays where the person reads" : "at its end stays there"} when the lists arrive and a card docks`, async ({ page }) => {
+      const layout = new SyntheticSource({ layout: true }), history = await layout.agentTalkHistory("ag-1");
+      if (history.kind !== "data") throw new Error("no history");
+      const lists = new Map<string, unknown>();
+      for (const [name, id] of LIST_ROUTES) { const read = await layout.read(name, id); if (read.kind === "data") lists.set(routePath(name, id), read.data); }
+      let arrive = () => {};
+      const arrived = new Promise<void>((done) => { arrive = done; });
+      await serveCore(page, {
+        talk: history.data as AgentTalkHistory,
+        mutate: (_source, bodies) => { for (const [path, body] of lists) bodies.set(path, body); },
+        onApi: async (_route, url) => { if (lists.has(`${url.pathname}${url.search}`)) await arrived; return false; },
+      });
+      await page.setViewportSize(size.viewport);
+      await page.goto(`/app/#/talk/ag-1${size.viewport.width >= 1280 ? "/me" : ""}`);
+      const scroller = page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns"), docked = page.locator(".item-card.is-docked");
+      const fromEnd = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+      await expect(page.getByTestId("talk-mine").last()).toBeAttached();
+      await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+      await expect(docked).toHaveCount(0);
+      // Halfway up, so that there is thread above the place as well as below it. The message at the window's top edge is the
+      // one that stays: a card further down is drawn empty until its item is read, and moves what follows it.
+      const key = up ? await scroller.evaluate((el) => {
+        el.scrollTo({ top: Math.round((el.scrollHeight - el.clientHeight) / 2), behavior: "instant" });
+        const edge = el.getBoundingClientRect().top;
+        return [...el.querySelectorAll(".talk-group")].find((group) => group.getBoundingClientRect().bottom > edge + 1)!.getAttribute("data-thread-key")!;
+      }) : "";
+      const top = () => scroller.evaluate((el, key) => el.querySelector(`[data-thread-key="${key}"]`)!.getBoundingClientRect().top - el.getBoundingClientRect().top, key);
+      if (up) await expect(page.getByTestId("talk-jump")).toBeVisible();
+      const before = up ? await top() : 0;
+      arrive();
+      await expect(docked).toBeVisible();
+      await expect(page.getByTestId("talk-waiting")).toBeVisible();
+      await settledAnimations(page);
+      if (up) {
+        await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+        await expect(page.getByTestId("talk-jump")).toBeVisible();
+      } else {
+        await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+        await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+      }
     });
   }
 });
@@ -1102,8 +1163,13 @@ test.describe("agent parts (lina#668)", () => {
         await expect(many.locator(".step.is-failed")).toHaveCount(1);
         // Plain lines with grey marks: a failed step says so in words, on its row and on the summary row.
         await expect(many.locator(".step.is-failed")).toHaveText("명령 실행 · restic snapshots --host mail실패 · 1.3초");
-        await expect(many.getByRole("button")).toContainText("실패");
-        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [22, "0px", true], [22, "0px", true]]);
+        await expect(many.locator(":scope > button.steps-row")).toContainText("실패");
+        // Only the summary row and the one step with a decision are buttons; the plain steps are not.
+        await expect(many.getByRole("button")).toHaveCount(2);
+        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => row.querySelectorAll("button, [role=button]").length))).toEqual([0, 1, 0]);
+        // The second step has a decision to open: on a phone its row keeps the full touch height.
+        const opens = size.viewport.width < 900 ? 44 : 22;
+        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [opens, "0px", true], [22, "0px", true]]);
         // The code block: its language, numbered lines, and the numbers are not part of the text.
         const code = labelled.getByTestId("code-block");
         await expect(code.locator(".code-lang")).not.toBeEmpty();
@@ -1116,10 +1182,11 @@ test.describe("agent parts (lina#668)", () => {
           await expect(code.getByRole("button", { name: "복사됨" })).toBeVisible();
           expect((await page.evaluate(() => navigator.clipboard.readText())).split("\n")).toHaveLength(lines);
         }
-        // The question's options are round chips, the recommended one first with its star.
+        // The question's options are round chips, the recommended one first and marked in words, with the reason under them.
         const chips = page.locator(".talk-card .item-card.is-question:not(.is-approval) .item-card-tile");
-        await expect(chips.first().locator(".item-card-star")).toBeVisible();
-        await expect(chips.nth(1).locator(".item-card-star")).toBeHidden();
+        await expect(chips.first().locator(".item-card-pick")).toBeVisible();
+        await expect(chips.nth(1).locator(".item-card-pick")).toHaveCount(0);
+        await expect(page.locator(".talk-card .item-card-tiles + .item-card-reason").first()).toBeVisible();
         // The docked approval keeps its label above it.
         await expect(page.getByTestId("talk-dock").getByTestId("kind-label")).toHaveText("처리하기");
         await labelled.scrollIntoViewIfNeeded();

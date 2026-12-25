@@ -2,13 +2,16 @@
 //!
 //! Every World step resolves its model and reasoning effort from `crate::world::models::TABLE`
 //! and records one physical row per request in `public.model_calls` with no pre-call allowance.
+//! While the owner's World switch is off no request leaves (lina#1955).
 
 use std::sync::Arc;
 
 use uuid::Uuid;
 
 use super::{Completion, Magpie, ModelError, Purpose, Request};
-use crate::store::AgentId;
+use crate::store::{AgentId, Store, StoreError};
+use crate::talk::failure::Failure;
+use crate::world::friendships;
 use crate::world::models::{WorldModels, WorldStep};
 
 /// One World call. Callers supply no model or effort; routing comes only from `world::models::TABLE`.
@@ -20,21 +23,46 @@ pub struct WorldRequest<'a> {
     pub input: &'a str,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum WorldCallError {
+    #[error("World is off")]
+    Off,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("{}", .0.text)]
+    Model(Failure),
+}
+
 pub struct WorldAnswer {
     pub request_id: Uuid,
     pub step: WorldStep,
     pub model: String,
-    pub result: Result<Completion, ModelError>,
+    pub result: Result<Completion, WorldCallError>,
 }
 
 pub struct WorldClient {
     gateway: Arc<Magpie>,
     models: WorldModels,
+    store: Store,
 }
 
 impl WorldClient {
-    pub fn new(gateway: Arc<Magpie>, models: WorldModels) -> Self {
-        Self { gateway, models }
+    pub fn new(gateway: Arc<Magpie>, models: WorldModels, store: Store) -> Self {
+        Self {
+            gateway,
+            models,
+            store,
+        }
+    }
+
+    async fn complete(&self, request: Request<'_>) -> Result<Completion, WorldCallError> {
+        if !self.store.shared_quiet(friendships::is_enabled).await? {
+            return Err(WorldCallError::Off);
+        }
+        self.gateway
+            .complete(request)
+            .await
+            .map_err(|e: ModelError| WorldCallError::Model(e.into_failure()))
     }
 
     pub async fn send(&self, request: WorldRequest<'_>) -> WorldAnswer {
@@ -42,7 +70,6 @@ impl WorldClient {
         let request_id = Uuid::new_v4();
         let session = format!("world:{}:{}", request.step.name(), request.activity);
         let result = self
-            .gateway
             .complete(Request {
                 purpose: Purpose::World {
                     agent: request.agent,

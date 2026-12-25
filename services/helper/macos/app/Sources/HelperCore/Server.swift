@@ -30,7 +30,8 @@ public final class HelperServer: @unchecked Sendable {
     public func start() throws {
         try queue.sync {
             guard source == nil else { throw HelperError(.busy, "server already started") }
-            let directory = (configuration.socketPath as NSString).deletingLastPathComponent
+            let path = try configuration.socketPath
+            let directory = configuration.runtime.path
             try PrivateFiles.directory(configuration.home)
             try outbox?.cleanup()
             try PrivateFiles.directory(directory)
@@ -48,22 +49,21 @@ public final class HelperServer: @unchecked Sendable {
             do {
                 try Transport.prepare(fd)
                 var existing = stat()
-                if lstat(configuration.socketPath, &existing) == 0 {
+                if lstat(path, &existing) == 0 {
                     guard existing.st_mode & S_IFMT == S_IFSOCK, existing.st_uid == getuid() else {
                         throw HelperError(.internalError, "unsafe existing socket path")
                     }
-                    guard unlink(configuration.socketPath) == 0 else { throw HelperError(.internalError, "cannot remove stale socket") }
+                    guard unlink(path) == 0 else { throw HelperError(.internalError, "cannot remove stale socket") }
                 } else if errno != ENOENT { throw HelperError(.internalError, "cannot inspect socket path") }
-                let result = try Transport.withAddress(configuration.socketPath) { bind(fd, $0, $1) }
+                let result = try Transport.withAddress(path) { bind(fd, $0, $1) }
                 guard result == 0 else { throw HelperError(.internalError, "cannot bind socket (errno \(errno))") }
                 bound = true
-                guard chmod(configuration.socketPath, 0o600) == 0, listen(fd, 16) == 0 else {
+                guard chmod(path, 0o600) == 0, listen(fd, 16) == 0 else {
                     throw HelperError(.internalError, "cannot listen on socket")
                 }
                 let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
                 source.setEventHandler { [weak self] in self?.acceptClients(fd) }
                 // Capture resources, not self: cancellation also cleans up on deinit.
-                let path = configuration.socketPath
                 source.setCancelHandler { close(fd); unlink(path); close(lockFD) }
                 self.source = source
                 source.resume()
@@ -78,7 +78,7 @@ public final class HelperServer: @unchecked Sendable {
                 }
                 cleanupTimer = timer; timer.resume()
             } catch {
-                close(fd); if bound { unlink(configuration.socketPath) }; close(lockFD)
+                close(fd); if bound { unlink(path) }; close(lockFD)
                 throw error
             }
         }
@@ -135,7 +135,7 @@ public final class HelperServer: @unchecked Sendable {
             request = decoded
             try outbox?.cleanup()
             let policy = cua?.checkPolicy() ?? Policy.load(path: configuration.policyPath)
-            response = dispatcher.dispatch(decoded, policy: policy)
+            response = dispatcher.dispatch(decoded, policy: policy) { Transport.isClosed(fd) }
         } catch let error as HelperError { response = .failure(id: request?.id ?? "", error) }
         catch { response = .failure(id: request?.id ?? "", HelperError(.internalError, "request failed")) }
         do {

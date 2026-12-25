@@ -45,6 +45,7 @@ import { createBrowserTool } from "../packages/coding-agent/src/tools/browser";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import type { BackgroundDelivery } from "../packages/coding-agent/src/tools/registry";
+import { setUnpackedAsarMembersEnabled } from "../packages/utils/src/ar/asar";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
 import { recordedKind } from "./failure";
@@ -193,6 +194,7 @@ export class Engine {
 	static async start(open: OpenFrame, agentDir: string, stored: readonly string[]): Promise<Engine> {
 		setCommandConfigValuesEnabled(false);
 		setReadPathVariantsEnabled(false);
+		setUnpackedAsarMembersEnabled(false);
 		const index = open.models.findIndex(spec => spec.id === open.model);
 		const worker = open.tools.some(tool => tool.name === "lina_recall");
 		if (worker) {
@@ -222,6 +224,7 @@ export class Engine {
 				"kernel.cpuSeconds": open.code_kernel.cpu_seconds,
 				"kernel.detachAfterMs": open.code_kernel.detach_ms,
 			}),
+			"bash.reapOrphans": open.takes_over !== true,
 			"compaction.enabled": open.compaction,
 			// One method, whose every request `#summarized` reports, and no summary made ahead of time, so a held turn has none in flight.
 			...(open.compaction && { "compaction.methodOrder": ["soft"], "compaction.asyncEnabled": false }),
@@ -329,7 +332,7 @@ export class Engine {
 		} else await sessionManager.ensureOnDisk();
 		setHostCommandEnv(open.env, SECRET_MASK);
 		setCommandRunGuard(signal => guard.enterCommand(signal));
-		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
+		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd, sendFrame) : undefined;
 		let session: AgentSession;
 		const subagentEvents = new EventBus(),
 			gate = new SubagentGate(open.subagents),
@@ -359,7 +362,7 @@ export class Engine {
 				source: "bundled",
 			})),
 			systemPrompt: (role, context) => [
-				open.system_prompt,
+				open.subagent_prompt ?? open.system_prompt,
 				prompt.render(subagentBlock, { role: role.trim(), context }).trim(),
 			],
 			customTools: [...createHostTools(open.tools, results, true), ...browserTools],
@@ -518,7 +521,7 @@ export class Engine {
 				} else {
 					this.#turn.hold ??= "armed";
 				}
-				this.#subagents.pause();
+				if (frame.keep_subagents !== true) this.#subagents.pause();
 				this.#releaseAllGates(false);
 			}
 		} else if (frame.type === "tool_result") {

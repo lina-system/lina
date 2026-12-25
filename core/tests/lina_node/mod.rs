@@ -30,12 +30,18 @@ const GIT: [(&str, &str); 6] = [
 pub const STAND_IN: &str = r#"#!/bin/sh
 echo "args: $*"
 events=
+# The text of one stream-json message, without a Perl module: a slim container image has no JSON::PP.
+words='sub words {
+  my ($text) = $_[0] =~ /"content":"((?:[^"\\]++|\\.)*+)"/ or die "no content: $_[0]";
+  my %named = (n => "\n", t => "\t", r => "\r", b => "\b", f => "\f");
+  $text =~ s{\\(?:u(.{4})|(.))}{defined $1 ? chr hex $1 : $named{$2} // $2}ge;
+  $text
+}'
 case " $* " in
   *" --input-format "*)
     events=1
     IFS= read -r first
-    brief=$(printf '%s\n' "$first" |
-      perl -MJSON::PP -e 'binmode STDOUT, ":utf8"; print decode_json(scalar <STDIN>)->{message}{content}')
+    brief=$(printf '%s\n' "$first" | perl -e "$words"' print words(scalar <STDIN>)') || exit 1
     ;;
   *) brief=$(cat) ;;
 esac
@@ -54,17 +60,22 @@ script=${brief#*"$nl$nl"}
 script=${script%%Rules of this run:*}
 if [ -n "$events" ]; then
   exec 3<&0
-  perl -MJSON::PP -e '
+  perl -e "$words"'
     while (my $line = <STDIN>) {
-      (my $words = decode_json($line)->{message}{content}) =~ s/\n/ /g;
-      open my $notes, ">>:utf8", "../notes.txt" or die;
-      print $notes "$words\n";
+      (my $said = words($line)) =~ s/\n/ /g;
+      open my $notes, ">>", "../notes.txt" or die;
+      print $notes "$said\n";
     }' <&3 &
   reader=$!
-  said=$0.said.$$
+  # Not beside the tool: a container mounts that file alone, in a folder its user cannot write.
+  said=$TMPDIR/stand-in.said.$$
   : > "$said"
-  exec 4< "$said"
-  perl -MJSON::PP -e '
+  exec 4< "$said" 5>> "$said"
+  # What the script says can hold a secret, so it has no name a killed run could leave behind. The empty file that takes
+  # the name tells the relay, by going away, that the script has ended.
+  rm "$said"
+  : > "$said"
+  perl -e '
     my ($said, $ended) = ("");
     until ($ended) {
       $ended = !-e $ARGV[0];
@@ -73,11 +84,15 @@ if [ -n "$events" ]; then
     }
     syswrite STDOUT, "\n" if $said =~ /[^\n]\z/;
     my $last = (grep { /\S/ } split /\n/, $said)[-1] // "done";
+    # Bytes that are no UTF-8 become Latin-1 characters, so the line is always valid.
     utf8::decode($last);
-    syswrite STDOUT, encode_json({type => "result", subtype => "success", result => $last}) . "\n";
-  ' "$said" <&4 3<&- 4<&- &
+    utf8::encode($last);
+    $last =~ s/(["\\])/\\$1/g;
+    $last =~ s/([\x00-\x1f])/sprintf "\\u%04x", ord $1/ge;
+    syswrite STDOUT, qq({"type":"result","subtype":"success","result":"$last"}\n);
+  ' "$said" <&4 3<&- 4<&- 5>&- &
   relay=$!
-  (set -e; eval "$script") < /dev/null >> "$said" 2>&1 3<&- 4<&-
+  (set -e; eval "$script") < /dev/null >&5 2>&1 3<&- 4<&- 5>&-
   status=$?
   rm "$said"
   wait "$relay"
@@ -223,6 +238,7 @@ struct Passage {
     waiting: watch::Sender<bool>,
     pause_after: std::sync::Mutex<Option<(&'static str, tokio::sync::oneshot::Sender<()>)>>,
     reject_end: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Bytes>>>,
+    held_starts: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
     /// `/push` asks answered 502 before they reach the core, then ones the core answered whose answer is lost.
     lost: std::sync::Mutex<(u32, u32)>,
 }
@@ -233,11 +249,12 @@ impl Gate {
             idle: watch::Sender::new(()),
             poll: std::sync::Mutex::new(None),
             core: base(core).to_owned(),
-            client: reqwest::Client::new(),
+            client: lina_core::http_client::new(),
             open: watch::Sender::new(false),
             waiting: watch::Sender::new(false),
             pause_after: std::sync::Mutex::new(None),
             reject_end: std::sync::Mutex::new(None),
+            held_starts: std::sync::Mutex::new(None),
             lost: std::sync::Mutex::new((0, 0)),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -289,6 +306,12 @@ impl Gate {
         *self.passage.reject_end.lock().unwrap() = Some(tx);
         rx
     }
+    /// From now on no request to start a prepared run reaches the core, and none is answered.
+    pub fn hold_starts(&self) -> tokio::sync::mpsc::UnboundedReceiver<()> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.passage.held_starts.lock().unwrap() = Some(tx);
+        rx
+    }
     pub fn open(&self) {
         self.passage.open.send_replace(true);
     }
@@ -332,6 +355,14 @@ async fn pass(
             );
         }
     }
+    let held = p.held_starts.lock().unwrap().clone();
+    if let Some(held) = held
+        && uri.path().ends_with("/poll")
+        && serde_json::from_slice::<serde_json::Value>(&body).unwrap()["start"].is_object()
+    {
+        let _ = held.send(());
+        std::future::pending::<()>().await;
+    }
     let mut lost = lose(&p, uri.path());
     let mut answer = None;
     if uri.path().ends_with("/poll")
@@ -373,9 +404,12 @@ async fn pass(
     let mut request = p
         .client
         .post(format!("{}{}", p.core, uri.path()))
-        .header(AUTHORIZATION, &headers[AUTHORIZATION])
         .header(CONTENT_TYPE, "application/json")
         .body(body);
+    // A join has no token yet.
+    if let Some(token) = headers.get(AUTHORIZATION) {
+        request = request.header(AUTHORIZATION, token);
+    }
     if let Some(claim) = headers.get("x-lina-claim") {
         request = request.header("x-lina-claim", claim);
     }
@@ -493,9 +527,17 @@ impl Runner {
             env_vars,
         )
     }
-    /// Returns once the node has written a line that contains `text`.
-    pub async fn logged(&mut self, text: &str) {
-        while !self.log.recv().await.unwrap().contains(text) {}
+    /// The next line of the node that contains `text`, once it is written.
+    pub async fn logged(&mut self, text: &str) -> String {
+        loop {
+            let line = self.log.recv().await.unwrap();
+            if line.contains(text) {
+                return line;
+            }
+        }
+    }
+    pub fn pid(&self) -> u32 {
+        self.child.id()
     }
     pub fn wait(&mut self) -> std::process::ExitStatus {
         self.child.wait().unwrap()
@@ -503,6 +545,15 @@ impl Runner {
     pub fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+    /// Stops the node and returns every line it wrote that [`Self::logged`] did not read.
+    pub async fn stopped(&mut self) -> Vec<String> {
+        self.kill();
+        let mut lines = Vec::new();
+        while let Some(line) = self.log.recv().await {
+            lines.push(line);
+        }
+        lines
     }
     fn start_with(
         folder: &Path,

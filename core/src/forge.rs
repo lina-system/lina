@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use serde_json::json;
@@ -24,6 +24,7 @@ use crate::large_files::{Pointer, Sha256};
 use crate::store::{self, AgentId, Store, StoreError};
 use crate::talk::{self, Notice};
 
+pub mod ci;
 pub mod jobs;
 pub mod pulls;
 pub mod sync;
@@ -222,6 +223,27 @@ pub struct Branches {
 }
 
 impl Branches {
+    /// What the repository at `url` answers, asked from `dir`.
+    async fn listed(dir: &Path, url: &str) -> Result<Self, ForgeError> {
+        let listed = git(dir, &["ls-remote", "--symref", "--", url]).await?;
+        let listed = String::from_utf8_lossy(&listed);
+        let mut found = Self::default();
+        for entry in listed.lines() {
+            let Some((left, name)) = entry.split_once('\t') else {
+                continue;
+            };
+            if name == "HEAD" {
+                // The symref line names the branch; the line after it, with the commit, names none.
+                if let Some(branch) = left.strip_prefix("ref: refs/heads/") {
+                    found.default = Some(branch.to_owned());
+                }
+            } else if let Some(branch) = name.strip_prefix("refs/heads/") {
+                found.tips.push((branch.to_owned(), left.to_owned()));
+            }
+        }
+        Ok(found)
+    }
+
     /// An empty bare repository in `dir` to fetch the listed branches into. git refuses a fetch between repositories
     /// that name their objects by different hashes, and the length of a tip is what a listing says of the hash.
     async fn scratch_repository(&self, dir: &Path) -> Result<PathBuf, ForgeError> {
@@ -282,28 +304,11 @@ impl Git {
     /// The name of the branch the repository opens on, and the tip of each of its branches.
     pub async fn branches(&self, repo: &str) -> Result<Branches, ForgeError> {
         let scratch = ScratchDir::new(&self.scratch).await?;
-        let url = self.url(repo);
-        let listed = git(&scratch.0, &["ls-remote", "--symref", "--", &url]).await?;
-        let listed = String::from_utf8_lossy(&listed);
-        let mut found = Branches::default();
-        for entry in listed.lines() {
-            let Some((left, name)) = entry.split_once('\t') else {
-                continue;
-            };
-            if name == "HEAD" {
-                // The symref line names the branch; the line after it, with the commit, names none.
-                if let Some(branch) = left.strip_prefix("ref: refs/heads/") {
-                    found.default = Some(branch.to_owned());
-                }
-            } else if let Some(branch) = name.strip_prefix("refs/heads/") {
-                found.tips.push((branch.to_owned(), left.to_owned()));
-            }
-        }
-        Ok(found)
+        Branches::listed(&scratch.0, &self.url(repo)).await
     }
 
     /// Where `repo` lives on this machine, or `None` on a forge the core has no way to make a repository on.
-    fn local_folder(&self, repo: &str) -> Option<String> {
+    pub fn local_folder(&self, repo: &str) -> Option<String> {
         let url = self.url(repo);
         // git reads a file URL percent-decoded, so the folder made must be the decoded one.
         if url.starts_with("file://") {
@@ -313,7 +318,7 @@ impl Git {
         Path::new(&url).is_absolute().then_some(url)
     }
 
-    async fn make_repository(&self, repo: &str) -> Result<(), ForgeError> {
+    pub(crate) async fn make_repository(&self, repo: &str) -> Result<(), ForgeError> {
         let Some(folder) = self.local_folder(repo) else {
             return Err(ForgeError::NoRepository(repo.to_owned()));
         };
@@ -343,6 +348,10 @@ impl Git {
             let how = if reverting { NO_CONTENTS } else { "--depth=1" };
             let (scratch, dir, head) = match self.open_clone(repo, how).await {
                 Err(error) if !reverting && repository_absent(&error) => {
+                    // Only the first area page makes the Brain (`memory::pages`). Any other write is to one that is lost.
+                    if repo == BRAIN {
+                        return Err(ForgeError::NoRepository(repo.to_owned()));
+                    }
                     self.make_repository(repo).await?;
                     self.open_clone(repo, "--depth=1").await?
                 }
@@ -1121,6 +1130,21 @@ async fn git_in(
     input: Option<&[u8]>,
     envs: &[(&str, &OsStr)],
 ) -> Result<Vec<u8>, ForgeError> {
+    let output = git_out(dir, args, input, envs).await?;
+    if !output.status.success() {
+        let said = trim_lossy(&output.stderr);
+        return Err(ForgeError::Git(args[0].to_owned(), said));
+    }
+    Ok(output.stdout)
+}
+
+/// [`git_in`] for a command whose output counts even when it fails.
+async fn git_out(
+    dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    envs: &[(&str, &OsStr)],
+) -> Result<Output, ForgeError> {
     let name = args[0].to_owned();
     let mut cmd = Command::new("git");
     cmd.current_dir(dir).args(args);
@@ -1155,13 +1179,13 @@ async fn git_in(
     let work = async { tokio::join!(write, child.wait_with_output()) };
     let (written, output) = tokio::time::timeout(GIT_LIMIT, work)
         .await
-        .map_err(|_| ForgeError::Timeout(name.clone()))?;
+        .map_err(|_| ForgeError::Timeout(name))?;
     let output = output?;
-    if !output.status.success() {
-        return Err(ForgeError::Git(name, trim_lossy(&output.stderr)));
+    // A command that failed may have stopped reading, and its own words say why.
+    if output.status.success() {
+        written?;
     }
-    written?;
-    Ok(output.stdout)
+    Ok(output)
 }
 
 fn names(listed: &[u8], lowered: &str) -> (Vec<Hit>, HashMap<String, String>) {
@@ -1917,7 +1941,7 @@ async fn commit(
                 size: size.cast_unsigned(),
             }
             .bytes(),
-            None => tokio::fs::read(artifacts::blob(home, run, &sha256)).await?,
+            None => artifacts::read_staged(home, run, &sha256).await?,
         };
         files.push((path(goal, &name), bytes));
     }

@@ -1,7 +1,8 @@
 //! What the core holds a subagent to (lina#582). A subagent is the turn that starts it with `task`, narrowed: the
-//! engine gives it the turn's prompt and tools, and these limits in `open`. Each call it makes reaches the core marked
-//! as a subagent's, and is answered by the rules of its turn, never wider: a tool a subagent may not use is refused
-//! here, and every other call goes on to the rules the turn's own calls meet.
+//! engine gives it the turn's tools and its prompt (a conversation's without the World slot), and these limits in
+//! `open`. Each call it makes reaches the core marked as a subagent's, and is answered by the rules of its turn, never
+//! wider: a tool a subagent may not use is refused here, and every other call goes on to the rules the turn's own calls
+//! meet.
 
 use super::Kind;
 use crate::services::AppTools;

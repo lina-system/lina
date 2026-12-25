@@ -3,6 +3,7 @@ const labels = {
   todo: '할 일',
   scenario: '시나리오',
   feed: '피드',
+  compose: '글쓰기',
   world: '타임라인',
   desk: '데스크',
   settings: '설정',
@@ -154,6 +155,7 @@ function shareWith(a) {
   const ref = sharing
   thread(ref.key).shares++
   messages[a].push({ card: cards.push(ref) - 1 }, { incoming: true, text: ref.answer })
+  readingPlace.drop('agent:' + a)
   // On a phone the share page gives way to the conversation, so Back returns to the item.
   talk(a, null, { replace: current.sub === 'share' })
 }

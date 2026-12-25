@@ -35,7 +35,9 @@ pub(super) async fn test_core(home: PathBuf, model: &str, app: &str, owner: &str
         home,
         lease: Duration::from_secs(90),
         model: lina_core::model::Magpie::new(model, server::KEY).unwrap(),
-        owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone()).unwrap(),
+        owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone())
+            .unwrap()
+            .with_local_proxy(args[7].parse().unwrap()),
         owner_store: OwnerStore::connect(owner.parse().unwrap(), 2)
             .await
             .unwrap(),
@@ -44,6 +46,8 @@ pub(super) async fn test_core(home: PathBuf, model: &str, app: &str, owner: &str
         stall: lina_core::goals::STALL,
         store: Store::connect(app, 8).await.unwrap(),
         preview_life: Duration::from_secs(1800),
+        public_url: None,
+        screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: server::TOKEN.into(),

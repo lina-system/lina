@@ -5,12 +5,15 @@ pub mod ask;
 pub mod briefing;
 pub(crate) mod corrections;
 pub mod expand;
+pub mod feed;
 pub mod forget;
+pub mod impact;
 pub mod inner;
 pub mod inner_deriver;
 pub mod interpretations;
 pub mod keep;
 pub mod learn;
+pub(crate) mod lines;
 pub(crate) mod mail_period;
 pub mod milestones;
 pub(crate) mod notebook;
@@ -22,6 +25,7 @@ pub mod reads;
 pub(crate) mod recall;
 pub mod reembed;
 pub(crate) mod refine;
+pub(crate) mod relationship;
 #[cfg(feature = "test-tools")]
 pub use refine::{
     Refiner,

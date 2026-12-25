@@ -1,15 +1,16 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { reportKey, type CoreReportSummary } from "../../../client/src/api/client";
 import { readStorage, writeStorage } from "../../../client/src/data/storage";
 import { href, plainClick } from "../router";
 import type { SideItem } from "../side";
 import { ago, dateClock } from "../../../client/src/time";
 import { ChevronIcon, ReportIcon } from "../ui/icons";
-import { AgentMark, agentName, Box, CloseButton, useApp, useDismiss, useResize } from "../ui/parts";
+import { AgentMark, agentName, Box, CloseButton, useApp, useDismiss, useOutgoingSeen, useResize } from "../ui/parts";
 import { useLinkClick, useOpen } from "../ui/side-nav";
-import { REPORT_WORD, SEP, W } from "../../../client/src/words";
+import { REPORT_WORD, SEP, VIEW_WORD, W } from "../../../client/src/words";
 import { ReportBody } from "./body";
+import { readingMinutes } from "./reading";
 import { reportOfPage, type ReportReference } from "./reference";
 
 export function reportLinkClick(event: MouseEvent, open: (item: SideItem) => void): void {
@@ -65,15 +66,22 @@ export const useEscape = (close: (() => void) | undefined) =>
  */
 export function ReportView({ id, version, onClose, onEscape, head = true }: { id: string; version?: number; onClose?: () => void; onEscape?: () => void; head?: boolean }) {
   const { model, store, now } = useApp(), open = useOpen(), linkClick = useLinkClick();
-  const key = reportKey(id, version), report = store.get("report", key), status = store.status("report", key);
+  const key = reportKey(id, version), report = store.denied ? undefined : store.get("report", key), status = store.status("report", key);
   const [size, setSize] = useState<TextSize>(savedSize), [seen, setSeen] = useState<number | null>(null);
+  const versionBar = useRef<HTMLDivElement>(null);
   useEscape(onEscape ?? onClose);
+  useOutgoingSeen("report", report ? id : null);
+  useLayoutEffect(() => {
+    const box = versionBar.current, shown = box?.querySelector<HTMLElement>("[aria-pressed=true]");
+    if (box && shown) box.scrollLeft = shown.offsetLeft - (box.clientWidth - shown.offsetWidth) / 2;
+  }, [report?.shownVersion, report?.versions.length]);
   useEffect(() => { if (report && seen === null && version === undefined) setSeen(report.version); }, [report?.version]);
   const choose = (next: TextSize) => { setSize(next); writeStorage(SIZE_KEY, next); };
-  const close = onClose ? <CloseButton onClose={onClose} testid="report-close" /> : null;
+  const bar = (title: string, tools: ComponentChildren) => head ? <header class="report-bar"><h1 class="report-title">{title}</h1>{tools}{onClose ? <CloseButton onClose={onClose} testid="report-close" /> : null}</header> : tools;
   if (!report) {
-    const line = status === "missing" ? REPORT_WORD.missing : status === "failed" ? REPORT_WORD.failed : W.loading;
-    return <article class="report" data-testid="report">{head ? <header class="report-bar"><h1 class="report-title one-line">{REPORT_WORD.report}</h1>{close}</header> : null}<p class="empty" data-testid="report-state">{line}</p></article>;
+    const failed = !store.denied && status === "failed";
+    const line = store.denied ? VIEW_WORD.noAccess : status === "missing" ? REPORT_WORD.missing : failed ? (store.offline ? W.offline : REPORT_WORD.failed) : W.loading;
+    return <article class="report" data-testid="report">{bar(REPORT_WORD.report, null)}<p class="empty" data-testid="report-state">{line}{failed ? <button type="button" class="text-button" onClick={() => void store.readFailed()}>{W.retry}</button> : null}</p></article>;
   }
   const updated = version === undefined && seen !== null && report.version > seen;
   const shownAt = report.versions.find((e) => e.version === report.shownVersion)?.at ?? report.updatedAt;
@@ -81,27 +89,26 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   const versions = [...report.versions].sort((a, b) => a.version - b.version);
   return (
     <article class="report" data-size={size} data-testid="report" data-version={report.shownVersion}>
-      {head ? <header class="report-bar"><h1 class="report-title">{report.title}</h1>{close}</header> : null}
-      <div class="report-tools">
+      {bar(report.title, <div class="report-tools">
         <div class="report-sizes" role="radiogroup" aria-label={REPORT_WORD.textSize}>
           {(["s", "m", "l"] as const).map((each) => <button key={each} type="button" role="radio" aria-checked={size === each} class="report-tool" data-size={each} onClick={() => choose(each)}>{REPORT_WORD.sizes[each]}</button>)}
         </div>
-        <div class="report-versions" role="group" aria-label={REPORT_WORD.history} data-testid="report-versions">
+        <div class="report-versions" ref={versionBar} role="group" aria-label={REPORT_WORD.history} data-testid="report-versions">
           {versions.map((each) => (
             <button key={each.version} type="button" class="report-tool" aria-pressed={each.version === report.shownVersion} title={[dateClock(each.at), each.summary].filter(Boolean).join(SEP)} onClick={() => open({ kind: "report", id, ...(each.version === report.version ? {} : { version: each.version }) })}>
               {each.version === report.version ? REPORT_WORD.currentVersion(each.version) : REPORT_WORD.version(each.version)}
             </button>
           ))}
         </div>
-      </div>
+      </div>)}
       <header class="report-head">
+        {report.item_id ? <a class="report-goal" onClick={linkClick} href={href({ name: model.items.get(report.item_id)?.kind === "goal" ? "goal" : "item", id: report.item_id })} data-testid="report-goal">{[REPORT_WORD.goal, item ?? report.item_id].join(SEP)}</a> : null}
         {report.summary ? <p class="report-lead" data-testid="report-lead">{report.summary}</p> : null}
         <p class="report-meta">
-          <span>{agentName(model, report.agent)}</span>{SEP}<time dateTime={new Date(shownAt * 1000).toISOString()} title={dateClock(shownAt)} data-testid="report-time">{`${REPORT_WORD.updated} ${ago(Math.max(0, now - shownAt))}`}</time>{SEP}
-          <span>{REPORT_WORD.version(report.shownVersion)}</span>
+          <AgentMark id={report.agent} /><span class="report-agent">{agentName(model, report.agent)}</span>{SEP}<time dateTime={new Date(shownAt * 1000).toISOString()} title={dateClock(shownAt)} data-testid="report-time">{`${REPORT_WORD.updated} ${ago(Math.max(0, now - shownAt))}`}</time>{SEP}
+          <span>{REPORT_WORD.version(report.shownVersion)}</span>{SEP}<span data-testid="report-reading">{REPORT_WORD.readingTime(readingMinutes(report.body))}</span>
           {updated ? <button type="button" class="report-updated" data-testid="report-updated" onClick={() => setSeen(report.version)}>{REPORT_WORD.updatedNow}</button> : null}
         </p>
-        {report.item_id ? <a class="report-goal" onClick={linkClick} href={href({ name: model.items.get(report.item_id)?.kind === "goal" ? "goal" : "item", id: report.item_id })} data-testid="report-goal">{[REPORT_WORD.goal, item ?? report.item_id].join(SEP)}</a> : null}
       </header>
       {version !== undefined ? <p class="report-older" data-testid="report-older">{REPORT_WORD.olderShown(report.shownVersion)}<button type="button" class="text-button" onClick={() => open({ kind: "report", id })}>{REPORT_WORD.newest}</button></p> : null}
       <ReportBody key={key} reportId={id} body={report.body} revision={`${report.shownVersion}:${report.updatedAt}:${store.reportChanges(id)}`} loadImage={(position, signal) => store.source.reportImage(id, position, report.shownVersion, signal)} />

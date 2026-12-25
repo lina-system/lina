@@ -6,7 +6,7 @@ publish = false
 
 [features]
 # Forward to lina-core/test-tools so test builds of lina-node include stand-in tools and owner.rs crash seams.
-# The `outbound-gate` command of these builds reads stdin.
+# The `outbound-gate` and `browser-profiles` commands of these builds read stdin.
 test-tools = ["lina-core/test-tools", "tokio/io-std"]
 
 [[bin]]
@@ -24,8 +24,8 @@ getrandom = "0.4.3"
 httparse = "1.10.1"
 p256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "getrandom"] }
 regex = "1.13.2"
-reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "stream"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider", "stream"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-pki-types = "1.16.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
@@ -43,7 +43,7 @@ tokio = { version = "1.49.0", features = [
     "sync",
     "time",
 ] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs", "tls12"] }
 url = "2.5.8"
 uuid = { version = "1.20.0", features = ["serde", "v4"] }
 webpki-roots = "1.0.12"

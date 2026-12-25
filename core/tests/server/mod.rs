@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,6 +11,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use tokio::sync::watch;
 
 use crate::magpie::Magpie;
 use crate::support::Database;
@@ -58,6 +60,7 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
     let script = folder.join("tailscale");
     fs::write(&script, TAILSCALE).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let own_user = fs::metadata(&script).unwrap().uid().to_string();
     [
         "--owner-login",
         "owner@example.com",
@@ -65,6 +68,9 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
         "phone",
         "--tailscale",
         script.to_str().unwrap(),
+        // The tests stand in for the proxy and run as the core's own user.
+        "--local-proxy",
+        &own_user,
     ]
     .map(str::to_owned)
     .to_vec()
@@ -79,6 +85,8 @@ pub struct Core {
     #[allow(dead_code, reason = "only the tests that write into the home read it")]
     pub home: PathBuf,
     stderr: Arc<Mutex<Vec<String>>>,
+    /// How many lines `stderr` holds; it changes with each line, and closes when the core's stderr ends.
+    lines: watch::Receiver<usize>,
     /// Gets a message once its stderr is read to the end.
     read_out: Option<Mutex<Receiver<()>>>,
 }
@@ -101,7 +109,8 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
         .env("LINA_EMBEDDING_MODEL", EMBEDDING);
     // A core does not start without an engine. A target built with the `engine` feature runs every turn of its cores
     // on the real engine. A target built without it builds no real one, so its cores get the stand-in, which is
-    // enough for a test that runs no turn. A later `--engine` among a test's own arguments wins.
+    // enough for a test that runs no turn. A later `--engine` among a test's own arguments wins, so a test that
+    // scripts the stand-in names [`stand_in`] itself and runs on it in both builds.
     #[cfg(feature = "engine")]
     command.arg("--engine").arg(engine());
     #[cfg(not(feature = "engine"))]
@@ -124,10 +133,14 @@ pub fn engine() -> PathBuf {
 /// The stand-in engine (tests/fixtures/engine_stand_in.rs) as `--engine` names it: a script that starts it with the
 /// arguments it reads, whatever the core passes. Without the `engine` feature every test core is served on it
 /// ([`command`]).
-#[cfg(not(feature = "engine"))]
-fn stand_in() -> PathBuf {
+#[allow(
+    dead_code,
+    reason = "with the `engine` feature only the tests that script it name it"
+)]
+pub fn stand_in() -> PathBuf {
     let dir = home();
-    let script = dir.join("engine");
+    // Not `engine`: with the `engine` feature that is the folder of the shared natives ([`share_natives`]).
+    let script = dir.join("engine-stand-in");
     fs::write(
         &script,
         format!(
@@ -258,10 +271,12 @@ impl Core {
         let lines = Arc::clone(&stderr);
         let pipe = child.stderr.take().unwrap();
         let (end, read_out) = mpsc::channel();
+        let (told, heard) = watch::channel(0);
         thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 eprintln!("{line}");
                 lines.lock().unwrap().push(line);
+                told.send_modify(|count| *count += 1);
             }
             let _ = end.send(());
         });
@@ -273,6 +288,7 @@ impl Core {
         let mut core = Self::listening(child, &line);
         core.home = home;
         core.stderr = stderr;
+        core.lines = heard;
         core.read_out = Some(Mutex::new(read_out));
         core
     }
@@ -288,6 +304,7 @@ impl Core {
             agents: format!("http://{address}/api/lina/agents"),
             home: PathBuf::new(),
             stderr: Arc::default(),
+            lines: watch::channel(0).1,
             read_out: None,
         }
     }
@@ -309,6 +326,19 @@ impl Core {
                 "the core did not exit on SIGTERM"
             );
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits for the core to end by itself.
+    #[allow(dead_code, reason = "only the test of a panic lets the core end")]
+    pub async fn ended(&mut self) -> process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "the core did not end");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -348,15 +378,37 @@ impl Core {
     /// already saw, so one read of the log races them.
     #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
     pub async fn logged(&self, line: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !self.stderr().iter().any(|entry| entry.contains(line)) {
-            assert!(
-                Instant::now() < deadline,
-                "stderr never held {line:?}: {:?}",
-                self.stderr()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        self.logged_after(0, line).await;
+    }
+
+    /// Like [`Core::logged`], for a line after the first `from` lines: a test counts them before it asks for the
+    /// work whose end the line tells.
+    #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
+    pub async fn logged_after(&self, from: usize, line: &str) {
+        self.logged_within(from, line, Duration::from_secs(60))
+            .await;
+    }
+
+    /// Like [`Core::logged_after`], for work that may take up to `limit`, such as calls to a real model.
+    #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
+    pub async fn logged_within(&self, from: usize, line: &str, limit: Duration) {
+        let mut lines = self.lines.clone();
+        let held = tokio::time::timeout(limit, async {
+            loop {
+                lines.borrow_and_update();
+                if self.stderr().iter().skip(from).any(|l| l.contains(line)) {
+                    return true;
+                }
+                if lines.changed().await.is_err() {
+                    return self.stderr().iter().skip(from).any(|l| l.contains(line));
+                }
+            }
+        });
+        assert!(
+            held.await.unwrap_or(false),
+            "stderr never held {line:?} after its first {from} lines: {:?}",
+            self.stderr()
+        );
     }
 }
 

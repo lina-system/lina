@@ -8,11 +8,13 @@ pub mod keep;
 pub mod mcp_oauth;
 pub mod outward;
 mod pairing;
+pub mod passkey;
 pub(crate) mod policy;
 pub mod redact;
 pub mod secrets;
 pub mod send;
 pub mod spend;
+pub mod withdrawn;
 pub mod words;
 pub mod write_grant;
 

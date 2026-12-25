@@ -159,6 +159,11 @@ def ledger(api: Api, repo: str) -> dict:
     return _open_once(api, repo, {"title": LEDGER_TITLE, "body": body}, "open")[0]
 
 
+def of_candidate(run: dict) -> bool:
+    """Whether the core asked for the run to check a Forge merge candidate, which must create no issue (lina#1139)."""
+    return (run["head_branch"] or "").startswith("lina-checks-")
+
+
 def failed_counterparts(api: Api, repo: str, run: dict, attempts: list[list[dict]]) -> list[tuple[dict, list[dict]]]:
     found = [({**run, "run_attempt": attempt}, jobs) for attempt, jobs in enumerate(attempts[:-1], 1)]
     since = (datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) - LOOKBACK).date().isoformat()
@@ -171,7 +176,7 @@ def failed_counterparts(api: Api, repo: str, run: dict, attempts: list[list[dict
     if run["event"] == "pull_request":
         return found
     for other in others:
-        if (other["id"] != run["id"] and other["event"] != "pull_request"
+        if (other["id"] != run["id"] and other["event"] != "pull_request" and not of_candidate(other)
                 and other["head_commit"]["tree_id"] == run["head_commit"]["tree_id"]):
             # A failed or cancelled run is never recorded itself, so each of its attempts is read here.
             for attempt in range(1, int(other["run_attempt"]) + 1):
@@ -196,7 +201,7 @@ def milestone_number(api: Api, repo: str) -> int | None:
 
 def record(api: Api, log: Callable[[int], str], repo: str, run_id: int, now: datetime) -> list[str]:
     run = api(f"repos/{repo}/actions/runs/{run_id}")
-    if run.get("conclusion") != "success":
+    if run.get("conclusion") != "success" or of_candidate(run):
         return []
     attempts = [_paged(api, f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
                 for attempt in range(1, int(run["run_attempt"]) + 1)]

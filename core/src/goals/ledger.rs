@@ -599,7 +599,7 @@ pub async fn record_failure(
 ) -> Result<FailureOutcome, StoreError> {
     let Some(row) = tx
         .query_opt(
-            "SELECT state, no_progress_count, last_failure_sig
+            "SELECT state, no_progress_count, last_failure_sig, blocker_kind, blocker_reason
              FROM goals.request_ledger WHERE ledger_id = $1 FOR UPDATE",
             &[&ledger_id],
         )
@@ -629,6 +629,17 @@ pub async fn record_failure(
         Cause::MissingBinary => Some(BlockerKind::MissingBinary),
         _ => None,
     };
+    // Lost access lets the goal's independent steps go on, so it must not take the place of a blocker that stops them.
+    if immediate_blocker.is_some()
+        && state == LedgerState::Blocked
+        && row.get::<_, Option<&str>>(3) == Some(BlockerKind::NoProgress.as_str())
+    {
+        return Ok(FailureOutcome::Blocked {
+            kind: BlockerKind::NoProgress,
+            reason: row.get(4),
+            attempts: prev_count,
+        });
+    }
     let blocker_kind = immediate_blocker
         .or_else(|| (count >= MAX_NO_PROGRESS_FAILURES).then_some(BlockerKind::NoProgress));
     if let Some(kind) = blocker_kind {
@@ -764,19 +775,24 @@ pub(super) async fn clear_blocker_for_goal(
         .await?)
 }
 
-/// Returns the first surfaced blocker reason on any owner request linked to `goal`.
+/// Returns the first surfaced blocker reason that stops all of `goal`, on any owner request linked to it. Lost access
+/// holds only the steps that need it (crate::goals::access).
 pub(super) async fn blocked_reason_for_goal(
     tx: &Transaction<'_>,
     goal: GoalId,
 ) -> Result<Option<String>, StoreError> {
     Ok(tx
         .query_opt(
-            "SELECT l.blocker_reason
+            concat!(
+                "SELECT l.blocker_reason
              FROM goals.request_ledger_goals lg
              JOIN goals.request_ledger l USING (ledger_id)
-             WHERE lg.goal_id = $1 AND l.state = 'blocked'
+             WHERE lg.goal_id = $1 AND l.state = 'blocked' AND coalesce(l.blocker_kind, '') NOT IN ",
+                super::access::kinds!(),
+                "
              ORDER BY l.updated_at DESC, l.ledger_id
-             LIMIT 1",
+             LIMIT 1"
+            ),
             &[&goal.0],
         )
         .await?
@@ -1811,7 +1827,8 @@ pub async fn compare_for_end(
                         WHERE child.task_id = q.task_id
                           AND child.state = 'done'
                           AND q.evidence_ref = 'goal:' || child.goal_id::text
-                    )) AS linked_goal_done
+                    )) AS linked_goal_done,
+                    goals.step_skipped(q.task_id) IS NOT NULL AS skipped
              FROM goals.goal_requests q
              LEFT JOIN goals.tasks t ON t.task_id = q.task_id
              LEFT JOIN goals.runs r ON r.run_id = q.evidence_run_id
@@ -1850,6 +1867,8 @@ pub async fn compare_for_end(
                 withdrawn.push(req_key);
             }
             RequestStatus::PersonEnded => {}
+            // Its task's condition is false, so there is no result to compare (lina#675).
+            RequestStatus::Planned if row.get("skipped") => {}
             RequestStatus::Satisfied => {
                 let backing_ok = evidence_valid
                     && evidence_ref
@@ -1970,15 +1989,31 @@ pub async fn requests_for_goal(
         .collect())
 }
 
+/// A digest line for an item of the request ledger. `summary` stands between `before` and `after`.
+#[derive(Default)]
+pub(super) struct DigestLine {
+    pub before: String,
+    pub summary: String,
+    pub after: String,
+    /// Where the person's message with the request is, if the item names it.
+    pub turn: Option<Uuid>,
+    pub message: Option<i64>,
+    /// The intake decision, which is also the turn that delivers the request to a goal of another agent.
+    pub decision: Option<Uuid>,
+    /// The summary is what the person sent, not a title the agent gave.
+    pub sent: bool,
+}
+
 /// Compact digest lines for a goal's request ledger items, empty when none exist.
 pub(super) async fn digest_lines(
     tx: &Transaction<'_>,
     goal: GoalId,
-) -> Result<Vec<String>, StoreError> {
+) -> Result<Vec<DigestLine>, StoreError> {
     let mut lines = Vec::new();
     let owner_rows = tx
         .query(
-            "SELECT l.state, l.summary, l.next_action, l.blocker_reason, l.result
+            "SELECT l.state, l.summary, l.next_action, l.blocker_reason, l.result, l.turn_id, l.owner_message_id,
+                 l.intake_decision_id IS NOT NULL OR l.owner_message_id IS NOT NULL, l.intake_decision_id
              FROM goals.request_ledger_goals lg
              JOIN goals.request_ledger l USING (ledger_id)
              WHERE lg.goal_id = $1
@@ -1988,21 +2023,28 @@ pub(super) async fn digest_lines(
         .await?;
     for row in owner_rows {
         let state: &str = row.get(0);
-        let summary: &str = row.get(1);
         let next: Option<&str> = row.get(2);
         let blocker: Option<&str> = row.get(3);
         let result: Option<&str> = row.get(4);
-        let mut line = format!("[{state}] {summary}");
+        let mut after = String::new();
         if let Some(next) = next {
-            line.push_str(&format!("; next: {next}"));
+            after.push_str(&format!("; next: {next}"));
         }
         if let Some(blocker) = blocker {
-            line.push_str(&format!("; blocker: {blocker}"));
+            after.push_str(&format!("; blocker: {blocker}"));
         }
         if let Some(result) = result {
-            line.push_str(&format!("; result: {result}"));
+            after.push_str(&format!("; result: {result}"));
         }
-        lines.push(line);
+        lines.push(DigestLine {
+            before: format!("[{state}] "),
+            summary: row.get(1),
+            after,
+            turn: row.get(5),
+            message: row.get(6),
+            sent: row.get(7),
+            decision: row.get(8),
+        });
     }
     for req in requests_for_goal(tx, goal).await? {
         let mut line = format!(
@@ -2021,7 +2063,10 @@ pub(super) async fn digest_lines(
         if req.status == RequestStatus::Replaced {
             line.push_str("; prior evidence invalidated");
         }
-        lines.push(line);
+        lines.push(DigestLine {
+            before: line,
+            ..DigestLine::default()
+        });
     }
     Ok(lines)
 }

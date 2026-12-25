@@ -56,7 +56,8 @@ public struct CLIOptions: Sendable {
 public enum CLI {
     public static let usage = """
     usage: lina-helperctl ACTION [--arg k=v]... [--json ARGS] [--out PATH|-] [--caller NAME]
-    Actions: status, permissions, screenshot, ax.tree, cua.status, cua.restart, cua.lease, cua.release
+    Actions: status, permissions, screenshot, ax.tree, cua.status, cua.restart, cua.lease, cua.release,
+             screen.next, screen.outline, screen.values, screen.text
     Shortcut: policy (reports the active policy)
     cua.lease --arg holder=NAME [--json '{"ttl_s":300}']
     cua.release --arg holder=NAME
@@ -73,7 +74,7 @@ public enum CLI {
         do {
             let options = try CLIOptions.parse(arguments, environment: environment)
             id = options.request.id
-            let response = try Transport.exchange(options.request, path: Configuration(environment: environment).socketPath)
+            let response = try Transport.exchange(options.request, path: try Configuration(environment: environment).socketPath)
             let json = try options.responseLine(response)
             // A byte stream uses stdout; its accompanying JSON goes to stderr.
             let jsonHandle = options.output == "-" ? FileHandle.standardError : FileHandle.standardOutput

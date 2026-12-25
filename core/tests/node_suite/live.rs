@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 mod gpu;
 #[path = "live/pressure.rs"]
 mod pressure;
+#[path = "live/quiet.rs"]
+mod quiet;
 #[path = "live/requeue_acts.rs"]
 mod requeue_acts;
 
@@ -40,7 +42,7 @@ fn report() -> Value {
             "build_runs":0,"unrealized_memory_mib":0}})
 }
 
-async fn prepare(node: &ScriptedRunner, body: &Value) -> Value {
+pub(super) async fn prepare(node: &ScriptedRunner, body: &Value) -> Value {
     node.client
         .post(format!("{}/poll", node.base))
         .bearer_auth(&node.token)
@@ -477,7 +479,13 @@ async fn restart_preserves_a_recent_legacy_record_but_drops_live_contact() {
     assert!(after["nodes"][0]["seenAt"].is_number());
     assert_eq!(after["nodes"][0]["reported"], true);
     assert_eq!(after["nodes"][1]["name"], "b-live");
-    assert!(after["nodes"][1]["seenAt"].is_null());
+    let stored: i64 = h
+        .shared(async |tx| {
+            let sql = "SELECT floor(extract(epoch FROM seen_at))::bigint FROM public.nodes WHERE name = 'b-live'";
+            Ok(tx.query_one(sql, &[]).await?.get(0))
+        })
+        .await;
+    assert_eq!(after["nodes"][1]["seenAt"], json!(stored));
 }
 
 #[tokio::test]

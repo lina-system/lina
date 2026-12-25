@@ -8,9 +8,9 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, BackgroundDelivered, BackgroundItem, Body, Broken, Call, DetachTask, FromEngine, Open,
-    Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress, ToEngine, Unasked,
-    Usage, VERSION, Verdict, When, Words,
+    Ask, BackgroundDelivered, BackgroundItem, Body, Broken, Call, DetachTask, FromEngine, Hold,
+    McpListed, Open, Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress,
+    ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ pub enum Event {
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     ReportCard(ReportCard),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
-    Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), CommandDeclared { call: String },
+    Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), McpListed(McpListed), CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
     DetachTask(DetachTask),
     BackgroundDelivered(BackgroundDelivered),
@@ -40,6 +40,9 @@ pub enum End {
     Closed, Malformed, UnknownFrame, Version, OutOfOrder, NoHello, Exited, Unsettled, Size, Store,
     /// Reopening on modified lines kills the engine without recording an exit so the next session sees the unfinished turn.
     Reopened,
+    /// An engine that paused or settled is closed for the one that goes on with its turn. Closing spares what its shell
+    /// started, and the exit it records then is not kept, for the reason of [`End::Reopened`].
+    Replaced,
     Engine { name: String, message: String },
 }
 
@@ -50,7 +53,8 @@ impl End {
             Self::Closed => "closed", Self::Malformed => "malformed", Self::UnknownFrame => "unknown_frame",
             Self::Version => "version", Self::OutOfOrder => "out_of_order", Self::NoHello => "no_hello",
             Self::Exited => "exited", Self::Unsettled => "unsettled", Self::Size => "size",
-            Self::Store => "store", Self::Reopened => "reopened", Self::Engine { .. } => "engine",
+            Self::Store => "store", Self::Reopened => "reopened", Self::Replaced => "replaced",
+            Self::Engine { .. } => "engine",
         }
     }
 }
@@ -139,6 +143,9 @@ fn draft_text(given: &[String], text: &str) -> String {
     )
 }
 
+/// What a stopped turn's call, ask or background task is refused with.
+pub(crate) const STOPPED: &str = "The turn was stopped.";
+
 const COLUMN_CUT: &str = "\u{2026}";
 
 /// Mask prefixes of `given` truncated at the engine's column cap (ellipsis `…`), longest prefix first.
@@ -177,6 +184,11 @@ impl Session {
         (s, vec![Act::Arm(Timer::Start)])
     }
 
+    /// A stop was sent and its turn has not settled.
+    fn stopping(&self) -> bool {
+        !self.unsettled.stops.is_empty()
+    }
+
     fn end(&mut self, end: End) -> Vec<Act> {
         self.phase = Phase::Ended;
         self.calls.clear();
@@ -208,6 +220,7 @@ impl Session {
             FromEngine::Subagent(part) => emit(Event::Subagent(part)),
             FromEngine::SubagentProgress(part) => emit(Event::SubagentProgress(part)),
             FromEngine::Retry(retry) => emit(Event::Retry(retry)),
+            FromEngine::McpListed(listed) => emit(Event::McpListed(listed)),
             FromEngine::CommandDeclared { call } => emit(Event::CommandDeclared { call }),
             FromEngine::CommandStarted { call, until } => emit(Event::CommandStarted { call, until }),
             FromEngine::Read(mut read) => {
@@ -215,6 +228,10 @@ impl Session {
                 if let Body::Text { text } = &mut read.body { *text = redact::exact(&self.secrets, text); }
                 emit(Event::Read(read))
             }
+            // What the engine sent before it read the stop is still the stopped turn's: refused here, no host acts on it.
+            FromEngine::ToolCall(Call { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::ToolResult { id, text: STOPPED.into(), is_error: true, note: None, gate: false })],
+            FromEngine::Ask(Ask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { reason: STOPPED.into() }, note: None })],
+            FromEngine::DetachTask(DetachTask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::DetachAccepted { id, job_id: None, error: Some(STOPPED.into()) })],
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
             FromEngine::DetachTask(req) => { self.detaches.insert(req.id.clone()); emit(Event::DetachTask(req)) }
@@ -313,18 +330,8 @@ impl Session {
     }
 
     #[rustfmt::skip]
-    pub fn hold(&mut self) -> Vec<Act> {
-        self.hold_mode(false)
-    }
-
-    #[rustfmt::skip]
-    pub fn hold_now(&mut self) -> Vec<Act> {
-        self.hold_mode(true)
-    }
-
-    #[rustfmt::skip]
-    fn hold_mode(&mut self, hard: bool) -> Vec<Act> {
-        if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Hold { hard })] } else { Vec::new() }
+    pub fn hold(&mut self, hold: Hold) -> Vec<Act> {
+        if matches!(self.phase, Phase::Open) { vec![Act::Send(hold.frame())] } else { Vec::new() }
     }
 
     #[rustfmt::skip]
@@ -364,8 +371,13 @@ impl Session {
         self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error, note, gate })).into_iter().collect()
     }
 
+    /// Until a stopped turn settles, every open ask is that turn's, so an approval that comes late allows nothing.
     #[rustfmt::skip]
     pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
+        let verdict = match verdict {
+            Verdict::Allow if self.stopping() => Verdict::Block { reason: STOPPED.into() },
+            verdict => verdict,
+        };
         self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
     }
 
@@ -425,7 +437,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort, Subagents};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, code_kernel: None } }
+    fn open() -> Open { Open { system_prompt: "p".into(), subagent_prompt: None, tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, code_kernel: None, takes_over: false } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION, build: None });
@@ -524,6 +536,47 @@ mod tests {
         assert!(s.stop().is_empty());
         assert!(s.frame(settled(1, Outcome::Stopped)).contains(&Act::Arm(Timer::Stop)));
         assert_eq!(s.expired(Timer::Stop), vec![Act::End(End::Unsettled)]);
+    }
+
+    #[test]
+    fn an_approval_that_comes_after_the_stop_does_not_allow_the_call() {
+        let ask = |id: &str| FromEngine::Ask(Ask {
+            id: id.into(), call: format!("call_{id}"), tool: "write".into(), arguments: Default::default(),
+            tier: crate::wire::frame::Tier::Write, targets: None, server: None, subagent: false, search: false,
+        });
+        let mut s = started(CommandEnv::default());
+        s.say("one", When::Now, None);
+        s.frame(ask("a1"));
+        s.stop();
+        assert!(matches!(&s.verdict("a1".into(), Verdict::Allow, None)[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "a1"));
+
+        // The session goes on: a turn said after the stop asks and is allowed as any other.
+        s.frame(settled(1, Outcome::Stopped));
+        s.say("two", When::Now, None);
+        s.frame(ask("a2"));
+        assert!(matches!(&s.verdict("a2".into(), Verdict::Allow, None)[..], [Act::Send(ToEngine::Verdict { verdict: Verdict::Allow, .. })]));
+    }
+
+    #[test]
+    fn a_call_that_crosses_the_stop_is_refused_and_never_reaches_the_host() {
+        let call = |id: &str| FromEngine::ToolCall(Call { id: id.into(), call: format!("call_{id}"), tool: "send".into(), arguments: Default::default(), subagent: false });
+        let ask = |id: &str| FromEngine::Ask(Ask {
+            id: id.into(), call: format!("call_{id}"), tool: "write".into(), arguments: Default::default(),
+            tier: crate::wire::frame::Tier::Write, targets: None, server: None, subagent: false, search: false,
+        });
+        let mut s = started(CommandEnv::default());
+        s.say("one", When::Now, None);
+        s.stop();
+        assert!(matches!(&s.frame(call("c1"))[..], [Act::Send(ToEngine::ToolResult { id, is_error: true, .. })] if id == "c1"));
+        assert!(matches!(&s.frame(ask("a1"))[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "a1"));
+        let detach = serde_json::from_value(serde_json::json!({"type": "detach_task", "id": "d1", "call": "call_d1", "label": "Compare", "task": "Compare them.", "context": ""})).unwrap();
+        assert!(matches!(&s.frame(detach)[..], [Act::Send(ToEngine::DetachAccepted { id, job_id: None, error: Some(_) })] if id == "d1"));
+
+        // The next turn's calls reach the host again.
+        s.frame(settled(1, Outcome::Stopped));
+        s.say("two", When::Now, None);
+        assert!(matches!(&s.frame(call("c2"))[..], [Act::Emit(Event::ToolCall(_))]));
+        assert!(matches!(&s.frame(ask("a2"))[..], [Act::Emit(Event::Ask(_))]));
     }
 
     #[test]

@@ -30,6 +30,7 @@ macro_rules! changed_at {
     };
 }
 
+pub(crate) mod access;
 pub mod activity;
 mod acts;
 pub mod agent_skills;
@@ -37,9 +38,12 @@ mod answers;
 mod artifact;
 pub mod assign;
 pub(crate) mod attempts;
+mod board;
 pub(crate) mod branch;
+pub mod browser_profiles;
 pub(crate) mod cards;
 pub mod check;
+pub mod connection;
 pub mod contract;
 pub mod dated_checks;
 pub mod deadline;
@@ -51,6 +55,7 @@ mod evidence;
 mod fit;
 pub(crate) mod follow_up;
 mod forge_issue;
+pub mod forge_outside;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;
@@ -89,6 +94,7 @@ pub(crate) mod session;
 pub mod sizing;
 pub mod spend;
 mod stall;
+pub(crate) mod steps;
 mod todo;
 pub(crate) mod transfer;
 #[cfg(feature = "test-tools")]
@@ -98,6 +104,15 @@ pub async fn test_read_task(
     n: i32,
 ) -> Result<Option<String>, StoreError> {
     session::read_task(tx, goal, n).await
+}
+/// Queues a wake of the goal of `conversation` and returns its digest.
+#[cfg(feature = "test-tools")]
+pub async fn test_admit_wake(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<String, StoreError> {
+    session::test_admit_wake(tx, agent, conversation).await
 }
 #[cfg(feature = "test-tools")]
 pub async fn test_transfer_finish(
@@ -111,7 +126,7 @@ pub mod verify;
 pub mod worker;
 
 pub(crate) use goal::{goal_link, goal_resume_checked};
-pub(crate) use read::no_node;
+pub(crate) use read::{listed_items, no_node, stands};
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
 
@@ -121,6 +136,35 @@ pub(crate) struct WorkRow {
     pub(crate) date: String,
     pub(crate) grade: String,
     pub(crate) text: String,
+}
+
+/// A goal the calling agent finished, and the session it worked in.
+pub(crate) struct FinishedGoal {
+    pub(crate) id: Uuid,
+    pub(crate) conversation: Uuid,
+    /// The day it was finished in the time zone asked for.
+    pub(crate) day: String,
+}
+
+pub(crate) async fn finished_goals(
+    tx: &Transaction<'_>,
+    timezone: &str,
+) -> Result<Vec<FinishedGoal>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT goal_id, conversation_id, to_char(state_at AT TIME ZONE $1::text, 'YYYY-MM-DD')
+             FROM goals.goals WHERE agent = public.lina_current_agent() AND state = 'done'",
+            &[&timezone],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| FinishedGoal {
+            id: r.get(0),
+            conversation: r.get(1),
+            day: r.get(2),
+        })
+        .collect())
 }
 
 /// Returns live snapshots (matching `memory.search` columns plus `<id>:<xmin>`) for readable
@@ -232,6 +276,7 @@ use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
 pub use crate::wire::worker::ROUND_LIMIT;
+pub use crate::world::read::{Agent, Person, agent_served, agents, person};
 pub use acts::{
     AGAIN, ActEvidence, ActLookup, Begun, DEFAULT_READ_LIMIT, DEFAULT_READ_WINDOW, NewAct, Outcome,
     OutcomeSource, PriorReceipt, Reported, Seen, Standing, Unknown, WAS_DONE, account_ref,
@@ -246,6 +291,7 @@ pub use artifact::{
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
+pub use board::{Board, board};
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use dated_checks::{
     CheckDirection, CheckOrigin, CheckOutcome, DatedCheck, NewDatedCheck, ParsedCheck,
@@ -266,10 +312,10 @@ pub use goal::{
     decision_add_id, goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done,
     goal_done_and_verified, goal_done_by_person, goal_done_rechecked, goal_expect, goal_folders,
     goal_follow, goal_known, goal_open, goal_pause, goal_rename, goal_rename_by_person,
-    goal_resume, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
+    goal_resume, goal_seen, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
     goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
-pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
+pub(crate) use goal::{goal_playbook, task_recheck, uncovered, unfinished};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use import::{External, ExternalState, todo_import};
 pub use internal_refs::{
@@ -290,9 +336,8 @@ pub use pull_request::{
     merge_ready, merge_record, pull_request, pull_request_link, pull_request_record,
 };
 pub use read::{
-    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, decision_belongs,
-    goal_belongs, item, items, person, question_todo_in, stand, todo_belongs, todo_keeper,
-    todo_told, todo_went, todos_raised,
+    Filter, Item, Reading, Stand, Told, decision_belongs, goal_belongs, item, items,
+    question_todo_in, stand, todo_belongs, todo_keeper, todo_told, todo_went, todos_raised,
 };
 pub(crate) use read::{has_running_goal, item_for_board, items_with_contacts};
 pub use recheck::{
@@ -301,13 +346,11 @@ pub use recheck::{
     close_with as goal_close_with, recheck_with,
 };
 pub use resume_card::ask as resume_ask;
-pub(crate) use resume_card::{
-    answered as resume_answered, declined as resume_declined, is_card as is_resume_card,
-};
+pub(crate) use resume_card::{answered as resume_answered, declined as resume_declined};
 pub(crate) use run::{
-    Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
-    recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit, runs_recover_revoked,
-    take_with_contacts,
+    Availability, claim_queued, confirm_exit, held_queued, leave_note, machine_can_take,
+    pin_allows_claim, recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit,
+    runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
     Check, Claimed, CleanupOutcome, End, NewRun, Noted, REVIEW_WINDOW, RunNote, StartedBy, Verdict,
@@ -315,23 +358,24 @@ pub use run::{
     run_cancel_silent, run_check, run_check_at, run_claim, run_claim_without_skills, run_cleanup,
     run_cleanup_at, run_end, run_end_at, run_lost, run_not_handed, run_note, run_notes_hand,
     run_object, run_object_at, run_queue, run_read, run_refused, run_renew, run_take, run_unjoined,
-    run_unstarted, run_verdict, run_verdict_at, run_waits, runs_recover_quiet, runs_running,
-    runs_with_skills, task_needs_set,
+    run_unstarted, run_verdict, run_verdict_at, run_waits, running_runs, runs_recover_quiet,
+    runs_running, runs_with_skills, task_needs_set,
 };
 pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};
+pub use steps::{Output, OutputType, PlannedKind, RunWhen, Uses};
 pub use todo::{
-    Answer, Answered, ApprovalCardMeta, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion,
-    OpenedBy, Prepared, QuestionCard, Reopened, Revision, Same, Source, approval_card_meta,
-    goal_busy, open_questions, question_answered_before, question_open, question_wait, todo_answer,
-    todo_answered_before, todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close,
-    todo_default, todo_held, todo_line, todo_open, todo_prepare, todo_release, todo_reopen,
-    todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
-    went_ahead,
+    Answer, Answered, ApprovalCardMeta, AskedIn, EndedBy, Ending, Held, HoldSet, NewTodo,
+    OpenQuestion, OpenedBy, Prepared, QuestionCard, Reopened, Revision, Same, Source,
+    approval_card_meta, goal_busy, open_questions, question_answered_before, question_open,
+    question_wait, todo_answer, todo_answered_before, todo_approval, todo_ask_again, todo_asked_in,
+    todo_assign, todo_close, todo_default, todo_held, todo_hold, todo_line, todo_open,
+    todo_prepare, todo_release, todo_reopen, todo_revise, todo_same, todo_show, todo_wait,
+    todos_default_due, todos_due, todos_idle, went_ahead,
 };
 pub(crate) use todo::{
     OpenTitle, approved_mcp, judgement_todos, todo_check_off, todo_defer, todo_lock_reply,
-    todos_titled, tomorrow,
+    todos_closed, todos_hidden, todos_titled, tomorrow,
 };
 
 macro_rules! id_types {
@@ -547,6 +591,23 @@ async fn query_map<T>(
     f: impl FnMut(&Row) -> T,
 ) -> Result<Vec<T>, StoreError> {
     Ok(tx.query(sql, params).await?.iter().map(f).collect())
+}
+
+/// Reads the standing of many goals or their steps. On a connection that stays open while the store grows, PostgreSQL can
+/// go on planning the statements inside the step functions (`goals.step_blocks`) again at each call, so this read reuses
+/// their plans. The setting ends with the read. A later statement that asks the step functions about many goals plans
+/// them itself, so it goes through here too.
+pub(crate) async fn query_standing(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: Params<'_>,
+) -> Result<Vec<Row>, StoreError> {
+    tx.batch_execute("SET LOCAL plan_cache_mode = force_generic_plan")
+        .await?;
+    let rows = tx.query(sql, params).await?;
+    tx.batch_execute("SET LOCAL plan_cache_mode TO DEFAULT")
+        .await?;
+    Ok(rows)
 }
 
 async fn lock_exec_event(

@@ -97,6 +97,17 @@ fn run(command: &mut Command) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Whether process `pid` still runs `command`. A dead child nobody reaped does not, nor does another process that got the
+/// number, so `command` must be one no other process runs. macOS has no `/proc`; both systems have this `ps`.
+#[allow(dead_code)]
+pub fn runs(pid: &str, command: &str) -> bool {
+    let listed = output(Command::new("ps").args(["-ww", "-o", "stat=", "-o", "args=", "-p", pid]));
+    let line = String::from_utf8_lossy(&listed.stdout);
+    line.trim()
+        .split_once(char::is_whitespace)
+        .is_some_and(|(state, args)| !state.starts_with('Z') && args.trim() == command)
+}
+
 fn docker(args: &[&str]) -> Command {
     let mut command = Command::new("docker");
     command.args(args);
@@ -578,6 +589,16 @@ impl Database {
     #[allow(dead_code)]
     pub fn sh(&self, line: &str) {
         self.store.sh(line);
+    }
+
+    /// Turns the owner's World switch on, from before any time a test uses: a new store has World off and refuses new
+    /// World rows.
+    #[allow(dead_code)]
+    pub fn world_on(&self) {
+        self.sh(&format!(
+            "psql -qX -v ON_ERROR_STOP=1 -U lina -d {} -c \"SELECT world.set_enabled(true, '2000-01-01T00:00:00Z')\"",
+            self.name
+        ));
     }
 
     /// Runs the lina-core binary with the owner's and the app's connection strings of this database; it must succeed.

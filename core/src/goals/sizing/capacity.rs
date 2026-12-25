@@ -45,6 +45,16 @@ pub struct Live {
     pub idle_memory_mib: Option<u64>,
 }
 
+impl Live {
+    /// Whether the core takes this report: a node under pressure must offer nothing. It refuses the whole poll otherwise.
+    pub fn is_valid(&self) -> bool {
+        self.avail_cpus.is_finite()
+            && self.avail_cpus >= 0.0
+            && (self.pressure == Pressure::Ok
+                || (self.avail_memory_mib == 0 && self.avail_cpus == 0.0))
+    }
+}
+
 // Untagged poll requests buffer fractional values as arbitrary-precision JSON numbers.
 fn read_cpus<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     serde_json::Number::deserialize(d)?

@@ -18,6 +18,7 @@ use lina_core::wire::worker::{Journal, Start, Worker};
 use reqwest::StatusCode;
 use rustix::process::Pid;
 use serde_json::Value;
+use tokio::sync::mpsc;
 use tokio::time;
 use uuid::Uuid;
 
@@ -25,7 +26,7 @@ use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed, reported};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::answers;
-use crate::folder::Prepared;
+use crate::folder::{Dir, Folder, Prepared};
 use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
 use crate::outbound;
 use crate::owner::Ledger;
@@ -71,13 +72,42 @@ pub(super) struct Session {
     mac_slot: Option<MacAccountSlot>,
     pub updates: Updates,
     progress: Progress,
+    /// The pages the run's signed-in browser goes to.
+    pages: Option<mpsc::UnboundedReceiver<String>>,
 }
 
 /// The run's `PROGRESS.md` and what the activity last carried of it (lina#165).
 struct Progress {
+    task: Dir,
     work: PathBuf,
     warm: bool,
     sent: Option<Sent>,
+}
+
+impl Progress {
+    fn new(folder: &Folder, warm: bool) -> io::Result<Self> {
+        Ok(Self {
+            task: folder.task().at("")?,
+            work: slot::absolute_mount_path(&folder.work),
+            warm,
+            sent: None,
+        })
+    }
+
+    /// The file as it is now, or `None` when there is none to send.
+    fn read(&self) -> Option<Sent> {
+        let work = self.task.folder("work").ok()??;
+        let file = work.written(progress::FILE).ok()??;
+        let mut text = Vec::new();
+        file.take(progress::LIMIT as u64 + 1)
+            .read_to_end(&mut text)
+            .ok()?;
+        Some(if text.len() > progress::LIMIT {
+            Sent::Over
+        } else {
+            Sent::Whole(text)
+        })
+    }
 }
 
 /// A later run starts from what the core holds, so the core holds the whole file or, past the limit, the notice that
@@ -119,6 +149,14 @@ async fn record(core: &Core, held: Held, journal: &mut Journal) -> Result<(), Fa
     Ok(())
 }
 
+/// Reports the usage that an earlier claim of the run left unacknowledged in its journal.
+pub(super) async fn recover_usage(core: &Core, root: &Path, held: Held) -> io::Result<()> {
+    let mut journal = Journal::recover_usage(root, held.run)?;
+    record(core, held, &mut journal)
+        .await
+        .map_err(io::Error::other)
+}
+
 impl Session {
     pub async fn start(
         core: &Core,
@@ -152,10 +190,7 @@ impl Session {
             if !prepared.continued {
                 return Err(io::Error::other("the previous work folder is missing"));
             }
-            let mut journal = Journal::recover_usage(&folder.root, given.run)?;
-            record(core, held, &mut journal)
-                .await
-                .map_err(io::Error::other)?;
+            recover_usage(core, &folder.root, held).await?;
             Start::Resume
         } else {
             Start::First(&prepared.brief)
@@ -176,15 +211,16 @@ impl Session {
                 .join(format!("{}{}", skills::KIT, package.kit.version))
         });
         let warm = dirs.volume.is_some();
+        let checkout = prepared.checkout.is_some().then_some(dirs.node_root);
         let mut system_prompt = if warm {
             skills::worker_prompt_at(
                 &folder.work,
-                prepared.checkout.is_some(),
+                checkout,
                 &package,
                 Some(Path::new(crate::warm::WORK)),
             )?
         } else {
-            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?
+            skills::worker_prompt(&folder.work, checkout, &package)?
         };
         if config.resume {
             system_prompt.push_str(&format!(
@@ -194,6 +230,7 @@ impl Session {
         }
         let open = Open {
             system_prompt,
+            subagent_prompt: None,
             tools: package.tools,
             agents: package.agents,
             edit: package.edit,
@@ -201,13 +238,14 @@ impl Session {
             compaction: true,
             worker_activity: true,
             worker_commands: given.supports_command_until,
-            browser: None,
+            browser: dirs.browser.as_ref().map(|host| host.address.clone()),
             request_ids: true,
             async_jobs: false,
             code_kernel: dirs.container.map(|container| {
                 let reserved = given.reservation.map(|size| size.limit_mib);
                 code_kernel(reserved.unwrap_or(container.memory_mib))
             }),
+            takes_over: false,
             models: config.models,
             model: config.model,
             effort: config.effort,
@@ -477,6 +515,13 @@ impl Session {
                 variables.extend(gpu.env_vars());
             }
             variables.extend(dirs.outbound.host_env());
+            let mut ports = vec![outbound_port, dirs.ledger.port()];
+            if let Some(host) = &dirs.browser {
+                // The gate refuses loopback. Only this one address goes past it.
+                let direct = format!("127.0.0.1:{}", host.port);
+                variables.extend([("NO_PROXY", direct.clone()), ("no_proxy", direct)]);
+                ports.push(host.port);
+            }
             let worker = Worker::start_with_outbound(
                 program,
                 &folder.root,
@@ -486,7 +531,7 @@ impl Session {
                 Some(&dirs.temp.tmp),
                 lina_core::wire::worker::Access {
                     expected_build: Some(build),
-                    ports: vec![outbound_port, dirs.ledger.port()],
+                    ports,
                     readable: kit
                         .into_iter()
                         .chain(folder.shared().into_iter().skip(1).filter(|p| p.is_dir()))
@@ -527,11 +572,8 @@ impl Session {
                 reducer,
                 outbox: Outbox::default(),
             },
-            progress: Progress {
-                work: slot::absolute_mount_path(&folder.work),
-                warm,
-                sent: None,
-            },
+            progress: Progress::new(folder, warm)?,
+            pages: dirs.browser.and_then(|host| host.pages.take()),
         })
     }
 
@@ -571,17 +613,8 @@ impl Session {
     /// Sends the progress file with the run's activity whenever a step left it changed, so a later run of the task on
     /// any node starts from it.
     fn send_progress(&mut self) -> bool {
-        let mut text = Vec::new();
-        let most = progress::LIMIT as u64 + 1;
-        let read = fs::File::open(self.progress.work.join(progress::FILE))
-            .and_then(|file| file.take(most).read_to_end(&mut text));
-        if read.is_err() {
+        let Some(sent) = self.progress.read() else {
             return false;
-        }
-        let sent = if text.len() > progress::LIMIT {
-            Sent::Over
-        } else {
-            Sent::Whole(text)
         };
         if self.progress.sent.as_ref() == Some(&sent) {
             return false;
@@ -643,6 +676,7 @@ impl Session {
     ) -> Result<Report, Failure> {
         let mut settled = None;
         let mut cycles = read_cycles::Cycles::new(self.progress.warm);
+        let mut pages = self.pages.take();
         loop {
             let due = self.updates.outbox.due(&self.updates.reducer);
             if self.updates.reducer.full() || due.is_some_and(|at| at <= Instant::now()) {
@@ -657,6 +691,10 @@ impl Session {
                         cycles = read_cycles::Cycles::new(self.progress.warm);
                         self.worker.note(id, note.words)?;
                     }
+                    continue;
+                }
+                Some(page) = async { pages.as_mut()?.recv().await } => {
+                    self.updates.reducer.page(&page, now());
                     continue;
                 }
                 () = async { if let Some(at) = due { time::sleep_until(at.into()).await; } }, if due.is_some() => continue,
@@ -713,6 +751,10 @@ impl Session {
                 }
                 _ => {}
             }
+        }
+        // A page the last call went to can still wait here.
+        while let Some(Ok(page)) = pages.as_mut().map(mpsc::UnboundedReceiver::try_recv) {
+            self.updates.reducer.page(&page, now());
         }
         Ok(ending(settled, SystemTime::now()))
     }
@@ -859,6 +901,39 @@ mod tests {
     use super::*;
     use crate::test_support::TempDir;
     use lina_core::wire::frame::Failed;
+
+    #[test]
+    fn the_progress_file_is_read_only_in_the_runs_own_task_folder() {
+        for whole in [false, true] {
+            let temp = TempDir::new("progress-swapped");
+            let folder = Folder::open(temp.path(), uuid::Uuid::new_v4()).unwrap();
+            let other = temp.path().join("other");
+            for (root, whose) in [(&folder.root, "own"), (&other, "another task's")] {
+                fs::create_dir_all(root.join("work")).unwrap();
+                fs::write(root.join("work").join(progress::FILE), whose).unwrap();
+            }
+            let progress = Progress::new(&folder, false).unwrap();
+            let read = || match progress.read() {
+                Some(Sent::Whole(text)) => Some(String::from_utf8(text).unwrap()),
+                _ => None,
+            };
+            assert_eq!(read().as_deref(), Some("own"), "set-up");
+            let (at, to) = if whole {
+                (&folder.root, other)
+            } else {
+                (&folder.work, other.join("work"))
+            };
+            fs::rename(at, temp.path().join("aside")).unwrap();
+            std::os::unix::fs::symlink(to, at).unwrap();
+            // A task folder that was moved is still the run's own; a link at work/ is no folder of it.
+            let own = whole.then_some("own");
+            assert_eq!(
+                read().as_deref(),
+                own,
+                "whole {whole}: the node read where the link leads"
+            );
+        }
+    }
 
     #[test]
     fn a_refused_credential_is_reported_as_authentication_and_never_waited_out() {

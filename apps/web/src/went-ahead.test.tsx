@@ -21,7 +21,7 @@ const question = (fields: Omit<Partial<TodoItem>, "todo"> & { todo?: Partial<Tod
   return {
     id: "q-1", kind: "todo", title: "회의는 무슨 요일에 할까요?", state: "waiting", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true,
     goal_id: null, task_id: null, conversation_id: null, due: null, ...rest,
-    todo: { options: ["월요일", "금요일"], recommend: "금요일", reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "agent", judgement: false, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, ...todo },
+    todo: { options: ["월요일", "금요일"], recommend: "금요일", reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "agent", judgement: false, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, accepts: { options: todo?.options ?? ["월요일", "금요일"], reason: null }, reopen: { allowed: false, reason: "not_reopenable" }, ...todo },
   };
 };
 // Ended by the core in a conversation: done, with the recommendation as its answer.
@@ -113,7 +113,7 @@ describe("a card that went ahead on its recommendation", () => {
   test.each([
     { day: "Wednesday", date: 16, count: "4" },
     { day: "Sunday", date: 20, count: "5" },
-  ])("a question that went ahead stays off both $day badges and still takes a correction", async ({ date, count }) => {
+  ])("a question that went ahead stays off the $day count and still takes a correction", async ({ date, count }) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 11, date, 12));
     const src = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
@@ -126,7 +126,6 @@ describe("a card that went ahead on its recommendation", () => {
     const answer = vi.spyOn(src, "answer");
     const v = await openApp("#/talk/ag-1", { source: src });
     expect(v.getByTestId("home-todos").querySelector("small")?.textContent).toBe(count);
-    expect(v.getByTestId("home-count").textContent).toBe(count);
     const card = await waitFor(() => within(v.getByTestId("agent-talk")).getByTestId("item-card"));
     expect(card.classList.contains("is-folded")).toBe(false);
     expect(card.querySelector(".item-card-status .one-line")?.textContent).toBe(`${W.byDefault}${SEP}금요일`);
@@ -166,15 +165,15 @@ describe("a card that went ahead on its recommendation", () => {
     buttons[0].click();
     await chat.findByText(W.saveFailed);
     expect(chat.getAllByRole("button", { name: W.restAsRecommended })).toHaveLength(2);
-    for (const name of ["가족만", "바다"]) expect(chat.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
+    for (const name of ["가족만 추천", "바다 추천"]) expect(chat.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
   });
 
   test("on the glasses it is still the question to answer, though it no longer waits on the person", () => {
     const history: AgentTalkHistory = { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q-went" } }] };
     const went = question({ id: "q-went", goal_id: "G1", on_person: false, todo: { went_ahead: true } });
-    expect(conversationOf(history, [went]).question).toEqual({ id: "q-went", title: went.title, options: ["월요일", "금요일"], labels: ["월요일", "금요일"] });
+    expect(conversationOf(history, [went]).question).toEqual({ id: "q-went", item: went, title: went.title, options: ["월요일", "금요일"], labels: ["월요일", "금요일"] });
     // One that waits is asked as before; one that neither waits nor went ahead, an approval, and a closed one are not.
-    expect(conversationOf(history, [question({ id: "q-went" })]).question?.id).toBe("q-went");
+    expect(conversationOf(history, [question({ id: "q-went" })]).question?.item.id).toBe("q-went");
     const approval = question({ id: "q-went", on_person: false, title: "secret_share", todo: { options: ["approve", "reject"], recommend: "", approval: approvalOf("secret-share"), went_ahead: true } });
     for (const not of [question({ id: "q-went", on_person: false }), approval, endedByDefault({ id: "q-went" })]) expect(conversationOf(history, [not]).question).toBeNull();
   });

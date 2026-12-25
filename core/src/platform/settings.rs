@@ -1,9 +1,11 @@
 //! Settings revisions and ETag-guarded merge/rollback writes.
 
 mod check;
+pub(crate) mod switches;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
@@ -22,9 +24,12 @@ pub(crate) const BUILT_IN_RUNNER: &str = crate::goals::node_tools::ENGINE;
 pub(crate) const PRIOR_RUNNER: &str = "claude";
 
 const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings WHERE rev = $1";
-const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings ORDER BY rev DESC LIMIT 1";
-const PREVIOUS: &str =
-    "SELECT settings FROM public.settings WHERE rev < $1 ORDER BY rev DESC LIMIT 1";
+/// An older core can still write the retired `dnd` key, and older revisions keep it. The store's one rule for it
+/// (migration `_notification_switch`) applies wherever such settings would come into force.
+const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, public.settings_without_dnd(settings, now())
+    FROM public.settings ORDER BY rev DESC LIMIT 1";
+const PREVIOUS: &str = "SELECT public.settings_without_dnd(settings, now())
+    FROM public.settings WHERE rev < $1 ORDER BY rev DESC LIMIT 1";
 const DAY_START_REVISIONS: &str = "WITH recent AS (
         SELECT rev, at, settings FROM public.settings WHERE at >= $1::timestamptz
     ), prior AS (
@@ -42,6 +47,13 @@ const HISTORY: &str = "SELECT jsonb_strip_nulls(jsonb_build_object(
         'rev', 'r' || rev, 'at', extract(epoch FROM at)::float8, 'by', by, 'base', 'r' || base,
         'changes', changes, 'rollback_of', 'r' || rollback_of))
     FROM public.settings ORDER BY rev DESC LIMIT $1";
+
+const CHANGED_SINCE: &str = "SELECT EXISTS (SELECT 1 FROM public.settings
+    WHERE coalesce((by ->> 'ordered_at')::timestamptz, at) > $2 AND changes @> jsonb_build_array(jsonb_build_object('path', $1::text)))
+    OR EXISTS (SELECT 1 FROM public.events WHERE source = 'settings' AND kind = 'ordered' AND id = $1 AND at > $2)";
+/// An order that found its setting as it wants it. `at` is the order's own time. `events::stream` sends it to no client.
+const ORDERED: &str =
+    "INSERT INTO public.events (source, kind, id, at) VALUES ('settings', 'ordered', $1, $2)";
 
 pub struct SettingsRevision {
     pub rev: i32,
@@ -92,6 +104,7 @@ impl SettingsRevision {
             lina_agent,
             watch_agent,
             name,
+            ..
         } = person;
         if lina_agent.is_some() || watch_agent.is_some() || name.is_some() || picture {
             lina_agent.hash(&mut hasher);
@@ -140,6 +153,8 @@ pub struct ChannelReadersConfig {
 pub enum SettingsEdit<'a> {
     Patch(&'a Value),
     ModelUses(&'a Value),
+    /// Whether an approval needs a passkey (lina#84). The caller has checked that it may change.
+    PasskeyApprovals(bool),
     Rollback,
 }
 
@@ -185,12 +200,44 @@ pub(crate) async fn goal_model(tx: &Transaction<'_>) -> Result<Option<ModelChoic
     Ok(serde_json::from_value(goal.clone()).ok())
 }
 
+/// The model that answers the judge's decision points. With no row, every point uses its default.
+pub(crate) async fn judge_model(tx: &Transaction<'_>) -> Result<Option<ModelChoice>, StoreError> {
+    let current = newest(tx).await?;
+    let judge = &current.settings["model_uses"]["judge"];
+    Ok(serde_json::from_value(judge.clone()).ok())
+}
+
 pub(crate) async fn subagent_models(
     tx: &Transaction<'_>,
 ) -> Result<BTreeMap<String, ModelChoice>, StoreError> {
     let current = newest(tx).await?;
     let sizes = &current.settings["model_uses"]["subagent"];
     Ok(serde_json::from_value(sizes.clone()).unwrap_or_default())
+}
+
+/// Whether an approval needs a passkey (lina#84): off unless the owner turned it on.
+pub(crate) async fn passkey_approvals(tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    let current = newest(tx).await?;
+    Ok(current.settings["approvals"]["passkey"] == json!(true))
+}
+
+/// Turns the passkey check off from the server, the way back when every passkey is lost.
+pub async fn passkey_approvals_off(
+    tx: &Transaction<'_>,
+    by: &Value,
+) -> Result<SettingsWrite, StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    let current = newest(tx).await?;
+    let areas = crate::world::responsibilities::list_areas(tx).await?;
+    let expect = current.etag_with_responsibilities(&person(tx).await?, false, &areas);
+    settings_write(
+        tx,
+        &expect,
+        SettingsEdit::PasskeyApprovals(false),
+        by,
+        false,
+    )
+    .await
 }
 
 /// The optional daily alert on prompt-cache breaks (lina#20): off unless the person turns it on, and then sent once a
@@ -428,9 +475,6 @@ pub async fn write_day_start_hour_for(
     by: &Value,
 ) -> Result<SettingsWrite, StoreError> {
     let current = newest(tx).await?;
-    let current_person = person(tx).await?;
-    let areas = crate::world::responsibilities::list_areas(tx).await?;
-    let expect = current.etag_with_responsibilities(&current_person, false, &areas);
     let value = hour.map_or(Value::Null, |h| json!(h));
     let patch = if person_id == crate::day::OWNER_PERSON {
         // Clear any redundant per-person owner entry so top-level `day_start_hour` is the single value for owner.
@@ -442,7 +486,53 @@ pub async fn write_day_start_hour_for(
     } else {
         json!({ "day_start_hours": { person_id: value } })
     };
-    settings_write(tx, &expect, SettingsEdit::Patch(&patch), by, false).await
+    settings_patch(tx, &patch, by).await
+}
+
+/// The schedules `backup.schedule` takes. A backup is kept by its day, so none is shorter.
+pub(crate) const BACKUP_SCHEDULES: &[&str] = &["daily", "weekly"];
+/// The owner's recorded defaults (lina#587): a daily backup kept for 30 days, once a target is set.
+pub const BACKUP_KEEP_DAYS: i64 = 30;
+/// When the target in force was set: the first revision after the last one that named another one, or none.
+const BACKUP_SINCE: &str = "SELECT min(at) FROM public.settings WHERE rev > coalesce((
+        SELECT max(rev) FROM public.settings WHERE settings #>> '{backup,target}' IS DISTINCT FROM $1), 0)";
+
+/// The backups the core takes by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupPlan {
+    pub target: PathBuf,
+    pub every: chrono::Duration,
+    pub keep_days: i64,
+    pub since: DateTime<Utc>,
+}
+
+/// The backup plan in force, or `None` while no target is set, as on a new install.
+pub async fn backup(tx: &Transaction<'_>) -> Result<Option<BackupPlan>, StoreError> {
+    let current = newest(tx).await?;
+    let set = &current.settings["backup"];
+    let Some(target) = set["target"].as_str() else {
+        return Ok(None);
+    };
+    let since: SystemTime = tx.query_one(BACKUP_SINCE, &[&target]).await?.get(0);
+    Ok(Some(BackupPlan {
+        target: PathBuf::from(target),
+        every: chrono::Duration::days(if set["schedule"] == "weekly" { 7 } else { 1 }),
+        keep_days: set["keep_days"].as_i64().unwrap_or(BACKUP_KEEP_DAYS),
+        since: since.into(),
+    }))
+}
+
+/// Writes `patch` over whatever the settings are now, for a command that read nothing first.
+pub async fn settings_patch(
+    tx: &Transaction<'_>,
+    patch: &Value,
+    by: &Value,
+) -> Result<SettingsWrite, StoreError> {
+    let current = newest(tx).await?;
+    let current_person = person(tx).await?;
+    let areas = crate::world::responsibilities::list_areas(tx).await?;
+    let expect = current.etag_with_responsibilities(&current_person, false, &areas);
+    settings_write(tx, &expect, SettingsEdit::Patch(patch), by, false).await
 }
 
 pub async fn channel_readers(
@@ -475,6 +565,30 @@ pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Va
         .collect())
 }
 
+/// Keeps the time of an order that changed nothing: it is still the person's last word on the setting at `path`.
+pub(crate) async fn keep_order(
+    tx: &Transaction<'_>,
+    path: &str,
+    ordered_at: SystemTime,
+) -> Result<(), StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    tx.execute(ORDERED, &[&path, &ordered_at]).await?;
+    Ok(())
+}
+
+/// Whether anything after `since` settled the setting at `path`: a revision that changed it, or an order that found it
+/// as it is ([`keep_order`]). A revision that carries out an order from chat counts from when the person gave it
+/// (`by.ordered_at`), so a correction sent before it was carried out is newer. It waits for a write in progress, and no
+/// other write lands before this transaction ends.
+pub(crate) async fn settled_since(
+    tx: &Transaction<'_>,
+    path: &str,
+    since: SystemTime,
+) -> Result<bool, StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    Ok(tx.query_one(CHANGED_SINCE, &[&path, &since]).await?.get(0))
+}
+
 pub async fn settings_write(
     tx: &Transaction<'_>,
     expect: &str,
@@ -502,6 +616,12 @@ pub async fn settings_write(
                     "use PATCH /settings/models/uses to change model choices".into(),
                 )]));
             }
+            if patch.get("approvals").is_some() {
+                return Ok(SettingsWrite::Invalid(vec![(
+                    "approvals".into(),
+                    "use PUT /settings/approvals/passkey to change the passkey check".into(),
+                )]));
+            }
             let mut settings = newest.settings.clone();
             merge(&mut settings, patch);
             (settings, None, "revised")
@@ -518,6 +638,16 @@ pub async fn settings_write(
             }
             (settings, None, "revised")
         }
+        SettingsEdit::PasskeyApprovals(on) => {
+            let approvals = if on {
+                json!({"passkey": true})
+            } else {
+                Value::Null
+            };
+            let mut settings = newest.settings.clone();
+            merge(&mut settings, &json!({ "approvals": approvals }));
+            (settings, None, "revised")
+        }
         SettingsEdit::Rollback if newest.rev == 0 => {
             return Ok(SettingsWrite::Invalid(vec![(
                 String::new(),
@@ -525,11 +655,18 @@ pub async fn settings_write(
             )]));
         }
         SettingsEdit::Rollback => {
-            let settings = tx
+            let settings: Value = tx
                 .query_opt(PREVIOUS, &[&newest.rev])
                 .await?
                 .map(|row| row.get(0))
                 .unwrap_or_else(|| json!({}));
+            if settings.get("approvals") != newest.settings.get("approvals") {
+                return Ok(SettingsWrite::Invalid(vec![(
+                    "approvals".into(),
+                    "the last change switched the passkey check: use PUT /settings/approvals/passkey"
+                        .into(),
+                )]));
+            }
             if let Some(by) = by.as_object_mut() {
                 by.insert("kind".to_owned(), json!("rollback"));
             }
@@ -549,8 +686,8 @@ pub async fn settings_write(
         });
     }
     let rev = newest.rev + 1;
-    let was_notifications_enabled = crate::outgoing::notifications_enabled(&newest.settings);
-    let now_notifications_enabled = crate::outgoing::notifications_enabled(&settings);
+    let switched = crate::outgoing::notifications_enabled(&newest.settings)
+        != crate::outgoing::notifications_enabled(&settings);
     let row = tx
         .query_one(
             INSERT,
@@ -564,9 +701,9 @@ pub async fn settings_write(
             ],
         )
         .await?;
-    if !was_notifications_enabled && now_notifications_enabled {
-        // Re-enabling alerts via PATCH /settings or rollback must not replay missed notices.
-        crate::outgoing::drop_due_for_reenable(tx, crate::outgoing::now_utc()).await?;
+    if switched {
+        let zone = crate::goals::drive::person_zone_in_tx(tx).await?;
+        crate::outgoing::suppress(tx, crate::outgoing::now_utc(), &zone).await?;
     }
     tx.execute(EVENT, &[&kind, &format!("r{rev}")]).await?;
     let revision = SettingsRevision::from_row(&row);
@@ -602,7 +739,7 @@ fn leaves_map<'a>(items: &'a [(Vec<&'a str>, &'a Value)]) -> HashMap<&'a [&'a st
     items.iter().map(|(p, v)| (p.as_slice(), *v)).collect()
 }
 
-fn changes(old: &Value, new: &Value) -> Vec<Value> {
+pub(crate) fn changes(old: &Value, new: &Value) -> Vec<Value> {
     // Leaves are matched by key slices, not dotted paths, because a key may contain a dot.
     let (before, after) = (leaves(old), leaves(new));
     let (was, is) = (leaves_map(&before), leaves_map(&after));

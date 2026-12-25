@@ -6,7 +6,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use lina_native_state::Snapshot;
@@ -19,8 +19,8 @@ const FORMAT: u32 = 1;
 
 /// The display cache of one core, in one file.
 ///
-/// Every write carries the generation its data was taken in. A resync ends the generation, so a write that was under
-/// way then cannot bring old data back.
+/// Every write carries the generation its data was taken in. A change from the core ends the generation, so a write that
+/// was under way then cannot bring old data back.
 #[derive(Debug)]
 pub struct Cache {
     path: PathBuf,
@@ -29,7 +29,7 @@ pub struct Cache {
     generation: Mutex<Generation>,
 }
 
-/// The time between two resyncs. Take it before the data it is to stamp.
+/// The time between two changes from the core. Take it before the data it is to stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Generation(u64);
 
@@ -64,19 +64,22 @@ impl Cache {
         *self.held()
     }
 
-    /// What was kept. A file that cannot be read, has another format or belongs to another core is deleted.
+    /// What was kept. A file that cannot be read, has another format or belongs to another core is deleted. So is what a
+    /// crash in the middle of a write left, also beside a file that is good.
     ///
     /// # Errors
     /// When such a file cannot be deleted.
     pub fn load(&self) -> io::Result<Option<Snapshot>> {
         let _held = self.held();
+        let cut_short = remove(&self.beside());
         let kept = match fs::read(&self.path) {
             Ok(bytes) => serde_json::from_slice::<Kept<Snapshot>>(&bytes).ok(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => None,
         };
         match kept {
-            Some(kept) if kept.format == FORMAT && kept.server == self.server => Ok(Some(kept.snapshot)),
+            Some(kept) if kept.format == FORMAT && kept.server == self.server => {
+                cut_short.map(|()| Some(kept.snapshot))
+            }
             Some(_) | None => self.delete().map(|()| None),
         }
     }
@@ -99,7 +102,7 @@ impl Cache {
             fs::create_dir_all(folder)?;
         }
         // Written beside it first: a crash leaves the old file or the new one, never half of one.
-        let beside = self.path.with_extension("new");
+        let beside = self.beside();
         private_file().open(&beside)?.write_all(&bytes)?;
         fs::rename(&beside, &self.path)?;
         Ok(Stored::Written)
@@ -115,15 +118,25 @@ impl Cache {
         self.delete()
     }
 
+    fn beside(&self) -> PathBuf {
+        self.path.with_extension("new")
+    }
+
+    /// A crash can leave the file beside it too.
     fn delete(&self) -> io::Result<()> {
-        match fs::remove_file(&self.path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            Ok(()) | Err(_) => Ok(()),
-        }
+        remove(&self.path).and(remove(&self.beside()))
     }
 
     fn held(&self) -> MutexGuard<'_, Generation> {
         self.generation.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Deletes the file at `path`, if there is one.
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Ok(()) | Err(_) => Ok(()),
     }
 }
 

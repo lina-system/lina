@@ -1,5 +1,6 @@
+use super::relay::offered_revocation;
 use super::ssrf::{SystemDnsResolver, check_oauth_endpoint, is_public_mcp_url, pinned_client};
-use crate::permissions::{ask::Question, redact};
+use crate::permissions::{ask::Question, floor, redact};
 use crate::quoted::{self, Quoted};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,9 +25,12 @@ struct Provider {
     authorization_endpoint: String,
     token_endpoint: String,
     registration_endpoint: String,
+    /// Left out when there is none, so a card that was opened before this field existed still matches its approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revocation_endpoint: Option<String>,
 }
 
-fn endpoint(text: &str) -> Result<Url, &'static str> {
+pub(super) fn endpoint(text: &str) -> Result<Url, &'static str> {
     let url = Url::parse(text).map_err(|_| INVALID)?;
     if text.len() > 512
         || url.host().is_none()
@@ -109,7 +113,7 @@ impl Registration {
         if local && issuer.origin() != resource.origin() {
             return Err(INVALID);
         }
-        let provider = metadata(&resource, &issuer, "oauth-authorization-server").await?;
+        let mut provider = metadata(&resource, &issuer, "oauth-authorization-server").await?;
         if provider["issuer"]
             .as_str()
             .and_then(|s| Url::parse(s).ok())
@@ -118,7 +122,9 @@ impl Registration {
         {
             return Err(INVALID);
         }
-        let oauth: Provider = serde_json::from_value(provider).map_err(|_| INVALID)?;
+        // Taken out first, because a value that is no address must not refuse the server.
+        let offered = provider["revocation_endpoint"].take();
+        let mut oauth: Provider = serde_json::from_value(provider).map_err(|_| INVALID)?;
         for text in [
             &oauth.authorization_endpoint,
             &oauth.registration_endpoint,
@@ -133,6 +139,8 @@ impl Registration {
                 .await
                 .map_err(|_| INVALID)?;
         }
+        oauth.revocation_endpoint =
+            offered_revocation(resource.as_str(), &offered, &SystemDnsResolver).await;
         let scopes: Vec<String> = details
             .get("scopes_supported")
             .map(|v| serde_json::from_value(v.clone()))
@@ -186,7 +194,7 @@ impl Registration {
                 "Connect {} ({}) via OAuth as {} for {} only. Untrusted. Sign-in required.\nRequested scopes: none specified. The default scopes are unknown.\n{details}",
                 self.route, self.url, self.account, agent
             ),
-            code: Some("mcp_connect"),
+            code: floor::MCP_CONNECT,
             data: Some(json!(self)),
         }
     }
@@ -237,6 +245,72 @@ impl Registration {
     }
 }
 
+/// An approved connection whose registration was not saved and not reported yet.
+pub(crate) struct OpenInstall {
+    pub(crate) approval: uuid::Uuid,
+    pub(crate) answer: i64,
+    pub(crate) agent: AgentId,
+    pub(crate) client: String,
+    pub(crate) proposal: serde_json::Value,
+    pub(crate) conversation: uuid::Uuid,
+    pub(crate) evidence: serde_json::Value,
+}
+
+/// Opens the installation in the transaction of its approval. It replaces an earlier open one of the same connection.
+pub(crate) async fn open_install(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    approval: uuid::Uuid,
+    answer: i64,
+    client: &str,
+    proposal: &serde_json::Value,
+) -> Result<(), StoreError> {
+    let [route, url, account] =
+        ["route", "url", "account"].map(|k| proposal[k].as_str().unwrap_or_default());
+    // Otherwise a later start would bring back what this approval replaces.
+    tx.execute(
+        "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending
+            AND (proposal->>'route'=$2 OR proposal->>'url'=$3 AND proposal->>'account'=$4)",
+        &[&agent.as_str(), &route, &url, &account],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO permissions.mcp_installs (approval_id,answer_id,agent_id,client,proposal) VALUES ($1,$2,$3,$4,$5)",
+        &[&approval, &answer, &agent.as_str(), &client, proposal],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Whether this call closed it: only the one that did reports the result.
+pub(crate) async fn close_install(
+    tx: &Transaction<'_>,
+    approval: uuid::Uuid,
+) -> Result<bool, StoreError> {
+    let sql = "UPDATE permissions.mcp_installs SET pending=false WHERE approval_id=$1 AND pending";
+    Ok(tx.execute(sql, &[&approval]).await? == 1)
+}
+
+pub(crate) async fn open_installs(tx: &Transaction<'_>) -> Result<Vec<OpenInstall>, StoreError> {
+    let sql = "SELECT i.approval_id, i.answer_id, i.agent_id, i.client, i.proposal, d.conversation_id, d.evidence
+        FROM permissions.mcp_installs i JOIN permissions.decisions d ON d.decision_id=i.answer_id
+        WHERE i.pending ORDER BY i.answer_id";
+    Ok(tx
+        .query(sql, &[])
+        .await?
+        .iter()
+        .map(|row| OpenInstall {
+            approval: row.get(0),
+            answer: row.get(1),
+            agent: AgentId::new(row.get::<_, String>(2)),
+            client: row.get(3),
+            proposal: row.get(4),
+            conversation: row.get(5),
+            evidence: row.get(6),
+        })
+        .collect())
+}
+
 fn removal_order(words: &str, key: &GrantKey, url: &str) -> bool {
     let route = &key.route;
     let account = &key.account;
@@ -249,25 +323,82 @@ fn removal_order(words: &str, key: &GrantKey, url: &str) -> bool {
                 || words == format!("Remove {route}")))
 }
 
+/// What a removal ended.
+pub(crate) enum Removed {
+    Registration(uuid::Uuid),
+    /// Only an approval whose registration was not saved yet, which a later start would have saved.
+    OpenInstall,
+}
+
 pub(crate) async fn revoke(
     tx: &Transaction<'_>,
     key: &GrantKey,
     url: &str,
     words: &str,
     at: std::time::SystemTime,
-) -> Result<Option<uuid::Uuid>, StoreError> {
+) -> Result<Option<Removed>, StoreError> {
     if !removal_order(words, key, url) {
         return Ok(None);
     }
-    Ok(tx
+    end(tx, &key.agent, &key.route, Some((&key.account, url, at))).await
+}
+
+/// Ends the registration under which `agent` has the server `route`, and the approvals of it that were not saved yet. With
+/// `named`, only those for that account and address that were there by then.
+pub(crate) async fn end(
+    tx: &Transaction<'_>,
+    agent: &str,
+    route: &str,
+    named: Option<(&str, &str, std::time::SystemTime)>,
+) -> Result<Option<Removed>, StoreError> {
+    let (account, url, at) = named.map_or((None, None, None), |(account, url, at)| {
+        (Some(account), Some(url), Some(at))
+    });
+    let closed = tx
+        .execute(
+            "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending AND proposal->>'route'=$2
+          AND ($3::text IS NULL OR (proposal->>'account'=$3 AND proposal->>'url'=$4 AND opened_at<=$5))",
+            &[&agent, &route, &account, &url, &at],
+        )
+        .await?;
+    let registration = tx
         .query_opt(
             "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp()
-        WHERE agent_id=$1 AND route=$2 AND account=$3 AND url=$4 AND registered_at<=$5
-          AND revoked_at IS NULL RETURNING registration_id",
-            &[&key.agent, &key.route, &key.account, &url, &at],
+        WHERE agent_id=$1 AND route=$2 AND revoked_at IS NULL
+          AND ($3::text IS NULL OR (account=$3 AND url=$4 AND registered_at<=$5))
+        RETURNING registration_id",
+            &[&agent, &route, &account, &url, &at],
         )
-        .await?
-        .map(|row| row.get(0)))
+        .await?;
+    Ok(match registration {
+        Some(row) => Some(Removed::Registration(row.get(0))),
+        None => (closed > 0).then_some(Removed::OpenInstall),
+    })
+}
+
+/// Whether the connection was saved and removed since.
+pub(crate) async fn removed(
+    tx: &Transaction<'_>,
+    registration: uuid::Uuid,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT FROM permissions.mcp_registrations WHERE registration_id=$1 AND revoked_at IS NOT NULL";
+    Ok(tx.query_opt(sql, &[&registration]).await?.is_some())
+}
+
+/// The agent, server name and account of a connection saved in chat, while it is not removed.
+pub(crate) async fn registered(
+    tx: &Transaction<'_>,
+    registration: uuid::Uuid,
+) -> Result<Option<GrantKey>, StoreError> {
+    let sql = "SELECT agent_id, route, account FROM permissions.mcp_registrations
+        WHERE registration_id=$1 AND revoked_at IS NULL";
+    Ok(tx.query_opt(sql, &[&registration]).await?.map(|row| {
+        GrantKey::new(
+            row.get::<_, &str>(0),
+            row.get::<_, &str>(1),
+            row.get::<_, &str>(2),
+        )
+    }))
 }
 
 macro_rules! active_mcp {

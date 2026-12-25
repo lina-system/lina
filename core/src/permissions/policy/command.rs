@@ -98,6 +98,12 @@ pub fn why(code: &str) -> Option<&'static str> {
         .map(|r| r.why)
 }
 
+/// The code of every danger rule, for the test that each is on a list of crate::permissions::floor.
+#[cfg(test)]
+pub fn codes() -> Vec<&'static str> {
+    DANGEROUS_RULES.iter().filter_map(|r| r.code).collect()
+}
+
 pub fn remote_paths(inner: &str) -> Option<Vec<String>> {
     if inner.bytes().any(|c| c.is_ascii_control() && c != b'\t')
         || matches!(verdict(inner, &[]), Verdict::Refused(_))

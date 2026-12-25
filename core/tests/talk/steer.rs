@@ -283,3 +283,44 @@ async fn typed_words_during_cards_queuing_and_kill_recovery() {
         }
     }
 }
+
+/// The engine has settled and the core stores the end of the turn when the message comes. The turn no longer takes it, so
+/// it opens the next one and is answered there, once.
+#[tokio::test]
+async fn a_message_sent_while_a_settled_turn_is_stored_is_answered_once_by_the_next() {
+    let (db, m, core) = start_alpha("steer_settled", rs! { says("Green."), says("Done too.") });
+    db_batch(
+        &db,
+        "CREATE FUNCTION public.wait_at_the_end() RETURNS trigger LANGUAGE plpgsql AS
+             'BEGIN PERFORM pg_advisory_xact_lock(1955); RETURN NEW; END';
+         CREATE TRIGGER wait_at_the_end BEFORE UPDATE ON talk.turns FOR EACH ROW
+             WHEN (NEW.state = 'complete') EXECUTE FUNCTION public.wait_at_the_end();",
+    )
+    .await;
+    let gate = owner(&db).await;
+    gate.batch_execute("SELECT pg_advisory_lock(1955)")
+        .await
+        .unwrap();
+    let mut first = send(&core, "alpha", "Is the build green?").await;
+    let waits = "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = 1955
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    until("the end of the turn", async || {
+        db_one::<bool>(&db, waits).await.then_some(())
+    })
+    .await;
+    // The answer's head comes once the message waits for the running turn.
+    let mut second = send(&core, "alpha", "And that item?").await;
+    gate.batch_execute("SELECT pg_advisory_unlock(1955)")
+        .await
+        .unwrap();
+    let (mut b1, mut b2) = (String::new(), String::new());
+    read(&mut first, &mut b1, None).await;
+    read(&mut second, &mut b2, None).await;
+    let (first, second) = (frames(&b1), frames(&b2));
+    done(&first);
+    done(&second);
+    assert_eq!(reply_text(&first), "Green.");
+    assert_eq!(reply_text(&second), "Done too.");
+    assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+    assert_eq!(m.requests().len(), 2);
+}

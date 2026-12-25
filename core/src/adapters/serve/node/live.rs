@@ -47,11 +47,7 @@ impl CleanupReport {
 
 impl Live {
     pub(super) fn validate(&self) -> Result<(), Refusal> {
-        if !self.avail_cpus.is_finite()
-            || self.avail_cpus < 0.0
-            || (self.pressure != Pressure::Ok
-                && (self.avail_memory_mib != 0 || self.avail_cpus != 0.0))
-        {
+        if !self.is_valid() {
             return Err(Refusal::unprocessable(
                 "invalid_live",
                 "Invalid available capacity.",
@@ -65,7 +61,11 @@ pub(in crate::adapters::serve) struct Reports {
     recorded_since: f64,
     current: HashMap<Uuid, (SystemTime, Option<Offer>)>,
     reclaims: HashMap<(Uuid, Uuid, i64), CleanupReport>,
+    limited: HashMap<Uuid, String>,
     pub(super) idle: HashMap<Uuid, super::wait::Idle>,
+    /// By name, what the machines that run no node last reported.
+    pub(in crate::adapters::serve) machines:
+        HashMap<String, crate::adapters::serve::machines::Report>,
 }
 
 impl Reports {
@@ -106,13 +106,40 @@ impl Reports {
             recorded_since: started.saturating_sub(hold).as_secs_f64(),
             current: HashMap::new(),
             reclaims: HashMap::new(),
+            limited: HashMap::new(),
             idle: HashMap::new(),
+            machines: HashMap::new(),
         }
     }
 
     pub(super) fn record(&mut self, machine: MachineId, at: SystemTime, live: Option<Offer>) {
         self.idle.remove(&machine.0);
         self.current.insert(machine.0, (at, live));
+    }
+
+    /// Keeps why the node gets no new work, for the node list and the log, until it does.
+    pub(super) fn limit(&mut self, machine: MachineId, reason: Option<&str>) {
+        if !self.changes(machine, reason) {
+            return;
+        }
+        match reason {
+            Some(reason) => {
+                eprintln!("lina-core: node {} gets no new work: {reason}", machine.0);
+                self.limited.insert(machine.0, reason.to_owned());
+            }
+            None => {
+                self.limited.remove(&machine.0);
+            }
+        }
+    }
+
+    pub(super) fn changes(&self, machine: MachineId, reason: Option<&str>) -> bool {
+        self.limited.get(&machine.0).map(String::as_str) != reason
+    }
+
+    /// Whether the node gets new work by the version of its last poll. Before its first poll no version is known.
+    pub(super) fn takes(&self, machine: MachineId) -> bool {
+        self.has_report(machine) && !self.limited.contains_key(&machine.0)
     }
 
     /// Stores the latest cleanup status reported by an authenticated node without touching any run result.
@@ -147,6 +174,7 @@ impl Reports {
     pub(in crate::adapters::serve) fn forget(&mut self, machine: MachineId) {
         self.idle.remove(&machine.0);
         self.current.remove(&machine.0);
+        self.limited.remove(&machine.0);
         self.reclaims.retain(|&(m, _, _), _| m != machine.0);
     }
 
@@ -162,6 +190,7 @@ impl Reports {
             })
             .collect();
         times["recorded_since"] = serde_json::json!(self.recorded_since);
+        times["refused"] = serde_json::json!(self.limited);
         times["live"] = self
             .current
             .iter()

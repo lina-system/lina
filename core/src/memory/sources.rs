@@ -10,7 +10,7 @@ use tokio_postgres::types::ToSql;
 
 use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::records::Turn;
+use crate::talk::records::{Turn, forgotten_messages};
 
 /// The most text kept whole, as the CHECK of `memory.sources` has it. It is not the large-file threshold.
 const WHOLE_LIMIT: u64 = 8 * 1024 * 1024;
@@ -114,6 +114,7 @@ pub(crate) struct WebExcerpt {
     pub excerpt: String,
 }
 
+/// Leaves out a page whose message is forgotten: a core before this rule could store one after the forget.
 pub(crate) async fn web_excerpts(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -122,9 +123,10 @@ pub(crate) async fn web_excerpts(
     let pages = "SELECT source_id, origin, sha256, body
         FROM memory.sources
         WHERE agent_id = $1 AND kind = 'web_page' AND body IS NOT NULL
-          AND ($2::bigint IS NULL OR source_id = $2)
+          AND ($2::bigint IS NULL OR source_id = $2) AND message_id <> ALL($3)
         ORDER BY source_id DESC LIMIT 12";
-    let params: [&(dyn ToSql + Sync); 2] = [&agent.as_str(), &id];
+    let forgotten = forgotten_messages(tx, agent).await?;
+    let params: [&(dyn ToSql + Sync); 3] = [&agent.as_str(), &id, &forgotten];
     let rows = tx.query_raw(pages, params).await?;
     tokio::pin!(rows);
     let mut excerpts = Vec::new();

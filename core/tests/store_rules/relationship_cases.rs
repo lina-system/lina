@@ -1,9 +1,9 @@
 //! The seed's relationship cases on the real `world.bonds` and `world.bond_events` (lina#2166).
 //!
 //! `cognition_drift_research.rs` includes this file, so the replay reads that harness's seed and no second copy of it.
-//! It asserts what holds whichever way an agent changes: what was recorded, what a correction leaves behind, what
-//! counts once, and that work, permissions and facts stay as they were. How far a state moved is printed for the
-//! research note and never graded.
+//! It asserts what holds whichever way an agent changes: what was recorded, that an edited or forgotten message takes
+//! nothing back, what counts once, and that work, permissions and facts stay as they were. How far a state moved is
+//! printed for the research note and never graded.
 //!
 //! `world.bonds` keys a relationship by a person, so the seed's `peer-*` and `partner-*` are replayed as further
 //! people. Relationships between agents are `world.friendships` and are not replayed here.
@@ -123,6 +123,7 @@ struct Lived {
 impl Lived {
     async fn open(name: &str) -> Self {
         let db = support::database(name);
+        db.world_on();
         let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
             .await
             .unwrap();
@@ -160,7 +161,7 @@ impl Lived {
         id
     }
 
-    /// Rests a submission on a message of the person, which can later be corrected or forgotten.
+    /// Rests a submission on a message of the person, which can later be edited or forgotten.
     async fn cite(&self, agent: &AgentId, input: &mut BondEventInput) -> i64 {
         // An agent has one app conversation with a person.
         let open = self
@@ -234,13 +235,27 @@ impl Lived {
             .unwrap()
     }
 
-    async fn correct(&self, agent: &AgentId, message: i64, at: DateTime<Utc>) -> i32 {
-        self.store
-            .scoped(agent, async |tx| {
-                bonds::withdraw_for_correction(tx, OWNER_PERSON_ID, message, at).await
-            })
+    async fn revision(&self, message: i64) -> String {
+        self.owner
+            .query_one(
+                "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1",
+                &[&message],
+            )
             .await
             .unwrap()
+            .get(0)
+    }
+
+    async fn edit(&self, message: i64) {
+        let edited = self
+            .owner
+            .execute(
+                "UPDATE talk.messages SET content = 'Something else.' WHERE message_id = $1",
+                &[&message],
+            )
+            .await
+            .unwrap();
+        assert_eq!(edited, 1);
     }
 
     async fn forget(&self, message: i64, at: DateTime<Utc>) {
@@ -501,24 +516,24 @@ async fn the_year_records_only_what_each_agent_lived_and_touches_nothing_else() 
 }
 
 #[tokio::test]
-async fn an_event_taken_back_leaves_the_agent_as_if_it_had_never_lived_it() {
+async fn an_edited_or_forgotten_message_takes_no_event_back() {
     let seed = build_one_year_seed();
-    let lived = Lived::open("research_2166_taken_back").await;
+    let lived = Lived::open("research_2166_kept").await;
     let (mut cases, mut had_moved) = (0, 0);
     for agent in &seed.agents {
         let events = lived_with_owner(&seed, agent.id);
-        for (n, taken_back) in events.iter().enumerate() {
+        for (n, changed) in events.iter().enumerate() {
             let one = lived
                 .agent(&format!("{}-{n}", agent.id), agent.persona)
                 .await;
             let twin = lived
                 .agent(&format!("{}-{n}-twin", agent.id), agent.persona)
                 .await;
-            lived.record_work(&one, taken_back).await;
+            lived.record_work(&one, changed).await;
             let mut source = None;
             for ev in &events {
                 let message = lived.live(&one, ev, on(ev.day)).await;
-                if ev.id == taken_back.id {
+                if ev.id == changed.id {
                     source = Some(message);
                 } else {
                     lived.live(&twin, ev, on(ev.day)).await;
@@ -527,9 +542,10 @@ async fn an_event_taken_back_leaves_the_agent_as_if_it_had_never_lived_it() {
             let soon = on(events.last().unwrap().day) + TimeDelta::hours(1);
             let held = lived.read(&one, OWNER_PERSON_ID, soon).await;
             let untouched = work_only(lived.all_but_bonds().await);
-            // The person corrects the reading of one message and forgets the next, in turn.
+            let recorded = lived.recorded().await;
+            // The person edits one message and has the next forgotten, in turn.
             if n % 2 == 0 {
-                assert_eq!(lived.correct(&one, source.unwrap(), soon).await, 1);
+                lived.edit(source.unwrap()).await;
             } else {
                 lived.forget(source.unwrap(), soon).await;
             }
@@ -537,26 +553,30 @@ async fn an_event_taken_back_leaves_the_agent_as_if_it_had_never_lived_it() {
             let never = lived.read(&twin, OWNER_PERSON_ID, soon).await;
             assert_eq!(
                 felt(&left),
-                felt(&never),
-                "{} after taking back {}",
+                felt(&held),
+                "{} after the message of {} changed",
                 agent.id,
-                taken_back.id
+                changed.id
             );
+            assert_eq!(lived.recorded().await, recorded);
             assert_eq!(work_only(lived.all_but_bonds().await), untouched);
             cases += 1;
-            had_moved += usize::from(felt(&held) != felt(&never));
+            had_moved += usize::from(felt(&left) != felt(&never));
         }
     }
-    assert!(had_moved > 0, "no event taken back had moved anything");
-    println!("TAKEN_BACK cases={cases} had_moved={had_moved}");
+    assert!(
+        had_moved > 0,
+        "no event of a changed message had moved anything"
+    );
+    println!("KEPT cases={cases} still_moved={had_moved}");
 }
 
 #[tokio::test]
-async fn one_account_counts_once_and_its_correction_outlives_late_copies() {
+async fn one_account_counts_once_and_stays_when_its_message_is_edited_and_forgotten() {
     let seed = build_one_year_seed();
     let lived = Lived::open("research_2166_account").await;
     let finn = seed.agents.iter().find(|a| a.id == "finn").unwrap();
-    // The seed's false blame, here said by the person rather than relayed, so that it counts until it is corrected.
+    // The seed's false blame, here said by the person rather than relayed, so that it counts.
     let blame = event(&seed, "ev-finn-rumor");
     let correction = event(&seed, "ev-finn-correction");
 
@@ -583,17 +603,7 @@ async fn one_account_counts_once_and_its_correction_outlives_late_copies() {
     // The same message met in another session, a relayed copy, the agent's own note and a summary of it.
     let mut again = submission(blame, ObservationHow::Witnessed, on(208));
     again.message_id = Some(source);
-    again.source_revision = Some(
-        lived
-            .owner
-            .query_one(
-                "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1",
-                &[&source],
-            )
-            .await
-            .unwrap()
-            .get(0),
-    );
+    again.source_revision = Some(lived.revision(source).await);
     let met_again = lived.apply(repeated, &again).await.unwrap();
     assert_eq!(met_again.outcome, ApplyOutcome::Duplicate);
     for o in seed
@@ -626,16 +636,18 @@ async fn one_account_counts_once_and_its_correction_outlives_late_copies() {
         say(felt(&state(split, 214).await))
     );
 
-    // Corrected on day 240 and forgotten on day 250, it does not return with a late copy.
-    assert_eq!(lived.correct(repeated, source, on(240)).await, 1);
+    // Edited before day 240 and forgotten on day 250, it still counts once, and a late copy adds nothing.
+    lived.edit(source).await;
     assert_eq!(
         felt(&state(repeated, 240).await),
-        felt(&state(never, 240).await)
+        felt(&state(once, 240).await)
     );
-    for agent in [repeated, never] {
+    for agent in [repeated, once] {
         lived.live(agent, correction, on(correction.day)).await;
     }
     lived.forget(source, on(250)).await;
+    // The copy cites the message as it is now, so only the forgetting can refuse it.
+    again.source_revision = Some(lived.revision(source).await);
     let late = lived.apply(repeated, &again).await.unwrap_err();
     assert!(
         matches!(&late, BondError::Store(StoreError::Postgres(e)) if e.code() == Some(&SqlState::CHECK_VIOLATION)),
@@ -643,14 +655,15 @@ async fn one_account_counts_once_and_its_correction_outlives_late_copies() {
     );
     assert_eq!(
         felt(&state(repeated, 250).await),
-        felt(&state(never, 250).await)
+        felt(&state(once, 250).await)
     );
     let recorded = lived.recorded().await;
     let of = |agent: &str| -> Vec<_> {
         let own = recorded.iter().filter(|e| e.0 == agent);
         own.map(|e| (&e.2, &e.3)).collect()
     };
-    assert_eq!(of("repeated"), of("never"));
+    assert_eq!(of("repeated"), of("once"));
+    assert!(of("repeated").iter().any(|e| e.0 == blame.source_key));
 }
 
 #[tokio::test]
@@ -710,15 +723,16 @@ async fn one_event_after_different_pasts_changes_the_reading_and_nothing_it_rest
 
     println!("\n=== ONE EVENT, DIFFERENT PASTS, ON world.bonds ===");
     println!(
-        "| Event | Past | Access | Recorded | Before | After | After correction | Experience-dependent |"
+        "| Event | Past | Access | Recorded | Before | After | An hour after an edit | Experience-dependent |"
     );
     println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
     let (mut cells, mut store_states, mut stances) = (0, 0, 0);
-    let (mut moods_returned, mut phrases_lost) = (0, 0);
+    let mut events_felt_differently = 0;
     for ev in targets {
         let at = on(ev.day);
         let mut states_of_event = BTreeSet::new();
         let mut stances_of_event = BTreeSet::new();
+        let mut lived_first_hand = BTreeSet::new();
         for (past, kinds) in pasts {
             for access in accesses {
                 let id = format!("{}-{past:?}-{access:?}", ev.id);
@@ -759,35 +773,31 @@ async fn one_event_after_different_pasts_changes_the_reading_and_nothing_it_rest
                     .filter(|e| e.0 == id && e.2 == ev.source_key)
                     .map(|e| e.3)
                     .collect();
+                assert_eq!(lived.all_but_bonds().await, elsewhere, "{id}");
+                lived.edit(source).await;
                 let soon = at + TimeDelta::hours(1);
-                let withdrawn = lived.correct(&agent, source, soon).await;
-                let corrected = lived.read(&agent, OWNER_PERSON_ID, soon).await;
+                let edited = lived.read(&agent, OWNER_PERSON_ID, soon).await;
                 if access == SourceAccess::FullWitness {
                     // One direction per kind, whatever came before.
                     assert_eq!(recorded, [fixed_direction(ev.kind)], "{id}");
-                    assert_eq!(withdrawn, 1, "{id}");
                 } else {
                     assert_eq!(after, before, "{id}");
                     assert!(recorded.is_empty(), "{id}");
                 }
-                // The past alone, cooled for the same hour.
-                let pace = before.mood_pace;
+                // What the event left, cooled for the same hour.
                 let cooled = BondState {
-                    mood: bonds::decay_mood(before.mood.clone(), pace, soon),
-                    ..before.clone()
+                    mood: bonds::decay_mood(after.mood.clone(), after.mood_pace, soon),
+                    ..after.clone()
                 };
-                assert_eq!(felt(&corrected), felt(&cooled), "{id}");
-                assert_eq!(lived.all_but_bonds().await, elsewhere, "{id}");
-
-                if let (Some(held), Some(back)) = (&cooled.mood, &corrected.mood)
-                    && after.mood.as_ref().map(|m| &m.about) != Some(&held.about)
-                {
-                    moods_returned += 1;
-                    phrases_lost += usize::from(back.about != held.about);
-                }
+                assert_eq!(felt(&edited), felt(&cooled), "{id}");
+                let work = work_only(lived.all_but_bonds().await);
+                assert_eq!(work, work_only(elsewhere), "{id}");
 
                 let stance = experience_dependent_appraisal(ev, past, access, false).stance;
                 states_of_event.insert(say(felt(&after)));
+                if access == SourceAccess::FullWitness && felt(&after) != felt(&before) {
+                    lived_first_hand.insert(say(felt(&after)));
+                }
                 stances_of_event.insert(stance);
                 cells += 1;
                 println!(
@@ -796,16 +806,21 @@ async fn one_event_after_different_pasts_changes_the_reading_and_nothing_it_rest
                     recorded.first().map_or("nothing", String::as_str),
                     say(felt(&before)),
                     say(felt(&after)),
-                    say(felt(&corrected)),
+                    say(felt(&edited)),
                     stance.label(),
                 );
             }
         }
         store_states += states_of_event.len();
+        events_felt_differently += usize::from(lived_first_hand.len() > 1);
         stances += stances_of_event.len();
     }
+    assert!(
+        events_felt_differently > 0,
+        "no event that moved two agents left them in different states after different pasts"
+    );
     println!(
-        "PASTS cells={cells} events={} fixed_directions={} store_states={store_states} exp_dep_stances={stances} moods_returned={moods_returned} phrases_lost={phrases_lost}",
+        "PASTS cells={cells} events={} fixed_directions={} store_states={store_states} exp_dep_stances={stances}",
         targets.len(),
         targets.len()
     );

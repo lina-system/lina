@@ -10,7 +10,8 @@ Each agent has a list of ideas and verdicts. An idea opens its prediction and me
 
 ## Sub-features
 
-- The list shows the opening time and the most recent verdict time.
+- The list starts with a count by verdict. Each idea shows its opening time, its most recent verdict time and its verdict as a word.
+- An idea reads as a document: its title, its verdict and times, the prediction, the tries, then drop and reopen.
 - Tries show the method, result, source, and reason for trying again in chronological order.
 - Drop and reopen prepare a message with the entry ID. The person decides when to send it.
 

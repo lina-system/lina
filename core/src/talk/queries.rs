@@ -122,9 +122,10 @@ const POINT_GOAL: &str = "UPDATE talk.messages
                         WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
                         ORDER BY message_id DESC LIMIT 1)";
 
+/// What the owner typed. The words of a card's answer quote the agent's question, so they are not the owner's own.
 const OWNER_DEVICE_PARTS: &str = "SELECT native->'input'->'parts' FROM talk.messages
     WHERE uid=$1 AND turn_id=$2 AND conversation_id=$3 AND speaker='owner'
-    AND native->'owner_device'='true'::jsonb";
+    AND native->'owner_device'='true'::jsonb AND NOT native ? 'answers'";
 
 const OPEN_MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         coalesce(grade, 'external'), substr(coalesce(content, ''), $2 + 1, $3) AS text,
@@ -153,16 +154,38 @@ const REMEMBER_SOURCE: &str = "SELECT m.message_id,
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
     ORDER BY m.message_id DESC LIMIT 1";
 
-// A steer shares the original turn. As in talk::kinds, cite the person's newest message.
-const RULE_SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+/// When the person last wrote message `m`: when the core received it, or saved its last edit. A row can be stored later.
+macro_rules! written_at {
+    () => {
+        "greatest(coalesce((m.native ->> 'received_at')::timestamptz, m.ts, m.observed_at), (SELECT max(e.finished_at)
+        FROM talk.queued_edits e
+        WHERE e.agent_id = m.agent_id AND e.message_uid = m.uid AND e.state = 'saved'))"
+    };
+}
+
+// A steer shares the original turn. Cite the message the person wrote last, which a waiting one stored after it is not.
+const RULE_SOURCE: &str = concat!(
+    "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
     FROM jsonb_array_elements(native #> '{input,parts}') WITH ORDINALITY AS p(part,n)
     WHERE part->>'type'='text'),
     coalesce(nullif(btrim(speaker_ref), ''), speaker)
-    FROM talk.messages
+    FROM talk.messages m
     WHERE turn_id=$1 AND role='user' AND speaker='owner' AND grade='owner' AND forgotten_at IS NULL
       AND NOT native ? 'answers'
       AND (native ?| array['skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE
-    ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
+    ORDER BY ",
+    written_at!(),
+    " DESC, message_id DESC LIMIT 1 FOR UPDATE"
+);
+
+const DATABASE_NOW: &str = "SELECT clock_timestamp()";
+
+const STANDS_ALONE: &str = concat!(
+    "SELECT ",
+    written_at!(),
+    " FROM talk.messages m
+    WHERE m.uid = $1 AND (m.native ?| array['ref','reply_to','retry_of']) IS NOT TRUE"
+);
 
 const MESSAGE_ORIGINS: &str =
     "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
@@ -237,6 +260,12 @@ pub(crate) async fn mail_report_message(
 
 pub(crate) async fn turn_exists(tx: &Transaction<'_>, turn_id: Uuid) -> Result<bool, StoreError> {
     Ok(tx.query_one(TURN_EXISTS, &[&turn_id]).await?.get(0))
+}
+
+/// How many conversation turns are in progress.
+pub async fn running_turns(client: &Client) -> Result<i64, tokio_postgres::Error> {
+    let sql = "SELECT count(*) FROM talk.turns WHERE state = 'running'";
+    Ok(client.query_one(sql, &[]).await?.get(0))
 }
 
 pub async fn turn_failure(
@@ -517,6 +546,20 @@ pub(crate) async fn rule_source_message(
         .map(|r| (r.get(0), r.get(1), r.get(2))))
 }
 
+/// The database's clock, which stamps every stored time.
+pub(crate) async fn database_now(tx: &Transaction<'_>) -> Result<SystemTime, StoreError> {
+    Ok(tx.query_one(DATABASE_NOW, &[]).await?.get(0))
+}
+
+/// When the core received message `uid`, or its last saved edit. `None` when it answers a message or an item, or tries
+/// an earlier message again: its words alone do not say what they are about.
+pub(crate) async fn stands_alone_since(
+    tx: &Transaction<'_>,
+    uid: &str,
+) -> Result<Option<SystemTime>, StoreError> {
+    Ok(tx.query_opt(STANDS_ALONE, &[&uid]).await?.map(|r| r.get(0)))
+}
+
 pub(crate) async fn message_origins(
     tx: &Transaction<'_>,
     uids: &[&str],
@@ -549,6 +592,17 @@ pub(crate) async fn latest_owner_message(
         .query_opt(LATEST_OWNER_MESSAGE, &[&turn])
         .await?
         .map(|r| (r.get(0), r.get(1))))
+}
+
+/// When the owner last said something in any conversation, for the list of sources.
+pub(crate) async fn last_owner_message_at(
+    client: &tokio_postgres::Client,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, tokio_postgres::Error> {
+    let sql = "SELECT coalesce(ts, observed_at) FROM talk.messages
+        WHERE source = 'agent' AND role = 'user' AND speaker = 'owner' AND holder = 'owner' AND forgotten_at IS NULL
+        ORDER BY message_id DESC LIMIT 1";
+    let row = client.query_opt(sql, &[]).await?;
+    Ok(row.map(|r| r.get::<_, std::time::SystemTime>(0).into()))
 }
 
 pub(crate) async fn has_owner_message_since(

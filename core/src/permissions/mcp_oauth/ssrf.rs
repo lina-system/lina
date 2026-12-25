@@ -48,8 +48,10 @@ impl DnsResolver for SystemDnsResolver {
         port: u16,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, String>> + Send + 'a>> {
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host, port))
+            let lookup = tokio::net::lookup_host((host, port));
+            let addrs = tokio::time::timeout(OAUTH_HTTP_TIMEOUT, lookup)
                 .await
+                .map_err(|_| "address lookup timed out".to_owned())?
                 .map_err(|e| e.to_string())?;
             Ok(addrs.collect())
         })
@@ -164,7 +166,7 @@ pub async fn check_oauth_endpoint(
 
 /// Builds a `reqwest::Client` pinned to the validated addresses with redirects disabled.
 pub fn pinned_client(validated: &ValidatedEndpoint) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
+    let mut builder = crate::http_client::builder()
         .no_proxy()
         .timeout(OAUTH_HTTP_TIMEOUT)
         .redirect(Policy::none());

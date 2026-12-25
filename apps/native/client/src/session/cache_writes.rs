@@ -38,7 +38,7 @@ impl Shared {
         let Some(cache) = &self.cache else {
             return;
         };
-        // Before the snapshot: if a resync comes between the two, the write is stale rather than wrong.
+        // Before the snapshot: if a change comes between the two, the write is stale rather than wrong.
         let generation = cache.generation();
         let state = self.lock();
         let current = Some((generation, state.revision()));

@@ -967,6 +967,11 @@ export interface EditApplyOutcome {
 export interface EditApplyRequest {
   lspBatchId?: string
   lspFlush: boolean
+  /**
+   * Canonical paths of the files this call was judged by; any other file is
+   * refused before it is read. Absent when no host judged the call.
+   */
+  judged?: Array<string>
 }
 
 /**
@@ -1092,6 +1097,8 @@ export interface EditPolicy {
   /** Plain-path roots writable in plan mode. */
   planWritableRoots: Array<string>
   homeDir: string
+  /** A missing path may stand for the one file below `cwd` it is a suffix of. */
+  recoverMissing: boolean
   /** The payload is a verbatim custom-format string, not JSON. */
   rawInput: boolean
 }

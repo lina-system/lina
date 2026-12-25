@@ -12,7 +12,7 @@ use super::reads;
 
 use crate::channels::records as channel;
 use crate::memory::learn;
-use crate::memory::refine::{self, ModelSpec, Refiner};
+use crate::memory::refine::{self, ModelSpec, ReadServed, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
 use crate::quoted::{self, Quoted};
 use crate::settings::ExtractionDayWindow;
@@ -25,7 +25,6 @@ const VERBATIM_RUN: usize = 40;
 const KEYS: [&str; 4] = ["who", "when", "what", "source_id"];
 const OPTIONAL_KEY: &str = "subject_key";
 const TOO_LONG: &str = "too long for the model";
-const UNREADABLE: &str = "the answer could not be read";
 
 static NEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
@@ -194,14 +193,18 @@ pub(crate) async fn calls_left(tx: &Transaction<'_>, zone: &str) -> Result<i64, 
     Ok(DAILY_CALLS - calls_used(tx, &window).await?)
 }
 
-pub(super) async fn due_wait(store: &Store, opened: Option<SystemTime>) -> Option<Duration> {
+pub(super) async fn due_wait(
+    store: &Store,
+    read_served: ReadServed,
+    opened: Option<SystemTime>,
+) -> Option<Duration> {
     let agents = store
-        .shared(async |tx| refine::served_rows(tx).await)
+        .shared(async |tx| read_served(tx).await)
         .await
         .map_err(|e| store::report(&e))
         .ok()?;
     let mut soonest: Option<f64> = None;
-    for agent in &agents {
+    for (agent, _) in &agents {
         match store
             .scoped(agent, async |tx| {
                 let Some((_, model)) = refine::current_agent(tx).await? else {
@@ -415,7 +418,7 @@ impl Refiner for Extract {
                     _ => read(batch, &answer).map(Outcome::Line),
                 }
                 .unwrap_or(if batch.invalid >= 2 {
-                    Outcome::Passed(UNREADABLE)
+                    Outcome::Passed(refine::UNREADABLE)
                 } else {
                     Outcome::Invalid
                 }),

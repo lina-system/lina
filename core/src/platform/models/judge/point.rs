@@ -34,7 +34,6 @@ points! {
     Refusal "refusal",
     ConflictPick "conflict_pick",
     SourceTrust "source_trust",
-    NotifyOrWait "notify_or_wait",
     Routing "routing",
     Escalation "escalation",
     AskOrProceed "ask_or_proceed",
@@ -48,6 +47,7 @@ points! {
     RequestDone "request_done",
     BondReply "bond_reply",
     QuarrelLeak "quarrel_leak",
+    MoreOwed "more_owed",
 }
 
 impl fmt::Display for Point {
@@ -143,11 +143,6 @@ impl Point {
                 Caller("the source rule"),
                 Free,
             ),
-            Self::NotifyOrWait => (
-                Fixed(&["wait", "notify"]),
-                Caller("the quiet-hours rule"),
-                Free,
-            ),
             Self::Routing => (
                 Open(&["code", "research", "browser"]),
                 Caller("the lead's pick in the part's brief"),
@@ -201,6 +196,11 @@ impl Point {
                 Free,
             ),
             Self::QuarrelLeak => (Fixed(&["ok", "leak"]), DefaultOf::Fixed("ok"), Free),
+            Self::MoreOwed => (
+                Fixed(&["settled", "owes"]),
+                DefaultOf::Fixed("settled"),
+                Free,
+            ),
         };
         Spec {
             answers,

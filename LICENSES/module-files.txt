@@ -22,6 +22,7 @@ covered cognition-engine/src/trust.rs
 covered core/src/application/inner_deriver.rs
 covered core/src/memory/ask.rs
 covered core/src/memory/expand.rs
+covered core/src/memory/impact.rs
 covered core/src/memory/inner.rs
 covered core/src/memory/inner_deriver.rs
 covered core/src/memory/interpretations.rs
@@ -30,9 +31,11 @@ covered core/src/memory/learn/findings.rs
 covered core/src/memory/notebook.rs
 covered core/src/memory/recall.rs
 covered core/src/memory/reembed.rs
+covered core/src/memory/relationship.rs
 covered core/src/memory/refine.rs
 covered core/src/memory/refine/consolidate.rs
 covered core/src/memory/refine/embed.rs
+covered core/src/memory/refine/episodes.rs
 covered core/src/memory/refine/extract.rs
 covered core/src/memory/refine/peer.rs
 covered core/src/memory/refine/person.rs
@@ -53,10 +56,16 @@ covered core/src/world/tastes.rs
 excluded cognition-engine/Cargo.toml: package manifest
 excluded cognition-engine/README.md: documentation
 excluded core/src/memory/admission.rs: text checks on what may enter memory
+excluded core/src/memory/admission/answers.rs: text checks on what may enter memory
+excluded core/src/memory/admission/senses.rs: text checks on what may enter memory
 excluded core/src/memory/briefing.rs: assembles the stored system prompt
 excluded core/src/memory/corrections.rs: the person's corrections, stored as records
+excluded core/src/memory/feed.rs: news items agents propose, stored as records
 excluded core/src/memory/forget.rs: forgetting and its access checks
+excluded core/src/memory/forget/korean.rs: forgetting and its access checks
+excluded core/src/memory/forget/withdrawn.rs: forgetting and its access checks
 excluded core/src/memory/keep.rs: intake of outside messages and records
+excluded core/src/memory/lines.rs: reads of one Brain line and its corrections
 excluded core/src/memory/mail_period.rs: intake of outside messages and records
 excluded core/src/memory/milestones.rs: project milestones and their evidence
 excluded core/src/memory/own_words.rs: checks that a rule quotes the person's own words
@@ -72,6 +81,8 @@ excluded core/src/memory/sources/dates.rs: originals an agent read
 excluded core/src/memory/style.rs: talking style: the person's own sentences and signals from reply length
 excluded core/src/memory/terms.rs: term corrections of one person
 excluded core/src/world/agent.rs: agent identity, needed with World off
+excluded core/src/world/assignments.rs: who leads, prepares to-dos and watches progress, the same with World on or off
 excluded core/src/world/folders.rs: one-time move of agent state folders
 excluded core/src/world/others.rs: agent identity, needed with World off
+excluded core/src/world/read.rs: agent and person identity, needed with World off
 excluded core/src/world/responsibilities.rs: who handles new work, the same with World on or off

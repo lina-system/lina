@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { approvalOf } from "../src/fixtures/approvals";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
-import { agentTalkPath, routePath, talkText, type AgentTalkHistory, type Item, type Items, type TalkRequest, type TodoItem } from "../../client/src/api/client";
+import { agentTalkPath, routePath, sentMessageId, talkText, type AgentTalkHistory, type Item, type Items, type TalkRequest, type TodoItem } from "../../client/src/api/client";
 import { AGENT_REPLY_DELTAS, TALK_FRAME_MS } from "../src/data/synthetic-source";
 import { APP, LIST_ROUTES, expectCounts, expectTexts, expectVisible, gotoSynthetic, phoneViewport, sendChat, serveCore } from "./helpers";
 
@@ -132,6 +132,58 @@ test.describe("core-backed chat window", () => {
     await reply.screenshot({ path: info.outputPath(`talk-markdown-reply-${info.project.name}.png`) });
   });
 
+  test("a reading place older than this device's copy waits at the latest message and returns with the full history", async ({ page }) => {
+    const now = Math.floor(Date.now() / 1000), count = 230;
+    const messages: AgentTalkHistory["messages"] = Array.from({ length: count }, (_, i) => ({ id: `m${i}`, role: i % 2 ? "assistant" as const : "user" as const, content: `메시지 ${i}번`, timestamp: now - (count - i) * 30 }));
+    let held = Promise.resolve(), release = () => {};
+    await serveCore(page, { onApi: async (route, url) => {
+      if (url.pathname !== agentTalkPath("ag-1")) return false;
+      await held;
+      await route.fulfill({ json: { agent: "ag-1", session_id: "app-ag-1", messages } });
+      return true;
+    } });
+    await page.goto("/app/#/talk/ag-1");
+    const talk = page.getByTestId("agent-talk"), copy = page.getByTestId("talk-copy");
+    const scroller = phoneViewport(page) ? page.locator(".phone-main") : talk.locator(".agent-talk-turns");
+    const gap = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+    const place = () => scroller.evaluate((el) => {
+      const edge = el.getBoundingClientRect().top, row = [...el.querySelectorAll("[data-thread-key]")].find((each) => each.getBoundingClientRect().bottom > edge + 1)!;
+      return { key: row.getAttribute("data-thread-key"), gap: Math.round(row.getBoundingClientRect().top - edge) };
+    });
+    await expect(talk.getByText(`메시지 ${count - 1}번`)).toBeVisible();
+    await expect.poll(gap).toBeLessThanOrEqual(48);
+    await expect.poll(() => page.evaluate(() => Object.keys(localStorage).some((key) => key.endsWith(":talks")))).toBe(true);
+    await scroller.evaluate((el) => new Promise<void>((done) => { document.addEventListener("scroll", () => requestAnimationFrame(() => done()), { capture: true, once: true }); el.scrollTop = 300; }));
+    const before = await place();
+    await page.evaluate(() => { location.hash = "#/todos"; });
+    await expect(talk).toHaveCount(0);
+    held = new Promise((done) => { release = done; });
+    await page.goBack();
+    await expect(copy).toBeVisible();
+    await expect.poll(gap).toBeLessThanOrEqual(48);
+    // The window grows and shrinks again before the browser reports the place it lowered in between.
+    const lowered = await scroller.evaluate((el) => {
+      const before = el.scrollTop, kept = el.getAttribute("style"), height = el.getBoundingClientRect().height;
+      for (const [name, value] of [["flex", "none"], ["max-height", "none"], ["height", `${height + 200}px`]]) el.style.setProperty(name!, value!, "important");
+      const by = before - el.scrollTop;
+      if (kept === null) el.removeAttribute("style"); else el.setAttribute("style", kept);
+      window.dispatchEvent(new Event("resize"));
+      return by;
+    });
+    expect(lowered).toBeGreaterThan(100);
+    await scroller.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    expect(await gap()).toBeLessThanOrEqual(48);
+    // A window that grows moves the end up by itself, which is not the person giving up the place.
+    const size = page.viewportSize()!;
+    for (const height of [size.height + 200, size.height]) {
+      await page.setViewportSize({ ...size, height });
+      await expect.poll(gap).toBeLessThanOrEqual(48);
+    }
+    release();
+    await expect(copy).toHaveCount(0);
+    await expect.poll(place).toEqual(before);
+  });
+
   test("read up while a reply comes in: the window stays put and 최신 글로 counts it, then returns to the bottom", async ({ page }, info) => {
     const [core, talk, phone] = [await openTalkCore(page), page.getByTestId("agent-talk"), phoneViewport(page)];
     const scroller = phone ? page.locator(".phone-main") : talk.locator(".agent-talk-turns");
@@ -192,6 +244,42 @@ test.describe("core-backed chat window", () => {
     await expectTexts([[talk.getByTestId("talk-reply").last(), "다른 기기 답"], [talk.getByTestId("talk-mine"), ["어디까지 왔어요?", "오늘 할 일을 정리해 주세요", "배포는 언제예요?", "다시 알려 주세요", "다른 기기 질문"]]]);
     await expectCounts([[talk.getByTestId("talk-reply").filter({ hasText: "금요일 오후예요." }), 1]]);
     await page.screenshot({ path: info.outputPath(`talk-order-${info.project.name}.png`) });
+  });
+
+  // The core stores a message and tells every window of it before it answers the send (lina#2769).
+  for (const order of ["after", "before"] as const) test(`a history read begun ${order} the send that already holds the message never draws it twice, and the same words again are a second line`, async ({ page }) => {
+    const core = await openTalkCore(page, true), talk = page.getByTestId("agent-talk"), words = "지금 어디까지 왔는지 알려 주세요";
+    const gate = () => { let open = () => {}; return { wait: new Promise<void>((resolve) => { open = resolve; }), open: () => open() }; };
+    let reads = { wait: Promise.resolve(), open: () => {} }, answer = gate(), asked = 0;
+    const tell = () => core.socket()!.send(JSON.stringify({ cursor: `c${Date.now()}`, events: [{ source: "talk", kind: "message", id: "ag-1", at: Math.floor(Date.now() / 1000) }] }));
+    await page.route(`**${agentTalkPath("ag-1")}`, async (route) => {
+      if (route.request().method() === "GET") { asked += 1; await reads.wait; return route.fallback(); }
+      const body = route.request().postDataJSON() as TalkRequest, id = sentMessageId("ag-1", body.id!), at = Math.floor(Date.now() / 1000), frame = { session_id: "app-ag-1", run_id: `run-${id}`, seq: 1, ts: at };
+      // A line from another device comes with the same read, so its place on the page shows that this read was drawn.
+      core.history.push({ id, role: "user", content: `[LINA app]\n\n${talkText(body)}`, timestamp: at }, { id: `other-${id}`, role: "user", content: `[LINA app]\n\n다른 기기의 글 ${core.history.length}`, timestamp: at });
+      if (order === "after") tell(); else reads.open();
+      await answer.wait;
+      const frames = [["talk.started", { agent: "ag-1", session_id: "app-ag-1", message_id: id }], ["assistant.completed", { ...frame, message_id: `a-${id}`, content: "확인했어요." }], ["done", frame]] as const;
+      await route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream" }, body: frames.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
+    });
+    await page.evaluate((text) => {
+      const seen = { most: 0 };
+      (window as unknown as { __copies: typeof seen }).__copies = seen;
+      new MutationObserver(() => { seen.most = Math.max(seen.most, [...document.querySelectorAll("[data-testid=talk-mine]")].filter((el) => el.textContent?.includes(text)).length); }).observe(document.body, { childList: true, subtree: true });
+    }, words);
+    const mine = talk.getByTestId("talk-mine").filter({ hasText: words }), others = talk.getByTestId("talk-mine").filter({ hasText: "다른 기기의 글" });
+    for (const sent of [1, 2]) {
+      answer = gate();
+      if (order === "before") { reads = gate(); const before = asked; tell(); await expect.poll(() => asked).toBeGreaterThan(before); }
+      await sendChat(talk, words);
+      await expect(others).toHaveCount(sent);
+      await expect(mine).toHaveCount(sent);
+      await expect(mine.last()).toHaveAttribute("data-state", "sending");
+      answer.open();
+      await expect(talk.getByTestId("talk-reply").filter({ hasText: "확인했어요." })).toHaveCount(sent);
+      await expect(mine).toHaveCount(sent);
+      expect(await page.evaluate(() => (window as unknown as { __copies: { most: number } }).__copies.most)).toBe(sent);
+    }
   });
 
   test("a refused send says why in one line and a lost connection shows in the head", async ({ page }, info) => {
@@ -276,7 +364,7 @@ test.describe("turn controls, approvals and secret writes", () => {
     test.use({ serviceWorkers: "block" });
 
     const base = { kind: "todo" as const, state: "not_started" as const, detail: [] as string[], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null };
-    const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
+    const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, accepts: { options: ["approve", "reject"], reason: null }, reopen: { allowed: false, reason: "not_reopenable" as const }, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
     const make = (id: string, title: string, approval: NonNullable<TodoItem["todo"]["approval"]>): TodoItem => ({ ...base, id, title, todo: { ...asked, approval } });
 
     for (const fixture of ["mcp-cost", "mcp-unknown"] as const) {

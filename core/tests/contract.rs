@@ -53,7 +53,7 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
-const FILES: [(&str, &str); 5] = [
+const FILES: [(&str, &str); 7] = [
     ("talk", include_str!("../../contracts/openapi/talk.yaml")),
     ("goals", include_str!("../../contracts/openapi/goals.yaml")),
     ("world", include_str!("../../contracts/openapi/world.yaml")),
@@ -62,8 +62,16 @@ const FILES: [(&str, &str); 5] = [
         include_str!("../../contracts/openapi/permissions.yaml"),
     ),
     (
+        "memory",
+        include_str!("../../contracts/openapi/memory.yaml"),
+    ),
+    (
         "platform",
         include_str!("../../contracts/openapi/platform.yaml"),
+    ),
+    (
+        "capture",
+        include_str!("../../contracts/openapi/capture.yaml"),
     ),
 ];
 const NO_ITEM: &str = "00000000-0000-4000-8000-000000000000";
@@ -203,7 +211,7 @@ impl Answer {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()
@@ -382,7 +390,7 @@ fn facts_with(
         memory,
         vendor: None,
     });
-    seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new(), os_only: false } }
+    seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new(), os_only: false, beside_server: false, browser: false } }
 }
 #[allow(dead_code)]
 async fn join_machine(

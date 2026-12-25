@@ -2,7 +2,6 @@
 //! JSON-escaped values), and chunked leak scanning.
 
 use std::ffi::OsStr;
-use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -12,36 +11,31 @@ use tokio::fs::File;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 
-use crate::folder::SECRETS;
+use crate::folder::{Dir, SECRETS};
 use crate::protocol::Handed;
 
 const CHUNK: usize = 1024 * 1024;
 /// Minimum line length for individual lines of a multi-line secret to be masked on their own.
 const LINE_MIN: usize = 8;
 
+/// Clears what older nodes left in the tasks' secrets folders. A run can write its task's folder, so no link is followed
+/// there, and a folder that cannot be cleared is named in the node's output and tried again at the next start.
 pub fn clear(folder: &Path) -> io::Result<()> {
-    let tasks = match fs::read_dir(folder.join("tasks")) {
+    let tasks = match Dir::open(&folder.join("tasks"), "") {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        t => t?,
+        tasks => tasks?,
     };
-    for task in tasks {
-        remove(&task?.path().join(SECRETS))?;
+    for name in tasks.names()? {
+        let cleared = tasks
+            .folder(&name)
+            .and_then(|task| task.map_or(Ok(()), |task| task.remove(SECRETS)));
+        if let Err(error) = cleared {
+            eprintln!(
+                "lina-node: could not make sure that no secrets folder is left in task {name:?}: {error}"
+            );
+        }
     }
     Ok(())
-}
-
-pub fn remove(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) {
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(())
-        }
-        other => other,
-    }
 }
 
 /// Hands each value in its variable. No value is written to a file: [`crate::drive`] ends a run that asks for one
@@ -189,28 +183,27 @@ pub async fn search(
     scan_stream(reader, None, secrets).await
 }
 
-/// Copies `path` to `copy` (mode 0600) while scanning, so scanned and uploaded bytes are identical.
+/// Copies `from` into `folder` while scanning and gives the copy, or the secret found. Give it a folder no run is given
+/// to write, so that scanned and uploaded bytes are identical.
 pub async fn snapshot<'a>(
-    path: &Path,
-    copy: &Path,
+    from: File,
+    folder: &Path,
     secrets: &'a [Handed],
-) -> io::Result<Option<&'a Handed>> {
-    let from = File::open(path).await?;
-    let mut into = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(copy)
-        .await?;
-    scan_stream(from, Some(&mut into), secrets).await
+) -> io::Result<Result<File, &'a Handed>> {
+    let mut copy = File::from_std(Dir::open(folder, "")?.unnamed("upload")?);
+    let found = scan_stream(from, Some(&mut copy), secrets).await?;
+    Ok(found.map_or(Ok(copy), Err))
 }
 
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
     use super::*;
-    use crate::test_support::{TempDir, handed};
+    use crate::protocol::from_start;
+    use crate::test_support::{TempDir, handed, write};
 
     #[test]
     fn a_value_in_a_calls_arguments_is_masked_at_any_depth_and_nothing_else_changes() {
@@ -236,16 +229,49 @@ mod tests {
         assert!(Search::new(&secrets).feed(b"sent mail-pass-7f3 once").is_none());
     }
 
+    #[test]
+    fn a_secrets_folder_that_cannot_be_removed_keeps_neither_the_node_nor_the_other_tasks_from_being_cleared() {
+        let temp = TempDir::new("secrets-shut");
+        let secrets = |task: &str| temp.path().join("tasks").join(task).join(SECRETS);
+        for task in ["1", "2", "3", "4"] { write(&secrets(task).join("KEY"), "value"); }
+        let shut = secrets("2");
+        let rights = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o500);
+        let cleared = clear(temp.path());
+        rights(0o700);
+        assert!(cleared.is_ok(), "one task's folder keeps the node from starting: {cleared:?}");
+        assert!(shut.join("KEY").exists(), "set-up: the folder could be removed");
+        for task in ["1", "3", "4"] { assert!(!secrets(task).exists(), "the secrets of task {task} are left"); }
+    }
+
+    #[test]
+    fn a_link_in_place_of_a_task_folder_costs_no_secrets_folder_where_it_leads() {
+        let temp = TempDir::new("secrets-link");
+        let (own, other) = (temp.path().join("tasks/own"), temp.path().join("other"));
+        for dir in [&own, &other] { write(&dir.join(SECRETS).join("KEY"), "value"); }
+        symlink(&other, temp.path().join("tasks/linked")).unwrap();
+        let link = temp.path().join("tasks/inner").join(SECRETS);
+        fs::create_dir(link.parent().unwrap()).unwrap();
+        symlink(other.join(SECRETS), &link).unwrap();
+        clear(temp.path()).unwrap();
+        assert!(!link.is_symlink(), "a link in the place of a secrets folder is left");
+        assert!(!own.join(SECRETS).exists(), "set-up: nothing was cleared");
+        assert!(other.join(SECRETS).join("KEY").exists(), "the node removed a folder where the link leads");
+    }
+
     #[tokio::test]
     async fn a_copy_holds_the_bytes_that_were_searched_whatever_is_written_after() {
         let temp = TempDir::new("secrets-copy");
-        let (file, copy) = (temp.path().join("notes.md"), temp.path().join("upload"));
+        let file = temp.path().join("notes.md");
         let secrets = [handed("MAIL_PASSWORD", b"mail-pass-7f3k")];
         fs::write(&file, "signed in\n").unwrap();
-        assert!(snapshot(&file, &copy, &secrets).await.unwrap().is_none());
+        let open = || File::from_std(fs::File::open(&file).unwrap());
+        let copy = snapshot(open(), temp.path(), &secrets).await.unwrap().ok().unwrap();
         fs::write(&file, "signed in with mail-pass-7f3k\n").unwrap();
-        assert_eq!(fs::read(&copy).unwrap(), b"signed in\n");
-        let found = snapshot(&file, &copy, &secrets).await.unwrap();
+        let mut held = String::new();
+        from_start(&copy).await.unwrap().read_to_string(&mut held).await.unwrap();
+        assert_eq!(held, "signed in\n");
+        let found = snapshot(open(), temp.path(), &secrets).await.unwrap().err();
         assert_eq!(found.map(|h| h.env.as_str()), Some("MAIL_PASSWORD"));
     }
 }

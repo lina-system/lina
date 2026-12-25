@@ -25,9 +25,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
-use super::frame::{self, BackgroundItem, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
+use super::frame::{
+    self, BackgroundItem, FRAME_LIMIT, FromEngine, Hold, Open, Verdict, When, Words,
+};
 use super::landlock;
 use super::session::{Act, End, Event, Session, Timer};
+use crate::panics;
 use crate::permissions::redact;
 use crate::process::kill_trees;
 
@@ -35,6 +38,8 @@ use crate::process::kill_trees;
 const DRAIN: Duration = Duration::from_secs(1);
 /// Strip store URLs, vault creds, and API keys from the engine's environment.
 const INHERITED: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
+/// Lets the engine write in its folders and the granted path, each only where [`Launch`] names it: a run may have left
+/// a link in its place.
 fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> io::Result<()> {
     let folders: Vec<&Path> = [&launch.dir, &launch.home]
         .into_iter()
@@ -81,27 +86,25 @@ fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> i
         {
             return Err(io::Error::other("worker files overlap system folders"));
         }
-        let mut write = folders.clone();
-        write.push(Path::new("/dev/null"));
-        let private = landlock::sealed(&read, &write)?
+        let private = landlock::sealed(&read, &[Path::new("/dev/null")])?
             .ok_or_else(|| io::Error::other("worker read isolation unavailable"))?;
-        if let Some(target) = grant {
+        for target in folders.iter().copied().chain(grant) {
             private.allow_target(target)?;
         }
         // SAFETY: only allocation-free Landlock operations run after fork.
         unsafe { cmd.pre_exec(move || private.restrict_with_own_proc()) };
     }
     if !launch.outbound_ports.is_empty() && !cfg!(target_os = "macos") {
-        let outer = landlock::ruleset_with_outbound(&folders, &launch.outbound_ports)?;
-        if let Some(target) = grant {
+        let outer = landlock::ruleset_with_outbound(&[], &launch.outbound_ports)?;
+        for target in folders.iter().copied().chain(grant) {
             outer.allow_target(target)?;
         }
         // SAFETY: restrict_with_outbound uses only allocation-free syscalls between fork and exec.
         unsafe { cmd.pre_exec(move || outer.restrict_with_outbound()) };
         return Ok(());
     }
-    if let Some(outer) = landlock::ruleset(&folders)? {
-        if let Some(target) = grant {
+    if let Some(outer) = landlock::ruleset(&[])? {
+        for target in folders.iter().copied().chain(grant) {
             outer.allow_target(target)?;
         }
         // SAFETY: restrict uses only allocation-free syscalls between fork and exec.
@@ -255,7 +258,7 @@ pub enum Stop {
 #[rustfmt::skip]
 enum Order {
     Note(uuid::Uuid, String),
-    Say(Words, When, Option<String>), Steer(Words, uuid::Uuid, oneshot::Sender<()>), MayEndEmpty, Stop, Retry(Option<bool>), Hold(bool), Counted(String), Continue(String),
+    Say(Words, When, Option<String>), Steer(Words, uuid::Uuid, oneshot::Sender<()>), MayEndEmpty, Stop, Retry(Option<bool>), Hold(Hold), Counted(String), Continue(String),
     ToolResult(String, String, bool, Option<String>, bool), Verdict(String, Verdict, Option<String>),
     DetachAccepted(String, Option<uuid::Uuid>, Option<String>), BackgroundResult(Vec<BackgroundItem>), End(End),
 }
@@ -284,8 +287,7 @@ impl Handle {
     pub fn may_end_empty(&self) { let _ = self.commands.send(Order::MayEndEmpty); }
     pub fn retry(&self) { let _ = self.commands.send(Order::Retry(None)); }
     pub fn retry_without_images(&self) { let _ = self.commands.send(Order::Retry(Some(false))); }
-    pub fn hold(&self) { let _ = self.commands.send(Order::Hold(false)); }
-    pub fn hold_now(&self) { let _ = self.commands.send(Order::Hold(true)); }
+    pub fn hold(&self, hold: Hold) { let _ = self.commands.send(Order::Hold(hold)); }
     /// Sent on the same queue as `hold`, so a hold for the count that ends the turn reaches the engine first.
     pub fn counted(&self, id: String) { let _ = self.commands.send(Order::Counted(id)); }
     /// Release the model gate waiting on persisted and revalidated `tool_result` `id`.
@@ -383,7 +385,13 @@ pub fn start(
         && let Some(tmp) = &launch.tmp
     {
         let root = if launch.worker { &launch.dir } else { tmp };
-        let rs = landlock::ruleset(&[root.as_path()])?;
+        let rs = if launch.worker {
+            let rs = landlock::ruleset(&[])?;
+            rs.iter().try_for_each(|rs| rs.allow_target(root))?;
+            rs
+        } else {
+            landlock::ruleset(&[root.as_path()])?
+        };
         if rs.is_none() && launch.worker && !cfg!(target_os = "macos") {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -436,26 +444,29 @@ pub fn start(
     let tail = Arc::new(Mutex::new(Vec::new()));
     let secrets = super::servers::connector_secrets(&open.mcp_servers);
     let mask = redact::Exact::new(secrets.iter().map(String::as_str));
-    let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail), mask));
+    let errors = panics::spawn("engine errors", keep_tail(stderr, Arc::clone(&tail), mask));
     let (writes, written) = mpsc::unbounded_channel();
-    tokio::spawn(write(stdin, written));
+    panics::spawn("engine input", write(stdin, written));
     let (commands, rx) = mpsc::unbounded_channel();
     let (reports, heard) = mpsc::unbounded_channel();
     let times = (launch.start_time, launch.stop_time);
-    tokio::spawn(run_pump(
-        child,
-        group,
-        launch.place,
-        launch.expected_build,
-        stdout,
-        errors,
-        writes,
-        rx,
-        reports,
-        open,
-        lines,
-        times,
-    ));
+    panics::spawn(
+        "engine pump",
+        run_pump(
+            child,
+            group,
+            launch.place,
+            launch.expected_build,
+            stdout,
+            errors,
+            writes,
+            rx,
+            reports,
+            open,
+            lines,
+            times,
+        ),
+    );
     Ok((
         Handle {
             commands,
@@ -504,20 +515,20 @@ fn command(launch: &Launch, _: Option<&Path>) -> io::Result<Command> {
 /// closed: a worker that cannot be put under it does not start.
 #[cfg(target_os = "macos")]
 fn sandboxed(launch: &Launch, target: Option<&Path>) -> io::Result<Command> {
-    let real = |path: &Path| std::fs::canonicalize(path);
+    let real = |path: &Path| match std::fs::canonicalize(path)? {
+        real if real == path => Ok(real),
+        _ => Err(io::Error::other(format!(
+            "the path {} is not where it was checked",
+            path.display()
+        ))),
+    };
     let tmp = launch
         .tmp
         .as_deref()
         .ok_or_else(|| io::Error::other("no scratch folder"))?;
     let folders = [real(&launch.home)?, real(tmp)?, real(&launch.dir)?];
     let granted = match target {
-        Some(target) if real(target)? == target => Some((target, target.is_dir())),
-        Some(target) => {
-            return Err(io::Error::other(format!(
-                "the allowed path {} is not where it was checked",
-                target.display()
-            )));
-        }
+        Some(target) => Some((real(target)?, target.is_dir())),
         None => None,
     };
     let sandbox = Path::new("/usr/bin/sandbox-exec");
@@ -529,7 +540,13 @@ fn sandboxed(launch: &Launch, target: Option<&Path>) -> io::Result<Command> {
     }
     let mut cmd = Command::new(sandbox);
     cmd.arg("-p")
-        .arg(profile(&folders, granted, &launch.outbound_ports))
+        .arg(profile(
+            &folders,
+            granted
+                .as_ref()
+                .map(|(path, is_dir)| (path.as_path(), *is_dir)),
+            &launch.outbound_ports,
+        ))
         .arg(&launch.program);
     Ok(cmd)
 }
@@ -711,7 +728,7 @@ async fn run_pump(
                 Some(Order::MayEndEmpty) => session.may_end_empty(),
                 Some(Order::Stop) => session.stop(),
                 Some(Order::Retry(images)) => session.retry(images),
-                Some(Order::Hold(hard)) => if hard { session.hold_now() } else { session.hold() },
+                Some(Order::Hold(hold)) => session.hold(hold),
                 Some(Order::Counted(id)) => session.counted(id),
                 Some(Order::Continue(id)) => session.continue_result(id),
                 Some(Order::ToolResult(id, text, err, note, gate)) => session.tool_result_gated(id, text, err, note, gate),
@@ -730,7 +747,9 @@ async fn run_pump(
     drop(awaiting_steers);
     reap(child, listed, writes, &end, stop_time, sigchld).await;
     drop(place);
-    drain(&mut lines, &reports).await;
+    if end != End::Replaced {
+        drain(&mut lines, &reports).await;
+    }
     let _ = time::timeout(DRAIN, errors).await;
     let _ = reports.send(Report::End(end));
 }
@@ -754,7 +773,7 @@ async fn exited_unreaped(pid: Option<Pid>, sigchld: &mut Option<UnixSignal>) {
     }
 }
 
-/// Close input (on `End::Closed` only, so an engine exiting early can finish draining before kill), kill its
+/// Close input (on `End::Closed` and `End::Replaced` only, so an engine exiting early can finish draining before kill), kill its
 /// process group/tree (lina#358), drop `listed` before reaping so the PID cannot be reused mid-kill, then reap.
 async fn reap(
     mut child: Child,
@@ -765,7 +784,7 @@ async fn reap(
     mut sigchld: Option<UnixSignal>,
 ) {
     let group = listed.as_ref().map(|l| l.0);
-    let exited = *end == End::Closed && {
+    let exited = matches!(end, End::Closed | End::Replaced) && {
         drop(writes);
         time::timeout(stop_time, exited_unreaped(group, &mut sigchld))
             .await
@@ -972,7 +991,7 @@ mod tests {
     #[tokio::test]
     async fn worker_engine_starts_private_in_its_dir() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("lina-core-pump-worker-{}", std::process::id()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("lina-core-pump-worker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (work, home, tmp) = (dir.join("work"), dir.join("home"), dir.join("tmp"));
         for d in [&work, &home, &tmp] { std::fs::create_dir_all(d).unwrap(); }
@@ -987,10 +1006,10 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let launch = Launch::worker(script, work.clone(), home.clone(), tmp.clone());
         let open = Open {
-            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, code_kernel: None,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, code_kernel: None, takes_over: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -1021,10 +1040,10 @@ mod tests {
             "IFS= read -r _\n",
         ).into()];
         let open = Open {
-            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "connection-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, code_kernel: None,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, code_kernel: None, takes_over: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -1048,10 +1067,10 @@ mod tests {
             "dummy-engine".into(), pid_file.clone().into_os_string(),
         ];
         let open = Open {
-            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, code_kernel: None,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, code_kernel: None, takes_over: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

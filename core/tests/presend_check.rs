@@ -12,14 +12,18 @@ use std::future::Future;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
 use lina_core::talk::presend::{
-    Boundary, CheckOutcome, Disabled, DraftReply, SafePath, TurnContext,
+    Boundary, CheckOutcome, Disabled, DraftReply, NeedsCheck, SafePath, TurnContext,
 };
 use lina_core::talk::{self, TestFrame, TestServices, Turn};
+use lina_core::world::context::system_clock;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -244,8 +248,8 @@ impl ScriptedBoundary {
 }
 
 impl Boundary for ScriptedBoundary {
-    fn needs_check(&self, turn: &TurnContext) -> bool {
-        turn.owner_talk && !turn.routine
+    fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async move { turn.owner_talk && !turn.routine })
     }
 
     fn check<'a>(
@@ -1378,8 +1382,8 @@ async fn goal_turn_at_round_limit_follows_safe_path_instead_of_uncapped_retry() 
 
     struct GoalCheck;
     impl Boundary for GoalCheck {
-        fn needs_check(&self, _turn: &TurnContext) -> bool {
-            true
+        fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+            Box::pin(async { true })
         }
         fn check<'a>(
             &'a self,
@@ -1525,8 +1529,8 @@ async fn notice_tool_holds_row_and_outgoing_until_check_passes() {
             seen: Mutex<Vec<Vec<String>>>,
         }
         impl Boundary for NoticeCheck {
-            fn needs_check(&self, _turn: &TurnContext) -> bool {
-                true
+            fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+                Box::pin(async { true })
             }
             fn check<'a>(
                 &'a self,
@@ -1682,8 +1686,8 @@ async fn goal_retry_preserves_opening_line_when_relay_runs_ahead_of_converse() {
         seen: Mutex<Vec<(u32, Vec<String>)>>,
     }
     impl Boundary for GoalRetryCheck {
-        fn needs_check(&self, _turn: &TurnContext) -> bool {
-            true
+        fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+            Box::pin(async { true })
         }
         fn check<'a>(
             &'a self,
@@ -1794,6 +1798,116 @@ async fn goal_retry_preserves_opening_line_when_relay_runs_ahead_of_converse() {
         .unwrap()
         .get(0);
     assert_eq!(state, "complete");
+}
+
+/// The `bond_reply` check holds back talk only. Its judge gives no answer here, and each reply is about work the turn
+/// itself does not name (lina#181).
+#[tokio::test]
+async fn a_reply_about_work_is_delivered_though_its_own_message_names_none() {
+    let add = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                   scope, content, content_sha256, ts, native)
+               VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'agent', 'Check this.', $1, now(), $5)";
+    let mut lost = Vec::new();
+    for case in ["carried", "added", "findings"] {
+        let db = support::database(&format!("presend_work_{case}"));
+        let own = owner(&db).await;
+        db.world_on();
+        own.batch_execute(
+            r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+                   '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+        )
+        .await
+        .unwrap();
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let mut turn = seed_turn(&own).await;
+        let conversation = turn.conversation;
+        let mut steps = vec![json!({"type": "echo_user"})];
+        match case {
+            // The turn carries a request that an earlier, failed turn had named as work.
+            "carried" => {
+                own.execute(
+                    "UPDATE talk.turns SET state = 'failed', ended_at = now() WHERE turn_id = $1",
+                    &[&turn.id],
+                )
+                .await
+                .unwrap();
+                let next = queue_turn(&own, AGENT, conversation).await;
+                own.execute(
+                    "UPDATE talk.messages SET native = native || $2 WHERE turn_id = $1",
+                    &[
+                        &turn.id,
+                        &json!({"kind": {"how": "review", "what": "document"}, "carried": next.id}),
+                    ],
+                )
+                .await
+                .unwrap();
+                turn = next;
+            }
+            // The core opened the turn, and the person points at an item while it runs.
+            "added" => {
+                own.execute(
+                    "UPDATE talk.messages SET speaker = 'gateway', native = $2 WHERE turn_id = $1",
+                    &[&turn.id, &json!({"awaiting": {}})],
+                )
+                .await
+                .unwrap();
+                steps.push(json!({"type": "touch", "file": "running"}));
+                steps.push(json!({"type": "wait_file", "file": "added"}));
+            }
+            _ => steps.push(
+                json!({"type": "background_delivered", "ids": [Uuid::new_v4()], "delivered_at": 1}),
+            ),
+        }
+        steps.push(
+            json!({"type": "line", "line": assistant_line("a1", 100, "The report is fine.")}),
+        );
+        steps.push(json!({"type": "settled", "says": 1, "outcome": "completed"}));
+        let eng = ScriptedEngine::new(&format!("work_{case}"), json!([steps]));
+        let boundary = Arc::new(BondReplyBoundary::new(
+            store.clone(),
+            Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
+            Arc::new(EmptyInner),
+            system_clock(),
+        ));
+        let svc = services(store, eng.dir.join("home"), boundary);
+        let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let person = async {
+            if case == "added" {
+                eng.wait_for("running").await;
+                let item = json!({"ref": {"kind": "item", "id": "todo-1"}});
+                own.execute(
+                    add,
+                    &[
+                        &"alpha:item",
+                        &AGENT,
+                        &conversation.to_string(),
+                        &turn.id,
+                        &item,
+                    ],
+                )
+                .await
+                .unwrap();
+                eng.touch("added");
+            }
+        };
+        tokio::join!(
+            talk::test_run_turn(&svc, &engine, clone_turn(&turn), tx, std::future::pending()),
+            person
+        );
+        let told: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'assistant' AND content = 'The report is fine.'",
+                &[&turn.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if told != 1 {
+            lost.push(case);
+        }
+    }
+    assert_eq!(lost, [""; 0], "work replies the person never got");
 }
 
 #[tokio::test]
@@ -2041,7 +2155,7 @@ async fn forget_during_presend_check_revalidates_held_search_result() {
     }
 
     impl Boundary for FirstCheckGate {
-        fn needs_check(&self, turn: &TurnContext) -> bool {
+        fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
             self.inner.needs_check(turn)
         }
 
@@ -2480,8 +2594,8 @@ async fn forget_during_presend_commit_serializes_with_held_tool_result() {
         )
         .await
     });
-    // Give alpha time either to commit immediately (bug on base) or block on the scrub lock (fixed).
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // The turn's end holds the scrub lock and has yet to take the events' lock: alpha waits for the first without the second.
+    wait_for_lock(2).await;
 
     locker
         .execute("SELECT pg_advisory_unlock($1)", &[&PAUSE_KEY])
@@ -2490,6 +2604,15 @@ async fn forget_during_presend_commit_serializes_with_held_tool_result() {
     beta_task.await.unwrap();
     let out = alpha_task.await.unwrap().expect("alpha forget failed");
     assert_eq!(out.forgotten, vec![format!("line:{gone_id}")]);
+    let ended: String = own
+        .query_one(
+            "SELECT state FROM talk.turns WHERE turn_id = $1",
+            &[&turn.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(ended, "complete", "the turn's end lost to the forget");
 
     let leaked_msgs: i64 = own
         .query_one(
@@ -2691,6 +2814,82 @@ async fn a_call_that_outlives_its_engine_does_not_answer_a_call_of_the_next() {
         "the second engine got the answer of the first one's call: {answer}"
     );
     assert_eq!(snapshot(&own, &svc, &turn).await.turn_state, "complete");
+}
+
+/// Needs no check when it is first asked and one from then on, as when World is turned on during a turn.
+#[derive(Default)]
+struct LateCheck {
+    asked: AtomicU32,
+    checked: AtomicU32,
+}
+
+impl Boundary for LateCheck {
+    fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async { self.asked.fetch_add(1, Ordering::SeqCst) > 0 })
+    }
+
+    fn check<'a>(
+        &'a self,
+        _turn: &'a TurnContext,
+        _draft: &'a DraftReply,
+    ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+        self.checked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { CheckOutcome::Pass })
+    }
+}
+
+/// The tools of a turn that started unchecked hold nothing back, so a check that began on its next engine would miss what
+/// they sent. Such a turn stays unchecked to its end.
+#[tokio::test]
+async fn a_turn_that_started_unchecked_stays_so_on_its_next_engine() {
+    let db = support::database("presend_late_check");
+    let own = owner(&db).await;
+    let turn = seed_turn(&own).await;
+    let eng = ScriptedEngine::new(
+        "late_check",
+        json!([
+            [
+                {"type": "touch", "file": "asked"},
+                {"type": "wait_file", "file": "changed"},
+                {"type": "settled", "says": 1, "outcome": "failed",
+                    "error": {"message": "busy", "status": 429, "retry_after_ms": 1}},
+                {"type": "sleep_forever"}
+            ],
+            [
+                {"type": "line", "line": assistant_line("a1", 100, "Here you are.")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]
+        ]),
+    );
+    let boundary = Arc::new(LateCheck::default());
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let svc = services(store, eng.dir.join("home"), boundary.clone());
+    let (task, _stop) = run_turn(&svc, &eng, &turn);
+    eng.wait_for("asked").await;
+    // New instructions make the retry start another engine.
+    own.batch_execute(&format!(
+        "INSERT INTO world.responsibility_areas (area, label) VALUES ('accounts', 'Accounts');
+         INSERT INTO world.responsibilities (area, agent_id, is_default) VALUES ('accounts', '{AGENT}', true);"
+    ))
+    .await
+    .unwrap();
+    eng.touch("changed");
+    tokio::time::timeout(WAIT, task)
+        .await
+        .expect("the turn ends")
+        .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(eng.path("starts")).unwrap().trim(),
+        "2",
+        "the retry started no other engine"
+    );
+    assert_eq!(boundary.checked.load(Ordering::SeqCst), 0, "a late check");
+    let end = snapshot(&own, &svc, &turn).await;
+    assert_eq!(
+        (end.turn_state.as_str(), end.assistant_messages),
+        ("complete", 1)
+    );
 }
 
 /// Runs `turn` on the scripted engine. The turn is stopped once the sender sends; dropping it stops nothing.
@@ -3436,4 +3635,328 @@ async fn a_stop_while_a_paused_turn_awaits_an_answer_ends_it_as_stopped() {
 async fn the_limit_on_repeats_ends_a_paused_turn_that_awaits_an_answer() {
     let state = stop_while_an_answer_is_awaited("turn_paused_limit", false).await;
     assert_eq!(state, "failed");
+}
+
+/// The tool result of a running turn that a forget has overtaken is scrubbed late, on its own. A second forget then
+/// removes what the result quotes, or the result itself.
+#[tokio::test]
+async fn a_late_scrub_and_a_forget_of_the_same_tool_result_both_go_through() {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    const GATE: i64 = 177_306;
+    const FACT: &str = "Rowan keeps cobalt coins in the vault.";
+    for name in ["scrub_quoted_line", "scrub_quoted_message", "scrub_itself"] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let gate = owner(&db).await;
+        let turn = seed_turn_for(&own, "beta").await;
+        own.batch_execute(
+            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('page-cobalt', '*', 'concept', 'Vault', '')",
+        )
+        .await
+        .unwrap();
+        let line = async |text: &str| -> i64 {
+            let sql = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, who)
+                VALUES ('*', 'page-cobalt', '2026-11-20', 'owner', $1, 'person:owner') RETURNING line_id";
+            own.query_one(sql, &[&text]).await.unwrap().get(0)
+        };
+        let (gone, other) = (line(FACT).await, line("Rowan likes rain.").await);
+
+        // The person's orders come in another conversation of the same agent.
+        let conversation = Uuid::new_v4();
+        own.execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'beta', 'goal', 'sys')",
+            &[&conversation],
+        )
+        .await
+        .unwrap();
+        own.batch_execute(&format!(
+            "WITH said AS (INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                VALUES (gen_random_uuid(), 'beta', '{conversation}', 'complete', 'test-model', 'medium') RETURNING turn_id)
+             INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+                SELECT 'beta:fact', 'agent', 'beta', turn_id, 'user', 'owner', 'person:owner', 'agent', '{FACT}', md5('{FACT}'), now() FROM said"
+        ))
+        .await
+        .unwrap();
+        let forget = async |target: TargetRef| {
+            let asking = Uuid::new_v4();
+            own.execute(
+                "UPDATE talk.turns SET state = 'complete' WHERE conversation_id = $1",
+                &[&conversation],
+            )
+            .await
+            .unwrap();
+            own.execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, 'beta', $2, 'running', 'test-model', 'medium')",
+                &[&asking, &conversation],
+            )
+            .await
+            .unwrap();
+            own.execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+                 VALUES ($1, 'agent', 'beta', $2, 'user', 'owner', 'person:owner', 'agent', $3, md5($3), now())",
+                &[&asking.to_string(), &asking, &format!("Forget {}", target.display())],
+            )
+            .await
+            .unwrap();
+            let store = Store::connect(&db.app_dsn(), 1).await.unwrap();
+            let pid: i32 = store
+                .shared(async |tx| Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0)))
+                .await
+                .unwrap();
+            let task = tokio::spawn(async move {
+                forget::run(
+                    &store,
+                    None,
+                    &AgentId::new("beta"),
+                    asking,
+                    &[target],
+                    Scope::Item,
+                )
+                .await
+                .map(|out| out.forgotten.len())
+                .map_err(|error| format!("{error:?}"))
+            });
+            (pid, task)
+        };
+        let until = async |what: &str, sql: String| {
+            let deadline = Instant::now() + WAIT;
+            while !own.query_one(&sql, &[]).await.unwrap().get::<_, bool>(0) {
+                assert!(Instant::now() < deadline, "{name}: {what}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+
+        // Stops the scrub before it locks a row. A forget updates messages too, but from inside a function.
+        own.batch_execute(&format!(
+            "CREATE FUNCTION public.stop_scrub() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF ltrim(current_query()) LIKE 'UPDATE talk.messages%role = ''tool''%' THEN
+                     PERFORM pg_advisory_lock_shared({GATE});
+                     PERFORM pg_advisory_unlock_shared({GATE});
+                 END IF;
+                 RETURN NULL;
+             END $$;
+             CREATE TRIGGER stop_scrub BEFORE UPDATE ON talk.messages
+                 FOR EACH STATEMENT EXECUTE FUNCTION public.stop_scrub();"
+        ))
+        .await
+        .unwrap();
+        gate.execute("SELECT pg_advisory_lock($1)", &[&GATE])
+            .await
+            .unwrap();
+        let gate_pid: i32 = gate
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+
+        let result = json!({"hits": [
+            {"ref": format!("line:{gone}"), "kind": "line", "excerpt": FACT},
+            {"ref": "msg:beta:fact", "kind": "msg", "excerpt": FACT}
+        ]});
+        let late = json!({"type": "message", "id": "t-cobalt", "message": {
+            "role": "toolResult", "toolCallId": "s1", "toolName": "search", "isError": false,
+            "content": [{"type": "text", "text": result.to_string()}]}});
+        let eng = ScriptedEngine::new(
+            name,
+            json!([
+                [
+                    {"type": "line", "line": user_line("u1", "search cobalt")},
+                    {"type": "line", "line": assistant_line("a1", 100, "Checking vault notes.")},
+                    {"type": "tool_call", "id": "s1", "call": "s1", "tool": "search", "arguments": {"query": "cobalt"}},
+                    {"type": "wait_tool_result"},
+                    {"type": "wait_file", "file": "go"},
+                    {"type": "line", "line": late.to_string()},
+                    {"type": "wait_frame", "frame": {"type": "hold"}, "file": "hold"},
+                    {"type": "held"},
+                    {"type": "sleep_forever"}
+                ],
+                [
+                    {"type": "line", "line": assistant_line("a2", 101, "Read again.")},
+                    {"type": "settled", "says": 1, "outcome": "completed"}
+                ]
+            ]),
+        );
+        let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+        let svc = services(store, eng.dir.join("home"), Arc::new(Disabled));
+        let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let running = clone_turn(&turn);
+        let running = tokio::spawn(async move {
+            talk::test_run_turn(&svc, &engine, running, tx, std::future::pending()).await;
+        });
+        let delivered = Instant::now() + WAIT;
+        while !eng.path("tool-s1.json").exists() {
+            assert!(Instant::now() < delivered, "{name}: no tool result");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Any forget between the result and its line makes the core scrub the line's message.
+        let (_, first) = forget(TargetRef::Line(other)).await;
+        assert_eq!(first.await.unwrap(), Ok(1), "{name}");
+        fs::write(eng.path("go"), "").unwrap();
+        let scrubbing = "FROM pg_stat_activity WHERE datname = current_database()
+            AND ltrim(query) LIKE 'UPDATE talk.messages%role = ''tool''%' AND cardinality(pg_blocking_pids(pid)) > 0";
+        until(
+            "the late line was not scrubbed",
+            format!(
+                "SELECT EXISTS (SELECT {scrubbing} AND {gate_pid} = ANY(pg_blocking_pids(pid)))"
+            ),
+        )
+        .await;
+
+        let uid: String = own
+            .query_one(
+                "SELECT uid FROM talk.messages WHERE turn_id = $1 AND role = 'tool'",
+                &[&turn.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let target = match name {
+            "scrub_quoted_line" => TargetRef::Line(gone),
+            "scrub_quoted_message" => TargetRef::Message("beta:fact".into()),
+            _ => TargetRef::Message(uid.clone()),
+        };
+        let locker = owner(&db).await;
+        locker
+            .batch_execute(
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))",
+            )
+            .await
+            .unwrap();
+        let (pid, second) = forget(target).await;
+        until(
+            "the forget never waited",
+            format!("SELECT cardinality(pg_blocking_pids({pid})) > 0"),
+        )
+        .await;
+        gate.execute("SELECT pg_advisory_unlock($1)", &[&GATE])
+            .await
+            .unwrap();
+        until(
+            "the scrub never waited",
+            format!(
+                "SELECT EXISTS (SELECT {scrubbing} AND NOT {gate_pid} = ANY(pg_blocking_pids(pid)))"
+            ),
+        )
+        .await;
+        locker.batch_execute("COMMIT").await.unwrap();
+
+        assert_eq!(second.await.unwrap(), Ok(1), "{name}");
+        running.await.unwrap();
+        let row = own
+            .query_one(
+                "SELECT t.state, m.content FROM talk.turns AS t JOIN talk.messages AS m USING (turn_id) WHERE m.uid = $1",
+                &[&uid],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, &str>(0), "complete", "{name}");
+        assert!(!row.get::<_, &str>(1).contains(FACT), "{name}");
+        let lines: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1 AND strpos(line, $2) > 0",
+                &[&turn.conversation, &FACT],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(lines, 0, "{name}: the session lines keep the text");
+    }
+}
+
+#[tokio::test]
+async fn a_held_answer_and_a_message_to_the_same_chat_both_go_through() {
+    use lina_core::intake::{self, IntakeConfig, IntakeRequest, Source};
+    const TEXT: &str = "Please also look at the lemon tree.";
+    for (name, message_first) in [("held_end_second", true), ("held_end_first", false)] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let turn = seed_turn(&own).await;
+        let eng = ScriptedEngine::new(
+            name,
+            json!([[
+                {"type": "line", "line": user_line("u1", "hello")},
+                {"type": "line", "line": assistant_line("a1", 100, "Good morning.")},
+                {"type": "touch", "file": "held"},
+                {"type": "wait_file", "file": "release"},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]]),
+        );
+        let boundary = Arc::new(ScriptedBoundary::new(
+            vec![CheckOutcome::Pass],
+            SafePath::HoldBack,
+        ));
+        let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+        let svc = services(store.clone(), eng.dir.join("home"), boundary);
+        let (running, _stop) = run_turn(&svc, &eng, &turn);
+        eng.wait_for("held").await;
+
+        let request = IntakeRequest {
+            request_key: Uuid::new_v4().to_string(),
+            agent: AGENT.into(),
+            source: Source::Owner,
+            sender: "owner".into(),
+            text: TEXT.into(),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        };
+        let message = async move {
+            intake::receive(&store, &request, &IntakeConfig::default())
+                .await
+                .map(drop)
+                .map_err(|error| format!("{error:?}"))
+        };
+        let waiting = async |sides: i64| {
+            let sql = format!(
+                "SELECT count(*) = {sides} FROM pg_locks JOIN pg_database AS d ON d.oid = database
+                 WHERE datname = current_database() AND NOT granted AND locktype = 'advisory'
+                    AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('public.events', 0)"
+            );
+            until(&own, &sql, "a side never waited for the events' lock").await;
+        };
+
+        // Both queue up behind the events' lock before either gets it.
+        let locker = owner(&db).await;
+        locker
+            .batch_execute(
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))",
+            )
+            .await
+            .unwrap();
+        let message = if message_first {
+            let message = tokio::spawn(message);
+            waiting(1).await;
+            eng.touch("release");
+            message
+        } else {
+            eng.touch("release");
+            waiting(1).await;
+            tokio::spawn(message)
+        };
+        waiting(2).await;
+        locker.batch_execute("COMMIT").await.unwrap();
+
+        assert_eq!(message.await.unwrap(), Ok(()), "{name}");
+        running.await.unwrap();
+        let ended = snapshot(&own, &svc, &turn).await;
+        assert_eq!(ended.turn_state, "complete", "{name}");
+        assert_eq!(ended.assistant_messages, 1, "{name}");
+        let queued: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.turns JOIN talk.messages USING (turn_id)
+                 WHERE talk.turns.conversation_id = $1 AND state = 'queued' AND strpos(content, $2) > 0",
+                &[&turn.conversation, &TEXT],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(queued, 1, "{name}");
+    }
 }

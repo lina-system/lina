@@ -28,6 +28,39 @@ fn unsealed() -> bool {
 }
 
 #[tokio::test]
+async fn a_check_looks_in_no_folder_a_linked_task_folder_leads_to() {
+    let temp = crate::test_support::TempDir::new("check-link");
+    let (task, other) = (temp.path().join("tasks/one"), temp.path().join("other"));
+    crate::test_support::write(&task.join("work/result"), "own");
+    crate::test_support::write(&other.join("work/result"), "other");
+    let read = || file(&task.join("work"), Path::new("result"));
+    let work = task.join("work");
+    let run = || {
+        check(
+            &work,
+            json!({"command": {"argv": ["grep", "-q", ".", "result"], "timeout_secs": 5}}),
+        )
+    };
+    assert_eq!(read(), Ok(Some(b"own".to_vec())));
+    if !unsealed() {
+        assert!(matches!(
+            run().await,
+            Reading::Command {
+                exit_code: Some(0),
+                ..
+            }
+        ));
+    }
+    fs::remove_dir_all(&task).unwrap();
+    std::os::unix::fs::symlink(&other, &task).unwrap();
+    assert!(
+        matches!(run().await, Reading::Unavailable { .. }),
+        "the check ran where the link leads"
+    );
+    assert!(read().is_err(), "the check read what the link leads to");
+}
+
+#[tokio::test]
 async fn command_runs_in_work_with_literal_arguments_and_a_clean_environment() {
     let work = TempDir::new("check-command");
     write(&work.path().join("input"), "$(echo expanded)\n");
@@ -50,8 +83,15 @@ async fn command_runs_in_work_with_literal_arguments_and_a_clean_environment() {
             }
         );
     }
+    // macOS hides the library from system programs such as printenv.
+    let loopback = if cfg!(target_os = "macos") {
+        "LINA_LOOPBACK_PORTS=[0-9]+(,[0-9]+)*\n"
+    } else {
+        ""
+    };
     let env = json!({"command": {
-        "argv": ["printenv"], "timeout_secs": 5, "stdout": "^PATH=/usr/bin:/bin\nTMPDIR=/[^\n]+\n$"
+        "argv": ["printenv"], "timeout_secs": 5,
+        "stdout": format!("^{loopback}PATH=/usr/bin:/bin\nTMPDIR=/[^\n]+\n$")
     }});
     assert_eq!(
         check(work.path(), env).await,
@@ -416,7 +456,7 @@ async fn assert_listener_check(work: &Path, probe: &str, stdout: &str) {
     }
     if let Some(reason) = failure {
         let diagnostic = regex::Regex::new(
-            r"^sockets denied: (unshare|lo socket|lo SIOCGIFFLAGS|lo SIOCSIFFLAGS|uid_map|setgroups|gid_map|Landlock bind) failed \(errno [1-9][0-9]*\)$",
+            r"^sockets denied: (the node could not create the check's private user and network namespace: (unshare|lo socket|lo SIOCGIFFLAGS|lo SIOCSIFFLAGS|uid_map|setgroups|gid_map)|Landlock bind) failed \(errno [1-9][0-9]*\)$",
         )
         .unwrap();
         assert!(diagnostic.is_match(&reason), "{reason}");
@@ -592,14 +632,56 @@ async fn refused_unshare_denies_all_sockets_and_explains_the_verdict() {
     assert_eq!(
         evaluate(&condition, &Observation::Node(&submitted)),
         Outcome::Failed(
-            "the checked command exited with code 23. sockets denied: unshare failed (errno 1)"
+            "the checked command exited with code 23. sockets denied: the node could not create the check's private user and network namespace: unshare failed (errno 1)"
                 .into()
         )
     );
 }
 
+/// The start and probe reports are only true when they match what a check meets on the same machine.
+#[tokio::test]
 #[cfg(target_os = "linux")]
-fn refuse_unshare() {
+async fn the_node_reports_a_private_network_exactly_when_a_check_gets_one() {
+    let work = TempDir::new("check-network-ready");
+    let spec = json!({"command": {"argv": ["ls"], "timeout_secs": 5}});
+    let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+    let (reading, failure) = observe(
+        work.path(),
+        &[],
+        &Runtimes::default(),
+        &condition,
+        &Target::Host,
+    )
+    .await;
+    let ready = network_ready().await;
+    match failure {
+        Some(reason) => assert!(ready.unwrap_err().starts_with(&reason)),
+        None if unsealed() => assert!(matches!(reading, Reading::Unavailable { .. })),
+        None => assert_eq!(ready, Ok(())),
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_path_is_blamed_only_for_the_step_apparmor_refuses() {
+    let advice = |step: &str, exe: &str| {
+        let reason = format!("{step} failed (errno 1)");
+        let full = with_advice(reason.clone(), Path::new(exe));
+        full.strip_prefix(&reason).unwrap().to_owned()
+    };
+    let elsewhere = advice("lo SIOCSIFFLAGS", "/home/a/lina-node");
+    assert!(elsewhere.contains("/home/a/lina-node"), "{elsewhere}");
+    assert!(elsewhere.contains("install-node.sh"), "{elsewhere}");
+    let replaced = advice("lo SIOCSIFFLAGS", "/usr/local/bin/lina-node (deleted)");
+    assert!(replaced.contains("restart"), "{replaced}");
+    assert!(!replaced.contains("install-node.sh"), "{replaced}");
+    // A container's policy refuses `unshare`, wherever the node runs from.
+    assert_eq!(advice("unshare", "/home/a/lina-node"), "");
+    assert_eq!(advice("lo SIOCSIFFLAGS", "/usr/local/bin/lina-node"), "");
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn refuse_unshare() {
     // Apply only to this test thread and its children, including on userns-capable CI.
     let filter = [
         libc::sock_filter {
@@ -690,7 +772,9 @@ with open('results', 'w') as out:
     println!("parent, peer, PID 0, VM read, VM write (return, errno): {results:?}");
     assert_eq!(
         failure.as_deref(),
-        Some("sockets denied: unshare failed (errno 1)")
+        Some(
+            "sockets denied: the node could not create the check's private user and network namespace: unshare failed (errno 1)"
+        )
     );
     assert_eq!(
         reading,
@@ -734,6 +818,259 @@ async fn a_command_cannot_open_a_connection() {
             .await
             .is_err()
     );
+}
+
+#[test]
+fn the_macos_profile_opens_tcp_on_the_leased_loopback_ports_only() {
+    let (work, temp) = (Path::new("/work"), Path::new("/temp"));
+    let network = |ports: &[u16]| -> Vec<String> {
+        let text = profile(work, temp, &[], &[], ports).unwrap();
+        let rules = text.lines().filter(|rule| rule.contains("network"));
+        rules.map(str::to_owned).collect()
+    };
+    assert_eq!(network(&[]), ["(deny network*)"]);
+    assert_eq!(
+        network(&[40001, 40002]),
+        [
+            "(deny network*)",
+            "(allow network-bind (local tcp \"localhost:40001\"))",
+            "(allow network-inbound (local tcp \"localhost:40001\"))",
+            "(allow network-outbound (remote tcp \"localhost:40001\"))",
+            "(allow network-bind (local tcp \"localhost:40002\"))",
+            "(allow network-inbound (local tcp \"localhost:40002\"))",
+            "(allow network-outbound (remote tcp \"localhost:40002\"))",
+        ]
+    );
+}
+
+/// The profile tells the check's listeners from the host's by port alone, so no host listener may take a leased one.
+#[tokio::test]
+async fn a_leased_port_is_free_when_taken_and_refused_to_a_later_host_listener() {
+    use std::io::ErrorKind;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+    use tokio::net::TcpSocket;
+
+    let lease = loopback::Lease::new().unwrap();
+    let other = loopback::Lease::new().unwrap().ports();
+    for port in lease.ports() {
+        assert!(!other.contains(&port));
+        let at = |ip: IpAddr| SocketAddr::from((ip, port));
+        for ip in [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()] {
+            // macOS drops a connection to a bound socket that does not listen.
+            let unanswered = if cfg!(target_os = "macos") {
+                ErrorKind::TimedOut
+            } else {
+                ErrorKind::ConnectionRefused
+            };
+            let error =
+                TcpStream::connect_timeout(&at(ip), Duration::from_millis(100)).unwrap_err();
+            assert_eq!(error.kind(), unanswered, "{ip}");
+            let socket = if ip.is_ipv4() {
+                TcpSocket::new_v4()
+            } else {
+                TcpSocket::new_v6()
+            };
+            let error = socket.unwrap().bind(at(ip)).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::AddrInUse, "{ip}");
+        }
+        // The standard library sets SO_REUSEADDR, as most servers do.
+        for ip in [Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into()] {
+            let error = std::net::TcpListener::bind(at(ip)).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::AddrInUse, "{ip}");
+        }
+    }
+}
+
+#[test]
+fn the_loopback_library_goes_to_no_system_program() {
+    let dir = TempDir::new("check-system-program");
+    let starts = |name: &str| loopback::starts_system_program(dir.path(), Path::new(name));
+    let named = |name: &str, body: &str| {
+        script(dir.path(), name, body);
+        // The command names it from its own folder, not from the node's.
+        starts(&format!("./{name}"))
+    };
+    assert!(starts("/bin/sh"));
+    assert!(named("shell", "#!/bin/sh\nexit\n"));
+    assert!(named("spaced", "#! /usr/bin/env node\n"));
+    assert!(!named("own", "#!/usr/local/bin/node\n"));
+    assert!(!named("binary", "\u{7f}ELF"));
+    symlink("/bin/sh", dir.path().join("linked")).unwrap();
+    assert!(starts("linked"));
+
+    let pipe = dir.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(loopback::starts_system_program(Path::new("/"), &pipe)));
+    let answer = told.recv_timeout(Duration::from_secs(10));
+    assert_eq!(answer, Ok(false), "a named pipe must not block the node");
+}
+
+/// Runs `script` in a check with the machine's Node. `own` proves that the check reaches a listener it started, so a
+/// refusal is never the check having no sockets at all. `reach` returns how a connection ended.
+#[cfg(target_os = "macos")]
+async fn probe(work: &Path, script: &str, args: &[String]) -> Reading {
+    const HELPERS: &str = r#"
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import net from 'node:net';
+const args = process.argv.slice(1);
+async function own(host) {
+  const server = net.createServer((peer) => peer.on('data', (data) => peer.end(`answer to ${data}`)));
+  server.listen(0, host);
+  await once(server, 'listening');
+  const { address, port } = server.address();
+  assert.equal(address, host);
+  const client = net.connect(port, host);
+  client.write('question');
+  let text = '';
+  for await (const data of client) text += data;
+  assert.equal(text, 'answer to question');
+  return server;
+}
+const reach = (target) => new Promise((done) => {
+  const client = net.connect(target);
+  client.setTimeout(1000, () => { client.destroy(); done('no answer'); });
+  client.on('connect', () => { client.destroy(); done('connected'); });
+  client.on('error', (error) => done(error.code));
+});
+"#;
+    let mut argv = vec![
+        "node".to_owned(),
+        "--input-type=module".into(),
+        "-e".into(),
+        format!("{HELPERS}{script}\nconsole.log('proved');"),
+    ];
+    argv.extend_from_slice(args);
+    node_check(
+        work,
+        json!({"command": {"argv": argv, "timeout_secs": 20, "stdout": "^proved\n$"}}),
+    )
+    .await
+}
+
+#[cfg(target_os = "macos")]
+async fn node_check(work: &Path, spec: Value) -> Reading {
+    let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+    let installed = Runtimes::installed(&[]);
+    observe(work, &[], &installed, &condition, &Target::Host)
+        .await
+        .0
+}
+
+#[cfg(target_os = "macos")]
+const PROVED: Reading = Reading::Command {
+    exit_code: Some(0),
+    stdout_matches: true,
+};
+
+#[tokio::test]
+#[cfg(target_os = "macos")]
+async fn a_macos_check_reaches_the_loopback_listeners_it_started() {
+    let work = TempDir::new("check-loopback");
+    let script = r#"
+const servers = [await own('127.0.0.1'), await own('::1'), await own('127.0.0.1')];
+const ports = servers.map((server) => server.address().port);
+// A port is taken per address: the listener on ::1 may have the number of one on 127.0.0.1.
+assert.notEqual(ports[0], ports[2]);
+servers[0].close();
+await once(servers[0], 'close');
+// macOS drops the connection: its own timeout can come before the one in reach().
+assert.match(await reach({ host: '127.0.0.1', port: ports[0] }), /^(no answer|ETIMEDOUT)$/);
+(await own('127.0.0.1')).close();
+servers[1].close();
+servers[2].close();
+"#;
+    assert_eq!(probe(work.path(), script, &[]).await, PROVED);
+}
+
+#[tokio::test]
+#[cfg(target_os = "macos")]
+async fn a_macos_check_with_its_own_listener_reaches_no_host_listener() {
+    let work = TempDir::new("check-foreign");
+    let hosts = ["127.0.0.1", "::1"].map(|host| {
+        let listener = std::net::TcpListener::bind((host, 0)).unwrap();
+        (host, listener)
+    });
+    let args: Vec<_> = hosts
+        .iter()
+        .flat_map(|(host, listener)| {
+            let port = listener.local_addr().unwrap().port();
+            // The same port on the host, so the refusal below is the sandbox's.
+            drop(std::net::TcpStream::connect((*host, port)).unwrap());
+            drop(listener.accept().unwrap());
+            // Only now: right after a connect, a non-blocking accept can still find nothing on macOS.
+            listener.set_nonblocking(true).unwrap();
+            [(*host).to_owned(), port.to_string()]
+        })
+        .collect();
+    let script = r#"
+const server = await own('127.0.0.1');
+for (let i = 0; i < args.length; i += 2) {
+  assert.equal(await reach({ host: args[i], port: Number(args[i + 1]) }), 'EPERM', args[i]);
+}
+server.close();
+"#;
+    assert_eq!(probe(work.path(), script, &args).await, PROVED);
+    for (host, listener) in &hosts {
+        let error = listener.accept().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{host}");
+    }
+}
+
+#[tokio::test]
+#[cfg(target_os = "macos")]
+async fn a_macos_check_with_its_own_listener_reaches_no_unix_service() {
+    let work = TempDir::new("check-unix");
+    // A socket path holds at most 103 bytes, which the user's temp folder can use up.
+    let service = PathBuf::from(format!("/tmp/{}", uuid::Uuid::new_v4()));
+    let listener = std::os::unix::net::UnixListener::bind(&service).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let script = r#"
+const server = await own('127.0.0.1');
+assert.equal(await reach({ path: args[0] }), 'EPERM');
+server.close();
+"#;
+    let args = [service.to_str().unwrap().to_owned()];
+    let reading = probe(work.path(), script, &args).await;
+    fs::remove_file(&service).unwrap();
+    assert_eq!(reading, PROVED);
+    let error = listener.accept().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[tokio::test]
+#[cfg(target_os = "macos")]
+async fn a_macos_check_with_its_own_listener_reaches_no_outside_address() {
+    let work = TempDir::new("check-outside");
+    let script = r#"
+const server = await own('127.0.0.1');
+for (const host of ['192.0.2.1', '2001:db8::1']) {
+  for (const port of [443, server.address().port]) {
+    assert.equal(await reach({ host, port }), 'EPERM', `${host} ${port}`);
+  }
+}
+server.close();
+"#;
+    assert_eq!(probe(work.path(), script, &[]).await, PROVED);
+}
+
+#[tokio::test]
+#[cfg(target_os = "macos")]
+async fn the_sourcechk_listener_test_passes_through_a_macos_check() {
+    let work = TempDir::new("check-sourcechk");
+    let scripts =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../toolbox/skills/sourcechk/scripts");
+    for name in ["check.mjs", "check.test.mjs"] {
+        fs::copy(scripts.join(name), work.path().join(name)).unwrap();
+    }
+    let spec = json!({"command": {
+        "argv": ["node", "--test", "--test-reporter=tap",
+            "--test-name-pattern=it has no approved read path", "check.test.mjs"],
+        "timeout_secs": 60, "stdout": "\n# pass 1\n"
+    }});
+    assert_eq!(node_check(work.path(), spec).await, PROVED);
 }
 
 #[tokio::test]

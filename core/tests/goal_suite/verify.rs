@@ -224,6 +224,13 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
         let p = lina_core::artifacts::blob(&home, run, &lina_core::artifacts::sha256(kept));
         assert_eq!(fs::read(p).unwrap(), kept);
     }
+    let stored = lina_core::artifacts::blob(&home, run, &lina_core::artifacts::sha256(other_b));
+    fs::write(&stored, b"changed on disk").unwrap();
+    assert_eq!(
+        err_code(get_art(&core, run, "notes.md").await).await,
+        (StatusCode::INTERNAL_SERVER_ERROR, json!("changed_artifact"))
+    );
+    fs::write(&stored, other_b).unwrap();
 
     end(&s, &claimed, named).await;
     wait_run_state(&s, run, "proven").await;
@@ -978,6 +985,57 @@ async fn the_operations_kits_health_check_decides_an_operations_run_the_upload_c
         )),
         "{cause}"
     );
+}
+
+#[tokio::test]
+async fn the_browser_kits_record_check_decides_a_browser_run_the_upload_check_proves() {
+    let (_db, s) = store("verify_browser").await;
+    let home = temp_dir("verify-browser");
+    core_skills(&home, &["browser-record"]);
+    let (machine, _) = join_machine(&s, "box", &["lina-engine"], &[]).await;
+    let checker = "exit: browser-record/scripts/check.mjs";
+    for (sent, receipt, state, cause) in [
+        (
+            1,
+            json!("order"),
+            "proven",
+            format!("{checker} passed: 1 read, 0 choices and 1 change settled in record.json"),
+        ),
+        (
+            2,
+            json!("order"),
+            "rejected",
+            format!("{checker} failed: order a mug: sent 2 times"),
+        ),
+        (
+            1,
+            json!(null),
+            "rejected",
+            format!(
+                "{checker} failed: order a mug: no receipt was found, so its outcome is unknown"
+            ),
+        ),
+    ] {
+        let page = "https://shop.example/orders";
+        let record = json!({
+            "reads": [{"id": "order", "at": "2026-12-15T10:02:00+09:00", "page": page, "saw": "A-17"}],
+            "choices": [],
+            "changes": [{"what": "order a mug", "to": page, "at": "2026-12-15T10:01:00+09:00", "sent": sent, "receipt": receipt}],
+        });
+        let stored = verified_run(
+            &s,
+            &home,
+            machine,
+            &["browser-work"],
+            r#"{"nonempty_files":["record.json"]}"#,
+            vec![("record.json", record.to_string().into_bytes())],
+        )
+        .await;
+        assert_eq!(
+            (stored.0.as_str(), stored.1.as_str(), stored.2.as_deref()),
+            (state, cause.as_str(), Some("core")),
+        );
+    }
 }
 
 /// A report that claims success says nothing on a run its proof did not prove: the line is the core's own reason.

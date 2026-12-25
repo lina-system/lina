@@ -4,7 +4,7 @@
 
 `capture` is the core domain for what the owner's devices collect outside a conversation. This page is its source contract ([#1965](https://github.com/lina-system/lina/issues/1965)). It says which domain keeps an original, how an original is named, who may call whom, and when an original goes.
 
-**Nothing of `capture` is built.** The core has no `capture` module, schema, API file or route, and no source writes to it. Every rule below is a requirement on the code that will be written. Only two parts describe running code: [What exists today](#what-exists-today), and the current script in [Edits the boundary check needs](#edits-the-boundary-check-needs).
+**The base is built and no device source uses it yet.** Three parts describe running code: [Registry, writers and coverage](#registry-writers-and-coverage) ([#1966](https://github.com/lina-system/lina/issues/1966)), [What exists today](#what-exists-today), and the check under [Calls between domains](#calls-between-domains). Every other rule is a requirement on code that will be written, unless it says it is built.
 
 ## What `capture` owns
 
@@ -29,6 +29,100 @@ The owner chose a new domain on 2026-12-18 (D1 in #1965).
 | Widen `channels` and change the naming rule of [#1916](https://github.com/lina-system/lina/issues/1916) | A messenger has accounts, rooms, senders and delivery. A screen or a microphone has none of them, and needs sessions, never-capture rules and an expiry. The word `channel` would stop naming one thing. |
 | Keep the originals in `memory` | `memory` would own both the source and what is refined from it. Its role is refined data only, and a withdrawal has to start with the owner of the original. |
 | Make everything a `talk` turn | A turn is something said to an agent. A screen read or overheard speech is addressed to nobody, would fill the conversation, and must expire while the conversation stays. |
+
+## Registry, writers and coverage
+
+The code is in `core/src/capture`, the tables are in the `capture` schema, and the routes are in [capture.yaml](../../contracts/openapi/capture.yaml). Every route needs an owner device. Capture has no agent tool.
+
+### The source registry
+
+A source is one row of `capture.sources`. A new source of an existing kind needs a row and no code in the core.
+
+| Column | Meaning |
+| --- | --- |
+| `instance` | The source instance of the [reference](#one-reference-for-every-original), unique for its holder |
+| `kind` | `submission` (one item handed over on purpose), `periodic` (a reader that looks again every so often) or `stream` (a reader that hands over what it observes as it happens) |
+| `observes` | What it observes, such as `screen`, `speech` or `typed_text` |
+| `device`, `description` | Where it runs, and what the owner should know about it |
+| `grade` | Always `external`. The store sets it, and a client cannot name one. |
+| `raw_retention_days` | How long an original stays. Null keeps it until the owner deletes it. The expiry itself belongs to [#1967](https://github.com/lina-system/lina/issues/1967). |
+| `never_capture` | The name of the never-capture rule set that applies. [#1969](https://github.com/lina-system/lina/issues/1969) adds the rules under that name. Until then it has no effect. |
+| `stall_after_seconds` | How long a live source may go without a good read |
+| `enabled` | The switch. A source that is off keeps nothing. |
+| `switched_at` | When `enabled` got its value: at the last switch, or at registration |
+| `first_read_at` | The earliest time it read. It outlives the originals. A read more than 30 days before it arrived comes from a wrong clock and counts from its arrival. |
+
+A trigger appends every value of `enabled` with its time to `capture.switches`, which nothing can change later. It decides when a source was off. A source registered as off was off at all times before its first switch-on, so nothing observed before that is kept.
+
+The switch has the core's clock and an observation has the device's, so a device whose clock is wrong is judged by the wrong times. With a clock ten minutes slow, what it observed in the first ten minutes after a switch-off is kept once the source is on again, and what it observed in the first ten minutes after a switch-on is refused.
+
+`GET /capture/sources` lists capture sources beside the messenger readers and conversations. The application layer (`core/src/application/capture.rs`) composes it: `channels` and `talk` each project their own state, and `capture` calls neither. Their entries have no `id`, so no capture route can name one.
+
+### One writer for each kind
+
+`capture::writer` has `submission`, `periodic` and `stream`. Each masks the text and every field once through `permissions::redact::captured`, checks the whole batch, and only then calls `capture.keep_original`. `lina_app` has no other way to write an original. An event id or revision that carries a secret is refused, because two masked ids could become one. An id of digits alone is taken as a counter and is not checked. An observation in the future is refused too.
+
+The mask looks for the common forms of passwords and credentials, card numbers, bank account numbers, Korean resident and foreigner registration numbers, and US social security numbers. An account number is recognized by its label, a bank's name or the IBAN check digits. A field's name is a label too, also for each number in an array. Names stay, and so does a number in a phone's shape, also after a bank's name or an account label. Some cases get through:
+
+- an account number with no label, bank name or IBAN check digits, one written with spaces, one shaped like a phone number (`123-456-7890`), or one with fewer than 8 digits after a label or 10 after a bank's name
+- a card number in other groups than fours or 4-6-5, of a length other than 15 or 16 digits, or with a wrong check digit
+- an account number in an object below the field that names it, such as `{"account_number": {"value": "..."}}`
+- a resident registration number with neither a hyphen nor a label, and the national ID numbers of countries other than Korea and the US
+- a password nothing marks as one, and any number spoken as words
+
+The mask can also hide too much. A field whose name marks a secret, such as `password`, `token` or `auth`, also judges every text and number at any depth below it. Under a clear name like `password` that hides a phone number too, and under a weaker one like `auth` a text that looks like a secret, such as a name with a phone number. In a row of four or more four-digit numbers, four in sequence can pass a card's check digit by chance and are then masked for good. So can a number of 16 digits that starts like a card (22 to 27, or 3, 4, 5, 6, 8 or 9), one of 15 digits that starts with 34 or 37, and a phone number with spaces that is followed by more four-digit numbers. A row of only years from 2000 to 2199 cannot. A number in the shape of a Korean or US national ID, such as `261224-1234567`, is always masked. So is one of 10 or more digits right after a word that is also a bank's name, such as `우리` or `하나`, unless it is shaped like a phone number.
+
+| Outcome | When |
+| --- | --- |
+| `kept` | A new original. The answer has its id and reference, and later steps cite and open it by that id. |
+| `repeated` | This revision of the event is already kept. The answer has the first id and reference. |
+| `conflict` | This revision is kept with other content, which stays |
+| `cut` | LINA's own screen reading covers what an outside summary describes |
+| `off` | The source is switched off, or it was off during any of the time the item was observed. Sending the item again later does not change the second case. |
+
+The switch history decides what was observed while a source was off, for `periodic` and `stream` sources. An observation that covers a span is refused when any part of it was off. One that is already kept stays `repeated`. **A `submission` is the exception:** only the switch at arrival counts. The owner hands the item over on purpose, and its observed time says when it came about, such as when a photo was taken, not when LINA collected it.
+
+A source that names no revision gets one from the content, so an edit is a new original. `capture.counted_originals`, which readers of originals must use, has only the revision of each event that arrived last, also when a device sends an older one late. An edit that is taken back is `repeated`, so the changed text stays the counted one. Text is stored once in `capture.payloads` by the SHA-256 of its masked form, also across holders. Row-level security shows a payload only to a holder with an original that points at it.
+
+### Coverage
+
+A periodic pass and a stream each report the interval since their last report: the switch, a reason when a grant or provider blocked them, the last good read, the oldest observation still waiting for extraction, and how many were dropped. `capture.record_coverage` appends it to `capture.coverage` and adds the last keep from the originals. A trigger refuses every later change, for the owner role too. A submission source has no coverage.
+
+- **A source leaves out time it did not run**, as when the machine slept. One read at the end says nothing about the hours before it, so a stream that was on and not blocked may report at most `stall_after_seconds` at once, and a longer interval is refused. A periodic pass covers its whole interval, because it reads back over it.
+- **The switch history decides when a source was off, not the report.** A device can go on reporting `on` after the owner switched its source off. Its report is kept as it was sent, and every read puts the times from `capture.switches` over it. A read it claims for such a time does not count. So one interval can span several switches, and a retry after a switch is still `repeated`.
+- **Each answer to a report or a batch has `enabled`**, the switch as it is now. A device that reads `false` stops collecting.
+- Items of a periodic pass that are refused as `off` are added to its dropped count, because the parts of the pass for which the source was on still read `covered`. A later retry can keep an item that was observed while the source was on, and the count stays. A changed report for an interval that is already recorded is a `conflict`, and items refused with it are not counted.
+- **A stream adds the items answered `off` to the dropped count of its next report.** The store does not count them itself, so without that a busy time can read as quiet.
+
+The state of a time is computed from the interval that covers it and is never stored. Where two intervals overlap, the later record counts.
+
+| State | Meaning |
+| --- | --- |
+| `not_recorded` | No interval covers the time, as when the machine slept or the reader did not run |
+| `off` | An interval covers the time, and the switch was off, by the switch history or by the report |
+| `blocked` | The source could not collect, for the cause in `reason`, such as a refused grant, a failed program or `switched_off` |
+| `stalled` | The process reported, but its last good read or its oldest waiting observation is older than `stall_after_seconds` |
+| `covered` | Reads came through. With nothing kept and nothing dropped, the time was quiet. |
+
+The current state is `not_recorded` once the last report is older than `stall_after_seconds`.
+
+### Another tool's screen summaries
+
+`lina-core serve --screen-summaries <program>` adds one periodic source, `outside-screen-summary`. **It is off by default**, and the program does not run until the owner switches the source on with `PATCH /capture/sources/{id}`. The reason is a gap: a summary names no app, so app and site exclusions, password managers and banking included, cannot be enforced on it. Masking before storage still applies, but it covers only the [credentials and numbers it recognizes](#one-writer-for-each-kind). No pass switches the source on by itself.
+
+While it is on, every ten minutes the core runs `<program> <from> <until>` with two RFC 3339 times. The program wraps the tool's own command and prints one JSON object a line:
+
+```json
+{"id": "summary-1", "from": "2026-12-01T09:00:00Z", "until": "2026-12-01T09:10:00Z", "text": "Wrote a letter.", "title": "Editor"}
+```
+
+- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`. So is each later pass that gets the same broken output.
+- A summary the writer refuses, such as one with blank text or one that ends before it begins, is left out and counted as dropped, and the rest of the pass is kept. Each pass that reads it again counts it again.
+- The program gets `HOME` and `PATH` and no other variable of the core.
+- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the owner last switched the source on, and it leaves out a summary that began before that. A pass that finds the source switched off, or switched while the program ran, keeps nothing. It is recorded as `blocked` with the reason `switched_off`, and the switch history shows the part that was off as `off`. When the source is on but was switched on since the last pass, the time between that pass and the switch is `not_recorded`.
+- **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`. So does an earlier version of a summary the tool changed.
+- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. The time since the pass before reads `blocked` with the reason `switched_off` if the source was on, and from then on the source reads `off`. Expiry of the screen originals does not bring it back.
+- Forgetting these records in LINA does not delete that tool's own copy. The source's description says so.
 
 ## Which domain keeps an original
 
@@ -105,9 +199,11 @@ This restates "The source contract" of the [design on #90](https://github.com/li
 | Forgetting | It starts in the domain that owns the original. Everything derived cites its originals, so it can be found and removed. Forgetting an item covers every revision of its event. |
 | Collection only | No step on the collection path sends, replies or marks anything read. |
 
-**Masking (required, not built).** It runs once, before the original is recorded, so every later step reads masked text. It covers passwords and credentials, and card, account and national ID numbers. Phone numbers stay, mobile numbers included, in captured screen text and in heard speech. The owner decided that on 2026-12-24, and it replaces the masking of mobile numbers in the design on #90 and in #1969. Names stay too, so memory can still know people.
+**Masking.** It runs once, before the original is recorded, so every later step reads masked text. It covers passwords and credentials, and card, account and national ID numbers. Phone numbers stay, mobile numbers included, in captured screen text and in heard speech. The owner decided that on 2026-12-24, and it replaces the masking of mobile numbers in the design on #90 and in #1969. Names stay too, so memory can still know people.
 
-The owner decided on 2026-12-24 that this is masking to a reasonable degree. Fixed rules in `permissions` find the common forms, and no extra model reads the text for it. The rules for card, account and national ID numbers have to be added there. Some cases get through, such as an account number with no label, bank name or IBAN check digits, a password nothing marks as one, or a number spoken as words. Masking once, before recording, is a provisional choice ([#2035](https://github.com/lina-system/lina/issues/2035)).
+The owner decided on 2026-12-24 that this is masking to a reasonable degree. Fixed rules in `permissions` find the common forms, and no extra model reads the text for it. Some cases get through, and [the writers' section](#one-writer-for-each-kind) lists the known ones. Masking once, before recording, is a provisional choice ([#2035](https://github.com/lina-system/lina/issues/2035)).
+
+The writers do this for the text and fields they are given. The rules below for imported files, for photos and for text a step takes from an original are required, not built: no `capture` route takes a file, and `capture` has no extraction step.
 
 Masking covers text. An imported file that decodes as text is masked before it is kept, as `talk` does with an attached one. A photo or another binary file is kept as sent. Text a step takes from it is masked before it is stored or reaches another step. A photo's location metadata is removed before it leaves the core, and a photo marked private is not sent to an outside model ([#1972](https://github.com/lina-system/lina/issues/1972)). A picture the owner attaches in a conversation follows [the rule of `talk`](talk.md#owner-input) and goes to the model as sent.
 
@@ -133,7 +229,7 @@ The default applies to capture steps only. It does not change the model calls of
 - **Typed text is finished text only (D2).** The source keeps what was entered into a field, including a draft that was never sent. It never collects single keystrokes, password fields or payment fields.
 - **Listening needs a session the owner opened.** Speaker labels sort the words of a session and never authorize one ([#1970](https://github.com/lina-system/lina/issues/1970)). The listening source is off by default, provisionally, and a legal review comes before that changes. Whether glasses may ever listen outside such a session is undecided, so no source does.
 - **The computer's sound is its own source.** The owner approves it once at setup, and it then runs without a session. Calls stay out unless the owner changes that, and a call then needs its own session. Before it ships on by default, its cost is measured and reported to the owner (D5, [#1975](https://github.com/lina-system/lina/issues/1975)).
-- **Another capture tool** is one source, imported only until LINA reads the screen itself (D7). It is off by default, provisionally, because app and site exclusions, password managers and banking included, cannot be enforced on a summary that names no app. The same screen is never counted twice. Forgetting in LINA does not delete that tool's own copy, and the source's description says so ([#1966](https://github.com/lina-system/lina/issues/1966)).
+- **Another capture tool** is one source, imported only until LINA reads the screen itself (D7). It is [off by default](#another-tools-screen-summaries), provisionally, because app and site exclusions, password managers and banking included, cannot be enforced on a summary that names no app. The same screen is never counted twice. Forgetting in LINA does not delete that tool's own copy, and the source's description says so ([#1966](https://github.com/lina-system/lina/issues/1966)).
 
 ## Retention
 
@@ -184,16 +280,7 @@ No other domain call to or from `capture` is allowed.
 - **Cards and questions.** `goals` owns them. `capture` reports its state, and the application layer opens a card through `goals` when the owner has to act.
 - **Shared platform.** Events, the usage ledger, the scheduler and `wire` stay platform modules. `capture` uses them and owns none of them.
 
-### Edits the boundary check needs
-
-`scripts/ci/check_domain_boundaries.py` skips the imports of a domain it does not know, and reads of that domain's tables. With the current script, a `core/src/capture` module could import any domain, and any module could read a `capture` table, without a finding. These edits belong to [#2039](https://github.com/lina-system/lina/issues/2039) and land before the first capture code ([#1966](https://github.com/lina-system/lina/issues/1966)).
-
-1. Add `"capture"` to `DOMAINS` in `scripts/ci/domain_sql.py`. The check then covers the imports of the module, the SQL that names the `capture` schema, and the functions and views defined in it.
-2. Add `"capture": {"memory", "permissions"}` to `ARROWS` in `scripts/ci/check_domain_boundaries.py`. Without this entry, step 1 stops the script with a `KeyError` as soon as the module imports another domain.
-3. Add `"capture"` to the `memory` entry of `ARROWS`.
-4. Cover both directions in `tests/ci/test_check_domain_boundaries.py`: the allowed calls pass, and a call from `capture` to `talk` or `goals`, a call from `talk` to `capture`, and a direct read of a `capture` table each fail.
-
-`.github/domain-boundary-allowlist.txt` needs no entry. New code starts without known crossings.
+`scripts/ci/check_domain_boundaries.py` enforces the table ([#2039](https://github.com/lina-system/lina/issues/2039)). It fails on any other import to or from `capture`, and on SQL in another domain that names the `capture` schema. `.github/domain-boundary-allowlist.txt` has no entry for `capture`.
 
 ## What exists today
 
@@ -201,14 +288,14 @@ No other domain call to or from `capture` is allowed.
 | --- | --- |
 | Messenger originals | Reader messages are in `channels.messages`, and spool messages are in `talk.messages` ([channels.md](channels.md)). |
 | Owner messages from Telegram | The bridge posts to the `talk` route, so the only original is the `talk` row. Question 1 above holds after #1912. |
-| Reference | No shared shape exists. A spool message has a `uid` hashed from source, room and native id, and an edit adds a digest suffix. A reader message is unique by room and key. |
+| Reference | Capture originals have the shape above. `talk` and `channels` originals do not yet. A spool message has a `uid` hashed from source, room and native id, and an edit adds a digest suffix. A reader message is unique by room and key. |
 | Holder | `talk.messages` and `memory` rows carry `holder`. |
 | Grades | The store allows `owner`, `agent` and `external`. A trigger on `talk.messages` sets the grade from the speaker, and a writer can only lower it. |
-| Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. It has no rule for card, account or national ID numbers. Run activity has its own rules for card and IBAN numbers, and for labelled account and national ID numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
-| Coverage | `channels.passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
+| Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. Captured text goes through `redact::captured`, which also masks the common forms of card, account and national ID numbers. Owner input and messages keep those numbers. Run activity has its own rules for card and IBAN numbers, and for labelled account and national ID numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
+| Coverage | Capture sources have [intervals](#coverage). For messengers, `channels.passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
 | Quoted block | `core/src/platform/quoted.rs` treats only the kinds `msg`, `line` and `chan` as external. A capture kind has to be added. |
 | Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file at or below the [large-file threshold](storage.md#large-file-threshold), and a picture in a conversation is stored in its message row. |
-| Cleanup and backup | The daily sweep knows Forge pointers, run artifacts and conversation files, so it would remove an object that only a capture original names. `storage backup` does not copy the large-file store ([storage.md](storage.md)). |
+| Cleanup and backup | The daily sweep knows Forge pointers, run artifacts and conversation files, so it would remove an object that only a capture original names. `storage backup` copies the built-in large-file store into each set ([storage.md](storage.md#lina-core-storage-backup)). |
 | Forgetting | Deleting a source message removes the lines that depend on it. The store appends a `withdrawn` row for each decision that cites it ([permissions.md](permissions.md#sources-and-withdrawal)). |
 | LINA Helper | It can read messengers, return an accessibility tree and take a screenshot when its policy allows. None of these is a capture source, and it has no never-capture rules. |
 

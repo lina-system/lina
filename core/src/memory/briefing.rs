@@ -1,11 +1,14 @@
 //! Stored system prompt briefing (docs/core/pages.md): fixed rules, owner card, and agent relationship card.
 //! Rendered inside the caller's agent-scoped transaction so RLS controls visibility.
+//!
+//! `memory` has no arrow to `world`, so the caller passes the agent's time zone, which dates the rules and the person's
+//! own page: `None` when the caller found no such agent.
 
 use serde::{Deserialize, Serialize};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use crate::memory::trust;
+use crate::memory::{impact::LOCK_GRAPH, trust};
 use crate::permissions::floor::FLOOR;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::one_line;
@@ -81,7 +84,7 @@ const ABOUT_SHARED_HEADING: &str = "From the person:";
 const ABOUT_PRIVATE_HEADING: &str = "Your notes:";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 
-const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce((SELECT timezone FROM world.agents WHERE agent_id = $1), 'UTC'), 'YYYY-MM-DD'), scope
+const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce($1::text, 'UTC'), 'YYYY-MM-DD'), scope
     FROM memory.standing_rules
     WHERE kind = 'conduct' AND status = ANY($2)
       AND (scope IN ('all', 'agent') OR ($3::text IS NOT NULL AND scope = 'place' AND place_ref = $3))
@@ -94,7 +97,7 @@ const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME
       CASE WHEN $3::text IS NOT NULL THEN rule_id END DESC,
       CASE WHEN $3::text IS NULL THEN rule_id END ASC,
       version DESC";
-const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
+const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE $1::text, 'YYYY-MM-DD')
     FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL AND holder = public.lina_current_person() ORDER BY slug";
 const OWN_PAGE: &str = "SELECT slug, compiled_truth FROM memory.pages WHERE person = 'owner' AND agent_id <> '*' AND holder = public.lina_current_person()";
 const AGENT_PAGE: &str = "SELECT slug, compiled_truth
@@ -157,21 +160,26 @@ impl Briefing {
     }
 }
 
-pub async fn render(tx: &Transaction<'_>, agent: &AgentId) -> Result<Briefing, StoreError> {
-    render_with(tx, agent, CardCaps::DEFAULT).await
+pub async fn render(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    timezone: Option<&str>,
+) -> Result<Briefing, StoreError> {
+    render_with(tx, agent, timezone, CardCaps::DEFAULT).await
 }
 
 pub async fn render_with(
     tx: &Transaction<'_>,
     agent: &AgentId,
+    timezone: Option<&str>,
     caps: CardCaps,
 ) -> Result<Briefing, StoreError> {
-    let (rules, rule_receipts) = rules_with_receipts(tx, agent).await?;
+    let (rules, rule_receipts) = rules_with_receipts(tx, timezone).await?;
     Ok(Briefing {
         rules,
         rule_receipts,
         style: String::new(),
-        person: person(tx, agent, caps.person, caps.person_compiled).await?,
+        person: person(tx, timezone, caps.person, caps.person_compiled).await?,
         relationship: relationship(tx, caps.relationship, caps.relationship_compiled).await?,
         self_card: agent_card(tx, agent, agent).await?,
     })
@@ -180,15 +188,16 @@ pub async fn render_with(
 pub async fn render_for_goal(
     tx: &Transaction<'_>,
     agent: &AgentId,
+    timezone: Option<&str>,
     goal: Uuid,
 ) -> Result<Briefing, StoreError> {
-    let (rules, rule_receipts) = rules_with_receipts_for_goal(tx, agent, goal).await?;
+    let (rules, rule_receipts) = rules_with_receipts_for_goal(tx, timezone, goal).await?;
     let caps = CardCaps::DEFAULT;
     Ok(Briefing {
         rules,
         rule_receipts,
         style: String::new(),
-        person: person(tx, agent, caps.person, caps.person_compiled).await?,
+        person: person(tx, timezone, caps.person, caps.person_compiled).await?,
         relationship: relationship(tx, caps.relationship, caps.relationship_compiled).await?,
         self_card: agent_card(tx, agent, agent).await?,
     })
@@ -196,10 +205,10 @@ pub async fn render_for_goal(
 
 pub async fn render_rules_for_goal(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
     goal: Uuid,
 ) -> Result<Briefing, StoreError> {
-    let (rules, rule_receipts) = rules_with_receipts_for_goal(tx, agent, goal).await?;
+    let (rules, rule_receipts) = rules_with_receipts_for_goal(tx, timezone, goal).await?;
     Ok(Briefing {
         rules,
         rule_receipts,
@@ -207,16 +216,16 @@ pub async fn render_rules_for_goal(
     })
 }
 
-pub async fn rules(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
-    Ok(rules_with_receipts(tx, agent).await?.0)
+pub async fn rules(tx: &Transaction<'_>, timezone: Option<&str>) -> Result<String, StoreError> {
+    Ok(rules_with_receipts(tx, timezone).await?.0)
 }
 
 pub async fn rules_for_goal(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
     goal: Uuid,
 ) -> Result<String, StoreError> {
-    Ok(rules_with_receipts_for_goal(tx, agent, goal).await?.0)
+    Ok(rules_with_receipts_for_goal(tx, timezone, goal).await?.0)
 }
 
 pub(crate) fn goal_place(goal: Uuid) -> String {
@@ -283,26 +292,40 @@ fn goal_rule_item(row: &Row) -> RuleEntry {
 
 async fn query_rules(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
     statuses: &[&str],
 ) -> Result<Vec<(String, RuleReceipt)>, StoreError> {
     Ok(tx
-        .query(RULES, &[&agent.as_str(), &statuses, &None::<&str>])
+        .query(RULES, &[&timezone, &statuses, &None::<&str>])
         .await?
         .iter()
         .map(rule_item)
         .collect())
 }
 
+/// The active fixed rules the person gave this agent alone, in the order they were said.
+pub async fn agent_rules(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    Ok(tx
+        .query(
+            RULES,
+            &[&None::<&str>, &["active"].as_slice(), &None::<&str>],
+        )
+        .await?
+        .iter()
+        .filter(|row| row.get::<_, &str>(4) == "agent")
+        .map(|row| row.get(2))
+        .collect())
+}
+
 async fn query_rules_for_goal(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
     goal: Uuid,
     statuses: &[&str],
 ) -> Result<Vec<RuleEntry>, StoreError> {
     let place = goal_place(goal);
     Ok(tx
-        .query(RULES, &[&agent.as_str(), &statuses, &Some(place.as_str())])
+        .query(RULES, &[&timezone, &statuses, &Some(place.as_str())])
         .await?
         .iter()
         .map(goal_rule_item)
@@ -311,9 +334,9 @@ async fn query_rules_for_goal(
 
 pub async fn rules_with_receipts(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
 ) -> Result<(String, Vec<RuleReceipt>), StoreError> {
-    let items = query_rules(tx, agent, &["active"]).await?;
+    let items = query_rules(tx, timezone, &["active"]).await?;
     let lines: Vec<String> = items.iter().map(|(line, _)| line.clone()).collect();
     let (text, kept) = listed(&lines);
     Ok((text, items.into_iter().take(kept).map(|(_, r)| r).collect()))
@@ -321,10 +344,10 @@ pub async fn rules_with_receipts(
 
 pub async fn rules_with_receipts_for_goal(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
     goal: Uuid,
 ) -> Result<(String, Vec<RuleReceipt>), StoreError> {
-    let items = settle_rules(query_rules_for_goal(tx, agent, goal, &["active"]).await?);
+    let items = settle_rules(query_rules_for_goal(tx, timezone, goal, &["active"]).await?);
     let lines: Vec<String> = items.iter().map(|entry| entry.rendered.clone()).collect();
     let (text, kept) = listed(&lines);
     Ok((
@@ -335,21 +358,21 @@ pub async fn rules_with_receipts_for_goal(
 
 pub(crate) async fn prompt_rule_receipts(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
     stored: &str,
 ) -> Result<Vec<RuleReceipt>, StoreError> {
-    let candidates = query_rules(tx, agent, &["active", "replaced"]).await?;
+    let candidates = query_rules(tx, timezone, &["active", "replaced"]).await?;
     Ok(match_rule_receipts(stored, &candidates))
 }
 
 pub(crate) async fn prompt_rule_receipts_for_goal(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
     stored: &str,
     goal: Uuid,
 ) -> Result<Vec<RuleReceipt>, StoreError> {
     let candidates: Vec<(String, RuleReceipt)> =
-        query_rules_for_goal(tx, agent, goal, &["active", "replaced"])
+        query_rules_for_goal(tx, timezone, goal, &["active", "replaced"])
             .await?
             .into_iter()
             .map(|e| (e.rendered, e.receipt))
@@ -446,32 +469,36 @@ fn rule_body(line: &str) -> Option<&str> {
 pub async fn fresh(
     tx: &Transaction<'_>,
     agent: &AgentId,
+    timezone: Option<&str>,
     stored: &str,
 ) -> Result<bool, StoreError> {
-    fresh_inner(tx, agent, stored, None, Options::default()).await
+    fresh_inner(tx, agent, timezone, stored, None, Options::default()).await
 }
 
 pub async fn fresh_for_goal(
     tx: &Transaction<'_>,
     agent: &AgentId,
+    timezone: Option<&str>,
     stored: &str,
     goal: Uuid,
 ) -> Result<bool, StoreError> {
-    fresh_inner(tx, agent, stored, Some(goal), Options::default()).await
+    fresh_inner(tx, agent, timezone, stored, Some(goal), Options::default()).await
 }
 
 pub async fn fresh_with(
     tx: &Transaction<'_>,
     agent: &AgentId,
+    timezone: Option<&str>,
     stored: &str,
     options: Options,
 ) -> Result<bool, StoreError> {
-    fresh_inner(tx, agent, stored, None, options).await
+    fresh_inner(tx, agent, timezone, stored, None, options).await
 }
 
 async fn fresh_inner(
     tx: &Transaction<'_>,
     agent: &AgentId,
+    timezone: Option<&str>,
     stored: &str,
     goal: Option<Uuid>,
     options: Options,
@@ -488,7 +515,7 @@ async fn fresh_inner(
             return Ok(false);
         }
     }
-    let ((person_top, _), _) = person_compiled(tx, agent, options.caps.person_compiled).await?;
+    let ((person_top, _), _) = person_compiled(tx, timezone, options.caps.person_compiled).await?;
     if stored_compiled(stored, PERSON_HEADING) != person_top {
         return Ok(false);
     }
@@ -506,12 +533,14 @@ async fn fresh_inner(
     }
     if let Some(section) = prompt_section(stored, RULES_HEADING) {
         let present = match goal {
-            Some(goal) => query_rules_for_goal(tx, agent, goal, &["active", "replaced", "ended"])
-                .await?
-                .into_iter()
-                .map(|e| (e.rendered, e.receipt))
-                .collect(),
-            None => query_rules(tx, agent, &["active", "replaced", "ended"]).await?,
+            Some(goal) => {
+                query_rules_for_goal(tx, timezone, goal, &["active", "replaced", "ended"])
+                    .await?
+                    .into_iter()
+                    .map(|e| (e.rendered, e.receipt))
+                    .collect()
+            }
+            None => query_rules(tx, timezone, &["active", "replaced", "ended"]).await?,
         };
         for line in section.lines() {
             if let Some(body) = rule_body(line)
@@ -604,10 +633,10 @@ fn left_out(count: usize) -> String {
 
 async fn person_compiled(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
     compiled_cap: usize,
 ) -> Result<((String, String), Vec<String>), StoreError> {
-    let marked = tx.query(MARKED, &[&agent.as_str()]).await?;
+    let marked = tx.query(MARKED, &[&timezone]).await?;
     let top = match &marked[..] {
         [] => Default::default(),
         [f] => own_file(f.get(0), f.get(1), f.get(2), compiled_cap),
@@ -635,11 +664,11 @@ async fn person_compiled(
 
 async fn person(
     tx: &Transaction<'_>,
-    agent: &AgentId,
+    timezone: Option<&str>,
     cap: usize,
     compiled_cap: usize,
 ) -> Result<String, StoreError> {
-    let (top, pages) = person_compiled(tx, agent, compiled_cap).await?;
+    let (top, pages) = person_compiled(tx, timezone, compiled_cap).await?;
     card(tx, PERSON_HEADING, cap, top, &pages).await
 }
 
@@ -664,6 +693,11 @@ async fn relationship(
         return Ok(String::new());
     };
     card(tx, RELATIONSHIP_HEADING, cap, top, &[slug]).await
+}
+
+/// The card of the agent's own relationship memory with the person; empty while it holds nothing.
+pub async fn pair_card(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    relationship(tx, RELATIONSHIP_CAP, RELATIONSHIP_COMPILED_CAP).await
 }
 
 async fn agent_page_compiled(
@@ -1460,15 +1494,19 @@ pub async fn drop_voice_person_lines(
     owner: &tokio_postgres::Client,
     ids: &[i64],
 ) -> Result<(), tokio_postgres::Error> {
-    if !ids.is_empty() {
-        owner
-            .execute(
-                "DELETE FROM memory.lines WHERE line_id = ANY($1) AND page_slug = 'person:owner' AND agent_id = '*'",
-                &[&ids],
-            )
-            .await?;
+    if ids.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+    // One batch is one transaction, so the graph lock holds until the delete commits.
+    owner
+        .batch_execute(&format!(
+            "{LOCK_GRAPH};
+             DELETE FROM memory.lines
+             WHERE line_id IN ({}) AND page_slug = 'person:owner' AND agent_id = '*'",
+            ids.join(",")
+        ))
+        .await
 }
 
 #[cfg(test)]

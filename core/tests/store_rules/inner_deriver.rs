@@ -19,7 +19,6 @@ use lina_core::memory::inner_deriver::{
 };
 use lina_core::model::Magpie as Gateway;
 use lina_core::model::world::WorldClient;
-use lina_core::outgoing::dnd::DndState;
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{self, BondEventInput, EventKind, MoodName, MoodPace, MoodStrength};
 use lina_core::world::models::WorldModels;
@@ -120,7 +119,7 @@ fn mock_world_client(magpie: &Magpie, store: Store) -> WorldClient {
     let gateway = Arc::new(
         Gateway::new(&magpie.base_url(), "synthetic-magpie-key")
             .unwrap()
-            .recording(store),
+            .recording(store.clone()),
     );
     WorldClient::new(
         gateway,
@@ -128,6 +127,7 @@ fn mock_world_client(magpie: &Magpie, store: Store) -> WorldClient {
             cheap: "cheap-world".into(),
             strong: "strong-world".into(),
         },
+        store,
     )
 }
 
@@ -137,7 +137,7 @@ fn usage(cost: f64) -> Value {
 
 #[tokio::test]
 async fn inner_deriver_schema_rls_holder_isolation_and_no_numeric_columns() {
-    let (db, owner) = open_owner("inner_deriver_isolation").await;
+    let (db, owner) = open_world("inner_deriver_isolation").await;
     seed_agent(&owner, "alpha", "Calm and attentive.").await;
     seed_agent(&owner, "beta", "Direct and terse.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -303,7 +303,8 @@ async fn inner_deriver_schema_rls_holder_isolation_and_no_numeric_columns() {
         )
         .await
         .unwrap_err();
-    assert_eq!(cross_bond.code(), Some(&SqlState::CHECK_VIOLATION));
+    // No holder takes a bond event back, the message's own included.
+    assert_eq!(cross_bond.code(), Some(&SqlState::UNDEFINED_FUNCTION));
 
     // Roster holder can enqueue its own message without leaking to owner.
     roster_client
@@ -326,7 +327,7 @@ async fn inner_deriver_schema_rls_holder_isolation_and_no_numeric_columns() {
 
 #[tokio::test]
 async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
-    let (db, owner) = open_owner("inner_deriver_queue_happy").await;
+    let (db, owner) = open_world("inner_deriver_queue_happy").await;
     seed_agent(
         &owner,
         "alpha",
@@ -692,7 +693,7 @@ async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
 
 #[tokio::test]
 async fn inner_deriver_refuses_bad_outputs_cuts_calls_resumes_after_lease_and_supports_no_model() {
-    let (db, owner) = open_owner("inner_deriver_retries_resume").await;
+    let (db, owner) = open_world("inner_deriver_retries_resume").await;
     seed_agent(&owner, "alpha", "Steady helper.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
@@ -981,7 +982,7 @@ async fn inner_deriver_refuses_bad_outputs_cuts_calls_resumes_after_lease_and_su
 
 #[tokio::test]
 async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() {
-    let (db, owner) = open_owner("inner_deriver_timers").await;
+    let (db, owner) = open_world("inner_deriver_timers").await;
     seed_agent(&owner, "alpha", "Calm helper.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
@@ -1004,14 +1005,9 @@ async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() 
     .await;
 
     let read_hours = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
-    let due = inner_deriver::no_answer_due_at(
-        evening,
-        TimeDelta::minutes(90),
-        Tz::UTC,
-        &read_hours,
-        &DndState::default(),
-    )
-    .expect("scheduled deadline");
+    let due =
+        inner_deriver::no_answer_due_at(evening, TimeDelta::minutes(90), Tz::UTC, &read_hours)
+            .expect("scheduled deadline");
     assert_eq!(due, ts("2026-12-23T09:00:00Z"));
 
     store
@@ -1199,7 +1195,7 @@ async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() 
 
 #[tokio::test]
 async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdrawal() {
-    let (db, owner) = open_owner("inner_deriver_withdrawal").await;
+    let (db, owner) = open_world("inner_deriver_withdrawal").await;
     seed_agent(&owner, "alpha", "Even-keeled helper.").await;
     seed_agent(&owner, "baseline", "Even-keeled helper.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -1332,8 +1328,8 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
         .unwrap();
     assert_eq!(before_corr.mood.as_ref().unwrap().name, MoodName::Hurt);
 
-    // Explicit correction ("I was joking" on m1) replays state with NO second appraisal call,
-    // matching a fresh baseline agent that only ever observed m2 (`thanks`).
+    // Explicit correction ("I was joking" on m1) makes NO second appraisal call and leaves the bond as it was,
+    // unlike a baseline agent that only ever observed m2 (`thanks`).
     let reqs_before = magpie.requests().len();
     let corr = inner_deriver::withdraw_for_correction(
         &store,
@@ -1350,7 +1346,6 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
             notes: 1,
             jobs: 1,
             timers: 0,
-            bond_events: 1,
         }
     );
     assert_eq!(magpie.requests().len(), reqs_before);
@@ -1390,11 +1385,8 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
             .await
             .unwrap(),
     );
-    assert_eq!(
-        alpha_after.mood.as_ref().map(|m| (m.name, m.strength)),
-        base_after.mood.as_ref().map(|m| (m.name, m.strength))
-    );
-    assert_eq!(alpha_after.affection, base_after.affection);
+    assert_eq!(alpha_after, before_corr);
+    assert_eq!(base_after.mood.unwrap().name, MoodName::Glad);
     assert_eq!(alpha_after.mood_pace, MoodPace::Steady);
     let rendered = inner::render_block(&alpha_notes).expect("m2 note remains");
     assert!(!rendered.contains("sharp remark"));
@@ -1480,7 +1472,7 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
     assert_eq!(job3_state, "withdrawn");
     same_tx_owner.batch_execute("COMMIT").await.unwrap();
 
-    // Forget removes dependent jobs, timers, notes, and withdraws world.bond_events.
+    // Forget removes dependent jobs, timers and notes.
     let (m4, rev4, _) = seed_turn_and_msg(
         &owner,
         "alpha",
@@ -1556,7 +1548,7 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
         0
     );
 
-    // Hard DELETE removes job, timer, note, and withdraws world.bond_events.
+    // Hard DELETE removes job, timer and note, and keeps the bond event.
     store
         .scoped(&alpha, async |tx| {
             deriver_store::schedule_timer(
@@ -1612,13 +1604,13 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
             &[&m2]
         )
         .await,
-        0
+        1
     );
 }
 
 #[tokio::test]
 async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bond_lock() {
-    let (db, owner) = open_owner("inner_deriver_codex_invariants").await;
+    let (db, owner) = open_world("inner_deriver_codex_invariants").await;
     seed_agent(&owner, "alpha", "Calm helper.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
@@ -2241,7 +2233,6 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
             notes: 1,
             jobs: 1,
             timers: 0,
-            bond_events: 0,
         }
     );
     let bond_after_corr = store
@@ -2576,4 +2567,188 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     assert!(ctx_notes.iter().all(
         |n| !matches!(n.source, InnerSource::Message { message_id, .. } if message_id == c2_msg)
     ));
+}
+
+/// Every World writer takes the switch before the messages and jobs it locks (`0427_world_switch.sql`). Otherwise it
+/// waits for the switch with rows in hand that turning the switch, or a writer that holds it, waits for in turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn world_writers_take_the_switch_before_message_and_job_rows() {
+    let (db, owner) = open_world("inner_deriver_switch_first").await;
+    seed_agent(&owner, "alpha", "Calm.").await;
+    let conv = seed_conv(&owner, "alpha", "owner", "app").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let at = ts("2026-12-22T12:00:00Z");
+    let cfg = AppraisalConfig::default();
+    let mut messages = Vec::new();
+    for uid in ["read", "queued", "cited", "timed"] {
+        let (id, revision, _) = seed_turn_and_msg(
+            &owner,
+            "alpha",
+            "owner",
+            conv,
+            uid,
+            "complete",
+            "owner",
+            "Thank you.",
+            json!({}),
+            at,
+        )
+        .await;
+        messages.push((id, revision));
+    }
+    let job = |n: usize, key: &str, (message_id, revision): (i64, String)| NewDeriverJob {
+        person_id: OWNER_PERSON_ID.to_owned(),
+        episode_key: key.to_owned(),
+        source: InnerSource::Message {
+            message_id,
+            revision,
+        },
+        event_kind: DeriverEventKind::Message,
+        occurred_at: at,
+        observed_on: at.date_naive(),
+        due_at: at + TimeDelta::hours(i64::try_from(n).unwrap()),
+        max_attempts: 3,
+    };
+    inner_deriver::enqueue_event(&store, &alpha, &job(0, "read", messages[0].clone()))
+        .await
+        .unwrap();
+    let timer = NewTimer {
+        person_id: OWNER_PERSON_ID.to_owned(),
+        kind: TimerKind::NoAnswer,
+        key: "timed".to_owned(),
+        source_message_id: Some(messages[3].0),
+        source_revision: Some(messages[3].1.clone()),
+        due_at: at,
+    };
+    store
+        .scoped(&alpha, async |tx| {
+            deriver_store::schedule_timer(tx, &timer).await
+        })
+        .await
+        .unwrap();
+    let magpie = Magpie::start(vec![Reply::Stream(
+        vec![r#"{"kind":"thanks","felt":"glad","plain_unsaid":"That was kind."}"#.into()],
+        Some(usage(0.0)),
+    )]);
+    let client = mock_world_client(&magpie, store.clone());
+    let mut fact = BondEventInput::record_fact(EventKind::NoAnswer, "cited", at.date_naive(), at);
+    fact.message_id = Some(messages[2].0);
+    fact.source_revision = Some(messages[2].1.clone());
+    let queued = job(1, "queued", messages[1].clone());
+
+    let (s, a) = (&store, &alpha);
+    let writers: [(&str, futures_util::future::BoxFuture<'_, bool>); 5] = [
+        (
+            "commit",
+            Box::pin(async {
+                let step = inner_deriver::run_once(s, Some(&client), a, OWNER_PERSON_ID, at, cfg);
+                matches!(step.await.unwrap(), StepOutcome::Committed { .. })
+            }),
+        ),
+        (
+            "enqueue",
+            Box::pin(async { inner_deriver::enqueue_event(s, a, &queued).await.is_ok() }),
+        ),
+        (
+            "record fact",
+            Box::pin(async { inner_deriver::apply_record_fact(s, a, &fact).await.is_ok() }),
+        ),
+        (
+            "timer",
+            Box::pin(async {
+                let fired = inner_deriver::fire_due_timers(s, a, OWNER_PERSON_ID, at, cfg).await;
+                fired.unwrap().no_answer_recorded == 1
+            }),
+        ),
+        (
+            "scan",
+            Box::pin(async {
+                let scan = inner_deriver::enqueue_new_owner_messages(
+                    s,
+                    a,
+                    OWNER_PERSON_ID,
+                    "app",
+                    at,
+                    cfg,
+                );
+                scan.await.unwrap().enqueued > 0
+            }),
+        ),
+    ];
+    let switch = connect(&db.owner_dsn()).await;
+    let mut wrong = Vec::new();
+    for (name, writer) in writers {
+        switch
+            .batch_execute("BEGIN; SELECT FROM world.engine_state FOR UPDATE")
+            .await
+            .unwrap();
+        let person = async {
+            wait_for_one_blocked_by(&owner, &switch).await;
+            let rows = "BEGIN; SELECT FROM talk.messages FOR UPDATE NOWAIT;
+                SELECT FROM memory.inner_deriver_jobs FOR UPDATE NOWAIT";
+            let free = owner.batch_execute(rows).await;
+            owner.batch_execute("ROLLBACK").await.unwrap();
+            switch.batch_execute("COMMIT").await.unwrap();
+            free
+        };
+        let (done, free) = tokio::join!(writer, person);
+        assert!(done, "{name}");
+        if let Err(error) = free {
+            assert_eq!(error.code(), Some(&SqlState::LOCK_NOT_AVAILABLE));
+            wrong.push(name);
+        }
+    }
+
+    // An edited message is queued again, and its old job row is updated, while the owner turns World off.
+    let edited = "UPDATE talk.messages SET content = 'Thanks!' WHERE message_id = $1
+        RETURNING message_id::text";
+    owner.query_one(edited, &[&messages[1].0]).await.unwrap();
+    let revision =
+        "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1";
+    let revision = owner.query_one(revision, &[&messages[1].0]).await.unwrap();
+    let again = job(1, "queued", (messages[1].0, revision.get(0)));
+    switch
+        .batch_execute("BEGIN; SELECT FROM world.engine_state FOR UPDATE")
+        .await
+        .unwrap();
+    let turn_off = async {
+        wait_for_one_blocked_by(&owner, &switch).await;
+        let off = switch
+            .batch_execute("SELECT world.set_enabled(false, now())")
+            .await;
+        switch.batch_execute("COMMIT").await.unwrap();
+        off
+    };
+    let (enqueued, off) = tokio::join!(inner_deriver::enqueue_event(s, a, &again), turn_off);
+    let deadlock = |error: Option<&SqlState>| error == Some(&SqlState::T_R_DEADLOCK_DETECTED);
+    let enqueue_error = match &enqueued {
+        Err(lina_core::store::StoreError::Postgres(error)) => error.code(),
+        other => panic!("World went off first, got {other:?}"),
+    };
+    if deadlock(enqueue_error) || off.is_err_and(|error| deadlock(error.code())) {
+        wrong.push("enqueue against the switch: deadlock");
+    }
+    assert!(wrong.is_empty(), "took rows before the switch: {wrong:?}");
+}
+
+/// Resolves once another session waits for a lock `holder` has.
+async fn wait_for_one_blocked_by(observer: &Client, holder: &Client) {
+    let pid = holder.query_one("SELECT pg_backend_pid()", &[]).await;
+    let pid: i32 = pid.unwrap().get(0);
+    let waiting = async {
+        let sql =
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
+        while !observer
+            .query_one(sql, &[&pid])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+        .await
+        .expect("a session waits for the switch");
 }

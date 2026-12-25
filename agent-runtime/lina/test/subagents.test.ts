@@ -53,6 +53,20 @@ describe("the subagent's request is the lead's, narrowed", () => {
 		expect(lead.messages[0]).toEqual({ role: "system", content: ROOT });
 	}, 120_000);
 
+	test("a subagent_prompt takes the place of the lead's system text, and no word of the lead's own reaches it", async () => {
+		const lead = `${ROOT}\n\n## Private state\nStill annoyed.`;
+		const engine = await h.open(await layoutWithNotes(), { system_prompt: lead, subagent_prompt: ROOT });
+		h.recorder.scriptOnlyFor(lead);
+		h.recorder.script(tasks("A"), { text: "Done." });
+		h.recorder.otherwise(() => ({ text: "Looked." }));
+		await turn(engine);
+		const [asked, sub, answered] = h.recorder.chatBodies;
+		expect(h.recorder.chatBodies).toHaveLength(3);
+		for (const body of [asked!, answered!]) expect(systemText(body)).toBe(lead);
+		expect(systemText(sub!)).toStartWith(`${ROOT}\n\nYou are a subagent.`);
+		expect(JSON.stringify(sub)).not.toContain("Still annoyed.");
+	}, 120_000);
+
 	test("its tools are the lead's: the same names, schemas and descriptions in the same order", async () => {
 		const agents = [{ name: "checker", description: "Checks one claim against the notes.", prompt: "You check one claim." }];
 		const engine = await h.open(await layoutWithNotes(), { tools: [HOST_SEARCH], agents });
@@ -206,6 +220,27 @@ describe("hold reaches subagents", () => {
 		expect(engine.framesOf("settled")).toEqual([]);
 		const stored = coreLines(engine.seen).join("\n");
 		expect(stored).toContain("was paused before it finished");
+	}, 120_000);
+
+	test.each([{}, { hard: true }])("a hold %p that keeps subagents lets them end whole, and held comes after them", async how => {
+		const engine = await h.open(await layoutWithNotes());
+		play([tasks("A", "B"), { text: "Never sent." }], 1);
+		engine.send(say("check the build"));
+		const reads: Frame[] = [];
+		while (reads.length < 2) {
+			const frame = await engine.nextOfType("ask");
+			if (frame.tool === "read") reads.push(frame);
+			else engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+		}
+		engine.send({ type: "hold", keep_subagents: true, ...how });
+		for (const ask of reads) engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
+		await engine.nextOfType("held");
+		expect(of("A")).toHaveLength(2);
+		expect(of("B")).toHaveLength(2);
+		expect(h.recorder.chatBodies.filter(isLead)).toHaveLength(1);
+		const stored = coreLines(engine.seen).join("\n");
+		expect(stored).toContain("Looked.");
+		expect(stored).not.toContain("was paused before it finished");
 	}, 120_000);
 });
 

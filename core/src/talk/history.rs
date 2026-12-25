@@ -11,11 +11,12 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::CONVERSATION;
 use super::attempts;
 use super::run::tool_call;
-use super::{AGENT, CONVERSATION};
 use crate::goals;
 use crate::model::Call;
+use crate::permissions::decision;
 use crate::permissions::words::{self, Words};
 use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -228,7 +229,7 @@ const RECENT_HISTORY: &str = concat!(
         ORDER BY place DESC, message_id DESC, asked_at DESC NULLS LAST
         LIMIT $3
     )
-    SELECT role, content
+    SELECT role, content, place, message_id
     FROM recent
     ORDER BY place, message_id, asked_at NULLS FIRST"
 );
@@ -246,7 +247,8 @@ const GOAL_LINES: &str = "SELECT m.message_id, NULL::uuid AS turn_id, m.uid, m.r
         AND m.native -> 'ref' ->> 'kind' = 'item'
     ORDER BY m.message_id";
 const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
-        cause, resets_at, forwarded, input, kind_label, awaiting_reset, reply_to, retry_of, edit_held, edit_version, forgotten
+        cause, resets_at, forwarded, input, kind_label, awaiting_reset, reply_to, retry_of, edit_held, edit_version, forgotten,
+        place
     FROM (
         SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
@@ -386,6 +388,9 @@ struct Used {
     /// What a web search or a page read found, untrusted (lina#686).
     #[serde(skip_serializing_if = "Option::is_none")]
     found: Option<Found>,
+    /// The decision that says why the call ran or did not, whose label is read when the owner opens the call (lina#586).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decision: Option<i64>,
 }
 
 /// A part of the owner's message as its row keeps it (`input::Input::native`) and as the history shows it: a picture
@@ -538,11 +543,7 @@ pub async fn history_windowed(
     services
         .store
         .scoped(agent, async |transaction| {
-            if transaction
-                .query_opt(AGENT, &[&agent.as_str()])
-                .await?
-                .is_none()
-            {
+            if super::agent(transaction, agent).await?.is_none() {
                 return Ok(None);
             }
             let conversation: Option<Uuid> = transaction
@@ -735,7 +736,7 @@ async fn shown(
         messages = entries(transaction, agent, Some(&session)).await?;
         reply = draft(transaction, &session, &messages, streamed).await?;
     }
-    with_tools(transaction, agent, &session, tools, &mut messages).await?;
+    with_tools(transaction, agent, conversation, tools, &mut messages).await?;
     with_outcomes(
         transaction,
         agent,
@@ -813,10 +814,22 @@ async fn draft(
     Ok((!reply.is_empty()).then_some(reply))
 }
 
-/// One entry returned by [`recent_entries`], carrying only the role and content the goal digest renders.
+/// One entry of [`recent_entries`] or [`entries_before`], carrying only what the goal digest renders, the message it
+/// comes from (of a question, the one that carries its call) and the `seq` of the turn the entry is placed at.
 pub(crate) struct RecentEntry {
+    pub(crate) message: i64,
     pub(crate) role: String,
     pub(crate) content: String,
+    pub(crate) place: i64,
+}
+
+fn recent_entry(row: &Row) -> RecentEntry {
+    RecentEntry {
+        message: row.get("message_id"),
+        role: row.get("role"),
+        content: row.get("content"),
+        place: row.get("place"),
+    }
 }
 
 /// The final `limit` entries of `conversation` in the exact order and visibility of [`HISTORY`].
@@ -835,11 +848,8 @@ pub(crate) async fn recent_entries(
     Ok(transaction
         .query(RECENT_HISTORY, &[&agent.as_str(), &session, &limit])
         .await?
-        .into_iter()
-        .map(|row| RecentEntry {
-            role: row.get("role"),
-            content: row.get("content"),
-        })
+        .iter()
+        .map(recent_entry)
         .collect())
 }
 
@@ -895,7 +905,7 @@ pub(crate) async fn entries_before(
     agent: &AgentId,
     session_id: &str,
     before_turn: Uuid,
-) -> Result<Vec<Entry>, StoreError> {
+) -> Result<Vec<RecentEntry>, StoreError> {
     let earlier_turns: std::collections::HashSet<Uuid> = transaction
         .query(
             "SELECT t.turn_id FROM talk.turns AS t
@@ -915,7 +925,7 @@ pub(crate) async fn entries_before(
             r.get::<_, Option<Uuid>>("turn_id")
                 .is_none_or(|tid| earlier_turns.contains(&tid))
         })
-        .map(entry)
+        .map(recent_entry)
         .collect())
 }
 
@@ -1004,7 +1014,7 @@ async fn with_goal_lines(
 async fn with_tools(
     transaction: &Transaction<'_>,
     agent: &AgentId,
-    session: &str,
+    conversation: Uuid,
     tools: &Tools,
     messages: &mut [Entry],
 ) -> Result<(), StoreError> {
@@ -1015,7 +1025,7 @@ async fn with_tools(
         .collect();
     let mut made: Vec<(i64, Uuid, f64, Used)> = Vec::new();
     for row in transaction
-        .query(USED, &[&agent.as_str(), &session])
+        .query(USED, &[&agent.as_str(), &conversation.to_string()])
         .await?
     {
         let (message_id, turn_id, at): (i64, Uuid, f64) =
@@ -1054,11 +1064,18 @@ async fn with_tools(
                     state: "failed",
                     ms: None,
                     found: None,
+                    decision: None,
                 },
             ));
         }
     }
-    for (message_id, turn_id, _, used) in made {
+    let mut turns: Vec<Uuid> = made.iter().map(|(_, turn, ..)| *turn).collect();
+    turns.dedup();
+    let mut verdicts = decision::of_turns(transaction, agent, conversation, &turns).await?;
+    for (message_id, turn_id, _, mut used) in made {
+        used.decision = verdicts
+            .get_mut(&(turn_id, used.call_id.clone()))
+            .and_then(VecDeque::pop_front);
         let said = |m: &Entry| m.role == "assistant" && m.turn_id == Some(turn_id);
         let at = messages
             .iter()

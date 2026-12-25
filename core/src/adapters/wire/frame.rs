@@ -180,6 +180,9 @@ impl fmt::Debug for Transport {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Open {
     pub system_prompt: String,
+    /// What the session's subagents get in place of `system_prompt`, when it holds something that is not for them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_prompt: Option<String>,
     pub tools: Vec<Tool>,
     pub models: Vec<Model>,
     pub model: String,
@@ -228,6 +231,10 @@ pub struct Open {
     /// and a goal turn runs no program, so their `open` leaves the key out (docs/core/engine.md#code-kernel).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code_kernel: Option<CodeKernel>,
+    /// The session goes on with a turn whose first engine was ended because the turn became work. What that engine left
+    /// running lives until the next turn ends, as with one engine (lina#1955).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub takes_over: bool,
 }
 
 /// The limits of a session's code kernels (lina#2002).
@@ -361,6 +368,37 @@ impl fmt::Debug for CommandEnv {
 #[rustfmt::skip]
 pub enum Verdict { Allow, Block { reason: String } }
 
+/// How far a `hold` reaches, the least first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Hold {
+    /// The session's own next request. What it delegated goes on, and so does a process its shell left behind, which puts
+    /// the pause off.
+    Session,
+    /// As `Session`, but no process puts the pause off.
+    SessionNow,
+    /// Also the next request of each running subagent.
+    Turn,
+    /// As `Turn`, but no process puts the pause off.
+    Now,
+}
+
+impl Hold {
+    /// The same reach, but no process puts the pause off.
+    pub fn now(self) -> Self {
+        match self {
+            Self::Session | Self::SessionNow => Self::SessionNow,
+            Self::Turn | Self::Now => Self::Now,
+        }
+    }
+
+    pub(super) fn frame(self) -> ToEngine {
+        ToEngine::Hold {
+            hard: matches!(self, Self::SessionNow | Self::Now),
+            keep_subagents: matches!(self, Self::Session | Self::SessionNow),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[rustfmt::skip]
@@ -388,9 +426,12 @@ pub enum ToEngine {
     },
     /// Pause before the next model request and emit `held`; dropped if the turn settles first.
     /// When `hard` is true, stop immediately even while background shell processes run.
+    /// When `keep_subagents` is true, running subagents go on, and the pause comes once they have ended.
     Hold {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hard: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_subagents: bool,
     },
     /// `note` is the core's own text after the result, as a part of its own.
     /// When `gate` is true, the engine waits for `continue` (or `hold`) before its next model request.
@@ -493,6 +534,21 @@ pub struct Ask {
     pub search: bool,
 }
 
+/// What a server of `open` listed when the session connected to it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct McpListed {
+    pub server: String,
+    /// False when the server did not connect.
+    pub ok: bool,
+    pub tools: Vec<ListedTool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct ListedTool {
+    pub name: String,
+    pub read_only: bool,
+}
+
 /// A call that failed before any gate asked about it (an unknown tool, arguments its schema refused).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Unasked {
@@ -529,6 +585,7 @@ pub struct Usage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    #[serde(default, deserialize_with = "read_cost")]
     pub cost: Option<f64>,
     pub started_at: u64,
     pub duration_ms: u64,
@@ -561,6 +618,16 @@ pub struct Usage {
     /// none, so a `502` of the relay's own is never here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+}
+
+// The node's journal flattens this record, which buffers a fractional cost as an arbitrary-precision JSON number.
+fn read_cost<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let Some(cost) = Option::<serde_json::Number>::deserialize(d)? else {
+        return Ok(None);
+    };
+    cost.as_f64()
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("invalid cost"))
 }
 
 /// How a failed model request failed (agent-runtime/lina/failure.ts, lina#166). Only a model not served and a transient
@@ -830,6 +897,7 @@ pub enum FromEngine {
     Subagent(Subagent),
     SubagentProgress(SubagentProgress),
     Retry(Retry),
+    McpListed(McpListed),
     CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
     DetachTask(DetachTask),
@@ -850,10 +918,10 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 23] = [
+    const KNOWN: [&str; 24] = [
         "noted", "steered",
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "command_declared", "command_started", "detach_task", "background_delivered", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "mcp_listed", "command_declared", "command_started", "detach_task", "background_delivered", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);
@@ -872,6 +940,22 @@ pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_usage_cost_is_read_in_every_notation_and_only_a_finite_number_is_taken() {
+        let read = |cost: &str| match decode(format!(r#"{{"type":"usage","model":"m","input":0,"output":0,"cache_read":0,"cache_write":0,{cost}"started_at":1,"duration_ms":0,"failed":false}}"#).as_bytes()) {
+            Ok(FromEngine::Usage(usage)) => Some(usage.cost),
+            Err(Broken::Malformed(_)) => None,
+            other => panic!("{other:?}"),
+        };
+        for (cost, want) in [
+            ("", Some(None)), (r#""cost":null,"#, Some(None)), (r#""cost":0,"#, Some(Some(0.0))), (r#""cost":2,"#, Some(Some(2.0))),
+            (r#""cost":0.25,"#, Some(Some(0.25))), (r#""cost":1e999,"#, None), (r#""cost":"0.25","#, None), (r#""cost":true,"#, None),
+            (r#""cost":0.0000015,"#, Some(Some(0.000_001_5))), (r#""cost":0.10,"#, Some(Some(0.1))),
+        ] {
+            assert_eq!(read(cost), want, "{cost}");
+        }
+    }
 
     #[test]
     fn an_unasked_call_and_a_search_ask_decode() {
@@ -896,12 +980,16 @@ mod tests {
             serde_json::json!({"type": "tool_result", "id": "c1", "text": "ok", "is_error": false})
         );
         assert_eq!(
-            serde_json::to_value(ToEngine::Hold { hard: false }).unwrap(),
+            serde_json::to_value(Hold::Turn.frame()).unwrap(),
             serde_json::json!({"type": "hold"})
         );
         assert_eq!(
-            serde_json::to_value(ToEngine::Hold { hard: true }).unwrap(),
+            serde_json::to_value(Hold::Now.frame()).unwrap(),
             serde_json::json!({"type": "hold", "hard": true})
+        );
+        assert_eq!(
+            serde_json::to_value(Hold::Session.frame()).unwrap(),
+            serde_json::json!({"type": "hold", "keep_subagents": true})
         );
     }
 
@@ -913,6 +1001,12 @@ mod tests {
         assert_eq!((r.id.as_str(), r.from.as_str(), r.to.as_str(), r.reason), ("1-A", "m", "lead", RetryReason::LowConfidence));
         assert!(matches!(decode(br#"{"type":"subagent","id":"0-A","agent":"code","state":"paused","model":"m","tokens":0}"#), Err(Broken::Malformed(_))));
         assert!(matches!(decode(br#"{"type":"retry","id":"0-A","from":"m","to":"n","reason":"cheaper"}"#), Err(Broken::Malformed(_))));
+    }
+
+    #[test]
+    fn what_a_server_listed_decodes() {
+        let Ok(FromEngine::McpListed(l)) = decode(br#"{"type":"mcp_listed","server":"notes","ok":true,"tools":[{"name":"find","read_only":true}]}"#) else { panic!("mcp_listed"); };
+        assert!(l.server == "notes" && l.ok && l.tools.len() == 1);
     }
 
     #[test]

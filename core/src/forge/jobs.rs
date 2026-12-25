@@ -25,7 +25,8 @@ pub(super) fn test_report(log: &str) -> (bool, String) {
     }
 }
 
-const ELIGIBLE: &str = "r.head=j.head AND
+/// Whether the run `r` still stands behind the check `j`.
+pub(crate) const ELIGIBLE: &str = "r.head=j.head AND
     ((NOT j.candidate AND r.state='checking') OR
      (j.candidate AND r.state IN ('accepted','proven')
       AND EXISTS (SELECT FROM goals.pull_requests p WHERE r.pull_request='/forge/pulls/'||p.pull_request_id::text
@@ -68,6 +69,7 @@ pub(crate) async fn reclaim(
         let pin = crate::goals::pin_allows_claim("q", "t", "f.node_id");
         let write =
             crate::permissions::write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
+        let browser = crate::goals::browser_profiles::allows_claim_sql("t", "f.node_id", "f.facts");
         let nodes = crate::nodes::ACTIVE_OFFERS;
         format!(
             "SELECT t.task_id FROM goals.runs q JOIN goals.tasks t USING(task_id)
@@ -76,17 +78,22 @@ pub(crate) async fn reclaim(
                AND f.node_id=$1 AND q.state='queued' AND q.not_before<=now()
                AND ($2 OR cardinality(t.skills)=0)
                AND (q.started_runtime->>'node'=$3 OR (q.started_runtime IS NULL AND $4))
-               AND t.doer IS NULL AND g.limit_reason IS NULL AND {fit} AND {pin} AND {write}"
+               AND t.doer IS NULL AND g.limit_reason IS NULL AND {fit} AND {pin} AND {write} AND {browser}"
         )
     });
     for row in tx
         .query(
             &*QUERY,
-            &[&machine.0, &skills, &build, &(build == crate::VERSION)],
+            &[
+                &machine.0,
+                &skills,
+                &build,
+                &crate::nodes::window::takes(build),
+            ],
         )
         .await?
     {
-        if !crate::goals::drive::task_held(tx, crate::goals::TaskId(row.get(0))).await? {
+        if !crate::goals::held_queued(tx, crate::goals::TaskId(row.get(0)), machine).await? {
             return Ok(true);
         }
     }
@@ -129,6 +136,10 @@ pub async fn exchange(
             memory,
             cpus,
         } => {
+            // An offer also tells a publication that a machine of this platform can check it.
+            if !crate::nodes::takes_runs(tx, machine).await? {
+                return Ok(None);
+            }
             tx.execute(
                 "INSERT INTO goals.forge_offers(node_id,platform) VALUES ($1,$2)
                 ON CONFLICT(node_id) DO UPDATE SET platform=$2,seen_at=now()",

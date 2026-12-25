@@ -1,11 +1,15 @@
 //! The node registry, part of the shared core platform (ARCHITECTURE.md, core domain rules): hashed invite codes and
-//! tokens, polls, reported tools and facts, failing tools, sign-in and restart asks, and the node list. It owns
-//! `public.nodes`, `public.node_asks` and `public.node_probes`, and reaches a domain only through that domain's code.
+//! tokens, polls, reported tools and facts, failing tools, sign-in and restart asks, the node list and the machine
+//! roster. It owns `public.nodes`, `public.node_asks`, `public.node_probes` and `public.machine_roster`, and reaches a domain only through that domain's code.
 //! Which node a run goes to is goals' dispatch (`goals::run_claim`).
 
+pub mod baseline;
 pub mod copies;
 pub mod outbound;
 mod probe;
+pub mod roster;
+pub(crate) mod window;
+pub(crate) mod withdrawn;
 
 pub use probe::{
     GivenProbe, PROBE_WAIT, ProbeError, ProbeId, ProbeOutcome, ProbeReport, probe, probe_ask,
@@ -14,6 +18,7 @@ pub use probe::{
 
 use std::time::{Duration, SystemTime};
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -23,7 +28,7 @@ use tokio_postgres::types::ToSql;
 use crate::events;
 use crate::goals;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::{Notice, notice_add};
+use crate::talk::{Notice, incident_known, incident_open, incident_over, notice_add};
 
 const ASKED_OF: &str =
     "SELECT m.node_id, jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
@@ -45,20 +50,44 @@ const INVITE: &str =
         join_code_sha256 = EXCLUDED.join_code_sha256, join_until = EXCLUDED.join_until
     WHERE public.nodes.token_sha256 IS NULL
     RETURNING node_id";
-const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM public.nodes
-    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL)";
+const PENDING: &str = "SELECT node_id FROM public.nodes
+    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL";
 const JOIN: &str = "UPDATE public.nodes
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8')),
         seen_current = false
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL
-    RETURNING node_id";
+    RETURNING node_id, name";
 const SEEN: &str = "UPDATE public.nodes m SET seen_at = CASE WHEN $3 THEN now() ELSE m.seen_at END,
         seen_current = $3 OR m.seen_current, tools = report.tools
     FROM (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') AS tools
           FROM unnest($2::text[]) AS tool) AS report
     WHERE m.node_id = $1 AND ($3 OR m.tools IS DISTINCT FROM report.tools)";
-const FACTS: &str = "UPDATE public.nodes SET facts = $2
-    WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
+const NAME: &str = "SELECT name FROM public.nodes WHERE node_id = $1";
+/// Whether the newest roster has an entry for the node `$node` that meets the condition.
+macro_rules! in_roster {
+    ($node:literal, $($holds:literal),+) => {
+        concat!(
+            "EXISTS (SELECT FROM (SELECT machines FROM public.machine_roster ORDER BY rev DESC LIMIT 1) newest,
+                jsonb_array_elements(newest.machines) entry
+            WHERE entry->>'name' = ",
+            $node,
+            ".name AND ",
+            $($holds),+,
+            ")"
+        )
+    };
+}
+
+/// Only the helper controls the screen of a user computer (docs/ARCHITECTURE.md, Services), so the node beside the
+/// server there offers no screen rights to runs, whatever the OS granted it.
+const FACTS: &str = concat!(
+    "UPDATE public.nodes n SET facts = told.facts
+    FROM (SELECT $2::jsonb || CASE WHEN ",
+    in_roster!("n", "entry->'roles' ? 'user_computer'"),
+    " THEN '{\"permissions\": []}'::jsonb ELSE '{}'::jsonb END AS facts
+        FROM public.nodes n WHERE n.node_id = $1) told
+    WHERE n.node_id = $1 AND n.facts IS DISTINCT FROM told.facts"
+);
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
 const FAILING: &str = "WITH next AS (
         SELECT m.node_id, m.failing AS was, m.tools AS working, (
@@ -77,14 +106,20 @@ const FAILING: &str = "WITH next AS (
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
 const REMOVE: &str = "UPDATE public.nodes
-    SET token_sha256 = NULL, seen_current = false, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
+    SET withdrawn_tokens = array_remove(array_append(withdrawn_tokens, token_sha256), NULL),
+        token_sha256 = NULL, seen_current = false, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
         join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
         removed_at = CASE WHEN $2 IS NULL THEN now() END
-    WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
+    WHERE name = $1 AND removed_at IS NULL RETURNING node_id, seen_at";
+/// The last contact outlives this core, and marks the node as heard under its current token.
+const QUIET: &str = "UPDATE public.nodes SET seen_at = $2, seen_current = true
+    WHERE node_id = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL
+    RETURNING name, keeper, seen_at";
+const CONTACT: &str = "SELECT seen_at FROM public.nodes WHERE node_id = $1";
 const JOINED: &str = "SELECT node_id FROM public.nodes
     WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
 const OWN: &str = "SELECT name, coalesce(facts->>'hostname', ''), node_id FROM public.nodes
-    WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
+    WHERE token_sha256 IS NOT NULL AND removed_at IS NULL ORDER BY name";
 const BY_TOKEN: &str = "SELECT node_id FROM public.nodes
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
@@ -114,6 +149,12 @@ pub struct Facts {
     /// When true, the node accepts only tasks whose joined needs explicitly require its OS (lina#1059).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub os_only: bool,
+    /// When true, the node runs on the machine that hosts the LINA server and watches the person's activity there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub beside_server: bool,
+    /// The node has a browser host and can hold signed-in browser profiles (lina#168).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
 }
 
 fn one_slot() -> u32 {
@@ -252,7 +293,16 @@ pub fn invite_code() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Replaces a pending code, returns `None` for a joined node, and gives a reused name a new node ID.
+/// Why a name got no invite.
+#[derive(Debug)]
+pub enum NotInvited {
+    Name,
+    Joined,
+    /// The roles given do not stack with the rest of the roster.
+    Roles(Vec<roster::Fault>),
+}
+
+/// The core's own invite, with no roles given: `None` when it was refused.
 pub async fn machine_invite(
     tx: &Transaction<'_>,
     name: &str,
@@ -260,7 +310,35 @@ pub async fn machine_invite(
     code: &str,
     valid: Duration,
 ) -> Result<Option<MachineId>, StoreError> {
+    let by = json!({"kind": "core"});
+    Ok(machine_invite_as(tx, name, keeper, code, valid, None, &by)
+        .await?
+        .ok())
+}
+
+/// Replaces a pending code, gives a reused name a new node ID, and creates or reuses the name's roster entry. A
+/// refused invite writes nothing.
+pub async fn machine_invite_as(
+    tx: &Transaction<'_>,
+    name: &str,
+    keeper: &AgentId,
+    code: &str,
+    valid: Duration,
+    roles: Option<&[roster::Role]>,
+    by: &Value,
+) -> Result<Result<MachineId, NotInvited>, StoreError> {
+    let name = name.trim();
+    if !roster::valid_name(name) {
+        return Ok(Err(NotInvited::Name));
+    }
     lock(tx).await?;
+    if joined(tx, name).await?.is_some() {
+        return Ok(Err(NotInvited::Joined));
+    }
+    let faults = roster::invited(tx, name, roles, by).await?;
+    if !faults.is_empty() {
+        return Ok(Err(NotInvited::Roles(faults)));
+    }
     let params: [&(dyn ToSql + Sync); 5] = [
         &Uuid::new_v4(),
         &name,
@@ -268,15 +346,9 @@ pub async fn machine_invite(
         &code,
         &valid.as_secs_f64(),
     ];
-    let Some(machine) = tx
-        .query_opt(INVITE, &params)
-        .await?
-        .map(|r| r.get::<_, Uuid>(0))
-    else {
-        return Ok(None);
-    };
+    let machine: Uuid = tx.query_one(INVITE, &params).await?.get(0);
     event(tx, machine).await?;
-    Ok(Some(MachineId(machine)))
+    Ok(Ok(MachineId(machine)))
 }
 
 fn valid_code(code: &str) -> bool {
@@ -286,12 +358,37 @@ fn valid_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The node an unused join code was made for.
+async fn pending(tx: &Transaction<'_>, code: &str) -> Result<Option<MachineId>, StoreError> {
+    if !valid_code(code) {
+        return Ok(None);
+    }
+    Ok(tx
+        .query_opt(PENDING, &[&code])
+        .await?
+        .map(|row| MachineId(row.get(0))))
+}
+
+/// The node whose join is refused for its version, or `None` for a code that opens nothing. The code stays good, so the
+/// same command joins after the upgrade.
+pub(crate) async fn machine_join_refused(
+    tx: &Transaction<'_>,
+    code: &str,
+) -> Result<Option<MachineId>, StoreError> {
+    let machine = pending(tx, code).await?;
+    if let Some(machine) = machine {
+        lock(tx).await?;
+        event(tx, machine.0).await?;
+    }
+    Ok(machine)
+}
+
 pub async fn machine_join(
     tx: &Transaction<'_>,
     code: &str,
     token: &str,
 ) -> Result<Option<MachineId>, StoreError> {
-    if !valid_code(code) || !tx.query_one(PENDING, &[&code]).await?.get::<_, bool>(0) {
+    if pending(tx, code).await?.is_none() {
         return Ok(None);
     }
     lock(tx).await?;
@@ -299,6 +396,7 @@ pub async fn machine_join(
         return Ok(None);
     };
     let id = row.get(0);
+    roster::joined(tx, row.get(1)).await?;
     event(tx, id).await?;
     Ok(Some(MachineId(id)))
 }
@@ -309,14 +407,57 @@ pub async fn joined(tx: &Transaction<'_>, name: &str) -> Result<Option<MachineId
     Ok(row.map(|r| MachineId(r.get(0))))
 }
 
-/// The names an `ssh` target may give one of the person's own machines (lina#614): each joined node's name and the
-/// hostname it reported.
-pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
-    let rows = tx.query(OWN, &[]).await?;
-    Ok(rows
+/// One of the person's own machines: the names an `ssh` target may give it, and its node when it has one.
+struct Own {
+    names: Vec<String>,
+    node: Option<MachineId>,
+}
+
+async fn own(tx: &Transaction<'_>) -> Result<Vec<Own>, StoreError> {
+    let joined: std::collections::HashMap<String, (String, Uuid)> = tx
+        .query(OWN, &[])
+        .await?
         .iter()
-        .flat_map(|r| [r.get::<_, String>(0), r.get::<_, String>(1)])
-        .filter(|n| !n.is_empty())
+        .map(|r| (r.get(0), (r.get(1), r.get(2))))
+        .collect();
+    let machines = roster::current(tx).await?.machines;
+    Ok(machines
+        .into_iter()
+        .filter(|entry| entry.lifecycle.active())
+        .map(|entry| {
+            let node = joined.get(&entry.name);
+            let names = [
+                Some(entry.name),
+                node.map(|(hostname, _)| hostname.clone()),
+                entry.identity.network_name,
+                entry.identity.address,
+            ];
+            Own {
+                names: names
+                    .into_iter()
+                    .flatten()
+                    .filter(|n| !n.is_empty())
+                    .collect(),
+                node: node.map(|(_, id)| MachineId(*id)),
+            }
+        })
+        .collect())
+}
+
+/// The names an `ssh` target may give one of the person's own machines (lina#614): of each machine in use in the
+/// roster, its name, the hostname its node reported, and its network name and address. This says whose the machine is
+/// and never what may run on it.
+pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    Ok(own(tx).await?.into_iter().flat_map(|m| m.names).collect())
+}
+
+/// The names among `own_hosts` of the machines with a joined node. A plain copy with `scp` or `rsync` runs without
+/// approval only to these (lina#574): on a daily device it could write over the person's files.
+pub(crate) async fn node_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    let machines = own(tx).await?.into_iter();
+    Ok(machines
+        .filter(|m| m.node.is_some())
+        .flat_map(|m| m.names)
         .collect())
 }
 
@@ -324,12 +465,14 @@ pub(crate) async fn ssh_machine(
     tx: &Transaction<'_>,
     host: &str,
 ) -> Result<Option<MachineId>, StoreError> {
-    let mut ids = tx.query(OWN, &[]).await?.into_iter().filter_map(|row| {
-        let names = [row.get(0), row.get(1)];
-        crate::permissions::policy::command::own_host(host, &names).then(|| MachineId(row.get(2)))
-    });
-    let first = ids.next();
-    Ok(first.filter(|_| ids.next().is_none()))
+    let mut named = own(tx)
+        .await?
+        .into_iter()
+        .filter(|m| crate::permissions::policy::command::own_host(host, &m.names));
+    let first = named.next();
+    Ok(first
+        .filter(|_| named.next().is_none())
+        .and_then(|m| m.node))
 }
 
 pub(crate) async fn lock_snapshot_registration(
@@ -405,7 +548,7 @@ pub async fn machine_seen(
     tools: &[String],
     facts: &Facts,
 ) -> Result<(), StoreError> {
-    machine_report(tx, machine, tools, facts, true, false).await
+    machine_report(tx, machine, tools, facts, true, true, false).await
 }
 
 pub(crate) async fn machine_report(
@@ -414,14 +557,93 @@ pub(crate) async fn machine_report(
     tools: &[String],
     facts: &Facts,
     legacy: bool,
-    first_report: bool,
+    takes: bool,
+    news: bool,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
-    let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
-    tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
-    // A renewed machine can report identical facts. The open join sheet still needs a refresh.
-    if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 || first_report {
+    let mut stored = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
+    if !takes {
+        stored["no_new_work"] = json!(true);
+    }
+    let last: Option<SystemTime> = tx.query_one(CONTACT, &[&machine.0]).await?.get(0);
+    let returned = heard_again(tx, machine, last).await?;
+    // Routine live reports stay in memory. The first one of a registration or a core is kept, or a node that falls
+    // silent before the core restarts would have no contact to count from. One that changes the node's version limit
+    // is news too and is kept with it.
+    let keep = legacy || news || returned;
+    tx.execute(SEEN, &[&machine.0, &tools, &keep]).await?;
+    // A renewed machine can report identical facts, and so can one that gets no new work after an upgrade. Clients
+    // still need a refresh.
+    if tx.execute(FACTS, &[&machine.0, &stored]).await? > 0 || news {
+        let row = tx.query_one(NAME, &[&machine.0]).await?;
+        roster::settled(tx, row.get(0), facts).await?;
         event(tx, machine.0).await?;
+    }
+    Ok(())
+}
+
+/// One silence of a node: it is named by the stored contact it began at, which a restart keeps.
+fn quiet_key(machine: Uuid, contact: SystemTime) -> String {
+    let at = DateTime::<Utc>::from(contact).timestamp_micros();
+    format!("node_quiet:{machine}:{at}")
+}
+
+/// Ends the incident of the silence that began at `contact`, if one was recorded.
+async fn heard_again(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    contact: Option<SystemTime>,
+) -> Result<bool, StoreError> {
+    match contact {
+        Some(at) => incident_over(tx, &quiet_key(machine.0, at)).await,
+        None => Ok(false),
+    }
+}
+
+/// Records one incident for each joined node, busy or idle, that was last heard longer than `silence` ago.
+pub async fn nodes_record_quiet(
+    tx: &Transaction<'_>,
+    now: SystemTime,
+    silence: Duration,
+) -> Result<(), StoreError> {
+    record_quiet_with_contacts(tx, now, silence, None).await
+}
+
+/// `heard` is what this core heard and how long it has listened without a gap. A contact can lie before a time in which
+/// no core listened, so this core first misses every node for all of `silence` itself.
+pub(crate) async fn record_quiet_with_contacts(
+    tx: &Transaction<'_>,
+    now: SystemTime,
+    silence: Duration,
+    heard: Option<(&Contacts, Duration)>,
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    let times = last_polls(tx, heard.map(|(contacts, _)| contacts)).await?;
+    let missed = heard.is_none_or(|(_, listened)| listened > silence);
+    for (id, seen) in times.ids.into_iter().zip(times.seen) {
+        let Some(contact) = seen.filter(|at| *at + silence < now && missed) else {
+            continue;
+        };
+        if incident_known(tx, &quiet_key(id, contact)).await? {
+            continue;
+        }
+        let Some(row) = tx.query_opt(QUIET, &[&id, &contact]).await? else {
+            continue;
+        };
+        let (name, keeper, contact): (String, String, SystemTime) =
+            (row.get(0), row.get(1), row.get(2));
+        let sentence = format!(
+            "The node {name} has stopped answering. Its last recorded contact was {} UTC. Work that was running on it \
+             is recovered separately.",
+            DateTime::<Utc>::from(contact).format("%Y-%m-%d %H:%M")
+        );
+        incident_open(
+            tx,
+            &AgentId::new(keeper),
+            &quiet_key(id, contact),
+            &sentence,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -480,7 +702,7 @@ pub enum UpdateError {
     InvalidName,
     #[error("no agent has this keeper ID")]
     InvalidKeeper,
-    #[error("a node already has this name")]
+    #[error("a node or another machine of the roster already has this name")]
     NameExists,
     #[error("supply a name, keeper, or os_only")]
     Empty,
@@ -492,12 +714,13 @@ pub async fn machine_update(
     new_name: Option<&str>,
     new_keeper: Option<&AgentId>,
     os_only: Option<bool>,
+    by: &Value,
 ) -> Result<Result<NodeDetails, UpdateError>, StoreError> {
     let new_name = new_name.map(str::trim);
     if new_name.is_none() && new_keeper.is_none() && os_only.is_none() {
         return Ok(Err(UpdateError::Empty));
     }
-    if new_name.is_some_and(|s| s.is_empty() || s.chars().count() > 64 || s.contains('\0')) {
+    if new_name.is_some_and(|s| !roster::valid_name(s)) {
         return Ok(Err(UpdateError::InvalidName));
     }
     lock(tx).await?;
@@ -518,9 +741,13 @@ pub async fn machine_update(
     }
     if let Some(next) = new_name
         && next != name
-        && tx.query_opt(active, &[&next]).await?.is_some()
     {
-        return Ok(Err(UpdateError::NameExists));
+        if tx.query_opt(active, &[&next]).await?.is_some()
+            || roster::current(tx).await?.entry(next).is_some()
+        {
+            return Ok(Err(UpdateError::NameExists));
+        }
+        roster::renamed(tx, name, next, by).await?;
     }
     let sql = "UPDATE public.nodes
         SET name = coalesce($2, name),
@@ -546,7 +773,7 @@ pub async fn machine_remove<'a>(
     name: &'a str,
     renew: bool,
 ) -> Result<Option<NodeChange<'a>>, StoreError> {
-    Ok(remove_with_id(tx, name, renew)
+    Ok(remove_with_id(tx, name, renew, &json!({"kind": "cli"}))
         .await?
         .map(|(_, change)| change))
 }
@@ -555,6 +782,7 @@ pub(crate) async fn remove_with_id<'a>(
     tx: &Transaction<'_>,
     name: &'a str,
     renew: bool,
+    by: &Value,
 ) -> Result<Option<(MachineId, NodeChange<'a>)>, StoreError> {
     lock(tx).await?;
     let code = renew.then(invite_code);
@@ -565,7 +793,9 @@ pub(crate) async fn remove_with_id<'a>(
         return Ok(None);
     };
     let id = row.get(0);
+    heard_again(tx, MachineId(id), row.get(1)).await?;
     let recovered_runs = goals::runs_recover_revoked(tx, MachineId(id)).await?;
+    roster::left(tx, name, renew, by).await?;
     event(tx, id).await?;
     Ok(Some((
         MachineId(id),
@@ -963,6 +1193,9 @@ pub struct Machine {
     /// When true, the node accepts only tasks whose joined needs explicitly require its OS.
     #[serde(rename = "osOnly")]
     pub os_only: bool,
+    /// Why the node gets no new work, by the version it last joined or polled with (`window`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 // A room poll survives a restart. A live report belongs only to the running core.
@@ -1044,7 +1277,8 @@ const MACHINES: &str = concat!("SELECT m.name, m.keeper, m.token_sha256 IS NOT N
         (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false)),
         CASE WHEN m.token_sha256 IS NOT NULL THEN $3::jsonb->'live'->m.node_id::text END,
         m.token_sha256 IS NOT NULL AND ((m.seen_current AND m.seen_at IS NOT NULL)
-            OR coalesce($3::jsonb ? m.node_id::text, false))
+            OR coalesce($3::jsonb ? m.node_id::text, false)),
+        $3::jsonb->'refused'->>m.node_id::text
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name");
 
 const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
@@ -1097,16 +1331,80 @@ pub(crate) async fn machines_with_contacts(
             proven_at: r.get(16),
             os_only: r.get(17),
             live: r.get(18),
+            refused: r.get(20),
         })
         .collect())
 }
 
+/// Whether the roster lets the node `$node` take runs: a build or GPU machine does. A machine that holds only the main
+/// core, or a user computer, only reports. When the person works on the computer that hosts the server, the node beside
+/// the server takes runs from the server's share, and its pressure closes admission while the person is there.
+macro_rules! takes_runs {
+    ($node:literal) => {
+        in_roster!(
+            $node,
+            "entry->>'lifecycle' NOT IN ('draining', 'retired')
+              AND (entry->'roles' ?| ARRAY['linux_build_server', 'mac_build_machine', 'gpu_server']
+                OR (entry->'roles' ?& ARRAY['main_core', 'user_computer']
+                    AND coalesce((",
+            $node,
+            ".facts->>'beside_server')::boolean, false)))"
+        )
+    };
+}
+
+/// `takes_runs` for a query of another module that names the node table `m`.
+pub(crate) const M_TAKES_RUNS: &str = takes_runs!("m");
+
 /// Registry projection for matching authenticated offers with eligible tasks.
-pub(crate) const ACTIVE_OFFERS: &str = "(SELECT node_id, facts, tools, os_only
-    FROM public.nodes WHERE removed_at IS NULL AND token_sha256 IS NOT NULL)";
+pub(crate) const ACTIVE_OFFERS: &str = concat!(
+    "(SELECT node_id, facts, tools, os_only
+    FROM public.nodes n WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND ",
+    takes_runs!("n"),
+    ")"
+);
+
+/// Whether the last poll of a node with `facts` had a version that gets new work (`window`).
+pub(crate) fn takes_new_work_sql(facts: &str) -> String {
+    format!("({facts}->'no_new_work' IS NULL)")
+}
 
 /// Registry projection for claiming or taking over a run for a specific node id (including unjoined test nodes).
-pub(crate) const REGISTRY_FACTS: &str = "(SELECT node_id, facts, os_only FROM public.nodes)";
+pub(crate) const REGISTRY_FACTS: &str = concat!(
+    "(SELECT node_id, facts, os_only FROM public.nodes n WHERE ",
+    takes_runs!("n"),
+    ")"
+);
+
+/// Whether the roster lets this node take work, a run or a check of the Forge.
+pub(crate) async fn takes_runs(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+) -> Result<bool, StoreError> {
+    let sql = format!("SELECT EXISTS (SELECT FROM {REGISTRY_FACTS} able WHERE node_id = $1)");
+    Ok(tx.query_one(&sql, &[&machine.0]).await?.get(0))
+}
+
+/// Registry projection for placing a signed-in browser profile: the joined nodes that have a browser host and may take
+/// the runs that use it. A node kept for tasks that name its OS refuses most of them. Never a user computer: a profile
+/// does not live on the person's own device, and only the helper controls the screen there.
+pub(crate) const BROWSER_HOSTS: &str = concat!(
+    "(SELECT node_id, name, seen_at, facts FROM public.nodes n
+    WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND (facts->>'browser')::boolean
+        AND NOT os_only AND NOT coalesce((facts->>'os_only')::boolean, false) AND ",
+    takes_runs!("n"),
+    " AND NOT ",
+    in_roster!("n", "entry->'roles' ? 'user_computer'"),
+    ")"
+);
+
+/// Registry projection for telling what went with a removed node.
+macro_rules! removed_nodes {
+    () => {
+        "(SELECT node_id FROM public.nodes WHERE removed_at IS NOT NULL)"
+    };
+}
+pub(crate) use removed_nodes;
 
 /// Registry projection for naming any node, including removed ones.
 pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
@@ -1114,12 +1412,15 @@ pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
 /// Registry projection for naming any node and computing its contact time, including removed ones.
 pub(crate) const NODE_CONTACTS: &str = "(SELECT node_id, name, seen_at, seen_current, token_sha256 IS NOT NULL AS joined FROM public.nodes)";
 
-const PROVEN_TOOLS: &str =
+const PROVEN_TOOLS: &str = concat!(
     "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM public.nodes m,
     jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
-    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL ORDER BY m.name, k";
+    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL AND ",
+    takes_runs!("m"),
+    " ORDER BY m.name, k"
+);
 
-/// Proven tools on active joined nodes: `(node_name, tool, unconfined)`.
+/// Proven tools on the joined nodes that take runs: `(node_name, tool, unconfined)`.
 pub(crate) async fn proven_tools(
     tx: &Transaction<'_>,
 ) -> Result<Vec<(String, String, bool)>, StoreError> {
@@ -1163,7 +1464,9 @@ pub(crate) fn active_node_exists_sql(node_id_expr: &str, predicate: &str) -> Str
             WHERE pinned.node_id = {node_id_expr}
               AND pinned.removed_at IS NULL
               AND pinned.token_sha256 IS NOT NULL
+              AND {}
               AND {predicate}
-        )"
+        )",
+        takes_runs!("pinned")
     )
 }

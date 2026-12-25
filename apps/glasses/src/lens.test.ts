@@ -104,7 +104,7 @@ describe("the lens recovers a failed read", () => {
 });
 
 describe("a press on an option", () => {
-  const question = (id: string, title: string) => ({ id, kind: "todo", title, state: "waiting", on_person: true, todo: { options: ["화요일", "목요일"] } });
+  const question = (id: string, title: string) => ({ id, kind: "todo", title, state: "waiting", on_person: true, todo: { accepts: { options: ["화요일", "목요일"], reason: null }, options: ["화요일", "목요일"] } });
   const asking = (id: string): AgentTalkHistory => ({ ...HISTORY, messages: [{ id: `card-${id}`, role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id } }] });
 
   /** A core that holds each answer until the test settles it, and whose open question the test sets. */
@@ -337,7 +337,7 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
   /** A core that holds one question, whose replies the test can lose before or after the answer is recorded. As the real one, it lists the question among the open items or among the ended to-dos. */
   function lossy(write: (core: Core, option: string) => unknown) {
     const core: Core = { answer: null, reachable: true }, sent: string[] = [], streams: ChangeHandlers[] = [];
-    const item = () => ({ id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: core.answer === null ? "waiting" : "done", on_person: core.answer === null, todo: { options: ["화요일", "목요일"], answer: core.answer } });
+    const item = () => ({ id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: core.answer === null ? "waiting" : "done", on_person: core.answer === null, todo: { accepts: { options: ["화요일", "목요일"], reason: null }, options: ["화요일", "목요일"], answer: core.answer } });
     const source = {
       read: async (name: string, id?: string) => {
         if (name === "settings") return { kind: "unchanged", at: 0 };
@@ -538,11 +538,11 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
 });
 
 describe("the glasses client's source", () => {
-  test("a tap on an option goes out as the glasses client", async () => {
+  /** Taps the choice at `index` on `question`, and gives what went out to the core. */
+  async function tapped(question: { id: string }, index: number) {
     const answers: { path: string; client: string | null; body: unknown }[] = [];
     const reply = (json: unknown, status = 200) => new Response(JSON.stringify(json), { status, headers: { "Content-Type": "application/json" } });
-    const card = { id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } };
-    const question = { id: "q1", kind: "todo", title: "언제가 좋아요?", state: "waiting", on_person: true, todo: { options: ["화요일", "목요일"] } };
+    const card = { id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: question.id } };
     const hub = (async (input: URL, init?: RequestInit) => {
       const { pathname } = input;
       if (init?.method === "POST" && pathname.endsWith("/answer")) {
@@ -563,9 +563,20 @@ describe("the glasses client's source", () => {
     };
     new Lens(bridge, coreSource("https://core.test", hub), { setTimeout: (handler) => handler(), random: () => 0 }).start();
     await settle();
-    touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: 1 } });
+    touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: index } });
     await settle();
-    expect(answers).toEqual([{ path: "/api/lina/goals/items/q1/answer", client: "glasses", body: { option: "목요일" } }]);
+    return answers;
+  }
+
+  test("a tap on an option goes out as the glasses client", async () => {
+    const question = { id: "q1", kind: "todo", title: "언제가 좋아요?", state: "waiting", on_person: true, todo: { accepts: { options: ["화요일", "목요일"], reason: null }, options: ["화요일", "목요일"] } };
+    expect(await tapped(question, 1)).toEqual([{ path: "/api/lina/goals/items/q1/answer", client: "glasses", body: { option: "목요일" } }]);
+  });
+
+  test("an approve names the request the lens drew", async () => {
+    const approval = { ...approvalOf("family-mail"), revision: "shown-1" };
+    const card = makeTodo({ id: "q1", todo: { approval, options: ["approve", "reject"] } });
+    expect((await tapped(card, 1)).map((sent) => sent.body)).toEqual([{ option: "approve", revision: "shown-1" }]);
   });
 });
 
@@ -659,7 +670,7 @@ describe("a goal's to-do the core raised (lina-app#396)", () => {
   ] as const;
   const codes = new Set<string>(SENT.flatMap((sent) => [sent.state, ...sent.options]));
   const goal = { id: "g1", kind: "goal", title: "가계부 정리", state: "waiting", on_person: false, goal_id: null, line: "" };
-  const todo = (sent: (typeof SENT)[number], line: string) => ({ id: "t1", kind: "todo", title: sent.state, state: "waiting", on_person: true, goal_id: "g1", line, todo: { options: [...sent.options] } });
+  const todo = (sent: (typeof SENT)[number], line: string) => ({ id: "t1", kind: "todo", title: sent.state, state: "waiting", on_person: true, goal_id: "g1", line, todo: { accepts: { options: [...sent.options], reason: null }, options: [...sent.options] } });
 
   async function drawnFor(sent: (typeof SENT)[number], line: string) {
     const sentAnswers: string[] = [];

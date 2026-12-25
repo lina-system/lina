@@ -5,7 +5,8 @@ mod page;
 
 use tokio_postgres::types::Json;
 
-use crate::forge::{Author, BRAIN, Change, Forge, ForgeError, Git, Purge};
+use crate::forge::{Author, BRAIN, Change, Forge, ForgeError, Git, Purge, repository_absent};
+use crate::memory::{forget, impact};
 use crate::store::{Store, StoreError};
 
 macro_rules! area_records {
@@ -21,6 +22,10 @@ macro_rules! area_records {
 pub(crate) use area_records;
 
 const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*'";
+/// Forgetting a refined page clears the mark until the next index, and leaves this row.
+const HAD_BRAIN: &str =
+    "SELECT EXISTS (SELECT FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*')
+        OR EXISTS (SELECT FROM memory.forgotten WHERE kind = 'refinement')";
 const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('memory.index', 0))";
 const LIST_PENDING_PURGES: &str = "SELECT purge_id, kind, page_id, page_path, include_history, line_digest FROM memory.list_pending_repo_purges()";
 const COMPLETE_PENDING_PURGE: &str = "SELECT memory.complete_repo_purge($1)";
@@ -53,7 +58,7 @@ pub struct AreaPageWrite {
 
 /// Shared Brain path for an area, matching `area_records!` and `goals::drift`.
 pub(crate) fn area_path(area: &str) -> String {
-    format!("areas/area-{}.md", page::hex(area.as_bytes()))
+    format!("areas/area-{}.md", history::digest(area.as_bytes()))
 }
 
 pub(crate) fn line_digest(text: &str) -> String {
@@ -185,6 +190,9 @@ async fn index(store: &Store, forge: &Git, head: &str) -> Result<(), IndexError>
             };
             let versions = history::split(tx, &mut files).await?;
             let pages = page::pages(files);
+            // The index locks messages it cites after lines, and a forget lines after its message.
+            tx.execute(forget::LOCK, &[]).await?;
+            tx.execute(impact::LOCK_GRAPH, &[]).await?;
             tx.execute("SELECT memory.index($1, $2)", &[&head, &Json(&pages)])
                 .await?;
             history::apply(tx, versions).await?;
@@ -309,6 +317,23 @@ pub async fn forget_in_file_line(
     Ok(())
 }
 
+/// Makes the Brain for its first page. One the store has indexed before is lost, not new: an empty one in its place would
+/// pass for it in the next backup.
+async fn make_first(store: &Store, forge: &Git) -> Result<(), IndexError> {
+    let had = store
+        .shared(async |tx| Ok(tx.query_one(HAD_BRAIN, &[]).await?.get::<_, bool>(0)))
+        .await?;
+    // After the store: another first page can have made and indexed it since this one looked.
+    match forge.head(BRAIN).await {
+        Err(error) if repository_absent(&error) => {}
+        found => return Ok(found.map(drop)?),
+    }
+    if had {
+        return Err(ForgeError::NoRepository(BRAIN.to_owned()).into());
+    }
+    Ok(forge.make_repository(BRAIN).await?)
+}
+
 /// Appends one owner-grade line citing `msg:<uid>` to the area's shared Brain page and indexes the
 /// resulting commit immediately. Retries once if a concurrent Desk edit moves the file first.
 pub async fn append_area_line(
@@ -327,7 +352,10 @@ pub async fn append_area_line(
                 (Some(body), Some(oid))
             }
             Err(ForgeError::Missing) => (None, None),
-            Err(error) if crate::forge::repository_absent(&error) => (None, None),
+            Err(error) if repository_absent(&error) => {
+                make_first(store, forge).await?;
+                (None, None)
+            }
             Err(error) => return Err(IndexError::from(error).into()),
         };
         let Some(updated) = page::append_area_line(existing.as_deref(), area, date, uid, text)

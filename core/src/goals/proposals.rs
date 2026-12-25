@@ -5,17 +5,17 @@
 use serde_json::json;
 
 use super::{NewTodo, OpenedBy, todo_approval, todo_open};
+use crate::events;
 use crate::memory::learn::findings;
 use crate::permissions::ask::todo::content_version;
-use crate::permissions::{floor, outward};
+use crate::permissions::floor::{self, POST_PUBLISH};
+use crate::permissions::outward;
 use crate::store::{self, Store, StoreError};
-
-const CARD_CODE: &str = "post_publish";
 
 /// Opens one approval-floor card for each pending public-issue library proposal across served
 /// agents and returns how many cards were opened.
 pub async fn open_pending(store: &Store) -> Result<usize, StoreError> {
-    if floor::ground(CARD_CODE) != Some(floor::Ground::Delivery) {
+    if floor::ground(POST_PUBLISH.as_str()) != Some(floor::Ground::Delivery) {
         return Ok(0);
     }
     let agents = store
@@ -32,6 +32,8 @@ pub async fn open_pending(store: &Store) -> Result<usize, StoreError> {
         for listed in pending {
             let did_open = store
                 .scoped(agent, async |tx| {
+                    // A forget holds the events lock when it reaches the proposal, so the lock comes before the row here too.
+                    tx.execute(events::LOCK, &[]).await?;
                     // Re-read and lock inside this transaction so concurrent source withdrawal
                     // either cancels before we open a card or waits and retracts the card we attach.
                     let Some(item) =
@@ -45,7 +47,7 @@ pub async fn open_pending(store: &Store) -> Result<usize, StoreError> {
                         "title": item.title,
                         "body": item.body,
                     }));
-                    let digest = content_version(CARD_CODE, &draft);
+                    let digest = content_version(POST_PUBLISH.as_str(), &draft);
                     let what = format!(
                         "Post a library proposal issue on public repository {}",
                         item.target_repo
@@ -73,7 +75,6 @@ pub async fn open_pending(store: &Store) -> Result<usize, StoreError> {
                     if let Some(todo) = todo_open(tx, agent, new).await? {
                         let approval = json!({
                             "target": item.target_repo,
-                            "code": CARD_CODE,
                             "data": {
                                 "proposal_id": item.proposal_id,
                                 "finding_id": item.finding_id,
@@ -81,7 +82,7 @@ pub async fn open_pending(store: &Store) -> Result<usize, StoreError> {
                                 "digest": digest,
                             },
                         });
-                        todo_approval(tx, todo, &approval).await?;
+                        todo_approval(tx, todo, POST_PUBLISH, &approval).await?;
                         findings::attach_proposal_card(tx, item.proposal_id, todo.0).await?;
                         return Ok(true);
                     }

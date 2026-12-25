@@ -12,7 +12,7 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { REPORT_IDS } from "./fixtures/reports";
 import { buildModel } from "../../client/src/model";
 import { cardOf } from "../../client/src/model/card";
-import { reopenable } from "../../client/src/model/items";
+import { reopening } from "../../client/src/model/items";
 import { story } from "../../client/src/model/story";
 import { dayLabel } from "../../client/src/time";
 import { openApp, setWide, typeText } from "./test/helpers";
@@ -78,10 +78,9 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     expect(ids("todo-group-later")).toEqual(["T9", "T15"]);
     expect(within(list).queryByTestId("todo-agent")).toBeNull();
     expect(within(list).getByRole("combobox", { name: W.assignee })).toBeTruthy();
-    expect(view.getByTestId("home-count").textContent).toBe(String(buildModel(view.store.input(), nowSeconds()).todoList.groups.flatMap(g => g.rows).filter(r => r.kind === "question" || r.dueToday).length));
+    expect(view.getByTestId("home-todos").querySelector("small")?.textContent).toBe(String(buildModel(view.store.input(), nowSeconds()).todoList.groups.flatMap(g => g.rows).filter(r => r.kind === "question" || r.dueToday).length));
     expect(view.getByTestId("nav-feed").querySelector("small")).toBeNull();
     expect(view.getByTestId("home-todos").getAttribute("aria-current")).toBe("page");
-    expect(view.getByTestId("home-todos").querySelector("small")?.textContent).toBe(view.getByTestId("home-count").textContent);
     await waitFor(() => expect([...view.container.querySelectorAll(".goal-row")].map(el => el.getAttribute("data-goal")).sort()).toEqual(["G1", "G10", "G11", "G12", "G2", "G3", "G5", "G6"]));
   });
 
@@ -136,6 +135,14 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     expect(within(rowOf("T9")).queryByTestId("todo-done")).toBeNull();
   });
 
+  test("an open question gives its reason once, under its options", async () => {
+    const view = await openApp("#/todos", { source: new SyntheticSource({ todoList: true }) });
+    const row = await waitFor(() => view.getAllByTestId("todo-row").find((e) => e.dataset.id === "T2")!);
+    fireEvent.click(row.querySelector(".todo-decision")!);
+    const open = await waitFor(() => within(row).getByTestId("todo-open"));
+    expect(within(open).getAllByText("금요일 오후가 사용량이 가장 적어요.").map((line) => line.previousElementSibling?.className)).toEqual(["item-card-tiles"]);
+  });
+
   test("panel detail shows task reports, finished item cards survive pagination & kept-copy reload, and question row opens chat card", async () => {
     const vRep = await openApp("#/todos?detail=k-101", { source: new SyntheticSource({ delegatedTodos: true, reports: true }) });
     const pRep = await waitFor(() => vRep.getByTestId("todo-panel"));
@@ -152,12 +159,13 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
       await waitFor(() => expect(window.location.hash).toMatch(/^#\/todos\?chat=ag-\d&card=T2$/));
       const card = await waitFor(() => vOpt.container.querySelector<HTMLElement>("[data-testid=item-card][data-item=T2]")!);
       await waitFor(() => expect(card.classList.contains("is-marked")).toBe(true));
-      expect([...card.querySelectorAll(".item-card-tile")].map((t) => t.textContent)).toEqual(["금요일 오후", "월요일 오전"]);
+      expect([...card.querySelectorAll(".item-card-tile")].map((t) => t.textContent)).toEqual(["금요일 오후 추천", "월요일 오전"]);
+      expect(card.querySelector(".item-card-tiles + .item-card-reason")?.textContent).toBe("금요일 오후가 사용량이 가장 적어요.");
       vOpt.unmount();
     }
 
     let snapshot: StoredSnapshot | null = null;
-    const stored: StoredCopy = { load: () => snapshot, save(next) { snapshot = next; }, clear() { snapshot = null; } };
+    const stored: StoredCopy = { load: () => snapshot, save(next) { snapshot = next; }, loadTalks: () => ({}), saveTalks() {}, mark: () => null, clear() { snapshot = null; } };
     class ChatWithDoneTask extends SyntheticSource {
       override async agentTalkHistory(agent: string) {
         const res = await super.agentTalkHistory(agent);
@@ -333,9 +341,9 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     const mkEnded = (by: TodoItem["todo"]["answered_by"]): TodoItem => ({
       id: "t", kind: "todo", title: "우표 사기", state: "done", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
       goal_id: null, task_id: null, conversation_id: null, due: null,
-      todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null, material: "", options: [], reason: "", recommend: "" },
+      todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null, accepts: { options: [], reason: null }, reopen: by === "person" ? { allowed: true, reason: null } : { allowed: false, reason: "not_reopenable" }, material: "", options: [], reason: "", recommend: "" },
     });
-    expect([reopenable(mkEnded("person")), reopenable(mkEnded("agent")), reopenable(mkEnded("core"))]).toEqual([true, false, false]);
+    expect([reopening(mkEnded("person")), reopening(mkEnded("agent")), reopening(mkEnded("core"))]).toEqual([{ refused: null }, null, null]);
     expect(story(mkEnded("person"), []).history.map((l) => l.text)).toEqual(["우표 사기", W.done]);
 
     const actions = new Actions(new Store(new SyntheticSource()), () => {});
@@ -404,7 +412,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
 
   test("approval cards translate codes without exposing secret fields and submit approve option", async () => {
     const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
-    const DEL = approvalOf("secret-delete");
+    const DEL = { ...approvalOf("secret-delete"), revision: "shown-request" };
     const cases: [string, Approval, string, string, RegExp][] = [
       ["secret_delete", DEL, "비밀 정보 삭제", "mail", / · test-vault$/],
       ["secret_share", approvalOf("secret-share"), "비밀 정보 공유", "mail", / · test-vault · mira\.ops · 7일 유효 · 한 번만 열림$/],
@@ -413,7 +421,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       ["recursive+service", approvalOf("ssh-delete-restart"), "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'", /^[^·]+$/],
     ];
     for (const [title, approval, label, line, status] of cases) {
-      const row: TodoItem = { id: `ap-${title}`, kind: "todo", title, state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval } };
+      const row: TodoItem = { id: `ap-${title}`, kind: "todo", title, state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, accepts: { options: ["approve", "reject"], reason: null }, reopen: { allowed: false, reason: "not_reopenable" }, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval } };
       const src = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
       src.scene.rows.push(row);
       vi.spyOn(src, "agentTalkHistory").mockResolvedValue({ kind: "data", data: { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: row.id } }] }, at: 1 });
@@ -432,11 +440,11 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       // Answered, it leaves the dock above the composer and is drawn folded where it was asked.
       const folded = await waitFor(() => { const each = within(v.getByTestId("agent-talk")).getByTestId("item-card"); expect(each.classList.contains("is-folded")).toBe(true); return each; });
       expect(folded.getAttribute("aria-label")).toBe(`${approval.words.text} · 승인`);
-      await waitFor(() => expect(answer).toHaveBeenCalledWith(row.id, { option: "approve" }), { timeout: 10_000 });
+      await waitFor(() => expect(answer).toHaveBeenCalledWith(row.id, { option: "approve", revision: approval.revision }), { timeout: 10_000 });
       v.unmount();
     }
 
-    const secRow: TodoItem = { id: "ap-val", kind: "todo", title: "secret_delete", state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval: { ...DEL, data: { ...DEL.data, value: "pw-7Hq2-never-drawn", password: "pw-7Hq2-never-drawn" } } } };
+    const secRow: TodoItem = { id: "ap-val", kind: "todo", title: "secret_delete", state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, accepts: { options: ["approve", "reject"], reason: null }, reopen: { allowed: false, reason: "not_reopenable" }, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval: { ...DEL, data: { ...DEL.data, value: "pw-7Hq2-never-drawn", password: "pw-7Hq2-never-drawn" } } } };
     const srcV = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     srcV.scene.rows.push(secRow);
     vi.spyOn(srcV, "agentTalkHistory").mockResolvedValue({ kind: "data", data: { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: secRow.id } }] }, at: 1 });

@@ -1,15 +1,17 @@
 import { useLayoutEffect, useState } from "preact/hooks";
 import type { OAuth, Source } from "../../../client/src/data/source";
+import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
 import { W } from "../../../client/src/words";
 import "./oauth.css";
 
 type Stage = { kind: "ready" | "cancelled" } | { kind: "pending"; flow: OAuth["OAuthStarted"] } | { kind: "cancelUnconfirmed"; flowId: string } | { kind: "connected"; id: string };
-type Props = { source: Pick<Source, "oauthStatus" | "startOAuth" | "cancelOAuth" | "completeOAuth" | "revokeOAuth">; agents: readonly { id: string; name: string }[] };
+type Props = { source: Pick<Source, "oauthStatus" | "startOAuth" | "cancelOAuth" | "completeOAuth" | "revokeOAuth">; agents: readonly { id: string; name: string }[]; locked?: boolean };
 
-export function OAuthForm({ source, agents }: Props) {
+export function OAuthForm({ source, agents, locked = false }: Props) {
   const [stage, setStage] = useState<Stage>({ kind: "ready" });
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [agent, setAgent] = useState(""), [route, setRoute] = useState(""), [account, setAccount] = useState("");
+  const [refused, setRefused] = useState("");
   const current = agent || agents[0]?.id || "";
   const pending = stage.kind === "pending" ? stage.flow : null;
   const ready = stage.kind === "ready" || stage.kind === "cancelled";
@@ -53,9 +55,15 @@ export function OAuthForm({ source, agents }: Props) {
   };
   const start = async () => {
     if (pending && !await cancel()) return;
-    const redirect_mode = !pending ? "loopback_ip" : pending.redirect_mode === "loopback_ip" ? "loopback_localhost" : "deep_link";
-    const result = await source.startOAuth({ agent: current, route: route.trim(), account: account.trim() || "default", redirect_mode });
-    if (!result.ok) return setError(result.detail || W.writeFailed);
+    // The core picks the first address: its callback page when it can offer one. Each next try needs a paste.
+    // A provider that refused the callback page for this account is asked with a loopback address the next time.
+    const input = { agent: current, route: route.trim(), account: account.trim() || "default" }, key = JSON.stringify(input);
+    const redirect_mode = !pending ? refused === key ? "loopback_ip" : undefined : pending.redirect_mode === "server" ? "loopback_ip" : pending.redirect_mode === "loopback_ip" ? "loopback_localhost" : "deep_link";
+    const result = await source.startOAuth({ ...input, redirect_mode });
+    if (!result.ok) {
+      if (!redirect_mode && result.code === "registration_refused") setRefused(key);
+      return setError(result.detail || W.writeFailed);
+    }
     const url = new URL(result.data.authorize_url);
     if (url.protocol !== "https:" || !result.data.state || url.searchParams.get("state") !== result.data.state) return setError(W.badCallback);
     setStage({ kind: "pending", flow: result.data });
@@ -82,9 +90,9 @@ export function OAuthForm({ source, agents }: Props) {
     const field = event.currentTarget.elements.namedItem("callback");
     if (field instanceof HTMLInputElement) { const text = field.value.trim(); field.value = ""; void run(() => finish(text)); }
   }}>
-    <fieldset disabled={busy || !ready}>
+    <fieldset disabled={locked || busy || !ready}>
       <label>{W.agents}<select value={current} onChange={e => setAgent(e.currentTarget.value)}>{agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
-      <label>{W.mcpRoute}<input required value={route} onInput={e => setRoute(e.currentTarget.value)} /></label>
+      <label>{W.mcpRoute}<input required placeholder={S.example.server} value={route} onInput={e => setRoute(e.currentTarget.value)} /></label>
       <label>{W.mcpAccount}<input placeholder={W.mcpDefault} value={account} onInput={e => setAccount(e.currentTarget.value)} /></label>
     </fieldset>
     {stage.kind === "cancelled" && <span role="status">{W.loginCancelled}</span>}
@@ -92,7 +100,7 @@ export function OAuthForm({ source, agents }: Props) {
       <span role="alert">{W.cancelUnconfirmed}</span>
       <button type="button" class="text-button" disabled={busy} onClick={() => void run(async () => { await cancel(); })}>{W.retryCancel}</button>
     </>}
-    {ready && <button class="settings-save" disabled={busy || !route.trim() || !current}>{W.signIn}</button>}
+    {ready && <button class="settings-save" disabled={locked || busy || !route.trim() || !current}>{W.signIn}</button>}
     {pending && <>
       <a class="text-button" href={pending.authorize_url} target="_blank" rel="noopener noreferrer">{W.openLogin}</a>
       <label>{W.callback}<input name="callback" type="password" autoComplete="off" placeholder={pending.redirect_uri} /></label>

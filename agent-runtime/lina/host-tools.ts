@@ -9,11 +9,13 @@ import { isEnoent, prompt } from "@lina-agent-runtime/utils";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
 import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
-import { resolveLocalRoot } from "../packages/coding-agent/src/internal-urls/local-root";
+import { resolveLocalUrlToPath } from "../packages/coding-agent/src/internal-urls/local-protocol";
+import { type LocalProtocolOptions, resolveLocalRoot } from "../packages/coding-agent/src/internal-urls/local-root";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import type { ArtifactManagerApi, KeepText } from "../packages/coding-agent/src/session/artifacts";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
+import { approvalCacheKeyForPath } from "../packages/coding-agent/src/tools/approval-cache";
 import { isReadableUrlPath, type ReadToolDetails } from "../packages/coding-agent/src/tools/details/read";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { readDetailsLinkPath } from "../packages/coding-agent/src/tools/read";
@@ -23,6 +25,7 @@ import {
 	OBSERVED_BY,
 	touchesArtifactsDir,
 } from "../packages/coding-agent/src/tools/earlier-calls";
+import { holdJudged, releaseJudged } from "../packages/coding-agent/src/tools/judged-targets";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
 import { type Discovery, isToolSearch, kDiscovery } from "./tool-search";
@@ -118,10 +121,17 @@ export function createHostTools(
 const LOCAL = "local://";
 
 /** The file a `local://` target names, which the core's read rules can judge; any other target, or one that leaves the root, as given. */
-function localFile(root: string, target: string): string {
+function localFile(options: LocalProtocolOptions, target: string): string {
 	if (!target.startsWith(LOCAL)) return target;
-	const file = path.resolve(root, target.slice(LOCAL.length));
-	return file.startsWith(root + path.sep) ? file : target;
+	try {
+		const file = resolveLocalUrlToPath(target, options);
+		return file === resolveLocalRoot(options) ? target : approvalCacheKeyForPath(file);
+	} catch {
+		// A name the handler refuses: `read` also sends its whole list as one name, whose parts it names besides.
+		const root = resolveLocalRoot(options);
+		const file = path.resolve(root, target.slice(LOCAL.length));
+		return file.startsWith(root + path.sep) ? approvalCacheKeyForPath(file) : target;
+	}
 }
 
 export function createAskExtension(
@@ -153,6 +163,7 @@ export function createAskExtension(
 			const k = key(ctx.agent.id, event.toolCallId),
 				args = unasked.get(k);
 			hooked.delete(k);
+			releaseJudged(ctx.agent.id, event.toolCallId);
 			if (!unasked.delete(k)) return;
 			// A subagent's next request waits for the core to count this call (lina#844).
 			const subagent = ctx.agent.kind === "sub" && { subagent: true as const, id: gate.told(ctx.agent.id) };
@@ -167,10 +178,13 @@ export function createAskExtension(
 			const tool = session && isAgentViewSession(session) ? session.getToolByName(event.toolName) : undefined;
 			if (!tool) throw new Error(`no tool ${event.toolName} in the session of ${ctx.agent.id}`);
 			const input = event.input as unknown as Record<string, unknown>;
-			const root = resolveLocalRoot(ctx.sessionManager);
-			const targets = (tool.approvalCacheTargets?.(input) ?? [])
-				.filter(t => t.length > 0)
-				.map(t => (tool.name === "read" ? localFile(root, t) : t));
+			const targets = [
+				...holdJudged(ctx.agent.id, event.toolCallId, () =>
+					(tool.approvalCacheTargets?.(input) ?? [])
+						.filter(t => t.length > 0)
+						.map(t => (tool.name === "read" ? localFile(ctx.sessionManager, t) : t)),
+				),
+			];
 			// Public URL reads report no approvalCacheTargets locally, so forward the URL for core policy.
 			if (
 				targets.length === 0 &&

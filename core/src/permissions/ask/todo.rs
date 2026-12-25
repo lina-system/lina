@@ -31,6 +31,36 @@ pub enum Key {
     },
 }
 
+/// Whose answer a card takes. The serve gate says which devices that admits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerGate {
+    Anyone,
+    Approval,
+    Connection,
+    Spending,
+    /// Whether a stopped goal goes on.
+    Resume,
+    /// A question that names an act. It gates only its reopening: every device answers it.
+    Act,
+}
+
+impl AnswerGate {
+    /// `is_approval` is the store's own rule for what only an approval's options end; `approval` is what the card holds.
+    pub fn of(spending: bool, resume: bool, is_approval: bool, approval: Option<&Value>) -> Self {
+        if spending {
+            Self::Spending
+        } else if resume {
+            Self::Resume
+        } else if approval.is_some_and(|a| a["code"] == "mcp_connect") {
+            Self::Connection
+        } else if is_approval {
+            Self::Approval
+        } else {
+            Self::Anyone
+        }
+    }
+}
+
 pub struct Todo {
     what: String,
     why: String,
@@ -153,6 +183,21 @@ pub fn approval_binding(
         revision,
         decision_id,
     })
+}
+
+/// Whether a to-do asks for an approval, which only its own approve or reject ends.
+pub(crate) fn is_approval(approval: Option<&Value>, once_key: Option<&str>) -> bool {
+    approval.is_some()
+        || once_key.is_some_and(|key| {
+            key.starts_with("outward:")
+                || matches!(
+                    Key::parse(key),
+                    Some(Key::Question {
+                        kind: Kind::Approval,
+                        ..
+                    })
+                )
+        })
 }
 
 pub fn prefix(conversation: Uuid) -> String {

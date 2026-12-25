@@ -3,11 +3,14 @@
 .version-row { display: flex; align-items: center; gap: 6px; min-height: 34px; overflow-x: auto; scrollbar-width: none; }
 .version-step { flex: none; color: var(--label-2); }
 .version-line { margin: 6px 0 10px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-variant-numeric: tabular-nums; }
+.version-open { display: inline-flex; align-items: center; min-height: 34px; color: var(--accent); }
+.stack .version-open { min-height: var(--touch-min); }
+.version-note { margin: 0; overflow-wrap: anywhere; }
 /* The file's actions and the version buttons: outlined, the main action filled; 34 px with a pointer, the touch size on a phone. */
 .file-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 12px; }
 .file-actions > :is(button, a, label), .version-row > button { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 34px; padding: 6px 10px; border: var(--line) solid var(--field-line); border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); white-space: nowrap; }
 .file-actions > :is(button, a, label):hover, .version-row > button:hover:enabled { background: var(--hover); }
-.file-actions > .is-main:enabled { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
+.file-actions > .is-main:is(:enabled, a) { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
 .desk-file .file-actions > .desk-download { min-height: var(--touch-min); padding: 0 18px; border-radius: var(--r-block); border: 0; background: var(--bg-2); }
 .version-row > button[aria-pressed="true"] { border-color: transparent; background: var(--flat-select); color: var(--flat-ink); }
 .file-actions > button:disabled, .version-row > button:disabled:not([aria-pressed="true"]) { color: var(--label-2); }
@@ -16,7 +19,18 @@
 .version-upload input { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; opacity: 0; }
 .version-upload:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .desk-versions label:not(.version-upload) { display: block; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-.desk-versions textarea { display: block; width: 100%; resize: vertical; margin-top: 6px; padding: 12px; border: var(--line) solid var(--separator); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); font: inherit; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+.version-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 6px 12px; }
+.version-draft > span { color: var(--label-2); font-family: var(--font-mono); font-size: var(--t-meta); line-height: var(--lh-meta); }
+/* The field and its numbered copy lie in one cell with the same text box, so the box scrolls both and the lines stay level. */
+.version-field { position: relative; grid-column: 1 / -1; display: grid; min-height: 136px; max-height: 60vh; overflow: hidden auto; border: var(--line) solid var(--field-line); border-radius: var(--r-box); background: var(--bg); }
+.version-field > * { grid-area: 1 / 1; box-sizing: border-box; min-width: 0; width: 100%; margin: 0; padding: 12px 14px 12px 54px; font-family: var(--font-mono); font-size: var(--t-body); line-height: 28px; letter-spacing: normal; font-weight: var(--w-regular); tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.version-field > textarea { position: relative; display: block; height: 100%; overflow: hidden; resize: none; border: 0; outline: none; box-shadow: none; background: none; color: var(--label); }
+.version-field:has(> textarea:focus-visible) { outline: var(--ring-width) solid var(--ring); outline-offset: -1px; }
+/* A phone keeps the body size: a smaller field makes its browser zoom in. */
+.is-framed .version-field > * { font-size: var(--t-sub); }
+.version-field > ol { counter-reset: line; list-style: none; background: linear-gradient(var(--separator), var(--separator)) 40px 0 / var(--line) 100% no-repeat, linear-gradient(var(--bg-2), var(--bg-2)) left / 40px 100% no-repeat; }
+.version-field li { min-height: 28px; color: transparent; counter-increment: line; }
+.version-field li::before { content: counter(line); position: absolute; left: 0; width: 40px; color: var(--label-2); font-size: var(--t-meta); text-align: center; }
 /* A compare, line by line: what the newer version added on a tint, what it removed struck through. */
 .version-diff { list-style: none; margin: 0 0 12px; padding: 0; border-block: var(--line) solid var(--separator); color: var(--label); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .version-diff > li { display: grid; grid-template-columns: 22px minmax(0, 1fr); padding: 3px 4px; white-space: pre-wrap; }
@@ -25,7 +39,79 @@
 .version-diff > :is([data-sign="-"], [data-sign="gap"]) { color: var(--label-2); }
 .version-diff > [data-sign="-"] > span { text-decoration: line-through; }
 .desk-versions [role="alert"] { margin-block: 8px; }
-.version-conflict { padding: 8px 0 8px 12px; border-left: 2px solid var(--accent); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+.version-conflict { padding: 12px; border-radius: var(--r-box); background: var(--soft); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .version-conflict > strong { display: block; margin-bottom: 4px; }
 .version-conflict > p { margin: 4px 0; }
 .version-conflict .desk-text { max-height: 32vh; overflow: auto; margin: 6px 0; padding: 10px; border-radius: var(--r-block); background: var(--bg-2); }
+
+/* In a window's own pane the versions are one segmented control, with the line about the one shown beside it. */
+.is-framed .desk-versions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--inset); margin: 0; }
+.is-framed .version-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.is-framed .version-row { gap: 0; min-height: 0; max-width: 100%; padding: 2px; border-radius: var(--r-block); background: var(--tab-track); }
+.is-framed .version-row:empty { display: none; }
+.is-framed .version-step { width: 1px; height: 14px; overflow: hidden; background: var(--separator); color: transparent; }
+.is-framed :is([aria-pressed="true"] + .version-step, .version-step:has(+ [aria-pressed="true"])) { background: none; }
+.is-framed .version-row > button { min-width: 38px; min-height: 28px; padding: 0 12px; border: 0; border-radius: var(--r-ctl); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
+.is-framed .version-row > button[aria-pressed="true"] { background: var(--tab-current); color: var(--label); font-weight: var(--w-strong); box-shadow: var(--shadow-raise); }
+.version-row > button:focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
+.is-framed :is(.version-line, .file-actions, .version-diff) { margin: 0; }
+.is-framed .version-line { font-size: var(--t-sub); line-height: var(--lh-sub); }
+.version-line > b { font-weight: inherit; }
+.is-framed .version-line > b { color: var(--label); font-weight: var(--w-strong); font-size: var(--t-label); }
+.version-line > .icon { display: inline-block; width: 16px; height: 16px; margin-right: 8px; vertical-align: -3px; }
+.is-framed .version-gap { color: transparent; }
+.version-editing { padding: 3px 8px; border-radius: var(--r-row); background: var(--info-soft); color: var(--info-text); font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-strong); }
+.version-counts { flex: none; display: flex; gap: 8px; font-variant-numeric: tabular-nums; }
+.version-counts > b { color: var(--flat-ink); font-weight: var(--w-strong); }
+.version-counts > [data-sign="-"] { color: var(--red-text); }
+/* The compare's actions stand under it: the two that change the page first, the two downloads at the far end. */
+.is-framed .file-actions[data-compare] { max-width: 920px; }
+.is-framed .file-actions[data-compare] > :nth-child(n + 3) { border-color: transparent; background: none; box-shadow: none; color: var(--accent); }
+.is-framed .file-actions[data-compare] > :nth-child(3) { margin-left: auto; }
+.is-framed .file-actions[data-compare] > :nth-child(n + 3) > .icon { color: var(--label); }
+.desk-versions:has(.version-sides) ~ .version-history { max-width: 920px; }
+.version-sides > header { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 var(--inset); border-bottom: var(--line) solid var(--separator); background: var(--bg-2); }
+.version-sides > header > .icon { flex: none; width: 16px; height: 16px; color: var(--label-2); }
+.version-sides > header > .one-line { flex: 1; font-family: var(--font-mono); }
+.version-sides { max-width: 920px; overflow: hidden; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--raised); box-shadow: var(--card-shadow); }
+.version-sides table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.version-sides col.is-number { width: 40px; }
+.version-sides th { padding: 6px var(--inset); border-bottom: var(--line) solid var(--separator); color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); text-align: left; }
+.version-sides td { padding: 2px 12px 2px 0; font-family: var(--font-mono); vertical-align: top; white-space: pre-wrap; }
+.version-sides tbody::before, .version-sides tbody::after { content: ""; display: block; height: 6px; }
+.version-sides td.is-number { padding-right: 8px; color: var(--label-2); font-size: var(--t-meta); text-align: right; white-space: nowrap; }
+.version-sides :is(th + th, td:nth-child(3)) { border-left: var(--line) solid var(--separator); }
+.version-sides td > b { display: inline-block; width: 16px; }
+.version-sides td[data-sign="-"] { background: color-mix(in srgb, var(--red) 10%, transparent); }
+.version-sides td[data-sign="-"]:not(.is-number) { color: var(--red-text); }
+.version-sides td[data-sign="+"] { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.version-sides td[data-sign="+"]:not(.is-number) { color: var(--accent); }
+.version-sides [data-sign="none"] { background: var(--bg-2); }
+.is-framed .version-editor { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--inset) 24px; }
+.is-framed .version-editor > .version-conflict { flex-basis: 100%; margin: 0; }
+.is-framed .version-editor > .version-draft { flex: 0 1 520px; min-width: min(100%, 360px); }
+/* Beside the field the buttons start level with it; under it they need no more than the gap. */
+@media (min-width: 1144px) { .is-framed .version-editor > .version-draft + .file-actions { padding-top: 24px; } }
+.desk-versions .version-draft > label { color: var(--label); font-weight: var(--w-strong); }
+.desk-file-body > .version-history { margin-top: 8px; }
+.version-history > .desk-body-head { margin-bottom: 8px; }
+.version-history ol { margin: 0; padding: 0; list-style: none; }
+.version-history li { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 6px 12px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.version-history li + li { border-top: var(--line) solid var(--separator); }
+.version-history li[data-current] { border-radius: var(--r-block); background: color-mix(in srgb, var(--accent-fill) 6%, transparent); }
+.version-history li[data-current] + li { border-top-color: transparent; }
+.version-history li > b { flex: none; min-width: 44px; padding: 5px 8px; border-radius: var(--r-ctl); background: var(--fill); color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); text-align: center; }
+.version-history li[data-current] > b { background: var(--accent-fill); color: var(--on-accent); }
+.version-history li > div { flex: 1; min-width: 0; }
+.version-history li strong { display: block; overflow-wrap: anywhere; font-size: var(--t-label); line-height: var(--lh-label); }
+.version-history li > div > span { display: flex; flex-wrap: wrap; align-items: center; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); white-space: pre; }
+.version-history .mark { width: 20px; height: 20px; }
+.version-end { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 4px; min-width: 64px; color: var(--flat-ink); font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-strong); white-space: nowrap; }
+button.version-end { min-height: 28px; min-width: 80px; padding: 0 8px; margin: 0 -8px; border-radius: var(--r-ctl); color: var(--label-2); }
+button.version-end:hover:enabled { background: var(--hover); color: var(--label); }
+button.version-end:disabled { opacity: 0.5; }
+.version-end > .icon { width: 14px; height: 14px; }
+/* Two versions without lines to compare, side by side where the pane has room. */
+.version-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--gap); }
+.version-pair > div { min-width: 0; }
+.version-side { margin: 0 0 8px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }

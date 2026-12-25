@@ -234,6 +234,7 @@ async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edi
     eq! { first.status, 200 };
     eq! { first.body["writable"], true };
     eq! { first.body["uses"]["goal"], Value::Null };
+    eq! { first.body["uses"]["judge"], Value::Null };
     eq! { first.body["uses"]["subagent"], json!({}) };
     ok! { first.body["uses"]["embedding"]["model"].is_string() };
     let choice = json!({"goal": {"model": "model-b", "reasoning_effort": "high"}});
@@ -320,7 +321,15 @@ async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edi
     eq! { removed.status, 200 };
     eq! { read().await.body["uses"]["subagent"], json!({"L": sizes["L"]}) };
     let clear = json!({"subagent": {"L": null}});
-    eq! { patch(removed.etag.as_deref(), app.from, clear).await.status, 200 };
+    let cleared = patch(removed.etag.as_deref(), app.from, clear).await;
+    eq! { cleared.status, 200 };
+    let judge = json!({"judge": choice["goal"]});
+    let judged = patch(cleared.etag.as_deref(), app.from, judge.clone()).await;
+    eq! { judged.status, 200 };
+    eq! { read().await.body["uses"]["judge"], judge["judge"] };
+    eq! { read().await.body["uses"]["goal"], choice["goal"] };
+    let off = patch(judged.etag.as_deref(), app.from, json!({"judge": null})).await;
+    eq! { off.status, 200 };
     eq! { read().await.body["uses"], saved.body["uses"] };
     eq! { app.read().await.body["settings"]["model_uses"], choice };
 }
@@ -529,7 +538,7 @@ async fn the_settings_read_names_the_lina_agent_and_the_person() {
     eq! { (&still.body["lina_agent"], still.body.get("front_agent")), (&json!("beta"), None) };
 }
 
-fn conforms_world(op: &str, status: u16, body: &Value) {
+pub(crate) fn conforms_world(op: &str, status: u16, body: &Value) {
     static C: OnceLock<Value> = OnceLock::new();
     let c = C.get_or_init(|| {
         schema(

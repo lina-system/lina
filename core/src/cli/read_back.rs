@@ -186,6 +186,7 @@ async fn opened(
     };
     let open = Open {
         system_prompt: String::new(),
+        subagent_prompt: None,
         tools: Vec::new(),
         models: vec![model],
         model: MODEL.into(),
@@ -207,6 +208,7 @@ async fn opened(
         request_ids: false,
         async_jobs: false,
         code_kernel: None,
+        takes_over: false,
     };
     let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
     handle.say("read-back", When::Now, None);

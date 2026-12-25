@@ -530,6 +530,8 @@ async fn two_wakes_for_one_queue_entry_start_only_one_engine() {
             stall: lina_core::goals::STALL,
             store: store.clone(),
             preview_life: WAIT,
+            public_url: None,
+            screen_summaries: None,
             ticket_life: WAIT,
             engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
             tool_limit: WAIT,
@@ -764,7 +766,7 @@ async fn custom_check_script_output_is_never_passed_to_the_person_when_the_model
 }
 
 #[tokio::test]
-async fn builtin_check_reports_once_across_restart_and_respects_off_and_dnd() {
+async fn builtin_check_reports_once_across_restart_and_respects_off() {
     let (db, owner, engine, model) = fixture("check_builtin_restart").await;
     db.lina_core(&[
         "routine",

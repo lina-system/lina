@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,7 +21,7 @@ pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwr
 pub struct Access {
     pub expected_build: Option<String>,
     pub ports: Vec<u16>,
-    pub readable: Vec<std::path::PathBuf>,
+    pub readable: Vec<PathBuf>,
 }
 
 pub enum Start<'a> {
@@ -34,6 +34,19 @@ pub struct Worker {
     pub handle: Handle,
     reports: UnboundedReceiver<Report>,
     pub journal: Journal,
+}
+
+/// Where the task folder `task` really is. What holds it belongs to the node and may be a link the operator made. The
+/// folder itself and all below it can be changed by a run, so a link there is not followed: a path built on this one is
+/// no canonical path then, and is refused as a folder to write.
+pub fn placed(task: &Path) -> io::Result<PathBuf> {
+    let (Some(tasks), Some(name)) = (task.parent(), task.file_name()) else {
+        return Err(io::Error::other(format!(
+            "{} is no task folder",
+            task.display()
+        )));
+    };
+    Ok(fs::canonicalize(tasks)?.join(name))
 }
 
 impl Worker {
@@ -70,6 +83,7 @@ impl Worker {
         access: Access,
     ) -> io::Result<Self> {
         let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
+        let root = &placed(root)?;
         let dir = root.join(run.to_string());
         if matches!(start, Start::First(_)) {
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
@@ -133,6 +147,7 @@ impl Worker {
             .cloned()
             .collect();
         let mut journal = Journal::open(root, run, matches!(start, Start::First(_)), hidden)?;
+        journal.request_ids = open.request_ids;
         let lines = match start {
             Start::First(_) => Vec::new(),
             Start::Resume => journal.replay()?,
@@ -215,6 +230,8 @@ enum Change {
 pub struct Journal {
     file: File,
     state: Records,
+    /// The engine was opened with `request_ids`.
+    request_ids: bool,
 }
 
 struct Records {
@@ -281,6 +298,7 @@ impl Journal {
         let journal = Self {
             file,
             state: Records::new(hidden),
+            request_ids: false,
         };
         if !create {
             truncate_partial_record(&journal.file)?;
@@ -347,6 +365,17 @@ impl Records {
 impl Journal {
     fn keep(&mut self, event: &Event) -> io::Result<()> {
         let change = match event {
+            // An engine stopped before the first event of an answer reports that request without its id. The core holds
+            // the request under the id it was sent with and writes its row itself; a new id would add a second one.
+            Event::Usage(usage)
+                if self.request_ids
+                    && usage.request.is_none()
+                    && !usage.measured
+                    && usage.cost.is_none()
+                    && !usage.failed =>
+            {
+                return Ok(());
+            }
             Event::Usage(usage) => Change::Usage(Box::new(Request {
                 request_id: usage
                     .request
@@ -477,6 +506,52 @@ mod tests {
         assert!(second != sent && !second.is_nil());
         drop(kept);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_an_empty_usage_frame_without_the_id_its_engine_should_name_is_left_out() {
+        let empty = serde_json::json!({"type": "usage", "model": "m", "input": 0, "output": 0,
+            "cache_read": 0, "cache_write": 0, "started_at": 1, "duration_ms": 0, "failed": false});
+        for (request_ids, more, kept) in [
+            (true, serde_json::json!({}), false),
+            (false, serde_json::json!({}), true),
+            (true, serde_json::json!({"request": Uuid::new_v4()}), true),
+            (
+                true,
+                serde_json::json!({"measured": true, "provided": ["input"], "input": 5}),
+                true,
+            ),
+            (true, serde_json::json!({"cost": 0.25}), true),
+            (
+                true,
+                serde_json::json!({"failed": true, "failure": "quota"}),
+                true,
+            ),
+        ] {
+            let root = std::env::temp_dir().join(format!("lina-journal-empty-{}", Uuid::new_v4()));
+            let run = Uuid::new_v4();
+            fs::create_dir_all(root.join(run.to_string())).unwrap();
+            let mut journal = Journal::open(&root, run, true, Vec::new()).unwrap();
+            journal.request_ids = request_ids;
+            let mut line = empty.clone();
+            line.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let usage = match super::super::frame::decode(line.to_string().as_bytes()) {
+                Ok(super::super::frame::FromEngine::Usage(usage)) => usage,
+                _ => panic!("a usage frame: {line}"),
+            };
+            journal.keep(&Event::Usage(usage)).unwrap();
+            drop(journal);
+            let read = Journal::recover_usage(&root, run).unwrap();
+            assert_eq!(
+                read.pending().is_some(),
+                kept,
+                "request_ids={request_ids} {line}"
+            );
+            drop(read);
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]

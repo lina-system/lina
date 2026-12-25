@@ -60,6 +60,7 @@ impl Drop for Task {
 fn open(write: Option<&Path>) -> Open {
     Open {
         system_prompt: String::new(),
+        subagent_prompt: None,
         tools: vec![],
         models: vec![],
         model: "scripted".into(),
@@ -80,6 +81,7 @@ fn open(write: Option<&Path>) -> Open {
         request_ids: false,
         async_jobs: false,
         code_kernel: None,
+        takes_over: false,
         write: write.map(|p| p.to_str().unwrap().to_owned()),
     }
 }

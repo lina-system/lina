@@ -10,6 +10,9 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::ending::Ended;
+use super::proxy::now_epoch_secs;
+
 /// Opaque, unique grant identifier assigned by core.
 pub type GrantId = Uuid;
 
@@ -56,13 +59,39 @@ pub struct GrantRecord {
     pub upstream_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_endpoint: Option<String>,
+    /// Where the provider takes a revocation; None when it offered no address the core may ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+    /// The flow that signed this account in. A refresh keeps it and a new sign-in replaces it, unlike `generation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<Uuid>,
     pub generation: u64,
     pub tokens: TokenPair,
     pub active: bool,
+    /// Set while the account's last sign-in is ended and no new one replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
+}
+
+impl GrantRecord {
+    /// Whether both sign-ins were made as the same client of the same provider. A provider that takes back one of the
+    /// two can end the other with it.
+    pub(crate) fn same_client(&self, other: &Self) -> bool {
+        self.client_id.is_some()
+            && self.token_endpoint.is_some()
+            && (&self.client_id, &self.token_endpoint) == (&other.client_id, &other.token_endpoint)
+    }
+}
+
+/// A grant that was signed out, with its generation since then. A later sign-in has a higher one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedOut {
+    pub grant: GrantId,
+    pub generation: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -87,6 +116,11 @@ pub struct GrantStore {
     write_hook: Mutex<Option<WriteHook>>,
 }
 
+/// Whether the owner switched this entry of `mcp.json` off: no turn gets it and no one signs in to it.
+pub(crate) fn switched_off(entry: &serde_json::Value) -> bool {
+    entry["disabled"] == true || entry["enabled"] == false
+}
+
 pub(crate) enum Source {
     File,
     Chat(Uuid, serde_json::Value),
@@ -109,8 +143,17 @@ impl GrantStore {
         for entry in self.read_index_locked()?.entries {
             let key = entry.key;
             let Some(id) = key.registration else { continue };
-            let Some(record) = self.get_by_id(entry.grant_id)? else {
-                continue;
+            let record = match self.get_by_id(entry.grant_id) {
+                Ok(Some(record)) => record,
+                Ok(None) => continue,
+                // It grants nothing while it cannot be read, so it must not keep the core from starting.
+                Err(error) => {
+                    eprintln!(
+                        "lina-core: mcp server '{}' of agent '{}' is broken: its saved sign-in cannot be read: {error}",
+                        key.route, key.agent
+                    );
+                    continue;
+                }
             };
             if !record.active || record.key != key {
                 continue;
@@ -144,7 +187,7 @@ impl GrantStore {
         self.manual(&key.route)
     }
 
-    pub(super) fn manual_file(&self) -> io::Result<serde_json::Value> {
+    pub(crate) fn manual_file(&self) -> io::Result<serde_json::Value> {
         let path = self
             .grants_dir
             .parent()
@@ -164,11 +207,8 @@ impl GrantStore {
     pub(super) fn manual(&self, route: &str) -> Option<serde_json::Value> {
         let file = self.manual_file().ok()?;
         let item = file.get("mcpServers")?.get(route)?;
-        (item["auth"] == "oauth"
-            && item["disabled"] != true
-            && item["enabled"] != false
-            && item.get("command").is_none())
-        .then(|| item.clone())
+        (item["auth"] == "oauth" && !switched_off(item) && item.get("command").is_none())
+            .then(|| item.clone())
     }
     pub(super) async fn active_config(&self, record: &GrantRecord) -> Option<serde_json::Value> {
         self.config(&record.key).await.filter(|c| {
@@ -216,12 +256,31 @@ impl GrantStore {
             .map(|e| e.grant_id))
     }
 
+    /// The IDs of all grants with such a key, also of an account whose first sign-in has not ended.
+    pub(crate) fn members(
+        &self,
+        such: impl Fn(&GrantKey) -> bool,
+    ) -> io::Result<BTreeMap<GrantId, GrantKey>> {
+        let _guard = self.index_lock.lock().expect("index lock");
+        let index = self.read_index_locked()?;
+        Ok(index
+            .entries
+            .into_iter()
+            .filter(|entry| such(&entry.key))
+            .map(|entry| (entry.grant_id, entry.key))
+            .collect())
+    }
+
     pub fn get_by_id(&self, grant_id: GrantId) -> io::Result<Option<GrantRecord>> {
         let path = self.grant_path(grant_id);
         match fs::read_to_string(&path) {
+            // Serde error messages can quote tokens, so report only the line number.
             Ok(text) => serde_json::from_str::<GrantRecord>(&text)
                 .map(Some)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+                .map_err(|e| {
+                    let message = format!("not valid at line {}", e.line());
+                    io::Error::new(io::ErrorKind::InvalidData, message)
+                }),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err),
         }
@@ -294,28 +353,182 @@ impl GrantStore {
             }
         }
 
-        let payload = serde_json::to_vec_pretty(record)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.atomic_write_0600(&self.grant_path(record.grant_id), &payload)
+        self.write(record)
     }
 
-    /// Marks a grant inactive on disk so it cannot be reused after restart.
+    /// Proves that a grant as large as `record` can be stored now, and leaves the stored one alone. The trial file holds
+    /// only spaces, so one that a crash leaves behind is neither a grant nor a credential.
+    pub(super) fn check_writable(&self, record: &GrantRecord) -> io::Result<()> {
+        let trial = vec![b' '; serde_json::to_vec_pretty(record)?.len()];
+        fs::remove_file(self.write_sibling(&self.grant_path(record.grant_id), &trial, true)?)
+    }
+
+    /// The stored grant, or an empty inactive one for an account whose first sign-in has not ended.
+    pub(super) fn known(&self, grant_id: GrantId) -> io::Result<Option<GrantRecord>> {
+        if let Some(record) = self.get_by_id(grant_id)? {
+            return Ok(Some(record));
+        }
+        let _guard = self.index_lock.lock().expect("index lock");
+        let index = self.read_index_locked()?;
+        let entry = index.entries.into_iter().find(|e| e.grant_id == grant_id);
+        Ok(entry.map(|entry| GrantRecord {
+            grant_id,
+            key: entry.key,
+            upstream_url: String::new(),
+            token_endpoint: None,
+            revocation_endpoint: None,
+            client_id: None,
+            client_secret: None,
+            sign_in: None,
+            generation: 0,
+            tokens: TokenPair {
+                access_token: String::new(),
+                refresh_token: None,
+                expires_at: None,
+            },
+            active: false,
+            ended: None,
+        }))
+    }
+
+    /// Marks a grant inactive on disk so it cannot be reused after restart. An account that is not signed in yet gets
+    /// an inactive grant too, so a first sign-in that ends later finds that it was signed out.
     pub fn revoke(&self, grant_id: GrantId) -> io::Result<bool> {
-        let Some(mut record) = self.get_by_id(grant_id)? else {
-            return Ok(false);
+        Ok(self.end(grant_id, Uuid::new_v4())?.is_some())
+    }
+
+    /// [`Self::revoke`] as part of the ending `id`. Returns the grant as it is stored then. One that was not active
+    /// keeps the ending it has.
+    pub(super) fn end(&self, grant_id: GrantId, id: Uuid) -> io::Result<Option<GrantRecord>> {
+        let Some(record) = self.known(grant_id)? else {
+            return Ok(None);
         };
+        self.empty(record, id, 0).map(Some)
+    }
+
+    /// Every grant that is signed out, and which files could not be read: a damaged one hides no other.
+    pub(crate) fn signed_out(&self) -> (Vec<SignedOut>, Vec<String>) {
+        let (mut found, mut unread) = (Vec::new(), Vec::new());
+        // Only the kind of an error: its text can quote the file.
+        let mut failed = |path: &Path, e: &io::Error| {
+            unread.push(format!("{}: {}", path.display(), e.kind()));
+        };
+        let entries = match fs::read_dir(&self.grants_dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    failed(&self.grants_dir, &e);
+                }
+                return (found, unread);
+            }
+        };
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(e) => {
+                    failed(&self.grants_dir, &e);
+                    continue;
+                }
+            };
+            let Some(grant) = path
+                .file_name()
+                .and_then(|name| name.to_str()?.strip_suffix(".json")?.parse().ok())
+            else {
+                continue;
+            };
+            match self.get_by_id(grant) {
+                Ok(Some(record)) if !record.active => found.push(SignedOut {
+                    grant,
+                    generation: record.generation,
+                }),
+                Ok(_) => {}
+                Err(e) => failed(&path, &e),
+            }
+        }
+        found.sort_by_key(|one| one.grant);
+        unread.sort();
+        (found, unread)
+    }
+
+    /// Signs these grants out again in files from before that. One that was signed in once more since has a higher
+    /// generation and stays. Answers how many were signed in.
+    pub(crate) fn sign_out_again(&self, ended: &[SignedOut]) -> io::Result<u64> {
+        let mut count = 0;
+        for one in ended {
+            // `known`, as in `revoke`: the account may have been signed out before its first sign-in ended.
+            let record = match self.known(one.grant) {
+                // No server can use a grant it cannot read.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    eprintln!(
+                        "lina-core: a sign-in that was ended is damaged: {}",
+                        one.grant
+                    );
+                    continue;
+                }
+                read => read?,
+            };
+            if let Some(record) = record
+                && record.generation <= one.generation
+                && (record.active || record.generation < one.generation)
+            {
+                count += u64::from(record.active);
+                self.empty(record, Uuid::new_v4(), one.generation)?;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Empties the grant. Its generation is then higher than before and at least `generation`, so the next sign-in is
+    /// above every earlier end of this grant. An active one is ended as part of the ending `id`.
+    fn empty(&self, mut record: GrantRecord, id: Uuid, generation: u64) -> io::Result<GrantRecord> {
+        if record.active {
+            record.ended = Some(Ended {
+                id,
+                at: now_epoch_secs(),
+                access_expires_at: record.tokens.expires_at,
+                revoke: None,
+                check: None,
+            });
+        }
         record.active = false;
         record.client_secret = None;
-        record.generation = record.generation.saturating_add(1);
+        record.generation = record.generation.saturating_add(1).max(generation);
         record.tokens = TokenPair {
             access_token: String::new(),
             refresh_token: None,
             expires_at: None,
         };
-        let payload = serde_json::to_vec_pretty(&record)
+        self.write(&record)?;
+        Ok(record)
+    }
+
+    /// Changes what is kept of the ending `id` of the sign-in `old`. A grant that was signed in again since then stays
+    /// as it is, also when that sign-in has ended as part of the same ending.
+    pub(super) fn amend(
+        &self,
+        id: Uuid,
+        old: &GrantRecord,
+        change: impl FnOnce(&mut Ended),
+    ) -> io::Result<()> {
+        let stored = self.get_by_id(old.grant_id)?;
+        let Some(mut record) = stored.filter(|r| !r.active && r.sign_in == old.sign_in) else {
+            return Ok(());
+        };
+        let Some(ended) = record.ended.as_mut().filter(|ended| ended.id == id) else {
+            return Ok(());
+        };
+        let before = ended.clone();
+        change(ended);
+        if *ended == before {
+            return Ok(());
+        }
+        self.write(&record)
+    }
+
+    fn write(&self, record: &GrantRecord) -> io::Result<()> {
+        let payload = serde_json::to_vec_pretty(record)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.atomic_write_0600(&self.grant_path(grant_id), &payload)?;
-        Ok(true)
+        self.atomic_write_0600(&self.grant_path(record.grant_id), &payload)
     }
 
     fn grant_path(&self, grant_id: GrantId) -> PathBuf {
@@ -356,6 +569,16 @@ impl GrantStore {
         bytes: &[u8],
         run_hook: bool,
     ) -> io::Result<()> {
+        let tmp_path = self.write_sibling(dest, bytes, run_hook)?;
+        let renamed = fs::rename(&tmp_path, dest).and_then(|()| sync_dir(&self.grants_dir));
+        if renamed.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        renamed
+    }
+
+    /// Writes and syncs a private file next to `dest` and returns its path.
+    fn write_sibling(&self, dest: &Path, bytes: &[u8], run_hook: bool) -> io::Result<PathBuf> {
         ensure_private_dir(&self.grants_dir)?;
         let file_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("grant");
         let tmp_path = self
@@ -380,16 +603,13 @@ impl GrantStore {
             {
                 hook(&tmp_path)?;
             }
-
-            fs::rename(&tmp_path, dest)?;
-            sync_dir(&self.grants_dir)?;
             Ok(())
         })();
 
         if write_result.is_err() {
             let _ = fs::remove_file(&tmp_path);
         }
-        write_result
+        write_result.map(|()| tmp_path)
     }
 }
 
@@ -430,8 +650,10 @@ mod tests {
             key: key.clone(),
             upstream_url: "https://mcp.example.test/mail".into(),
             token_endpoint: Some("https://auth.example.test/token".into()),
+            revocation_endpoint: None,
             client_id: Some("cid".into()),
             client_secret: None,
+            sign_in: None,
             generation: 1,
             tokens: TokenPair {
                 access_token: "acc-gen-1".into(),
@@ -439,6 +661,7 @@ mod tests {
                 expires_at: None,
             },
             active: true,
+            ended: None,
         };
         store.commit(&initial).unwrap();
 
@@ -471,6 +694,68 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_storage_check_writes_a_private_trial_and_leaves_the_folder_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        let (dir, store) = temp_store("trial");
+        let key = GrantKey::new("alpha", "mail", "work");
+        let record = GrantRecord {
+            grant_id: store.ensure_grant_id(&key).unwrap(),
+            key,
+            upstream_url: "https://mcp.example.test/mail".into(),
+            token_endpoint: None,
+            revocation_endpoint: None,
+            client_id: None,
+            client_secret: None,
+            sign_in: None,
+            generation: 1,
+            tokens: TokenPair {
+                access_token: "sample-access".into(),
+                refresh_token: Some("sample-refresh".into()),
+                expires_at: None,
+            },
+            active: true,
+            ended: None,
+        };
+        store.commit(&record).unwrap();
+        let files = || {
+            fs::read_dir(store.grants_dir())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .map(|path| (path.clone(), fs::read(path).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let before = files();
+        let trials = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&trials);
+        store.set_write_hook(Some(Box::new(move |path: &Path| {
+            let mode = fs::metadata(path)?.permissions().mode() & 0o777;
+            let parent = path.parent().unwrap().to_owned();
+            seen.lock().unwrap().push((parent, mode, fs::read(path)?));
+            Ok(())
+        })));
+        store.check_writable(&record).unwrap();
+        assert!(files() == before);
+        store.set_write_hook(Some(Box::new(|_| Err(io::Error::other("disk full")))));
+        assert!(store.check_writable(&record).is_err());
+        assert!(files() == before);
+
+        let trials = trials.lock().unwrap();
+        let [(parent, mode, bytes)] = trials.as_slice() else {
+            panic!("one check writes one trial");
+        };
+        assert_eq!((parent.as_path(), *mode), (store.grants_dir(), 0o600));
+        assert_eq!(
+            bytes.len(),
+            before[&store.grant_path(record.grant_id)].len()
+        );
+        assert!(serde_json::from_slice::<GrantRecord>(bytes).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn identical_normalized_names_and_multi_account_stay_isolated() {
         let (dir, store) = temp_store("isolated");
@@ -496,8 +781,10 @@ mod tests {
                     key: key.clone(),
                     upstream_url: "https://mcp.example.test/mail".into(),
                     token_endpoint: None,
+                    revocation_endpoint: None,
                     client_id: None,
                     client_secret: None,
+                    sign_in: None,
                     generation: 1,
                     tokens: TokenPair {
                         access_token: tok.into(),
@@ -505,6 +792,7 @@ mod tests {
                         expires_at: None,
                     },
                     active: true,
+                    ended: None,
                 })
                 .unwrap();
         }

@@ -76,6 +76,7 @@ impl Fx {
         ];
         let open = Open {
             system_prompt: "You are the build helper.".into(),
+            subagent_prompt: None,
             tools: vec![],
             models: vec![],
             model: "example-large".into(),
@@ -97,6 +98,7 @@ impl Fx {
             request_ids: false,
             async_jobs: false,
             code_kernel: None,
+            takes_over: false,
         };
         let (h, r) = kept::start(&self.store, self.sess.clone(), None, open, launch)
             .await

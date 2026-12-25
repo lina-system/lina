@@ -136,6 +136,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/channels/left-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The rooms of a messenger the owner left out, as the core stores them. A room id that the mask changes is given masked. LINA Helper asks before it reads KakaoTalk. Without an answer it reads and sends nothing. */
+        get: operations["listLeftOutRooms"];
+        put?: never;
+        /** @description Which of the named rooms of a messenger the owner left out, each exactly as it was given and in the order asked. The core masks stored room ids, so it also finds a room whose id the mask changes. Ids that the mask turns into the same text count as one room. A room the core does not know is not left out. The account does not count, so `mail`, whose rooms belong to an account, is refused. LINA Helper asks before it reads Messages and before it sends each batch. Without an answer it reads and sends nothing. The body is at most 64 KiB. No refusal names a room. */
+        post: operations["findLeftOutRooms"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/intake": {
         parameters: {
             query?: never;
@@ -181,6 +199,90 @@ export interface paths {
         get: operations["getLargeFileThreshold"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Every machine of the installation. entry is what a person declared. node and report are what the machine reported, are read-only and are not part of an edit. */
+        get: operations["getMachines"];
+        /** @description Only the owner's device can replace the list. base is the revision the edit was made on, and an older one returns 409 stale. An invalid list returns 422 invalid_roster with the path of each offending field, such as machines[1].roles[0]. A list that changes nothing adds no revision. */
+        put: operations["replaceMachines"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMachinesHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/history/{rev}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMachinesRevision"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/reports/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description The helper on a user computer reports for that computer only. The report changes the shown status. It makes no node, takes no work and adds no revision. */
+        put: operations["reportMachine"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest, and adds none when nothing would change. A node invited or joined since keeps an entry, the one of the restored revision or, when that was retired, the newest one. A removed one stays retired unless it is a user computer, and a renamed one gets its old name back. When another entry has that name now, it returns 422 invalid_roster. */
+        post: operations["undoMachines"];
         delete?: never;
         options?: never;
         head?: never;
@@ -361,7 +463,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. */
+        /** @description Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. The invite creates or reuses the machine's roster entry. Without roles, a new entry's role is assumed until the owner or the node's first report settles it. Roles that do not stack with the roster return 422 invalid_roster. */
         post: operations["inviteNode"];
         delete?: never;
         options?: never;
@@ -376,7 +478,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Count open now-class outgoing notifications excluding reach_out. */
+        /** @description Count the open now items for the app icon, excluding reach_out. A question, an approval or a hand-over counts until it is answered, withdrawn or closed, whether or not it was opened; any other item counts until it is seen. */
         get: operations["getOutgoingBadge"];
         put?: never;
         post?: never;
@@ -412,7 +514,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Drop unsent pending or held outgoing rows for an item the person opened. */
+        /** @description Drop the unsent outgoing notifications of an item the person opened and withdraw its sent ones. An open now item still counts in /outgoing/badge until it is answered. */
         post: operations["markOutgoingSeen"];
         delete?: never;
         options?: never;
@@ -475,6 +577,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description The used percent of every account window and how fast it rises. The core reads what the gateway last read about every 10 minutes and keeps each new reading as a sample for 14 days, so samples come only as often as the gateway reads. A rate is measured between stored samples: it counts only rises above the highest percent since the last reset, and is null unless two samples show it and the last one lies within its 5 hours or 7 days. */
         get: operations["getQuota"];
         put?: never;
         post?: never;
@@ -534,17 +637,16 @@ export interface paths {
         patch: operations["patchWorkSettings"];
         trace?: never;
     };
-    "/settings/dnd": {
+    "/settings/approvals/passkey": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** @description Read the single do-not-disturb state that every notification delivery follows. */
-        get: operations["getDnd"];
-        /** @description Update the single do-not-disturb state and append one settings event on change. */
-        put: operations["putDnd"];
+        get?: never;
+        /** @description An owner device turns the passkey check on approvals on or off. Turning it on, and turning it off while it is on, needs passkey, which signed a challenge with purpose switch: 403 passkey_required without it, 403 passkey_invalid when it does not hold. Either also needs a core started with --passkey-origin (409 no_passkey_origin), and turning it on needs a registered passkey (409 no_passkey). PATCH /settings and a rollback do not change this setting. */
+        put: operations["putPasskeyApprovals"];
         post?: never;
         delete?: never;
         options?: never;
@@ -607,14 +709,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read goal and subagent choices and the current embedding model. The ETag identifies the settings revision for writes. */
+        /** @description Read goal, judge and subagent choices and the current embedding model. The ETag identifies the settings revision for writes. */
         get: operations["getModelUses"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** @description An owner device can edit goal and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit. */
+        /** @description An owner device can edit goal, judge and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit. */
         patch: operations["patchModelUses"];
         trace?: never;
     };
@@ -824,6 +926,11 @@ export interface components {
             device: string;
             /** @enum {string} */
             kind: "cli" | "app" | "outside" | "rollback";
+            /**
+             * Format: date-time
+             * @description Only on a change ordered in chat: when the core received the order, or saved its last edit. The change itself can be later.
+             */
+            ordered_at?: string;
             principal: string;
         } | null;
         CacheBreak: {
@@ -981,6 +1088,7 @@ export interface components {
             item: string;
         };
         CloseMessage: {
+            badge?: number;
             tag: string;
             /** @enum {string} */
             type: "close";
@@ -1069,29 +1177,6 @@ export interface components {
             account: string;
             field?: string;
             item: string;
-        };
-        DndState: {
-            daily_end?: string | null;
-            daily_start?: string | null;
-            enabled?: boolean;
-            /** Format: date-time */
-            override_until_next_window?: string | null;
-            /** Format: date-time */
-            until?: string | null;
-            zone?: string | null;
-        };
-        DndStatus: {
-            active: boolean;
-            daily_end?: string;
-            daily_start?: string;
-            enabled: boolean;
-            /** Format: date-time */
-            ends_at?: string;
-            /** Format: date-time */
-            override_until_next_window?: string;
-            /** Format: date-time */
-            until?: string;
-            zone?: string;
         };
         Error: {
             error: {
@@ -1219,6 +1304,108 @@ export interface components {
              */
             pointer_threshold: number;
         };
+        MachineAddOn: {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
+            /** @enum {string} */
+            drains: "gpus" | "node";
+            /** @enum {string} */
+            kind: "owner_window";
+            /** @description Why the machine has it. */
+            reason: string;
+        } | {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
+            /** @enum {string} */
+            kind: "attachable_accelerator";
+            /** @description No space around it. */
+            name: string;
+            /** @description Why the machine has it. */
+            reason: string;
+        } | {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
+            /** @description The name of the scoped key, never the key. */
+            key_name?: string;
+            /** @enum {string} */
+            kind: "extra_service";
+            /** @description No space around it. */
+            name: string;
+            /** @description Why the machine has it. */
+            reason: string;
+            reservation: {
+                cpus: number;
+                memory_mib: number;
+            };
+        } | {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
+            /** @enum {string} */
+            kind: "unsteady_link";
+            /** @description Why the machine has it. */
+            reason: string;
+        };
+        MachineEntry: {
+            /** @description A user_computer that is not also main_core has no node, so it takes no add-on. */
+            add_ons?: components["schemas"]["MachineAddOn"][];
+            data?: {
+                id: string;
+                /** @enum {string} */
+                kind: "original" | "rebuildable";
+            }[];
+            /** @description One at most for each item. */
+            exceptions?: {
+                /** Format: date */
+                date: string;
+                /** @description The id of a baseline item. For an extra_service or attachable_accelerator it is <id>:<name of the add-on>. */
+                item: string;
+                reason: string;
+            }[];
+            identity?: {
+                address?: string;
+                /** @description The name of the key, never the key. */
+                gateway_key_name?: string;
+                /** @description The public host key. */
+                host_key?: string;
+                network_name?: string;
+                tags?: string[];
+            };
+            /**
+             * @default preparing
+             * @enum {string}
+             */
+            lifecycle: "preparing" | "conformed" | "joined" | "draining" | "retired";
+            name: string;
+            proofs?: {
+                capability: string;
+                check?: string;
+                /** Format: date */
+                date?: string;
+                /** @enum {string} */
+                level: "declared" | "partial" | "proven";
+                step?: string;
+            }[];
+            /** @description The machine whose node reports a read-only check of this one. */
+            read_by?: string;
+            /** @description One machine at most holds main_core. user_computer combines only with main_core. mac_build_machine combines with neither linux_build_server nor gpu_server. */
+            roles: components["schemas"]["MachineRole"][];
+            /** @description Nobody chose the roles yet. The first report of the machine's node settles them. */
+            roles_assumed?: boolean;
+        };
+        /** @enum {string} */
+        MachineRole: "main_core" | "user_computer" | "gpu_server" | "linux_build_server" | "mac_build_machine";
         MailCountDeclaration: {
             account: string;
             /** Format: int64 */
@@ -1268,7 +1455,7 @@ export interface components {
             usable: boolean;
             warning: string | null;
         };
-        /** @description A null goal follows the agent defaults. A null subagent size follows the active session. */
+        /** @description A null goal follows the agent defaults. A null judge leaves every decision point on its default. A null subagent size follows the active session. */
         ModelChoice: {
             model: string;
             /** @enum {string} */
@@ -1292,6 +1479,7 @@ export interface components {
         };
         ModelUsesPatch: {
             goal?: components["schemas"]["ModelChoice"];
+            judge?: components["schemas"]["ModelChoice"];
             subagent?: {
                 L?: components["schemas"]["ModelChoice"];
                 M?: components["schemas"]["ModelChoice"];
@@ -1305,6 +1493,7 @@ export interface components {
                     model: string;
                 };
                 goal: components["schemas"]["ModelChoice"];
+                judge?: components["schemas"]["ModelChoice"];
                 subagent: components["schemas"]["SubagentModels"];
             };
             version: number;
@@ -1337,7 +1526,7 @@ export interface components {
             result: "passed";
         } | {
             elapsed_ms: number;
-            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout. */
+            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup, check_network or timeout. */
             reason: string;
             /** @enum {string} */
             result: "failed";
@@ -1449,7 +1638,7 @@ export interface components {
             /** Format: date-time */
             deliver_after_rfc3339?: string;
             /** @enum {string} */
-            delivery_kind?: "single" | "dnd_summary" | "later_digest";
+            delivery_kind?: "single" | "later_digest";
             delivery_tag?: string | null;
             /** Format: date-time */
             due_at_rfc3339?: string;
@@ -1468,13 +1657,24 @@ export interface components {
             state: "pending" | "sent" | "held" | "dropped";
             title: string;
         };
+        PasskeyApprovals: {
+            on: boolean;
+            passkey?: components["schemas"]["PasskeyAssertion"];
+        };
+        /** @description What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature. */
+        PasskeyAssertion: {
+            authenticator_data: string;
+            client_data: string;
+            credential_id: string;
+            signature: string;
+        };
         PathError: {
             message: string;
             path: string;
         };
         PurposeUsage: components["schemas"]["UsageSums"] & {
             /** @enum {string} */
-            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe" | "worker" | "judge";
+            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe" | "worker" | "judge" | "learning_review" | "intake" | "ask" | "self";
         };
         PushKey: {
             enabled: boolean;
@@ -1485,22 +1685,40 @@ export interface components {
         PushMessage: components["schemas"]["ShowMessage"] | components["schemas"]["CloseMessage"];
         QuotaAccount: {
             active: boolean;
+            /** @description A hash that names the account. When two cards in one answer have the same id, the core cannot tell them apart: it keeps no samples of them and their rates are null. Two accounts the gateway shows as one card share one id and one history. */
             id: string;
             mainWindow: string | null;
             number: number;
+            /** @description True when the gateway lists the account as off: the person turned it off or paused it, or its provider is off. It can be true beside the state reauth. False means on, or not known: with the state unknown, or when the gateway's accounts could not be read. */
             paused: boolean;
             plan: string;
-            /** @enum {string} */
-            state: "ok" | "paused" | "reauth";
+            /** @description The five-hour windows, which stop a model but are not drawn among the windows. */
+            shortWindows: components["schemas"]["QuotaWindow"][];
+            /**
+             * @description The first that holds. reauth: the time the sign-in ends has passed; the gateway tells that time only for a Claude account, and only until it marks the sign-in as gone itself. paused: the gateway lists the account as off. ok: it is listed as on, and its last reading did not fail, is served as a reading of its own and is at most 5 hours old; a reading dated up to 10 minutes ahead of the core's clock counts too, with readAt null. unknown: none of these can be told, because the gateway does not list the account, its accounts could not be read, the last reading failed, is older than 5 hours, is dated further ahead or has no time, or the gateway serves an older reading in place of a new one, as it does after a restart. An unknown account still has every window the gateway serves that the core can read, with its percent and, if known, its readAt. Any other account that needs a new sign-in is not named as such: it is unknown once a reading fails or is older than 5 hours, and can be ok until then.
+             * @enum {string}
+             */
+            state: "ok" | "paused" | "reauth" | "unknown";
+            /** @description True when the gateway serves no window of the account that the core can read, for example after a refused sign-in: there is then no last percent to show. */
             unavailable: boolean;
             warn: boolean;
             windows: components["schemas"]["QuotaWindow"][];
         };
         QuotaService: {
             accounts: components["schemas"]["QuotaAccount"][];
+            /** @description The average over the accounts' main windows, whatever the state of the account. A window with notReadSince counts as 0. */
             percent: number | null;
+            /** @description Always null. Read ratePerHour5h and ratePerHour7d. */
             ratePerHour: number | null;
+            /** @description The average 5-hour rate of the accounts' main windows whose rate is known. */
+            ratePerHour5h: number | null;
+            /** @description The average 7-day rate of the accounts' main windows whose rate is known. */
+            ratePerHour7d: number | null;
             service: string;
+            /** @description The shortest spanHours5h among the main windows averaged in ratePerHour5h: each of them covers at least these hours. Null when that rate is null. */
+            spanHours5h: number | null;
+            /** @description The shortest spanHours7d among the main windows averaged in ratePerHour7d: each of them covers at least these hours. Null when that rate is null. */
+            spanHours7d: number | null;
         };
         QuotaView: {
             at: number;
@@ -1512,9 +1730,27 @@ export interface components {
         QuotaWindow: {
             key: string;
             left: number;
+            /** @description When the window started again, in Unix seconds, if the gateway has not read it since: percent is then 0 and left 100 by assumption, not a reading. Null when the gateway does not mark the window. It does not mark every one: when resetAt has passed, the window has started again all the same and percent is from before. A window whose mark the core cannot read as a time is left out of the answer, since its percent is no reading. */
+            notReadSince: number | null;
             percent: number;
+            /** @description Always null. Read ratePerHour5h and ratePerHour7d. */
             ratePerHour: number | null;
+            /** @description Percent per hour over the last 5 hours, measured over the spanHours5h hours up to the last sample. */
+            ratePerHour5h: number | null;
+            /** @description Percent per hour over the last 7 days, measured over the spanHours7d hours up to the last sample. */
+            ratePerHour7d: number | null;
+            /** @description When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. The window can have started again since then: see notReadSince and resetAt. Null when the gateway names no time, or one ahead of the core's clock. */
+            readAt: number | null;
+            /** @description When the window starts again, in Unix seconds, as the gateway told it with the reading, so it can have passed. For a provider that tells only the seconds left, the gateway counts them from its answer: the time is then too late by the age of the reading and never passes. Null when the gateway names no time, and beside notReadSince. */
             resetAt: number | null;
+            /** @description Whether the window is used up before resetAt at the 5-hour rate, which covers spanHours5h. The use is counted on from readAt, or from now when that is null. True for a full window even when the rate is not known. Null when resetAt is null or has passed, or when the rate of a window that is not full is not known. */
+            runsOut5h: boolean | null;
+            /** @description Whether the window is used up before resetAt at the 7-day rate, which covers spanHours7d. The use is counted on from readAt, or from now when that is null. True for a full window even when the rate is not known. Null when resetAt is null or has passed, or when the rate of a window that is not full is not known. */
+            runsOut7d: boolean | null;
+            /** @description The hours the samples behind ratePerHour5h really cover: under 5 while the history is shorter or the samples are far apart. A rate over a few minutes says little about the hours ahead. */
+            spanHours5h: number | null;
+            /** @description The hours the samples behind ratePerHour7d really cover: under 168 while the history is shorter than 7 days. */
+            spanHours7d: number | null;
             warn: boolean;
         };
         RecordNode: {
@@ -1552,6 +1788,8 @@ export interface components {
             osOnly: boolean;
             /** @description Unix seconds of the last passing probe. A failed or timed-out probe sets it to null. */
             provenAt: number | null;
+            /** @description Why the node gets no new work because of the version it last joined or polled with, and which side to upgrade. A node one release behind the core still joins, polls and finishes its runs; any other version named here is refused. Absent when the node has the release of the core, and after a core restart until the node asks again. */
+            refused?: string;
             /** @description The current registration has reported. A renewed node can retain a historical seenAt before its first report. */
             reported: boolean;
             running: number;
@@ -1611,6 +1849,49 @@ export interface components {
             revision: components["schemas"]["Revision"];
             settings: components["schemas"]["Settings"];
             version: number;
+        };
+        RosterDocument: {
+            at: number;
+            machines: components["schemas"]["MachineEntry"][];
+            revision: components["schemas"]["RosterRevision"];
+            /** @enum {integer} */
+            version: 1;
+        };
+        RosterHistory: {
+            at: number;
+            revisions: components["schemas"]["RosterRevision"][];
+            /** @enum {integer} */
+            version: 1;
+        };
+        RosterRev: string;
+        RosterRevision: {
+            at?: number;
+            base: components["schemas"]["RosterRev"];
+            /** @description Who made the edit: an owner device (app), the command line (cli), a node, the core or the upgrade (migration). */
+            by: Record<string, unknown>;
+            changes: components["schemas"]["Change"][];
+            reason: string;
+            restores?: components["schemas"]["RosterRev"];
+            rev: components["schemas"]["RosterRev"];
+        };
+        RosterView: {
+            at: number;
+            machines: {
+                entry: components["schemas"]["MachineEntry"];
+                node: (components["schemas"]["RecordNode"] | null) | null;
+                /** @description The last report of a machine without a node, kept until the server restarts. */
+                report: {
+                    at: number;
+                    from: string;
+                    line: string;
+                    ok: boolean;
+                    /** @enum {string} */
+                    via: "helper" | "check";
+                } | null;
+            }[];
+            revision: components["schemas"]["RosterRevision"];
+            /** @enum {integer} */
+            version: 1;
         };
         RouteRequest: {
             labels?: string[];
@@ -1691,6 +1972,26 @@ export interface components {
             ok: true;
         };
         Settings: {
+            /** @description Use PUT /settings/approvals/passkey to change this entry. */
+            approvals?: {
+                /**
+                 * @description An approval also needs a registered passkey.
+                 * @default false
+                 */
+                passkey: boolean;
+            };
+            /** @description Backups the core takes by itself. Off until a target is set. */
+            backup?: {
+                /** @default 30 */
+                keep_days: number;
+                /**
+                 * @default daily
+                 * @enum {string}
+                 */
+                schedule: "daily" | "weekly";
+                /** @description Absolute path of the folder that holds the backups. */
+                target?: string;
+            };
             /** @description One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set. */
             cache_break_alert?: {
                 /** @default false */
@@ -1718,7 +2019,6 @@ export interface components {
                     [key: string]: components["schemas"]["Device"];
                 };
             };
-            dnd?: components["schemas"]["DndState"];
             intake?: components["schemas"]["IntakeSettings"];
             /** @description Owner preferences for built-in work kits, constrained to each kit's manifest ceiling. Unset kits use their sample config. */
             kits?: {
@@ -1728,6 +2028,7 @@ export interface components {
             /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
             model_uses?: {
                 goal?: components["schemas"]["ModelChoice"];
+                judge?: components["schemas"]["ModelChoice"];
                 subagent?: components["schemas"]["SubagentModels"];
             };
             notifications?: {
@@ -1880,7 +2181,7 @@ export interface components {
             requests: number | null;
             tokens: components["schemas"]["UsageTokens"];
         };
-        /** @description Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls those tokens leave out. `unmeasured` calls answered with no token count; `failed` calls did not answer. The tokens are the whole spend only when both are zero. */
+        /** @description Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls whose tokens may be missing. `unmeasured` calls answered with no token count; `failed` calls did not answer in full, and the sums hold only the tokens the gateway still gave for them. The tokens are the whole spend only when both are zero. */
         UsageSums: {
             failed: components["schemas"]["UsageCounts"];
             month: number;
@@ -2257,6 +2558,71 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    listLeftOutRooms: {
+        parameters: {
+            query: {
+                channel: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        rooms: {
+                            account: string;
+                            room: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    findLeftOutRooms: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    channel: string;
+                    rooms: string[];
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        rooms: string[];
+                    };
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     submitIntake: {
         parameters: {
             query?: never;
@@ -2328,6 +2694,184 @@ export interface operations {
                 };
             };
             401: components["responses"]["ErrorResponse"];
+        };
+    };
+    getMachines: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterView"];
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    replaceMachines: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    base: components["schemas"]["RosterRev"];
+                    machines: components["schemas"]["MachineEntry"][];
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterDocument"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getMachinesHistory: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterHistory"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getMachinesRevision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rev: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterDocument"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["CoreRefused"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    reportMachine: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    line: string;
+                    ok: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Recorded */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    undoMachines: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    base: components["schemas"]["RosterRev"];
+                    reason: string;
+                    restore?: components["schemas"]["RosterRev"];
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterDocument"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
         };
     };
     getModelsState: {
@@ -2637,6 +3181,7 @@ export interface operations {
             content: {
                 "application/json": {
                     name: string;
+                    roles?: components["schemas"]["MachineRole"][];
                 };
             };
         };
@@ -2653,6 +3198,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
@@ -2894,6 +3440,7 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
         };
     };
     listScenarios: {
@@ -2996,51 +3543,29 @@ export interface operations {
             500: components["responses"]["StoreError"];
         };
     };
-    getDnd: {
+    putPasskeyApprovals: {
         parameters: {
             query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DndStatus"];
-                };
+            header: {
+                "If-Match": components["parameters"]["IfMatch"];
             };
-            401: components["responses"]["Unauthorized"];
-            500: components["responses"]["StoreError"];
-        };
-    };
-    putDnd: {
-        parameters: {
-            query?: never;
-            header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DndState"];
+                "application/json": components["schemas"]["PasskeyApprovals"];
             };
         };
         responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DndStatus"];
-                };
-            };
-            400: components["responses"]["CoreRefused"];
+            200: components["responses"]["Written"];
+            400: components["responses"]["ErrorResponse"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            412: components["responses"]["Stale"];
             422: components["responses"]["InvalidSettings"];
+            428: components["responses"]["PreconditionRequired"];
             500: components["responses"]["StoreError"];
         };
     };

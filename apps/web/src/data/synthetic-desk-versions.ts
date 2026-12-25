@@ -3,6 +3,8 @@ import type { ReadResult, WriteResult } from "../../../client/src/data/source";
 
 type Saved = Version & { readonly text: string };
 const key = ({ repo, path }: Address) => `${repo}/${path}`;
+/** What the core writes on every file a run saves: the run's title and its id. */
+const RUN_MESSAGE = "녹음 메모 정리 (run 3f2b8c1e-7a44-4d0b-9c55-0a1b2c3d4e5f)";
 const refused = <T,>(status: number): WriteResult<T> => ({ ok: false, status, detail: null });
 
 /** Two texts as one hunk of a unified diff, by their longest common run of lines. */
@@ -30,17 +32,22 @@ export class SyntheticVersions implements VersionSource {
   constructor(texts: Readonly<Record<string, readonly string[]>>, private readonly now: () => number) {
     for (const [file, versions] of Object.entries(texts)) {
       this.files.set(file, versions.map((text, index) => ({
-        commit: `${file}@${index + 1}`, at: now() - (versions.length - index) * 5400, message: "",
-        author: index === versions.length - 1 ? { kind: "person" as const, name: "Owner" } : { kind: "agent" as const, name: "LINA" }, text,
+        commit: `${file}@${index + 1}`, at: now() - (versions.length - index) * 5400, text,
+        ...(index === versions.length - 1 ? { message: "", author: { kind: "person" as const, name: "Owner" } } : { message: RUN_MESSAGE, author: { kind: "agent" as const, name: "LINA" } }),
       })).reverse());
     }
   }
 
   head(repo: string, path: string): Saved | undefined { return this.files.get(key({ repo, path }))?.[0]; }
 
+  first(repo: string, path: string): Saved | undefined { return this.files.get(key({ repo, path }))?.at(-1); }
+
   private add(file: Address, text: string): WriteResult<{ commit: string }> {
+    const versions = this.files.get(key(file)) ?? [];
+    // Like the core, equal bytes make no new version.
+    if (versions[0]?.text === text) return { ok: true, data: { commit: versions[0].commit } };
     const commit = `${key(file)}+${this.saves += 1}`;
-    this.files.get(key(file))?.unshift({ commit, at: this.now(), message: "", author: { kind: "person", name: "Owner" }, text });
+    versions.unshift({ commit, at: this.now(), message: "", author: { kind: "person", name: "Owner" }, text });
     return { ok: true, data: { commit } };
   }
 

@@ -32,7 +32,7 @@ impl Store {
         base: (&str, &str),
     ) -> io::Result<String> {
         let rt = cfg.resolve_runtime().map_err(io::Error::other)?;
-        let dir = self.reserve(owner, &cfg.image, Some(base))?;
+        let dir = self.reserve(owner, &rt, &cfg.image, Some(base))?;
         let key = fs::read_to_string(dir.join("pin"))?;
         let lower = self.root.join("gen").join(key).join("cache");
         let upper = dir.join("upper");

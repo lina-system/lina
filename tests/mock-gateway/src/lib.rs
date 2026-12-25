@@ -1,4 +1,4 @@
-//! Local HTTP mock for Magpie chat completions, `/models`, and `/embeddings`.
+//! Local HTTP mock for Magpie chat completions, `/models`, `/embeddings`, `/magpie/quotas`, and `/magpie/accounts`.
 
 #![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
 
@@ -38,6 +38,8 @@ pub enum Reply {
     /// A mixed answer whose every chunk names `model`, as a gateway names the model it answered with.
     Named(String, Vec<Part>, Option<Value>),
     Raw(String),
+    /// [`Reply::Raw`] in two parts, the second once the gate opens.
+    GatedRaw(String, Receiver<()>, String),
     /// The connection closes with no answer at all.
     Gone,
 }
@@ -93,6 +95,9 @@ struct Shared {
     /// The `usage` object every vector reply carries; none when unset.
     embedding_usage: Arc<Mutex<Option<Value>>>,
     embedding_requests: Arc<Mutex<Vec<Request>>>,
+    quotas: Arc<Mutex<Option<Value>>>,
+    quota_requests: Arc<Mutex<Vec<Request>>>,
+    accounts: Arc<Mutex<Option<Value>>>,
     background: Option<fn(&Request) -> Option<Reply>>,
     requests: Arc<Mutex<Vec<Request>>>,
     written: Arc<AtomicUsize>,
@@ -215,6 +220,17 @@ impl Magpie {
     pub fn embedding_requests(&self) -> Vec<Request> {
         self.shared.embedding_requests.lock().unwrap().clone()
     }
+    /// What `/magpie/quotas` answers from now on. The core reads it on a timer, so it is never part of the script.
+    pub fn quotas(&self, body: Value) {
+        *self.shared.quotas.lock().unwrap() = Some(body);
+    }
+    pub fn quota_requests(&self) -> Vec<Request> {
+        self.shared.quota_requests.lock().unwrap().clone()
+    }
+    /// What `/magpie/accounts` answers from now on. Every quota read of the core asks for it, so it is never part of the script.
+    pub fn accounts(&self, body: Value) {
+        *self.shared.accounts.lock().unwrap() = Some(body);
+    }
     pub fn base_url(&self) -> String {
         format!("http://{}/v1", self.address)
     }
@@ -239,6 +255,23 @@ fn handle_conn(
         state.embedding_requests.lock().unwrap().push(req.clone());
         let usage = state.embedding_usage.lock().unwrap().clone();
         let _ = write_reply(socket, embedded(&state.embedder, usage, &req));
+        return;
+    }
+    if req.path.contains("/magpie/quotas") {
+        state.quota_requests.lock().unwrap().push(req);
+        let reply = match &*state.quotas.lock().unwrap() {
+            Some(body) => Reply::Status(200, body.to_string()),
+            None => err_reply(404, "no quotas"),
+        };
+        let _ = write_reply(socket, reply);
+        return;
+    }
+    if req.path.ends_with("/magpie/accounts") {
+        let reply = match &*state.accounts.lock().unwrap() {
+            Some(body) => Reply::Status(200, body.to_string()),
+            None => err_reply(404, "no accounts"),
+        };
+        let _ = write_reply(socket, reply);
         return;
     }
     if let Some(reply) = models_reply(&req.path, &state.catalog, later) {
@@ -449,6 +482,13 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             send_parts(&mut socket, &parts[..1])?;
             let _ = gate.recv();
             send_parts(&mut socket, &parts[1..])?;
+            return Ok(None);
+        }
+        Reply::GatedRaw(first, gate, last) => {
+            socket.write_all(SSE_HDR)?;
+            send_parts(&mut socket, &[first])?;
+            let _ = gate.recv();
+            send_parts(&mut socket, &[last])?;
             return Ok(None);
         }
         Reply::Slow(chunks, pause) => {

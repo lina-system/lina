@@ -10,9 +10,10 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{GoalId, TaskId, TodoId, branch, query_col, query_map, query_opt_col};
+use super::activity::run_line;
+use super::{GoalId, TaskId, TodoId, branch, query_map, query_opt_col, query_standing};
 use crate::goals::run_result::{Outcome, RunResult};
-use crate::permissions::words;
+use crate::permissions::{ask::todo::AnswerGate, words};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM goals.goal_stand WHERE goal_id = $1";
@@ -27,9 +28,12 @@ pub(crate) fn no_node() -> &'static str {
             "r.tool",
             "t.needs->'joined'",
         );
+        let takes = crate::nodes::takes_new_work_sql("able.facts");
         let pin = super::run::pin_allows_claim("r", "t", "able.node_id");
         let write =
             crate::permissions::write_grant::allows_claim_sql("t.task_id", "able.node_id", "r");
+        // A profile in use is a wait, which the run's line says; only a node that is not there is "no node".
+        let browser = super::browser_profiles::placed_sql("t", "able.node_id", "able.facts");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
@@ -37,9 +41,11 @@ pub(crate) fn no_node() -> &'static str {
                 WHERE coalesce((able.facts->>'slots')::int, 0) > (
                       SELECT count(*) FROM goals.runs taken
                       WHERE taken.node_id = able.node_id AND taken.state = 'running')
+                  AND (r.started_runtime IS NOT NULL OR {takes})
                   AND {fit}
                   AND {pin}
-                  AND {write})",
+                  AND {write}
+                  AND {browser})",
             offers = crate::nodes::ACTIVE_OFFERS
         )
     });
@@ -63,8 +69,39 @@ macro_rules! decision_data {
     };
 }
 
+/// `goals.goal_stand`, worked out once whatever plan PostgreSQL picks. A plain join lets it work the view out again for
+/// each goal, because it expects about one goal behind the row policy.
+macro_rules! stands {
+    ($where:expr) => {
+        concat!(
+            "(WITH once AS MATERIALIZED (SELECT * FROM goals.goal_stand ",
+            $where,
+            ") SELECT * FROM once)"
+        )
+    };
+}
+pub(crate) use stands;
+
+/// The rows of `goals.items`, for reading many of them: its goals through [`stands`], everything else from the view.
+/// `$where` narrows the goals whose standing is worked out.
+macro_rules! listed_items {
+    ($where:expr) => {
+        concat!(
+            "(SELECT g.goal_id AS item_id, 'goal'::text AS kind, g.title, s.reading AS state,
+                CASE WHEN s.reading = 'stuck' THEN '{}' ELSE s.detail END AS detail, s.since, g.line,
+                g.agent, NULL::text AS doer, false AS on_person, NULL::uuid AS goal_id, NULL::uuid AS task_id,
+                g.conversation_id, g.due, g.created_at AS born, 0 AS n, s.waits
+            FROM goals.goals g JOIN ",
+            $crate::goals::stands!($where),
+            " s USING (goal_id)
+            UNION ALL SELECT * FROM goals.items WHERE kind <> 'goal')"
+        )
+    };
+}
+pub(crate) use listed_items;
+
 macro_rules! item_select {
-    ($hold:literal, $desk:literal, $contacts:literal) => {
+    ($hold:literal, $desk:literal, $contacts:literal, $goals:expr) => {
         concat!(
             "SELECT json_build_object(
             'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
@@ -153,6 +190,8 @@ macro_rules! item_select {
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
                     'branch_pushing', t.branch_pushing,
+                    'waits_for_connection', (SELECT ", super::connection::named_in!("w.once_key"), " FROM goals.todos w
+                        WHERE w.todo_id = ANY(t.held_by) AND w.state = 'open' AND starts_with(w.once_key, 'connection:')),
                     'delivery_check', CASE WHEN t.needs -> 'at_delivery' = 'true'::jsonb AND t.needs ? 'delivery_check'
                             AND t.needs #>> '{delivery_check,run_id}' = (
                                 SELECT r2.run_id::text FROM goals.runs r2
@@ -239,16 +278,31 @@ macro_rules! item_select {
                            OR (cardinality(w.options) = 0 AND NOT w.judgement
                                AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
                                AND w.once_key IS DISTINCT FROM 'linking'
+                               AND NOT starts_with(coalesce(w.once_key, ''), 'connection:')
                                AND (w.goal_id IS NULL OR g.state IN ('done', 'stopped')))))
                           || CASE WHEN w.once_key ~ '^question:[^:]+:clarify:[^:]+$' AND w.approval IS NULL
                                   THEN jsonb_build_object('clarification', true) ELSE '{}'::jsonb END
+                          || CASE WHEN w.on_hold_since IS NOT NULL THEN jsonb_build_object('on_hold', true)
+                                  ELSE '{}'::jsonb END
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.once_key ~ '^decision:[1-9][0-9]*$'
                                   THEN jsonb_build_object('decision', substr(w.once_key, 10)::bigint)
                                   ELSE '{}'::jsonb END
+                          || CASE WHEN starts_with(w.once_key, 'connection:')
+                                  THEN jsonb_build_object('connection', ", super::connection::named_in!("w.once_key"), ")
+                                  ELSE '{}'::jsonb END
                           || CASE WHEN w.approval IS NOT NULL THEN jsonb_build_object('approval', w.approval)
                                   ELSE '{}'::jsonb END
+                          || jsonb_build_object('gate', jsonb_build_object(
+                              'approval', ", super::todo::approval!("w."), ",
+                              'spending', EXISTS (SELECT FROM goals.spend_cards c WHERE c.todo_id = w.todo_id),
+                              'resume', starts_with(coalesce(w.once_key, ''), 'resume:'),
+                              'question', CASE WHEN starts_with(w.once_key, 'question:') THEN w.once_key END,
+                              'open', w.state = 'open' OR ", super::todo::defaulted!("w."), ",
+                              'answerable', NOT (", super::todo::approval!("w."), " AND cardinality(w.options) = 0)
+                                  AND NOT starts_with(coalesce(w.once_key, ''), 'connection:'),
+                              'reopenable', ", super::todo::reopenable!("w."), "))
                           || jsonb_strip_nulls(jsonb_build_object('once_key', w.import_key,
                                  'external_ref', w.external_ref, 'external_state', w.external_state,
                                  'external_revision', w.external_revision, 'milestone', w.milestone,
@@ -260,7 +314,9 @@ macro_rules! item_select {
                       LEFT JOIN goals.goals g ON g.goal_id = w.goal_id
                       WHERE w.todo_id = i.item_id)
             END)
-        FROM goals.items i"
+        FROM ",
+            listed_items!($goals),
+            " i"
         )
     };
 }
@@ -337,7 +393,7 @@ fn filled(sql: &str) -> String {
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6", "$7"),
+        item_select!("$5", "$6", "$7", "WHERE $2::text IS NULL OR agent = $2"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
@@ -345,21 +401,17 @@ static ITEMS: LazyLock<String> = LazyLock::new(|| {
 });
 static FINISHED: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6", "$8"),
+        item_select!("$5", "$6", "$8", "WHERE $2::text IS NULL OR agent = $2"),
         item_filter!(),
         " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $7"
     ))
 });
-static ITEM: LazyLock<String> = LazyLock::new(|| {
+static BY_ID: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$2", "$3", "$4"),
-        " WHERE i.item_id = $1"
+        item_select!("$2", "$3", "$4", "WHERE goal_id = ANY($1)"),
+        " WHERE i.item_id = ANY($1)"
     ))
 });
-const AGENT_SERVED: &str =
-    "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
-const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
-const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos
     WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND opened_by = 'agent'))";
 const WENT: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos WHERE todo_id = $1";
@@ -376,6 +428,36 @@ pub struct Item {
     /// The earliest due day of an open goal and of its open to-dos; it is not shown.
     #[serde(skip)]
     due_by: Option<NaiveDate>,
+    #[serde(skip)]
+    card: Option<Card>,
+    /// The once key of a question; it is not shown.
+    #[serde(skip)]
+    question: Option<String>,
+}
+
+/// What decides whether a to-do takes an answer now; it is not shown. An agent's scope hides that a card is a spending
+/// one, so a gate is decided on an item read in `Store::shared`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Card {
+    pub gate: AnswerGate,
+    pub open: bool,
+    /// False for an approval without options, which ends only on one of them, and for a wait for a connection, which ends
+    /// only with a read. Nobody can answer either.
+    pub answerable: bool,
+    /// The person ended it and may take that back.
+    pub reopenable: bool,
+    /// A question whose yes lets one act run.
+    names_act: bool,
+}
+
+impl Card {
+    /// Whose answer may be taken back: reopening a question that names an act also withdraws the yes to it.
+    pub(crate) fn reopen_gate(self) -> AnswerGate {
+        match self.gate {
+            AnswerGate::Anyone if self.names_act => AnswerGate::Act,
+            gate => gate,
+        }
+    }
 }
 
 impl Item {
@@ -404,12 +486,47 @@ impl Item {
         &self.row["goal"]["finish"]
     }
 
+    pub(super) fn id(&self) -> Uuid {
+        uuid_of(&self.row["id"]).expect("item UUID")
+    }
+
     /// The agent whose goal, task or to-do this is.
     pub fn agent(&self) -> Option<AgentId> {
         self.row
             .get("agent")
             .and_then(Value::as_str)
             .map(AgentId::new)
+    }
+
+    /// None for a goal or a task.
+    pub(crate) fn card(&self) -> Option<Card> {
+        self.card
+    }
+
+    pub(crate) fn question(&self) -> Option<&str> {
+        self.question.as_deref()
+    }
+
+    pub(crate) fn set_names_act(&mut self) {
+        if let Some(card) = &mut self.card {
+            card.names_act = true;
+        }
+    }
+
+    /// Says which of the to-do's options the device that asks may answer with: all, or none for `refused`.
+    pub(crate) fn set_accepts(&mut self, refused: Option<&'static str>) {
+        let todo = &mut self.row["todo"];
+        let options = match refused {
+            Some(_) => serde_json::json!([]),
+            None => todo["options"].clone(),
+        };
+        todo["accepts"] = serde_json::json!({"options": options, "reason": refused});
+    }
+
+    /// Says whether the device that asks may open the to-do again.
+    pub(crate) fn set_reopen(&mut self, refused: Option<&'static str>) {
+        self.row["todo"]["reopen"] =
+            serde_json::json!({"allowed": refused.is_none(), "reason": refused});
     }
 
     /// The runs of the goal's workers, none for a task or a to-do.
@@ -487,21 +604,34 @@ impl Item {
         {
             let mut take = |key| run.as_object_mut().and_then(|run| run.remove(key));
             let (result, cause) = (take("result"), take("cause"));
-            let result = result.as_ref().and_then(Value::as_str);
-            // A worker's words can claim a success nothing checked; a report that says it is blocked claims none.
-            let blocked = result
-                .and_then(RunResult::parse)
-                .is_some_and(|r| r.result == Outcome::Blocked);
-            run["line"] = if run["state"] == "unverified" && !blocked {
-                cause
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .and_then(super::handoff::proof_line)
-            } else {
-                RunResult::line(run["line"].as_str(), result)
-            }
+            run["line"] = run_line(
+                run["state"].as_str().expect("run state"),
+                run["line"].as_str(),
+                cause.as_ref().and_then(Value::as_str),
+                result.as_ref().and_then(Value::as_str),
+            )
             .into();
         }
+        let mut question = None;
+        let card = row
+            .get_mut("todo")
+            .and_then(Value::as_object_mut)
+            .and_then(|todo| {
+                let gate = todo.remove("gate")?;
+                question = gate["question"].as_str().map(str::to_owned);
+                Some(Card {
+                    gate: AnswerGate::of(
+                        gate["spending"] == true,
+                        gate["resume"] == true,
+                        gate["approval"] == true,
+                        todo.get("approval"),
+                    ),
+                    open: gate["open"] == true,
+                    answerable: gate["answerable"] == true,
+                    reopenable: gate["reopenable"] == true,
+                    names_act: false,
+                })
+            });
         // An approval to-do carries its words, so every client shows the same line (lina#323).
         if let Some(approval) = row.pointer_mut("/todo/approval")
             && let Some(words) = words::of_approval(approval)
@@ -512,6 +642,8 @@ impl Item {
             row,
             worker_runs,
             due_by,
+            card,
+            question,
         }
     }
 
@@ -524,13 +656,34 @@ impl Item {
     }
 }
 
+/// What a person reads of a run. A worker's words can claim a success nothing checked, so an unverified run shows them
+/// only when its report says it is blocked, which claims none. The raw cause is never shown.
+pub(super) fn run_line(
+    state: &str,
+    line: Option<&str>,
+    cause: Option<&str>,
+    result: Option<&str>,
+) -> Option<String> {
+    let blocked = result
+        .and_then(RunResult::parse)
+        .is_some_and(|r| r.result == Outcome::Blocked);
+    if cause == Some(branch::SIGN_IN_REFUSED) {
+        Some(run_line!(sign_in).to_owned())
+    } else if state == "unverified" && !blocked {
+        cause.and_then(super::handoff::proof_line)
+    } else {
+        RunResult::line(line, result)
+    }
+}
+
 fn uuid_of(v: &Value) -> Option<Uuid> {
     v.as_str().and_then(|s| Uuid::parse_str(s).ok())
 }
 
 /// Reads rows as items, naming each worker's node through the node registry's own code and
 /// attaching task deadline bindings with their follow-up reminder states.
-async fn read_rows(tx: &Transaction<'_>, rows: Vec<Value>) -> Result<Vec<Item>, StoreError> {
+async fn read_rows(tx: &Transaction<'_>, mut rows: Vec<Value>) -> Result<Vec<Item>, StoreError> {
+    super::access::show(tx, &mut rows).await?;
     let nodes: Vec<Uuid> = rows.iter().flat_map(Item::node_ids).collect();
     let names = if nodes.is_empty() {
         HashMap::new()
@@ -621,25 +774,6 @@ pub struct Filter<'a> {
     pub hold: Duration,
 }
 
-#[derive(Debug, Serialize)]
-pub struct Agent {
-    pub id: String,
-    pub name: String,
-    pub specialty: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_message_at: Option<f64>,
-    pub model: Option<String>,
-    pub reasoning_effort: Option<String>,
-    pub color: Option<String>,
-}
-
-#[derive(Debug, Default)]
-pub struct Person {
-    pub lina_agent: Option<String>,
-    pub watch_agent: Option<String>,
-    pub name: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
     pub keeper: AgentId,
@@ -698,7 +832,8 @@ pub(crate) async fn items_with_contacts(
     let (agent, hold) = (filter.agent.map(AgentId::as_str), filter.hold.as_secs_f64());
     let rows = match filter.finished {
         Some(limit) => {
-            tx.query(
+            query_standing(
+                tx,
                 FINISHED.as_str(),
                 &[
                     &filter.on_person,
@@ -714,7 +849,8 @@ pub(crate) async fn items_with_contacts(
             .await?
         }
         None => {
-            tx.query(
+            query_standing(
+                tx,
                 ITEMS.as_str(),
                 &[
                     &filter.on_person,
@@ -753,44 +889,24 @@ pub(crate) async fn item_for_board(
     desk: bool,
     contacts: Option<&Value>,
 ) -> Result<Option<Item>, StoreError> {
-    let Some(row) = query_opt_col(
+    Ok(items_by_id(tx, &[id], hold, desk, contacts).await?.pop())
+}
+
+/// The items with these ids, in no order; an id without an item gives none.
+pub(super) async fn items_by_id(
+    tx: &Transaction<'_>,
+    ids: &[Uuid],
+    hold: Duration,
+    desk: bool,
+    contacts: Option<&Value>,
+) -> Result<Vec<Item>, StoreError> {
+    let rows = query_standing(
         tx,
-        ITEM.as_str(),
-        &[&id, &hold.as_secs_f64(), &desk, &contacts],
+        BY_ID.as_str(),
+        &[&ids, &hold.as_secs_f64(), &desk, &contacts],
     )
-    .await?
-    else {
-        return Ok(None);
-    };
-    Ok(read_rows(tx, vec![row]).await?.pop())
-}
-
-pub async fn agent_served(tx: &Transaction<'_>, agent: &AgentId) -> Result<bool, StoreError> {
-    query_col(tx, AGENT_SERVED, &[&agent.as_str()]).await
-}
-
-pub async fn person(tx: &Transaction<'_>) -> Result<Person, StoreError> {
-    Ok(tx
-        .query_opt(PERSON, &[])
-        .await?
-        .map_or_else(Person::default, |r| Person {
-            lina_agent: r.get(0),
-            watch_agent: r.get(1),
-            name: r.get(2),
-        }))
-}
-
-pub async fn agents(tx: &Transaction<'_>) -> Result<Vec<Agent>, StoreError> {
-    query_map(tx, AGENTS, &[], |r| Agent {
-        id: r.get(0),
-        name: r.get(1),
-        specialty: r.get(2),
-        last_message_at: r.get(3),
-        model: r.get(4),
-        reasoning_effort: r.get(5),
-        color: r.get(6),
-    })
-    .await
+    .await?;
+    read_rows(tx, rows.iter().map(|row| row.get(0)).collect()).await
 }
 
 pub async fn todo_told(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told>, StoreError> {

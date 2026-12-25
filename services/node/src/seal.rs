@@ -1,37 +1,160 @@
 //! Isolated git directory for commands on a tool-writable checkout so checkout config, hooks,
 //! grafts, and replace refs are never read or run.
 
+use std::cell::OnceCell;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Write as _};
+use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::disk::present;
-use crate::folder::Dir;
+use crate::disk::{UnlockOnDrop, present};
+use crate::folder::{Dir, FILE, FILE_MAX, whole};
+
+/// The folder of the seals in the node's own folder. It lies beside `tasks`, `files` and `runs`: no run gets it, and
+/// only the node's user can open it.
+pub const SEALS: &str = "seals";
 
 pub struct Seal {
     dir: PathBuf,
+    /// Locked as long as the seal is in use, so that [`sweep`] leaves it alone. A crash gives the lock back.
+    _in_use: File,
 }
 
 impl Drop for Seal {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        // A git that was killed just now can still finish a write, and a folder that is not empty stays.
+        for _ in 0..20 {
+            if fs::remove_dir_all(&self.dir).is_ok() || !self.dir.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
 impl Seal {
-    /// Creates an empty seal beside `work` on the same filesystem so objects can be hard-linked.
-    pub fn create(work: &Path) -> io::Result<Self> {
-        let err = || io::Error::other("the checkout has no parent to hold the runner's git");
-        let dir = work
-            .parent()
-            .ok_or_else(err)?
-            .join(format!("seal-{}", Uuid::new_v4()));
+    /// Creates an empty seal in the folder `node` of the node.
+    pub fn create(node: &Path) -> io::Result<Self> {
+        Self::named(node, Uuid::new_v4().to_string())
+    }
+
+    /// An empty seal to clone `task` in. Its name lets the disk checks count it for the task ([`crate::disk::clones`]).
+    pub fn for_clone(node: &Path, task: Uuid) -> io::Result<Self> {
+        Self::named(node, format!("{task}.{}", Uuid::new_v4()))
+    }
+
+    fn named(node: &Path, name: String) -> io::Result<Self> {
+        let (seals, _gate) = open_seals(node)?;
+        Self::at(seals.join(name))
+    }
+
+    /// Creates an empty seal at `dir` in the place of what an earlier start left there. No run may be able to write
+    /// `dir` or a folder above it.
+    pub fn at(dir: PathBuf) -> io::Result<Self> {
+        let _ = present(fs::remove_dir_all(&dir))?;
         fs::create_dir(&dir)?;
-        Ok(Self { dir })
+        let in_use = File::open(&dir)?;
+        in_use.lock()?;
+        Ok(Self {
+            dir,
+            _in_use: in_use,
+        })
+    }
+
+    /// A seal with the git state of the checkout `work`.
+    pub fn of(node: &Path, work: &Path) -> io::Result<Self> {
+        Self::of_git(node, checkout_git(work)?.as_ref())
+    }
+
+    /// A seal with the state of the git folder `from`.
+    pub fn of_git(node: &Path, from: Option<&Dir>) -> io::Result<Self> {
+        let seal = Self::init(node, from)?;
+        if let Some(from) = from {
+            seal.take(from)?;
+        }
+        Ok(seal)
+    }
+
+    fn init(node: &Path, from: Option<&Dir>) -> io::Result<Self> {
+        let seal = Self::create(node)?;
+        let format = from.map_or("sha1", object_format);
+        let out = seal
+            .git()
+            .args(["init", "-q", &format!("--object-format={format}")])
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other("git init failed"));
+        }
+        Ok(seal)
+    }
+
+    /// Makes the folder a worker's at `to`. Git cannot be started in it from here on.
+    pub fn hand_over(self, to: &Path) -> io::Result<()> {
+        match fs::rename(&self.dir, to) {
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => self.copy_out(to),
+            done => done,
+        }
+    }
+
+    /// Copies the folder to another file system. `to` appears only once it is whole, and a copy that fails leaves nothing.
+    fn copy_out(&self, to: &Path) -> io::Result<()> {
+        let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
+            return Err(io::Error::other(format!("{} is no folder", to.display())));
+        };
+        let parent = Dir::open(parent, "")?;
+        let mut partial = name.to_owned();
+        partial.push(".partial");
+        parent.remove(&partial)?;
+        let copied = parent
+            .sub(&partial)
+            .and_then(|to| Dir::open(&self.dir, "")?.copy_into(&to))
+            .and_then(|()| parent.rename(&partial, name));
+        // The disk may be full, and other runs need the room.
+        if copied.is_err()
+            && let Err(error) = parent.remove(&partial)
+        {
+            eprintln!(
+                "lina-node: could not remove the part of a copy beside {}: {error}",
+                to.display()
+            );
+        }
+        copied
+    }
+
+    /// The one place that starts git: isolated from prompts, hooks, replace objects, grafts and background gc, and from
+    /// a repository in a folder above, which a worker may have made.
+    pub fn git(&self) -> Command {
+        let mut cmd = Command::new("git");
+        cmd.args([
+            "--no-replace-objects",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "advice.graftFileDeprecated=false",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "submodule.recurse=false",
+        ])
+        .current_dir(&self.dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", "/dev/null")
+        .process_group(0)
+        .stdin(Stdio::null());
+        if let Some(above) = self.dir.parent().and_then(|p| fs::canonicalize(p).ok()) {
+            cmd.env("GIT_CEILING_DIRECTORIES", above);
+        }
+        cmd
     }
 
     pub fn dir(&self) -> &Path {
@@ -42,19 +165,19 @@ impl Seal {
     }
 
     /// Copies objects, refs (excluding `refs/replace`), HEAD, and index; omits config/hooks/info.
-    pub fn take(&self, work: &Path) -> io::Result<()> {
-        let (from, to) = (work.join(".git"), Dir::open(&self.dir, ".git")?);
-        link_objects(&from.join("objects"), &to)?;
-        copy_refs(&from, &to)
+    pub fn take(&self, from: &Dir) -> io::Result<()> {
+        let to = Dir::open(&self.dir, ".git")?;
+        link_objects(from, &to)?;
+        copy_refs(from, &to)
     }
 
-    pub fn land_fetch(&self, work: &Path) -> io::Result<()> {
-        let (from, to) = (self.git_dir(), Dir::open(work, ".git")?);
-        link_objects(&from.join("objects"), &to)?;
-        replace_dir(&from.join("refs/remotes"), &to.sub("refs")?, "remotes")
+    pub fn land_fetch(&self, work: &Dir) -> io::Result<()> {
+        let (from, to) = (Dir::open(&self.dir, ".git")?, work.at(".git")?);
+        link_objects(&from, &to)?;
+        replace(&from.sub("refs")?, &to.sub("refs")?, "remotes")
     }
 
-    pub fn land_ref(&self, work: &Path, name: &str) -> io::Result<()> {
+    pub fn land_ref(&self, work: &Dir, name: &str) -> io::Result<()> {
         let Some(sha) = sha(&self.git_dir(), name) else {
             return Ok(());
         };
@@ -62,28 +185,112 @@ impl Seal {
         let (Some(folder), Some(file)) = (dest.parent(), dest.file_name()) else {
             return Err(io::Error::other(format!("{name} is no ref name")));
         };
-        Dir::open(work, folder)?.write(file, format!("{sha}\n").as_bytes())
+        work.at(folder)?.write(file, format!("{sha}\n").as_bytes())
     }
 
-    pub fn land_branch(&self, work: &Path) -> io::Result<()> {
-        let (from, to) = (self.git_dir(), Dir::open(work, ".git")?);
-        replace_dir(&from.join("refs/heads"), &to.sub("refs")?, "heads")?;
+    pub fn land_branch(&self, work: &Dir) -> io::Result<()> {
+        let (from, to) = (Dir::open(&self.dir, ".git")?, work.at(".git")?);
+        replace(&from.sub("refs")?, &to.sub("refs")?, "heads")?;
         copy_worktree_state(&from, &to)
     }
 }
 
-pub fn object_format(git_dir: &Path) -> &'static str {
-    if sha(git_dir, "HEAD").is_some_and(|h| h.len() == 64) {
+/// The folder of the seals, and the lock that keeps a sweep from a seal that is not locked yet.
+fn open_seals(node: &Path) -> io::Result<(PathBuf, UnlockOnDrop)> {
+    let seals = node.join(SEALS);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&seals)?;
+    let gate = File::open(&seals)?;
+    gate.lock()?;
+    Ok((seals, UnlockOnDrop(gate)))
+}
+
+/// Removes the seals a crash left in the folder `node` of the node. One that a live process uses stays. A node that never
+/// made a seal has no folder of them, and gets none here.
+pub fn sweep(node: &Path) -> io::Result<()> {
+    if !node.join(SEALS).try_exists()? {
+        return Ok(());
+    }
+    let remove = |dir: &Path| -> io::Result<()> {
+        // A live seal can go at any time.
+        if let Some(in_use) = present(File::open(dir))?
+            && crate::try_lock(&in_use)?
+        {
+            present(fs::remove_dir_all(dir))?;
+        }
+        Ok(())
+    };
+    let (seals, _gate) = open_seals(node)?;
+    for seal in fs::read_dir(&seals)? {
+        let dir = seal?.path();
+        if let Err(error) = remove(&dir) {
+            eprintln!("lina-node: could not remove {}: {error}", dir.display());
+        }
+    }
+    Ok(())
+}
+
+/// Most bytes read of a file that holds one ref.
+pub const REF_MAX: u64 = 4096;
+
+/// How many refs in a row git reads when one names the next.
+const REF_DEPTH: usize = 5;
+
+/// The git folder of the checkout `work`, or `None` when anything else, such as a link, is there.
+fn checkout_git(work: &Path) -> io::Result<Option<Dir>> {
+    Dir::open(work, "")?.folder(".git")
+}
+
+fn object_format(git: &Dir) -> &'static str {
+    if resolve(git, "HEAD").is_some_and(|h| h.len() == 64) {
         "sha256"
     } else {
         "sha1"
     }
 }
 
+/// The commit a ref of the git folder is at, read without git.
 pub fn sha(git_dir: &Path, name: &str) -> Option<String> {
+    resolve(&open_git(git_dir)?, name)
+}
+
+/// Whether the git folder is on `branch`, read without git, or `None` when that cannot be told.
+pub fn on_branch(git_dir: &Path, branch: &str) -> Option<bool> {
+    let git = open_git(git_dir)?;
+    let wanted = format!("refs/heads/{branch}");
+    let mut name = "HEAD".to_owned();
+    for _ in 0..REF_DEPTH {
+        let Some(text) = loose(&git, &name).or_else(|| packed(&git, &name)) else {
+            return (name == wanted).then_some(true);
+        };
+        match text.strip_prefix("ref: ") {
+            Some(next) => name = next.trim().to_owned(),
+            None => return is_sha(&text).then(|| name == wanted),
+        }
+    }
+    None
+}
+
+/// The branch HEAD names, read without git, or `None` when it names none, as during a rebase.
+pub fn head_branch(git_dir: &Path) -> Option<String> {
+    let head = loose(&open_git(git_dir)?, "HEAD")?;
+    Some(head.strip_prefix("ref: refs/heads/")?.trim().to_owned())
+}
+
+fn open_git(git_dir: &Path) -> Option<Dir> {
+    Dir::open(git_dir.parent()?, "")
+        .ok()?
+        .folder(git_dir.file_name()?)
+        .ok()?
+}
+
+/// As [`sha`], from an opened git folder.
+pub fn resolve(git: &Dir, name: &str) -> Option<String> {
     let mut name = name.to_owned();
-    for _ in 0..5 {
-        let text = loose(git_dir, &name).or_else(|| packed(git_dir, &name))?;
+    for _ in 0..REF_DEPTH {
+        let text = loose(git, &name).or_else(|| packed(git, &name))?;
         if let Some(next) = text.strip_prefix("ref: ") {
             name = next.trim().to_owned();
             continue;
@@ -93,217 +300,213 @@ pub fn sha(git_dir: &Path, name: &str) -> Option<String> {
     None
 }
 
-fn git_cmd(seal: &Seal) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.args(["--no-replace-objects", "-c", "core.hooksPath=/dev/null"])
-        .current_dir(seal.dir())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null());
-    cmd
+/// Answers which paths a checkout's commit or its index holds. All questions share one seal, made at the first.
+pub struct Held<'a> {
+    node: &'a Path,
+    work: &'a Dir,
+    seal: OnceCell<Option<Seal>>,
 }
 
-/// Checks `git ls-files` in a seal so `core.fsmonitor` in the checkout never runs.
-pub fn tracks(work: &Path, path: &Path) -> io::Result<bool> {
-    let seal = Seal::create(work)?;
-    let fmt = object_format(&work.join(".git"));
-    if !git_cmd(&seal)
-        .args(["init", "-q", &format!("--object-format={fmt}")])
-        .status()?
-        .success()
-    {
-        return Err(io::Error::other("git init failed"));
+impl<'a> Held<'a> {
+    pub fn new(node: &'a Path, work: &'a Dir) -> Self {
+        Self {
+            node,
+            work,
+            seal: OnceCell::new(),
+        }
     }
-    let git_dir = Dir::open(seal.dir(), ".git")?;
-    copy_file(&work.join(".git/index"), &git_dir, "index")?;
-    copy_shared_indexes(&work.join(".git"), &git_dir)?;
-    let work_abs = fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf());
-    let out = git_cmd(&seal)
-        .arg("--work-tree")
-        .arg(work_abs)
-        .args(["ls-files", "-z", "--"])
-        .arg(path)
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+
+    /// Whether the commit or the index holds `path`. A worker can take any path off its index, so the index alone cannot
+    /// say that a folder is not the repository's. What cannot be read counts as held, so no caller removes the folder or
+    /// writes in its place. Git runs in a seal, so nothing the checkout's config names is started.
+    pub fn holds(&self, path: &Path) -> io::Result<bool> {
+        let seal = match self.seal.get() {
+            Some(seal) => seal,
+            None => {
+                let seal = self.take()?;
+                self.seal.get_or_init(|| seal)
+            }
+        };
+        let Some(seal) = seal else {
+            return Ok(true);
+        };
+        for list in [
+            &["ls-tree", "-z", "--full-tree", "HEAD"][..],
+            &["ls-files", "-z", "--"],
+        ] {
+            let out = seal.git().args(list).arg(path).output()?;
+            if !out.status.success() || !out.stdout.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
-    Ok(!out.stdout.is_empty())
+
+    fn take(&self) -> io::Result<Option<Seal>> {
+        let Some(from) = self.work.folder(".git")? else {
+            return Ok(None);
+        };
+        if from.regular("index")?.is_none() {
+            return Ok(None);
+        }
+        Seal::of_git(self.node, Some(&from)).map(Some)
+    }
 }
 
-fn loose(git_dir: &Path, name: &str) -> Option<String> {
-    let path = git_dir.join(name);
-    if !fs::symlink_metadata(&path).ok()?.is_file() {
-        return None;
-    }
-    let mut buf = [0u8; 128];
-    let n = File::open(path).ok()?.read(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf[..n]).trim().to_owned())
+/// `name` may come from the worker's HEAD and lead anywhere.
+fn loose(git: &Dir, name: &str) -> Option<String> {
+    let bytes = whole(git.written(name).ok()??, REF_MAX).ok()?;
+    Some(String::from_utf8_lossy(&bytes).trim().to_owned())
 }
 
-fn packed(git_dir: &Path, name: &str) -> Option<String> {
-    fs::read_to_string(git_dir.join("packed-refs"))
-        .ok()?
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with(['#', '^']))
-        .find_map(|l| {
-            l.split_once(' ')
-                .filter(|(sha, f)| *f == name && is_sha(sha))
-                .map(|(sha, _)| sha.to_owned())
-        })
+fn packed(git: &Dir, name: &str) -> Option<String> {
+    // A ref name can hold any bytes, so a line is compared as bytes.
+    let refs = read(git, "packed-refs").ok()??;
+    refs.split(|byte| *byte == b'\n').find_map(|line| {
+        let sha = line.strip_suffix(name.as_bytes())?.strip_suffix(b" ")?;
+        str::from_utf8(sha)
+            .ok()
+            .filter(|sha| is_sha(sha))
+            .map(str::to_owned)
+    })
 }
 
 pub fn is_sha(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn link_objects(from: &Path, to: &Dir) -> io::Result<()> {
-    if !from.is_dir() {
+fn link_objects(from: &Dir, to: &Dir) -> io::Result<()> {
+    let Some(from) = from.folder("objects")? else {
         return Ok(());
-    }
+    };
     let to = to.sub("objects")?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        if entry.file_name() != "info" {
-            link_path(&entry.path(), &to, &entry.file_name())?;
+    for name in from.names()? {
+        if name != "info" {
+            link_tree(&from, &to, &name)?;
         }
     }
     Ok(())
 }
 
-/// Ignores `NotFound` from concurrent git lock churn (`lina#449`), tagging other errors with path.
-fn gone<T>(path: &Path, result: io::Result<T>) -> io::Result<Option<T>> {
-    present(result).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
-}
-
-fn link_path(from: &Path, to: &Dir, name: &OsStr) -> io::Result<()> {
-    let Some(meta) = gone(from, fs::symlink_metadata(from))? else {
-        return Ok(());
-    };
-    if meta.is_dir() {
+/// Leaves out what is gone meanwhile, as git's locks are (`lina#449`), and tags other errors with the name.
+fn link_tree(from: &Dir, to: &Dir, name: &OsStr) -> io::Result<()> {
+    if let Some(from) = from.folder(name)? {
         let to = to.sub(name)?;
-        for entry in gone(from, fs::read_dir(from))?.into_iter().flatten() {
-            let entry = entry?;
-            link_path(&entry.path(), &to, &entry.file_name())?;
+        for name in present(from.names())?.into_iter().flatten() {
+            link_tree(&from, &to, &name)?;
         }
-    } else if meta.is_file() {
-        gone(from, to.link(from, name))?;
-    }
-    Ok(())
-}
-
-fn copy_refs(from_git: &Path, to_git: &Dir) -> io::Result<()> {
-    let from = from_git.join("refs");
-    if from.is_dir() {
-        let refs = to_git.sub("refs")?;
-        for entry in fs::read_dir(&from)? {
-            let entry = entry?;
-            if entry.file_name() != "replace" {
-                replace_dir(&entry.path(), &refs, entry.file_name())?;
-            }
-        }
-    }
-    if let Some(packed) = packed_without_replace(&from_git.join("packed-refs")) {
-        to_git.write("packed-refs", packed.as_bytes())?;
-    }
-    copy_worktree_state(from_git, to_git)
-}
-
-fn copy_worktree_state(from_git: &Path, to_git: &Dir) -> io::Result<()> {
-    copy_file(&from_git.join("HEAD"), to_git, "HEAD")?;
-    copy_file(&from_git.join("index"), to_git, "index")?;
-    copy_shared_indexes(from_git, to_git)
-}
-
-fn copy_shared_indexes(from_git: &Path, to_git: &Dir) -> io::Result<()> {
-    let Ok(entries) = fs::read_dir(from_git) else {
         return Ok(());
-    };
-    for entry in entries {
-        let entry = entry?;
-        if entry
-            .file_name()
-            .into_string()
-            .is_ok_and(|n| n.starts_with("sharedindex."))
-        {
-            copy_file(&entry.path(), to_git, entry.file_name())?;
-        }
     }
-    Ok(())
+    to.link(from, name)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", Path::new(name).display())))
 }
 
-fn packed_without_replace(path: &Path) -> Option<String> {
-    let (mut out, mut skip_peel) = (String::new(), false);
-    for line in fs::read_to_string(path).ok()?.lines() {
-        if line.starts_with('^') {
-            if !skip_peel {
-                out.extend([line, "\n"]);
+fn copy_refs(from: &Dir, to: &Dir) -> io::Result<()> {
+    if let Some(from) = from.folder("refs")? {
+        let refs = to.sub("refs")?;
+        for name in from.names()? {
+            if name != "replace" {
+                replace(&from, &refs, &name)?;
             }
-            continue;
-        }
-        skip_peel = !line.is_empty()
-            && !line.starts_with('#')
-            && line
-                .split_once(' ')
-                .is_some_and(|(_, n)| n.starts_with("refs/replace/"));
-        if !skip_peel {
-            out.extend([line, "\n"]);
         }
     }
-    Some(out)
+    if let Some(packed) = read(from, "packed-refs")? {
+        to.write("packed-refs", &without_replace(&packed))?;
+    }
+    copy_worktree_state(from, to)
 }
 
-fn replace_dir(from: &Path, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
+fn copy_worktree_state(from: &Dir, to: &Dir) -> io::Result<()> {
+    copy_file(from, to, "HEAD")?;
+    copy_index(from, to, "index")?;
+    copy_shared_indexes(from, to)
+}
+
+/// The copy keeps the time of the index file it was read from. Git reads a file again when its time is not before the
+/// index's, and may compare whole seconds only. In a copy with a new time, a change of equal size within the second in
+/// which git recorded the file is missed by a command that compares files through the copy, such as a merge.
+fn copy_index(from: &Dir, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
     let name = name.as_ref();
-    let Some(meta) = present(fs::symlink_metadata(from))? else {
+    let Some(index) = from.regular(name)? else {
         return Ok(());
     };
-    to.remove(name)?;
-    if meta.is_dir() {
-        copy_dir(from, &to.sub(name)?)
-    } else if meta.is_file() {
-        to.write(name, &fs::read(from)?)
-    } else {
-        Ok(())
-    }
+    let modified = index.metadata()?.modified()?;
+    let bytes = whole(index, FILE_MAX)?;
+    to.put(name, FILE, |copy| {
+        copy.write_all(&bytes)?;
+        copy.set_modified(modified)
+    })
 }
 
-fn copy_dir(from: &Path, to: &Dir) -> io::Result<()> {
-    for entry in gone(from, fs::read_dir(from))?.into_iter().flatten() {
-        let entry = entry?;
-        let path = entry.path();
-        let Some(meta) = gone(&path, fs::symlink_metadata(&path))? else {
-            continue;
-        };
-        if meta.is_dir() {
-            copy_dir(&path, &to.sub(entry.file_name())?)?;
-        } else if meta.is_file()
-            && let Some(bytes) = gone(&path, fs::read(&path))?
-        {
-            to.write(entry.file_name(), &bytes)?;
+fn copy_shared_indexes(from: &Dir, to: &Dir) -> io::Result<()> {
+    for name in from.names()? {
+        if name.to_str().is_some_and(|n| n.starts_with("sharedindex.")) {
+            copy_index(from, to, &name)?;
         }
     }
     Ok(())
 }
 
-fn copy_file(from: &Path, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
-    if fs::symlink_metadata(from).is_ok_and(|m| m.is_file()) {
-        to.write(name, &fs::read(from)?)?;
+fn without_replace(packed: &[u8]) -> Vec<u8> {
+    let (mut out, mut skip) = (Vec::new(), false);
+    for line in packed.split_inclusive(|byte| *byte == b'\n') {
+        // A line with `^` belongs to the ref above it.
+        if !line.starts_with(b"^") {
+            let name = line.iter().position(|byte| *byte == b' ');
+            skip = name.is_some_and(|at| line[at + 1..].starts_with(b"refs/replace/"));
+        }
+        if !skip {
+            out.extend_from_slice(line);
+        }
+    }
+    out
+}
+
+/// Puts the folder or file `name` of `from` in the place of what `to` has there.
+fn replace(from: &Dir, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
+    let name = name.as_ref();
+    if let Some(from) = from.folder(name)? {
+        to.remove(name)?;
+        return copy_dir(&from, &to.sub(name)?);
+    }
+    if let Some(bytes) = read(from, name)? {
+        to.remove(name)?;
+        to.write(name, &bytes)?;
     }
     Ok(())
+}
+
+fn copy_dir(from: &Dir, to: &Dir) -> io::Result<()> {
+    for name in present(from.names())?.into_iter().flatten() {
+        if let Some(from) = from.folder(&name)? {
+            copy_dir(&from, &to.sub(&name)?)?;
+        } else {
+            copy_file(from, to, &name)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(from: &Dir, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
+    let name = name.as_ref();
+    read(from, name)?.map_or(Ok(()), |bytes| to.write(name, &bytes))
+}
+
+fn read(from: &Dir, name: impl AsRef<OsStr>) -> io::Result<Option<Vec<u8>>> {
+    from.regular(name)?
+        .map(|file| whole(file, FILE_MAX))
+        .transpose()
 }
 
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
 
     use super::*;
-    use crate::test_support::{TempDir, write};
+    use crate::test_support::{TempDir, git, git_init, write};
 
     fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let mut found = Vec::new();
@@ -316,14 +519,176 @@ mod tests {
     }
 
     #[test]
+    fn a_seal_takes_nothing_through_a_link() {
+        let temp = TempDir::new("seal-outside");
+        let (sha, other) = ("a".repeat(40), temp.path().join("other/.git"));
+        write(&other.join("objects/ab/cdef"), "private");
+        write(&other.join("refs/heads/main"), format!("{sha}\n"));
+        write(&other.join("packed-refs"), format!("{sha} refs/heads/packed\n"));
+        write(&other.join("HEAD"), "ref: refs/heads/main\n");
+        write(&other.join("index"), "private");
+        for linked in [".git", ".git/objects", ".git/objects/ab", ".git/objects/ab/cdef", ".git/refs", ".git/refs/heads",
+            ".git/packed-refs", ".git/HEAD", ".git/index"] {
+            let work = temp.path().join(linked.replace('/', "-")).join("work");
+            let at = work.join(linked);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            symlink(other.join(linked.strip_prefix(".git").unwrap().trim_start_matches('/')), &at).unwrap();
+            let seal = Seal::create(temp.path()).unwrap();
+            if let Some(from) = checkout_git(&work).unwrap() { seal.take(&from).unwrap(); }
+            // Nothing is taken when `.git` itself is the link, so the seal has no git folder then.
+            let nothing = linked == ".git" && !seal.git_dir().exists() || files(&seal.git_dir()).is_empty();
+            assert!(nothing, "the seal took what {linked} leads to");
+            assert_eq!(sha_of(&work), None, "{linked}");
+        }
+    }
+
+    #[test]
+    fn packed_refs_over_the_size_limit_are_not_read() {
+        let temp = TempDir::new("seal-packed");
+        let (work, commit) = (temp.path().join("work"), "a".repeat(40));
+        let packed = work.join(".git/packed-refs");
+        write(&packed, format!("{commit} refs/heads/packed\n"));
+        let take = || Seal::create(temp.path()).unwrap().take(&checkout_git(&work).unwrap().unwrap());
+        take().unwrap();
+        assert_eq!(sha_of(&work), Some(commit));
+        File::options().write(true).open(&packed).unwrap().set_len(FILE_MAX + 1).unwrap();
+        assert_eq!(sha_of(&work), None, "an oversized packed-refs was read");
+        assert!(take().is_err(), "a seal took an oversized packed-refs");
+    }
+
+    #[test]
+    fn a_packed_ref_is_found_beside_a_name_that_is_no_text() {
+        let temp = TempDir::new("seal-odd-name");
+        let (work, commit) = (temp.path().join("work"), "a".repeat(40));
+        let line = |name: &[u8]| [commit.as_bytes(), b" ", name, b"\n"].concat();
+        let kept = [line(b"refs/heads/\xff"), line(b"refs/heads/packed"), format!("^{commit}\n").into()].concat();
+        let replaced = [line(b"refs/replace/b"), format!("^{commit}\n").into()].concat();
+        write(&work.join(".git/packed-refs"), [&kept[..], &replaced].concat());
+        assert_eq!(sha_of(&work), Some(commit), "another ref hides the branch");
+        let seal = Seal::create(temp.path()).unwrap();
+        seal.take(&checkout_git(&work).unwrap().unwrap()).unwrap();
+        assert_eq!(fs::read(seal.git_dir().join("packed-refs")).unwrap(), kept);
+    }
+
+    #[test]
+    fn a_copied_index_keeps_its_time() {
+        let temp = TempDir::new("seal-index-time");
+        let work = temp.path().join("work");
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let names = ["index", "sharedindex.a"];
+        for name in names {
+            write(&work.join(".git").join(name), "entries");
+            File::options().write(true).open(work.join(".git").join(name)).unwrap().set_modified(then).unwrap();
+        }
+        let seal = Seal::create(temp.path()).unwrap();
+        seal.take(&checkout_git(&work).unwrap().unwrap()).unwrap();
+        for name in names {
+            let copied = fs::metadata(seal.git_dir().join(name)).unwrap().modified().unwrap();
+            assert_eq!(copied, then, "{name} has a new time");
+        }
+    }
+
+    #[test]
+    fn a_seal_a_crash_left_goes_at_the_next_sweep_and_one_in_use_stays() {
+        const CHILD: &str = "LINA_TEST_SEAL_CRASH";
+        if let Some(node) = std::env::var_os(CHILD) {
+            let _seal = Seal::create(Path::new(&node)).unwrap();
+            std::process::abort();
+        }
+        let temp = TempDir::new("seal-crash");
+        let live = Seal::create(temp.path()).unwrap();
+        let crashed = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "seal::tests::a_seal_a_crash_left_goes_at_the_next_sweep_and_one_in_use_stays"])
+            .env(CHILD, temp.path())
+            .output()
+            .unwrap();
+        assert!(!crashed.status.success());
+        let seals = temp.path().join(SEALS);
+        let held = || fs::read_dir(&seals).unwrap().map(|seal| seal.unwrap().path()).collect::<Vec<_>>();
+        assert_eq!(held().len(), 2, "set-up: the crash left no seal");
+        sweep(temp.path()).unwrap();
+        assert_eq!(held(), [live.dir().to_owned()]);
+        assert_eq!(fs::metadata(&seals).unwrap().permissions().mode() & 0o777, 0o700);
+        drop(live);
+        assert!(held().is_empty());
+    }
+
+    #[test]
+    fn a_sweep_goes_on_past_what_it_cannot_remove() {
+        let temp = TempDir::new("seal-odd");
+        let seals = temp.path().join(SEALS);
+        sweep(temp.path()).unwrap();
+        assert!(!seals.exists(), "a sweep with nothing to remove made the folder");
+        for left in 0..20 { fs::create_dir_all(seals.join(left.to_string())).unwrap(); }
+        write(&seals.join("file"), "no seal");
+        sweep(temp.path()).unwrap();
+        let left: Vec<_> = fs::read_dir(&seals).unwrap().map(|seal| seal.unwrap().file_name()).collect();
+        assert_eq!(left, ["file"]);
+    }
+
+    #[test]
+    fn a_checkout_copied_to_another_file_system_is_the_same() {
+        let temp = TempDir::new("seal-copy");
+        let seal = Seal::create(temp.path()).unwrap();
+        git_init(seal.dir());
+        write(&seal.dir().join("folder/program"), "#!/bin/sh\n");
+        fs::set_permissions(seal.dir().join("folder/program"), fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("folder/program", seal.dir().join("link")).unwrap();
+        symlink("nowhere", seal.dir().join("dangling")).unwrap();
+        git(seal.dir(), &["add", "."]);
+        git(seal.dir(), &["commit", "-qm", "one"]);
+        let work = temp.path().join("task/work");
+        write(&temp.path().join("task/work.partial/left"), "by an earlier copy");
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        File::options().write(true).open(seal.git_dir().join("index")).unwrap().set_modified(then).unwrap();
+        seal.copy_out(&work).unwrap();
+        let copied = fs::metadata(work.join(".git/index")).unwrap().modified().unwrap();
+        assert_eq!(copied, then, "the index has a new time");
+        assert_eq!(git(&work, &["status", "--porcelain"]), "");
+        assert_eq!(git(&work, &["rev-parse", "HEAD"]), git(seal.dir(), &["rev-parse", "HEAD"]));
+        assert_eq!(fs::read_link(work.join("dangling")).unwrap(), Path::new("nowhere"));
+        assert!(!temp.path().join("task/work.partial").exists());
+    }
+
+    #[test]
+    fn a_copy_to_another_file_system_that_fails_leaves_nothing_there() {
+        let temp = TempDir::new("seal-copy-fails");
+        let seal = Seal::create(temp.path()).unwrap();
+        write(&seal.dir().join("folder/file"), "whole");
+        // Stands for any failure on the way, such as a full disk: no copy can be made of a named pipe.
+        assert!(Command::new("mkfifo").arg(seal.dir().join("pipe")).status().unwrap().success());
+        let task = temp.path().join("task");
+        fs::create_dir(&task).unwrap();
+        assert!(seal.copy_out(&task.join("work")).is_err(), "set-up: the copy did not fail");
+        let left: Vec<_> = fs::read_dir(&task).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(left.is_empty(), "a failed copy left its half: {left:?}");
+    }
+
+    #[test]
+    fn an_index_that_lands_in_the_checkout_keeps_its_time() {
+        let temp = TempDir::new("seal-land-time");
+        let (seal, work) = (Seal::create(temp.path()).unwrap(), temp.path().join("work"));
+        fs::create_dir_all(work.join(".git")).unwrap();
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        write(&seal.git_dir().join("index"), "entries");
+        File::options().write(true).open(seal.git_dir().join("index")).unwrap().set_modified(then).unwrap();
+        seal.land_branch(&Dir::open(&work, "").unwrap()).unwrap();
+        assert_eq!(fs::metadata(work.join(".git/index")).unwrap().modified().unwrap(), then, "the landed index has a new time");
+    }
+
+    fn sha_of(work: &Path) -> Option<String> {
+        ["HEAD", "refs/heads/main", "refs/heads/packed"].iter().find_map(|name| sha(&work.join(".git"), name))
+    }
+
+    #[test]
     fn landing_and_object_linking_with_lock_churn() {
         let temp = TempDir::new("seal-link");
         let outside = temp.path().join("outside");
         for path in ["remotes/origin/keep", "heads/keep", "HEAD"] { write(&outside.join(path), "mine"); }
         let before = files(&outside);
         let sha = "a".repeat(40);
-        let sealed = |work: &Path| {
-            let seal = Seal::create(work).unwrap();
+        let sealed = || {
+            let seal = Seal::create(temp.path()).unwrap();
             for n in ["refs/remotes/origin/b", "refs/heads/b"] { write(&seal.git_dir().join(n), format!("{sha}\n")); }
             write(&seal.git_dir().join("HEAD"), "ref: refs/heads/b\n");
             seal
@@ -331,24 +696,26 @@ mod tests {
         let w1 = temp.path().join("refs-linked/work");
         fs::create_dir_all(w1.join(".git")).unwrap();
         symlink(&outside, w1.join(".git/refs")).unwrap();
-        let s1 = sealed(&w1);
-        assert!(s1.land_ref(&w1, "refs/remotes/origin/b").is_err());
-        assert!(s1.land_fetch(&w1).is_err() && s1.land_branch(&w1).is_err());
+        let s1 = sealed();
+        let open = |work: &Path| Dir::open(work, "").unwrap();
+        assert!(s1.land_ref(&open(&w1), "refs/remotes/origin/b").is_err());
+        assert!(s1.land_fetch(&open(&w1)).is_err() && s1.land_branch(&open(&w1)).is_err());
 
         let w2 = temp.path().join("head-linked/work");
         fs::create_dir_all(w2.join(".git/refs")).unwrap();
         symlink(outside.join("HEAD"), w2.join(".git/HEAD")).unwrap();
-        sealed(&w2).land_branch(&w2).unwrap();
+        sealed().land_branch(&open(&w2)).unwrap();
         assert_eq!(fs::read_to_string(w2.join(".git/HEAD")).unwrap(), "ref: refs/heads/b\n");
         assert_eq!(files(&outside), before);
 
         let (root, from) = (temp.path(), temp.path().join("from"));
-        write(&from.join("ab/cdef"), "object");
+        write(&from.join("objects/ab/cdef"), "object");
         let stop = Arc::new(AtomicBool::new(false));
-        let (lock, stop_bg) = (from.join("maintenance.lock"), Arc::clone(&stop));
+        let (lock, stop_bg) = (from.join("objects/maintenance.lock"), Arc::clone(&stop));
         let churn = thread::spawn(move || {
             while !stop_bg.load(Ordering::Relaxed) { let _ = File::create(&lock); let _ = fs::remove_file(&lock); }
         });
+        let from = Dir::open(&from, "").unwrap();
         let failed = (0..2000).find_map(|round| {
             let to = Dir::open(root, format!("to-{round}")).unwrap();
             link_objects(&from, &to).err().map(|e| format!("round {round}: {e}"))

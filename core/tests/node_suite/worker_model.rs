@@ -32,6 +32,7 @@ async fn harness(name: &str) -> Harness {
         match request.body["messages"][0]["content"].as_str() {
                 Some("limited") => Reply::Limited(7),
                 Some("overloaded") => Reply::Status(529, "overloaded".into()),
+                Some("odd status") => Reply::Status(600, "odd".into()),
                 Some("half") => Reply::Hold(vec!["pears ".into()]),
                 Some("only done") => Reply::Raw("data: [DONE]\n\n".into()),
                 Some("named") => Reply::Named(
@@ -52,6 +53,34 @@ async fn harness(name: &str) -> Harness {
                     Reply::Raw(format!("{event}\n\ndata: [DONE]\n\n"))
                 }
                 Some("empty") => Reply::Stream(vec![], None),
+                Some("counted") => Reply::Stream(vec!["pears".into()], Some(counted())),
+                Some("counted half") => Reply::Raw(format!(
+                    "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"pe\"}}}}],\"usage\":{}}}\n\n",
+                    counted()
+                )),
+                Some("counted, no end") => Reply::Raw(format!(
+                    "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"pe\"}}}}]}}\n\ndata: {{\"choices\":[],\"usage\":{}}}\n\n",
+                    counted()
+                )),
+                Some(asked) if asked.starts_with("counted ") => {
+                    let odd = match asked {
+                        "counted too high" => r#""total_tokens":1e30"#.to_owned(),
+                        "counted with a NUL" => r#""note":"\u0000""#.to_owned(),
+                        // 126 levels with the usage itself, which `serde_json` reads alone but not inside another object.
+                        "counted too deep" => {
+                            format!(r#""note":{}{}"#, "[".repeat(125), "]".repeat(125))
+                        }
+                        // The name `serde_json` gives a number of its own. PostgreSQL puts the shorter key first.
+                        "counted with a number's key" => format!(
+                            r#""note":{{"{}":1,"$serde_json::private::Number":"x"}}"#,
+                            "k".repeat(40)
+                        ),
+                        _ => panic!("no answer for {asked:?}"),
+                    };
+                    Reply::Raw(format!(
+                        "data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":11,\"completion_tokens\":3,{odd}}}}}\n\ndata: [DONE]\n\n"
+                    ))
+                }
                 Some("no end") => Reply::Broken(vec!["pears".into()]),
                 Some("long") => Reply::Status(
                     400,
@@ -75,6 +104,12 @@ async fn harness(name: &str) -> Harness {
         scratch,
         bin,
     }
+}
+
+/// The usage the gateway gives a request that asks for `counted`.
+fn counted() -> Value {
+    json!({"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14, "cost": 0.25,
+        "prompt_tokens_details": {"cached_tokens": 4}, "completion_tokens_details": {"reasoning_tokens": 2}})
 }
 
 /// A chat event whose lines are `length` bytes long, with `model` behind its text when it names one. The text and what
@@ -105,6 +140,11 @@ async fn taken(name: &str) -> Taken {
     let h = harness(name).await;
     let (_, token) = h.join("box").await;
     let node = h.scripted(&token);
+    take(h, node, token).await
+}
+
+/// Queues a run and claims it.
+async fn take(h: Harness, node: super::ScriptedRunner, token: String) -> Taken {
     let opts = TaskOpts {
         tool: Some("lina-engine"),
         ..TaskOpts::default()
@@ -420,6 +460,30 @@ fn answered(id: Uuid, tokens: Option<i64>) -> Row {
     (Some(id), "subagent".into(), false, None, None, tokens)
 }
 
+/// What the owner's usage page shows of the purpose `subagent`.
+async fn shown(t: &Taken) -> Value {
+    let page = t
+        .node
+        .client
+        .get(format!(
+            "{}/api/lina/usage/agents",
+            lina_node::base(&t.h.core)
+        ))
+        .header("x-lina-token", super::server::TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let page: Value = page.json().await.unwrap();
+    page["purposes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["purpose"] == "subagent")
+        .unwrap()
+        .clone()
+}
+
 async fn seen_to_end(t: &Taken, id: Uuid) {
     eventually("the relay did not see the answer end", async || {
         (on_the_way(t).await[id.to_string()]["answered"] == true).then_some(())
@@ -513,6 +577,188 @@ async fn a_request_that_names_no_id_still_leaves_one_row_of_the_run() {
     assert!(rows[0].0.is_some() && !rows[0].2, "{rows:?}");
 }
 
+/// lina#2038: the relay's own reading is all the core has of a call its caller never reports.
+#[tokio::test]
+async fn a_request_with_no_report_keeps_the_usage_the_gateway_gave_but_no_count_so_far() {
+    let t = taken("requests_counted").await;
+    for content in ["counted", "counted half", "counted, no end"] {
+        let answer = relay(&t, Some(&t.claim), &t.run, &request(content)).await;
+        answer.bytes().await.unwrap();
+    }
+    stop(&t).await;
+    settled(&t, 3).await;
+    let run: Uuid = t.run.parse().unwrap();
+    let sql = "SELECT failed, usage FROM public.model_calls WHERE run_id = $1
+        ORDER BY failed, usage IS NULL";
+    let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let got: Vec<(bool, Option<Value>)> = db
+        .query(sql, &[&run])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (false, Some(counted())),
+            (true, Some(counted())),
+            (true, None)
+        ]
+    );
+}
+
+/// lina#2038: a usage that can be stored and not read back would stop the core each time it settles the run.
+async fn settles_with_its_count(name: &str, content: &str) {
+    let t = taken(name).await;
+    let id = Uuid::new_v4();
+    let answer = ask(&t, id, content).await;
+    assert!(answer.text().await.unwrap().contains("[DONE]"));
+    seen_to_end(&t, id).await;
+    stop(&t).await;
+    eventually("the ended run's request was not settled", async || {
+        (!rows(&t).await.is_empty()).then_some(())
+    })
+    .await;
+    assert_eq!(shown(&t).await["today"], 14);
+}
+
+#[tokio::test]
+async fn a_usage_that_nests_too_deep_to_read_back_settles_with_its_count() {
+    settles_with_its_count("requests_counted_deep", "counted too deep").await;
+}
+
+#[tokio::test]
+async fn a_usage_with_a_key_that_cannot_be_read_back_settles_with_its_count() {
+    settles_with_its_count("requests_counted_key", "counted with a number's key").await;
+}
+
+/// lina#2038: HTTP lets a gateway answer up to 999, and the ledger holds no status past 599.
+#[tokio::test]
+async fn a_status_the_ledger_cannot_hold_does_not_keep_the_runs_requests_from_settling() {
+    let t = taken("requests_odd_status").await;
+    let [odd, whole] = [(); 2].map(|()| Uuid::new_v4());
+    ask(&t, odd, "odd status").await.text().await.unwrap();
+    ask(&t, whole, "counted").await.text().await.unwrap();
+    seen_to_end(&t, whole).await;
+    stop(&t).await;
+    let rows = settled(&t, 2).await;
+    for want in [cut_off(odd, None), answered(whole, Some(14))] {
+        assert!(rows.contains(&want), "{want:?} is missing from {rows:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_run_whose_requests_cannot_be_read_does_not_keep_the_next_from_settling() {
+    let t = taken("requests_unreadable").await;
+    ask(&t, Uuid::new_v4(), "count").await.text().await.unwrap();
+    let run: Uuid = t.run.parse().unwrap();
+    let sql = "UPDATE goals.runs SET requests = requests ||
+        jsonb_build_object('deep', (repeat('[', 200) || repeat(']', 200))::jsonb) WHERE run_id = $1";
+    t.h.shared(async |tx| Ok(tx.execute(sql, &[&run]).await?))
+        .await;
+    stop(&t).await;
+    let next = take(t.h, t.node, t.token).await;
+    let id = Uuid::new_v4();
+    ask(&next, id, "counted").await.text().await.unwrap();
+    stop(&next).await;
+    assert_eq!(settled(&next, 1).await, [answered(id, Some(14))]);
+}
+
+/// lina#2038: a number no sum can cast would fail the usage page for good, and PostgreSQL refuses a NUL with the note
+/// it is in.
+#[tokio::test]
+async fn a_usage_the_ledger_cannot_hold_whole_still_settles_as_answered_and_is_counted() {
+    let t = taken("requests_counted_oddly").await;
+    for content in ["counted too high", "counted with a NUL"] {
+        let answer = ask(&t, Uuid::new_v4(), content).await;
+        assert!(answer.text().await.unwrap().contains("[DONE]"));
+    }
+    stop(&t).await;
+    settled(&t, 2).await;
+    let parts = shown(&t).await;
+    assert_eq!(
+        [
+            &parts["today"],
+            &parts["unmeasured"]["today"],
+            &parts["failed"]["today"]
+        ],
+        [&json!(28), &json!(0), &json!(0)],
+        "{parts}"
+    );
+}
+
+#[tokio::test]
+async fn a_reported_request_is_one_row_and_one_count_whether_the_report_or_the_gateways_usage_is_first()
+ {
+    let mut t = taken("requests_counted_once").await;
+    let (open, gate) = mpsc::channel::<()>();
+    let mut gate = Some(gate);
+    let magpie = Magpie::answering(move |request| {
+        if request.body["messages"][0]["content"] != "held" {
+            return Reply::Stream(vec!["pears".into()], Some(counted()));
+        }
+        Reply::GatedRaw(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pe\"}}]}\n\n".into(),
+            gate.take().unwrap(),
+            format!(
+                "data: {{\"choices\":[],\"usage\":{}}}\n\ndata: [DONE]\n\n",
+                counted()
+            ),
+        )
+    });
+    t.h.core = {
+        drop(t.h.core);
+        Core::start(&t.h.db, &magpie)
+    };
+    t.h.magpie = magpie;
+    t.node = t.h.scripted(&t.token);
+    let [report_first, usage_first, unreported] = [(); 3].map(|()| Uuid::new_v4());
+
+    let held = ask(&t, report_first, "held").await;
+    assert_eq!(
+        report(&t, report_first, "model-a").await,
+        StatusCode::NO_CONTENT
+    );
+    open.send(()).unwrap();
+    assert!(held.text().await.unwrap().contains("[DONE]"));
+
+    for id in [usage_first, unreported] {
+        ask(&t, id, "count").await.text().await.unwrap();
+        seen_to_end(&t, id).await;
+        assert_eq!(on_the_way(&t).await[id.to_string()]["usage"], counted());
+    }
+    assert_eq!(
+        report(&t, usage_first, "model-a").await,
+        StatusCode::NO_CONTENT
+    );
+    stop(&t).await;
+    // The row of the unreported request shows that a settling pass ran.
+    let mut got = settled(&t, 3).await;
+    let mut want = vec![
+        answered(report_first, Some(150)),
+        answered(usage_first, Some(150)),
+        answered(unreported, Some(14)),
+    ];
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+    let run: Uuid = t.run.parse().unwrap();
+    let sql =
+        "SELECT t.goal_id FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
+    let goal =
+        t.h.shared(async |tx| Ok(tx.query_one(sql, &[&run]).await?.get(0)))
+            .await;
+    let receipt = lina_core::serve::goal_receipt(&t.h.store, goals::GoalId(goal))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt["tokens"], 314, "{receipt}");
+}
+
 #[tokio::test]
 async fn a_cancel_leaves_one_row_for_each_request_that_went_out_and_had_no_report() {
     let t = taken("requests_cut_off").await;
@@ -547,30 +793,11 @@ async fn a_cancel_leaves_one_row_for_each_request_that_went_out_and_had_no_repor
     got.sort();
     want.sort();
     assert_eq!(got, want);
-    let shown: Value = t
-        .node
-        .client
-        .get(format!(
-            "{}/api/lina/usage/agents",
-            lina_node::base(&t.h.core)
-        ))
-        .header("x-lina-token", super::server::TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let parts = shown["purposes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["purpose"] == "subagent")
-        .unwrap();
+    let parts = shown(&t).await;
     assert_eq!(
         (&parts["unmeasured"]["today"], &parts["failed"]["today"]),
         (&json!(1), &json!(2)),
-        "an answer that ended is not shown as failed: {shown}"
+        "an answer that ended is not shown as failed: {parts}"
     );
     let late = ask(&t, Uuid::new_v4(), "count").await;
     assert_eq!(
@@ -723,16 +950,20 @@ async fn a_core_killed_around_a_send_counts_what_the_gateway_received_once_and_n
 #[tokio::test]
 async fn a_run_that_waits_for_a_limit_keeps_its_requests_for_its_next_claim_to_report() {
     let mut t = taken("requests_limit_wait").await;
-    let id = Uuid::new_v4();
+    let [id, whole] = [(); 2].map(|()| Uuid::new_v4());
     ask(&t, id, "limited").await.text().await.unwrap();
     seen_going_out(&t, id).await;
+    ask(&t, whole, "counted").await.text().await.unwrap();
+    seen_to_end(&t, whole).await;
     let run: Uuid = t.run.parse().unwrap();
     let sql = "UPDATE goals.runs SET state = 'queued', claim = NULL, lease_until = NULL WHERE run_id = $1";
     t.h.shared(async |tx| Ok(tx.execute(sql, &[&run]).await?))
         .await;
     tokio::time::sleep(Duration::from_secs(11)).await;
     assert!(rows(&t).await.is_empty());
-    assert_eq!(on_the_way(&t).await[id.to_string()]["status"], 429);
+    let kept = on_the_way(&t).await;
+    assert_eq!(kept[id.to_string()]["status"], 429);
+    assert_eq!(kept[whole.to_string()]["usage"], counted());
     let next = Uuid::new_v4();
     let sql = "UPDATE goals.runs SET state = 'running', claim = $2, claim_generation = claim_generation + 1,
         lease_until = now() + interval '90 seconds' WHERE run_id = $1";
@@ -740,11 +971,12 @@ async fn a_run_that_waits_for_a_limit_keeps_its_requests_for_its_next_claim_to_r
         .await;
     assert_eq!(report(&t, id, "model-a").await, StatusCode::CONFLICT);
     t.claim = next.to_string();
-    for _ in 0..2 {
+    for id in [id, id, whole] {
         assert_eq!(report(&t, id, "model-a").await, StatusCode::NO_CONTENT);
     }
     assert_eq!(on_the_way(&t).await, json!({}));
-    assert_eq!(rows(&t).await, [answered(id, Some(150))]);
+    let want = [id, whole].map(|id| answered(id, Some(150)));
+    assert_eq!(rows(&t).await, want);
 }
 
 /// Runs `first` and `second` while a connection of its own holds the queue of the store's writers, and lets them go
@@ -762,7 +994,8 @@ async fn in_turn<A, B>(
     db.execute(lock, &[]).await.unwrap();
     let waiting = async |count: i64| {
         let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%')";
         eventually("the writers do not wait for each other", async || {
             let waits: i64 = db.query_one(sql, &[]).await.unwrap().get(0);
             (waits >= count).then_some(())

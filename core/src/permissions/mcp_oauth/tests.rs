@@ -41,6 +41,10 @@ async fn engine_routes_and_refresh_lifetime() {
                     if !headers.get_all(ACCEPT_ENCODING).iter().eq(["identity"]) {
                         return StatusCode::NOT_ACCEPTABLE.into_response();
                     }
+                    // The check of the old access after a sign-out.
+                    if request["method"] == "server/discover" {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
                     if request["method"] == "initialize" {
                         let values = |name: &str| {
                             headers
@@ -127,8 +131,10 @@ async fn engine_routes_and_refresh_lifetime() {
                 key,
                 upstream_url: url.clone(),
                 token_endpoint: Some(format!("{base}/token")),
+                revocation_endpoint: None,
                 client_id: None,
                 client_secret: None,
+                sign_in: None,
                 generation: 1,
                 tokens: TokenPair {
                     access_token: "first-access".into(),
@@ -136,6 +142,7 @@ async fn engine_routes_and_refresh_lifetime() {
                     expires_at: None,
                 },
                 active: true,
+                ended: None,
             })
             .unwrap();
     }
@@ -147,7 +154,7 @@ async fn engine_routes_and_refresh_lifetime() {
     let b = wire[1]["url"].as_str().unwrap();
     let auth = wire[0]["headers"]["Authorization"].as_str().unwrap();
     assert!(auth.starts_with("Bearer lina_mcp_"));
-    let http = reqwest::Client::builder()
+    let http = crate::http_client::builder()
         .no_proxy()
         .default_headers(HeaderMap::from_iter([(
             ACCEPT_ENCODING,
@@ -330,8 +337,10 @@ async fn relay_uses_only_current_owner_flows_and_never_reports_provider_secrets(
             key,
             upstream_url: url.clone(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 1,
             tokens: TokenPair {
                 access_token: "old/secret+\"key".into(),
@@ -339,6 +348,7 @@ async fn relay_uses_only_current_owner_flows_and_never_reports_provider_secrets(
                 expires_at: None,
             },
             active: true,
+            ended: None,
         })
         .unwrap();
     let flow = start().await.unwrap();
@@ -431,10 +441,13 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
         key,
         upstream_url: url,
         token_endpoint: Some(format!("{base}/token")),
+        revocation_endpoint: None,
         client_id: None,
         client_secret: None,
+        sign_in: None,
         generation: 1,
         active: true,
+        ended: None,
         tokens: TokenPair {
             access_token: "initial-access".into(),
             refresh_token: Some("sample-refresh".into()),
@@ -461,7 +474,7 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
     .unwrap();
     assert!(status.starts_with("HTTP/1.1 403"));
     assert!(received.lock().unwrap().is_empty());
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http_client::builder().no_proxy().build().unwrap();
     let mut expected = Vec::new();
     for size in [(2 << 20) + 1, (64 << 20) + 1] {
         let mut bytes = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"inspect","arguments":{"document":""#.to_vec();
@@ -492,5 +505,75 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
     fs::remove_dir_all(home).unwrap();
 }
 
+#[tokio::test]
+async fn disabling_or_removing_a_server_stops_its_open_route() {
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&home).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let mock = Router::new().route("/mcp", post(|| async { Json(json!({"result":{}})) }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let rt = McpOAuthRuntime::new(home.clone());
+    rt.proxy.start().await.unwrap();
+    let configure = |servers: Value| {
+        fs::write(
+            home.join("mcp.json"),
+            json!({"mcpServers":servers}).to_string(),
+        )
+        .unwrap();
+    };
+    let enabled = json!({"mail":{"url":url,"auth":"oauth"}});
+    configure(enabled.clone());
+    let key = GrantKey::new("alpha", "mail", "default");
+    let record = GrantRecord {
+        grant_id: rt.store.ensure_grant_id(&key).unwrap(),
+        key,
+        upstream_url: url.clone(),
+        token_endpoint: None,
+        revocation_endpoint: None,
+        client_id: None,
+        client_secret: None,
+        sign_in: None,
+        generation: 1,
+        active: true,
+        ended: None,
+        tokens: TokenPair {
+            access_token: "initial-access".into(),
+            refresh_token: None,
+            expires_at: None,
+        },
+    };
+    rt.store.commit(&record).unwrap();
+    let client = crate::http_client::builder().no_proxy().build().unwrap();
+    for stopped in [
+        json!({"mail":{"url":url,"auth":"oauth","disabled":true}}),
+        json!({}),
+    ] {
+        let route = rt.proxy.issue_session_route_async(&record).await.unwrap();
+        let call = async || {
+            client
+                .post(&route.proxy_url)
+                .bearer_auth(&route.bearer)
+                .json(&json!({"jsonrpc":"2.0","id":7,"method":"ping"}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        };
+        assert_eq!(call().await, 200);
+        configure(stopped.clone());
+        assert_eq!(call().await, 403, "{stopped}");
+        configure(enabled.clone());
+        assert_eq!(call().await, 403, "{stopped}, then enabled again");
+    }
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[path = "endings.rs"]
+mod endings;
 #[path = "renewal.rs"]
 mod renewal;
+#[path = "revocations.rs"]
+mod revocations;
+#[path = "turns.rs"]
+mod turns;

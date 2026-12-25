@@ -21,13 +21,14 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    App, AppState, JsonRes, Refusal, Res, gate::Device, json_trimmed, parse_uuid, query, tagged,
-    talk,
+    App, AppState, JsonRes, Refusal, Res,
+    gate::{Asker, Device, Lookup, refusal},
+    json_trimmed, parse_uuid, passkeys, query, tagged, talk,
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, External, ExternalState, Filter, GoalId, GoalTitle, Item,
-        Marked, Moved, Needs, NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId,
+        self, Answer, Answered, AreaSet, External, ExternalState, Filter, GoalId, GoalTitle,
+        HoldSet, Item, Marked, Moved, Needs, NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId,
         StandaloneShellRun, TaskId, TaskKind, TaskNeeds, TodoId, TodosChecked, Undone, drive,
         handoff::{self, Handed},
         node_tools,
@@ -35,8 +36,10 @@ use crate::{
     permissions::{
         ask::{
             grant,
-            todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
+            todo::{APPROVE, AnswerGate, KEEP, Key, Kind, REJECT, Setting, is_approval},
         },
+        mcp_oauth::registration,
+        passkey::{self, Assertion, Method, Purpose},
         redact,
     },
     store::{AgentId, StoreError, Transaction},
@@ -47,6 +50,9 @@ use crate::{
 };
 
 const FINISHED: i64 = 50;
+const NOT_OPEN: &str = "not_open";
+const NO_ANSWER: &str = "no_answer";
+const NOT_REOPENABLE: &str = "not_reopenable";
 
 macro_rules! report_summary {
     () => {
@@ -71,6 +77,7 @@ const REPORT_ONE: &str = concat!(
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents", get(agents))
+        .route("/goals/board", get(board))
         .route("/goals/items", get(list).post(add))
         .route("/goals/shell-runs", post(add_shell_run))
         .route("/goals/shell-runs/{id}", get(shell_run))
@@ -78,7 +85,9 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/goals/items/{id}", get(one))
         .route("/goals/items/{id}/budget", post(budget))
         .route("/goals/items/{id}/answer", post(answer))
+        .route("/goals/items/{id}/hold", post(hold))
         .route("/goals/items/{id}/done", post(done))
+        .route("/goals/items/{id}/seen", post(seen))
         .route("/goals/items/{id}/title", post(title))
         .route("/goals/items/{id}/area", post(area))
         .route("/goals/items/{id}/reopen", post(reopen))
@@ -108,7 +117,7 @@ fn unknown(what: &str) -> Refusal {
 fn refused(answered: Answered) -> Refusal {
     match answered {
         Answered::Unknown => unknown_item(),
-        Answered::NotOpen => Refusal::conflict("not_open", "the item is not an open to-do"),
+        Answered::NotOpen => Refusal::conflict(NOT_OPEN, "the item is not an open to-do"),
         Answered::NotAnOption => {
             Refusal::bad_request("not_an_option", "the to-do offers no such option")
         }
@@ -119,6 +128,10 @@ fn refused(answered: Answered) -> Refusal {
             Refusal::bad_request("judgement", "a judgement takes the person's own answer")
         }
         Answered::NotEndable => Refusal::bad_request("not_endable", "this to-do needs an answer"),
+        Answered::WaitsForRead => Refusal::conflict(
+            "waits_for_read",
+            "this ends once the agent has read through the connection, not by an answer",
+        ),
         Answered::Refused(reason) => Refusal::conflict("answer_refused", reason),
         Answered::Ended(_) => unreachable!("an answer that ended to-dos is not refused"),
     }
@@ -192,12 +205,112 @@ async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Marks the questions that name an act, which each agent's own scope alone can read. [`accepts`] needs it.
+async fn mark_acts(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
+    let mut by_agent: BTreeMap<String, Vec<(&mut Item, Key)>> = BTreeMap::new();
+    for item in items {
+        let key = item.question().and_then(Key::parse);
+        if let (Some(key), Some(keeper)) = (key, item.agent()) {
+            let keeper = keeper.as_str().to_owned();
+            by_agent.entry(keeper).or_default().push((item, key));
+        }
+    }
+    for (keeper, questions) in by_agent {
+        app.scoped(&AgentId::new(keeper), async |tx| {
+            for (item, key) in questions {
+                if chat::tool_calls::named_act(tx, Some(&key)).await?.is_some() {
+                    item.set_names_act();
+                }
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Says on each to-do which answers the device that asks may give, and whether it may open the to-do again (lina#1770).
+fn accepts(asking: &Lookup, items: &mut [Item]) {
+    for item in items {
+        let Some(card) = item.card() else { continue };
+        let refused = |gate| refusal(gate, asking).and(asking.reason());
+        item.set_accepts(if !card.open {
+            Some(NOT_OPEN)
+        } else if !card.answerable {
+            Some(NO_ANSWER)
+        } else {
+            refused(card.gate)
+        });
+        item.set_reopen(if card.reopenable {
+            refused(card.reopen_gate())
+        } else {
+            Some(NOT_REOPENABLE)
+        });
+    }
+}
+
+/// [`accepts`] for a request that has not named its device yet: whois runs once, and only when a card needs it.
+async fn accepts_from(app: &App, asker: &Asker, items: &mut [Item]) -> Result<(), Refusal> {
+    mark_acts(app, items).await?;
+    let gated = items.iter().filter_map(Item::card).any(|card| {
+        (card.open && card.answerable && card.gate != AnswerGate::Anyone)
+            || (card.reopenable && card.reopen_gate() != AnswerGate::Anyone)
+    });
+    let asking = if gated {
+        asker.device(&app.owner).await
+    } else {
+        Lookup::Unknown
+    };
+    accepts(&asking, items);
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deciding {
+    Answer,
+    Reopen,
+}
+
+/// The item as it stands and the device that asks, when that device may decide on its card: answer it, or take an answer
+/// back. Every answer asks whois, since its goal and an act it names go on only from an owner device; a reopening asks only
+/// for a card behind a gate.
+async fn decided_by(
+    app: &App,
+    asker: &Asker,
+    id: Uuid,
+    deciding: Deciding,
+) -> Result<(Option<Item>, Lookup), Refusal> {
+    let mut found = app
+        .shared(async |tx| goals::item(tx, id, app.hold).await)
+        .await?;
+    mark_acts(app, found.as_mut_slice()).await?;
+    let (answer, reopen) = found
+        .as_ref()
+        .and_then(Item::card)
+        .map_or((AnswerGate::Anyone, AnswerGate::Anyone), |card| {
+            (card.gate, card.reopen_gate())
+        });
+    let asking = if deciding == Deciding::Reopen && reopen == AnswerGate::Anyone {
+        Lookup::Unknown
+    } else {
+        asker.device(&app.owner).await
+    };
+    let gate = match deciding {
+        Deciding::Answer => answer,
+        Deciding::Reopen => reopen,
+    };
+    match refusal(gate, &asking) {
+        Some(refusal) => Err(refusal),
+        None => Ok((found, asking)),
+    }
+}
+
 async fn agents(State(app): AppState, headers: HeaderMap) -> Res {
     let agents = app.shared(async |tx| goals::agents(tx).await).await?;
     Ok(tagged(&headers, &json!({"agents": agents})))
 }
 
-async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
+async fn list(State(app): AppState, asker: Asker, uri: Uri, headers: HeaderMap) -> Res {
     let agent = query(&uri, "agent").map(AgentId::new);
     let conversation = query(&uri, "conversation")
         .map(|v| v.parse::<Uuid>())
@@ -230,13 +343,34 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         .shared(async |tx| goals::items_with_contacts(tx, &filter, Some(&contacts)).await)
         .await?;
     for_the_person(&app, &mut items).await?;
+    accepts_from(&app, &asker, &mut items).await?;
     super::receipt::attach(&app.services.store, &mut items)
         .await
         .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
-async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
+async fn board(State(app): AppState, asker: Asker, headers: HeaderMap) -> Res {
+    let contacts = app.reports.lock().await.timestamps();
+    let desk = app.services.forge.is_some();
+    let now = crate::outgoing::now_utc();
+    let mut board = app
+        .shared(async |tx| goals::board(tx, now, app.hold, desk, Some(&contacts)).await)
+        .await?;
+    for_the_person(&app, &mut board.items).await?;
+    accepts_from(&app, &asker, &mut board.items).await?;
+    super::receipt::attach(&app.services.store, &mut board.items)
+        .await
+        .map_err(Refusal::store)?;
+    Ok(tagged(&headers, &board.grouped()))
+}
+
+async fn one(
+    State(app): AppState,
+    asker: Asker,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
     let id_str = id.to_string();
     let contacts = app.reports.lock().await.timestamps();
@@ -251,14 +385,15 @@ async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -
             )
             .await?;
             if found.is_some() {
-                crate::outgoing::drop_for_item(tx, "todo", &id_str).await?;
-                crate::outgoing::drop_for_item(tx, "goal", &id_str).await?;
+                crate::outgoing::seen_for_items(tx, "todo", &[&id_str]).await?;
+                crate::outgoing::seen_for_items(tx, "goal", &[&id_str]).await?;
             }
             Ok(found)
         })
         .await?
         .ok_or_else(unknown_item)?;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await?;
     super::receipt::attach(&app.services.store, std::slice::from_mut(&mut item))
         .await
         .map_err(Refusal::store)?;
@@ -347,6 +482,9 @@ struct OptionBody {
     revision: Option<String>,
     #[serde(default)]
     decision_id: Option<i64>,
+    /// The passkey's answer to the card's challenge. Read only while an approval needs one (lina#84).
+    #[serde(default)]
+    passkey: Option<Assertion>,
 }
 #[derive(Clone, Debug, Default)]
 struct ExpectedBinding {
@@ -386,9 +524,10 @@ enum AsRecommended {
 struct Given<'a> {
     kept: Answer<'a>,
     typed: &'a str,
+    passkey: Option<&'a Assertion>,
 }
 
-async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
+async fn add(State(app): AppState, asker: Asker, client: Client, body: Bytes) -> Res {
     let new: NewItem = serde_json::from_slice(&body).map_err(|_| {
         Refusal::bad_request(
             "invalid_item",
@@ -431,20 +570,18 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
         .map(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d"))
         .transpose()
         .map_err(|_| Refusal::bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
-    let named = new.agent;
-    let (item, opened) = app
+    let named = new.agent.map(AgentId::new);
+    let (mut item, opened) = app
         .shared(async |tx| {
-            let agent = match named {
-                Some(id) => AgentId::new(id),
-                None => match goals::person(tx).await?.lina_agent {
-                    Some(id) => AgentId::new(id),
-                    None => {
-                        return Ok(Err(Refusal::bad_request(
-                            "no_agent",
-                            "name an agent, or set lina_agent",
-                        )));
-                    }
-                },
+            let kept = match &named {
+                Some(_) => named.clone(),
+                None => goals::cards::keeper(tx).await?,
+            };
+            let Some(agent) = kept else {
+                return Ok(Err(Refusal::bad_request(
+                    "no_agent",
+                    "name an agent, or set lina_agent",
+                )));
             };
             if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
@@ -464,12 +601,16 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
                 opened_by: OpenedBy::Person,
             };
             let (todo, opened) = goals::todo_import(tx, &agent, new, external).await?;
+            if opened && named.is_none() {
+                goals::todo_assign(tx, todo, &agent).await?;
+            }
             Ok(goals::item(tx, todo.0, app.hold)
                 .await?
                 .map(|item| (item, opened))
                 .ok_or_else(|| Refusal::unknown_agent(&agent)))
         })
         .await??;
+    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await?;
     let status = if opened {
         StatusCode::CREATED
     } else {
@@ -600,7 +741,7 @@ async fn shell_run(State(app): AppState, Path(id): Path<String>) -> JsonRes<Stan
 
 async fn budget(
     State(app): AppState,
-    _device: Device,
+    device: Device,
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes<Item> {
@@ -611,7 +752,7 @@ async fn budget(
             "Supply a goal budget, a standing budget or spending limits.",
         )
     })?;
-    let card = app
+    let mut card = app
         .shared(async |tx| {
             let Some(todo) = goals::spend::propose(tx, goal, proposal).await? else {
                 return Ok(Err(Refusal::conflict(
@@ -622,17 +763,38 @@ async fn budget(
             Ok(Ok(load_item(tx, todo.0, app.hold).await?))
         })
         .await??;
+    accepts(&Lookup::Owner(device), std::slice::from_mut(&mut card));
     Ok(Json(card))
 }
 
+/// An answer runs detached from its request: a client that disconnects cannot stop what it approved half way.
 async fn answer(
     State(app): AppState,
     client: Client,
-    device: Option<Device>,
+    asker: Asker,
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes {
     let id = parse_uuid(&id, unknown_item)?;
+    tokio::spawn(take_answer(app, client, asker, id, body))
+        .await
+        .map_err(|error| {
+            eprintln!("lina-core: an answer failed: {error}");
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "answer_failed",
+                "the answer failed",
+            )
+        })?
+}
+
+async fn take_answer(
+    app: Arc<App>,
+    client: Client,
+    asker: Asker,
+    id: Uuid,
+    body: Bytes,
+) -> JsonRes {
     let Json(body) = Json::<AnswerBody>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request(
             "invalid_answer",
@@ -645,6 +807,7 @@ async fn answer(
             Given {
                 kept: Answer::Option(&b.option),
                 typed: "",
+                passkey: b.passkey.as_ref(),
             },
             ExpectedBinding {
                 action: b.action.clone(),
@@ -657,6 +820,7 @@ async fn answer(
             Given {
                 kept: Answer::Text(""),
                 typed: "",
+                passkey: None,
             },
             ExpectedBinding::default(),
         ),
@@ -666,6 +830,7 @@ async fn answer(
                 Given {
                     kept: Answer::Text(words.words()),
                     typed: &b.text,
+                    passkey: None,
                 },
                 ExpectedBinding::default(),
             )
@@ -676,57 +841,60 @@ async fn answer(
             Given {
                 kept: Answer::Rest,
                 typed: "",
+                passkey: None,
             },
             ExpectedBinding::default(),
         ),
     };
     let todo = TodoId(id);
-    let (keeper, spend, resume) = app
+    let (found, asking) = decided_by(&app, &asker, id, Deciding::Answer).await?;
+    let card = found.as_ref().and_then(Item::card);
+    let spend = card.is_some_and(|c| c.gate == AnswerGate::Spending);
+    let resume = card.is_some_and(|c| c.gate == AnswerGate::Resume);
+    let keeper = found
+        .filter(|_| card.is_some())
+        .and_then(|item| item.agent());
+    if let Some(keeper) = keeper.as_ref().filter(|_| !spend && !resume) {
+        return answer_todo(&app, todo, given, expected, keeper, client, asking).await;
+    }
+    let mut items = app
         .shared(async |tx| {
-            let keeper = goals::todo_keeper(tx, todo).await?;
-            let spend = goals::spend::is_card(tx, todo).await?;
-            let resume = goals::is_resume_card(tx, todo).await?;
-            Ok((keeper, spend, resume))
-        })
-        .await?;
-    if spend && device.is_none() {
-        return Err(Refusal::new(
-            StatusCode::FORBIDDEN,
-            "not_owner_device",
-            "Only an owner device can answer a spending request.",
-        ));
-    }
-    if resume && device.is_none() {
-        return Err(Refusal::new(
-            StatusCode::FORBIDDEN,
-            "not_owner_device",
-            "Only an owner device can answer whether a stopped goal goes on.",
-        ));
-    }
-    if let Some(keeper) = keeper.filter(|_| !spend && !resume) {
-        return answer_todo(&app, todo, given, expected, &keeper, client, device).await;
-    }
-    if expected.any() {
-        return Err(Refusal::conflict(
-            "approval_mismatch",
-            "The item does not match the expected approval binding.",
-        ));
-    }
-    let items = app
-        .shared(async |tx| {
+            // Before the card is read, so no writer changes what it asks for between this check and the answer.
+            tx.execute(crate::events::LOCK, &[]).await?;
+            let told = goals::todo_went(tx, todo).await?;
+            if let Some(refusal) = misbound(tx, told.as_ref(), &expected, given.kept).await? {
+                return Ok(Err(refusal));
+            }
+            let method =
+                match confirmed(tx, &app, todo, told.as_ref(), given, asking.device()).await? {
+                    Ok(method) => method,
+                    Err(refusal) => return Ok(Err(refusal)),
+                };
             let todos = match goals::todo_answer(tx, todo, given.kept).await? {
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
-            if spend && todos.contains(&todo) {
-                goals::spend::answered(tx, todo).await?;
-            }
-            if resume && todos.contains(&todo) {
-                goals::resume_answered(tx, todo).await?;
+            if (spend || resume) && todos.contains(&todo) {
+                if spend {
+                    goals::spend::answered(tx, todo).await?;
+                } else {
+                    goals::resume_answered(tx, todo).await?;
+                }
+                if let (Some(keeper), Answer::Option(choice @ (APPROVE | REJECT))) =
+                    (&keeper, given.kept)
+                {
+                    let by = asking.device().map(Device::by);
+                    crate::store::within(tx, keeper, async || {
+                        grant::record_card(tx, keeper, todo.0, None, choice, by.as_ref(), &method)
+                            .await
+                    })
+                    .await?;
+                }
             }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
         .await??;
+    accepts(&asking, &mut items);
     Ok(Json(json!({"items": items})))
 }
 
@@ -736,7 +904,7 @@ struct CheckBody {
     items: Vec<Uuid>,
 }
 
-async fn check(State(app): AppState, body: Bytes) -> JsonRes {
+async fn check(State(app): AppState, asker: Asker, body: Bytes) -> JsonRes {
     let todos: Vec<TodoId> = serde_json::from_slice::<CheckBody>(&body)
         .ok()
         .filter(|b| !b.items.is_empty())
@@ -750,7 +918,7 @@ async fn check(State(app): AppState, body: Bytes) -> JsonRes {
         .into_iter()
         .map(TodoId)
         .collect();
-    let items = app
+    let mut items = app
         .shared(async |tx| {
             Ok(match goals::todos_check(tx, &todos).await? {
                 TodosChecked::Ended(ended) => Ok(load_items(tx, &ended, app.hold).await?),
@@ -764,33 +932,69 @@ async fn check(State(app): AppState, body: Bytes) -> JsonRes {
             })
         })
         .await??;
+    accepts_from(&app, &asker, &mut items).await?;
     Ok(Json(json!({"items": items})))
 }
 
-/// Whether answering this to-do approves something.
-fn is_approval(told: &goals::Told) -> bool {
-    told.approval.is_some()
-        || told.once_key.as_deref().is_some_and(|k| {
-            k.starts_with("outward:")
-                || matches!(
-                    Key::parse(k),
-                    Some(Key::Question {
-                        kind: Kind::Approval,
-                        ..
-                    })
-                )
-        })
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldBody {
+    hold: bool,
 }
 
-async fn reopen(
+/// The person puts an open question on hold, or lifts the hold (lina#607).
+async fn hold(
     State(app): AppState,
-    device: Option<Device>,
+    device: Device,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> JsonRes<Item> {
+    let todo = TodoId(parse_uuid(&id, || unknown("to-do"))?);
+    let HoldBody { hold } = serde_json::from_slice(&body)
+        .map_err(|_| Refusal::bad_request("invalid_hold", "the body holds hold: true or false"))?;
+    let keeper = app
+        .shared(async |tx| goals::todo_keeper(tx, todo).await)
+        .await?
+        .ok_or_else(|| unknown("to-do"))?;
+    let mut waiting = app.waiting.lock().await;
+    let (mut item, turn) = app
+        .scoped(&keeper, async |tx| {
+            tx.execute(crate::memory::forget::LOCK, &[]).await?;
+            let ahead = match goals::todo_hold(tx, todo, hold).await? {
+                HoldSet::Changed(goal) => goal,
+                HoldSet::Unchanged => None,
+                HoldSet::Unknown => return Ok(Err(unknown("to-do"))),
+                HoldSet::Refused => {
+                    return Ok(Err(Refusal::conflict(
+                        "not_holdable",
+                        "only an open question that goes ahead by itself is put on hold",
+                    )));
+                }
+            };
+            let turn = match ahead {
+                Some(goal) => drive::hold_told(tx, todo, goal, hold).await?,
+                None => None,
+            };
+            Ok(Ok((load_item(tx, todo.0, app.hold).await?, turn)))
+        })
+        .await??;
+    if let Some(turn) = turn {
+        talk::push_quiet(&app, &mut waiting, turn);
+    }
+    drop(waiting);
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    accepts(&Lookup::Owner(device), std::slice::from_mut(&mut item));
+    Ok(Json(item))
+}
+
+async fn reopen(State(app): AppState, asker: Asker, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
+    let (_, asking) = decided_by(&app, &asker, id, Deciding::Reopen).await?;
     let mut item = app
         .shared(async |tx| {
-            // Reopening takes the answer back, and with it an approval that was not used yet.
+            // Reopening takes the answer back, and with it an approval that was not used yet. The lock comes before the
+            // card is read, so no writer changes what it asks for between the check and the reopening.
+            tx.execute(crate::events::LOCK, &[]).await?;
             let told = goals::todo_went(tx, TodoId(id)).await?;
             let act = match &told {
                 Some(told) => {
@@ -802,18 +1006,22 @@ async fn reopen(
                 }
                 None => None,
             };
-            if (act.is_some() || told.as_ref().is_some_and(is_approval)) && device.is_none() {
-                return Ok(Err(Refusal::new(
-                    StatusCode::FORBIDDEN,
-                    "not_owner_device",
-                    "Only an owner device can reopen an approval request or a question that lets an act run.",
-                )));
+            // The card can have changed since the device was checked.
+            let gate = if told.as_ref().is_some_and(asks_approval) {
+                AnswerGate::Approval
+            } else if act.is_some() {
+                AnswerGate::Act
+            } else {
+                AnswerGate::Anyone
+            };
+            if let Some(refusal) = refusal(gate, &asking) {
+                return Ok(Err(refusal));
             }
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => {
                     if let (Some(told), Some((conversation, act))) = (&told, &act) {
                         crate::store::within(tx, &told.keeper, async || {
-                            grant::revoke_act(tx, *conversation, act).await
+                            grant::revoke_act(tx, *conversation, &act.key).await
                         })
                         .await?;
                     }
@@ -827,13 +1035,15 @@ async fn reopen(
                 }
                 Reopened::Unknown => Err(unknown("to-do")),
                 Reopened::Refused => Err(Refusal::conflict(
-                    "not_reopenable",
+                    NOT_REOPENABLE,
                     "the to-do is open, or an answer or the core ended it",
                 )),
             })
         })
         .await??;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    mark_acts(&app, std::slice::from_mut(&mut item)).await?;
+    accepts(&asking, std::slice::from_mut(&mut item));
     Ok(Json(item))
 }
 
@@ -926,6 +1136,22 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
                     "not_done",
                     "the goal is not open, or a task is planned or a run has no verdict",
                 )),
+            })
+        })
+        .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
+}
+
+/// The person opened a goal (lina#384). It takes no owner device: it grants nothing.
+async fn seen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
+    let id = parse_uuid(&id, || unknown("goal"))?;
+    let mut item = app
+        .shared(async |tx| {
+            Ok(if goals::goal_seen(tx, GoalId(id)).await? {
+                Ok(load_item(tx, id, app.hold).await?)
+            } else {
+                Err(unknown("goal"))
             })
         })
         .await??;
@@ -1041,6 +1267,8 @@ async fn cancel(
 }
 
 const SAVED: &str = "The MCP registration was saved. The owner still needs to sign in.";
+const NOT_SAVED: &str = "The MCP registration was not saved. Access did not change. Check existing connections and request a new approval before retrying.";
+const UNCONFIRMED: &str = "The MCP registration is unconfirmed. Do not repeat the action or ask for another approval. Check the existing connection first.";
 const CLOSE_RESULT: &str = "UPDATE permissions.mcp_results SET pending=false WHERE registration_id=$1 AND pending RETURNING answer_id,client";
 
 // A completed or stale delivery must never be reconstructed from missing conversation history.
@@ -1063,7 +1291,7 @@ async fn deliver_registration(
         JOIN world.agents a ON a.agent_id=r.agent_id AND a.deleted_at IS NULL AND r.route=ANY(a.mcp_servers)
         JOIN goals.todos w ON w.todo_id=r.registration_id AND w.keeper=d.agent_id
         WHERE d.decision_id=$2 AND d.kind='approval_answer' AND d.choice='approve' AND d.agent_id=$3
-          AND d.evidence->>'card'=$1::uuid::text AND d.evidence->>'method'='button'
+          AND d.evidence->>'card'=$1::uuid::text AND d.evidence->>'method' IN ('button','passkey')
           AND w.state='done' AND w.ended_by='person' AND w.answer='approve' AND w.approval->>'code'='mcp_connect'
           AND w.once_key='question:'||d.conversation_id::text||':approval:'||(d.evidence->>'version')
           AND w.approval#>>'{data,route}'=r.route AND w.approval#>>'{data,account}'=r.account
@@ -1076,7 +1304,49 @@ async fn deliver_registration(
     };
     let conversation_id: Uuid = origin.get(0);
     let evidence: Value = origin.get(1);
-    let live = match chat::queries::conversation_kind(tx, conversation_id, keeper.as_str())
+    let data: Value = origin.get(2);
+    if !asked_in(tx, keeper, conversation_id, card, &evidence).await?
+        || !still_admitted(app, &evidence, &data)
+    {
+        return Ok(None);
+    }
+    let Some(row) = chat::agent(tx, keeper).await? else {
+        return Ok(None);
+    };
+    // The app shows this message as the answered card, without its words, so the owner gets the link from the agent's
+    // reply. It is finished Markdown because the app draws a bare address as plain text.
+    let link = app
+        .services
+        .mcp_oauth
+        .as_ref()
+        .and_then(|oauth| oauth.relay.sign_in_link(card))
+        .map(|link| {
+            let route = data["route"].as_str().unwrap_or_default();
+            format!(
+                " This link starts the sign-in on any owner device. Give it to the owner in your reply, unchanged: [Sign in to {route}]({link})"
+            )
+        })
+        .unwrap_or_default();
+    let mut input = Input::from_words(
+        client,
+        &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}{link}"),
+    );
+    input.owner_device = true;
+    let native = json!({"answers":card,"approval_answer_id":answer});
+    queue_answer(tx, keeper, &row, origin.get(0), &input, Some(native))
+        .await
+        .map(Some)
+}
+
+/// Whether the conversation that showed the card is still there to hear the result.
+async fn asked_in(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    conversation: Uuid,
+    card: Uuid,
+    evidence: &Value,
+) -> Result<bool, StoreError> {
+    let live = match chat::queries::conversation_kind(tx, conversation, keeper.as_str())
         .await?
         .as_deref()
     {
@@ -1084,45 +1354,164 @@ async fn deliver_registration(
         Some("goal") => tx
             .query_opt(
                 "SELECT 1 FROM goals.goals WHERE conversation_id = $1 AND agent = $2",
-                &[&conversation_id, &keeper.as_str()],
+                &[&conversation, &keeper.as_str()],
             )
             .await?
             .is_some(),
         _ => false,
     };
-    if !live
-        || !chat::queries::core_item_message_exists(
+    Ok(live
+        && chat::queries::core_item_message_exists(
             tx,
-            conversation_id,
+            conversation,
             card,
             &evidence["request_turn"],
         )
-        .await?
-    {
-        return Ok(None);
-    }
-    let data: Value = origin.get(2);
+        .await?)
+}
+
+/// Whether the device that approved is still the owner's, and the proposal is the one it approved.
+fn still_admitted(app: &App, evidence: &Value, data: &Value) -> bool {
     let by = &evidence["by"];
-    let (Some(login), Some(device)) = (by["principal"].as_str(), by["device"].as_str()) else {
-        return Ok(None);
-    };
-    if !app.owner.admits(login, device)
-        || evidence["version"]
-            != crate::permissions::ask::todo::content_version("mcp_connection", &data)
-    {
-        return Ok(None);
-    }
-    let Some(row) = chat::agent(tx, keeper).await? else {
-        return Ok(None);
-    };
-    let input = Input::from_words(
-        client,
-        &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}"),
-    );
-    let native = json!({"answers":card,"approval_answer_id":answer});
-    queue_answer(tx, keeper, &row, origin.get(0), &input, Some(native))
+    matches!((by["principal"].as_str(), by["device"].as_str()),
+        (Some(login), Some(device)) if app.owner.admits(login, device))
+        && evidence["version"]
+            == crate::permissions::ask::todo::content_version("mcp_connection", data)
+}
+
+/// An approved connection whose registration still has to be saved and reported.
+struct Approved {
+    card: Uuid,
+    answer: i64,
+    conversation: Uuid,
+    client: Client,
+    /// Whether the device that approved is an owner's device now.
+    owner_device: bool,
+    data: Value,
+}
+
+impl Approved {
+    async fn install(
+        &self,
+        app: &App,
+        keeper: &AgentId,
+    ) -> Result<crate::services::mcp::Installation, Refusal> {
+        super::oauth::install(
+            app,
+            keeper,
+            self.card,
+            self.answer,
+            self.client,
+            self.data.clone(),
+        )
         .await
-        .map(Some)
+    }
+
+    /// Queues the one message that tells the conversation how the installation ended, and closes what recovery would redo.
+    /// A connection the person removed meanwhile gets no message: it was neither saved for them nor did anything fail.
+    async fn report(
+        &self,
+        app: &App,
+        keeper: &AgentId,
+        installed: Result<crate::services::mcp::Installation, Refusal>,
+    ) -> Result<(Option<chat::Turn>, Result<(), Refusal>), Refusal> {
+        use crate::services::mcp::Installation;
+        let (status, result) = match installed {
+            // What an earlier try saved can still be unreported, and the delivery finds nothing after a removal.
+            Ok(Installation::Saved | Installation::Closed) => {
+                let turn = app
+                    .scoped(keeper, async |tx| {
+                        tx.execute(crate::events::LOCK, &[]).await?;
+                        deliver_registration(tx, app, keeper, self.card).await
+                    })
+                    .await?;
+                return Ok((turn, Ok(())));
+            }
+            Ok(Installation::Unconfirmed) => (
+                UNCONFIRMED,
+                Err(Refusal::conflict("connection_unconfirmed", UNCONFIRMED)),
+            ),
+            Err(error) => (NOT_SAVED, Err(error)),
+        };
+        let words = format!("My answer to the MCP connection request: {APPROVE}.\n\n{status}");
+        let mut input = Input::from_words(self.client, &words);
+        input.owner_device = self.owner_device;
+        let native = json!({"answers": self.card, "approval_answer_id": self.answer});
+        app.scoped(keeper, async |tx| {
+            tx.execute(crate::events::LOCK, &[]).await?;
+            let mut closed = registration::close_install(tx, self.card).await?;
+            if status == UNCONFIRMED {
+                closed |= tx.execute(CLOSE_RESULT, &[&self.card]).await? == 1;
+                if registration::removed(tx, self.card).await? {
+                    return Ok((None, Ok(())));
+                }
+            }
+            // A removal or a later approval closed it, so there is no fault to report.
+            if !closed {
+                return Ok((None, Ok(())));
+            }
+            let Some(row) = chat::agent(tx, keeper).await? else {
+                return Ok((None, result));
+            };
+            let turn = queue_answer(
+                tx,
+                keeper,
+                &row,
+                self.conversation,
+                &input,
+                Some(native.clone()),
+            )
+            .await?;
+            Ok((Some(turn), result))
+        })
+        .await
+    }
+}
+
+/// Finishes the connections that were approved before a stop and never saved.
+async fn recover_installs(app: &Arc<App>, waiting: &mut talk::Queues) {
+    // Refusal::store has reported each failure; the open row is tried again at the next start.
+    let Ok(rows) = app
+        .shared(async |tx| registration::open_installs(tx).await)
+        .await
+    else {
+        return;
+    };
+    for row in rows {
+        let Some(client) = Client::parse(&row.client) else {
+            continue;
+        };
+        let (keeper, evidence) = (row.agent, row.evidence);
+        let approved = Approved {
+            card: row.approval,
+            answer: row.answer,
+            conversation: row.conversation,
+            client,
+            owner_device: still_admitted(app, &evidence, &row.proposal),
+            data: row.proposal,
+        };
+        let asked = app
+            .scoped(&keeper, async |tx| {
+                let asked =
+                    asked_in(tx, &keeper, approved.conversation, approved.card, &evidence).await?;
+                if !asked {
+                    registration::close_install(tx, approved.card).await?;
+                }
+                Ok(asked)
+            })
+            .await;
+        if !matches!(asked, Ok(true)) {
+            continue;
+        }
+        let installed = if approved.owner_device {
+            approved.install(app, &keeper).await
+        } else {
+            Err(Refusal::conflict("connection_not_saved", NOT_SAVED))
+        };
+        if let Ok((Some(turn), _)) = approved.report(app, &keeper, installed).await {
+            talk::push_quiet(app, waiting, turn);
+        }
+    }
 }
 
 pub(super) async fn recover_registrations(app: &Arc<App>) {
@@ -1138,6 +1527,7 @@ pub(super) async fn recover_registrations(app: &Arc<App>) {
         }
     };
     let mut waiting = app.waiting.lock().await;
+    recover_installs(app, &mut waiting).await;
     for row in rows {
         let keeper = AgentId::new(row.get::<_, String>(1));
         match store
@@ -1180,6 +1570,98 @@ async fn queue_answer(
     }
 }
 
+/// Why an answer does not fit the approval the card asks for now, if it does not: it names another action, target,
+/// decision or revision, or approves under a decision withdrawn since.
+async fn misbound(
+    tx: &Transaction<'_>,
+    told: Option<&goals::Told>,
+    expected: &ExpectedBinding,
+    answer: Answer<'_>,
+) -> Result<Option<Refusal>, StoreError> {
+    let approves = matches!(answer, Answer::Option(APPROVE));
+    if !expected.any() && !approves {
+        return Ok(None);
+    }
+    let binding = told.and_then(|told| {
+        crate::permissions::ask::todo::approval_binding(
+            told.approval.as_ref(),
+            told.once_key.as_deref(),
+        )
+    });
+    let differs = |want: &Option<String>, is: &str| want.as_deref().is_some_and(|want| want != is);
+    if expected.any() {
+        let Some(binding) = &binding else {
+            return Ok(Some(Refusal::conflict(
+                "approval_mismatch",
+                "The item carries no matching approval request.",
+            )));
+        };
+        if differs(&expected.action, &binding.action)
+            || differs(&expected.target, &binding.target)
+            || expected
+                .decision_id
+                .is_some_and(|want| Some(want) != binding.decision_id)
+        {
+            return Ok(Some(Refusal::conflict(
+                "approval_mismatch",
+                "The approval request does not match the expected action, target, or decision.",
+            )));
+        }
+        if differs(&expected.revision, &binding.revision) {
+            return Ok(Some(Refusal::conflict(
+                "approval_stale",
+                "The approval request revision does not match the current request.",
+            )));
+        }
+    }
+    if approves
+        && let Some(decision_id) = expected
+            .decision_id
+            .or_else(|| binding.and_then(|b| b.decision_id))
+        && !crate::permissions::decision::standing_exists(tx, decision_id).await?
+    {
+        return Ok(Some(Refusal::conflict(
+            "decision_withdrawn",
+            "The decision referenced by this approval request is no longer standing.",
+        )));
+    }
+    Ok(None)
+}
+
+fn asks_approval(told: &goals::Told) -> bool {
+    is_approval(told.approval.as_ref(), told.once_key.as_deref())
+}
+
+/// How the owner confirmed this answer. While the option is on (lina#84), any answer to an approval card but a reject
+/// needs a passkey that signed what the card asks for now.
+async fn confirmed(
+    tx: &Transaction<'_>,
+    app: &App,
+    todo: TodoId,
+    told: Option<&goals::Told>,
+    given: Given<'_>,
+    device: Option<&Device>,
+) -> Result<Result<Method, Refusal>, StoreError> {
+    let Some(told) = told.filter(|told| asks_approval(told)) else {
+        return Ok(Ok(Method::Button));
+    };
+    if matches!(given.kept, Answer::Option(REJECT)) {
+        return Ok(Ok(Method::Button));
+    }
+    let digest = passkey::digest(&told.what, told.once_key.as_deref(), told.approval.as_ref());
+    let purpose = Purpose::Approve {
+        todo: todo.0,
+        digest: &digest,
+    };
+    let device = device.map(Device::owner_identity);
+    let site = app.owner.passkey_site();
+    Ok(
+        passkey::check(tx, site, purpose, device.as_deref(), given.passkey)
+            .await?
+            .map_err(passkeys::refused),
+    )
+}
+
 /// Answers a to-do in its keeper's scope; ended questions, decisions, or keeper-opened to-dos get a follow-up turn
 /// (`keep` on a decision and empty text on an outside-goal to-do start no turn).
 async fn answer_todo(
@@ -1189,90 +1671,39 @@ async fn answer_todo(
     expected: ExpectedBinding,
     keeper: &AgentId,
     client: Client,
-    device: Option<Device>,
+    asking: Lookup,
 ) -> JsonRes {
     let Given {
         kept: answer,
         typed,
+        ..
     } = given;
     let mut waiting = app.waiting.lock().await;
-    let (items, mut turns, settings, registration) = app
+    let (mut items, mut turns, settings, registration) = app
         .scoped(keeper, async |tx| {
+            // Before the card is read, so no writer changes what it asks for between the check and the answer.
+            tx.execute(crate::events::LOCK, &[]).await?;
             let row = crate::talk::agent(tx, keeper).await?;
             let proposal = tx.query_opt(
                 "SELECT approval->'data' FROM goals.todos
                  WHERE todo_id=$1 AND keeper=$2 AND approval->>'code'='mcp_connect'",
                 &[&todo.0, &keeper.as_str()],
             ).await?;
-            if proposal.is_some() && device.is_none() {
-                return Ok(Err(Refusal::new(StatusCode::FORBIDDEN,"not_owner_device","Only an owner device can answer a connection request.")));
-            }
             // Any to-do, since a goal's card that asks for a write in a folder has no once key.
             let pre_told = goals::todo_went(tx, todo).await?;
-            if pre_told.as_ref().is_some_and(is_approval) && device.is_none() {
-                return Ok(Err(Refusal::new(
-                    StatusCode::FORBIDDEN,
-                    "not_owner_device",
-                    if app.owner.anybody() {
-                        "Only an owner device can answer an approval request."
-                    } else {
-                        "Only an owner device can answer an approval request, and none is set: start lina-core serve with --owner-login and --owner-devices."
-                    },
-                )));
+            // The card can have changed since the device was checked.
+            if pre_told.as_ref().is_some_and(asks_approval)
+                && let Some(refusal) = refusal(AnswerGate::Approval, &asking)
+            {
+                return Ok(Err(refusal));
             }
-            if expected.any() || matches!(answer, Answer::Option(APPROVE)) {
-                let binding = pre_told.as_ref().and_then(|told| {
-                    crate::permissions::ask::todo::approval_binding(
-                        told.approval.as_ref(),
-                        told.once_key.as_deref(),
-                    )
-                });
-                if expected.any() {
-                    let Some(binding) = &binding else {
-                        return Ok(Err(Refusal::conflict(
-                            "approval_mismatch",
-                            "The item carries no matching approval request.",
-                        )));
-                    };
-                    if expected
-                        .action
-                        .as_deref()
-                        .is_some_and(|want| want != binding.action)
-                        || expected
-                            .target
-                            .as_deref()
-                            .is_some_and(|want| want != binding.target)
-                        || expected
-                            .decision_id
-                            .is_some_and(|want| Some(want) != binding.decision_id)
-                    {
-                        return Ok(Err(Refusal::conflict(
-                            "approval_mismatch",
-                            "The approval request does not match the expected action, target, or decision.",
-                        )));
-                    }
-                    if expected
-                        .revision
-                        .as_deref()
-                        .is_some_and(|want| want != binding.revision)
-                    {
-                        return Ok(Err(Refusal::conflict(
-                            "approval_stale",
-                            "The approval request revision does not match the current request.",
-                        )));
-                    }
-                }
-                if matches!(answer, Answer::Option(APPROVE))
-                    && let Some(decision_id) =
-                        expected.decision_id.or_else(|| binding.and_then(|b| b.decision_id))
-                    && !crate::permissions::decision::standing_exists(tx, decision_id).await?
-                {
-                    return Ok(Err(Refusal::conflict(
-                        "decision_withdrawn",
-                        "The decision referenced by this approval request is no longer standing.",
-                    )));
-                }
+            if let Some(refusal) = misbound(tx, pre_told.as_ref(), &expected, answer).await? {
+                return Ok(Err(refusal));
             }
+            let method = match confirmed(tx, app, todo, pre_told.as_ref(), given, asking.device()).await? {
+                Ok(method) => method,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
             let mut registration = None;
             if let Answer::Text(_) = answer
                 && let Some(told) = &pre_told
@@ -1292,6 +1723,14 @@ async fn answer_todo(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
+            // A chat's approval is recorded below with the turn that asked for it.
+            if let (Some(told), Answer::Option(choice @ (APPROVE | REJECT))) = (&pre_told, answer)
+                && told.approval.is_some()
+                && !matches!(told.once_key.as_deref().and_then(Key::parse), Some(Key::Question { .. }))
+            {
+                let by = asking.device().map(Device::by);
+                grant::record_card(tx, keeper, todo.0, told.once_key.as_deref(), choice, by.as_ref(), &method).await?;
+            }
             let (mut turns, mut settings) = (Vec::new(), Vec::new());
             for &ended in &todos {
                 let Some(told) = goals::todo_told(tx, ended).await? else { continue };
@@ -1321,16 +1760,24 @@ async fn answer_todo(
                     }
                     let (request_turn, forget) = crate::talk::approval::origin(tx, *conversation, todo.0, content_version).await?;
                     let forget = forget || told.approval.as_ref().and_then(|a| a.pointer("/data/action")).and_then(Value::as_str) == Some("forget");
-                    let id = grant::record(tx, *conversation, choice, json!({
-                        "card": todo.0, "version": content_version, "by": device.as_ref().map(Device::by),
-                        "method": "button", "request_turn": request_turn, "forget": forget
-                    })).await?;
+                    let id = grant::record(tx, *conversation, choice, method.record(json!({
+                        "card": todo.0, "version": content_version, "by": asking.device().map(Device::by),
+                        "request_turn": request_turn, "forget": forget
+                    }))).await?;
                     reply["approval_answer_id"] = json!(id);
                     if choice == REJECT {
                         crate::memory::corrections::declined(tx, *conversation, id, told.approval.as_ref(), &told.what).await?;
                     }
                     if let Some(data) = connection {
-                        registration = Some((data, *conversation, Some(reply), told.answer, id));
+                        registration::open_install(tx, keeper, todo.0, id, client.as_str(), &data).await?;
+                        registration = Some(Approved {
+                            card: todo.0,
+                            answer: id,
+                            conversation: *conversation,
+                            client,
+                            owner_device: asking.device().is_some(),
+                            data,
+                        });
                         continue;
                     }
                     if choice == APPROVE {
@@ -1339,7 +1786,7 @@ async fn answer_todo(
                 }
                 let native = Some(reply);
                 let act = chat::tool_calls::named_act(tx, key.as_ref()).await?;
-                grant::grant_act(tx, keeper, &told.answer, act, device.is_some()).await?;
+                grant::grant_act(tx, keeper, &told.answer, act, asking.device().is_some()).await?;
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,
@@ -1367,56 +1814,22 @@ async fn answer_todo(
                 let words = if ended == todo && proposal.is_some() {
                     format!("My answer to the MCP connection request: {said}.")
                 } else { words };
-                let input = Input::from_words(client, &words);
+                let mut input = Input::from_words(client, &words);
+                input.owner_device = asking.device().is_some();
                 turns.push(queue_answer(tx, keeper, row, conversation, &input, native).await?);
             }
             let items = load_items(tx, &todos, app.hold).await?;
             Ok(Ok((items, turns, settings, registration)))
         })
         .await??;
-    let installed = if let Some((data, conversation, native, said, answer_id)) = registration {
-        let result = super::oauth::install(app, keeper, todo.0, answer_id, client, data).await;
-        use crate::services::mcp::Installation;
-        let saved = matches!(result, Ok(Installation::Saved));
-        let (status, result) = match result {
-            Ok(Installation::Saved) => (SAVED, Ok(())),
-            Ok(Installation::Unconfirmed) => {
-                let message = "The MCP registration is unconfirmed. Do not repeat the action or ask for another approval. Check the existing connection first.";
-                (
-                    message,
-                    Err(Refusal::conflict("connection_unconfirmed", message)),
-                )
-            }
-            Err(error) => (
-                "The MCP registration was not saved. Access did not change. Check existing connections and request a new approval before retrying.",
-                Err(error),
-            ),
-        };
-        let words = format!("My answer to the MCP connection request: {said}.\n\n{status}");
-        let input = Input::from_words(client, &words);
-        if let Some(turn) = app
-            .scoped(keeper, async |tx| {
-                tx.execute(crate::events::LOCK, &[]).await?;
-                if saved {
-                    return deliver_registration(tx, app, keeper, todo.0).await;
-                }
-                if matches!(&result, Err(error) if error.code == "connection_unconfirmed") {
-                    tx.execute(CLOSE_RESULT, &[&todo.0]).await?;
-                }
-                let Some(row) = chat::agent(tx, keeper).await? else {
-                    return Ok(None);
-                };
-                queue_answer(tx, keeper, &row, conversation, &input, native)
-                    .await
-                    .map(Some)
-            })
-            .await?
-        {
-            turns.push(turn);
+    let installed = match registration {
+        Some(approved) => {
+            let installed = approved.install(app, keeper).await;
+            let (turn, installed) = approved.report(app, keeper, installed).await?;
+            turns.extend(turn);
+            installed
         }
-        result
-    } else {
-        Ok(())
+        None => Ok(()),
     };
     for setting in settings {
         match &setting.value {
@@ -1434,6 +1847,8 @@ async fn answer_todo(
         talk::push_quiet(app, &mut waiting, turn);
     }
     installed?;
+    mark_acts(app, &mut items).await?;
+    accepts(&asking, &mut items);
     Ok(Json(json!({"items": items})))
 }
 

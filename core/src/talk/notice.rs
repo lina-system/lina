@@ -1,11 +1,14 @@
 //! Notices: one-line agent notifications to the person (never a to-do or card, never touching a goal).
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
-use crate::outgoing::{self, NewOutgoing, OutgoingError};
+use crate::channels::notice::{failed_sources, failing_sentence, refused_sign_in};
+use crate::outgoing::{self, NewOutgoing, NewRisk, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::text::derived_id;
 use crate::{events, goals};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,8 +66,13 @@ const READ: &str =
 /// Aliases target so subquery scans the full table, including same-`at` notices.
 const READ_THROUGH: &str = "UPDATE talk.notices AS notice SET read_at = now()
     WHERE notice.read_at IS NULL
-      AND notice.at <= (SELECT cursor.at FROM talk.notices AS cursor WHERE cursor.notice_id = $1)";
+      AND notice.at <= (SELECT cursor.at FROM talk.notices AS cursor WHERE cursor.notice_id = $1)
+    RETURNING notice.notice_id::text";
 const KNOWN: &str = "SELECT FROM talk.notices WHERE notice_id = $1";
+/// The notices of refused channel accounts whose alert is still open.
+const REFUSALS_ALERTING: &str = "SELECT n.notice_id, n.data ->> 'channel', n.data ->> 'machine'
+    FROM talk.notices n JOIN public.outgoing o ON o.item_kind = 'notice' AND o.item_id = n.notice_id::text
+    WHERE n.kind = 'channel_failing' AND o.kind = 'risk' AND o.resolved_at IS NULL";
 const DESK_SAVED: &str = "UPDATE talk.notices SET read_at = now()
     WHERE kind = 'desk_failing' AND data ->> 'run' = $1 AND read_at IS NULL RETURNING notice_id";
 
@@ -185,6 +193,11 @@ pub async fn notice_add_with_id(
     if let Err(OutgoingError::Store(err)) = out {
         return Err(err);
     }
+    if let Notice::ChannelFailing(data) = notice
+        && refused_sign_in(data)
+    {
+        refusal_alert(transaction, agent, id, data).await?;
+    }
     Ok(id)
 }
 
@@ -248,6 +261,136 @@ pub async fn notice_add_once(
     Ok(true)
 }
 
+/// Records an incident that a check of the core confirmed: a notice, which stays in the list whatever the notification
+/// switch says, and its alert. `key` names the episode, so finding the same one again adds nothing, also after a restart
+/// or once the person has seen it. Answers whether the episode is new.
+pub async fn incident_open(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    key: &str,
+    sentence: &str,
+) -> Result<bool, StoreError> {
+    let id = incident_id(key);
+    let listed = format!("notice:{}", id.0);
+    let (word, kind) = (Notice::Word(sentence), outgoing::Kind::Notice);
+    if !notice_add_once(tx, agent, id, word, None, kind, &listed, "UTC", false).await? {
+        return Ok(false);
+    }
+    notice_alert(tx, agent, id, key, sentence).await?;
+    Ok(true)
+}
+
+/// Alerts the person to the confirmed failure `notice` tells of, once for each `key`. Answers whether it is the first
+/// time. The caller holds the event lock, as after adding the notice.
+pub async fn notice_alert(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    notice: NoticeId,
+    key: &str,
+    title: &str,
+) -> Result<bool, StoreError> {
+    let item = notice.0.to_string();
+    let risk = NewRisk {
+        agent: agent.as_str(),
+        purpose: outgoing::Purpose::Answer,
+        item_kind: Some("notice"),
+        item_id: Some(&item),
+        title,
+        body: "",
+        attention: None,
+        once_key: Some(key),
+    };
+    match outgoing::record_risk(tx, risk, outgoing::now_utc()).await {
+        Ok(row) => Ok(row.is_some()),
+        Err(OutgoingError::Store(error)) => Err(error),
+        Err(error) => unreachable!("only an attention payload is refused: {error}"),
+    }
+}
+
+fn incident_id(key: &str) -> NoticeId {
+    NoticeId(derived_id(key.as_bytes()))
+}
+
+pub async fn incident_known(tx: &Transaction<'_>, key: &str) -> Result<bool, StoreError> {
+    Ok(tx.query_opt(KNOWN, &[&incident_id(key).0]).await?.is_some())
+}
+
+/// The failure `key` names is over. Answers whether it was ever recorded.
+pub async fn incident_over(tx: &Transaction<'_>, key: &str) -> Result<bool, StoreError> {
+    if !incident_known(tx, key).await? {
+        return Ok(false);
+    }
+    notice_over(tx, incident_id(key)).await?;
+    Ok(true)
+}
+
+/// What `notice` tells of is over: it is read and its alert is withdrawn on every device, both without the person.
+/// Nothing changes for one they have already read.
+pub async fn notice_over(tx: &Transaction<'_>, notice: NoticeId) -> Result<(), StoreError> {
+    lock_exec_event(tx, READ, &[&notice.0], notice.0).await?;
+    outgoing::drop_for_item(tx, "notice", &notice.0.to_string()).await?;
+    Ok(())
+}
+
+/// Alerts to an account that refused a sign-in where one had worked. The first failed pass since then names the
+/// failure, so a hold that is lifted and refused again alerts no second time.
+async fn refusal_alert(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    notice: NoticeId,
+    data: &Value,
+) -> Result<(), StoreError> {
+    let (channel, node) = (&data["channel"], &data["machine"]);
+    let sources = failed_sources(tx).await?;
+    let Some(source) = sources
+        .iter()
+        .find(|source| *channel == source.channel && *node == source.node && source.worked)
+    else {
+        return Ok(());
+    };
+    let earlier = refusals_alerting(tx).await?;
+    let at = DateTime::<Utc>::from(source.failing_since).timestamp_micros();
+    let key = format!("account_refused:{}:{}:{at}", source.channel, source.node);
+    if notice_alert(tx, agent, notice, &key, &failing_sentence(data, "")).await? {
+        // The account worked between the two failures, though nothing looked at that time.
+        for (notice, channel, node) in earlier {
+            if channel == source.channel && node == source.node {
+                notice_over(tx, notice).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Closes the alert of each account that works again. Lifting a hold alone is no recovery.
+pub async fn refusals_over(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let open = refusals_alerting(tx).await?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    let sources = failed_sources(tx).await?;
+    for (notice, channel, node) in open {
+        if sources
+            .iter()
+            .any(|s| s.recovered && s.channel == channel && s.node == node)
+        {
+            notice_over(tx, notice).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Each refused channel account whose alert is still open: its notice, which messenger or mailbox it is, and its node.
+async fn refusals_alerting(
+    tx: &Transaction<'_>,
+) -> Result<Vec<(NoticeId, String, String)>, StoreError> {
+    let rows = tx.query(REFUSALS_ALERTING, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| (NoticeId(row.get(0)), row.get(1), row.get(2)))
+        .collect())
+}
+
 /// Claims owed notices without an event (`''` and `NULL` read identically); skips goals with queued/running turns.
 pub async fn notices_owed(
     transaction: &Transaction<'_>,
@@ -307,14 +450,8 @@ pub async fn notice_say(
     lock_exec_event(tx, SAY, &[&notice.0, &sentence], notice.0).await
 }
 
-async fn mark_read(
-    tx: &Transaction<'_>,
-    sql: &str,
-    notice: NoticeId,
-) -> Result<NoticeRead, StoreError> {
-    if lock_exec_event(tx, sql, &[&notice.0], notice.0).await? {
-        return Ok(NoticeRead::Marked);
-    }
+/// Why reading `notice` marked nothing.
+async fn known(tx: &Transaction<'_>, notice: NoticeId) -> Result<NoticeRead, StoreError> {
     Ok(if tx.query_opt(KNOWN, &[&notice.0]).await?.is_some() {
         NoticeRead::Already
     } else {
@@ -323,11 +460,11 @@ async fn mark_read(
 }
 
 pub async fn notice_read(tx: &Transaction<'_>, notice: NoticeId) -> Result<NoticeRead, StoreError> {
-    let res = mark_read(tx, READ, notice).await?;
-    if res == NoticeRead::Marked {
-        outgoing::drop_for_item(tx, "notice", &notice.0.to_string()).await?;
+    if !lock_exec_event(tx, READ, &[&notice.0], notice.0).await? {
+        return known(tx, notice).await;
     }
-    Ok(res)
+    outgoing::seen_for_items(tx, "notice", &[&notice.0.to_string()]).await?;
+    Ok(NoticeRead::Marked)
 }
 
 /// A run's files reached the Desk, so the notice that said they had not is closed without the person (lina#581).
@@ -345,7 +482,15 @@ pub async fn notices_read_through(
     tx: &Transaction<'_>,
     notice: NoticeId,
 ) -> Result<NoticeRead, StoreError> {
-    mark_read(tx, READ_THROUGH, notice).await
+    lock(tx).await?;
+    let read = tx.query(READ_THROUGH, &[&notice.0]).await?;
+    if read.is_empty() {
+        return known(tx, notice).await;
+    }
+    event(tx, notice.0).await?;
+    let ids: Vec<&str> = read.iter().map(|row| row.get(0)).collect();
+    outgoing::seen_for_items(tx, "notice", &ids).await?;
+    Ok(NoticeRead::Marked)
 }
 
 macro_rules! notice_obj {

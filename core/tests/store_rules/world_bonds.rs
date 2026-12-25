@@ -1,5 +1,5 @@
 //! Per-agent relationship bonds, closed event table, continuous quiet-hours decay, habituation,
-//! slow affection shifts, persona display rules, source-withdrawal replay, RLS isolation, and
+//! slow affection shifts, persona display rules, state that outlives its source, RLS isolation, and
 //! plain-word privacy guarantees (lina#179).
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
@@ -85,7 +85,7 @@ async fn insert_msg(
 
 #[tokio::test]
 async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates() {
-    let (db, owner) = open_owner("world_bonds_schema").await;
+    let (db, owner) = open_world("world_bonds_schema").await;
     seed_agent(&owner, "alpha", "Alpha stays concise.").await;
     seed_agent(&owner, "beta", "Beta speaks warmly.").await;
 
@@ -93,7 +93,7 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
     let rows = owner
         .query(
             "SELECT kind, definition, source_origin, direction, initial_mood, initial_strength,
-                    habituation_window_days, recovery_pace_days, is_easing, counts_for_affection,
+                    habituation_window_days, is_easing, counts_for_affection,
                     sets_acknowledged
              FROM world.bond_kinds
              ORDER BY kind",
@@ -117,10 +117,9 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
             spec.initial_strength.map(|s| s.as_str())
         );
         assert_eq!(row.get::<_, i32>(6), spec.habituation_window_days);
-        assert_eq!(row.get::<_, i32>(7), spec.recovery_pace_days);
-        assert_eq!(row.get::<_, bool>(8), spec.is_easing);
-        assert_eq!(row.get::<_, bool>(9), spec.counts_for_affection);
-        assert_eq!(row.get::<_, bool>(10), spec.sets_acknowledged);
+        assert_eq!(row.get::<_, bool>(7), spec.is_easing);
+        assert_eq!(row.get::<_, bool>(8), spec.counts_for_affection);
+        assert_eq!(row.get::<_, bool>(9), spec.sets_acknowledged);
     }
     let inadmissible: i64 = one(
         &owner,
@@ -147,6 +146,29 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
         "found numeric columns: {numeric_cols:?}"
     );
 
+    // Whole numbers are references and the row's revision, nothing else.
+    let whole_numbers = q2::<String, String>(
+        &owner,
+        "SELECT table_name, column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'world'
+           AND table_name IN ('bonds', 'bond_events')
+           AND data_type IN ('integer', 'bigint')
+         ORDER BY 1, 2",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        whole_numbers,
+        [
+            ("bond_events", "message_id"),
+            ("bond_events", "taste_id"),
+            ("bonds", "mood_message_id"),
+            ("bonds", "revision"),
+        ]
+        .map(|(table, column)| (table.to_owned(), column.to_owned()))
+    );
+
     // 3. Direct lina_app DML on world.bonds, world.bond_events, and world.bond_kinds is refused.
     let alpha = agent(&db, "alpha").await;
     refused!(
@@ -157,7 +179,7 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
             "DELETE FROM world.bonds;";
             "INSERT INTO world.bond_events (agent_id, person_id, kind, direction, source_origin, episode_key, observed_on, occurred_at) VALUES ('alpha', 'owner', 'thanks', 'up', 'deriver_reading', 'e1', '2026-12-20', now());";
             "DELETE FROM world.bond_events;";
-            "INSERT INTO world.bond_kinds (kind, definition, source_origin, direction, habituation_window_days, recovery_pace_days, is_easing, counts_for_affection, sets_acknowledged) VALUES ('other_agent_post', 'bad', 'deriver_reading', 'none', 1, 1, false, false, false);";
+            "INSERT INTO world.bond_kinds (kind, definition, source_origin, direction, habituation_window_days, is_easing, counts_for_affection, sets_acknowledged) VALUES ('other_agent_post', 'bad', 'deriver_reading', 'none', 1, false, false, false);";
     );
 
     // 4. Per-agent RLS isolates alpha's bond and event rows from beta.
@@ -204,7 +226,7 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
 
 #[tokio::test]
 async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissible_kinds() {
-    let (db, owner) = open_owner("world_bonds_gates").await;
+    let (db, owner) = open_world("world_bonds_gates").await;
     seed_agent(&owner, "alpha", "Alpha speaks clearly.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha_id = AgentId::new("alpha");
@@ -213,11 +235,12 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
 
     let alpha_client = agent(&db, "alpha").await;
 
-    // All 5 record facts refused if submitted as deriver_reading (both Rust and SQL gates).
+    // All 6 record facts refused if submitted as deriver_reading (both Rust and SQL gates).
     for kind in [
         EventKind::AdvicePassedOver,
         EventKind::PromisePutOff,
         EventKind::NoAnswer,
+        EventKind::FirstMessageUnanswered,
         EventKind::LongAbsence,
         EventKind::WorkDoneTogether,
     ] {
@@ -298,7 +321,7 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
 
 #[tokio::test]
 async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow_affection() {
-    let (db, owner) = open_owner("world_bonds_transitions").await;
+    let (db, owner) = open_world("world_bonds_transitions").await;
     seed_agent(&owner, "alpha", "Alpha speaks calmly.").await;
     owner
         .execute(
@@ -543,8 +566,8 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
 }
 
 #[tokio::test]
-async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
-    let (db, owner) = open_owner("world_bonds_display_withdraw").await;
+async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
+    let (db, owner) = open_world("world_bonds_display_withdraw").await;
     let p_alpha = "Alpha stays terse. When upset, replies shrink to one dry line.";
     let p_beta = "Beta stays warm. When worried, asks twice about details.";
     seed_agent(&owner, "alpha", p_alpha).await;
@@ -613,7 +636,7 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
     );
     assert!(beta_state.display_rule.is_none());
 
-    // 2. Source forgetting and correction withdraw bond_events and clear held mood + phrases.
+    // 2. Source forgetting and correction keep bond_events, the held mood and its phrases.
     let conv = Uuid::new_v4();
     let turn = Uuid::new_v4();
     let (msg_id, msg_rev) = insert_msg(
@@ -656,7 +679,15 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
         .unwrap();
     assert!(has_history);
 
-    // Forgetting the source message withdraws the event and clears the mood and both phrases.
+    // Forgetting the source message keeps the event, the mood and both phrases, which quote nothing.
+    let hour_later = ts("2026-12-20T13:00:00Z");
+    let before_forget = store
+        .scoped(&alpha, async |tx| {
+            bonds::read(tx, &alpha, OWNER_PERSON_ID, hour_later).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(before_forget.mood.as_ref().unwrap().name, MoodName::Hurt);
     owner
         .execute(
             "UPDATE talk.messages SET forgotten_at = $2 WHERE message_id = $1",
@@ -666,22 +697,22 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
         .unwrap();
     let after_forget = store
         .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, ts("2026-12-20T13:00:00Z")).await
+            bonds::read(tx, &alpha, OWNER_PERSON_ID, hour_later).await
         })
         .await
         .unwrap();
-    assert!(after_forget.mood.is_none());
-    assert!(!after_forget.has_shared_history);
+    assert_eq!(after_forget, before_forget);
+    assert!(after_forget.has_shared_history);
 
-    // Correction withdraws stale revision too.
+    // A correction takes nothing back either.
     let (msg2, rev2) = insert_msg(&owner, "alpha", conv, turn, "u-bond-msg-2", "original").await;
     store
         .scoped(&alpha, async |tx| {
             let mut ev = BondEventInput::deriver_reading(
-                EventKind::RepeatedDislike,
+                EventKind::RoughWords,
                 "msg-ep-2",
                 day(2026, 12, 20),
-                at,
+                at + TimeDelta::minutes(1),
             );
             ev.message_id = Some(msg2);
             ev.source_revision = Some(rev2.clone());
@@ -691,6 +722,19 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
         })
         .await
         .unwrap();
+    let read_soon = async || {
+        store
+            .scoped(&alpha, async |tx| {
+                bonds::read(tx, &alpha, OWNER_PERSON_ID, at + TimeDelta::minutes(2)).await
+            })
+            .await
+            .unwrap()
+    };
+    let before_correct = read_soon().await;
+    assert_eq!(
+        before_correct.mood.as_ref().unwrap().about.as_deref(),
+        Some("asked again")
+    );
     owner
         .execute(
             "UPDATE talk.messages SET content = 'corrected' WHERE message_id = $1",
@@ -698,16 +742,10 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
         )
         .await
         .unwrap();
-    let after_correct = store
-        .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, at).await
-        })
-        .await
-        .unwrap();
-    assert!(after_correct.mood.is_none());
+    assert_eq!(read_soon().await, before_correct);
 
-    // A fresh derivation citing the corrected message revision may replace the withdrawn episode
-    // under the same episode_key while keeping the withdrawn row and deduping active repeats.
+    // A fresh derivation citing the corrected message revision under the same episode_key does not count
+    // a second time and does not overwrite what the agent understood first.
     let corrected_rev: String = owner
         .query_one(
             "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1",
@@ -719,7 +757,7 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
     store
         .scoped(&alpha, async |tx| {
             let mut ev = BondEventInput::deriver_reading(
-                EventKind::RepeatedDislike,
+                EventKind::RoughWords,
                 "msg-ep-2",
                 day(2026, 12, 20),
                 at + TimeDelta::minutes(2),
@@ -728,14 +766,12 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
             ev.source_revision = Some(corrected_rev.clone());
             ev.about_phrase = Some("corrected cause".to_owned());
             let r_new = bonds::apply(tx, &ev).await.unwrap();
-            assert_eq!(r_new.outcome, ApplyOutcome::Applied);
-            assert_eq!(r_new.mood_name, Some(MoodName::Annoyed));
-            let r_dup = bonds::apply(tx, &ev).await.unwrap();
-            assert_eq!(r_dup.outcome, ApplyOutcome::Duplicate);
+            assert_eq!(r_new.outcome, ApplyOutcome::Duplicate);
             Ok(())
         })
         .await
         .unwrap();
+    assert_eq!(read_soon().await, before_correct);
     let (withdrawn_n, active_n) = r2::<i64, i64>(
         &owner,
         "SELECT count(*) FILTER (WHERE state = 'withdrawn'),
@@ -745,7 +781,7 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
         &[],
     )
     .await;
-    assert_eq!((withdrawn_n, active_n), (1, 1));
+    assert_eq!((withdrawn_n, active_n), (0, 1));
 
     // Late/stale derivation citing the old revision or the forgotten message is rejected.
     let stale_err = store
@@ -1009,8 +1045,400 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
 }
 
 #[tokio::test]
+async fn a_weaker_cross_mood_waits_until_the_stronger_one_has_eased() {
+    let (db, owner) = open_world("world_bonds_stronger_stays").await;
+    seed_agent(&owner, "alpha", "Alpha speaks calmly.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-01T10:00:00Z");
+    let put_off = |key: &str, at: DateTime<Utc>| {
+        let mut event =
+            BondEventInput::record_fact(EventKind::PromisePutOff, key, at.date_naive(), at);
+        event.about_phrase = Some("the review moved again".to_owned());
+        event
+    };
+    store
+        .scoped(&alpha, async |tx| {
+            let mut rough = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "rough",
+                day(2026, 12, 1),
+                t0,
+            );
+            rough.about_phrase = Some("harsh remark during review".to_owned());
+            bonds::apply(tx, &rough).await.unwrap();
+
+            let soon = t0 + TimeDelta::hours(1);
+            let held = bonds::apply(tx, &put_off("put-off-1", soon)).await.unwrap();
+            assert_eq!(held.outcome, ApplyOutcome::Applied);
+            let mood = bonds::read(tx, &alpha, OWNER_PERSON_ID, soon)
+                .await
+                .unwrap()
+                .mood
+                .unwrap();
+            assert_eq!(
+                (mood.name, mood.strength, mood.about.as_deref()),
+                (
+                    MoodName::Hurt,
+                    MoodStrength::Strong,
+                    Some("harsh remark during review")
+                )
+            );
+
+            // Two steps of 12 hours leave the hurt mild, so a new mild cause takes over.
+            let later = t0 + TimeDelta::hours(25);
+            bonds::apply(tx, &put_off("put-off-2", later))
+                .await
+                .unwrap();
+            let mood = bonds::read(tx, &alpha, OWNER_PERSON_ID, later)
+                .await
+                .unwrap()
+                .mood
+                .unwrap();
+            assert_eq!(
+                (mood.name, mood.strength, mood.about.as_deref()),
+                (
+                    MoodName::Annoyed,
+                    MoodStrength::Mild,
+                    Some("the review moved again")
+                )
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
+    use AffectionStep::{Distant, Guarded, Steady};
+    let (db, owner) = open_world("world_bonds_first_message").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let start = ts("2026-12-01T10:00:00Z");
+    let read_as = async |agent: &AgentId, minds: bool| {
+        let rule = DisplayRule {
+            pace: None,
+            reveal: DisplayReveal::Some,
+            covers: Vec::new(),
+            slip_sentence: None,
+            source: DisplayRuleSource::Persona,
+        };
+        store
+            .scoped(agent, async |tx| {
+                bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds, false).await
+            })
+            .await
+            .unwrap();
+    };
+    // What code writes when the wait after `last_from_person` has passed.
+    let silence = async |agent: &AgentId, last_from_person: i64, at: DateTime<Utc>| {
+        store
+            .scoped(agent, async |tx| {
+                let state = bonds::read(tx, agent, OWNER_PERSON_ID, at).await?;
+                let event = BondEventInput::unanswered_first_message(
+                    &state,
+                    last_from_person,
+                    at.date_naive(),
+                    at,
+                );
+                Ok(bonds::apply(tx, &event).await.unwrap())
+            })
+            .await
+            .unwrap()
+    };
+
+    // One or two silences move nothing, the third does. However many follow, none leads to the lowest step.
+    let minded = [Steady, Steady, Guarded, Guarded, Guarded, Guarded, Guarded];
+    for (name, minds, kind, steps) in [
+        ("sore", true, "first_message_unanswered", minded),
+        ("easygoing", false, "no_answer", [Steady; 7]),
+    ] {
+        seed_agent(&owner, name, "Plain speaker.").await;
+        let agent = AgentId::new(name);
+        read_as(&agent, minds).await;
+        for (n, (after_days, step)) in [0, 3, 6, 7, 8, 12, 13].into_iter().zip(steps).enumerate() {
+            let at = start + TimeDelta::days(after_days);
+            let first = silence(&agent, n as i64, at).await;
+            assert_eq!(
+                (first.outcome, first.affection, first.mood_name),
+                (ApplyOutcome::Applied, step, None),
+                "{name}, silence {n}"
+            );
+            // A second message in the same silence, a restart and a persona read anew add nothing.
+            read_as(&agent, !minds).await;
+            let again = silence(&agent, n as i64, at + TimeDelta::hours(30)).await;
+            assert_eq!(
+                (again.outcome, again.entry_id, again.affection),
+                (ApplyOutcome::Duplicate, first.entry_id, step),
+                "{name}, silence {n}"
+            );
+            read_as(&agent, minds).await;
+        }
+        let kinds = q1::<String>(
+            &owner,
+            "SELECT kind FROM world.bond_events WHERE agent_id = $1",
+            &[&name],
+        )
+        .await;
+        assert_eq!(kinds, [kind; 7]);
+        let state = store
+            .scoped(&agent, async |tx| {
+                bonds::read(tx, &agent, OWNER_PERSON_ID, start).await
+            })
+            .await
+            .unwrap();
+        // Silence is neither a time they spoke nor something they lived through together.
+        assert_eq!(state.last_spoke_at, None, "{name}");
+        assert!(!state.has_shared_history, "{name}");
+    }
+
+    // Three other causes lead to the lowest step, a week after the last step at the earliest. A long absence is silence
+    // too: it does not lead there, and once there it does not wipe the way back up.
+    seed_agent(&owner, "cross", "Plain speaker.").await;
+    let cross = AgentId::new("cross");
+    read_as(&cross, true).await;
+    for (n, step) in [(0, Steady), (3, Steady), (6, Guarded)] {
+        let at = start + TimeDelta::days(n);
+        assert_eq!(silence(&cross, n, at).await.affection, step, "day {n}");
+    }
+    for (kind, after_days, step) in [
+        (EventKind::PromisePutOff, 7, Guarded),
+        (EventKind::PromisePutOff, 8, Guarded),
+        (EventKind::PromisePutOff, 9, Guarded),
+        (EventKind::LongAbsence, 13, Guarded),
+        (EventKind::PromisePutOff, 14, Distant),
+        (EventKind::LongAbsence, 21, Distant),
+        (EventKind::WorkDoneTogether, 22, Distant),
+        (EventKind::LongAbsence, 29, Distant),
+        (EventKind::WorkDoneTogether, 30, Distant),
+        (EventKind::LongAbsence, 37, Distant),
+        (EventKind::WorkDoneTogether, 38, Guarded),
+    ] {
+        let at = start + TimeDelta::days(after_days);
+        let key = format!("day {after_days}");
+        let event = BondEventInput::record_fact(kind, key, at.date_naive(), at);
+        let applied = store
+            .scoped(&cross, async |tx| {
+                Ok(bonds::apply(tx, &event).await.unwrap())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            (applied.outcome, applied.affection),
+            (ApplyOutcome::Applied, step),
+            "day {after_days}"
+        );
+    }
+}
+
+/// What a message says as the core stores it: under its own first line.
+fn as_stored(label: &str, said: &str) -> String {
+    format!("{label} 2026-12-20 21:00 America/Argentina/Buenos_Aires\n\n{said}")
+}
+
+#[tokio::test]
+async fn a_quote_is_what_was_said_and_nothing_the_core_wrote_above_it() {
+    let (_db, owner) = open_owner("world_bonds_quote_rule").await;
+    let left = async |source: &str, phrase: &str| {
+        one::<Option<String>>(
+            &owner,
+            "SELECT world.bond_without_quotes($1, $2)",
+            &[&phrase, &source],
+        )
+        .await
+    };
+    // (what was said, the held phrase, what is left of it), the same with the core's line above and without.
+    for (said, phrase, want) in [
+        ("Shut up!", "being told to shut up", Some("being told to")),
+        ("Fine.", "2026-12-20 and 2026", Some("2026-12-20 and 2026")),
+        // A bracket the person wrote is theirs, and so is a line like the core's below the core's own.
+        (
+            "[LINA app] is what I call it",
+            "that LINA app is what they wanted",
+            Some("that they wanted"),
+        ),
+        (
+            "[draft] 2027-01-02 is too late",
+            "sad about 2027-01-02 again",
+            Some("sad about again"),
+        ),
+        // Taking one quote out joins the words of another.
+        (
+            "The plan failed. You never listen.",
+            "the plan you never listen failed",
+            None,
+        ),
+        (
+            "회의 취소해. 내 말 좀 들어",
+            "회의 내 말 좀 들어 취소해",
+            None,
+        ),
+        // Two words are a quote when one of them is Korean, the last one by its beginning too.
+        ("LINA 회의가 싫어", "LINA 회의가 길었음", Some("길었음")),
+        ("LINA 회의가 싫어", "LINA 회의를 미룸", Some("미룸")),
+        ("the LINA app is slow", "a LINA app", Some("a LINA app")),
+    ] {
+        assert_eq!(left(said, phrase).await.as_deref(), want, "bare {said:?}");
+        for label in ["[LINA app]", "[LINA routine]", "[LINA goal]", "[LINA note]"] {
+            let source = as_stored(label, said);
+            assert_eq!(left(&source, phrase).await.as_deref(), want, "{source:?}");
+        }
+    }
+    let twice = as_stored("[LINA app]", &as_stored("[LINA app]", "See this."));
+    assert_eq!(
+        left(&twice, "sent 2026-12-20 back").await.as_deref(),
+        Some("sent back")
+    );
+}
+
+#[tokio::test]
+async fn a_message_that_goes_takes_its_own_words_and_leaves_what_the_agent_felt() {
+    // (what the person said, the held phrase, what is left of it)
+    let cases = [
+        (
+            "You missed it again, as in 2025.",
+            "waited since 2026-12-20 for the LINA app",
+            Some("waited since 2026-12-20 for the LINA app"),
+        ),
+        (
+            "Honestly, you NEVER  listen to a word I say!",
+            "was told \"you never listen to a word\" during review",
+            Some("was told during review"),
+        ),
+        (
+            "너는 내 말을 진짜 하나도 안 듣는구나",
+            "회의에서 내 말을 진짜 하나도 안 듣는다고 함",
+            Some("회의에서 함"),
+        ),
+        ("그 색 싫어, 바꿔", "그 색 싫어", None),
+        ("Shut up!", "being told to shut up", Some("being told to")),
+        (
+            "The door code is 48213.",
+            "asked about 48213 twice",
+            Some("asked about twice"),
+        ),
+        // One short word or two small ones in common are no quote.
+        (
+            "no",
+            "no word before the change",
+            Some("no word before the change"),
+        ),
+        (
+            "I read the end of the draft",
+            "skipped the middle of the plan",
+            Some("skipped the middle of the plan"),
+        ),
+        ("응", "응원 없이 넘어감", Some("응원 없이 넘어감")),
+    ];
+    let (db, owner) = open_world("world_bonds_quotes").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let at = ts("2026-12-20T12:00:00Z");
+    let ways = [
+        // As memory.forget_message does it, in one statement.
+        "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE message_id = $1",
+        "DELETE FROM talk.messages WHERE message_id = $1",
+    ];
+    for (n, (said, held, left)) in cases.into_iter().enumerate() {
+        // The phrase rests on the message that goes, or on a later one while it quotes this earlier one.
+        for (w, (way, rests_on_it)) in [(ways[0], true), (ways[1], true), (ways[0], false)]
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("quote_{n}_{w}");
+            seed_agent(&owner, &name, "Plain speaker.").await;
+            let agent = AgentId::new(name.as_str());
+            let (conv, turn) = (Uuid::new_v4(), Uuid::new_v4());
+            let gone = insert_msg(
+                &owner,
+                &name,
+                conv,
+                turn,
+                &format!("{name}:1"),
+                &as_stored("[LINA app]", said),
+            )
+            .await;
+            let later = insert_msg(&owner, &name, conv, turn, &format!("{name}:2"), "Hm.").await;
+            let (id, revision) = if rests_on_it { gone.clone() } else { later };
+            let mut event = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "episode",
+                at.date_naive(),
+                at,
+            );
+            event.message_id = Some(id);
+            event.source_revision = Some(revision);
+            event.about_phrase = Some(held.to_owned());
+            event.expected_phrase = Some("a calmer talk".to_owned());
+            let read = async || {
+                store
+                    .scoped(&agent, async |tx| {
+                        bonds::read(tx, &agent, OWNER_PERSON_ID, at).await
+                    })
+                    .await
+                    .unwrap()
+            };
+            store
+                .scoped(&agent, async |tx| {
+                    Ok(bonds::apply(tx, &event).await.unwrap())
+                })
+                .await
+                .unwrap();
+            let before = read().await;
+
+            owner.execute(way, &[&gone.0]).await.unwrap();
+
+            let mut expected = before.clone();
+            expected.mood.as_mut().unwrap().about = left.map(str::to_owned);
+            // An appraisal that has read the old phrase must start again.
+            expected.revision += i32::from(left != Some(held));
+            assert_eq!(read().await, expected, "{said:?} by {way:?}");
+            let kept: String = one(
+                &owner,
+                "SELECT state FROM world.bond_events WHERE agent_id = $1",
+                &[&name],
+            )
+            .await;
+            assert_eq!(kept, "active", "{said:?} by {way:?}");
+        }
+    }
+}
+
+/// An appraisal may have read a phrase from an inner note alone, so it has to wait for a message that goes then too.
+#[tokio::test]
+async fn a_message_that_goes_takes_the_bond_lock_of_an_agent_with_only_an_inner_note() {
+    let (db, owner) = open_owner("world_bonds_note_lock").await;
+    seed_agent(&owner, "alpha", "Plain speaker.").await;
+    exec(
+        &owner,
+        "INSERT INTO memory.inner_notes (agent_id, holder, source_kind, source_timer_key, felt, plain_unsaid)
+         VALUES ('alpha', 'owner', 'timer', 'night', 'calm', 'Unsaid')",
+    )
+    .await;
+    let appraisal = connect(&db.owner_dsn()).await;
+    let is_free = async || {
+        let lock = "SELECT pg_try_advisory_xact_lock(hashtextextended('alpha' || E'\\x1f' || 'owner', 179))";
+        one::<bool>(&appraisal, lock, &[]).await
+    };
+    let (conv, turn) = (Uuid::new_v4(), Uuid::new_v4());
+    for (uid, way) in [
+        (
+            "alpha:1",
+            "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE message_id = $1",
+        ),
+        ("alpha:2", "DELETE FROM talk.messages WHERE message_id = $1"),
+    ] {
+        let (id, _) = insert_msg(&owner, "alpha", conv, turn, uid, "Hm.").await;
+        exec(&owner, "BEGIN").await;
+        owner.execute(way, &[&id]).await.unwrap();
+        assert!(!is_free().await, "free while open: {way}");
+        exec(&owner, "COMMIT").await;
+        assert!(is_free().await, "held after the end: {way}");
+    }
+}
+
+#[tokio::test]
 async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affection() {
-    let (db, owner) = open_owner("world_bonds_habituation_all").await;
+    let (db, owner) = open_world("world_bonds_habituation_all").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let base = ts("2026-12-01T10:00:00Z");
 

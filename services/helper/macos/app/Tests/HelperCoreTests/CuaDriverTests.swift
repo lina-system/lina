@@ -18,7 +18,7 @@ private final class CuaFixture: @unchecked Sendable {
     var supervisor: CuaDriverSupervisor!
     init(home: String = "/tmp/cs-" + UUID().uuidString, gate: CuaGate? = nil) {
         self.home = home
-        supervisor = CuaDriverSupervisor(home: home, executable: "/test/cua-driver", dependencies: CuaDependencies(
+        supervisor = try! CuaDriverSupervisor(home: home, runtime: RuntimeDirectory(path: home + "/run"), executable: "/test/cua-driver", dependencies: CuaDependencies(
             policy: { [self] in policy }, grants: { [self] in grants }, now: { [self] in now },
             sleep: { [self] in now += $0 },
             spawn: { [self] launch in
@@ -122,12 +122,22 @@ final class CuaDriverTests: XCTestCase {
     }
 
     func testLaunchContractAndNoInheritedConfiguration() {
+        let poisoned = ["CUA_DRIVER_RS_HOME", "CUA_DRIVER_EMBEDDED", "CUA_DRIVER_DISABLE_UNRESTRICTED", "CUA_DRIVER_RS_UPDATE_CHECK",
+                        "CUA_DRIVER_PERMISSION_MODE", "CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS", "CUA_DRIVER_POLICY_FILE",
+                        "CUA_DRIVER_ALLOW_BRIEF_FOREGROUND"]
+        for name in poisoned { setenv(name, "/poisoned", 1) }
+        defer { for name in poisoned { unsetenv(name) } }
         let f = fixture(); f.operate(); _ = f.supervisor.checkPolicy()
         let launch = f.launches[0]
         XCTAssertEqual(launch.arguments, ["serve", "--embedded", "--socket", f.home + "/run/cua-daemon.sock",
             "--no-permissions-gate", "--permission-mode", "standard", "--host-bundle-id", "app.lina-os.helper"])
         XCTAssertEqual(Set(launch.environment.keys), Set(["HOME", "USER", "PATH", "TMPDIR", "CUA_DRIVER_EMBEDDED",
-            "CUA_DRIVER_HOST_BUNDLE_ID", "CUA_DRIVER_RS_TELEMETRY_ENABLED"]))
+            "CUA_DRIVER_HOST_BUNDLE_ID", "CUA_DRIVER_RS_HOME", "CUA_DRIVER_DISABLE_UNRESTRICTED",
+            "CUA_DRIVER_RS_UPDATE_CHECK", "CUA_DRIVER_RS_TELEMETRY_ENABLED"]))
+        XCTAssertEqual(launch.environment["CUA_DRIVER_RS_HOME"], f.home + "/cua-driver")
+        XCTAssertEqual(try posixMode(of: f.home + "/cua-driver"), 0o700)
+        XCTAssertEqual(launch.environment["CUA_DRIVER_DISABLE_UNRESTRICTED"], "1")
+        XCTAssertEqual(launch.environment["CUA_DRIVER_RS_UPDATE_CHECK"], "false")
         XCTAssertEqual(launch.environment["PATH"], "/usr/bin:/bin")
         XCTAssertEqual(launch.environment["CUA_DRIVER_RS_TELEMETRY_ENABLED"], "0")
         XCTAssertEqual(launch.environment["CUA_DRIVER_EMBEDDED"], "1")
@@ -151,6 +161,17 @@ final class CuaDriverTests: XCTestCase {
         f.policy = .observe; _ = f.supervisor.checkPolicy()
         f.signatureOK = true; f.operate(); _ = f.supervisor.checkPolicy()
         XCTAssertEqual(f.launches.count, 2)
+    }
+
+    func testStatusNamesTheRestartLimitInForce() throws {
+        let f = fixture(); f.operate(); _ = f.supervisor.checkPolicy()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .null)
+        f.dead.insert(f.nextPID); f.supervisor.poll()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .string("restart_backoff"))
+        f.signatureOK = false; f.now += 1; f.supervisor.poll()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .string("restart_required"))
+        f.signatureOK = true; try f.supervisor.restart()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .null)
     }
 
     func testPermissionsSignatureFailureAlsoLatches() {

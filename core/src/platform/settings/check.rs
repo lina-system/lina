@@ -16,6 +16,8 @@ enum Shape {
     Word(&'static [&'static str]),
     Last,
     Clock,
+    /// A folder named from the root, so it means the same to every program that reads it.
+    Folder,
     List(&'static Shape, Option<usize>),
     /// Arbitrary user keys; unlike `Fields`, keys here are names (e.g. a node or tool named `monkey`), not credential fields.
     Names(&'static Shape, Option<usize>),
@@ -75,14 +77,6 @@ const WORKER: Object = obj!(true, [], [
 const DEVICES: Object =
     obj!(true, [], ["nodes" => Shape::Names(&Shape::Fields(&DEVICE), Some(128))]);
 const TODOS: Object = obj!(true, [], ["ceiling" => Shape::Whole(Some(1)), "times" => Shape::List(&Shape::Clock, Some(24))]);
-const DND: Object = obj!(true, [], [
-    "enabled" => Shape::Bool,
-    "until" => Shape::Filled,
-    "daily_start" => Shape::Clock,
-    "daily_end" => Shape::Clock,
-    "zone" => Shape::Filled,
-    "override_until_next_window" => Shape::Filled,
-]);
 const NOTIFICATIONS: Object = obj!(true, [], [
     "enabled" => Shape::Bool,
 ]);
@@ -95,6 +89,7 @@ const SUBAGENT: Object = obj!(true, [], [
 ]);
 const MODEL_USES: Object = obj!(true, [], [
     "goal" => Shape::Fields(&CHOICE), "subagent" => Shape::Fields(&SUBAGENT),
+    "judge" => Shape::Fields(&CHOICE),
 ]);
 const CHANNEL_READER: Object = obj!(true, ["item"], [
     "item" => Shape::Filled,
@@ -160,6 +155,7 @@ const INTAKE: Object = obj!(true, [], [
     "model" => Shape::Filled,
     "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),
 ]);
+const APPROVALS: Object = obj!(true, [], ["passkey" => Shape::Bool]);
 const CACHE_BREAK_ALERT: Object = obj!(true, [], [
     "enabled" => Shape::Bool, "threshold_micro_usd" => Shape::Whole(Some(0)),
 ]);
@@ -186,15 +182,21 @@ const KITS: Object = obj!(true, [], [
     "research" => Shape::Fields(&RESEARCH_KIT),
     "operations" => Shape::Fields(&OPERATIONS_KIT),
 ]);
+const BACKUP: Object = obj!(true, [], [
+    "target" => Shape::Folder,
+    "schedule" => Shape::Word(crate::settings::BACKUP_SCHEDULES),
+    "keep_days" => Shape::Whole(Some(1)),
+]);
 const SETTINGS: Object = obj!(true, [], [
+    "backup" => Shape::Fields(&BACKUP),
     "model_uses" => Shape::Fields(&MODEL_USES),
+    "approvals" => Shape::Fields(&APPROVALS),
     "cache_break_alert" => Shape::Fields(&CACHE_BREAK_ALERT),
     "channels" => Shape::Names(&Shape::Bool, None),
     "channel_readers" => Shape::Fields(&CHANNEL_READERS),
     "devices" => Shape::Fields(&DEVICES),
     "day_start_hour" => Shape::Whole(Some(0)),
     "day_start_hours" => Shape::Names(&Shape::Whole(Some(0)), Some(256)),
-    "dnd" => Shape::Fields(&DND),
     "notifications" => Shape::Fields(&NOTIFICATIONS),
     "intake" => Shape::Fields(&INTAKE),
     "kits" => Shape::Fields(&KITS),
@@ -206,7 +208,6 @@ pub(super) fn check(settings: &Value) -> Vec<(String, String)> {
     walk(&Shape::Fields(&SETTINGS), settings, "", &mut faults);
     runners_named(settings, &mut faults);
     times_named(settings, &mut faults);
-    dnd_named(settings, &mut faults);
     day_start_named(settings, &mut faults);
     kits_named(settings, &mut faults);
     faults
@@ -226,6 +227,9 @@ impl Shape {
             Shape::Word(words) => value.as_str().is_some_and(|t| words.contains(&t)),
             Shape::Last => value.is_boolean() || value.is_i64() || value.is_u64(),
             Shape::Clock => value.as_str().is_some_and(clock),
+            Shape::Folder => value
+                .as_str()
+                .is_some_and(|t| std::path::Path::new(t).is_absolute()),
             Shape::Any => true,
             Shape::List(..) | Shape::Names(..) | Shape::Fields(_) => false,
         }
@@ -243,6 +247,7 @@ impl Shape {
             Shape::Word(words) => format!("must be one of {}", words.join(", ")),
             Shape::Last => "must be true, false or a whole number".to_owned(),
             Shape::Clock => "must be a time HH:MM".to_owned(),
+            Shape::Folder => "must be the absolute path of a folder".to_owned(),
             Shape::List(..) => "must be a list".to_owned(),
             Shape::Names(..) | Shape::Fields(_) => "must be an object".to_owned(),
             Shape::Any => String::new(),
@@ -371,17 +376,6 @@ fn times_named(settings: &Value, faults: &mut Vec<(String, String)>) {
         .is_some_and(Vec::is_empty)
     {
         faults.push(("todos.times".to_owned(), "at least one time".to_owned()));
-    }
-}
-
-fn dnd_named(settings: &Value, faults: &mut Vec<(String, String)>) {
-    let Some(dnd_val) = settings.get("dnd") else {
-        return;
-    };
-    if let Ok(state) = serde_json::from_value::<crate::outgoing::DndState>(dnd_val.clone())
-        && let Err(msg) = state.validate()
-    {
-        faults.push(("dnd".to_owned(), msg));
     }
 }
 

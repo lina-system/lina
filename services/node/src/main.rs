@@ -4,6 +4,7 @@
 
 mod activity;
 mod answers;
+mod browser;
 mod build_cache;
 mod capacity;
 mod check;
@@ -14,6 +15,7 @@ mod fetch;
 mod folder;
 mod forge_check;
 pub mod mac_slot;
+mod machine_checks;
 mod measure;
 mod outbound;
 mod outbox;
@@ -43,6 +45,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use lina_core::goals::contract::browser::Closing;
 use lina_core::goals::contract::node_tools::{self, Mode};
 use lina_core::nodes::{Facts, Gpu, Os, Permissions as HostPermissions};
 use rustix::io::Errno;
@@ -77,7 +80,7 @@ usage: lina-node --version
                         [--slot-memory <MiB>] [--slot-cpus <n>]
                         [--mac-account-slots] [--mac-account-helper <path>]
                         [--mac-account-home-root <path>] [--build-cache <path>]
-                        [--warm-root <path>] [--warm-cap <GiB>]
+                        [--warm-root <path>] [--warm-cap <GiB>] [--browser-host <main.ts>]
        lina-node fetch [--disk <GiB>] <pointer path | sha256>";
 
 const DEFAULT_LIMITS: Limits = Limits {
@@ -91,6 +94,8 @@ const DEFAULT_EVERY: Every = Every {
 };
 const DEFAULT_ROOM: u32 = 2;
 pub(crate) const PAUSE: Duration = Duration::from_secs(5);
+/// How long a sweep may take before the node renews its leases beside it.
+const SWEEP_GRACE: Duration = Duration::from_millis(500);
 const PROBE_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
@@ -187,6 +192,8 @@ fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool, os_only
         fast_link,
         hostname: hostname(),
         os_only,
+        beside_server: false,
+        browser: false,
     }
 }
 
@@ -309,6 +316,8 @@ struct Holding {
 }
 
 struct Runner {
+    /// Until when the node takes no run, because a disk was full.
+    no_room: Arc<Mutex<Option<std::time::Instant>>>,
     check: Option<forge_check::Active>,
     pressure: pressure::Monitor,
     policy: Option<capacity::Policy>,
@@ -326,6 +335,10 @@ struct Runner {
     container: Option<slot::ContainerConfig>,
     mac_account: Option<mac_slot::MacAccountConfig>,
     build_cache: Option<build_cache::BuildCacheConfig>,
+    /// `main.ts` of the browser host (`services/browser`), on a node that keeps signed-in profiles (lina#168).
+    browser_host: Option<PathBuf>,
+    /// The profile generations this node closed since the last answered poll.
+    closed_profiles: Vec<Closing>,
     active_runs: Arc<Mutex<HashSet<Uuid>>>,
     active_assignments: Arc<Mutex<HashSet<(Uuid, i64)>>>,
     reclaiming_holds: Arc<Mutex<HashMap<(Uuid, i64), ReclaimingHold>>>,
@@ -460,11 +473,9 @@ async fn run_sweep(
         };
         let mut all_reports = Vec::new();
         if let Some(container) = container {
-            let runtime = container.resolve_runtime().ok();
             let report = slot::sweep_once_with_assignments(
                 &folder,
-                runtime.as_ref(),
-                true,
+                &slot::OciRuntimes::on_host(Some(&container)),
                 &is_active_assignment,
                 &reclaim::OsProcessTable,
                 slot::unix_now(),
@@ -494,11 +505,9 @@ async fn run_sweep(
             }
             all_reports.extend(report.reports);
         } else {
-            let host_rt = slot::default_runtime();
             let report = slot::sweep_once_with_assignments(
                 &folder,
-                host_rt.as_ref(),
-                host_rt.is_some(),
+                &slot::OciRuntimes::on_host(None),
                 &is_active_assignment,
                 &reclaim::OsProcessTable,
                 slot::unix_now(),
@@ -528,6 +537,13 @@ fn try_lock(file: &File) -> io::Result<bool> {
 }
 
 impl Runner {
+    /// Whether an unresolved run, or a disk that was full a short time ago, keeps the node from taking another.
+    fn takes_no_run(&self) -> bool {
+        let no_room = *self.no_room.lock().unwrap_or_else(PoisonError::into_inner);
+        no_room.is_some_and(|until| std::time::Instant::now() < until)
+            || has_blocking_reclaim_hold(&self.reclaiming_holds)
+    }
+
     fn standing(&self) -> (Vec<&'static str>, Vec<Failing>) {
         (
             self.tools
@@ -561,13 +577,13 @@ impl Runner {
     async fn fits(&mut self) -> bool {
         let (folder, gib) = (self.folder.clone(), self.limits.disk);
         let swept = tokio::task::spawn_blocking(move || {
-            let gate = disk::gate(&folder)?;
-            if !try_lock(&gate)? {
+            const BY: &str = "disk sweep";
+            let Ok(_gate) = disk::Lock::Gate.try_hold(&folder, BY)? else {
                 return Ok(None);
-            }
+            };
             // Take after `gate` to avoid deadlocking with fetch (`downloads` then `gate`).
-            let downloads = disk::downloads(&folder)?;
-            disk::sweep(&folder, disk::bytes(gib), 0, try_lock(&downloads)?).map(Some)
+            let downloads = disk::Lock::Downloads.try_hold(&folder, BY)?;
+            disk::sweep(&folder, disk::bytes(gib), 0, downloads.is_ok()).map(Some)
         })
         .await;
         let fits = match swept.map_err(io::Error::other).and_then(|r| r) {
@@ -585,8 +601,11 @@ impl Runner {
         fits
     }
 
-    async fn sweep(&self) {
-        run_sweep(
+    /// Sweeps. Only polls renew leases, so while a sweep takes long the node goes on polling, without room: what the
+    /// sweep frees is not free yet.
+    async fn sweep(&mut self) {
+        // A task of its own: it holds the gate, and must go on while a poll below is awaited.
+        let mut sweep = tokio::spawn(run_sweep(
             self.folder.clone(),
             self.container.clone(),
             self.mac_account.clone(),
@@ -597,8 +616,23 @@ impl Runner {
                 pending_reclaims: Arc::clone(&self.pending_reclaims),
                 sweep_gate: Arc::clone(&self.sweep_gate),
             },
-        )
-        .await;
+        ));
+        let mut wait = SWEEP_GRACE;
+        while tokio::time::timeout(wait, &mut sweep).await.is_err() {
+            if self.held.is_empty() {
+                let _ = sweep.await;
+                return;
+            }
+            self.available_room().await;
+            // The core places by `live`, not by room, on a node that reports it.
+            if let Some(live) = &mut self.live {
+                live.avail_cpus = 0.0;
+            }
+            wait = match self.poll_once(0).await {
+                PollStep::Claimed(wait) | PollStep::Idle(wait, _) => wait,
+                PollStep::Error => PAUSE,
+            };
+        }
     }
 
     fn stash_reclaiming_hold(&self, run: Uuid, holding: Holding) {
@@ -646,8 +680,9 @@ impl Runner {
             })
             .collect();
         let (folder, core, probe) = (self.folder.clone(), Arc::clone(&self.core), given.probe);
+        let host_checks = self.container.is_none();
         tokio::spawn(async move {
-            let report = probe::run(&folder, probe, &pinned).await;
+            let report = probe::run(&folder, probe, &pinned, host_checks).await;
             for attempt in 1..=PROBE_ATTEMPTS {
                 match core.probe_end(probe, &report).await {
                     Ok(()) => return,
@@ -708,7 +743,7 @@ impl Runner {
                 if free < size.disk_mib {
                     return Err(io::ErrorKind::StorageFull.into());
                 }
-                let baseline = disk::size(&folder.join("tasks").join(task.to_string()))?;
+                let baseline = disk::task_size(&folder, task)?;
                 let workspace = disk::Workspace {
                     task,
                     baseline,
@@ -775,12 +810,13 @@ impl Runner {
             },
         );
         drop(grant);
-        let (folder, limits, container, mac_account, build_cache) = (
+        let (folder, limits, container, mac_account, build_cache, browser_host) = (
             self.folder.clone(),
             self.limits,
             self.container.clone(),
             self.mac_account.clone(),
             self.build_cache.clone(),
+            self.browser_host.clone(),
         );
         let warm = self.warm.clone();
         let active_runs = Arc::clone(&self.active_runs);
@@ -788,20 +824,8 @@ impl Runner {
         let reclaiming_holds = Arc::clone(&self.reclaiming_holds);
         let pending_reclaims = Arc::clone(&self.pending_reclaims);
         let sweep_gate = Arc::clone(&self.sweep_gate);
+        let no_room = Arc::clone(&self.no_room);
         let claim_generation = given.claim_generation;
-        {
-            // Serialize run registration with any in-flight sweep so newly started runs cannot be
-            // reclaimed by a concurrent after-run sweep.
-            let _gate = sweep_gate.lock().await;
-            active_runs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(run);
-            active_assignments
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert((run, claim_generation));
-        }
         let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
         self.drives.retain(|_, d| !d.is_finished());
@@ -809,6 +833,19 @@ impl Runner {
         let assigned_gpu = gpu.map(|index| resolve_assigned_gpu(&self.probed_gpus, index));
         let led = Arc::clone(&group);
         let drive = tokio::spawn(async move {
+            {
+                // Serialize run registration with any in-flight sweep so newly started runs cannot be
+                // reclaimed by a concurrent after-run sweep. The poll loop must not wait for it.
+                let _gate = sweep_gate.lock().await;
+                active_runs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(run);
+                active_assignments
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert((run, claim_generation));
+            }
             let guard = ActiveRunGuard {
                 run,
                 claim_generation,
@@ -819,6 +856,7 @@ impl Runner {
                 let _ = before.await;
             }
             let ties = drive::Ties {
+                no_room: &no_room,
                 warm: warm.as_ref(),
                 accepted: &accepted,
                 led: &led,
@@ -827,6 +865,7 @@ impl Runner {
                 container: container.as_ref(),
                 mac_account: mac_account.as_ref(),
                 build_cache: build_cache.as_ref(),
+                browser_host: browser_host.as_deref(),
             };
             let pending =
                 drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await;
@@ -856,18 +895,32 @@ impl Runner {
             };
             // Deliver in a detached task so a slow core does not block the task's next run.
             tokio::spawn(async move {
+                let mut stale = false;
                 loop {
                     tokio::select! {
                         _ = &mut stopped => break,
                         res = pending.deliver(&core) => match res {
-                            Ok(_) => break,
-                            Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
+                            Ok(_) => {
+                                stale = false;
+                                break;
+                            }
+                            Err(e) => {
+                                stale = matches!(e, CallError::StaleEnd);
+                                eprintln!("lina-node: run {}: {e}", held.run);
+                            }
                         },
                     }
                     tokio::select! {
                         _ = &mut stopped => break,
                         () = tokio::time::sleep(PAUSE) => {}
                     }
+                }
+                // Refused and then stopped: the run is another's or over, so its report is of no use.
+                if stale && let Err(e) = outbox::clear(pending.file.as_deref()) {
+                    eprintln!(
+                        "lina-node: run {}: could not remove its end report: {e}",
+                        held.run
+                    );
                 }
                 let _ = reported.send(held);
             });
@@ -1024,10 +1077,15 @@ impl PollDriver for Runner {
                 }
             })
             .into();
-            if has_blocking_reclaim_hold(&self.reclaiming_holds) {
+            self.facts.beside_server = self.pressure.beside_server();
+            if self.takes_no_run() {
                 if let Some(live) = &mut self.live {
-                    live.pressure = Pressure::Backpressure;
-                    live.avail_cpus = 0.0;
+                    // A higher level stays: at `drain` the core moves runs away.
+                    if live.pressure == Pressure::Ok {
+                        live.pressure = Pressure::Backpressure;
+                        live.avail_memory_mib = 0;
+                        live.avail_cpus = 0.0;
+                    }
                     live.free_gpus.clear();
                 }
                 return 0;
@@ -1036,7 +1094,7 @@ impl PollDriver for Runner {
                 l.pressure == Pressure::Ok && (l.avail_cpus > 0.0 || !self.facts.gpus.is_empty())
             }));
         }
-        if has_blocking_reclaim_hold(&self.reclaiming_holds) {
+        if self.takes_no_run() {
             return 0;
         }
         let reclaiming_gpus: Vec<Option<u32>> = self
@@ -1095,7 +1153,12 @@ impl PollDriver for Runner {
                 avail,
                 (&gpus, self.live.as_ref()),
                 (&names, &failing),
-                (&claims, &reclaims, self.exits.pending()),
+                (
+                    &claims,
+                    &reclaims,
+                    self.exits.pending(),
+                    &self.closed_profiles,
+                ),
             )
             .await
         {
@@ -1118,6 +1181,14 @@ impl PollDriver for Runner {
         self.pressure.latency(sent.elapsed());
         if let Err(e) = self.exits.acknowledged() {
             eprintln!("lina-node: could not clear worker exits: {e}");
+        }
+        self.closed_profiles.clear();
+        for closing in answer.close_profiles {
+            match browser::closed(&self.folder, &closing) {
+                Ok(true) => self.closed_profiles.push(closing),
+                Ok(false) => {}
+                Err(e) => eprintln!("lina-node: profile {}: {e}", closing.profile),
+            }
         }
         let mut freed = false;
         for run in answer.stop {
@@ -1199,6 +1270,12 @@ impl PollDriver for Runner {
             wait.min(Duration::from_secs(1))
         } else {
             wait
+        };
+        // The account's next run waits for this word.
+        let wait = if self.closed_profiles.is_empty() {
+            wait
+        } else {
+            Duration::ZERO
         };
         if claimed {
             PollStep::Claimed(wait)
@@ -1432,6 +1509,7 @@ struct RunOptions {
     container: ContainerFlags,
     mac_account: MacAccountFlags,
     build_cache: Option<build_cache::BuildCacheConfig>,
+    browser_host: Option<PathBuf>,
     os_only: bool,
 }
 
@@ -1440,11 +1518,12 @@ fn parse_run(flags: &[String]) -> Option<RunOptions> {
     let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
     let mut container = ContainerFlags::default();
     let mut mac_account = MacAccountFlags::default();
-    let mut build_cache = None;
+    let (mut build_cache, mut browser_host) = (None, None);
     let mut os_only = false;
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
+            "--browser-host" => browser_host = Some(PathBuf::from(it.next()?)),
             "--disk" => limits.disk = gib(it.next()?)?,
             "--warm-root" => warm.root = Some(it.next()?.into()),
             "--warm-cap" => warm.cap = Some(gib(it.next()?)?),
@@ -1475,6 +1554,7 @@ fn parse_run(flags: &[String]) -> Option<RunOptions> {
         container,
         mac_account,
         build_cache,
+        browser_host,
         os_only,
     })
 }
@@ -1568,6 +1648,7 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
             container: ContainerFlags::default(),
             mac_account: MacAccountFlags::default(),
             build_cache: None,
+            browser_host: None,
             os_only: false,
         },
     )
@@ -1673,6 +1754,13 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     if container.is_some() && mac_account.is_some() {
         return Err(Error::Usage);
     }
+    // A run in a slot cannot reach a browser host on this machine's loopback. Only the engine's sandbox on Linux keeps a
+    // run from reading a profile's folder.
+    if let Some(program) = &options.browser_host
+        && (container.is_some() || !cfg!(target_os = "linux") || !program.is_file())
+    {
+        return Err(Error::Usage);
+    }
     let build_cache = options
         .build_cache
         .or(state.build_cache)
@@ -1697,8 +1785,18 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
             tools.push(Kept::new(tool, PathBuf::new()));
         }
     }
+    // Every other tool may read what this user may read, the saved sessions of the profiles included.
+    if options.browser_host.is_some() {
+        tools.retain(|k| k.tool.name == node_tools::ENGINE);
+    }
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
+    // A container node runs its checks in containers, which bring their own network.
+    if container.is_none()
+        && let Err(why) = check::network_ready().await
+    {
+        eprintln!("lina-node: result checks cannot get their private network: {why}");
+    }
     let folder_path = folder.canonicalize()?;
     let exits = {
         let root = folder_path.clone();
@@ -1718,6 +1816,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         state.capacity,
     )?;
     let runner = Runner {
+        no_room: Arc::default(),
         pressure: pressure::Monitor::default(),
         folder: folder_path,
         policy: state.capacity,
@@ -1726,13 +1825,16 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         warm,
         building: None,
         core: Arc::new(Core::new(&state.core, state.token)?),
-        facts: read_facts(
-            state.room,
-            state.gpu_slots,
-            state.steady,
-            state.fast_link,
-            state.os_only || options.os_only,
-        ),
+        facts: Facts {
+            browser: options.browser_host.is_some(),
+            ..read_facts(
+                state.room,
+                state.gpu_slots,
+                state.steady,
+                state.fast_link,
+                state.os_only || options.os_only,
+            )
+        },
         probed_gpus: Vec::new(),
         offered: state.gpus,
         limits: options.limits,
@@ -1741,6 +1843,8 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         container,
         mac_account,
         build_cache,
+        browser_host: options.browser_host,
+        closed_profiles: Vec::new(),
         active_runs: Arc::new(Mutex::new(HashSet::new())),
         active_assignments: Arc::new(Mutex::new(HashSet::new())),
         reclaiming_holds: Arc::new(Mutex::new(seed_reclaiming_holds(folder))),
@@ -1757,6 +1861,9 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         notes,
     };
     secrets::clear(folder).map_err(Error::Secrets)?;
+    if let Err(error) = seal::sweep(folder) {
+        eprintln!("lina-node: could not remove the git folders a crash left: {error}");
+    }
     let check_target = if runner.container.is_some() {
         check::Target::ContainerUnavailable
     } else {
@@ -1768,8 +1875,10 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         folder.to_owned(),
         std::time::Instant::now,
     ));
+    let machine_checks = tokio::spawn(machine_checks::run(Arc::clone(&runner.core)));
     runner.serve(reports, noted).await;
     snapshots.abort();
+    machine_checks.abort();
     Ok(())
 }
 
@@ -1798,6 +1907,10 @@ async fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(target_os = "macos")]
+    if args.as_deref() == Some(&["audio-input".to_owned()]) {
+        return pressure::audio_input();
+    }
     if let Some([cmd, rest @ ..]) = args.as_deref()
         && cmd == "outbound-bridge"
     {
@@ -1811,6 +1924,18 @@ async fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("lina-node: outbound-gate: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "test-tools")]
+    if let Some([cmd, folder, program]) = args.as_deref()
+        && cmd == "browser-profiles"
+    {
+        return match browser::serve_for_test(Path::new(folder), Path::new(program)).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("lina-node: browser-profiles: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -1864,6 +1989,16 @@ pub(crate) mod test_support {
             fs::create_dir_all(&p).unwrap();
             Self(p)
         }
+        /// Beside the test program, for a test that needs a folder outside the temporary ones every held run may write.
+        pub fn outside_tmp(tag: &str) -> Self {
+            let program = fs::canonicalize(env::current_exe().unwrap()).unwrap();
+            let p = program.with_file_name(format!("lina-node-{tag}-{}", Uuid::new_v4()));
+            for open in [env::temp_dir(), "/tmp".into()] {
+                assert!(!p.starts_with(fs::canonicalize(open).unwrap()), "set-up: {} may be written anyway", p.display());
+            }
+            fs::create_dir(&p).unwrap();
+            Self(p)
+        }
         pub fn path(&self) -> &Path { &self.0 }
     }
     impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
@@ -1881,6 +2016,24 @@ pub(crate) mod test_support {
         std::io::Write::write_all(child.stdin.as_mut().unwrap(), body.as_bytes()).unwrap();
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
+    }
+
+    /// What `wait` gives, or `None` when it still waits after 30 seconds.
+    fn within<T: Send + 'static>(wait: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(wait()));
+        ended.recv_timeout(std::time::Duration::from_secs(30)).ok()
+    }
+    /// Whether the locks of a task get free for the next run. A process that another test starts holds a copy of every
+    /// open lock of this program from its fork to its exec, so one try right after a drop can still find them taken.
+    pub fn opens(node: &Path, task: Uuid) -> bool {
+        let node = node.to_owned();
+        within(move || crate::folder::Folder::open(&node, task).unwrap()).is_some()
+    }
+    /// As [`opens`], for the lock on `path`, before a step that asks for it only once. The unlock takes it from every copy.
+    pub fn freed(path: &Path) -> bool {
+        let file = fs::File::open(path).unwrap();
+        within(move || file.lock().and_then(|()| file.unlock()).unwrap()).is_some()
     }
 
     pub fn write(path: &Path, data: impl AsRef<[u8]>) {
@@ -2174,6 +2327,18 @@ mod tests {
             let sweep_gate = Arc::default();
             for down in [true, true, false, true] {
                 if down {
+                    // Only the ledger makes a node without slots ask a runtime.
+                    if container.is_none() {
+                        let owner = owner::Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), 1);
+                        owner::Ledger::in_folder(&dir.join("node"))
+                            .record_in_runtime(
+                                owner::ObjectKind::Volume,
+                                "left",
+                                &owner.unwrap(),
+                                Path::new("docker"),
+                            )
+                            .unwrap();
+                    }
                     fs::write(dir.join("down"), "").unwrap();
                 } else {
                     fs::remove_file(dir.join("down")).unwrap();
@@ -2259,6 +2424,263 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn runner(folder: &Path, core: Core) -> Runner {
+        let (reported, _) = mpsc::unbounded_channel();
+        let (tool_notes, _) = mpsc::unbounded_channel();
+        Runner {
+            no_room: Arc::default(),
+            pressure: pressure::Monitor::default(),
+            folder: folder.to_owned(),
+            policy: None,
+            live: None,
+            check: None,
+            warm: None,
+            building: None,
+            core: Arc::new(core),
+            facts: read_facts(1, 1, true, true, false),
+            probed_gpus: Vec::new(),
+            offered: None,
+            limits: DEFAULT_LIMITS,
+            every: DEFAULT_EVERY,
+            unconfined: false,
+            container: None,
+            mac_account: None,
+            build_cache: None,
+            browser_host: None,
+            closed_profiles: Vec::new(),
+            active_runs: Arc::new(Mutex::new(HashSet::new())),
+            active_assignments: Arc::new(Mutex::new(HashSet::new())),
+            reclaiming_holds: Arc::new(Mutex::new(HashMap::new())),
+            pending_reclaims: Arc::new(Mutex::new(Vec::new())),
+            sweep_gate: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            tools: Vec::new(),
+            held: HashMap::new(),
+            exits: outbox::Exits::open(folder, None, None).unwrap(),
+            batches: Vec::new(),
+            full: false,
+            drives: HashMap::new(),
+            sign_ins: HashMap::new(),
+            reported,
+            notes: tool_notes,
+        }
+    }
+
+    async fn serve(router: axum::Router) -> (Core, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (Core::new(&base, "fixture".into()).unwrap(), serving)
+    }
+
+    #[tokio::test]
+    async fn a_node_with_container_slots_offers_no_browser_host() {
+        let dir = test_support::TempDir::new("browser-host-slots");
+        let program = dir.path().join("main.ts");
+        fs::write(&program, "").unwrap();
+        let state = serde_json::json!({
+            "core": "http://127.0.0.1:9", "token": "t", "room": 1,
+            "container": {"image": "img", "memory_mib": 1024, "cpus": 1.0},
+        });
+        fs::write(dir.path().join("state.json"), state.to_string()).unwrap();
+        let options =
+            parse_run(&["--browser-host".to_owned(), program.display().to_string()]).unwrap();
+        // A node that starts all the same polls without end.
+        let ended = tokio::time::timeout(Duration::from_secs(10), run(dir.path(), options)).await;
+        assert!(
+            matches!(ended, Ok(Err(Error::Usage))),
+            "a run in a slot cannot reach the host"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_profile_is_reported_closed_once_its_host_is_gone_and_the_next_poll_does_not_wait() {
+        use axum::{Json, Router, extract::State, routing::post};
+        let dir = test_support::TempDir::new("close-profiles");
+        let closing = Closing {
+            profile: Uuid::new_v4(),
+            profile_generation: 3,
+        };
+        let polls = Arc::new(Mutex::new(Vec::new()));
+        let server = Router::new()
+            .route(
+                "/api/lina/node/poll",
+                post(
+                    move |State(polls): State<Arc<Mutex<Vec<serde_json::Value>>>>,
+                          Json(poll): Json<serde_json::Value>| async move {
+                        // As the core: it asks again until the node says the generation is closed.
+                        let open = poll.get("closed_profiles").is_none();
+                        polls.lock().unwrap().push(poll);
+                        Json(serde_json::json!({
+                            "prepare": null, "protected": "unknown", "run": null, "stop": [], "notes": [],
+                            "lease": 90.0, "close_profiles": if open { vec![closing] } else { Vec::new() },
+                        }))
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&polls));
+        let (core, serving) = serve(server).await;
+        let mut runner = runner(dir.path(), core);
+        let host = browser::hold_for_test(dir.path(), closing.profile);
+
+        let idle = Duration::from_secs(30);
+        assert_eq!(drain_poll(&mut runner).await.0, idle, "the host still has it");
+        assert_eq!(drain_poll(&mut runner).await.0, idle);
+        // An unlock frees every copy: a process that another test starts holds one from its fork to its exec.
+        host.unlock().unwrap();
+        assert_eq!(drain_poll(&mut runner).await.0, Duration::ZERO);
+        assert_eq!(drain_poll(&mut runner).await.0, idle);
+        let said: Vec<_> = polls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|poll| poll.get("closed_profiles").cloned())
+            .collect();
+        assert_eq!(
+            said,
+            [None, None, None, Some(serde_json::json!([closing]))]
+        );
+        serving.abort();
+    }
+
+    /// A runner that holds one run, and the run's stop.
+    fn holding(
+        dir: &Path,
+        core: Core,
+        run: Uuid,
+        claim: Uuid,
+    ) -> (Runner, oneshot::Receiver<()>) {
+        let (stop, stopped) = oneshot::channel();
+        let (notes, _) = mpsc::unbounded_channel();
+        let mut runner = runner(dir, core);
+        runner.held.insert(
+            run,
+            Holding {
+                _workspace: None,
+                charge: None,
+                claim,
+                claim_generation: 1,
+                stop: Some(stop),
+                accepted: Arc::new(OnceLock::new()),
+                tool: None,
+                gpu: None,
+                notes,
+            },
+        );
+        (runner, stopped)
+    }
+
+    #[tokio::test]
+    async fn a_node_that_takes_no_run_for_a_while_still_sends_a_report_the_core_takes() {
+        use axum::{Json, Router, routing::post};
+        let dir = test_support::TempDir::new("pause-report");
+        let (run, claim) = (Uuid::new_v4(), Uuid::new_v4());
+        let (sent, mut polls) = mpsc::unbounded_channel();
+        let server = Router::new().route(
+            "/api/lina/node/poll",
+            post(move |Json(poll): Json<serde_json::Value>| async move {
+                sent.send(poll).unwrap();
+                Json(serde_json::json!({
+                    "prepare": null, "protected": "unknown", "run": null, "stop": [], "notes": [], "lease": 90.0,
+                }))
+            }),
+        );
+        let (core, serving) = serve(server).await;
+        let (mut runner, _stopped) = holding(dir.path(), core, run, claim);
+        runner.policy = Some(capacity::Policy::default());
+        let measured = |pressure, free: u32| Live {
+            warm: Vec::new(),
+            avail_memory_mib: free.into(),
+            avail_cpus: free.into(),
+            free_gpus: Vec::new(),
+            pressure,
+            build_runs: 0,
+            unrealized_memory_mib: 0,
+            disk_mib: None,
+            cap: None,
+            idle_memory_mib: None,
+        };
+        for cause in ["a full disk", "a cleanup that failed"] {
+            if cause == "a full disk" {
+                let until = std::time::Instant::now() + Duration::from_secs(600);
+                *runner.no_room.lock().unwrap() = Some(until);
+            } else {
+                *runner.no_room.lock().unwrap() = None;
+                let hold = ReclaimingHold { _workspace: None, charge: None, gpu: None, blocks_admission: true };
+                runner.reclaiming_holds.lock().unwrap().insert((Uuid::new_v4(), 1), hold);
+            }
+            for (level, free, told) in [
+                (Pressure::Ok, 8, Pressure::Backpressure),
+                (Pressure::Drain, 0, Pressure::Drain),
+            ] {
+                runner.pressure.measured = Some(measured(level, free));
+                let room = runner.available_room().await;
+                runner.poll_once(room).await;
+                let poll = polls.recv().await.unwrap();
+                let live: Live = serde_json::from_value(poll["live"].clone()).unwrap();
+                assert_eq!(poll["room"], 0);
+                assert_eq!(poll["claims"][0]["run"], serde_json::json!(run), "set-up: no run is held");
+                assert!(live.is_valid(), "the core refuses the poll after {cause}, so the held run loses its lease");
+                assert_eq!(live.pressure, told, "the core is told another level after {cause}");
+            }
+        }
+        serving.abort();
+    }
+
+    #[tokio::test]
+    async fn a_long_sweep_renews_and_stops_runs_without_offering_room() {
+        use axum::{Json, Router, routing::post};
+        let dir = test_support::TempDir::new("long-sweep");
+        let (run, claim) = (Uuid::new_v4(), Uuid::new_v4());
+        let (polls, mut polled) = mpsc::unbounded_channel();
+        let server = Router::new().route(
+            "/api/lina/node/poll",
+            post(move |Json(body): Json<serde_json::Value>| async move {
+                let stop = if body["claims"][0].is_null() { vec![] } else { vec![run] };
+                polls.send(body).unwrap();
+                Json(serde_json::json!({
+                    "prepare": null,
+                    "protected": "unknown",
+                    "run": null,
+                    "stop": stop,
+                    "notes": [],
+                    "lease": 0.03,
+                }))
+            }),
+        );
+        let (core, serving) = serve(server).await;
+        let (mut runner, mut stopped) = holding(dir.path(), core, run, claim);
+        runner.held.get_mut(&run).unwrap().accepted.get_or_init(|| ());
+        // Without a floor for free disk, which alone would report no CPUs on a small temp folder.
+        runner.policy = Some(capacity::Policy {
+            floor_mib: 0,
+            ..Default::default()
+        });
+        // No such helper: the sweep ends at once when it gets the gate, and touches nothing of this machine.
+        runner.mac_account = Some(mac_slot::MacAccountConfig {
+            helper: Some(dir.path().join("none")),
+            home_root: None,
+        });
+        let gate = Arc::clone(&runner.sweep_gate).lock_owned().await;
+        let bodies = async {
+            let bodies = [polled.recv().await.unwrap(), polled.recv().await.unwrap()];
+            drop(gate);
+            bodies
+        };
+        let ((), bodies) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(runner.sweep(), bodies)
+        })
+        .await
+        .expect("the node did not poll during its sweep");
+        assert_eq!(bodies[0]["claims"], serde_json::json!([{"run": run, "claim": claim}]));
+        assert!(stopped.try_recv().is_ok());
+        for body in bodies {
+            assert_eq!(body["room"], 0);
+            assert_eq!(body["live"]["avail_cpus"], 0.0);
+            assert_eq!(body["live"]["free_gpus"], serde_json::json!([]));
+        }
+        serving.abort();
+    }
+
     #[tokio::test]
     async fn stopped_unaccepted_preparation_while_full_repolls_immediately() {
         use axum::{Json, Router, routing::post};
@@ -2278,67 +2700,21 @@ mod tests {
                 }))
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let core = Core::new(
-            &format!("http://{}", listener.local_addr().unwrap()),
-            "fixture".into(),
-        )
-        .unwrap();
-        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-        let (stop, mut stopped) = oneshot::channel();
-        let (notes_tx, _) = mpsc::unbounded_channel();
-        let (reported, _) = mpsc::unbounded_channel();
-        let (tool_notes, _) = mpsc::unbounded_channel();
-        let mut runner = Runner {
-            pressure: pressure::Monitor::default(),
-            folder: dir.path().to_owned(),
-            policy: None,
-            live: None,
-            check: None,
-            warm: None,
-            building: None,
-            core: Arc::new(core),
-            facts: read_facts(1, 1, true, true, false),
-            probed_gpus: Vec::new(),
-            offered: None,
-            limits: DEFAULT_LIMITS,
-            every: DEFAULT_EVERY,
-            unconfined: false,
-            container: None,
-            mac_account: None,
-            build_cache: None,
-            active_runs: Arc::new(Mutex::new(HashSet::new())),
-            active_assignments: Arc::new(Mutex::new(HashSet::new())),
-            reclaiming_holds: Arc::new(Mutex::new(HashMap::new())),
-            pending_reclaims: Arc::new(Mutex::new(Vec::new())),
-            sweep_gate: Arc::new(tokio::sync::Mutex::new(Vec::new())),
-            tools: Vec::new(),
-            held: HashMap::from([(
-                run,
-                Holding {
-                    _workspace: None,
-                    charge: None,
-                    claim,
-                    claim_generation: 1,
-                    stop: Some(stop),
-                    accepted: Arc::new(OnceLock::new()),
-                    tool: None,
-                    gpu: None,
-                    notes: notes_tx,
-                },
-            )]),
-            exits: outbox::Exits::open(dir.path(), None, None).unwrap(),
-            batches: Vec::new(),
-            full: false,
-            drives: HashMap::new(),
-            sign_ins: HashMap::new(),
-            reported,
-            notes: tool_notes,
-        };
+        let (core, serving) = serve(server).await;
+        let (mut runner, mut stopped) = holding(dir.path(), core, run, claim);
         let (wait, epoch) = drain_poll(&mut runner).await;
         assert!(runner.held.is_empty());
         assert!(stopped.try_recv().is_ok());
         assert_eq!((wait, epoch), (Duration::ZERO, None));
         serving.abort();
+
+        assert_eq!(runner.available_room().await, 1);
+        let now = std::time::Instant::now();
+        *runner.no_room.lock().unwrap() = Some(now + Duration::from_secs(60));
+        assert_eq!(runner.available_room().await, 0, "a node whose disk was full takes the run again");
+        *runner.no_room.lock().unwrap() = Some(now);
+        // The node asks once for the lock on this folder, and offers no room when it is taken.
+        assert!(test_support::freed(&dir.path().join("tasks")), "the first disk check keeps its lock");
+        assert_eq!(runner.available_room().await, 1, "the node never takes a run again");
     }
 }

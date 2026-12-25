@@ -1,6 +1,9 @@
 //! Local-engine integration tests: turns, goals, wire contract, and talk disconnect.
 
 use lina_mock_magpie as magpie;
+#[allow(dead_code, reason = "each suite uses the calls it needs")]
+#[path = "support/passkey.rs"]
+mod passkey;
 #[allow(dead_code)]
 mod server;
 mod support;
@@ -17,8 +20,14 @@ mod crash_recovery;
 mod goal;
 #[path = "engine_local/goal_history.rs"]
 mod goal_history;
+#[path = "engine_local/goal_summaries.rs"]
+mod goal_summaries;
 #[path = "engine_local/hybrid_recall.rs"]
 mod hybrid_recall;
+#[path = "engine_local/intake.rs"]
+mod intake;
+#[path = "support/intake_measure.rs"]
+mod intake_measure;
 #[path = "engine_local/limits.rs"]
 mod limits;
 #[path = "engine_local/precheck.rs"]
@@ -167,7 +176,7 @@ async fn owner_client(db: &Database) -> Client {
 
 #[allow(dead_code)]
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()
@@ -189,6 +198,54 @@ async fn wait_until<T>(msg: &str, mut probe: impl AsyncFnMut() -> Option<T>) -> 
         assert!(Instant::now() < deadline, "{msg}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+const EVENTS_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+/// The sessions of this database that wait for `EVENTS_LOCK`.
+const EVENTS_WAITERS: &str =
+    "SELECT pid FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+    WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted
+        AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('public.events', 0)";
+
+/// A store with one connection, and the session it runs on.
+async fn one_session(db: &Database) -> (Store, i32) {
+    let store = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let pid = store
+        .shared(async |tx| Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0)))
+        .await
+        .unwrap();
+    (store, pid)
+}
+
+async fn waits_for_events(owner: &Client, pid: i32) {
+    wait_until("a side never waited for the events' lock", async || {
+        let waiting: Vec<i32> = col(owner, EVENTS_WAITERS, &[]).await;
+        waiting.contains(&pid).then_some(())
+    })
+    .await;
+}
+
+/// Lets both sides queue for the events' lock, `first` ahead of `second`, before either gets it. Each side names the
+/// session it runs on. Two orders of the same locks end one of the two as a deadlock.
+async fn meet<A: Send + 'static, B: Send + 'static>(
+    owner: &Client,
+    (first_pid, first): (i32, impl Future<Output = A> + Send + 'static),
+    (second_pid, second): (i32, impl Future<Output = B> + Send + 'static),
+) -> (A, B) {
+    owner
+        .batch_execute(&format!("BEGIN; {EVENTS_LOCK}"))
+        .await
+        .unwrap();
+    let first = tokio::spawn(first);
+    waits_for_events(owner, first_pid).await;
+    let second = tokio::spawn(second);
+    waits_for_events(owner, second_pid).await;
+    owner.batch_execute("COMMIT").await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        (first.await.unwrap(), second.await.unwrap())
+    })
+    .await
+    .expect("a side never ended")
 }
 
 fn calculation_args() -> Value {
@@ -296,6 +353,8 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         stall: lina_core::goals::STALL,
         store: store.clone(),
         preview_life: Duration::from_secs(1800),
+        public_url: None,
+        screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
         tool_limit: Duration::from_secs(60),

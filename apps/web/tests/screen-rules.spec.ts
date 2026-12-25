@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { gotoSynthetic, phoneViewport, settledAnimations } from "./helpers";
+import { PUSH_KEY_PATH } from "../../client/src/api/client";
+import { gotoSynthetic, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
 
 // lina#68: one detail frame, one-line history rows, neutral work wording, one in-progress line per goal.
 
@@ -18,6 +19,37 @@ const DETAILS: readonly { kind: string; query?: string; hash: string; content: s
 const CLOCK_ROW = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · [^\n]+$/;
 const AGENT_VOICE = /(?:[어아해예에이게래네군지]요|죠|세요|까요|니다|니까|십시오)(?=[\s.!?,·"]|$)|(?:^|\s)(?:제가|저는|저희|드릴)/;
 
+test.describe("this device's notifications", () => {
+  // After a reload the service worker would answer in place of the routes below.
+  test.use({ serviceWorkers: "block" });
+
+  test("a push switch that was not read is announced as neither on nor off", async ({ page }) => {
+    let readable = false;
+    await serveCore(page, {
+      routes: [...LIST_ROUTES, ["settings"], ["settingsModels"]],
+      onApi: async (route, url) => {
+        if (url.pathname !== PUSH_KEY_PATH) return false;
+        await route.fulfill(readable ? { json: { version: 1, enabled: false, publicKey: null } } : { status: 500, json: {} });
+        return true;
+      },
+    });
+    const session = await page.context().newCDPSession(page);
+    const drawn = () => page.getByTestId("push-switch").locator(".switch").evaluate((el) => { const knob = getComputedStyle(el, "::after"), centre = parseFloat(knob.left) + parseFloat(knob.width) / 2 + new DOMMatrix(knob.transform).m41; return { filled: getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)", knob: knob.content !== "none", side: Math.sign(Math.round(centre - el.getBoundingClientRect().width / 2)) }; });
+    const announced = async () => (await session.send("Accessibility.getFullAXTree")).nodes.filter(({ name, role, ignored }) => !ignored && name?.value === "알림 받기" && role?.value !== "StaticText" && role?.value !== "InlineTextBox")
+      .map(({ role, properties }) => ({ role: role?.value, checked: properties?.find(({ name }) => name === "checked")?.value.value, disabled: properties?.find(({ name }) => name === "disabled")?.value.value }));
+    await page.goto("/app/#/settings/alerts");
+    await expect(page.getByTestId("push-line")).toHaveText("알림 설정을 읽지 못함");
+    expect(await announced()).toEqual([{ role: "button", checked: undefined, disabled: true }]);
+    // Between the two sides: a knob on either one would claim off or on.
+    expect(await drawn()).toEqual({ filled: true, knob: true, side: 0 });
+    readable = true;
+    await page.reload();
+    await expect(page.getByTestId("push-line")).toHaveText("코어에서 꺼짐");
+    expect(await announced()).toEqual([{ role: "switch", checked: "false", disabled: true }]);
+    expect(await drawn()).toEqual({ filled: true, knob: true, side: -1 });
+  });
+});
+
 for (const { kind, query = "", hash, content, open } of DETAILS) {
   test(`a ${kind} opens in the one detail frame`, async ({ page }) => {
     const form = phoneViewport(page) ? "page" : "panel";
@@ -33,7 +65,12 @@ for (const { kind, query = "", hash, content, open } of DETAILS) {
       // The panel reaches the right edge of the frame the content sits in: the window's edge less the mat left round it.
       const edge = width - (await page.locator(".split").evaluate((el) => parseFloat(getComputedStyle(el).paddingRight)));
       expect(Math.abs(box.x + box.width - edge), `${kind} ends at ${box.x + box.width} of ${edge}`).toBeLessThanOrEqual(1);
-      expect(box.x, `${kind} starts at ${box.x}`).toBeGreaterThan(width * 0.3);
+      // A device takes the page beside the settings menu; every other detail stands over its list.
+      if (kind === "device") {
+        const menu = (await page.locator(".settings-side").boundingBox())!;
+        expect(box.x).toBe(menu.x + menu.width);
+      }
+      else expect(box.x, `${kind} starts at ${box.x}`).toBeGreaterThan(width * 0.3);
     } else {
       expect(Math.abs(box.y + box.height - height), `${kind} ends at ${box.y + box.height} of ${height}`).toBeLessThanOrEqual(1);
       expect(box.x).toBe(0);
@@ -44,6 +81,20 @@ for (const { kind, query = "", hash, content, open } of DETAILS) {
     }
   });
 }
+
+test("the device names in the summary and the page path are at least 24 px targets, and the summary rows keep their height", async ({ page }) => {
+  const small = (selector: string) => page.locator(selector).evaluateAll((links) => links.map((link) => link.getBoundingClientRect()).filter(({ width, height }) => width < 24 || height < 24).length);
+  await gotoSynthetic(page, "#/settings/devices");
+  const summary = page.getByTestId("devices-summary");
+  await expect(summary.locator("dd a").first()).toBeVisible();
+  expect(await small("[data-testid=devices-summary] dd a")).toBe(0);
+  const heights = await summary.locator("dl > div").evaluateAll((rows) => rows.filter((row) => !row.matches(".is-strong")).map((row) => row.getBoundingClientRect().height));
+  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(1);
+  if (phoneViewport(page)) return;
+  await gotoSynthetic(page, "#/settings/default-runner");
+  await expect(page.locator(".settings-crumbs a").first()).toBeVisible();
+  expect(await small(".settings-crumbs a")).toBe(0);
+});
 
 const minutes = (row: string) => {
   const [, day, hour, minute] = row.match(/^(어제 |\d+월 \d+일 )?(\d\d):(\d\d)/)!;

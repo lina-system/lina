@@ -213,13 +213,17 @@ async fn launch_with_model(
         home,
         lease: Duration::from_secs(90),
         model: lina_core::model::Magpie::new(&model.base_url(), server::KEY).unwrap(),
-        owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone()).unwrap(),
+        owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone())
+            .unwrap()
+            .with_local_proxy(args[7].parse().unwrap()),
         owner_store: owner_store.clone(),
         secrets: Some(Arc::new(vault)),
         spool: None,
         stall: lina_core::goals::STALL,
         store: s.clone(),
         preview_life: Duration::from_secs(1800),
+        public_url: None,
+        screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: server::TOKEN.into(),
@@ -377,7 +381,7 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
         .await
         .unwrap()
         .get(0);
-    let http = reqwest::Client::new();
+    let http = lina_core::http_client::new();
     let request = |method, id: &str, addr: &str| {
         http.request(method, format!("{root}/{id}/mail-recovery"))
             .header("X-Lina-Token", server::TOKEN)
@@ -459,7 +463,7 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
 impl Fixture {
     async fn call(&self, answer: Option<&Value>) -> crate::Answer {
         let url = format!("{}/{}/mail-recovery", self.root, self.id);
-        let client = reqwest::Client::new();
+        let client = lina_core::http_client::new();
         let request = match answer {
             None => client.get(url),
             Some(body) => client.post(url).json(body),
@@ -586,7 +590,7 @@ impl Fixture {
             self.root.strip_suffix("/notices").unwrap()
         );
         let response = send(
-            reqwest::Client::new()
+            lina_core::http_client::new()
                 .get(url)
                 .header("x-lina-token", server::TOKEN),
         )
@@ -615,7 +619,7 @@ impl Fixture {
             "{}/agents/{agent}/automations/{id}/mail-count",
             self.root.strip_suffix("/notices").unwrap()
         );
-        let req = reqwest::Client::new()
+        let req = lina_core::http_client::new()
             .request(method, url)
             .header("x-lina-token", server::TOKEN)
             .json(&body);

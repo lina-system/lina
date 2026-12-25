@@ -16,13 +16,14 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 22] = [
+const GOAL_TOOLS: [&str; 23] = [
     "agent_skill",
     "area_page",
     "ask",
     "calculate",
     "check_review",
     "expand",
+    "feed_propose",
     "goal_set",
     "notebook",
     "notice",
@@ -140,6 +141,9 @@ fn arguments(tool: &str) -> Value {
             json!({"check": "00000000-0000-0000-0000-000000000000", "outcome": "unclear", "evidence_source": 1})
         }
         "expand" => json!({"ref": "sum:999999999"}),
+        "feed_propose" => {
+            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near."})
+        }
         "goal_set" => json!({"title": "Find office chair vendors"}),
         "notebook" => json!({"action": "search", "query": "vendors"}),
         "notice" => json!({"line": "The goal is planned."}),
@@ -438,6 +442,14 @@ async fn a_running_goal_turn_is_said_the_persons_words_before_its_next_step() {
     )
     .await;
     assert_eq!(told, Some(turns[0].0.to_string()));
+
+    // The note is a copy of the words, so a forget of the message takes them out of it.
+    let forget =
+        "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE message_id = $1";
+    f.owner.execute(forget, &[&said]).await.unwrap();
+    let rows = f.rows(turns[0].0, "user").await;
+    let left = note.replace(words, "This item was forgotten.");
+    assert_eq!(rows.last(), Some(&left), "{rows:?}");
 }
 
 #[tokio::test]

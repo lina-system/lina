@@ -140,13 +140,16 @@ async fn progress_requires_a_matching_mail_read_on_this_server() {
             lease: Duration::from_secs(90),
             model: lina_core::model::Magpie::new(&model.base_url(), server::KEY).unwrap(),
             owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone())
-                .unwrap(),
+                .unwrap()
+                .with_local_proxy(args[7].parse().unwrap()),
             owner_store: owner.clone(),
             secrets: Some(vault.clone()),
             spool: None,
             stall: lina_core::goals::STALL,
             store: store.clone(),
             preview_life: Duration::from_secs(1800),
+            public_url: None,
+            screen_summaries: None,
             ticket_life: Duration::from_secs(30),
             tool_limit: Duration::from_secs(60),
             token: TOKEN.into(),

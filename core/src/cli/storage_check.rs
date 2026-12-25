@@ -7,14 +7,16 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use lina_core::artifacts;
 use lina_core::forge::{self, ForgeError};
 use lina_core::goals::RunId;
-use lina_core::large_files::{Address, Bucket, Object, Pointer};
+use lina_core::large_files::{Address, Bucket, LargeFiles, Object, Pointer};
+use lina_core::storage_results::{self, Operation, Outcome};
+use lina_core::store::{Store, StoreError};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
-use tokio_postgres::Config;
+use tokio_postgres::{Config, GenericClient};
 use uuid::Uuid;
 
 use crate::{
-    DEFAULT_LARGE_FILES_REGION, Error, area_repos, hex, home, large_files, parse_pairs, pg_connect,
+    DEFAULT_LARGE_FILES_REGION, Error, area_repos, home, large_files, parse_pairs, pg_connect,
     required,
 };
 
@@ -41,9 +43,9 @@ struct Row {
     ended: bool,
 }
 
-struct Repo {
-    name: String,
-    head: Option<(String, i64)>,
+pub struct Repo {
+    pub name: String,
+    pub head: Option<(String, i64)>,
     commits: HashSet<String>,
     pointers: Vec<(Pointer, String, String)>,
 }
@@ -182,9 +184,9 @@ async fn clone_forge(
     url: &str,
     areas: &[String],
     current: &[String],
-    home: &Path,
+    scratch: &Path,
 ) -> Result<Vec<Repo>, Error> {
-    let scratch = home.join("forge").join(Uuid::new_v4().to_string());
+    let scratch = scratch.join(Uuid::new_v4().to_string());
     let extra = areas
         .iter()
         .map(String::as_str)
@@ -227,8 +229,35 @@ fn keys(objects: &[Object]) -> HashSet<(&str, u64)> {
     objects.iter().map(|o| (o.key.as_str(), o.size)).collect()
 }
 
+/// The files behind a database: where its repositories, its staged uploads and its large files are.
+pub struct Places<'a> {
+    pub forge: &'a str,
+    pub home: &'a Path,
+    pub store: &'a LargeFiles,
+    /// Where the repositories are cloned to be read. The clones are removed again.
+    pub scratch: &'a Path,
+}
+
+pub struct Found {
+    newest: Option<SystemTime>,
+    pub repos: Vec<Repo>,
+    lost_rows: Vec<String>,
+    lost_pointers: Vec<String>,
+    unheld: Vec<String>,
+    unnamed: Vec<String>,
+}
+
+impl Found {
+    /// What the database names and nothing holds, one line each.
+    pub fn lost(&self) -> Vec<String> {
+        let rows = self.lost_rows.iter().map(|l| format!("row\t{l}"));
+        rows.chain(self.lost_pointers.iter().map(|l| format!("pointer\t{l}")))
+            .collect()
+    }
+}
+
 pub async fn run(flags: &[&str]) -> Result<(), Error> {
-    let (mut forge, mut lf_addr, mut snapshot) = (None, None, None);
+    let (mut forge, mut lf_addr, mut snapshot, mut target) = (None, None, None, None);
     let mut region = DEFAULT_LARGE_FILES_REGION;
     parse_pairs(flags, |flag, value| {
         match flag {
@@ -236,20 +265,105 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
             "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-region" => region = value,
             "--snapshot" => snapshot = Some(value),
+            "--record" => target = Some(crate::storage_target(value)?),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
     let forge = forge.ok_or(Error::Usage)?;
+    // Nothing in a store says whether it is a restored copy, whose result is not the store's own. So only the caller
+    // can say that this one is not, and one that names the snapshot it came from is.
+    if target.is_some() && snapshot.is_some() {
+        return Err(Error::Usage);
+    }
     let dsn = required("LINA_STORE_DSN")?;
     let home = home()?;
-    let store = large_files(lf_addr, None, region, &home)?;
+    let files = large_files(lf_addr, None, region, &home)?;
 
-    // Read DB before forge before large-file store so writes arrive in reverse check order.
+    let checked = check(&dsn, forge, &home, &files, snapshot).await;
+    if let Some(target) = target {
+        let outcome = match &checked {
+            Ok(()) => Outcome::Good,
+            Err(Error::CheckFound) => Outcome::Lost,
+            Err(_) => Outcome::Unfinished,
+        };
+        if let Err(error) = record(&dsn, target, outcome).await {
+            eprintln!("lina-core: the result of this check was not stored: {error}");
+        }
+    }
+    checked
+}
+
+async fn record(dsn: &str, target: &str, outcome: Outcome) -> Result<(), StoreError> {
+    let now = SystemTime::now();
+    Store::connect(dsn, 1)
+        .await?
+        .shared(async |tx| {
+            storage_results::record(tx, Operation::Check, target, outcome, now).await
+        })
+        .await
+}
+
+async fn check(
+    dsn: &str,
+    forge: &str,
+    home: &Path,
+    store: &LargeFiles,
+    snapshot: Option<&str>,
+) -> Result<(), Error> {
     let cfg: Config = dsn.parse().map_err(|_| Error::Connect)?;
     let (client, _) = pg_connect(cfg).await?;
+    let places = Places {
+        forge,
+        home,
+        store,
+        scratch: &home.join("forge"),
+    };
+    let found = inspect(&client, &places).await?;
+    println!("snapshot {}", snapshot.unwrap_or("-"));
+    println!(
+        "db {}",
+        found.newest.map_or_else(
+            || "-".into(),
+            |t| DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Secs, true)
+        )
+    );
+    for repo in &found.repos {
+        match &repo.head {
+            Some((commit, at)) => println!("head {} {commit} {}", repo.name, epoch(*at)),
+            None => println!("head {} -", repo.name),
+        }
+    }
+    for (heading, lines) in [
+        ("rows whose commit the forge lacks", &found.lost_rows),
+        (
+            "pointers whose object the store lacks",
+            &found.lost_pointers,
+        ),
+        (
+            "pull request commits the forge's history lacks",
+            &found.unheld,
+        ),
+        ("objects no pointer names", &found.unnamed),
+    ] {
+        println!("{heading}");
+        for line in lines {
+            println!("{line}");
+        }
+    }
+    if found.lost().is_empty() {
+        Ok(())
+    } else {
+        Err(Error::CheckFound)
+    }
+}
+
+/// Checks every reference in the database against the repositories and the files that should hold it.
+pub async fn inspect(client: &impl GenericClient, places: &Places<'_>) -> Result<Found, Error> {
+    let (home, store) = (places.home, places.store);
+    // Read DB before forge before large-file store so writes arrive in reverse check order.
     let newest: Option<SystemTime> = client.query_one(NEWEST, &[]).await?.get(0);
-    let (current, areas) = area_repos(&client).await?;
+    let (current, areas) = area_repos(client).await?;
     let db_rows: Vec<Row> = client
         .query(ROWS, &[])
         .await?
@@ -279,7 +393,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
         .map(|r| (r.get(0), r.get::<_, i64>(1).cast_unsigned()))
         .collect();
 
-    let repos = clone_forge(forge, &areas, &current, &home).await?;
+    let repos = clone_forge(places.forge, &areas, &current, places.scratch).await?;
     let held: [Vec<Object>; 2] = [
         store
             .list(Bucket::Files)
@@ -299,10 +413,11 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
                 .iter()
                 .any(|h| h.name == *repo && h.commits.contains(commit)),
             None if r.ended => true,
-            None if r.large => {
-                files_keys.contains(&(hex(&r.sha256).as_str(), r.bytes.cast_unsigned()))
-            }
-            None => artifacts::blob(&home, RunId(r.run), &r.sha256).try_exists()?,
+            None if r.large => files_keys.contains(&(
+                base16ct::lower::encode_string(&r.sha256).as_str(),
+                r.bytes.cast_unsigned(),
+            )),
+            None => artifacts::blob(home, RunId(r.run), &r.sha256).try_exists()?,
         };
         if !there {
             let (repo, commit) = r.committed.as_ref().map_or(("-", "-"), |(rp, cm)| (rp, cm));
@@ -341,7 +456,9 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
 
     let mut runs: HashMap<String, Vec<String>> = HashMap::new();
     for r in db_rows.iter().filter(|r| r.large) {
-        let named = runs.entry(hex(&r.sha256)).or_default();
+        let named = runs
+            .entry(base16ct::lower::encode_string(&r.sha256))
+            .or_default();
         let run = r.run.to_string();
         if !named.contains(&run) {
             named.push(run);
@@ -375,34 +492,12 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
         }
     }
 
-    println!("snapshot {}", snapshot.unwrap_or("-"));
-    println!(
-        "db {}",
-        newest.map_or_else(
-            || "-".into(),
-            |t| DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Secs, true)
-        )
-    );
-    for repo in &repos {
-        match &repo.head {
-            Some((commit, at)) => println!("head {} {commit} {}", repo.name, epoch(*at)),
-            None => println!("head {} -", repo.name),
-        }
-    }
-    for (heading, lines) in [
-        ("rows whose commit the forge lacks", &lost_rows),
-        ("pointers whose object the store lacks", &lost_pointers),
-        ("pull request commits the forge's history lacks", &unheld),
-        ("objects no pointer names", &unnamed),
-    ] {
-        println!("{heading}");
-        for line in lines {
-            println!("{line}");
-        }
-    }
-    if lost_rows.is_empty() && lost_pointers.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::CheckFound)
-    }
+    Ok(Found {
+        newest,
+        repos,
+        lost_rows,
+        lost_pointers,
+        unheld,
+        unnamed,
+    })
 }

@@ -21,6 +21,9 @@ const GAP: Duration = Duration::from_millis(300);
 /// A client further behind than this many events reloads a snapshot (`resync`) instead of replaying them all
 /// (ARCHITECTURE.md, concurrency and failure recovery).
 const BACKLOG: i64 = 500;
+/// How often an open socket looks again at the rights of its device: no event says that a device was renamed or signed in
+/// to another account, or that a failed lookup works again.
+const RIGHTS: Duration = Duration::from_secs(15);
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -74,12 +77,30 @@ pub async fn append(tx: &Transaction<'_>, agent: &AgentId) -> Result<(), StoreEr
     Ok(())
 }
 
-pub async fn stream(
+/// Appends the event of a person's message that was just stored, in a transaction of its own. Nothing waits for it: the
+/// append can wait for LOCK or fail, and neither may hold up or fail the message's turn, whose end appends another.
+/// One at a time, so that those that wait for LOCK never use up the store's connections.
+pub(crate) fn announce(store: &Store, agent: &AgentId) {
+    let (store, agent) = (store.clone(), agent.clone());
+    tokio::spawn(async move {
+        let _alone = store.announcing.lock().await;
+        if let Err(error) = store
+            .scoped(&agent, async |tx| append(tx, &agent).await)
+            .await
+        {
+            store::report(&error);
+        }
+    });
+}
+
+/// `rights` is what the device's reads depend on, or None while that cannot be found out.
+pub async fn stream<R: Future<Output = Option<String>> + Send>(
     mut socket: WebSocket,
     store: &Store,
     boot: &str,
     since: Option<String>,
     mut revoked: Option<Revocation>,
+    rights: impl Fn() -> R,
 ) {
     if revoked.as_ref().is_some_and(Revocation::is_revoked) {
         close_revoked(&mut socket).await;
@@ -87,10 +108,12 @@ pub async fn stream(
     }
     // Subscribe before the first read so changes between that read and the wait still wake this socket.
     let mut wake = store.subscribe();
-    let Some(mut cursor) = first(&mut socket, store, boot, since, revoked.as_ref()).await else {
+    let mut reader = reader_of(boot, rights().await.as_deref().unwrap_or("-unknown"));
+    let Some(mut cursor) = first(&mut socket, store, &reader, since, revoked.as_ref()).await else {
         return;
     };
     let mut sent = Instant::now();
+    let mut looked = sent;
     loop {
         tokio::select! {
             biased;
@@ -114,13 +137,44 @@ pub async fn stream(
             }
             () = time::sleep_until(sent + GAP) => {}
         }
-        let Some(after) = send_after(&mut socket, store, boot, cursor, revoked.as_ref()).await
+        if looked.elapsed() >= RIGHTS {
+            let now = tokio::select! {
+                biased;
+                () = wait_revoked(&mut revoked) => {
+                    close_revoked(&mut socket).await;
+                    return;
+                }
+                now = rights() => now,
+            };
+            looked = Instant::now();
+            // A failed look says nothing about the device, so what it was told stands until one works.
+            if let Some(now) = now.map(|rights| reader_of(boot, &rights))
+                && now != reader
+            {
+                let since = Some(format_cursor(&reader, cursor));
+                reader = now;
+                let Some(last) = first(&mut socket, store, &reader, since, revoked.as_ref()).await
+                else {
+                    return;
+                };
+                cursor = last;
+                sent = Instant::now();
+                continue;
+            }
+        }
+        let Some(after) = send_after(&mut socket, store, &reader, cursor, revoked.as_ref()).await
         else {
             return;
         };
         cursor = after;
         sent = Instant::now();
     }
+}
+
+/// The first part of a cursor. What a device reads depends on its rights (the answers a card accepts), so a cursor taken
+/// under other rights is unknown here and its client reloads.
+fn reader_of(boot: &str, rights: &str) -> String {
+    format!("{boot}{rights}")
 }
 
 fn format_cursor(boot: &str, seq: i64) -> String {
@@ -173,12 +227,14 @@ async fn send_after(
     cursor: i64,
     revoked: Option<&Revocation>,
 ) -> Option<i64> {
-    let events = ok(store.events_after(cursor).await)?;
+    let mut events = ok(store.events_after(cursor).await)?;
     if !events.is_empty() && revoked.is_some() && !still_active(store, revoked).await? {
         close_revoked(socket).await;
         return None;
     }
     let cursor = events.last().map_or(cursor, |e| e.seq);
+    // An order that changed no setting (`settings::keep_order`) is nothing for a client to read again.
+    events.retain(|e| (e.source.as_str(), e.kind.as_str()) != ("settings", "ordered"));
     send(
         socket,
         &ChangeMessage::Batch {

@@ -1,10 +1,14 @@
 //! Node-local, derived build output. Only the node writes the catalog.
 mod build;
 mod layer;
+mod stamp;
 mod storage;
 pub(crate) use storage::reclaim_volume;
 #[cfg(test)]
+mod reuse_test;
+#[cfg(test)]
 mod tests;
+use crate::seal::{self, Seal};
 use crate::{ActiveRunGuard, Runner, capacity, disk, drive, owner, slot};
 use lina_core::goals::contract::sizing::capacity::{Pressure, Warm};
 use serde::{Deserialize, Serialize};
@@ -13,6 +17,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -29,6 +34,7 @@ pub struct Store {
     cap: u64,
     floor: u64,
     available: fn(&Path) -> io::Result<u64>,
+    wait: Duration,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,6 +52,7 @@ fn identity(repo: &str, base: &str) -> String {
     hash(format!("{repo}\0{base}").as_bytes())
 }
 
+const WAIT: Duration = Duration::from_secs(2);
 pub const WORK: &str = "/lina-work";
 const CACHES: [(&str, &str); 4] = [
     ("CARGO_HOME", "cargo"),
@@ -97,7 +104,7 @@ impl Store {
         let root = root.canonicalize()?;
         if root.parent().is_none()
             || node.starts_with(&root)
-            || ["tasks", "files", "runs"]
+            || ["tasks", "files", "runs", seal::SEALS]
                 .iter()
                 .any(|dir| root.starts_with(node.join(dir)))
             || root
@@ -130,6 +137,7 @@ impl Store {
             node: node.into(),
             cap: disk::bytes(cli.cap.or(state.cap).unwrap_or(60)),
             available: disk::free,
+            wait: WAIT,
             floor: policy.unwrap_or_default().floor_mib.saturating_mul(1 << 20),
         }))
     }
@@ -138,23 +146,11 @@ impl Store {
     pub async fn enqueue(&self, work: &Path, base: (&str, &str), goal: Uuid) -> io::Result<()> {
         let (repo, branch) = base;
         let tip = format!("refs/remotes/origin/{branch}");
-        let out = crate::folder::command(work)
-            .args([
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{tip}^{{commit}}"),
-            ])
-            .output()
-            .await?;
-        if !out.status.success() {
+        let seal = Seal::of(&self.node, work)?;
+        let Some(commit) = seal::sha(&seal.git_dir(), &tip) else {
             return Ok(());
-        }
-        let commit = String::from_utf8(out.stdout)
-            .map_err(io::Error::other)?
-            .trim()
-            .to_owned();
-        let recipe = crate::folder::command(work)
+        };
+        let recipe = crate::folder::command(&seal)
             .args(["cat-file", "-e", &format!("{commit}:.lina/warm.json")])
             .output()
             .await?;

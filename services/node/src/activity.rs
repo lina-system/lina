@@ -109,6 +109,8 @@ pub struct Reducer {
     usage_since: Option<Instant>,
     leaked: Option<String>,
     closing: Option<Closing>,
+    /// The open step that names the page the run's signed-in browser is on.
+    page: Option<String>,
 }
 
 impl Reducer {
@@ -147,6 +149,7 @@ impl Reducer {
             usage_since: None,
             leaked: None,
             closing: None,
+            page: None,
         }
     }
 
@@ -282,6 +285,7 @@ impl Reducer {
             }
             Event::CommandStarted { call, until } => self.command_started(call, *until, now),
             Event::ReportCard(_)
+            | Event::McpListed(_)
             | Event::DetachTask(_)
             | Event::BackgroundDelivered(_)
             | Event::Settled { .. }
@@ -354,6 +358,7 @@ impl Reducer {
     }
 
     pub fn pause(&mut self, now: Stamp) {
+        self.leave_page(now);
         self.flush_texts(now, true, true);
         self.flush_usage(now, true);
         self.closing = Some(Closing {
@@ -562,16 +567,55 @@ impl Reducer {
         }
     }
 
+    /// The run's signed-in browser went to this page (lina#168).
+    pub fn page(&mut self, address: &str, now: Stamp) {
+        self.scan(address.as_bytes());
+        self.leave_page(now);
+        let id = format!("page:{}", uuid::Uuid::new_v4());
+        self.push(
+            now,
+            Activity::Step {
+                id: id.clone(),
+                name: "browser".into(),
+                phase: Phase::Start,
+                command_until: None,
+                intent: Some(cap(self.masker.mask(address), TITLE_CHARS)),
+                failed: None,
+            },
+        );
+        self.page = Some(id);
+        self.source(address, now);
+    }
+
+    fn leave_page(&mut self, now: Stamp) {
+        if let Some(id) = self.page.take() {
+            self.push(
+                now,
+                Activity::Step {
+                    id,
+                    name: "browser".into(),
+                    phase: Phase::End,
+                    command_until: None,
+                    intent: None,
+                    failed: Some(false),
+                },
+            );
+        }
+    }
+
     fn read(&mut self, read: &Read, now: Stamp) {
         self.scan(read.source.as_bytes());
         if let Body::Text { text } = &read.body {
             self.scan(text.as_bytes());
         }
-        if !(read.source.starts_with("https://") || read.source.starts_with("http://")) {
-            return;
+        if read.source.starts_with("https://") || read.source.starts_with("http://") {
+            self.source(&read.source, now);
         }
-        let address = cap(self.masker.mask(&read.source), ADDRESS_CHARS);
-        let title = url::Url::parse(&read.source)
+    }
+
+    fn source(&mut self, source: &str, now: Stamp) {
+        let address = cap(self.masker.mask(source), ADDRESS_CHARS);
+        let title = url::Url::parse(source)
             .ok()
             .and_then(|u| u.host_str().map(|h| cap(self.masker.mask(h), TITLE_CHARS)))
             .unwrap_or_else(|| address.clone());

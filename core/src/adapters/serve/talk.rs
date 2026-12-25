@@ -20,8 +20,11 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res};
 use crate::goals;
 use crate::goals::drive;
+use crate::nodes;
+use crate::panics;
 use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
+use crate::talk::awaiting::Owed;
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::Frame;
 use crate::talk::queued_edit::{self, DispatchState};
@@ -69,6 +72,9 @@ pub(crate) struct Replies(std::sync::Mutex<HashMap<Uuid, Reply>>);
 
 struct Reply {
     opening: Option<(AgentId, String)>,
+    /// The opener a stop consumed and when, until the next reply begins: a repeated stop can still be stored, but
+    /// reaches no turn queued after the first.
+    stopped: Option<((AgentId, String), std::time::Instant)>,
     stops: broadcast::Sender<()>,
 }
 
@@ -80,6 +86,7 @@ impl Replies {
             .entry(conversation)
             .or_insert_with(|| Reply {
                 opening: None,
+                stopped: None,
                 stops: broadcast::Sender::new(1),
             })
             .stops
@@ -92,6 +99,7 @@ impl Replies {
         if stops.conversation.is_empty() {
             let visible = turn.reset_for.as_ref().unwrap_or(&turn.message);
             reply.opening = Some((turn.agent.clone(), visible.clone()));
+            reply.stopped = None;
         }
     }
 
@@ -100,19 +108,23 @@ impl Replies {
         replies.get_mut(&conversation).unwrap().opening = None;
     }
 
-    pub(crate) fn stop(&self, agent: &str, message: &str) {
+    /// Signals the conversation whose pending reply `message` opened, and returns it with the time of the signal. A
+    /// repeated stop signals nothing and returns the first time.
+    pub(crate) fn stop(&self, agent: &str, message: &str) -> Option<(Uuid, std::time::Instant)> {
+        let named = |(a, id): &(AgentId, String)| a.as_str() == agent && id == message;
         // Compare, consume and notify under the same lock as the change of opener.
-        for reply in self.0.lock().unwrap().values_mut() {
-            if reply
-                .opening
-                .as_ref()
-                .is_some_and(|(a, id)| a.as_str() == agent && id == message)
-            {
-                reply.opening = None;
+        for (conversation, reply) in self.0.lock().unwrap().iter_mut() {
+            if let Some(opening) = reply.opening.take_if(|opening| named(opening)) {
+                reply.stopped = Some((opening, std::time::Instant::now()));
                 let _ = reply.stops.send(());
-                break;
+            }
+            if let Some((opening, at)) = &reply.stopped
+                && named(opening)
+            {
+                return Some((*conversation, *at));
             }
         }
+        None
     }
 }
 
@@ -124,7 +136,7 @@ pub(crate) fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
             // Register before the client can see talk.started.
             app.replies.begin(&turn.0, &turn.2);
             entry.insert(VecDeque::from([turn]));
-            tokio::spawn(work(Arc::clone(app), conversation));
+            panics::spawn("conversation turns", work(Arc::clone(app), conversation));
         }
     }
 }
@@ -147,7 +159,10 @@ pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
             match job {
                 Job::Keep => keep(&app),
                 // The refine loop runs it, so no refiner runs twice at once.
-                Job::Nightly => app.night.notify_one(),
+                Job::Nightly => {
+                    app.night.notify_one();
+                    app.self_night.notify_one();
+                }
             }
         }
         let mut waiting = app.waiting.lock().await;
@@ -157,7 +172,7 @@ pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
         }
         drop(waiting);
         for check in batch.checks {
-            tokio::spawn(run_check(Arc::clone(&app), check));
+            panics::spawn("routine check", run_check(Arc::clone(&app), check));
         }
     }
 }
@@ -185,7 +200,7 @@ async fn run_check(app: Arc<App>, check: scheduler::Check) {
 /// Stores what the collector wrote, then brings earlier messages of connected accounts into their rooms.
 fn keep(app: &Arc<App>) {
     let app = Arc::clone(app);
-    tokio::spawn(async move {
+    panics::spawn("keep job", async move {
         if let Some(spool) = &app.spool {
             let ended = match std::env::current_exe() {
                 Ok(core) => Command::new(core).arg("keep").arg(spool).output().await,
@@ -276,6 +291,8 @@ pub(super) async fn goals(app: Arc<App>) {
     let mut cursor = drive::Cursor::default();
     let mut after_report = (SystemTime::UNIX_EPOCH, Uuid::nil(), Uuid::nil());
     let mut looked = Instant::now();
+    let mut listening = app.started;
+    let mut last_look = (SystemTime::now(), Instant::now());
     loop {
         let ticked = tokio::select! {
             _ = interval.tick() => true,
@@ -307,6 +324,20 @@ pub(super) async fn goals(app: Arc<App>) {
             for id in revoked {
                 reports.forget(id);
             }
+            // An `Instant` stands still while the host sleeps. The core heard nobody then, so it listens anew.
+            let look = (SystemTime::now(), Instant::now());
+            let passed = look.0.duration_since(last_look.0).unwrap_or_default();
+            if passed > look.1.duration_since(last_look.1) + TICK {
+                listening = look.1;
+            }
+            last_look = look;
+            // Its own transaction: a failure here undoes no recovery of a run.
+            drive::shared_or(store, async |tx| {
+                let silence = app.lease + app.hold;
+                let heard = Some((&contacts, look.1.duration_since(listening)));
+                nodes::record_quiet_with_contacts(tx, look.0, silence, heard).await
+            })
+            .await;
             drop(reports);
             drive::shared_or(store, async |tx| {
                 goals::runs_stall(tx, SystemTime::now(), app.stall).await
@@ -315,6 +346,7 @@ pub(super) async fn goals(app: Arc<App>) {
         }
         let driving = app.driving.lock().await;
         crate::upkeep::channel_notices(store, SystemTime::now().into()).await;
+        drive::shared_or(store, async |tx| talk::refusals_over(tx).await).await;
         let (turns, says) = drive::pass(&app.services, &mut cursor, last).await;
         if !turns.is_empty() {
             let mut waiting = app.waiting.lock().await;
@@ -325,11 +357,15 @@ pub(super) async fn goals(app: Arc<App>) {
         drop(driving);
         for say in says {
             let app = Arc::clone(&app);
-            tokio::spawn(async move { drive::phrase(&app.services, say).await });
+            panics::spawn("goal question", async move {
+                drive::phrase(&app.services, say).await
+            });
         }
         for owed in drive::owed(store).await {
             let app = Arc::clone(&app);
-            tokio::spawn(async move { drive::tell(&app.services, owed).await });
+            panics::spawn("goal notice", async move {
+                drive::tell(&app.services, owed).await
+            });
         }
     }
 }
@@ -340,7 +376,7 @@ struct Ended {
     agent: AgentId,
     turn: Uuid,
     stream: UnboundedSender<Frame>,
-    owed: Option<bool>,
+    owed: Option<Owed>,
 }
 
 enum Open {
@@ -376,8 +412,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     }) => {
                         drop(waiting);
                         let owed =
-                            talk::awaiting::owed(&app.services.store, &agent, conversation, turn)
-                                .await;
+                            talk::awaiting::owed(&app.services, &agent, conversation, turn).await;
                         ended = Some(Ended {
                             agent,
                             turn,
@@ -392,8 +427,8 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                         agent,
                         turn,
                         stream: _open,
-                        owed: Some(true),
-                    }) => match more(&app, conversation, (agent, turn)).await {
+                        owed: Some(owed @ (Owed::Messages | Owed::Rest)),
+                    }) => match more(&app, conversation, (agent, turn), owed).await {
                         Some(next) => next,
                         None => {
                             waiting.remove(&conversation);
@@ -629,13 +664,18 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
     }
     // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
     app.services.refine.notify_one();
+    app.services.inner_life.notify_one();
     ended
 }
 
-/// The turn for the person's messages the turn that just ended left without a reply (lina#599), run with no client
-/// reading its frames.
-async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) -> Option<Waiting> {
-    let turn = talk::awaiting::extra(&app.services.store, &agent, conversation, ended).await?;
+/// The turn for what the turn that just ended left owed (lina#599, lina#179), run with no client reading its frames.
+async fn more(
+    app: &App,
+    conversation: Uuid,
+    (agent, ended): (AgentId, Uuid),
+    owed: Owed,
+) -> Option<Waiting> {
+    let turn = talk::awaiting::extra(&app.services, &agent, conversation, ended, owed).await?;
     let (frames, _) = mpsc::unbounded_channel();
     let stops = Stops {
         agent: app.stops.subscribe(),

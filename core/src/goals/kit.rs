@@ -1,6 +1,7 @@
 //! The code kit (#538): every library skill a worker may hold but the ones another kit enters through, chosen by the
 //! task's kind of work and never by the goal agent's role, so `disable-model-invocation` does not keep a skill out.
 
+pub mod browser;
 pub mod image;
 pub mod operations;
 pub(crate) mod rerun;
@@ -269,6 +270,8 @@ mod tests {
         let kit = code(&folder, &[]).unwrap();
         let got = names(&kit);
         for name in [
+            "browser-work",
+            "computer-work",
             "transcribe",
             "image-generate",
             "image-rent-gpu",
@@ -423,6 +426,7 @@ mod tests {
     const NOT_IN_A_CODE_RUN: &[&str] = &[
         "cache_breaks",
         "day_start",
+        "notifications_set",
         "skill_view",
         "skills_list",
         "clarify",
@@ -538,8 +542,9 @@ mod tests {
         );
         assert_eq!(check_secrets(manifest("image"), &["RENTAL_KEY"]), Ok(()));
 
-        // Sample configs for code and transcribe are empty mappings and carry no authority.
+        // Sample configs for browser, code and transcribe are empty mappings and carry no authority.
         for sample in [
+            include_str!("../../../toolbox/kits/browser/config.sample.yaml"),
             include_str!("../../../toolbox/kits/code/config.sample.yaml"),
             include_str!("../../../toolbox/kits/transcribe/config.sample.yaml"),
         ] {

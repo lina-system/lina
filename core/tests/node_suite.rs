@@ -13,6 +13,8 @@ pub mod reclaim;
 #[path = "../../services/node/src/slot.rs"]
 pub mod slot;
 use lina_mock_magpie as magpie;
+#[path = "support/releases.rs"]
+mod releases;
 mod runner;
 #[allow(dead_code)]
 mod server;
@@ -22,6 +24,9 @@ mod support;
 mod activity;
 #[path = "node_suite/acts.rs"]
 mod acts;
+#[cfg(target_os = "linux")]
+#[path = "node_suite/browser.rs"]
+mod browser;
 #[path = "node_suite/built_in_store.rs"]
 mod built_in_store;
 #[path = "node_suite/button.rs"]
@@ -59,6 +64,10 @@ mod preview;
 mod progress;
 #[path = "node_suite/reclaim.rs"]
 mod reclaim_tests;
+#[path = "node_suite/repository_sign_in.rs"]
+mod repository_sign_in;
+#[path = "node_suite/roster.rs"]
+mod roster;
 #[path = "node_suite/routing.rs"]
 mod routing;
 #[path = "node_suite/run_checks.rs"]
@@ -395,7 +404,7 @@ struct ScriptedRunner {
 impl ScriptedRunner {
     fn of(core: &Core, token: impl Into<String>) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: lina_core::http_client::new(),
             base: format!("{}/api/lina/node", lina_node::base(core)),
             token: token.into(),
         }
@@ -546,6 +555,11 @@ impl Drop for JoinedChild {
 }
 
 fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedChild {
+    JoinedChild(joined_command(h, name, home, extra).spawn().unwrap())
+}
+
+/// The command that joins `name` with a fresh invite and keeps running as its node.
+fn joined_command(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> Command {
     let base = lina_node::base(&h.core);
     let out = Command::new(env!("CARGO_BIN_EXE_lina-core"))
         .args(["node", "invite", name, "--keeper", "alpha", "--core", base])
@@ -563,26 +577,27 @@ fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedC
         panic!("no command printed: {printed:?}")
     };
     assert_eq!(*program, "lina-node", "{printed:?}");
-    spawn_node(h, args, home, extra)
+    node_command(h, args, home, extra)
 }
 
 /// Starts `lina-node` with the arguments of a printed or composed join command, after `lina-node`.
 fn spawn_node(h: &Harness, args: &[&str], home: &Path, extra: &[&str]) -> JoinedChild {
+    JoinedChild(node_command(h, args, home, extra).spawn().unwrap())
+}
+
+fn node_command(h: &Harness, args: &[&str], home: &Path, extra: &[&str]) -> Command {
     assert_eq!(args.first(), Some(&"join"), "{args:?}");
     fs::create_dir_all(home).unwrap();
     let path =
         std_env::join_paths([h.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-    JoinedChild(
-        Command::new(support::sibling_bin("lina-node"))
-            .args(args)
-            .args(extra)
-            .env("HOME", home)
-            .env("PATH", path)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .spawn()
-            .unwrap(),
-    )
+    let mut node = Command::new(support::sibling_bin("lina-node"));
+    node.args(args)
+        .args(extra)
+        .env("HOME", home)
+        .env("PATH", path)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    node
 }
 
 #[tokio::test]
@@ -684,7 +699,15 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     assert_eq!(names_in(&home), [".lina-node"]);
     assert_eq!(
         names_in(&folder),
-        ["ledger.jsonl", "runs", "state.json", "tasks"]
+        // The disk check before the first run takes both disk locks, and each leaves the name of its holder.
+        [
+            "downloads.holder",
+            "gate.holder",
+            "ledger.jsonl",
+            "runs",
+            "state.json",
+            "tasks"
+        ]
     );
 
     let (box_id, facts, tools, seen): (Uuid, Value, Value, bool) = h.shared(async |tx| {
@@ -930,6 +953,52 @@ async fn a_run_whose_goal_stops_while_its_files_are_read_is_not_handed_out() {
     let answer = poll.await.unwrap();
     assert!(answer["run"].is_null(), "{answer}");
     assert_eq!(r.h.run_state(next).await, "cancelled");
+}
+
+/// What the run of the second task ends with, when `change` has touched the first task's stored file before it starts.
+async fn started_after(name: &str, change: impl FnOnce(&Path)) -> (String, String, bool) {
+    let mut r = researched(name).await;
+    r._runner = None;
+    let (run, sha): (Uuid, Vec<u8>) = r.h.shared(async |tx| {
+        let row = tx.query_one("SELECT a.run_id, a.sha256 FROM goals.artifacts a JOIN goals.runs r USING (run_id) WHERE r.task_id = $1 AND a.name = 'lund.md'", &[&r.research.0]).await?;
+        Ok((row.get(0), row.get(1)))
+    }).await;
+    change(&artifacts::blob(&r.h.core.home, RunId(run), &sha));
+    let next = r.h.queue_run(r.report, REPORT, None).await;
+    let _node = r.h.runner("machine", &r.token, 1, &[]);
+    eventually("task 2's run did not end", async || {
+        let state = r.h.run_state(next).await;
+        (!matches!(state.as_str(), "queued" | "running" | "checking")).then_some(())
+    })
+    .await;
+    let handed =
+        r.h.task_dir("machine", r.report)
+            .join("work/after/1/lund.md");
+    let (state, cause, ..) = run_info(&r.h.store, next).await;
+    (state, cause, handed.exists())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_is_not_handed_a_stored_file_whose_bytes_changed() {
+    let (state, cause, handed) = started_after("run_after_changed", |file| {
+        fs::write(file, "Lund has 129000 people.\n").unwrap();
+    })
+    .await;
+    assert!(
+        !handed
+            && cause.contains("lund.md of task 1 was not read: its staged copy is not the file"),
+        "{state}: {cause}, handed over: {handed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_stored_file_is_gone_ends_with_its_name() {
+    let (state, cause, handed) =
+        started_after("run_after_gone", |file| fs::remove_file(file).unwrap()).await;
+    assert!(
+        !handed && cause.contains("lund.md of task 1 was not read: its staged copy is gone"),
+        "{state}: {cause}, handed over: {handed}"
+    );
 }
 
 #[path = "node_suite/end_delivery.rs"]

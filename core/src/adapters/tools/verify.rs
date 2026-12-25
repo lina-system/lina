@@ -6,8 +6,8 @@ use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, goal_task, parse_args};
 use crate::events;
 use crate::goals::drive::{self, LIMITS, Rejected};
 use crate::goals::session::Goal;
-use crate::goals::{self, NewRun, RunId, StartedBy, TaskId};
-use crate::store::Transaction;
+use crate::goals::{self, NewRun, RunId, StartedBy, TaskId, steps};
+use crate::store::{StoreError, Transaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ enum Verdict {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "verify",
-        "Verify a task's run that the core could not prove (its result says blocked, or it left no readable RESULT.md), or retry a task. accept makes the task done, and is refused while the run's result does not hold the proof the task named; reject leaves it planned for you to plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. Read the run's result in the digest before you verify.",
+        "Verify a task's run that the core could not prove (its result says blocked, or it left no readable RESULT.md), or retry a task. accept makes the task done, and is refused while the run's result does not hold the proof the task named; reject leaves it planned for you to plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief; a task that was replaced is retried as its replacement, and a removed one never runs. Read the run's result in the digest before you verify.",
         obj!({
             "task": {"type": "integer", "description": "The task's number"},
             "verdict": {"type": "string", "enum": ["accept", "reject", "retry"], "description": "accept when the run did what the task's done condition asks, reject when it did not, retry to run the task again"},
@@ -66,10 +66,7 @@ async fn verify(
     let n = args.task;
     let goal = conv_goal(tx, ctx.conv).await?;
     let task = goal_task(tx, goal.id, n).await?;
-    let unverified = tx
-        .query_opt(UNVERIFIED, &[&task.0])
-        .await?
-        .map(|r| RunId(r.get(0)));
+    let unverified = unverified_run(tx, task).await?;
     let verdict = match args.verdict {
         Verdict::Accept => {
             ensure!(
@@ -87,6 +84,18 @@ async fn verify(
                         missing.join("; ")
                     )
                 );
+                ensure!(
+                    !steps::outputs_missing(tx, run).await?,
+                    format!(
+                        "task {n} is not accepted: its run recorded no valid {}: a field is missing or mistyped, does not repeat the earlier result it uses, or its verdict is not the passing one. Retry the task",
+                        steps::OUTPUTS_FILE
+                    )
+                );
+                if let Some(why) = steps::outdated(tx, run).await? {
+                    return super::refuse(format!(
+                        "task {n} is not accepted: {why}. Retry the task"
+                    ));
+                }
                 let unread = goals::run_unread(tx, run).await?;
                 ensure!(
                     unread.is_empty(),
@@ -108,7 +117,7 @@ async fn verify(
             goals::Verdict::Accepted
         }
         Verdict::Reject => goals::Verdict::Rejected,
-        Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args, home).await,
+        Verdict::Retry => return retry(tx, ctx, &goal, task, args, home).await,
     };
     let verified = match unverified {
         Some(run) => goals::run_verdict(tx, run, &ctx.agent, verdict, &args.note).await?,
@@ -124,18 +133,28 @@ async fn verify(
     Ok(json!({"verified": n}))
 }
 
+async fn unverified_run(tx: &Transaction<'_>, task: TaskId) -> Result<Option<RunId>, StoreError> {
+    let row = tx.query_opt(UNVERIFIED, &[&task.0]).await?;
+    Ok(row.map(|r| RunId(r.get(0))))
+}
+
 async fn retry(
     tx: &Transaction<'_>,
     ctx: &Ctx,
     goal: &Goal,
     task: TaskId,
-    unverified: Option<RunId>,
     args: &Arguments,
     home: &Path,
 ) -> Result<Value, ToolErr> {
     // Share the driver lock so the live-run count stays valid until commit.
     tx.execute(events::LOCK, &[]).await?;
-    let n = args.task;
+    // A retry runs the saved definition: the newest task that replaces this one, and nothing for a removed step.
+    let step = steps::current(tx, task).await?;
+    let n = step.n;
+    if let Some(why) = step.held {
+        return super::refuse(format!("task {n} ('{}') does not run: {why}", step.title));
+    }
+    let task = step.task;
     let attempts: i64 = tx.query_one(ATTEMPTS, &[&task.0]).await?.get(0);
     let max_att = LIMITS.attempts;
     let att_msg = format!(
@@ -154,7 +173,7 @@ async fn retry(
         "the goal has {live} runs on their way, the most at once: retry task {n} when one of them has ended; if its run waits for your verdict, reject it now"
     );
     ensure!(live < LIMITS.live, live_msg);
-    if let Some(run) = unverified {
+    if let Some(run) = unverified_run(tx, task).await? {
         goals::run_verdict(tx, run, &ctx.agent, goals::Verdict::Rejected, &args.note).await?;
     }
     let (row, last) = (
@@ -189,13 +208,16 @@ async fn retry(
         }
         goals::Admission::Awaiting => {
             return super::refuse(format!(
-                "task {n} waits for the person's answer on the to-do opened with it"
+                "task {n} waits on an open to-do: for the person's answer, or for your read through the connection it names"
             ));
         }
         goals::Admission::Held => {
             return super::refuse(format!(
                 "task {n} waits for the person's words on a vault item it uses"
             ));
+        }
+        goals::Admission::Blocked(why) => {
+            return super::refuse(format!("task {n} does not start: {why}"));
         }
         goals::Admission::Unavailable => {
             return super::refuse(format!(

@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -10,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
 use lina_core::goals::contract::activity::Line;
+use lina_core::goals::contract::browser::Closing;
 use lina_core::goals::contract::check::{Request, Submission};
 use lina_core::large_files::{Sha256, Threshold, transfer_address};
 use lina_core::nodes::{Facts, Failure};
@@ -19,7 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256 as Hasher};
 use tokio::fs::File;
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use uuid::Uuid;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -65,6 +65,9 @@ pub struct Answer {
     pub notes: Vec<Noted>,
     #[serde(default)]
     pub probe: Option<Probe>,
+    /// Profile generations whose run is over, asked again on every poll until this node says each is closed.
+    #[serde(default)]
+    pub close_profiles: Vec<Closing>,
 }
 
 /// A harmless, deterministic check the owner asked of this node; the core gives each one exactly once.
@@ -116,6 +119,8 @@ pub struct Given {
     #[serde(default)]
     pub activity_usage: BTreeMap<String, u64>,
     pub engine: Option<lina_core::goals::contract::worker::Engine>,
+    /// The signed-in browser profile this claim holds (lina#168).
+    pub browser: Option<lina_core::goals::contract::browser::Lease>,
     pub run: Uuid,
     pub claim: Uuid,
     #[serde(default)]
@@ -262,8 +267,13 @@ pub enum CallError {
     Unreachable(#[from] reqwest::Error),
     #[error("the core answered {0}")]
     Status(StatusCode),
+    /// 426: the core does not work with this node's version, and says which side to upgrade.
+    #[error("the core refused this node: {0}")]
+    Refused(String),
     #[error("the core's address is not a URL: {0}")]
     Address(#[from] url::ParseError),
+    #[error("the core does not take the end report under this claim now")]
+    StaleEnd,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -279,7 +289,7 @@ impl CallError {
         match self {
             Self::Unreachable(_) | Self::Storage(_) => true,
             Self::Status(status) => status.is_server_error(),
-            Self::Address(_) => false,
+            Self::Refused(_) | Self::Address(_) | Self::StaleEnd => false,
         }
     }
 
@@ -326,7 +336,9 @@ pub fn unreachable(error: reqwest::Error) -> LargeError {
 }
 
 fn client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder().timeout(CALL_TIMEOUT).build()
+    lina_core::http_client::builder()
+        .timeout(CALL_TIMEOUT)
+        .build()
 }
 
 fn api_url(core: &str) -> String {
@@ -342,14 +354,32 @@ async fn check_status(req: RequestBuilder, allow_4xx: bool) -> Result<Response, 
     let s = resp.status();
     if s.is_success() || (allow_4xx && s.is_client_error()) {
         Ok(resp)
+    } else if s == StatusCode::UPGRADE_REQUIRED {
+        let body: Value = resp.json().await?;
+        Err(body["error"]["message"]
+            .as_str()
+            .map_or(CallError::Status(s), |reason| {
+                CallError::Refused(reason.to_owned())
+            }))
     } else {
         Err(CallError::Status(s))
     }
 }
 
+/// The version this node reports to the core. A test build of the node can stand in for another release.
+pub fn build() -> String {
+    #[cfg(feature = "test-tools")]
+    if let Ok(build) = std::env::var("LINA_NODE_BUILD") {
+        return build;
+    }
+    lina_core::VERSION.to_owned()
+}
+
 pub async fn join(core: &str, code: &str) -> Result<Joined, CallError> {
     let url = format!("{}/join", base_url(core));
-    let req = client()?.post(url).json(&json!({"code": code}));
+    let req = client()?
+        .post(url)
+        .json(&json!({"code": code, "build": build()}));
     Ok(check_status(req, false).await?.json().await?)
 }
 
@@ -361,6 +391,19 @@ pub struct SendAnswer {
         reason = "deserialized from the core outbound-send response"
     )]
     pub reason: String,
+}
+
+/// A machine whose roster entry names this node as its reader.
+#[derive(Deserialize)]
+pub struct MachineToCheck {
+    pub name: String,
+    pub host: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MachineReport {
+    pub ok: bool,
+    pub line: String,
 }
 
 #[derive(Clone)]
@@ -454,6 +497,29 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    pub async fn machines_to_check(&self) -> Result<Vec<MachineToCheck>, CallError> {
+        let url = Url::parse(&format!("{}/machine-reports", self.base))?;
+        let req = self.req(Method::GET, url).timeout(CALL_TIMEOUT);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn machine_report(
+        &self,
+        name: &str,
+        report: &MachineReport,
+    ) -> Result<(), CallError> {
+        let mut url = Url::parse(&self.base)?;
+        if let Ok(mut segs) = url.path_segments_mut() {
+            segs.extend(["machine-reports", name]);
+        }
+        let req = self
+            .req(Method::PUT, url)
+            .timeout(CALL_TIMEOUT)
+            .json(report);
+        check_status(req, false).await?;
+        Ok(())
+    }
+
     pub async fn snapshot(
         &self,
         reply: &Option<lina_core::nodes::copies::Reply>,
@@ -478,17 +544,25 @@ impl Core {
             Option<&lina_core::goals::contract::sizing::capacity::Live>,
         ),
         (tools, failing): (&[&str], &[Failing]),
-        (claims, reclaims, exited): (&[Held], &[crate::reclaim::CleanupReport], &[Exited]),
+        (claims, reclaims, exited, closed_profiles): (
+            &[Held],
+            &[crate::reclaim::CleanupReport],
+            &[Exited],
+            &[Closing],
+        ),
     ) -> Result<Answer, CallError> {
         let (free_gpus, live) = capacity;
         let mut body = json!({
-            "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
+            "build": build(), "facts": facts, "room": room, "free_gpus": free_gpus,
             "accepts_wait": room > 0,
             "tools": tools, "failing": failing, "claims": claims, "exited": exited,
             "accepts_sign_in": true, "accepts_device_sign_in":true,
         });
         if !reclaims.is_empty() {
             body["reclaims"] = json!(reclaims);
+        }
+        if !closed_profiles.is_empty() {
+            body["closed_profiles"] = json!(closed_profiles);
         }
         if let Some(live) = live {
             body["live"] = json!(live);
@@ -525,7 +599,7 @@ impl Core {
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
             .req(Method::POST, url)
-            .header("x-lina-write-policy", "1")
+            .header("x-lina-write-policy", "2")
             .timeout(POLL_TIMEOUT)
             .json(&body);
         Ok(check_status(req, false).await?.json::<Answer>().await?.run)
@@ -660,11 +734,13 @@ impl Core {
             let status = response.status();
             if durable {
                 if status == StatusCode::CONFLICT {
-                    return if response.json::<Value>().await?["error"]["code"] == "stale_claim" {
-                        Ok(None)
-                    } else {
-                        Err(CallError::Status(status))
-                    };
+                    return Err(
+                        if response.json::<Value>().await?["error"]["code"] == "stale_claim" {
+                            CallError::StaleEnd
+                        } else {
+                            CallError::Status(status)
+                        },
+                    );
                 }
                 if response.headers().get(DIGEST).and_then(|v| v.to_str().ok())
                     != Some(digest.as_str())
@@ -753,10 +829,7 @@ impl Core {
 
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
         let url = self.run_url(held, "artifacts", name)?;
-        let sha: String = artifacts::sha256(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = base16ct::lower::encode_string(&artifacts::sha256(&bytes));
         let timeout = CALL_TIMEOUT + Duration::from_secs(bytes.len() as u64 / SLOWEST_UPLOAD);
         let req = self
             .req(Method::PUT, url)
@@ -840,20 +913,20 @@ impl Core {
         &self,
         held: Held,
         name: &str,
-        path: &Path,
+        file: &File,
         threshold: Threshold,
     ) -> Result<Large, LargeError> {
-        if tokio::fs::metadata(path).await?.len() <= threshold.bytes() {
+        if file.metadata().await?.len() <= threshold.bytes() {
             return Ok(Large::ByCore);
         }
-        let (sha256, size) = hash_file(path).await?;
+        let (sha256, size) = hash_file(from_start(file).await?.into_std().await).await?;
         let ask = json!({"sha256": sha256.to_string(), "size": size});
         let upload = match self.ask_large(held, name, &ask).await? {
             Asked::Recorded => return Ok(Large::Stored),
             Asked::Upload(upload) => upload,
         };
         let to = transfer_address(&self.api, &upload.url).map_err(CallError::from)?;
-        put_large(to, &upload.headers, path, size).await?;
+        put_large(to, &upload.headers, from_start(file).await?, size).await?;
         match self.ask_large(held, name, &ask).await? {
             Asked::Recorded => Ok(Large::Stored),
             Asked::Upload(_) => Err(CallError::Status(StatusCode::ACCEPTED).into()),
@@ -861,15 +934,28 @@ impl Core {
     }
 }
 
-async fn hash_file(path: &Path) -> io::Result<(Sha256, u64)> {
-    let mut file = File::open(path).await?;
+/// The same open file, read from its start. Its path is never opened again: a worker may have put a link there.
+pub async fn from_start(file: &File) -> io::Result<File> {
+    let mut file = file.try_clone().await?;
+    file.rewind().await?;
+    Ok(file)
+}
+
+/// Hashes `file` off the runtime's threads. Each chunk is a job of its own, so a caller that stops leaves no long one.
+pub async fn hash_file(mut file: impl io::Read + Send + 'static) -> io::Result<(Sha256, u64)> {
     let (mut hasher, mut chunk, mut size) = (Hasher::new(), vec![0; CHUNK], 0);
     loop {
-        let read = file.read(&mut chunk).await?;
+        let read;
+        (file, hasher, chunk, read) = tokio::task::spawn_blocking(move || {
+            let read = file.read(&mut chunk)?;
+            hasher.update(&chunk[..read]);
+            io::Result::Ok((file, hasher, chunk, read))
+        })
+        .await
+        .map_err(io::Error::other)??;
         if read == 0 {
             return Ok((Sha256(hasher.finalize().into()), size));
         }
-        hasher.update(&chunk[..read]);
         size += read as u64;
     }
 }
@@ -877,17 +963,16 @@ async fn hash_file(path: &Path) -> io::Result<(Sha256, u64)> {
 async fn put_large(
     to: Url,
     headers: &BTreeMap<String, String>,
-    path: &Path,
+    file: File,
     size: u64,
 ) -> Result<(), LargeError> {
-    let file = File::open(path).await?;
     let chunks = stream::try_unfold(file, |mut file| async move {
         let mut chunk = vec![0; CHUNK];
         let read = file.read(&mut chunk).await?;
         chunk.truncate(read);
         Ok::<_, io::Error>((read > 0).then_some((chunk, file)))
     });
-    let mut req = reqwest::Client::new()
+    let mut req = lina_core::http_client::new()
         .put(to)
         .header(CONTENT_LENGTH, size)
         .body(Body::wrap_stream(chunks));

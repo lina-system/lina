@@ -24,6 +24,9 @@ mod hand_back;
 mod read_cycles;
 #[path = "resume.rs"]
 mod resume;
+#[cfg(target_os = "linux")]
+#[path = "worker_left.rs"]
+mod worker_left;
 
 const MODEL: &str = "model-a";
 const BRIEF: &str = "Count the lemons in the orchard notes and keep the label brief-proof-1.";
@@ -223,7 +226,7 @@ async fn activity(h: &Harness, run: RunId) -> Vec<Value> {
         lina_node::base(&h.core),
         run.0
     );
-    reqwest::Client::new()
+    lina_core::http_client::new()
         .get(url)
         .header("x-lina-token", TOKEN)
         .send()
@@ -247,7 +250,7 @@ async fn cancel(h: &Harness, run: RunId) -> StatusCode {
         lina_node::base(&h.core),
         run.0
     );
-    reqwest::Client::new()
+    lina_core::http_client::new()
         .post(url)
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
@@ -718,7 +721,7 @@ async fn an_expired_claim_ends_the_worker_and_its_reads_and_usage_are_refused() 
 
     let scripted = h.scripted(&token);
     let read = async || {
-        reqwest::Client::new()
+        lina_core::http_client::new()
             .post(format!("{}/runs/{}/read", scripted.base, run.0))
             .bearer_auth(&scripted.token)
             .json(&json!({"claim": claim, "name": "lina_open", "args": {"ref": "msg:alpha:none"}}))
@@ -1384,6 +1387,8 @@ async fn a_worker_whose_request_the_provider_refuses_as_too_long_compacts_and_se
     ledgered_once(&seen, &rows, &notes);
 }
 
+#[path = "browser_kit.rs"]
+mod browser_kit;
 #[path = "code_kit.rs"]
 mod code_kit;
 #[path = "operations_kit.rs"]

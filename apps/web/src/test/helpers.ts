@@ -36,7 +36,7 @@ export async function openGoalTab(view: { findByRole(role: string, options: { na
   fireEvent.click(await view.findByRole("tab", { name: GOAL_TAB_WORD[tab] }));
 }
 
-/** The profile menu, opened from the owner's button: the notices, do-not-disturb and the scheme are in it. */
+/** The profile menu, opened from the owner's button: the notices, the notification switch and the scheme are in it. */
 export function openProfile(view: { getByTestId(id: string): HTMLElement }): HTMLElement {
   fireEvent.click(view.getByTestId("person"));
   return view.getByTestId("profile-menu");
@@ -110,7 +110,7 @@ export function makeTodo(fields: Partial<Omit<TodoItem, "todo">> & { todo?: Part
     id: "t1", kind: "todo", title: "확인 필요", state: "waiting", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: true,
     goal_id: null, task_id: null, conversation_id: null, due: null,
     ...rest,
-    todo: { answer: null, answered_by: null, answer_source: null, judgement: false, material: "", note: null, opened_by: "agent", options: [], reason: "", shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, ...todo },
+    todo: { answer: null, answered_by: null, answer_source: null, judgement: false, material: "", note: null, opened_by: "agent", options: [], reason: "", shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, accepts: { options: todo?.options ?? [], reason: null }, reopen: { allowed: false, reason: "not_reopenable" }, ...todo },
   };
 }
 

@@ -1,6 +1,7 @@
 //! Owner-browser OAuth callback relay for remote sign-in (docs/core/mcp.md, lina#676).
-//! The owner opens the `https:` authorize URL in their own browser; the client captures the
-//! loopback or deep-link callback (or manual URL paste) and forwards ONLY the query string to core.
+//! The owner opens the `https:` authorize URL in their own browser. The provider sends that browser back to the
+//! core's own callback page, or the client captures the loopback or deep-link callback (or manual URL paste).
+//! Either way ONLY the query string reaches the relay.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -15,17 +16,23 @@ use subtle::ConstantTimeEq as _;
 use url::Url;
 use uuid::Uuid;
 
-use super::proxy::McpOAuthProxy;
+use super::proxy::{McpOAuthProxy, Unpublished};
 use super::redact::SecretMasker;
+use super::registration::endpoint;
 use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 
 const DEFAULT_FLOW_TTL_SECS: u64 = 600;
 const DEEP_LINK_CALLBACK: &str = "lina://oauth/callback";
+/// The core's own callback page, below its public origin.
+pub const SERVER_CALLBACK: &str = "/oauth/callback";
+/// Where a sign-in link from chat opens on this core, followed by the ID of its registration.
+pub const SIGN_IN: &str = "/oauth/sign-in";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedirectMode {
+    Server,
     LoopbackIp,
     LoopbackLocalhost,
     DeepLink,
@@ -40,6 +47,22 @@ pub enum FlowStatus {
     Cancelled,
     Expired,
     Failed,
+}
+
+/// Why a sign-in failed, for the app to say it in its own words. An expired or cancelled one has its status instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowError {
+    /// The provider sent the browser back with an error, as it does when the owner declines.
+    Declined,
+    /// The server is not on the agent's list any more, or its entry changed.
+    ConnectionChanged,
+    /// The account was signed in to or out of since the sign-in began.
+    AccountChanged,
+    /// The provider gave no usable token for the code.
+    ExchangeFailed,
+    /// The core could not store the sign-in.
+    NotSaved,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -84,6 +107,8 @@ pub struct StatusFlowResponse {
     pub generation: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<FlowError>,
 }
 
 /// Client payload for `complete`. Strictly accepts ONLY query params; client cannot pick host/port/path.
@@ -169,6 +194,7 @@ struct StoredFlow {
     state: String,
     upstream_url: String,
     token_endpoint: String,
+    revocation_endpoint: Option<String>,
     redirect_uri: String,
     client_id: Option<String>,
     client_secret: Option<String>,
@@ -178,6 +204,7 @@ struct StoredFlow {
     status: FlowStatus,
     generation: Option<u64>,
     error: Option<String>,
+    error_code: Option<FlowError>,
     consumed: bool,
     previous: u64,
 }
@@ -187,12 +214,22 @@ pub struct OAuthRelay {
     proxy: Arc<McpOAuthProxy>,
     flows: Mutex<HashMap<Uuid, StoredFlow>>,
     resolver: Arc<dyn DnsResolver>,
+    public_origin: Option<String>,
     last_diagnostic: Mutex<Option<String>>,
 }
 
 impl OAuthRelay {
-    pub fn new(store: Arc<GrantStore>, proxy: Arc<McpOAuthProxy>) -> Self {
-        Self::with_resolver(store, proxy, Arc::new(SystemDnsResolver))
+    /// `public_origin` is the `https` origin owner browsers open this core at; unset, no flow is offered the callback
+    /// page as its address.
+    pub fn new(
+        store: Arc<GrantStore>,
+        proxy: Arc<McpOAuthProxy>,
+        public_origin: Option<String>,
+    ) -> Self {
+        Self {
+            public_origin,
+            ..Self::with_resolver(store, proxy, Arc::new(SystemDnsResolver))
+        }
     }
 
     pub fn with_resolver(
@@ -205,8 +242,17 @@ impl OAuthRelay {
             proxy,
             flows: Mutex::new(HashMap::new()),
             resolver,
+            public_origin: None,
             last_diagnostic: Mutex::new(None),
         }
+    }
+
+    /// The link an owner device opens to sign in to the connection saved in chat under `registration`. Unset without
+    /// `public_origin`, because no callback page would finish that sign-in.
+    pub fn sign_in_link(&self, registration: Uuid) -> Option<String> {
+        self.public_origin
+            .as_ref()
+            .map(|origin| format!("{origin}{SIGN_IN}/{registration}"))
     }
 
     pub fn last_diagnostic(&self) -> Option<String> {
@@ -268,6 +314,7 @@ impl OAuthRelay {
                 "authorization_endpoint",
                 "token_endpoint",
                 "registration_endpoint",
+                "revocation_endpoint",
             ] {
                 provider[field] = discovered[field].clone();
             }
@@ -279,6 +326,12 @@ impl OAuthRelay {
         check_oauth_endpoint(&upstream_url, &token_endpoint, self.resolver.as_ref())
             .await
             .map_err(|_| invalid())?;
+        let revocation_endpoint = offered_revocation(
+            &upstream_url,
+            &provider["revocation_endpoint"],
+            self.resolver.as_ref(),
+        )
+        .await;
         let mut authorize = Url::parse(
             provider["authorization_endpoint"]
                 .as_str()
@@ -313,27 +366,67 @@ impl OAuthRelay {
         }
         let state = random_state();
         let port = 43123;
-        let redirect_candidates = vec![
-            format!("http://127.0.0.1:{port}/callback"),
-            format!("http://localhost:{port}/callback"),
-            DEEP_LINK_CALLBACK.to_owned(),
-        ];
-        let redirect_mode = req.redirect_mode.unwrap_or(RedirectMode::LoopbackIp);
+        let server = self
+            .public_origin
+            .as_ref()
+            .map(|origin| format!("{origin}{SERVER_CALLBACK}"));
+        let loopback_ip = format!("http://127.0.0.1:{port}/callback");
+        let loopback_localhost = format!("http://localhost:{port}/callback");
+        let redirect_candidates = server
+            .iter()
+            .chain([&loopback_ip, &loopback_localhost])
+            .cloned()
+            .chain([DEEP_LINK_CALLBACK.to_owned()])
+            .collect();
+        let registers = provider["client_id"].as_str().is_none();
+        // A client registered by hand knows only the addresses its owner gave the provider.
+        let redirect_mode = req
+            .redirect_mode
+            .unwrap_or(if server.is_some() && registers {
+                RedirectMode::Server
+            } else {
+                RedirectMode::LoopbackIp
+            });
         let redirect_uri = match redirect_mode {
-            RedirectMode::LoopbackIp => redirect_candidates[0].clone(),
-            RedirectMode::LoopbackLocalhost => redirect_candidates[1].clone(),
-            RedirectMode::DeepLink => redirect_candidates[2].clone(),
-            RedirectMode::ManualPaste => redirect_candidates[0].clone(),
+            RedirectMode::Server => server.ok_or_else(|| {
+                RelayError::bad_request("no_public_url", "This core has no public address.")
+            })?,
+            RedirectMode::LoopbackIp | RedirectMode::ManualPaste => loopback_ip,
+            RedirectMode::LoopbackLocalhost => loopback_localhost,
+            RedirectMode::DeepLink => DEEP_LINK_CALLBACK.to_owned(),
         };
 
-        if provider["client_id"].as_str().is_none() {
+        if registers {
             let endpoint = provider["registration_endpoint"]
                 .as_str()
                 .ok_or_else(invalid)?;
             let validated = check_oauth_endpoint(&upstream_url, endpoint, self.resolver.as_ref())
                 .await
                 .map_err(|_| invalid())?;
-            let registration=pinned_client(&validated).map_err(|_|invalid())?.post(validated.url).json(&serde_json::json!({"redirect_uris":[redirect_uri],"token_endpoint_auth_method":"none"})).send().await.and_then(|r|r.error_for_status()).map_err(|_|invalid())?.json::<Value>().await.map_err(|_|invalid())?;
+            let reply = pinned_client(&validated)
+                .map_err(|_| invalid())?
+                .post(validated.url)
+                .json(&serde_json::json!({"redirect_uris":[redirect_uri],"token_endpoint_auth_method":"none"}))
+                .send()
+                .await
+                .map_err(|_| invalid())?;
+            // The provider answered and took no client for this address; another address may still work.
+            if reply.status().is_client_error() {
+                return Err(RelayError::bad_request(
+                    "registration_refused",
+                    if redirect_mode == RedirectMode::Server {
+                        "The provider refused this core's sign-in address. Sign in again to use another address."
+                    } else {
+                        "The provider refused this sign-in address. Check the OAuth server settings."
+                    },
+                ));
+            }
+            let registration = reply
+                .error_for_status()
+                .map_err(|_| invalid())?
+                .json::<Value>()
+                .await
+                .map_err(|_| invalid())?;
             provider["client_id"] = registration["client_id"].clone();
         }
         let client_id = provider["client_id"]
@@ -361,10 +454,10 @@ impl OAuthRelay {
         })?;
 
         let previous = self
-            .store
-            .get_by_key(&key)
-            .map_err(|_| invalid())?
-            .map_or(0, |r| r.generation);
+            .proxy
+            .generation(grant_id, &key)
+            .await
+            .map_err(|_| invalid())?;
         let ttl_secs = DEFAULT_FLOW_TTL_SECS;
         let deadline = Instant::now() + Duration::from_secs(ttl_secs);
         let expires_at = now_epoch_secs().saturating_add(i64::try_from(ttl_secs).unwrap_or(600));
@@ -379,6 +472,7 @@ impl OAuthRelay {
             state: state.clone(),
             upstream_url,
             token_endpoint,
+            revocation_endpoint,
             redirect_uri: redirect_uri.clone(),
             client_id: Some(client_id),
             client_secret,
@@ -389,6 +483,7 @@ impl OAuthRelay {
             status: FlowStatus::Pending,
             generation: None,
             error: None,
+            error_code: None,
             consumed: false,
         };
         let mut flows = self.flows.lock().expect("flows lock");
@@ -437,6 +532,7 @@ impl OAuthRelay {
             expires_at: flow.expires_at,
             generation: flow.generation,
             error: flow.error.clone(),
+            error_code: flow.error_code,
         })
     }
 
@@ -474,6 +570,29 @@ impl OAuthRelay {
         })
     }
 
+    /// Completes the flow whose state the provider sent back with the owner's browser. [`Self::complete`] makes every
+    /// other check.
+    pub async fn complete_by_state(
+        &self,
+        owner_identity: &str,
+        query: &str,
+    ) -> Result<CompleteFlowResponse, RelayError> {
+        let state = url::form_urlencoded::parse(query.as_bytes())
+            .find_map(|(name, value)| (name == "state").then_some(value))
+            .unwrap_or_default();
+        let flow_id = self
+            .flows
+            .lock()
+            .expect("flows lock")
+            .values()
+            .find(|flow| bool::from(state.as_bytes().ct_eq(flow.state.as_bytes())))
+            .map(|flow| flow.flow_id)
+            .ok_or_else(|| RelayError::not_found("unknown_flow", "OAuth flow not found"))?;
+        let query = query.to_owned();
+        self.complete(owner_identity, flow_id, CompleteFlowRequest { query })
+            .await
+    }
+
     /// Completes a pending flow using ONLY the callback query params forwarded by the owner client.
     pub async fn complete(
         &self,
@@ -483,7 +602,9 @@ impl OAuthRelay {
     ) -> Result<CompleteFlowResponse, RelayError> {
         let raw_query = req.query.trim();
         let query_str = raw_query.strip_prefix('?').unwrap_or(raw_query);
-        if query_str.contains("://") || query_str.starts_with('/') {
+        // Only the first name: a provider may send a URL as a value, such as `iss`, without encoding it.
+        let first = query_str.split('=').next().unwrap_or_default();
+        if first.contains("://") || first.starts_with('/') {
             return Err(RelayError::bad_request(
                 "invalid_callback_query",
                 "complete accepts only query parameters, never a URL, host, or path",
@@ -556,6 +677,7 @@ impl OAuthRelay {
                 flow.status = FlowStatus::Failed;
                 flow.consumed = true;
                 flow.error = Some(masked.clone());
+                flow.error_code = Some(FlowError::Declined);
                 return Err(RelayError::bad_request("oauth_error", masked));
             }
 
@@ -573,6 +695,7 @@ impl OAuthRelay {
                 key: flow.key.clone(),
                 upstream_url: flow.upstream_url.clone(),
                 token_endpoint: flow.token_endpoint.clone(),
+                revocation_endpoint: flow.revocation_endpoint.clone(),
                 redirect_uri: flow.redirect_uri.clone(),
                 client_id: flow.client_id.clone(),
                 client_secret: flow.client_secret.take(),
@@ -585,7 +708,7 @@ impl OAuthRelay {
             c["url"] == exchange.upstream_url
                 && c["account"].as_str().unwrap_or("default") == exchange.key.account
         }) {
-            self.mark_failed(flow_id, "Connection changed.");
+            self.mark_failed(flow_id, FlowError::ConnectionChanged, "Connection changed.");
             return Err(RelayError::conflict(
                 "account_conflict",
                 "Connection changed.",
@@ -593,19 +716,29 @@ impl OAuthRelay {
         }
         masker.register_opt(exchange.client_secret.as_deref());
         masker.register_opt(exchange.code_verifier.as_deref());
-        match self.store.get_by_key(&exchange.key) {
-            Ok(Some(existing))
-                if existing.grant_id == exchange.grant_id
-                    && existing.generation == exchange.previous =>
-            {
-                masker.register(&existing.tokens.access_token);
-                masker.register_opt(existing.tokens.refresh_token.as_deref());
+        let (_turn, existing, replaced) = match self
+            .proxy
+            .begin_sign_in(exchange.grant_id, &exchange.key, exchange.previous)
+            .await
+        {
+            Ok(begun) => begun,
+            // Only the kind: a parse error may quote the file.
+            Err(Unpublished::NotSaved(error)) => {
+                let msg = self.record_diagnostic(
+                    &masker,
+                    &format!("stored OAuth grant cannot be read: {}", error.kind()),
+                );
+                self.mark_failed(flow_id, FlowError::NotSaved, &msg);
+                return Err(RelayError::bad_gateway("grant_store_error", msg));
             }
-            Ok(None) if exchange.previous == 0 => {}
-            _ => {
-                self.mark_failed(flow_id, "Account changed.");
+            Err(Unpublished::SignedOut { .. } | Unpublished::Disconnected) => {
+                self.mark_failed(flow_id, FlowError::AccountChanged, "Account changed.");
                 return Err(RelayError::conflict("account_conflict", "Account changed."));
             }
+        };
+        if let Some(existing) = &existing {
+            masker.register(&existing.tokens.access_token);
+            masker.register_opt(existing.tokens.refresh_token.as_deref());
         }
         let validated = check_oauth_endpoint(
             &exchange.upstream_url,
@@ -618,13 +751,13 @@ impl OAuthRelay {
                 &masker,
                 &format!("token exchange blocked by SSRF policy: {e}"),
             );
-            self.mark_failed(flow_id, &msg);
+            self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
             RelayError::bad_request("ssrf_blocked", msg)
         })?;
 
         let client = pinned_client(&validated).map_err(|e| {
             let msg = self.record_diagnostic(&masker, &format!("token exchange client error: {e}"));
-            self.mark_failed(flow_id, &msg);
+            self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
             RelayError::bad_gateway("token_exchange_failed", msg)
         })?;
 
@@ -651,7 +784,7 @@ impl OAuthRelay {
             .map_err(|e| {
                 let msg =
                     self.record_diagnostic(&masker, &format!("token exchange request failed: {e}"));
-                self.mark_failed(flow_id, &msg);
+                self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
                 RelayError::bad_gateway("token_exchange_failed", msg)
             })?;
 
@@ -666,13 +799,13 @@ impl OAuthRelay {
 
         if !status.is_success() {
             let msg = self.record_diagnostic(&masker, &format!("token exchange returned {status}"));
-            self.mark_failed(flow_id, &msg);
+            self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
             return Err(RelayError::bad_gateway("token_exchange_failed", msg));
         }
 
         let val = parsed.ok_or_else(|| {
             let msg = self.record_diagnostic(&masker, "token exchange returned invalid JSON");
-            self.mark_failed(flow_id, &msg);
+            self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
             RelayError::bad_gateway("token_exchange_failed", msg)
         })?;
 
@@ -682,7 +815,7 @@ impl OAuthRelay {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
                 let msg = self.record_diagnostic(&masker, "token exchange missing access_token");
-                self.mark_failed(flow_id, &msg);
+                self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
                 RelayError::bad_gateway("token_exchange_failed", msg)
             })?
             .to_owned();
@@ -699,14 +832,16 @@ impl OAuthRelay {
         masker.register(&access_token);
         masker.register_opt(refresh_token.as_deref());
 
-        let next_gen = exchange.previous + 1;
+        let next_gen = replaced + 1;
         let record = GrantRecord {
             grant_id: exchange.grant_id,
             key: exchange.key,
             upstream_url: exchange.upstream_url,
             token_endpoint: Some(exchange.token_endpoint),
+            revocation_endpoint: exchange.revocation_endpoint,
             client_id: exchange.client_id,
             client_secret: exchange.client_secret,
+            sign_in: Some(flow_id),
             generation: next_gen,
             tokens: TokenPair {
                 access_token,
@@ -714,12 +849,34 @@ impl OAuthRelay {
                 expires_at,
             },
             active: true,
+            ended: None,
         };
 
-        if let Err(err) = self.proxy.publish(record, exchange.previous).await {
+        if let Err(why) = self.proxy.publish(record, replaced).await {
+            let left =
+                "The provider can still keep your consent: end it on the provider's own page.";
+            let (code, why) = match why {
+                Unpublished::SignedOut { held: true } => (
+                    FlowError::AccountChanged,
+                    "sign-in changed. The new access can be revoked with the ended sign-in."
+                        .to_owned(),
+                ),
+                Unpublished::SignedOut { held: false } => (
+                    FlowError::AccountChanged,
+                    format!("sign-in changed. {left}"),
+                ),
+                Unpublished::Disconnected => (
+                    FlowError::ConnectionChanged,
+                    format!("connection changed. {left}"),
+                ),
+                // Only the kind: a parse error may quote the file.
+                Unpublished::NotSaved(error) => {
+                    (FlowError::NotSaved, format!("{}. {left}", error.kind()))
+                }
+            };
             let msg =
-                self.record_diagnostic(&masker, &format!("failed to commit OAuth grant: {err}"));
-            self.mark_failed(flow_id, &msg);
+                self.record_diagnostic(&masker, &format!("failed to commit OAuth grant: {why}"));
+            self.mark_failed(flow_id, code, &msg);
             return Err(RelayError::bad_gateway("grant_commit_failed", msg));
         }
 
@@ -739,11 +896,12 @@ impl OAuthRelay {
         })
     }
 
-    fn mark_failed(&self, flow_id: Uuid, message: &str) {
+    fn mark_failed(&self, flow_id: Uuid, code: FlowError, message: &str) {
         let mut guard = self.flows.lock().expect("flows lock");
         if let Some(flow) = guard.get_mut(&flow_id) {
             flow.status = FlowStatus::Failed;
             flow.error = Some(message.to_owned());
+            flow.error_code = Some(code);
         }
     }
 
@@ -761,11 +919,27 @@ struct ExchangeParams {
     key: GrantKey,
     upstream_url: String,
     token_endpoint: String,
+    revocation_endpoint: Option<String>,
     redirect_uri: String,
     client_id: Option<String>,
     client_secret: Option<String>,
     code_verifier: Option<String>,
     code: String,
+}
+
+/// The revocation endpoint a provider offers, for a connection made in chat and one in `mcp.json`. Whatever the core may
+/// not ask counts as not offered, because a sign-in works without it.
+pub(super) async fn offered_revocation(
+    upstream_url: &str,
+    offered: &Value,
+    resolver: &dyn DnsResolver,
+) -> Option<String> {
+    let text = offered.as_str()?;
+    endpoint(text).ok()?;
+    check_oauth_endpoint(upstream_url, text, resolver)
+        .await
+        .ok()?;
+    Some(text.to_owned())
 }
 
 fn random_state() -> String {

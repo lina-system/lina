@@ -8,6 +8,7 @@ use lina_core::goals::{
     TodoId,
 };
 use lina_core::nodes::{self, MachineId, Os};
+use lina_core::permissions::floor::RUN_WRITE;
 use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
@@ -75,7 +76,7 @@ impl Rec {
                 held: false, opened_by: OpenedBy::Agent,
             };
             let todo = goals::todo_open(tx, &self.agent, new).await?.unwrap();
-            goals::todo_approval(tx, todo, &json!({"target": format!("Write {target}")})).await?;
+            goals::todo_approval(tx, todo, RUN_WRITE, &json!({"target": format!("Write {target}")})).await?;
             write_grant::ask(tx, &self.agent, todo.0, task.0, &write).await?;
             Ok(Ok(todo))
         } }
@@ -178,13 +179,102 @@ async fn only_an_owner_device_answers_a_write_card() {
 }
 
 #[tokio::test]
-async fn only_an_owner_device_takes_an_approval_back() {
+async fn only_an_owner_device_reopens_an_answered_write_card() {
     let r = Rec::new("write_grant_reopen_device").await;
+    r.node("web").await;
+    let magpie = Magpie::start(Vec::new());
+    let (core, _folder) = start_gated(&r.db, &magpie, "write-grant-reopen-device");
+    let owner = Some(OWNER_ADDRESS);
+    for (option, allowed) in [("approve", true), ("reject", false)] {
+        let task = r.task(option).await;
+        let card = r.card(task, "web", TARGET).await.unwrap();
+        let path = format!("/goals/items/{}", card.0);
+        let (answer, reopen) = (format!("{path}/answer"), format!("{path}/reopen"));
+        let body = json!({"option": option});
+        let (status, said) = api_json(&core, Method::POST, &answer, owner, Some(&body)).await;
+        assert_eq!(status, 200, "{said}");
+        let stands = async || {
+            let granted: bool = q1! { &r.s, "SELECT granted_at IS NOT NULL FROM permissions.write_grants WHERE todo_id = $1", card.0 };
+            (r.state(card).await, granted)
+        };
+        assert_eq!(stands().await, ("done".to_owned(), allowed), "{option}");
+        for (from, reason) in [
+            (Some(OTHER_ADDRESS), "not_owner_device"),
+            (None, "device_unknown"),
+        ] {
+            let (_, item) = api_json(&core, Method::GET, &path, from, None).await;
+            let no = json!({"allowed": false, "reason": reason});
+            assert_eq!(item["todo"]["reopen"], no, "{option}, {from:?}");
+            let (status, said) = api_json(&core, Method::POST, &reopen, from, None).await;
+            assert_eq!(
+                (status, &said["error"]["code"], stands().await),
+                (
+                    403,
+                    &json!("not_owner_device"),
+                    ("done".to_owned(), allowed)
+                ),
+                "{option}, reopened from {from:?}: {said}"
+            );
+        }
+        let (status, said) = api_json(&core, Method::POST, &reopen, owner, None).await;
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(stands().await, ("open".to_owned(), false), "{option}");
+    }
+}
+
+#[tokio::test]
+async fn a_write_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
+    let r = Rec::new("write_grant_accepts").await;
+    let task = r.task("publish").await;
+    r.node("web").await;
+    let card = r.card(task, "web", TARGET).await.unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let (core, _folder) = start_gated(&r.db, &magpie, "write-grant-accepts");
+    let path = format!("/goals/items/{}", card.0);
+    let answer = format!("{path}/answer");
+    for (from, reason) in [
+        (None, "device_unknown"),
+        (Some(OTHER_ADDRESS), "not_owner_device"),
+    ] {
+        let (_, item) = api_json(&core, Method::GET, &path, from, None).await;
+        let none = json!({"options": [], "reason": reason});
+        assert_eq!(item["todo"]["accepts"], none, "{from:?}");
+        for option in ["approve", "reject"] {
+            let body = json!({"option": option});
+            let (status, said) = api_json(&core, Method::POST, &answer, from, Some(&body)).await;
+            assert_eq!(
+                (status, &said["error"]["code"]),
+                (403, &json!("not_owner_device")),
+                "{from:?}"
+            );
+        }
+    }
+
+    let owner = Some(OWNER_ADDRESS);
+    let (_, item) = api_json(&core, Method::GET, &path, owner, None).await;
+    let every = json!({"options": ["approve", "reject"], "reason": null});
+    assert_eq!(item["todo"]["accepts"], every);
+    // The answer names the request that the device read.
+    let target = &item["todo"]["approval"]["target"];
+    let other = json!({"option": "approve", "target": "Write /srv/other"});
+    let (status, said) = api_json(&core, Method::POST, &answer, owner, Some(&other)).await;
+    assert_eq!(
+        (status, &said["error"]["code"]),
+        (409, &json!("approval_mismatch"))
+    );
+    let body = json!({"option": "approve", "target": target});
+    let (status, said) = api_json(&core, Method::POST, &answer, owner, Some(&body)).await;
+    assert_eq!(status, 200, "{said}");
+}
+
+#[tokio::test]
+async fn only_an_owner_device_takes_an_approval_back() {
+    let r = Rec::new("write_grant_taken_back").await;
     let (task, node) = (r.task("publish").await, r.node("web").await);
     let card = r.card(task, "web", TARGET).await.unwrap();
     r.answer(card, "approve").await;
     let magpie = Magpie::start(Vec::new());
-    let (core, _) = start_gated(&r.db, &magpie, "write-grant-reopen-device");
+    let (core, _) = start_gated(&r.db, &magpie, "write-grant-taken-back");
     let path = format!("/goals/items/{}/reopen", card.0);
     for from in [None, Some(OTHER_ADDRESS)] {
         let (status, said) = api_json(&core, Method::POST, &path, from, None).await;
@@ -206,11 +296,23 @@ async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_i
     let (task, node) = (r.task("publish").await, r.node("web").await);
     let rejected = r.card(task, "web", TARGET).await.unwrap();
     r.answer(rejected, "reject").await;
+    let magpie = Magpie::start(Vec::new());
+    let (core, _folder) = start_gated(&r.db, &magpie, "write-grant-reopen-held");
+    let path = format!("/goals/items/{}", rejected.0);
+    let reads = async || {
+        let (_, item) = api_json(&core, Method::GET, &path, Some(OWNER_ADDRESS), None).await;
+        item["todo"]["reopen"].clone()
+    };
+    let may = json!({"allowed": true, "reason": null});
+    assert_eq!(reads().await, may, "nothing else is pending yet");
     let other = r.card(task, "web", "/srv/site/other.html").await.unwrap();
 
+    let held = json!({"allowed": false, "reason": "not_reopenable"});
+    assert_eq!(reads().await, held);
     assert_eq!(r.reopen(rejected).await, Reopened::Refused);
     assert_eq!(r.state(rejected).await, "done");
     r.answer(other, "approve").await;
+    assert_eq!(reads().await, held, "granted and not taken is pending too");
     assert_eq!(
         r.next_run(task, node).await.1.as_deref(),
         Some("/srv/site/other.html"),
@@ -218,9 +320,15 @@ async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_i
     );
 
     // Once that write is taken, nothing else is pending, and the rejected card reopens and can be approved.
+    assert_eq!(reads().await, may);
     assert_eq!(r.reopen(rejected).await, Reopened::Open);
     r.answer(rejected, "approve").await;
     assert_eq!(r.next_run(task, node).await.1.as_deref(), Some(TARGET));
+
+    // A card whose own write is taken asks for none again, so another pending write does not hold it.
+    r.card(task, "web", "/srv/site/third.html").await.unwrap();
+    assert_eq!(reads().await, may);
+    assert_eq!(r.reopen(rejected).await, Reopened::Open);
 }
 
 #[tokio::test]

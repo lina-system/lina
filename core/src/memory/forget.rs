@@ -2,15 +2,29 @@
 //! The core supplies the current turn's ordering message and checks action, target, scope, and person authority
 //! before any deletion occurs.
 
+pub mod withdrawn;
+
 use std::collections::BTreeSet;
 
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::events;
 use crate::forge::Git;
-use crate::memory::pages;
+use crate::memory::{impact, pages};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
+
+mod korean;
+
+/// Every forget holds this from before its first row lock until it commits. A transaction that may wake a goal takes it
+/// before `events::LOCK`: a wake marks the messages it quotes, and a forget holds this lock and such a message when it asks
+/// for `events::LOCK`.
+pub(crate) const LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
+
+const LOCK_SHARED: &str =
+    "SELECT pg_advisory_xact_lock_shared(hashtextextended('talk.forget_quoted_results', 0))";
 
 const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
@@ -20,6 +34,8 @@ const CANDIDATE_LINES: &str = "SELECT l.line_id, l.text
     FROM memory.lines AS l
     WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')";
 
+const PAGE_NAMED: &str = "SELECT EXISTS (SELECT FROM memory.pages WHERE slug = $1)
+    OR EXISTS (SELECT FROM memory.forgotten WHERE kind LIKE 'page%' AND target_key = $1)";
 const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
 const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_span($1, $2, $3)";
@@ -295,10 +311,19 @@ impl From<tokio_postgres::Error> for ForgetError {
     }
 }
 
+#[derive(Default)]
 struct RepoWork {
     purged_pages: Vec<(i64, Option<String>, bool)>,
     in_file_lines: Vec<(String, String)>,
     sync_refinements: bool,
+}
+
+/// Keeps forgets out until `tx` ends, for a writer that puts the text of a summary or message in a goal digest or note, or
+/// receipts it, before it holds `events::LOCK`, or that locks lines, summaries and messages in another order. Call it
+/// before locking any row.
+pub(crate) async fn hold_off(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(LOCK_SHARED, &[]).await?;
+    Ok(())
 }
 
 /// Snapshot of visible forget-ledger writes and shared invalidations so in-flight search/open results revalidate before delivery.
@@ -386,11 +411,7 @@ async fn run_tx(
     refs: &[TargetRef],
     scope: Scope,
 ) -> Result<Outcome, ForgetError> {
-    let mut repo_work = RepoWork {
-        purged_pages: Vec::new(),
-        in_file_lines: Vec::new(),
-        sync_refinements: false,
-    };
+    let mut repo_work = RepoWork::default();
     let order = load_order(tx, turn).await?;
     validate_order(&order, refs, scope)?;
 
@@ -408,22 +429,23 @@ async fn run_tx(
 
     // Serialize mutations before any target row or page lock so concurrent batch
     // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-        &[],
-    )
-    .await?;
-
-    // A line or page target locks its page. The promotion holds its messages when it asks for a page, so take every
-    // message first.
-    let messages: Vec<&str> = refs
+    tx.execute(LOCK, &[]).await?;
+    // A saved edit takes its message and then the events lock, so every message comes first. The events lock keeps out a wake
+    // that would store a summary this forget is about to withdraw. A binding takes the events lock and then the graph. The
+    // opening of a proposal's card takes the events lock before the proposal's row. An appraisal locks the messages it read
+    // and then the agent's bond, which the first forgotten message locks too (lina#179).
+    let uids: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {
             TargetRef::Message(uid) => Some(uid.as_str()),
             _ => None,
         })
         .collect();
-    records::lock_to_forget(tx, &messages).await?;
+    if let Some(uid) = records::lock_to_forget(tx, &uids).await? {
+        return Err(not_permitted(&TargetRef::Message(uid)));
+    }
+    tx.execute(events::LOCK, &[]).await?;
+    tx.execute(impact::LOCK_GRAPH, &[]).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
@@ -434,29 +456,18 @@ async fn run_tx(
         TargetRef::Message(_) | TargetRef::Page(_) | TargetRef::Channel(_) => 3,
     });
     let mut removed = vec![false; refs.len()];
-    let include_history = scope == Scope::PageAndHistory;
-    let message = &order.message_id;
-    let person = &order.person_ref;
     for (index, target) in plan {
-        let row = match target {
-            TargetRef::Line(id) => {
-                tx.query_one(FORGET_LINE, &[id, message, person, &expected_line])
-                    .await?
-            }
-            TargetRef::Message(uid) => records::forget(tx, uid, (*message, person)).await?,
-            TargetRef::Source(id) => tx.query_one(FORGET_SOURCE, &[id, message, person]).await?,
-            TargetRef::Span(id) => tx.query_one(FORGET_SPAN, &[id, message, person]).await?,
-            TargetRef::Page(slug) => {
-                tx.query_one(FORGET_PAGE, &[slug, &include_history, message, person])
-                    .await?
-            }
-            TargetRef::Rule(id) => tx.query_one(FORGET_RULE, &[id, message, person]).await?,
-            TargetRef::Style(id) => tx.query_one(FORGET_STYLE, &[id, message, person]).await?,
-            TargetRef::Channel(id) => tx.query_one(FORGET_CHAN, &[id, message, person]).await?,
+        let by = OrderedBy {
+            message: Some(order.message_id),
+            person: &order.person_ref,
+            expected_line: expected_line.as_deref(),
         };
-        match row.get::<_, &str>(0) {
+        match erase(tx, target, scope, &by, &mut repo_work)
+            .await?
+            .as_str()
+        {
             "forgotten" => removed[index] = true,
-            "already_forgotten" => continue,
+            "already_forgotten" => {}
             "is_order" => {
                 return Err(ForgetError::refuse(
                     "cannot forget the message that requested deletion",
@@ -464,40 +475,8 @@ async fn run_tx(
                 ));
             }
             _ => {
-                return Err(ForgetError::refuse(
-                    format!(
-                        "Cannot forget {}. Check the reference and your permissions.",
-                        target.display()
-                    ),
-                    true,
-                ));
+                return Err(not_permitted(target));
             }
-        }
-        match target {
-            TargetRef::Line(_) => {
-                let page_path: Option<String> = row.get("page_path");
-                let line_text: Option<String> = row.get("line_text");
-                if row.get::<_, bool>("in_file")
-                    && let (Some(path), Some(text)) = (page_path, line_text)
-                {
-                    repo_work
-                        .in_file_lines
-                        .push((path, pages::line_digest(&text)));
-                }
-                repo_work.sync_refinements = true;
-            }
-            TargetRef::Page(_) => repo_work.purged_pages.push((
-                row.get("page_id"),
-                row.get("page_path"),
-                include_history,
-            )),
-            TargetRef::Message(_)
-            | TargetRef::Source(_)
-            | TargetRef::Span(_)
-            | TargetRef::Channel(_) => {
-                repo_work.sync_refinements |= !row.get::<_, Vec<i64>>("affected_pages").is_empty();
-            }
-            TargetRef::Rule(_) | TargetRef::Style(_) => {}
         }
     }
     let mut forgotten = Vec::new();
@@ -510,6 +489,79 @@ async fn run_tx(
         }
     }
 
+    enqueue_purges(tx, repo_work).await?;
+
+    Ok(Outcome {
+        forgotten,
+        already_forgotten,
+        reason: "forgotten",
+    })
+}
+
+/// Who ordered an erasure. No message is a restore replaying one the person ordered after the backup was taken.
+struct OrderedBy<'a> {
+    message: Option<i64>,
+    person: &'a str,
+    expected_line: Option<&'a str>,
+}
+
+/// Erases one target and adds what the Brain repository still has to drop to `work`. Answers the store's outcome.
+async fn erase(
+    tx: &Transaction<'_>,
+    target: &TargetRef,
+    scope: Scope,
+    by: &OrderedBy<'_>,
+    work: &mut RepoWork,
+) -> Result<String, StoreError> {
+    let include_history = scope == Scope::PageAndHistory;
+    let (message, person) = (&by.message, &by.person);
+    let row = match target {
+        TargetRef::Line(id) => {
+            tx.query_one(FORGET_LINE, &[id, message, person, &by.expected_line])
+                .await?
+        }
+        TargetRef::Message(uid) => records::forget(tx, uid, (*message, person)).await?,
+        TargetRef::Source(id) => tx.query_one(FORGET_SOURCE, &[id, message, person]).await?,
+        TargetRef::Span(id) => tx.query_one(FORGET_SPAN, &[id, message, person]).await?,
+        TargetRef::Page(slug) => {
+            tx.query_one(FORGET_PAGE, &[slug, &include_history, message, person])
+                .await?
+        }
+        TargetRef::Rule(id) => tx.query_one(FORGET_RULE, &[id, message, person]).await?,
+        TargetRef::Style(id) => tx.query_one(FORGET_STYLE, &[id, message, person]).await?,
+        TargetRef::Channel(id) => tx.query_one(FORGET_CHAN, &[id, message, person]).await?,
+    };
+    let outcome: String = row.get(0);
+    if outcome != "forgotten" {
+        return Ok(outcome);
+    }
+    match target {
+        TargetRef::Line(_) => {
+            let page_path: Option<String> = row.get("page_path");
+            let line_text: Option<String> = row.get("line_text");
+            if row.get::<_, bool>("in_file")
+                && let (Some(path), Some(text)) = (page_path, line_text)
+            {
+                work.in_file_lines.push((path, pages::line_digest(&text)));
+            }
+            work.sync_refinements = true;
+        }
+        TargetRef::Page(_) => {
+            work.purged_pages
+                .push((row.get("page_id"), row.get("page_path"), include_history));
+        }
+        TargetRef::Message(_)
+        | TargetRef::Source(_)
+        | TargetRef::Span(_)
+        | TargetRef::Channel(_) => {
+            work.sync_refinements |= !row.get::<_, Vec<i64>>("affected_pages").is_empty();
+        }
+        TargetRef::Rule(_) | TargetRef::Style(_) => {}
+    }
+    Ok(outcome)
+}
+
+async fn enqueue_purges(tx: &Transaction<'_>, repo_work: RepoWork) -> Result<(), StoreError> {
     for (page_id, page_path, include_history) in repo_work.purged_pages {
         tx.execute(
             ENQUEUE_REPO_PURGE,
@@ -549,12 +601,7 @@ async fn run_tx(
         )
         .await?;
     }
-
-    Ok(Outcome {
-        forgotten,
-        already_forgotten,
-        reason: "forgotten",
-    })
+    Ok(())
 }
 
 async fn load_order(tx: &Transaction<'_>, turn: Uuid) -> Result<Order, ForgetError> {
@@ -596,6 +643,20 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
             false,
         ));
     }
+    let lower = order
+        .content
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase();
+    if korean::object(&lower).is_some()
+        && !explicit_refs(&order.content).is_empty()
+        && !korean::names_only_references(&lower)
+    {
+        return Err(ForgetError::refuse(
+            "Ask which item the person wants to forget.",
+            true,
+        ));
+    }
     if scope == Scope::Item && asks_history(&order.content) {
         return Err(ForgetError::refuse(
             "the requested scope does not match",
@@ -619,6 +680,16 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
     Ok(())
 }
 
+fn not_permitted(target: &TargetRef) -> ForgetError {
+    ForgetError::refuse(
+        format!(
+            "Cannot forget {}. Check the reference and your permissions.",
+            target.display()
+        ),
+        true,
+    )
+}
+
 async fn authorize_target(
     tx: &Transaction<'_>,
     order: &Order,
@@ -635,6 +706,22 @@ async fn authorize_target(
     }
 
     if !explicit.is_empty() {
+        // `page:나는` names the page `나는` when there is or was one, and otherwise `나` with a particle.
+        for whole in order.content.split_whitespace().filter_map(as_written) {
+            if let (TargetRef::Page(name), TargetRef::Page(slug)) = (&whole, target)
+                && name.starts_with(slug.as_str())
+                && !explicit.contains(&whole)
+                && tx.query_one(PAGE_NAMED, &[name]).await?.get(0)
+            {
+                if name == slug {
+                    return Ok(None);
+                }
+                return Err(ForgetError::refuse(
+                    "Ask which item the person wants to forget.",
+                    true,
+                ));
+            }
+        }
         if !explicit.contains(target) {
             return Err(ForgetError::refuse(
                 format!(
@@ -652,6 +739,21 @@ async fn authorize_target(
         .trim()
         .trim_end_matches(['.', '!'])
         .to_ascii_lowercase();
+    if let Some(object) = korean::object(&lower) {
+        return match target {
+            TargetRef::Message(uid)
+                if korean::is_previous_message(object)
+                    && order.prev_msg_count == 1
+                    && order.prev_msg_uid.as_ref() == Some(uid) =>
+            {
+                Ok(None)
+            }
+            _ => Err(ForgetError::refuse(
+                "Ask which item the person wants to forget.",
+                true,
+            )),
+        };
+    }
     let terms = significant_terms(&lower);
     if is_deictic(&lower) {
         if let TargetRef::Message(uid) = target
@@ -705,12 +807,25 @@ async fn authorize_target(
     ))
 }
 
+fn unwrapped(raw: &str) -> &str {
+    raw.trim_start_matches(['(', '[', '{', '"', '\'', '`'])
+        .trim_end_matches([',', '.', ';', '!', '?', ')', ']', '}', '"', '\'', '`'])
+}
+
+fn as_written(raw: &str) -> Option<TargetRef> {
+    TargetRef::parse(unwrapped(raw)).ok()
+}
+
 fn explicit_refs(text: &str) -> BTreeSet<TargetRef> {
+    let in_korean = korean::object(text.trim().trim_end_matches(['.', '!'])).is_some();
     let mut found = BTreeSet::new();
     for raw in text.split_whitespace() {
-        let token = raw
-            .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
-            .trim_end_matches([',', '.', ';', '!', '?', ')', ']', '}', '"', '\'', '`']);
+        let token = unwrapped(raw);
+        let token = if in_korean {
+            korean::designated(token)
+        } else {
+            token
+        };
         if let Ok(parsed) = TargetRef::parse(token) {
             found.insert(parsed);
         }
@@ -733,6 +848,9 @@ fn has_forget_intent(text: &str) -> bool {
         })
     {
         return false;
+    }
+    if korean::object(lower).is_some() {
+        return true;
     }
     let negated = [
         "do not forget",
@@ -800,6 +918,10 @@ fn has_forget_intent(text: &str) -> bool {
 
 fn asks_history(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
+    let lower = lower.trim().trim_end_matches(['.', '!']);
+    if let Some(object) = korean::object(lower) {
+        return korean::asks_history(object);
+    }
     [
         " and its history",
         " and all its history",
@@ -807,7 +929,7 @@ fn asks_history(text: &str) -> bool {
         " and all versions",
     ]
     .iter()
-    .any(|p| lower.trim().trim_end_matches(['.', '!']).ends_with(p))
+    .any(|p| lower.ends_with(p))
 }
 
 fn asks_source(lower: &str) -> bool {
@@ -903,6 +1025,23 @@ mod tests {
         assert!(!has_forget_intent("What did I say about bees?"));
         assert!(!has_forget_intent("Do not forget my dentist appointment."));
         assert!(!has_forget_intent("Keep line:12 in memory."));
+    }
+
+    #[test]
+    fn a_page_name_that_ends_like_a_particle_stays_whole() {
+        for (text, page) in [
+            ("Forget page:김정은", "김정은"),
+            ("page:김정은 지워줘", "김정은"),
+            ("page:김정은을 지워줘", "김정은"),
+            ("`page:notes`를 지워줘", "notes"),
+        ] {
+            assert_eq!(
+                explicit_refs(text),
+                BTreeSet::from([TargetRef::Page(page.into())]),
+                "{text}"
+            );
+            assert!(has_forget_intent(text), "{text}");
+        }
     }
 
     #[test]

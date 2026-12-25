@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::drive::{scoped_or, shared_or};
 use super::session;
 use super::{GoalId, Kind, NewTodo, OpenedBy, TodoId, event, lock};
-use crate::memory::sources;
+use crate::memory::{forget, sources};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Opener, Said, Turn};
 
@@ -391,6 +391,7 @@ async fn enter_one(
     check_id: Uuid,
     today: NaiveDate,
 ) -> Result<Option<Turn>, StoreError> {
+    tx.execute(forget::LOCK, &[]).await?;
     lock(tx).await?;
     let today_s = today.to_string();
     let Some(row) = tx.query_opt(LOCK_DUE, &[&check_id, &today_s]).await? else {

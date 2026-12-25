@@ -6,6 +6,7 @@ use super::{Call, Quote, Room};
 use crate::events;
 use crate::goals::{self, GoalId, NewTodo, OpenedBy, TodoId};
 use crate::permissions::ask::todo::{APPROVE, REJECT};
+use crate::permissions::floor::{self, Code};
 use crate::store::{AgentId, StoreError, Transaction};
 
 pub const DEFAULT_BUDGET: i64 = 50_000_000;
@@ -84,7 +85,7 @@ pub async fn propose(
     if !idle(tx, goal).await? {
         return Ok(None);
     }
-    let (kind, service, value, caps, text) = match proposal {
+    let (kind, service, value, caps, text, code) = match proposal {
         Proposal::Goal { budget, estimate } if budget > 0 && estimate >= 0 => {
             if tx.query_opt("SELECT FROM goals.spend_cards WHERE goal_id = $1 AND kind = 'budget' AND approved", &[&goal.0]).await?.is_some() { return Ok(None); }
             (
@@ -97,6 +98,7 @@ pub async fn propose(
                     amount(budget),
                     amount(estimate)
                 ),
+                floor::SPEND_BUDGET,
             )
         }
         Proposal::Standing {
@@ -111,6 +113,7 @@ pub async fn propose(
                 "Allow {} per month for metered calls to {service}.",
                 amount(monthly)
             ),
+            floor::SPEND_STANDING,
         ),
         Proposal::Caps(c) if c.day >= 0 && c.month >= 0 && c.margin_percent >= 0 => (
             "caps",
@@ -123,10 +126,11 @@ pub async fn propose(
                 amount(c.month),
                 c.margin_percent
             ),
+            floor::SPEND_LIMITS,
         ),
         _ => return Ok(None),
     };
-    let todo = open(tx, goal, &text, Card::Request, None).await?;
+    let todo = open(tx, goal, &text, Card::Request, code, None).await?;
     tx.execute("INSERT INTO goals.spend_cards (todo_id, goal_id, kind, service, amount, day_cap, month_cap, margin) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
         &[&todo.0, &goal.0, &kind, &service, &value, &caps.map(|c|c.day), &caps.map(|c|c.month), &caps.map(|c|c.margin_percent)]).await?;
     Ok(Some(todo))
@@ -143,6 +147,7 @@ async fn open(
     goal: GoalId,
     text: &str,
     card: Card,
+    code: Code,
     revise: Option<TodoId>,
 ) -> Result<TodoId, StoreError> {
     let mut options = vec![REJECT.to_owned()];
@@ -197,7 +202,7 @@ async fn open(
         .await?
         .expect("the goal has no pending spending card under the event lock")
     };
-    goals::todo_approval(tx, todo, &json!({"target":text})).await?;
+    goals::todo_approval(tx, todo, code, &json!({"target":text})).await?;
     Ok(todo)
 }
 
@@ -236,7 +241,7 @@ pub(super) async fn ask(
     } else {
         Card::Unpriced
     };
-    let todo = open(tx, call.goal, &text, card, revise).await?;
+    let todo = open(tx, call.goal, &text, card, floor::SPEND_CALL, revise).await?;
     tx.execute("INSERT INTO goals.spend_cards (todo_id,goal_id,kind,call_id,request,amount) VALUES ($1,$2,$3,$4,$5,$6)
         ON CONFLICT (todo_id) DO UPDATE SET kind = excluded.kind, request = excluded.request, amount = excluded.amount",
         &[&todo.0, &call.goal.0, &kind, &call.id, &call.digest(quote), &raise]).await?;
@@ -251,7 +256,7 @@ pub(super) async fn review(
 ) -> Result<TodoId, StoreError> {
     goals::goal_stop(tx, goal, text).await?;
     let prior = tx.query_opt("SELECT todo_id FROM goals.spend_cards WHERE goal_id=$1 AND kind='review' AND approved IS NULL", &[&goal.0]).await?.map(|r| TodoId(r.get(0)));
-    let todo = open(tx, goal, text, Card::Review, prior).await?;
+    let todo = open(tx, goal, text, Card::Review, floor::SPEND_REVIEW, prior).await?;
     if prior.is_some() {
         return Ok(todo);
     }
@@ -261,16 +266,6 @@ pub(super) async fn review(
     )
     .await?;
     Ok(todo)
-}
-
-pub(crate) async fn is_card(tx: &Transaction<'_>, todo: TodoId) -> Result<bool, StoreError> {
-    Ok(tx
-        .query_opt(
-            "SELECT FROM goals.spend_cards WHERE todo_id = $1",
-            &[&todo.0],
-        )
-        .await?
-        .is_some())
 }
 
 pub(crate) async fn answered(tx: &Transaction<'_>, todo: TodoId) -> Result<(), StoreError> {

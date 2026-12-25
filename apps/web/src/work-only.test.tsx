@@ -83,7 +83,7 @@ describe("work-only mode", () => {
     vHome.unmount();
 
     const snapStore = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), {
-      stored: { load: () => ({ app: "test", cursor: "s.1", owner: "o", routes: { items: { data: { items: [] } }, agents: { data: { agents: [] } }, settings: { data: {} } } }), save() {}, clear() {} },
+      stored: { load: () => ({ app: "test", cursor: "s.1", owner: "o", routes: { items: { data: { items: [] } }, agents: { data: { agents: [] } }, settings: { data: {} } } }), save() {}, loadTalks: () => ({}), saveTalks() {}, mark: () => null, clear() {} },
       afterPaint: async () => {},
     });
     expect([Boolean(snapStore.get("items")), Boolean(snapStore.get("agents")), snapStore.get("settings")]).toEqual([true, true, undefined]);
@@ -147,6 +147,36 @@ test("a typed answer still waiting for its undo never goes out once someone else
   expect(answer).not.toHaveBeenCalled();
   expect(restart).toHaveBeenCalledTimes(1);
   expect(view.container.textContent).not.toContain("비밀 답");
+});
+
+test("the answer form refuses what the core does not take from this device and says why (lina#1770)", async () => {
+  for (const [device, refused] of [["other", true], ["owner", false]] as const) {
+    const core = new SyntheticSource({ now: nowSeconds(), layout: true, device }), answer = vi.spyOn(core, "answer");
+    window.history.replaceState(null, "", "/app/#/items/l-waiting");
+    const view = render(<App store={new Store(signedIn(core))} restart={vi.fn()} />), form = within(await view.findByTestId("decision-answer"));
+    const approve = form.getByRole("button", { name: W.approvalApprove });
+    expect(approve.getAttribute("aria-disabled")).toBe(refused ? "true" : null);
+    expect(form.queryByTestId("refused-why")?.textContent).toBe(refused ? W.answerRefused.not_owner_device : undefined);
+    fireEvent.click(approve);
+    // Closing the page sends at once whatever still waits for its undo.
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); await settle(); });
+    expect(answer).toHaveBeenCalledTimes(refused ? 0 : 1);
+    cleanup();
+  }
+});
+
+test("a refused text field stays in the tab order and names its reason (lina#1770)", async () => {
+  const core = new SyntheticSource({ now: nowSeconds(), layout: true }), answer = vi.spyOn(core, "answer"), row = core.scene.rows.find((each) => each.id === "l-waiting")!;
+  if (row.kind !== "todo") throw Error("missing approval");
+  row.todo.options = [];
+  window.history.replaceState(null, "", "/app/#/items/l-waiting");
+  const view = render(<App store={new Store(signedIn(core))} restart={vi.fn()} />), field = within(await view.findByTestId("decision-answer")).getByRole("textbox") as HTMLInputElement;
+  expect([field.disabled, field.readOnly, field.getAttribute("aria-disabled")]).toEqual([false, true, "true"]);
+  expect(document.getElementById(field.getAttribute("aria-describedby")!)!.textContent).toBe(W.answerRefused.no_answer);
+  typeText(field, "네");
+  fireEvent.submit(field.closest("form")!);
+  await act(async () => { window.dispatchEvent(new Event("pagehide")); await settle(); });
+  expect(answer).not.toHaveBeenCalled();
 });
 
 test("the work-only build names the side to update too (lina#2047)", async () => {

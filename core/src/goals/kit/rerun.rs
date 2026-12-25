@@ -157,7 +157,7 @@ impl Check {
         };
         if !entry.is_file() {
             return Verdict::Broken(format!(
-                "the check did not start: staged check {} is missing",
+                "the check did not start on the core: staged check {} is missing",
                 entry.display()
             ));
         }
@@ -212,6 +212,20 @@ impl Check {
     }
 }
 
+/// The `reasons` a failed check gives, in its own words.
+pub(super) fn reasons(out: &Value) -> Vec<String> {
+    out["reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|reason| {
+            reason
+                .as_str()
+                .map_or_else(|| reason.to_string(), str::to_owned)
+        })
+        .collect()
+}
+
 fn has_executable(name: &str, path: Option<&OsStr>) -> bool {
     let Some(path) = path else {
         return false;
@@ -223,25 +237,25 @@ fn has_executable(name: &str, path: Option<&OsStr>) -> bool {
     })
 }
 
+/// Names the core: the verdict puts this after the work node's own reason, which it is not caused by.
 fn spawn_failure(cwd: &Path, path: Option<&OsStr>, error: &io::Error) -> String {
     if error.kind() == io::ErrorKind::NotFound {
         if !cwd.is_dir() {
             return format!(
-                "the check did not start: working directory {} is missing: {error}",
+                "the check did not start on the core: working directory {} is missing",
                 cwd.display()
             );
         }
         if !has_executable("node", path) {
             return if path.is_none_or(OsStr::is_empty) {
-                format!(
-                    "the check did not start: node was not found because PATH is not set: {error}"
-                )
+                "the check did not start on the core: node was not found because PATH is not set"
             } else {
-                format!("the check did not start: node was not found on PATH: {error}")
-            };
+                "the check did not start on the core: node was not found on PATH"
+            }
+            .to_owned();
         }
     }
-    format!("the check did not start: {error}")
+    format!("the check did not start on the core: {error}")
 }
 
 /// Runs a kit's `rerun` proof script in an isolated private staging folder with `env_clear()` and `PATH` only.
@@ -277,7 +291,7 @@ pub(crate) async fn run_script(
     let entry = staged.0.join("skill").join(script_path);
     if !entry.is_file() {
         return Verdict::Broken(format!(
-            "the check did not start: staged check {} is missing",
+            "the check did not start on the core: staged check {} is missing",
             entry.display()
         ));
     }
@@ -486,6 +500,15 @@ mod tests {
             "{no_cwd:?}"
         );
         drop(staged);
+    }
+
+    /// The verdict joins this reason to the node's own (lina#2153), so it must say whose failure it is.
+    #[test]
+    fn a_core_without_node_is_named_instead_of_a_bare_missing_file() {
+        let missing = io::Error::from_raw_os_error(libc::ENOENT);
+        let why = spawn_failure(&std::env::temp_dir(), Some(OsStr::new("/absent")), &missing);
+        assert!(why.contains("on the core"), "{why}");
+        assert!(!why.contains("No such file or directory"), "{why}");
     }
 
     #[tokio::test]

@@ -2,8 +2,14 @@
 //! the copy of a repository's branches to an outside host (lina#649).
 
 use lina_mock_magpie as magpie;
+#[path = "forge_pulls/candidate.rs"]
+mod candidate;
 #[path = "forge_pulls/checks.rs"]
 mod checks;
+#[path = "forge_pulls/outside.rs"]
+mod outside;
+#[path = "support/releases.rs"]
+mod releases;
 #[allow(dead_code)]
 mod server;
 mod support;
@@ -14,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use lina_core::forge::ci as forge_ci;
 use lina_core::forge::sync::OutsideSync;
 use lina_core::forge::{Git, pulls};
 use lina_core::goals::{
@@ -1305,7 +1312,7 @@ async fn a_task_keeps_one_issue_number_through_a_race_a_second_branch_a_restart_
     );
     let base = core.agents.strip_suffix("/agents").unwrap().to_owned();
     let post = async |from: &str, body: Value| {
-        let sent = reqwest::Client::new()
+        let sent = lina_core::http_client::new()
             .post(format!("{base}/goals/items/{}/forge-issue", task.0))
             .header("x-lina-token", TOKEN)
             .header("x-forwarded-for", from)
@@ -1570,7 +1577,7 @@ async fn a_verdict_worked_out_before_the_person_took_the_branch_over_never_lands
 }
 
 async fn get(base: &str, path: &str, token: bool) -> (StatusCode, Value) {
-    let mut request = reqwest::Client::new().get(format!("{base}{path}"));
+    let mut request = lina_core::http_client::new().get(format!("{base}{path}"));
     if token {
         request = request.header("x-lina-token", TOKEN);
     }
@@ -1744,7 +1751,7 @@ impl Ctx {
 
 async fn decision(core: &Core, link: &str, body: Value) {
     let base = core.agents.strip_suffix("/agents").unwrap();
-    let response = reqwest::Client::new()
+    let response = lina_core::http_client::new()
         .post(format!("{base}{link}/decision"))
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", server::OWNER_ADDRESS)
@@ -2208,6 +2215,13 @@ async fn a_base_that_holds_the_head_is_recorded_once_and_a_red_run_never_merges(
     assert!(c.pull_request(&link).await.merges.is_empty());
 }
 
+/// A store for the copy to keep what it pushed in, and its database, which is dropped with the value.
+async fn sync_store(name: &str) -> (Database, Store) {
+    let database = support::database(&format!("pulls_{name}"));
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    (database, store)
+}
+
 fn bare(dir: &Path, repo: &str, hash: &str) {
     fs::create_dir_all(dir).unwrap();
     let (hashed, name) = (format!("--object-format={hash}"), format!("{repo}.git"));
@@ -2292,6 +2306,83 @@ fn serve_refuses_an_outside_address_with_no_repositories_and_does_not_repeat_it(
     assert!(!said.contains("synthetic-sign-in"), "{said}");
 }
 
+#[test]
+fn the_outside_copy_needs_a_store_connection_of_its_own() {
+    let pool = ["--engine-limit", "2", "--store-pool", "17"];
+    let copied = [
+        "--forge",
+        "file:///nowhere/{repo}.git",
+        "--forge-sync",
+        "https://git.example.com/{repo}.git",
+        "--forge-sync-repos",
+        "album",
+    ];
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_lina-core"));
+    serve.args([
+        "serve",
+        "--listen",
+        "127.0.0.1:0",
+        "--engine",
+        "lina-agent-runtime",
+    ]);
+    let out = serve.args(pool).args(copied).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("--store-pool 17 is below the required 18"),
+        "{said}"
+    );
+}
+
+#[test]
+fn serve_refuses_outside_checks_that_could_publish_unnamed_branches() {
+    let ci = ["--forge-ci", "album=ci.yml"];
+    let copied = [
+        "--forge",
+        "file:///nowhere/{repo}.git",
+        "--forge-sync",
+        "https://github.com/example/{repo}.git",
+        "--forge-sync-repos",
+        "album",
+    ];
+    let main = ["--forge-sync-refs", "refs/heads/main"];
+    for (flags, why) in [
+        (ci.to_vec(), "need --forge-sync"),
+        (
+            [&copied[..], &ci].concat(),
+            "--forge-ci needs --forge-sync-refs",
+        ),
+        (
+            [&copied[..], &ci, &main].concat(),
+            "LINA_FORGE_CI_TOKEN must be set",
+        ),
+        (
+            [&copied[..], &main, &["--forge-ci", "notes=ci.yml"]].concat(),
+            "--forge-ci takes <repo>=<workflow file>",
+        ),
+        (
+            [&copied[..], &["--forge-sync-refs", "main"]].concat(),
+            "--forge-sync-refs takes",
+        ),
+    ] {
+        let mut serve = Command::new(env!("CARGO_BIN_EXE_lina-core"));
+        serve.args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--engine",
+            "lina-agent-runtime",
+        ]);
+        if flags.contains(&"notes=ci.yml") {
+            serve.env("LINA_FORGE_CI_TOKEN", "synthetic-provider-token");
+        }
+        let out = serve.args(flags).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
+}
+
 #[tokio::test]
 async fn the_branches_of_a_named_repository_go_outside_and_a_branch_moved_there_stays() {
     let root = folder("sync");
@@ -2307,18 +2398,19 @@ async fn the_branches_of_a_named_repository_go_outside_and_a_branch_moved_there_
     push(&notes, "main", "n.txt", "kept inside\n");
     let forge = Git::new(&forge_url(&forge_dir), &root.join("home"));
     let address = forge_url(&outside);
+    let (_database, store) = sync_store("sync").await;
     let mut sync = OutsideSync::new(Some(&address), vec!["album".to_owned()], true)
         .unwrap()
         .unwrap();
 
-    sync.drive(&forge).await;
+    sync.drive(&store, &forge).await;
 
     assert_eq!(tip(&outside, "album", "main"), Some(main));
     assert_eq!(tip(&outside, "album", "lina/work"), Some(branch));
     assert_eq!(tip(&outside, "notes", "main"), None);
 
     let moved = push(&album, "lina/work", "c.txt", "three\n");
-    sync.drive(&forge).await;
+    sync.drive(&store, &forge).await;
     assert_eq!(tip(&outside, "album", "lina/work"), Some(moved));
 
     let theirs = clone_of(&root, &outside, "album", "theirs");
@@ -2329,7 +2421,7 @@ async fn the_branches_of_a_named_repository_go_outside_and_a_branch_moved_there_
         &["checkout", "--quiet", "-B", "main", "origin/main"],
     );
     push(&album, "main", "e.txt", "made inside\n");
-    sync.drive(&forge).await;
+    sync.drive(&store, &forge).await;
     assert_eq!(tip(&outside, "album", "main"), Some(outside_main));
 }
 
@@ -2345,11 +2437,12 @@ async fn the_branches_of_a_sha_256_repository_go_outside() {
     assert_eq!(main.len(), 64);
     let forge = Git::new(&forge_url(&forge_dir), &root.join("home"));
     let address = forge_url(&outside);
+    let (_database, store) = sync_store("sync_sha256").await;
     let mut sync = OutsideSync::new(Some(&address), vec!["album".to_owned()], true)
         .unwrap()
         .unwrap();
 
-    sync.drive(&forge).await;
+    sync.drive(&store, &forge).await;
 
     assert_eq!(tip(&outside, "album", "main"), Some(main));
 }

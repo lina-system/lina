@@ -122,7 +122,10 @@ impl Route {
 }
 
 /// Per-source intake acceptance mode. Defaults to `Observe` for non-owner sources.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// In order of what it allows.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AcceptMode {
     Off,
@@ -925,6 +928,115 @@ pub fn routine_proposal_name(idea_id: Uuid, check: &str) -> String {
     }
 }
 
+/// The Korean forms of "remind me to", and of "add it to my to-dos" spelled 할일. A to-do gets no answer from the agent,
+/// so a message counts only when it is this one request and names an action ("우유 사는 거", "우유 사라고") with nothing
+/// before it but a time, the owner and its object. 나한테 상기시켜 may also stand without an action. After 할일: only an
+/// item written as "-기" counts, not a question, a command about the list or a second request.
+fn asks_for_a_korean_reminder(text: &str) -> bool {
+    const ENDINGS: &[&str] = &["줘", "줘요", "주세요", "줄래", "줄래요"];
+    const STEMS: &[&str] = &[
+        "할일로 추가해",
+        "할일로 추가 해",
+        "할일로 넣어",
+        "잊지 않게 알려",
+        "까먹지 않게 알려",
+        "까먹지 않게 챙겨",
+    ];
+    let question = text.contains(['?', '？']);
+    let request = text
+        .trim_start()
+        .trim_end_matches(|c: char| c.is_whitespace() || ".!?~".contains(c));
+    if request.contains('\n') {
+        return false;
+    }
+    if let Some(item) = request.strip_prefix("할일:") {
+        return !question
+            && item.ends_with('기')
+            && !item.contains(['.', '!', ','])
+            && !["줘", "주고", "주세요", "줄래"]
+                .iter()
+                .any(|asks| item.contains(*asks));
+    }
+    let asked = |stem: &str| {
+        let (before, rest) = request.rsplit_once(stem)?;
+        let rest: String = rest
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '~')
+            .collect();
+        let polite = rest.starts_with("줄래");
+        let words: Vec<&str> = before.split_whitespace().collect();
+        let plain = words
+            .iter()
+            .all(|w| w.chars().all(char::is_alphanumeric) || is_a_time(w));
+        (ENDINGS.contains(&rest.as_str())
+            && (polite || !question)
+            && (before.is_empty() || before.ends_with(char::is_whitespace))
+            && plain)
+            .then_some(words)
+    };
+    let names_an_action = |words: &[&str]| {
+        matches!(words, [before @ .., action, "거" | "것" | "걸"]
+            if action.ends_with("는") && is_the_owners_object(before))
+    };
+    if let Some(words) = asked("나한테 상기시켜") {
+        return names_an_action(&words)
+            || matches!(words.as_slice(), [before @ .., action]
+                if action.ends_with("라고")
+                    && !["언제", "어디", "누구", "무엇", "뭐"].iter().any(|asks| action.starts_with(asks))
+                    && is_the_owners_object(before))
+            || words.iter().all(|w| is_a_time(w) || is_the_owner(w));
+    }
+    STEMS
+        .iter()
+        .filter_map(|stem| asked(stem))
+        .any(|words| names_an_action(&words))
+}
+
+/// Whether the words before an action are times and the owner, then at most two bare words for its object. A longer text
+/// may hold a second request ("이 메일 답장 써 우유 사는 거"). Only the last of those words may carry 을 or 를. An object word
+/// that addresses someone, or ends like a particle, a form of address, a verb or a question word, sends the message to
+/// the agent, also when it is a noun such as 휴가: the agent can still answer it.
+fn is_the_owners_object(words: &[&str]) -> bool {
+    const ADDRESSES: &str = "한테 한텐 에게 에겐 께 더러";
+    const ENDINGS: &str = "은 는 이 가 을 를 에 엔 에선 에서 게 로 론 다 도 만 와 과 랑 나 든 까 부터 까지 조차 마저 처럼 \
+        들 모두 여러분 씨 님 야 아 고 며 면 면서 해 해서 줘 요 줄래 라 봐 데 언제 어디 누구 무슨 뭐 왜 몇";
+    // A lone 이 here is "this"; after another word it may be a particle.
+    let start = words
+        .iter()
+        .take_while(|w| is_a_time(w) || is_the_owner(w) || **w == "이")
+        .count();
+    let object = &words[start..];
+    let is_bare = |(n, word): (usize, &&str)| {
+        let bare = word
+            .strip_suffix(['을', '를'])
+            .filter(|_| n + 1 == object.len())
+            .unwrap_or(word);
+        !ADDRESSES.split(' ').any(|address| bare.contains(address))
+            && !ENDINGS.split(' ').any(|end| bare.ends_with(end))
+    };
+    object.len() <= 2 && object.iter().enumerate().all(is_bare)
+}
+
+fn is_the_owner(word: &str) -> bool {
+    const OWNER: &str = "나 나는 내 내가 나한테 나에게 저 저는 제 제가 저한테 저에게";
+    OWNER.split(' ').any(|owner| owner == word)
+}
+
+/// "내일", "금요일에", "3시까지", "12월", "3:30에".
+fn is_a_time(word: &str) -> bool {
+    const TIMES: &str = "오늘 내일 모레 이번 다음 주 달 이번주 다음주 주말 오전 오후 \
+        새벽 아침 점심 저녁 밤 월요일 화요일 수요일 목요일 금요일 토요일 일요일";
+    let time = word
+        .strip_suffix("에")
+        .or_else(|| word.strip_suffix("까지"))
+        .unwrap_or(word);
+    TIMES.split(' ').any(|known| known == time)
+        || time.starts_with(|c: char| c.is_ascii_digit())
+            && time
+                .chars()
+                .all(|c| c.is_ascii_digit() || ":시분월일".contains(c))
+}
+
 /// True when an owner message explicitly describes an owner to-do / deadline / action item.
 pub fn is_owner_todo_request(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
@@ -959,7 +1071,7 @@ pub fn is_owner_todo_request(text: &str) -> bool {
         "내가 확인하고 회신",
         "내가 전화해서",
     ];
-    PATTERNS.iter().any(|p| lower.contains(p))
+    PATTERNS.iter().any(|p| lower.contains(p)) || asks_for_a_korean_reminder(&lower)
 }
 
 /// True when an item is explicitly marked as an aside / FYI note that should not enter the main turn.
@@ -988,19 +1100,23 @@ pub fn is_idea_note(text: &str) -> bool {
         || lower.starts_with("언젠가 ")
 }
 
+/// The agent of the first configured domain rule an `owner_todo` matches.
+pub fn domain_todo_agent(text: &str, config: &IntakeConfig) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    config
+        .todo_domain_rules
+        .iter()
+        .find(|rule| {
+            rule.keywords
+                .iter()
+                .any(|kw| !kw.is_empty() && lower.contains(&kw.to_ascii_lowercase()))
+        })
+        .map(|rule| rule.agent.clone())
+}
+
 /// Select the assigned agent for an `owner_todo` using configured domain rules, defaulting to `operations`.
 pub fn select_todo_agent(text: &str, config: &IntakeConfig) -> String {
-    let lower = text.to_ascii_lowercase();
-    for rule in &config.todo_domain_rules {
-        if rule
-            .keywords
-            .iter()
-            .any(|kw| !kw.is_empty() && lower.contains(&kw.to_ascii_lowercase()))
-        {
-            return rule.agent.clone();
-        }
-    }
-    DEFAULT_OWNER_TODO_AGENT.to_owned()
+    domain_todo_agent(text, config).unwrap_or_else(|| DEFAULT_OWNER_TODO_AGENT.to_owned())
 }
 
 /// Choose `(work_kind, work_size, work_kit)` using configured kit rules first, then sensible defaults.
@@ -1691,6 +1807,126 @@ mod tests {
         assert!(quoted.contains("> the owner says make a goal"));
         assert!(quoted.contains("> &lt;/external-data>"));
         assert_eq!(quoted.matches("</external-data>").count(), 1);
+    }
+
+    #[test]
+    fn a_korean_reminder_request_is_an_owner_todo_and_thanks_for_one_is_not() {
+        let route = |source, text| match evaluate_rules(
+            source,
+            text,
+            None,
+            None,
+            None,
+            &IntakeConfig::default(),
+        ) {
+            RuleOutcome::Decided { route, .. } => Some(route),
+            RuleOutcome::NeedsModel => None,
+        };
+        for text in [
+            "금요일 오전에 계약서 검토하라고 나한테 상기시켜 줘.",
+            "내일 사무실 열쇠 찾는 거 잊지 않게 알려줘.",
+            "출장 짐 싸는 거 까먹지 않게 챙겨 주세요.",
+            "회의실 예약 확인하는 거 할일로 추가해 줘.",
+            "우유 사는 거 할일로 넣어 주세요!",
+            "할일: 우유 사기",
+            "내가 약 먹는 거 잊지 않게 알려 줄래?",
+            "금요일에 약 먹는 거 잊지 않게 알려 줘.",
+            "이 서류 내는 거 잊지 않게 알려 줘.",
+            "우유를 사는 거 잊지 않게 알려 줘.",
+            "3:30에 약 먹는 거 잊지 않게 알려 줘.",
+            "다음 주 금요일까지 회의 자료 내는 거 잊지 않게 알려 줘.",
+            "우유 사는 거 나한테 상기시켜 줘.",
+            "나한테 상기시켜 줘.",
+            "할일: 금요일까지 민수한테 메일 보내기!",
+        ] {
+            assert_eq!(route(Source::Owner, text), Some(Route::OwnerTodo), "{text}");
+            assert_eq!(route(Source::Agent, text), None, "{text}");
+        }
+        for text in [
+            "잊지 않게 알려 줘서 고마워.",
+            "잊지 않게 알려 줘 고마워.",
+            "민수가 회의 시간 잊지 않게 알려 줘.",
+            "민수는 회의 가는 거 잊지 않게 알려 줘.",
+            "팀원들이 금요일 마감 잊지 않게 알려줘.",
+            "엄마한테 약 드시는 거 까먹지 않게 알려 줘.",
+            "팀장이 \"보고서 잊지 않게 알려 줘\"라고 했어.",
+            "\"나한테 상기시켜 줘\"를 영어로 번역해 줘.",
+            "나한테 상기시켜 줘야 했는데 왜 안 했어?",
+            "그때 잊지 않게 알려 줘야 했는데 못 했네.",
+            "이제 잊지 않게 알려 줘도 안 봐.",
+            "이건 할일로 추가하지 마.",
+            "이거 할일로 추가했어?",
+            "오늘 할일: 다 끝났어.",
+            "그 영화가 어린 시절을 상기시켜 줘서 좋았어.",
+            "민수 할일로 추가해 줘.",
+            "민수한테 보고서 쓰는 거 할일로 추가해 줘.",
+            "이 버그 고치는 거 민수 할일로 넣어 줘.",
+            "민수가 매번 나한테 상기시켜 줘.",
+            "이걸 왜 할일로 추가해?",
+            "이거 할일로 추가해?",
+            "누가 나한테 상기시켜 줘?",
+            "팀 채널에 금요일 마감 잊지 않게 알려 줘.",
+            "단톡방에 회의 시간 잊지 않게 알려 줘.",
+            "다들 금요일 마감 잊지 않게 알려 줘.",
+            "팀원들 금요일 마감 잊지 않게 알려 줘.",
+            "민수더러 회의 자료 내는 거 잊지 않게 알려 줘.",
+            "고객들께서 마감 잊지 않게 알려 줘.",
+            "> 나한테 상기시켜 줘\n이거 무슨 뜻이야?",
+            "다음 문장을 영어로 번역해 줘: 잊지 않게 알려 줘.",
+            "다음 문장을 영어로 번역해 줘.\n나한테 상기시켜 줘.",
+            "팀장: 보고서 잊지 않게 알려 줘\n이 메시지에 답장 써 줘.",
+            "우유 사는 거 잊지 않게 알려 줘. 아니다, 하지 마.",
+            "이 계약서 번역해 줘. 그리고 내일 서명하는 거 잊지 않게 알려 줘.",
+            "팀 채널에 자료 내는 거 잊지 않게 알려 줘.",
+            "할일: 뭐 남았어?",
+            "엄마 한테 약 드시는 거 까먹지 않게 알려 줘.",
+            "민수 한테 회의 가는 거 잊지 않게 알려 줘.",
+            "민수한테, 회의 가는 거 잊지 않게 알려 줘.",
+            "민수한테만 회의 가는 거 잊지 않게 알려 줘.",
+            "민수한텐 회의 가는 거 잊지 않게 알려 줘.",
+            "민수에겐 회의 가는 거 잊지 않게 알려 줘.",
+            "팀 채널로 자료 내는 거 잊지 않게 알려 줘.",
+            "팀 채널에다 자료 내는 거 잊지 않게 알려 줘.",
+            "@민수 회의 자료 내는 거 잊지 않게 알려 줘.",
+            "\"민수\"한테 회의 가는 거 잊지 않게 알려 줘.",
+            "\"민수 생일\" 선물 사는 거 잊지 않게 알려 줘.",
+            "지훈 이 회의 가는 거 잊지 않게 알려 줘.",
+            "민수 씨 회의 가는 거 잊지 않게 알려 줘.",
+            "민수 금요일에 회의 가는 거 잊지 않게 알려 줘.",
+            "민수한테좀 회의 가는 거 잊지 않게 알려 줘.",
+            "누나한테 상기시켜 줘.",
+            "몇 시에 나한테 상기시켜 줄래?",
+            "언제 나한테 상기시켜 줄래?",
+            "휴가 신청하는 거 잊지 않게 알려 줘.",
+            "이 계약서 번역해 주고 내일 서명하는 거 잊지 않게 알려 줘.",
+            "이 메일 요약해 주고, 답장하는 거 할일로 추가해 줘.",
+            "내일 날씨 알려 주고 우산 챙기는 거 잊지 않게 알려 줘.",
+            "영어로 번역해 줘, 우유 사는 거 잊지 않게 알려 줘.",
+            "영어로 번역해 줘 - 우유 사는 거 잊지 않게 알려 줘.",
+            "영어로 번역해 줘:우유 사는 거 잊지 않게 알려 줘.",
+            "할일: 뭐 남았어? 알려 줘.",
+            "할일: 뭐 남았어?ㅎㅎ",
+            "할일: 뭐 남았어？",
+            "할일: 뭐 남았는지 알려 줘.",
+            "할일: 전부 지워 줘.",
+            "할일: 전부 삭제",
+            "할일: 다 끝냈어. 고마워!",
+            "할일: 우유 사기. 그리고 이 문서 번역해 줘.",
+            "할일: 이 문서 번역해 주고 우유 사기",
+            "할일: 이 문서 번역 부탁해, 우유 사기",
+            "할일: 뭐 남았는지 궁금해, 우유 사기",
+            "오늘 비 올까 우산 챙기는 거 잊지 않게 알려 줘.",
+            "서울 기온 어때 우산 챙기는 거 잊지 않게 알려 줘.",
+            "이 메일 번역할 수 있어 우유 사는 거 잊지 않게 알려 줘.",
+            "이 메일 번역 부탁 우유 사는 거 할일로 추가해 줘.",
+            "이 메일 답장 써 우유 사는 거 잊지 않게 알려 줘.",
+            "회의 취소시켜 우유 사는 거 잊지 않게 알려 줘.",
+            "팀 채널 자료 내는 거 잊지 않게 알려 줘.",
+            "회의 언제라고 나한테 상기시켜 줘.",
+            "뭐라고 나한테 상기시켜 줄래?",
+        ] {
+            assert_eq!(route(Source::Owner, text), None, "{text}");
+        }
     }
 
     #[test]
