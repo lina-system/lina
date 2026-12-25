@@ -6,8 +6,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use lina_core::intake::{self, IntakeConfig, IntakeDecision, IntakeRequest, Route, Source};
+use lina_core::memory::briefing;
 use lina_core::memory::exclusion::Change;
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
+use lina_core::memory::habits;
 use lina_core::store::{AgentId, CoreLock, Store};
 use lina_core::talk::{
     Turn, change_exclusion, finish_withheld_at_start, remove_saved_at_start, test_begin,
@@ -4483,6 +4485,167 @@ async fn a_late_erasure_waits_for_an_appraisal_that_is_being_stored() {
     }
     eq!(b.left().await, Vec::<String>::new());
     eq!(b.withheld().await, 0);
+}
+
+/// The person's message in a turn of `a` and the agent's work correction from it.
+async fn correct(c: &Client, conv: Uuid, message: i64, said: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    ex!(
+        c,
+        "UPDATE talk.messages SET conversation_id = $2, grade = 'owner',
+             native = jsonb_build_object('input', jsonb_build_object('parts', jsonb_build_array(jsonb_build_object('type', 'text', 'text', content))))
+         WHERE message_id = $1",
+        message,
+        conv.to_string()
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+         SELECT $1, 'a', $2, uid, $4, 'work', '{\"reach\": {}}' FROM talk.messages WHERE message_id = $3",
+        id,
+        conv,
+        message,
+        said
+    );
+    id
+}
+
+const KEEP_HABIT: &str = "SELECT outcome FROM memory.keep_habit($1, $2)";
+
+/// A habit quotes the person's message in the prompt of every conversation of the agent, cut at 160 characters.
+#[tokio::test]
+async fn a_habit_told_to_another_conversation_leaves_its_prompt_with_the_excluded_value() {
+    let db = db_init("exclusion_habit_prompt", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let here = open_conv(&c, "a", "app").await;
+    let there = open_conv(&c, "a", "goal").await;
+    let agent_b = open_conv(&c, "b", "app").await;
+    let (turn, _) = t
+        .say("a", here, "From now on, don't keep my studio room number.")
+        .await;
+    t.change("a", turn, Change::Exclude, "studio room number")
+        .await
+        .unwrap();
+    t.end(turn, "complete").await;
+
+    let said = "Put the total first.";
+    let (turn, message) = t.say("a", here, said).await;
+    let earlier = correct(&c, here, message, said).await;
+    t.end(turn, "complete").await;
+    let start = "Put the total first. ";
+    let told = "My studio room number is QZ4471.";
+    // The quote ends inside the value.
+    let said = format!("{start}{}{told}", "x".repeat(128 - start.len()));
+    let said = said.replace("xMy", "x My");
+    let (turn, message) = t.say("a", here, &said).await;
+    let again = correct(&c, here, message, &said).await;
+    let briefing = sc!(&s, "a", |tx| {
+        let kept: String = tx.query_one(KEEP_HABIT, &[&again, &earlier]).await?.get(0);
+        eq!(kept, "kept");
+        Ok(briefing::render(tx, &AgentId::new("a"), None)
+            .await?
+            .sections()
+            .join("\n\n"))
+    });
+    ok!(briefing.contains(habits::HEADING), "{briefing}");
+    ok!(briefing.contains("studio room number is QZ"), "{briefing}");
+    ok!(!briefing.contains("QZ4471"), "{briefing}");
+    let prompt = format!("Work well.\n\n{briefing}\n\nYou are a.");
+    for conv in [there, agent_b] {
+        ex!(
+            c,
+            "UPDATE talk.conversations SET system_prompt = $2 WHERE conversation_id = $1",
+            conv,
+            prompt
+        );
+    }
+
+    t.end(turn, "complete").await;
+    let prompts: Vec<(String, bool)> = rows!(
+        c,
+        "SELECT system_prompt, stale FROM talk.conversations WHERE conversation_id = ANY ($1) ORDER BY agent_id",
+        vec![there, agent_b] => |r| (r.get(0), r.get(1))
+    );
+    // Another agent has no habit of this one. Its prompt shows that only the agent's own conversations are read.
+    eq!(
+        prompts,
+        [
+            ("Work well.\n\nYou are a.".to_owned(), true),
+            (prompt, false)
+        ]
+    );
+}
+
+/// The erasure ends a habit whose sources it rewrites, and a correction locks the message it names before the habit.
+#[tokio::test]
+async fn an_erasure_of_two_corrections_and_a_call_that_names_the_second_both_finish() {
+    let db = db_init("exclusion_habit_order", &["a"]);
+    let (c, calling, ending) = (owner(&db).await, owner(&db).await, owner(&db).await);
+    let s = store(&db, 1).await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _) = t
+        .say("a", conv, "From now on, don't keep my studio room number.")
+        .await;
+    t.change("a", turn, Change::Exclude, "studio room number")
+        .await
+        .unwrap();
+    t.end(turn, "complete").await;
+
+    let said = "Put the total first.";
+    let (turn, message) = t.say("a", conv, said).await;
+    let third = correct(&c, conv, message, said).await;
+    t.end(turn, "complete").await;
+    let said = "Put the total first. My studio room number is QZ4471.";
+    let (turn, one) = t.say("a", conv, said).await;
+    let (other, two) = t.say("a", conv, said).await;
+    // Both messages belong to one turn, as when the person writes again while it runs.
+    ex!(
+        c,
+        "UPDATE talk.messages SET turn_id = $2 WHERE message_id = $1",
+        two,
+        turn
+    );
+    t.end(other, "complete").await;
+    let (first, second) = (
+        correct(&c, conv, one, said).await,
+        correct(&c, conv, two, said).await,
+    );
+    let kept: String = sc!(&s, "a", |tx| {
+        Ok(tx.query_one(KEEP_HABIT, &[&second, &first]).await?.get(0))
+    });
+    eq!(kept, "kept");
+
+    batch!(
+        calling,
+        &format!(
+            "BEGIN; SET LOCAL lina.agent_id = 'a'; SELECT FROM talk.messages WHERE message_id = {two} FOR SHARE"
+        )
+    );
+    let ends: i32 = q1!(ending, "SELECT pg_backend_pid()");
+    let end = format!("UPDATE talk.turns SET state = 'complete' WHERE turn_id = '{turn}'");
+    let mut ended = std::pin::pin!(ending.batch_execute(&end));
+    let early = until_waits(&c, ends, &mut ended).await;
+    ok!(early.is_none(), "the end did not wait for the call");
+    let call = async {
+        let row = calling.query_one(KEEP_HABIT, &[&third, &second]).await?;
+        calling.batch_execute("COMMIT").await?;
+        Ok::<String, tokio_postgres::Error>(row.get(0))
+    };
+    let (kept, ended) = tokio::join!(call, ended);
+    eq!(kept.unwrap(), "kept");
+    ended.unwrap();
+    eq!(holders(&c, "QZ4471").await, Vec::<String>::new());
 }
 
 #[tokio::test]

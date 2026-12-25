@@ -1156,6 +1156,8 @@ DECLARE
         || '|source|dispatch|request_ref)$';
     question_fixed CONSTANT text := '^[.](?:kind|version|code|secret|act[.]key)$';
     push_fixed CONSTANT text := '^[.](?:type|tag|kind|target|navigate|interruptionLevel)$';
+    -- The section of a prompt that core/src/memory/habits.rs writes, one line for each habit.
+    habits CONSTANT text := '\n\n## Habits from repeated corrections(?:\n[^\n]+)*';
     notice_fixed CONSTANT text := '^[.](?:conversation|message|channel|machine|code|action|tools[.](?:tool|kind))$';
 BEGIN
     -- Statements first and the longest first, so one that holds another goes whole.
@@ -1187,6 +1189,12 @@ BEGIN
             prompt_rules = replace(c.prompt_rules::text, to_jsonb(copied.statement)::text, to_jsonb(copied.rest)::text)::jsonb
         WHERE c.prompt_rules @> jsonb_build_array(jsonb_build_object('rule_id', copied.rule_id, 'version', copied.version));
     END LOOP;
+    -- A habit quotes the turn's correction in the prompt of any conversation of the agent. The quote may be cut inside a value,
+    -- so the section goes whole and is rendered again.
+    UPDATE talk.conversations AS c SET system_prompt = regexp_replace(c.system_prompt, habits, ''), stale = true
+    WHERE c.agent_id = ended.agent_id AND c.system_prompt ~ habits
+        AND EXISTS (SELECT FROM memory.corrections AS r JOIN talk.messages AS m ON m.agent_id = r.agent_id AND m.uid = r.message_uid
+            WHERE m.turn_id = ended.turn_id AND r.agent_id = ended.agent_id AND r.about = 'work');
     SELECT min(m.ts) INTO heard FROM talk.messages AS m WHERE m.turn_id = ended.turn_id AND m.role = 'user' AND m.speaker = 'owner';
     FOR copied IN
         SELECT * FROM goals.erase_withheld_answers(ended.agent_id, ended.conversation_id, heard,
@@ -1199,7 +1207,9 @@ BEGIN
     END LOOP;
     UPDATE talk.message_parts AS p SET content = talk.erase_in_text(p.content, gone, marks)
     FROM talk.messages AS m WHERE m.message_id = p.message_id AND m.turn_id = ended.turn_id;
-    -- One by one in ascending order, as an appraisal and a forget lock them. A join may take them in any order.
+    -- All in ascending order, as an appraisal and a forget lock them, and before the first change: its trigger locks a habit
+    -- (0448), and a call that joins one locks the message before the habit.
+    PERFORM FROM talk.messages AS m WHERE m.message_id = ANY (own) ORDER BY m.message_id FOR NO KEY UPDATE;
     FOR copied IN
         SELECT o.message_id, CASE WHEN o.native ? 'quoted' THEN talk.erase_in_digest(o.content, o.native -> 'quoted', gone, marks)
                 ELSE talk.erase_in_text(coalesce(o.content, ''), gone, marks) END AS content,
