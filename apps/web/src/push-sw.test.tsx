@@ -1341,7 +1341,7 @@ describe("service worker & PWA manifest", () => {
   test("a device saved anew loses what its earlier subscription showed, which no later push names; one the core knows keeps it", async () => {
     const sw = worker(), closing: Promise<unknown>[] = [];
     const dev = browser({ permission: "granted" });
-    const push = new Push(new SyntheticSource(), { ...dev.host, close: (match) => void closing.push(sw.message({ type: "lina-close", ...match })) }, () => {});
+    const source = new SyntheticSource(), push = new Push(source, { ...dev.host, close: (match) => void closing.push(sw.message({ type: "lina-close", ...match })) }, () => {});
     await sw.push(show({ tag: "earlier" }));
     await push.start();
     await push.turnOn();
@@ -1351,6 +1351,11 @@ describe("service worker & PWA manifest", () => {
     await push.start();
     await Promise.all(closing);
     expect([push.state, sw.shown().map((n) => n.tag)]).toEqual(["on", ["current"]]);
+    // The core dropped the device meanwhile, so the next opening saves it as a new one.
+    source.push.subscriptions.clear();
+    await push.start();
+    await Promise.all(closing);
+    expect([push.state, sw.shown()]).toEqual(["on", []]);
   });
 
   test("a refusal of the session before the one the app holds now leaves the new session and the subscription", async () => {

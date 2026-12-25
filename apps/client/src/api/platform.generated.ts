@@ -1646,7 +1646,7 @@ export interface components {
         };
         OutgoingRow: {
             agent: string;
-            attention?: components["schemas"]["OutgoingAttention"];
+            attention?: (components["schemas"]["OutgoingAttention"] | null) | null;
             body: string;
             /** @enum {string} */
             class: "now" | "later" | "listed";
