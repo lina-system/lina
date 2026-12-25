@@ -185,7 +185,9 @@ pub(super) async fn record_result(tx: &Transaction<'_>, run: RunId) -> Result<()
         .into_iter()
         .flatten()
     {
-        if line_fault(told).is_none() && exclusion::without(tx, told, None).await? == *told {
+        if line_fault(told).is_none()
+            && exclusion::without(tx, told, Some(&report.stands)).await? == *told
+        {
             line = Some(told);
             break;
         }

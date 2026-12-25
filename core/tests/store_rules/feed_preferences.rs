@@ -952,8 +952,9 @@ async fn a_name_that_states_an_excluded_detail_is_not_stored_and_is_told_how_to_
         .get(0);
     assert_eq!(stored, 0);
 
-    // Another name, and the same one once the person lets LINA keep the detail again.
+    // A name that gives no value of the detail, and the same one once the person lets LINA keep the detail again.
     follow(&s, Subject::Topic, "Studio lighting", &["alpha"]).await;
+    follow(&s, Subject::Topic, "Studio room number signs", &["alpha"]).await;
     exec(&o, "UPDATE memory.exclusions SET released_at = now()").await;
     follow(&s, Subject::Topic, name, &["alpha"]).await;
 }
