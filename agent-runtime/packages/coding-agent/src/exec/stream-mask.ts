@@ -8,6 +8,8 @@ const SURE_CHARS = 4;
 export class StreamMask {
 	readonly #values: readonly string[];
 	readonly #mask: string;
+	/** Whether a value found stays, behind the mask. */
+	readonly #keeps: boolean;
 	/** The undecided end: the start of a value, and not all of the longest one it can be. */
 	#held = "";
 	/** Characters of the held end that {@link pause} has given out. */
@@ -15,10 +17,11 @@ export class StreamMask {
 	#masked = false;
 	#raw: StreamMask | undefined;
 
-	constructor(values: Iterable<string>, mask: string) {
+	constructor(values: Iterable<string>, mask: string, keeps = false) {
 		// The longest first: a value can start another.
 		this.#values = [...new Set(values)].filter(value => value.length > 0).sort((a, b) => b.length - a.length);
 		this.#mask = mask;
+		this.#keeps = keeps;
 	}
 
 	/** Whether the text so far held a value, or ends in what looks like the start of one. */
@@ -27,11 +30,12 @@ export class StreamMask {
 	}
 
 	/**
-	 * Masks the same values in the stream before control characters are stripped: an unfinished control sequence takes text
-	 * behind it along, also the start of a value. The mask begins with a CAN character, which ends such a sequence.
+	 * Finds the same values in the stream before control characters are stripped: an unfinished control sequence takes text
+	 * behind it along, also the start of a value. It puts a CAN character before each, which ends such a sequence. The value
+	 * stays, because only the stripped text can show all of one that line ends or colour codes part.
 	 */
 	get raw(): StreamMask {
-		this.#raw ??= new StreamMask(this.#values, `\x18${this.#mask}`);
+		this.#raw ??= new StreamMask(this.#values, "\x18", true);
 		return this.#raw;
 	}
 
@@ -77,7 +81,7 @@ export class StreamMask {
 			end = at;
 			if (found === undefined) break;
 			this.#masked = true;
-			masked += this.#mask;
+			masked += this.#keeps ? this.#mask + found.slice(Math.max(0, this.#told - at)) : this.#mask;
 			end += found.length;
 			if (end > open) open = this.#openEnd(text, end);
 		}
@@ -93,7 +97,7 @@ export class StreamMask {
 		if (rest === "") return "";
 		if (this.#held.length < SURE_CHARS && !this.#values.some(value => this.#held.includes(value))) return rest;
 		this.#masked = true;
-		return this.#mask;
+		return this.#keeps ? this.#mask + rest : this.#mask;
 	}
 
 	/** Where, from `from` on, the longest end of `text` begins that is the start of a value but not all of it. */

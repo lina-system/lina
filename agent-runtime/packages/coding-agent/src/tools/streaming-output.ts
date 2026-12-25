@@ -1869,7 +1869,7 @@ export class OutputSink {
 		}
 		if (this.#pendingCarriageReturn) {
 			this.#pendingCarriageReturn = false;
-			this.push(NL);
+			if (!this.#finalized) this.#ingest(NL);
 		}
 		const held = this.#mask?.pause();
 		if (held && !this.#finalized) this.#take(held);
