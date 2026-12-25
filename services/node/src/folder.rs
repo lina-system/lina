@@ -498,7 +498,8 @@ impl Remote {
         if let Self::Core(served) = self {
             let http = format!("http.{}", served.url);
             cmd.args(["-c", &format!("{http}.followRedirects=false")])
-                .args(["-c", "push.gpgSign=false"])
+                .args(["-c", "credential.helper=", "-c", "push.gpgSign=false"])
+                .env("GIT_TEMPLATE_DIR", "")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env_remove("GIT_CONFIG_SYSTEM")
@@ -1082,8 +1083,8 @@ impl Folder {
                     // Nothing here is needed to start, so the run starts without an answer too.
                     let look = async {
                         if given.pinned.is_some() {
-                            let origin = checkout.remote.url();
-                            let seal = sealed(&self.node, &work.path()?, origin, &self.log).await?;
+                            let remote = &checkout.remote;
+                            let seal = sealed(&self.node, &work.path()?, remote, &self.log).await?;
                             checkout.ask_first(&seal, &self.log).await?;
                         }
                         checkout.look_up_start(&work, &self.log).await
@@ -1397,7 +1398,7 @@ impl Checkout {
     async fn left_behind(&self, work: &Dir, log: &File) -> Result<Option<String>, SetUp> {
         let refused =
             || Some("origin's branch of the task moved where this folder cannot follow".to_owned());
-        let seal = sealed(&self.node, &work.path()?, self.remote.url(), log).await?;
+        let seal = sealed(&self.node, &work.path()?, &self.remote, log).await?;
         let origin = self
             .ask_first(&seal, log)
             .await
@@ -1465,7 +1466,7 @@ impl Checkout {
     /// Records new file times in the index of the checkout `work`, so `git diff-index` and the like do not report
     /// unchanged files.
     pub async fn refresh_index(&self, work: &Dir, log: &File) -> Result<(), SetUp> {
-        let seal = sealed(&self.node, &work.path()?, self.remote.url(), log).await?;
+        let seal = sealed(&self.node, &work.path()?, &self.remote, log).await?;
         if let Some(why) = steered(&seal, work, None).await? {
             return Err(io::Error::other(why).into());
         }
@@ -1502,7 +1503,7 @@ impl Checkout {
         // Opened anew for each push: a tool may put a folder of its own here, but a link is not followed.
         let work = work_in(&self.task).map_err(|e| note(log, e)).ok()?;
         let at = work.path().map_err(|e| note(log, e)).ok()?;
-        let seal = sealed(&self.node, &at, self.remote.url(), log)
+        let seal = sealed(&self.node, &at, &self.remote, log)
             .await
             .map_err(|e| note(log, e))
             .ok()?;
@@ -1565,7 +1566,7 @@ impl Checkout {
     }
 
     pub async fn clean_at_push(&self, log: &File) -> Result<bool, SetUp> {
-        let seal = sealed(&self.node, &self.work, self.remote.url(), log).await?;
+        let seal = sealed(&self.node, &self.work, &self.remote, log).await?;
         let git_dir = seal.git_dir();
         let Some(head) = seal::sha(&git_dir, "HEAD") else {
             return Ok(false);
@@ -1593,6 +1594,8 @@ impl Checkout {
                 return Ok(false);
             }
         }
+        // Git makes this folder only from a template.
+        fs::create_dir_all(git_dir.join("info"))?;
         fs::write(git_dir.join("info/exclude"), &self.excludes)?;
         clean(&self.node, &self.work, seal, log).await
     }
@@ -1607,9 +1610,13 @@ fn step(name: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{name}: {error}"))
 }
 
-async fn sealed(node: &Path, work: &Path, repo: &str, log: &File) -> Result<Seal, SetUp> {
-    let seal = Seal::of(node, work).map_err(|e| step("copying the checkout's git", e))?;
-    git(&seal, log, "remote", &["add", "origin", repo]).await?;
+async fn sealed(node: &Path, work: &Path, remote: &Remote, log: &File) -> Result<Seal, SetUp> {
+    let seal = match remote {
+        Remote::Outside(_) => Seal::of(node, work),
+        Remote::Core(_) => Seal::without_template(node, work),
+    }
+    .map_err(|e| step("copying the checkout's git", e))?;
+    git(&seal, log, "remote", &["add", "origin", remote.url()]).await?;
     Ok(seal)
 }
 
@@ -3210,13 +3217,10 @@ exec "$REAL_GIT" "$@"
         }
     }
 
-    #[tokio::test]
-    async fn a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_settings() {
-        let test = "a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_settings";
-        let Some(dir) = with_git_settings(test, "[http]\n\tsslVerify = false\n") else { return };
+    /// Settings that name a proxy, and the first line of each request that comes to it.
+    fn proxy() -> (String, std::sync::mpsc::Receiver<Option<String>>) {
         let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let settings = format!("[http]\n\tproxy = http://{}\n", proxy.local_addr().unwrap());
-        write(&dir.join("settings"), settings);
         let (asked, met) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             use std::io::BufRead as _;
@@ -3224,6 +3228,72 @@ exec "$REAL_GIT" "$@"
                 asked.send(io::BufReader::new(&stream).lines().next().and_then(Result::ok)).unwrap();
             }
         });
+        (settings, met)
+    }
+
+    /// Settings that name a sign-in helper, which notes in `dir` whether it got the headers.
+    fn helper(dir: &Path) -> String {
+        let (program, noted) = (dir.join("helper"), dir.join("helper-ran"));
+        script(dir, "helper", &format!("#!/bin/sh\necho \"headers: ${{LINA_GIT_HEADER_CLAIM:+yes}}\" >> '{}'\nexit 1\n", noted.display()));
+        format!("[credential]\n\thelper = {}\n", program.display())
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_helper_of_the_persons_git_template_never_starts_for_the_core() {
+        let test = "a_sign_in_helper_of_the_persons_git_template_never_starts_for_the_core";
+        let Some(dir) = with_git_settings(test, "[init]\n\ttemplateDir = DIR/template\n") else { return };
+        write(&dir.join("template/config"), helper(&dir));
+        let (_, bare, given) = area_and_run(&dir);
+        let folder = Folder::open(&dir.join("node"), given.task).unwrap();
+        folder.checkout(&given, serve(&bare, given.claim).repository(&given)).await.unwrap();
+        // At a 401 git looks for a sign-in.
+        let other = serve(&bare, Uuid::new_v4());
+        assert!(folder.checkout(&given, other.repository(&given)).await.is_err(), "set-up: the core took another claim");
+        assert_eq!(fs::read_to_string(dir.join("helper-ran")).unwrap_or_default(), "", "the helper of the template started");
+    }
+
+    #[tokio::test]
+    async fn a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_git_template() {
+        let test = "a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_git_template";
+        let Some(dir) = with_git_settings(test, "[init]\n\ttemplateDir = DIR/template\n") else { return };
+        let (settings, met) = proxy();
+        write(&dir.join("template/config"), settings);
+        let (_, bare, given) = area_and_run(&dir);
+        let core = serve(&bare, given.claim);
+        let folder = Folder::open(&dir.join("node"), given.task).unwrap();
+        folder.checkout(&given, core.repository(&given)).await.unwrap();
+        let updated = folder.checkout(&given, core.repository(&given)).await;
+        assert_eq!(met.try_iter().collect::<Vec<_>>(), [], "requests for the core that went to the proxy");
+        let (continued, checkout) = updated.unwrap();
+        assert!(continued && checkout.unwrap().clean_at_push(&folder.log).await.unwrap());
+        assert_eq!(met.try_iter().collect::<Vec<_>>(), [], "requests for the core that went to the proxy");
+    }
+
+    #[tokio::test]
+    async fn a_git_template_of_the_nodes_environment_does_not_reach_a_clone_from_the_core() {
+        let test = "a_git_template_of_the_nodes_environment_does_not_reach_a_clone_from_the_core";
+        let Some(dir) = with_git_settings(test, "") else { return };
+        write(&dir.join("template/config"), helper(&dir));
+        // SAFETY: this process runs only this test, which has started no thread yet.
+        unsafe { std::env::set_var("GIT_TEMPLATE_DIR", dir.join("template")) };
+        let (_, bare, given) = area_and_run(&dir);
+        let other = serve(&bare, Uuid::new_v4());
+        let folder = Folder::open(&dir.join("node"), given.task).unwrap();
+        assert!(folder.checkout(&given, other.repository(&given)).await.is_err(), "set-up: the core took another claim");
+        assert_eq!(fs::read_to_string(dir.join("helper-ran")).unwrap_or_default(), "", "the helper of the template started");
+        let (settings, met) = proxy();
+        write(&dir.join("template/config"), settings);
+        let made = folder.checkout(&given, serve(&bare, given.claim).repository(&given)).await;
+        assert_eq!(met.try_iter().collect::<Vec<_>>(), [], "requests for the core that went to the proxy");
+        assert!(made.is_ok(), "{:?}", made.err());
+    }
+
+    #[tokio::test]
+    async fn a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_settings() {
+        let test = "a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_settings";
+        let Some(dir) = with_git_settings(test, "[http]\n\tsslVerify = false\n") else { return };
+        let (settings, met) = proxy();
+        write(&dir.join("settings"), settings);
         let (_, bare, given) = area_and_run(&dir);
         let core = serve(&bare, given.claim);
         let folder = Folder::open(&dir.join("node"), given.task).unwrap();
@@ -4552,7 +4622,8 @@ exec "$REAL_GIT" "$@"
         git_at(&origin, &["commit", "-am", "two"]);
         git_at(&work, &["fetch", "-q", "origin"]);
         let log = File::create(rel.join("log.txt")).unwrap();
-        let seal = sealed(&rel.join("node"), &work, origin.to_str().unwrap(), &log).await.unwrap();
+        let remote = Remote::Outside(origin.to_str().unwrap().to_owned());
+        let seal = sealed(&rel.join("node"), &work, &remote, &log).await.unwrap();
         merge_into(&seal, &Dir::open(&work, "").unwrap(), &log, "refs/remotes/origin/main").await.unwrap();
         assert_eq!(fs::read_to_string(work.join("README.md")).unwrap(), "two\n");
 

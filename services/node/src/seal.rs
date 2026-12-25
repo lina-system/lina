@@ -73,21 +73,32 @@ impl Seal {
         Self::of_git(node, checkout_git(work)?.as_ref())
     }
 
+    /// As [`of`](Self::of), with no settings but the node's own: git copies those of a template folder of its user into
+    /// each repository it makes.
+    pub fn without_template(node: &Path, work: &Path) -> io::Result<Self> {
+        Self::made(node, checkout_git(work)?.as_ref(), &["--template="])
+    }
+
     /// A seal with the state of the git folder `from`.
     pub fn of_git(node: &Path, from: Option<&Dir>) -> io::Result<Self> {
-        let seal = Self::init(node, from)?;
+        Self::made(node, from, &[])
+    }
+
+    fn made(node: &Path, from: Option<&Dir>, init: &[&str]) -> io::Result<Self> {
+        let seal = Self::init(node, from, init)?;
         if let Some(from) = from {
             seal.take(from)?;
         }
         Ok(seal)
     }
 
-    fn init(node: &Path, from: Option<&Dir>) -> io::Result<Self> {
+    fn init(node: &Path, from: Option<&Dir>, more: &[&str]) -> io::Result<Self> {
         let seal = Self::create(node)?;
         let format = from.map_or("sha1", object_format);
         let out = seal
             .git()
             .args(["init", "-q", &format!("--object-format={format}")])
+            .args(more)
             .output()?;
         if !out.status.success() {
             return Err(io::Error::other("git init failed"));
