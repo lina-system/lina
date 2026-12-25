@@ -632,6 +632,11 @@ fn asked_about(text: &str, earlier: &str, detail: &str) -> Option<Asked> {
         if let Some(sentence) = spoken(raw)
             && let Some(asked) = request(&sentence)
             && is_about(&sentence, &before, earlier, detail)
+            && !ASK_FIRST.is_match(raw)
+            && !all[at + 1..]
+                .iter()
+                .find(|next| next.contains(char::is_alphanumeric))
+                .is_some_and(|next| ASK_FIRST.is_match(next))
             && !all[..at].iter().any(|other| keeps_elsewhere(other, detail))
             && !all[at + 1..]
                 .iter()
@@ -653,15 +658,43 @@ static TAKEN_BACK: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Whether another sentence of the message wants the detail kept in a place of the person's own: "save it in my contacts".
+/// "Never save it, ask me first" is a condition, in the request or right after it.
+static ASK_FIRST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)\bask(?:ed)?\s+(?:me\s+)?(?:first|before)\b|\bcheck\s+with\s+me\b
+            |(?:먼저|하기\s+전에)\s+(?:(?:나|저)한테\s+)?(?:물어|확인)",
+    )
+    .unwrap()
+});
+/// "Save it in my contacts": a place of the person's own.
+static PLACED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)\b(?:keep|save|store|remember|record|put|add|want)\s+(?:it|them|that)\s+(?:(?:only|just)\s+)?
+                (?:in|to|into)\s+(?:my|the\s+contacts)\b
+            |에(?:만|는)?\s*(?:(?:저장|기록|추가)\s*해|넣어|적어)",
+    )
+    .unwrap()
+});
+
+/// Whether a part of the sentence matches `wish` and is no "don't".
+fn wishes(sentence: &str, wish: &Regex) -> bool {
+    static CLAUSE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[,:(–—]|\b(?:and|but|then)\b").unwrap());
+    static NOT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(?:not|never|don['’]?t)\b").unwrap());
+    CLAUSE
+        .split(sentence)
+        .any(|clause| wish.is_match(clause) && !NOT.is_match(clause))
+}
+
+/// Whether another sentence of the message wants the detail kept in a place of the person's own.
 fn keeps_elsewhere(sentence: &str, detail: &str) -> bool {
-    static PLACED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"\b(?:keep|save|store|remember|record|put|add)\s+(?:it|them)\s+(?:in|to)\s+my\b|에\s*(?:저장|기록|추가)\s*해",
-        )
-        .unwrap()
-    });
-    PLACED.is_match(sentence) && (!KIND.is_match(sentence) || beside(sentence, detail).is_some())
+    // These words name the place, no other detail.
+    let sentence = sentence
+        .replace("address book", "contacts")
+        .replace("주소록", "연락처")
+        .replace("under my name", "");
+    wishes(&sentence, &PLACED) && (!KIND.is_match(&sentence) || beside(&sentence, detail).is_some())
 }
 
 /// What "it" stands for in a request.
@@ -680,7 +713,7 @@ static ASIDE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?x)\b(?:from\s+now\s+on|in\s+(?:the\s+)?future|going\s+forward|for\s+later|at\s+all|thank\s+you|any\s+(?:more|longer)
             |for\s+(?:next\s+time|future\s+(?:use|reference))|after\s+(?:this|that|today)(?:\s+(?:conversation|chat))?|afterwards?
             |(?:in|to)\s+(?:your\s+(?:own\s+)?(?:notes?|memory|records?|files?|system)|memory)|on\s+(?:file|record)
-            |anymore|anywhere|ever|either|please|thanks|permanently)\b",
+            |as\s+well|anymore|anywhere|ever|either|please|thanks|permanently)\b",
     )
     .unwrap()
 });
@@ -802,18 +835,10 @@ fn is_about(sentence: &str, before: &str, earlier: &str, detail: &str) -> bool {
 /// Whether an English sentence also asks to keep "it": "don't save my number in your notes, save it in my contacts".
 fn keeps_it(sentence: &str) -> bool {
     static KEEPS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"\b(?:(?:keep|remember|save|store|record|retain|memorize)\s+(?:it|them)|(?:put|add)\s+(?:it|them)\s+(?:in|to)\s+my)\b",
-        )
-        .unwrap()
+        Regex::new(r"\b(?:keep|remember|save|store|record|retain|memorize)\s+(?:it|them)\b")
+            .unwrap()
     });
-    static CLAUSE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[,:(–—]|\b(?:and|but|then)\b").unwrap());
-    static NOT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b(?:not|never|don['’]?t)\b").unwrap());
-    CLAUSE
-        .split(sentence)
-        .any(|clause| KEEPS.is_match(clause) && !NOT.is_match(clause))
+    wishes(sentence, &KEEPS) || wishes(sentence, &PLACED)
 }
 
 /// Whether "that number" or "이 주소" can stand for `detail`. An address is no room number.
@@ -1248,8 +1273,16 @@ fn clauses(sentence: &str) -> Vec<String> {
     clauses
 }
 
-/// Whether a clause says what something is. "It is QZ4471" answers the message before it.
+/// How a question begins.
+static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:what|where|how|which|who|when|is|are|can|could|do|does|will|would)\b").unwrap()
+});
+
+/// Whether a clause says what something is. "It is QZ4471" answers the message before it, and a question says nothing.
 fn tells(clause: &str) -> bool {
+    if ASKS.is_match(clause.trim()) && clause.ends_with('?') {
+        return false;
+    }
     match LINK.captures(clause) {
         Some(link) => {
             let subject = link.name("subject").map_or("", |found| found.as_str());
@@ -1312,10 +1345,6 @@ fn states(clause: &str, detail: &str) -> bool {
 /// A remark with neither a number nor "my", "the kiln is blue", states none, and a question none.
 fn statements(sentence: &str) -> Vec<String> {
     static INSERTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([^)]*)\)").unwrap());
-    static ASKS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:what|where|how|which|who|when|is|are|can|could|do|does|will|would)\b")
-            .unwrap()
-    });
     if ASKS.is_match(sentence) && sentence.ends_with('?') {
         return Vec::new();
     }
@@ -2480,6 +2509,106 @@ mod tests {
             (
                 "앞으로 방 번호나 전화번호는 저장하지 마.",
                 &["방 번호", "전화번호"],
+                &[],
+            ),
+            (
+                "From now on, don't save my phone number in your notes. Save it in my address book.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "From now on, don't save my phone number in your notes. Save it in my contacts under my name.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "From now on, don't save my phone number in your notes. Keep it only in my contacts.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "From now on, don't save my phone number in your notes. Put it into my contacts.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "From now on, don't save my phone number in your notes. Save that in my contacts.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "From now on, don't save my phone number in your notes. Save it to the contacts app.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "From now on, don't save my phone number, I only want it in my contacts.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "Never save my phone number, ask me first.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "Never save my phone number. Ask me first.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "Never save my phone number. Check with me before you do.",
+                &[],
+                &["phone number"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 주소록에 저장해.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 연락처에만 저장해.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 연락처에는 저장해도 돼.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 연락처에 넣어 줘.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 연락처에 적어 둬.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 저장하지 마. 먼저 물어봐.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 저장하지 마. 저장하기 전에 물어봐.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "My room number is QZ4471. Where is the elevator? Don't keep it.",
+                &["room number"],
+                &[],
+            ),
+            (
+                "From now on, don't save my phone number in your notes. Don't put it in my contacts either.",
+                &["phone number"],
+                &[],
+            ),
+            (
+                "From now on, don't keep my room number and phone number as well.",
+                &["room number", "phone number"],
                 &[],
             ),
         ] {
