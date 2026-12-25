@@ -209,7 +209,7 @@
 @media (hover: hover) { .related-row:hover { background: var(--hover); } }
 
 /* A goal row's menu on a wide window stands over the list's edge. The entry in hand is the focused one. It is fixed, because the list clips what leaves it. */
-.goal-list > .action-menu { position: fixed; z-index: 10; display: flex; flex-direction: column; left: calc(var(--rail) + var(--goals) - 20px); width: 248px; padding: 6px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); box-shadow: var(--shadow-float); }
+.goal-list > .action-menu { left: calc(var(--rail) + var(--goals) - 20px); width: 248px; }
 .action-menu > b { padding: 6px 10px 4px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .goal-list > .action-menu > button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; height: auto; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); text-align: left; }
 .goal-list > .action-menu > button:focus { background: color-mix(in srgb, var(--label) 7%, transparent); }
@@ -220,7 +220,7 @@
 .is-renaming > .write-error { margin: 4px 0; }
 
 /* On a phone a held row shows its related work as a sheet until release; the chosen goal has its own page. */
-.goal-solo { position: relative; display: grid; gap: 6px; padding: 12px 12px 14px; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); overflow-wrap: anywhere; }
+.goal-solo { display: grid; gap: 6px; border: var(--line) solid var(--edge); background: var(--raised); overflow-wrap: anywhere; }
 .goal-solo[data-preview] { overflow: hidden; pointer-events: none; }
 .goal-solo > b { display: flex; align-items: center; min-height: 32px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .goal-solo a { color: var(--accent); }
