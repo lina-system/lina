@@ -40,6 +40,8 @@ mod holder_isolation;
 mod identity;
 #[path = "store_rules/inner_deriver.rs"]
 mod inner_deriver;
+#[path = "store_rules/inner_events.rs"]
+mod inner_events;
 #[path = "store_rules/inner_notes.rs"]
 mod inner_notes;
 #[path = "store_rules/learning.rs"]

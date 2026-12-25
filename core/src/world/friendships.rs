@@ -597,6 +597,7 @@ pub async fn load_context_snapshot(
         mood: None,
         held_lines,
         inner_text: None,
+        inner_uses: Vec::new(),
         sources: Vec::new(),
         bond: None,
     });

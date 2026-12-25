@@ -47,12 +47,21 @@ pub struct BondSlot {
     pub reluctant_reply: bool,
 }
 
+/// An inner note whose words `PrivateFeeling::inner_text` carries, kept for the turn's receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InnerUse {
+    pub note_id: String,
+    pub words: String,
+    pub source_message: Option<i64>,
+}
+
 /// Private feeling state restricted to eligible social requests of the owning agent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrivateFeeling {
     pub mood: Option<String>,
     pub held_lines: Vec<String>,
     pub inner_text: Option<String>,
+    pub inner_uses: Vec<InnerUse>,
     pub sources: Vec<SourceRef>,
     pub bond: Option<BondSlot>,
 }
@@ -239,7 +248,7 @@ pub fn source_message_ids(snapshot: &Snapshot) -> Vec<i64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeelingScope {
     Full,
-    /// The one retry after the guard refused a reply.
+    /// The one retry after the guard refused a reply: neither the mood nor the inner layer.
     WithoutMood,
     /// The reply is not held for a check, so nothing private may shape it.
     Unchecked,
@@ -249,8 +258,10 @@ pub enum FeelingScope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Slot {
     pub text: String,
-    /// The held lines in `text`, so the reply check knows exactly what this request was given.
+    /// The held and inner lines in `text`, so the reply check knows exactly what this request was given.
     pub held_lines: Vec<String>,
+    /// The inner notes whose words `text` carries.
+    pub inner: Vec<InnerUse>,
 }
 
 /// Renders the ephemeral World slot for `reader` and `request`.
@@ -284,7 +295,7 @@ pub fn render_slot_scoped(
         RequestKind::ProtectedWork | RequestKind::Worker | RequestKind::OtherAgent => return None,
     };
 
-    let (mut sections, mut held_lines) = (Vec::new(), Vec::new());
+    let (mut sections, mut held_lines, mut inner) = (Vec::new(), Vec::new(), Vec::new());
     if include_feeling
         && let Some(feeling) = &snapshot.private_feeling
         && feeling.sources.iter().all(&is_current)
@@ -292,6 +303,14 @@ pub fn render_slot_scoped(
     {
         sections.push(block);
         held_lines = held(feeling).map(str::to_owned).collect();
+        if scope == FeelingScope::Full {
+            inner.clone_from(&feeling.inner_uses);
+            held_lines.extend(
+                inner
+                    .iter()
+                    .flat_map(|note| note.words.lines().map(str::to_owned)),
+            );
+        }
     }
 
     let recall: Vec<&WorldEventRecall> = snapshot
@@ -310,6 +329,7 @@ pub fn render_slot_scoped(
     (!sections.is_empty()).then(|| Slot {
         text: sections.join("\n\n"),
         held_lines,
+        inner,
     })
 }
 
@@ -355,11 +375,12 @@ fn render_feeling(feeling: &PrivateFeeling, omit_mood: bool) -> Option<String> {
         lines.push("Held:".to_owned());
         lines.extend(held(feeling).map(|line| format!("- {line}")));
     }
-    if let Some(inner) = feeling
-        .inner_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if !omit_mood
+        && let Some(inner) = feeling
+            .inner_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         lines.push(format!("Inner: {inner}"));
     }
@@ -409,6 +430,7 @@ mod tests {
                 mood: Some("quietly annoyed".to_owned()),
                 held_lines: vec!["Did not mention the brushed-off warning.".to_owned()],
                 inner_text: Some("Felt sidelined when the note went unread.".to_owned()),
+                inner_uses: Vec::new(),
                 sources: vec![src(1, "1:10")],
                 bond: None,
             }),

@@ -16,9 +16,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lina_core::application::inner_layer::StoredInner;
 use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
-use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
+use lina_core::talk::bond_guard::BondReplyBoundary;
 use lina_core::talk::presend::{
     Boundary, CheckOutcome, Disabled, DraftReply, NeedsCheck, SafePath, TurnContext,
 };
@@ -1866,7 +1867,7 @@ async fn a_reply_about_work_is_delivered_though_its_own_message_names_none() {
         let boundary = Arc::new(BondReplyBoundary::new(
             store.clone(),
             Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
-            Arc::new(EmptyInner),
+            Arc::new(StoredInner(store.clone())),
             system_clock(),
         ));
         let svc = services(store, eng.dir.join("home"), boundary);
