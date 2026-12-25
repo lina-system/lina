@@ -1,5 +1,9 @@
 //! feed_propose in a turn and the person's read of it (lina#814, lina#816).
 
+use lina_core::memory::feed::cards;
+use lina_core::memory::feed::preferences::{self, Signal, Target};
+use lina_core::store::{Store, StoreError};
+
 use super::*;
 use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS};
 
@@ -590,4 +594,91 @@ async fn a_page_kept_as_a_digest_and_a_feed_without_its_entries_leave_the_covera
         last_answer(&c).await,
         ("no_changes".into(), "empty".into(), None)
     );
+}
+
+#[tokio::test]
+async fn an_exclusion_takes_the_card_or_the_reports_of_both_agents_until_it_is_undone() {
+    let c = TurnCtx::new("feed-cards").await;
+    c.database
+        .lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let paper = "https://paper.example.org/harbor";
+    let proposing = |id: &str, page: &str, topics: Value, publisher: &str| {
+        let mut call = propose(id, page);
+        call[0]["arguments"]["topics"] = topics;
+        call[0]["arguments"]["publisher"] = json!(publisher);
+        call
+    };
+    let steps = vec![
+        read("hall", "read", "web_page", NEWS, PAGE),
+        proposing("by-alpha", NEWS, json!(["Concerts"]), "Harbor Hall"),
+    ];
+    turn(&c, "alpha-done", steps).await;
+    let mut frames = read("paper", "read", "web_page", paper, PAGE);
+    // The second time with other names, which changes nothing.
+    for (id, topics, publisher) in [
+        (
+            "by-beta",
+            json!(["Live Music", "Evenings out"]),
+            "Example Paper",
+        ),
+        ("again", json!(["Chess"]), "Chess Weekly"),
+    ] {
+        frames.extend(proposing(id, paper, topics, publisher));
+    }
+    frames.push(answer_frame("beta-done", None, "Checked."));
+    c.stand_in.next(&frames);
+    let posted = client()
+        .post(format!("{}/beta/talk", c.core.agents))
+        .header("x-lina-token", TOKEN)
+        .json(&json!({"parts": [{"type": "text", "text": "Look at the news."}]}))
+        .send()
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT, posted.text())
+        .await
+        .expect("the stream ended")
+        .unwrap();
+    let id = |call: &str| result(&c, call)["contribution"].as_i64().unwrap();
+    let (alpha, beta) = (id("by-alpha"), id("by-beta"));
+    assert_eq!(
+        result(&c, "again"),
+        json!({"contribution": beta, "added": false})
+    );
+
+    let cards = async || {
+        let all = store.shared(async |tx| cards::cards(tx, None, 200, false).await);
+        let all = all.await.unwrap().cards;
+        all.iter()
+            .map(|c| c.reports.iter().map(|r| r.id).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    let both = vec![vec![beta, alpha]];
+    assert_eq!(cards().await, both);
+    for (kind, name, left) in [
+        (Target::Topic, "live music", vec![]),
+        (Target::Topic, "Concerts", vec![]),
+        (Target::Source, "example paper", vec![vec![alpha]]),
+        (Target::Source, "Harbor Hall", vec![vec![beta]]),
+        (Target::Topic, "Chess", both.clone()),
+        (Target::Source, "Chess Weekly", both.clone()),
+    ] {
+        let excluded = store
+            .shared(async |tx| {
+                preferences::signal(tx, Uuid::new_v4(), Signal::Exclude, kind, name).await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cards().await, left, "{name}");
+        store
+            .shared(async |tx| {
+                let undone = preferences::undo(tx, Uuid::new_v4(), excluded.feedback.id).await?;
+                assert!(undone.is_ok());
+                Ok::<_, StoreError>(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(cards().await, both, "{name} undone");
+    }
 }

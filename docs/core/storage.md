@@ -381,7 +381,7 @@ A newer `lina-core` that migrates such a store can write settings too, and then 
 
 What you only said goes back too. If you told LINA after the backup not to use an item of the vault any more, the restored
 server does not know it: say it again. The same holds for a capture source you switched off, a feed item you took back,
-what you chose for the feed (follows, exclusions and other feedback), an edit of the machine roster, turning on the passkey check for approvals, and putting a question on hold, which can then go
+what you chose for the feed (follows, exclusions, joined or split cards and other feedback), an edit of the machine roster, turning on the passkey check for approvals, and putting a question on hold, which can then go
 ahead on its recommendation.
 
 A passkey you removed stays removed, and one you added after the backup is not in the restored store. If the passkey check

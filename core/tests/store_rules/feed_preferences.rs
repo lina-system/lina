@@ -1,6 +1,6 @@
 //! What a person follows in their feed and their feedback on it (migration 0443, lina#815): the person's rows only, one
 //! rule for contradictory signals, nothing disclosed to an agent that does not check it, and no publication after a
-//! change made while a check is in flight. Item ids are samples: cards arrive with lina#818.
+//! change made while a check is in flight. Item ids are samples: feed_cards.rs has the cards.
 
 use std::time::Duration;
 
