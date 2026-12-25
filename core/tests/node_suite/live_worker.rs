@@ -160,13 +160,17 @@ async fn start_with_files(
     };
     let mut args = vec!["--lease".to_owned(), lease.to_owned()];
     args.extend(owner_args(&gate.0));
+    let scratch = Scratch::new(name);
+    if name.ends_with("_area") {
+        let url = format!("file://{}/{{repo}}.git", scratch.0.display());
+        args.extend(["--forge".to_owned(), url]);
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let core = match files {
         Some(files) => super::large_files::with_store(&db, &magpie, files, &args),
         None => Core::start_with_args(&db, &magpie, &args),
     };
     db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
-    let scratch = Scratch::new(name);
     let bin = lina_node::stand_in(&scratch.0);
     let engine = fs::canonicalize(super::server::engine()).unwrap();
     std::os::unix::fs::symlink(engine, bin.join("lina-agent-runtime")).unwrap();

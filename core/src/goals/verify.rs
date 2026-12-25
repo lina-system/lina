@@ -670,8 +670,10 @@ async fn one_opt(
                     // Its branch is good, but `accept` would be refused, so it goes back with the difference.
                     Found::Rejected(format!("{}: {OUTPUTS_FILE}: {why}", end.cause))
                 } else if pushed
-                    && let Some(repo) = forge.and_then(|git| git.repo_named(r.get("repo")))
-                    && goals::area_repos(tx).await?.contains(&repo)
+                    && let Some(forge) = forge
+                    && forge
+                        .area_named(r.get("repo"), &goals::area_repos(tx).await?)
+                        .is_some()
                 {
                     // The Forge records the checks, pull request and decision in one transaction.
                     return Ok(None);

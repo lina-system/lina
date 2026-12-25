@@ -1979,7 +1979,7 @@ pub(crate) mod test_support {
 
     use uuid::Uuid;
 
-    use crate::protocol::Handed;
+    use crate::protocol::{Core, Handed};
 
     pub struct TempDir(PathBuf);
     impl TempDir {
@@ -2050,6 +2050,34 @@ pub(crate) mod test_support {
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
+    /// The token of the node that [`serve`] answers.
+    pub const TOKEN: &str = "made-up-node-token";
+    /// A core that hands out the files of the bare repository `bare` as the one of a run, and takes no push. A request
+    /// without the node's token and `claim` gets a 401, at which git looks for another sign-in.
+    pub fn serve(bare: &Path, claim: Uuid) -> Core {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let (bare, listener) = (bare.to_owned(), std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let core = Core::new(&format!("http://{}", listener.local_addr().unwrap()), TOKEN.to_owned()).unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let head: Vec<_> = BufReader::new(&stream).lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+                let sent = |wanted: String| head.iter().any(|line| line.eq_ignore_ascii_case(&wanted));
+                let known = sent(format!("authorization: Bearer {TOKEN}")) && sent(format!("x-lina-claim: {claim}"));
+                let path = head.first().and_then(|line| line.strip_prefix("GET ")?.split([' ', '?']).next()?.split_once("/repository/"));
+                let (status, body) = match path.map(|(_, name)| fs::read(bare.join(name))) {
+                    // Git asks for this before it sends a push.
+                    _ if known && head[0].contains("git-receive-pack") => ("502 Bad Gateway", Vec::new()),
+                    _ if !known => ("401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"core\"", Vec::new()),
+                    Some(Ok(body)) => ("200 OK", body),
+                    _ => ("404 Not Found", Vec::new()),
+                };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(&body);
+            }
+        });
+        core
+    }
+
     pub fn handed(env: &str, value: &[u8]) -> Handed {
         Handed { item: "api".into(), env: env.into(), file: false, value: value.to_vec() }
     }

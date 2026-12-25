@@ -29,7 +29,7 @@ use crate::answers::Answers;
 use crate::disk;
 use crate::drive::{Group, PUSH_LIMIT};
 use crate::fetch;
-use crate::protocol::{Given, Handed, Leak};
+use crate::protocol::{Given, Handed, Leak, ServedRepository};
 use crate::seal::{self, Seal};
 use crate::secrets;
 use crate::skills;
@@ -466,11 +466,56 @@ pub struct Checkout {
     task: Dir,
     work: PathBuf,
     branch: String,
-    /// Core-supplied URL; work/.git/config is tool-writable and untrusted.
-    repo: String,
+    /// Core-supplied; work/.git/config is tool-writable and untrusted.
+    remote: Remote,
     excludes: Vec<u8>,
     task_id: Uuid,
     seen: Mutex<Seen>,
+}
+
+/// Where git reaches the task's repository: at an address the node's own git signs in to, or on the core.
+enum Remote {
+    Outside(String),
+    Core(ServedRepository),
+}
+
+impl Remote {
+    fn url(&self) -> &str {
+        match self {
+            Self::Outside(url) => url,
+            Self::Core(served) => &served.url,
+        }
+    }
+
+    /// [`command`] for the git commands that talk to origin, and for no other. The core's headers go to git in its
+    /// environment, so that they are in no argument list, file or log. They are bound to the repository's address: git
+    /// sends them to no other, wherever its configuration or an answer would lead it. What git starts inherits them, so
+    /// it may start no program of the node's user here: none that knows or asks for a sign-in, signs a push or reaches
+    /// another kind of address. No such command may write files of the repository, because that starts filters.
+    fn command(&self, seal: &Seal) -> Command {
+        const HEADERS: [&str; 2] = ["LINA_GIT_HEADER_NODE", "LINA_GIT_HEADER_CLAIM"];
+        let mut cmd = command(seal);
+        if let Self::Core(served) = self {
+            let http = format!("http.{}", served.url);
+            cmd.args(["-c", &format!("{http}.followRedirects=false")])
+                .args(["-c", "credential.helper=", "-c", "push.gpgSign=false"])
+                .env("GIT_ASKPASS", "")
+                .env("GIT_ALLOW_PROTOCOL", "http:https")
+                .env_remove("GIT_CURL_VERBOSE")
+                .env_remove("GIT_TRACE_CURL")
+                // The settings of the node's user can turn these on too, with the settings git was given in them.
+                .envs(["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"].map(|log| (log, "0")));
+            for (name, header) in HEADERS.iter().zip(&served.headers) {
+                cmd.arg(format!("--config-env={http}.extraHeader={name}"))
+                    .env(name, header);
+            }
+        }
+        cmd
+    }
+
+    async fn git(&self, seal: &Seal, log: &File, name: &str, args: &[&str]) -> Result<(), SetUp> {
+        logged(self.command(seal), log, name, args).await
+    }
 }
 
 pub struct Prepared {
@@ -518,7 +563,11 @@ async fn wait_git_logged(
 }
 
 async fn git(seal: &Seal, log: &File, name: &str, args: &[&str]) -> Result<(), SetUp> {
-    let spawned = command(seal)
+    logged(command(seal), log, name, args).await
+}
+
+async fn logged(mut cmd: Command, log: &File, name: &str, args: &[&str]) -> Result<(), SetUp> {
+    let spawned = cmd
         .arg(name)
         .args(args)
         .stdout(log.try_clone()?)
@@ -582,8 +631,9 @@ struct Origin {
     branch: Option<String>,
 }
 
-async fn ask_origin(seal: &Seal, branch: &str, log: &File) -> io::Result<Origin> {
-    let spawned = command(seal)
+async fn ask_origin(seal: &Seal, remote: &Remote, branch: &str, log: &File) -> io::Result<Origin> {
+    let spawned = remote
+        .command(seal)
         .args(["ls-remote", "origin"])
         .stdout(Stdio::piped())
         .stderr(log.try_clone()?)
@@ -911,21 +961,31 @@ impl Folder {
         self.in_use.write(holder(given.run), generation.as_bytes())
     }
 
-    pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
-        self.checkout_with(given, disk::free).await
+    /// `served` is the repository when the core serves it.
+    pub async fn checkout(
+        &self,
+        given: &Given,
+        served: Option<ServedRepository>,
+    ) -> Result<(bool, Option<Checkout>), SetUp> {
+        self.checkout_with(given, served, disk::free).await
     }
 
     /// As [`checkout`](Self::checkout), where `free` tells how much room the disk of a folder has.
     async fn checkout_with(
         &self,
         given: &Given,
+        served: Option<ServedRepository>,
         free: impl Fn(&Path) -> io::Result<u64>,
     ) -> Result<(bool, Option<Checkout>), SetUp> {
-        // The core refuses such an address in a new plan, but a task stored before may still have one.
-        if given
-            .repo
-            .as_deref()
-            .is_some_and(repository::carries_sign_in)
+        // The core refuses such an address in a new plan, but a task stored before may still have one. An address the
+        // core serves does not take the place of the task's own here: both are looked at.
+        if [
+            given.repo.as_deref(),
+            served.as_ref().map(|served| served.url.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(repository::carries_sign_in)
         {
             return Err(SetUp::SignIn);
         }
@@ -962,7 +1022,7 @@ impl Folder {
                         .branch
                         .clone()
                         .unwrap_or_else(|| format!("lina/{}", given.task)),
-                    repo: repo.clone(),
+                    remote: served.map_or_else(|| Remote::Outside(repo.clone()), Remote::Core),
                     task_id: given.task,
                     seen: Mutex::new(Seen::default()),
                 };
@@ -1018,7 +1078,8 @@ impl Folder {
                     // Nothing here is needed to start, so the run starts without an answer too.
                     let look = async {
                         if given.pinned.is_some() {
-                            let seal = sealed(&self.node, &work.path()?, repo, &self.log).await?;
+                            let origin = checkout.remote.url();
+                            let seal = sealed(&self.node, &work.path()?, origin, &self.log).await?;
                             checkout.ask_first(&seal, &self.log).await?;
                         }
                         checkout.look_up_start(&work, &self.log).await
@@ -1190,7 +1251,7 @@ impl Checkout {
     }
 
     async fn ask(&self, seal: &Seal, log: &File) -> io::Result<Origin> {
-        let origin = ask_origin(seal, &self.branch, log).await?;
+        let origin = ask_origin(seal, &self.remote, &self.branch, log).await?;
         self.seen().commits.extend(origin.heads.iter().cloned());
         Ok(origin)
     }
@@ -1234,10 +1295,10 @@ impl Checkout {
             "--origin",
             "origin",
             "--",
-            &self.repo,
+            self.remote.url(),
             ".",
         ];
-        git(&own, log, "clone", &args).await?;
+        self.remote.git(&own, log, "clone", &args).await?;
         let commits = read_git(&own, &["rev-list", "--remotes=origin"]).await;
         if commits.is_some_and(|commits| commits.lines().any(|commit| commit == at)) {
             self.seen().commits.insert(at);
@@ -1275,13 +1336,10 @@ impl Checkout {
     }
 
     async fn make(&self, into: &Seal, given: &Given, log: &File) -> Result<(), SetUp> {
-        git(
-            into,
-            log,
-            "clone",
-            &["--no-checkout", "--origin", "origin", "--", &self.repo, "."],
-        )
-        .await?;
+        // The files come with the checkout below, whose git holds no header that a filter could read.
+        let origin = self.remote.url();
+        let clone = ["--no-checkout", "--origin", "origin", "--", origin, "."];
+        self.remote.git(into, log, "clone", &clone).await?;
         self.ask_first(into, log)
             .await
             .map_err(|e| SetUp::Git(e.to_string()))?;
@@ -1335,12 +1393,12 @@ impl Checkout {
     async fn left_behind(&self, work: &Dir, log: &File) -> Result<Option<String>, SetUp> {
         let refused =
             || Some("origin's branch of the task moved where this folder cannot follow".to_owned());
-        let seal = sealed(&self.node, &work.path()?, &self.repo, log).await?;
+        let seal = sealed(&self.node, &work.path()?, self.remote.url(), log).await?;
         let origin = self
             .ask_first(&seal, log)
             .await
             .map_err(|e| SetUp::Git(e.to_string()))?;
-        git(&seal, log, "fetch", &["origin"]).await?;
+        self.remote.git(&seal, log, "fetch", &["origin"]).await?;
         let remote = format!("refs/remotes/origin/{}", self.branch);
         seal.land_fetch(work)
             .map_err(|e| step("landing the fetch", e))?;
@@ -1384,8 +1442,9 @@ impl Checkout {
             .ok_or_else(|| io::Error::other("the path of the node's folder is not UTF-8"))?;
         let own = Seal::for_clone(&self.node, self.task_id)?;
         let made = async {
-            let clone = ["--no-checkout", "--origin", "origin", "--", &self.repo, "."];
-            git(&own, log, "clone", &clone).await?;
+            let origin = self.remote.url();
+            let clone = ["--no-checkout", "--origin", "origin", "--", origin, "."];
+            self.remote.git(&own, log, "clone", &clone).await?;
             let branch = format!("+refs/heads/{}:refs/run/branch", self.branch);
             git(
                 &own,
@@ -1402,7 +1461,7 @@ impl Checkout {
     /// Records new file times in the index of the checkout `work`, so `git diff-index` and the like do not report
     /// unchanged files.
     pub async fn refresh_index(&self, work: &Dir, log: &File) -> Result<(), SetUp> {
-        let seal = sealed(&self.node, &work.path()?, &self.repo, log).await?;
+        let seal = sealed(&self.node, &work.path()?, self.remote.url(), log).await?;
         if let Some(why) = steered(&seal, work, None).await? {
             return Err(io::Error::other(why).into());
         }
@@ -1439,7 +1498,7 @@ impl Checkout {
         // Opened anew for each push: a tool may put a folder of its own here, but a link is not followed.
         let work = work_in(&self.task).map_err(|e| note(log, e)).ok()?;
         let at = work.path().map_err(|e| note(log, e)).ok()?;
-        let seal = sealed(&self.node, &at, &self.repo, log)
+        let seal = sealed(&self.node, &at, self.remote.url(), log)
             .await
             .map_err(|e| note(log, e))
             .ok()?;
@@ -1484,7 +1543,8 @@ impl Checkout {
         let from = own.as_ref().unwrap_or(&seal);
         // `^0` names the commit itself and nothing else. Tags are neither searched nor asked about, so none goes along.
         let pushed = format!("{commit}^0:{local}");
-        if let Err(e) = git(from, log, "push", &["--no-follow-tags", "origin", &pushed]).await {
+        let push = ["--no-follow-tags", "origin", &pushed];
+        if let Err(e) = self.remote.git(from, log, "push", &push).await {
             note(log, e);
             // Origin may have taken the commit although the answer was lost.
             if let Err(e) = self.ask_again(&seal, log).await {
@@ -1501,7 +1561,7 @@ impl Checkout {
     }
 
     pub async fn clean_at_push(&self, log: &File) -> Result<bool, SetUp> {
-        let seal = sealed(&self.node, &self.work, &self.repo, log).await?;
+        let seal = sealed(&self.node, &self.work, self.remote.url(), log).await?;
         let git_dir = seal.git_dir();
         let Some(head) = seal::sha(&git_dir, "HEAD") else {
             return Ok(false);
@@ -2040,7 +2100,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::test_support::{TempDir, git as git_at, git_init, handed, opens, script, write};
+    use crate::test_support::{TOKEN, TempDir, git as git_at, git_init, handed, opens, script, serve, write};
 
     fn write_after(work: &Path, files: &[AfterFile], checkout: Option<&Path>, log: &File) -> io::Result<()> {
         super::write_after(&Dir::open(work, "")?, files, checkout, log)
@@ -2075,7 +2135,7 @@ exec "$REAL_GIT" "$@"
             }))
             .unwrap();
             let folder = Folder::open(&dir.join("node"), TASK).unwrap();
-            let workspace = folder.checkout(&given).await.unwrap();
+            let workspace = folder.checkout(&given, None).await.unwrap();
             if let Some(left) = at.strip_prefix("HEAD ") {
                 use lina_core::goals::contract::run_skills::{Skill, SkillFile, Skills};
                 let mut given = given;
@@ -2104,7 +2164,7 @@ exec "$REAL_GIT" "$@"
                 if apart {
                     git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "apart"]);
                 }
-                let next = folder.checkout(&given).await.map(|made| made.0);
+                let next = folder.checkout(&given, None).await.map(|made| made.0);
                 assert!(at != "never" || matches!(next, Ok(true)), "the run does not go on in its folder: {next:?}");
             }
             return None;
@@ -2231,7 +2291,7 @@ exec "$REAL_GIT" "$@"
 
     async fn behind_with(dir: &Path, filter: &str) -> (Folder, Given, PathBuf) {
         let (folder, given, origin) = before_the_first_clone(dir, filter);
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         git_at(&origin, &["checkout", "-q", "-b", &format!("lina/{}", given.task)]);
         write(&origin.join("x.txt"), "words\n");
         moves_on(&origin, "two\n");
@@ -2284,7 +2344,7 @@ exec "$REAL_GIT" "$@"
         let (folder, given, origin) = behind(temp.path()).await;
         write(&folder.work.join("README.md"), "unsaved\n");
         write(&folder.work.join("RESULT.md"), "of the old run\n");
-        assert!(!folder.checkout(&given).await.unwrap().0, "set-up: git did not refuse the update");
+        assert!(!folder.checkout(&given, None).await.unwrap().0, "set-up: git did not refuse the update");
         assert_eq!(set_aside(&folder), texts(&["unsaved\n"]), "the uncommitted file is gone");
         assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "two\n");
         assert!(!folder.work.join("RESULT.md").exists(), "the run starts with a result of the old folder");
@@ -2294,7 +2354,7 @@ exec "$REAL_GIT" "$@"
 
         write(&folder.work.join("README.md"), "unsaved again\n");
         moves_on(&origin, "three\n");
-        assert!(!folder.checkout(&given).await.unwrap().0, "set-up: git did not refuse the update");
+        assert!(!folder.checkout(&given, None).await.unwrap().0, "set-up: git did not refuse the update");
         assert_eq!(set_aside(&folder), texts(&["unsaved\n", "unsaved again\n"]), "a second refusal cost a copy");
     }
 
@@ -2306,7 +2366,7 @@ exec "$REAL_GIT" "$@"
         write(&folder.work.join("plan.md"), "unsaved\n");
         write(&origin.join("plan.md"), "origin's\n");
         moves_on(&origin, "three\n");
-        assert!(!folder.checkout(&given).await.unwrap().0, "the update wrote over an ignored file");
+        assert!(!folder.checkout(&given, None).await.unwrap().0, "the update wrote over an ignored file");
         assert_eq!(fs::read_to_string(copies(&folder)[0].join("plan.md")).unwrap(), "unsaved\n");
         assert_eq!(fs::read_to_string(folder.work.join("plan.md")).unwrap(), "origin's\n");
     }
@@ -2315,7 +2375,7 @@ exec "$REAL_GIT" "$@"
     /// was never pushed are kept.
     async fn survives(folder: &Folder, given: &Given, commit: &str) {
         write(&folder.work.join("notes.md"), "unsaved\n");
-        assert!(!folder.checkout(given).await.unwrap().0, "set-up: the run goes on in the old folder");
+        assert!(!folder.checkout(given, None).await.unwrap().0, "set-up: the run goes on in the old folder");
         let kept = copies(folder);
         assert_eq!(kept.len(), 1, "the unsaved work is gone");
         assert_eq!(fs::read_to_string(kept[0].join("notes.md")).unwrap(), "unsaved\n");
@@ -2368,7 +2428,7 @@ exec "$REAL_GIT" "$@"
         let temp = TempDir::new("older-branch");
         let (folder, mut given, _) = behind(temp.path()).await;
         given.branch = Some(format!("lina/{}-2", given.task));
-        assert!(!folder.checkout(&given).await.unwrap().0, "set-up: no new clone after the take-over");
+        assert!(!folder.checkout(&given, None).await.unwrap().0, "set-up: no new clone after the take-over");
         git_at(&folder.work, &["checkout", "-q", &format!("lina/{}", given.task)]);
         let commit = commits(&folder.work, "mine\n");
         survives(&folder, &given, &commit).await;
@@ -2378,13 +2438,13 @@ exec "$REAL_GIT" "$@"
     async fn a_checkout_whose_branch_has_no_ref_is_kept_and_not_updated() {
         let temp = TempDir::new("no-ref");
         let (folder, given, origin) = behind(temp.path()).await;
-        assert!(folder.checkout(&given).await.unwrap().0, "set-up: the first update was refused");
+        assert!(folder.checkout(&given, None).await.unwrap().0, "set-up: the first update was refused");
         write(&folder.work.join(".gitignore"), "/plan.md\n");
         write(&folder.work.join("plan.md"), "unsaved\n");
         git_at(&folder.work, &["update-ref", "-d", &format!("refs/heads/lina/{}", given.task)]);
         write(&origin.join("plan.md"), "origin's\n");
         moves_on(&origin, "two\n");
-        assert!(!folder.checkout(&given).await.unwrap().0, "a checkout without its branch was updated");
+        assert!(!folder.checkout(&given, None).await.unwrap().0, "a checkout without its branch was updated");
         assert_eq!(fs::read_to_string(copies(&folder)[0].join("plan.md")).unwrap(), "unsaved\n");
     }
 
@@ -2394,7 +2454,7 @@ exec "$REAL_GIT" "$@"
         let (folder, given, origin) = behind(temp.path()).await;
         git_at(&origin, &["checkout", "-q", &format!("lina/{}", given.task)]);
         write(&folder.work.join("README.md"), "unsaved\n");
-        let made = folder.checkout(&given).await;
+        let made = folder.checkout(&given, None).await;
         assert!(made.is_ok(), "the task gets no new clone: {:?}", made.err());
         assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "two\n");
         assert_eq!(set_aside(&folder), texts(&["unsaved\n"]));
@@ -2411,7 +2471,7 @@ exec "$REAL_GIT" "$@"
                 given.branch_at = Some(git_at(&origin, &["rev-parse", &format!("lina/{}", given.task)]));
             }
             write(&folder.work.join("notes.md"), "unsaved\n");
-            assert!(!folder.checkout(&given).await.unwrap().0);
+            assert!(!folder.checkout(&given, None).await.unwrap().0);
             assert!(!folder.work.join("notes.md").exists() && copies(&folder).is_empty(), "taken over: {taken_over}");
         }
     }
@@ -2422,7 +2482,7 @@ exec "$REAL_GIT" "$@"
         let (folder, given, _) = behind(temp.path()).await;
         write(&folder.work.join("README.md"), "unsaved\n");
         write(&folder.root.join("kept-work"), "a file\n");
-        let made = folder.checkout(&given).await;
+        let made = folder.checkout(&given, None).await;
         assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "unsaved\n", "the folder did not stay");
         assert!(made.is_err());
         assert_eq!(fs::read_to_string(folder.root.join("kept-work")).unwrap(), "a file\n");
@@ -2436,7 +2496,7 @@ exec "$REAL_GIT" "$@"
         fs::create_dir(&other).unwrap();
         write(&folder.work.join("README.md"), "unsaved\n");
         symlink(&other, folder.root.join("kept-work")).unwrap();
-        assert!(!folder.checkout(&given).await.unwrap().0, "set-up: git did not refuse the update");
+        assert!(!folder.checkout(&given, None).await.unwrap().0, "set-up: git did not refuse the update");
         assert_eq!(set_aside(&folder), texts(&["unsaved\n"]), "the uncommitted file is gone");
         assert!(found(&other).is_empty(), "the old files went where the link leads");
     }
@@ -2451,7 +2511,7 @@ exec "$REAL_GIT" "$@"
         // The kernel takes a fixed number of limits on top of each other. This thread, and what it starts, uses them up.
         let everywhere = landlock::ruleset(&[Path::new("/")]).unwrap().unwrap();
         assert!((0..100).any(|_| everywhere.restrict().is_err()), "set-up: the kernel takes any number of limits");
-        assert!(folder.checkout(&given).await.is_err(), "the update went on without its write limit");
+        assert!(folder.checkout(&given, None).await.is_err(), "the update went on without its write limit");
         assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "one\n");
         assert!(set_aside(&folder).is_empty(), "the folder was moved");
     }
@@ -2484,7 +2544,7 @@ exec "$REAL_GIT" "$@"
         let Some(dir) = with_git_settings(test, settings) else { return };
         let (folder, given, _) = behind(&dir).await;
         write(&folder.work.join("README.md"), "unsaved\n");
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         assert_eq!(set_aside(&folder), texts(&["unsaved\n"]), "the unsaved file is not kept as it was");
     }
 
@@ -2540,7 +2600,7 @@ exec "$REAL_GIT" "$@"
         let (folder, given, _) = behind_with(dir, filter).await;
         write(&folder.work.join("notes.md"), "unsaved\n");
         // The filter can fail in the new clone too. The old folder is kept by then.
-        let made = folder.checkout(&given).await;
+        let made = folder.checkout(&given, None).await;
         assert!(!matches!(made, Ok((true, _))), "the update went on past the filter");
         assert_eq!(fs::read_to_string(copies(&folder)[0].join("notes.md")).unwrap(), "unsaved\n");
     }
@@ -2552,7 +2612,7 @@ exec "$REAL_GIT" "$@"
         let Some(dir) = with_git_settings(test, settings) else { return };
         let (folder, given, _) = behind(&dir).await;
         write(&folder.work.join("README.md"), "unsaved\n");
-        assert!(folder.checkout(&given).await.is_err(), "the run starts with an unfiltered file");
+        assert!(folder.checkout(&given, None).await.is_err(), "the run starts with an unfiltered file");
         assert_eq!(set_aside(&folder), texts(&["unsaved\n"]));
         assert!(!folder.work.exists(), "the clone took the place of the work folder");
     }
@@ -2562,7 +2622,7 @@ exec "$REAL_GIT" "$@"
         let test = "a_new_clone_is_made_beside_a_filter_whose_name_holds_a_bracket";
         let Some(dir) = with_git_settings(test, "[filter \"a]b\"]\n\tsmudge = cat\n") else { return };
         let (folder, given, _) = before_the_first_clone(&dir, "a]b");
-        let made = folder.checkout(&given).await;
+        let made = folder.checkout(&given, None).await;
         assert!(made.is_ok(), "the filter's name stops the new clone: {:?}", made.err());
         let settings = git_at(&folder.work, &["config", "--local", "--list"]);
         assert!(!settings.contains("filter."), "a setting of the node is left: {settings}");
@@ -2576,7 +2636,7 @@ exec "$REAL_GIT" "$@"
         let template = "[filter \"f\"]\n\tsmudge = cat\n\tclean = cat\n\trequired = false\n[filter \"g\"]\n\tsmudge = cat\n";
         write(&dir.join("template/config"), template);
         let (folder, given, _) = before_the_first_clone(&dir, "f");
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         let settings = git_at(&folder.work, &["config", "--local", "--list"]);
         let filters: Vec<_> = settings.lines().filter(|line| line.starts_with("filter.")).collect();
         let before = ["filter.f.smudge=cat", "filter.f.clean=cat", "filter.f.required=false", "filter.g.smudge=cat"];
@@ -2589,7 +2649,7 @@ exec "$REAL_GIT" "$@"
         let Some(dir) = with_git_settings(test, "[filter \"f\"]\n\tsmudge = tr a-z A-Z\n") else { return };
         let (folder, given, _) = behind(&dir).await;
         write(&folder.work.join("1.txt"), "2\n");
-        assert!(folder.checkout(&given).await.unwrap().0, "the update was refused");
+        assert!(folder.checkout(&given, None).await.unwrap().0, "the update was refused");
         let read = |name| fs::read_to_string(folder.work.join(name)).unwrap();
         assert_eq!((read("1.txt"), read("x.txt")), ("2\n".to_owned(), "WORDS\n".to_owned()));
     }
@@ -2600,7 +2660,7 @@ exec "$REAL_GIT" "$@"
         let settings = "[filter \"f\"]\n\tsmudge = tr a-z A-Z\n\tclean = tr A-Z a-z\n[filter \"other\"]\n\tclean = cat\n";
         let Some(dir) = with_git_settings(test, settings) else { return };
         let (folder, given, _) = behind(&dir).await;
-        assert!(folder.checkout(&given).await.unwrap().0, "the update was refused");
+        assert!(folder.checkout(&given, None).await.unwrap().0, "the update was refused");
         assert_eq!(fs::read_to_string(folder.work.join("x.txt")).unwrap(), "WORDS\n");
     }
 
@@ -2613,7 +2673,7 @@ exec "$REAL_GIT" "$@"
         let ran = dir.join("ran");
         script(&dir, "other", &format!("#!/bin/sh\n: > '{}'\ncat\n", ran.display()));
         let (folder, given, _) = before_the_first_clone(&dir, "f");
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "set-up: the new checkout is not clean");
         assert!(!ran.exists(), "set-up: the repository names the other filter too");
         write(&folder.work.join(".gitattributes"), "* filter=other\n");
@@ -2632,7 +2692,7 @@ exec "$REAL_GIT" "$@"
         let asked = || fs::read_to_string(folder.work.join("asked")).unwrap();
         assert_eq!(asked(), "asks \n", "set-up: the filter did not run once in the new clone");
         write(&folder.work.join(".lfsconfig"), "[lfs]\n\turl = https://named-by-the-worker.invalid/\n");
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         assert_eq!(fs::read_to_string(folder.work.join("x.txt")).unwrap(), "words\n", "set-up: no update");
         assert!(!asked().contains("named-by-the-worker"), "the person's filter was led to an address the worker left: {}", asked());
     }
@@ -2643,12 +2703,12 @@ exec "$REAL_GIT" "$@"
         let Some(dir) = with_git_settings(test, "[filter \"f\"]\n\tclean = cat\n\tsmudge = cat\n") else { return };
         for (file, text) in [(".gitattributes", "* filter=f\n"), (".lfsconfig", "[lfs]\n\turl = https://a.invalid/\n")] {
             let (folder, given, origin) = behind(&dir.join(&file[1..])).await;
-            assert!(folder.checkout(&given).await.unwrap().0, "set-up: the first update was refused");
+            assert!(folder.checkout(&given, None).await.unwrap().0, "set-up: the first update was refused");
             let unsaved = [(file, text), ("1.txt", "changed\n"), ("notes.md", "new\n")];
             for (name, text) in unsaved { write(&folder.work.join(name), text); }
-            assert!(folder.checkout(&given).await.unwrap().0, "{file}: a folder that is not behind was set aside");
+            assert!(folder.checkout(&given, None).await.unwrap().0, "{file}: a folder that is not behind was set aside");
             moves_on(&origin, "three\n");
-            assert!(!folder.checkout(&given).await.unwrap().0, "{file}: the folder was updated");
+            assert!(!folder.checkout(&given, None).await.unwrap().0, "{file}: the folder was updated");
             assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "three\n");
             assert_eq!(set_aside(&folder), texts(&["two\n"]), "{file}: the old folder is not kept as it was");
             let copy = &copies(&folder)[0];
@@ -2673,7 +2733,7 @@ exec "$REAL_GIT" "$@"
         for file in ["d/a.md", "e/a.md"] { write(&origin.join(file), "one\n"); }
         git_at(&origin, &["add", "."]);
         git_at(&origin, &["commit", "-qm", "filters"]);
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         assert!(fs::read_to_string(folder.work.join(".gitattributes")).unwrap().ends_with("\r\n"), "set-up: line endings");
         write(&folder.work.join("packages/p/.gitattributes"), "* filter=f\n");
         git_at(&origin, &["checkout", "-q", "-b", &format!("lina/{}", given.task)]);
@@ -2687,7 +2747,7 @@ exec "$REAL_GIT" "$@"
             write(&origin.join(new), text);
             moves_on(&origin, text);
             fs::remove_file(folder.work.join(".git/asked")).unwrap();
-            let (continued, checkout) = folder.checkout(&given).await.unwrap();
+            let (continued, checkout) = folder.checkout(&given, None).await.unwrap();
             assert!(continued && copies(&folder).is_empty(), "sparse {sparse}: committed files cost a new clone");
             let asked = fs::read_to_string(folder.work.join(".git/asked")).unwrap();
             assert_eq!(asked, "asks https://of-the-repository.invalid/\n", "sparse {sparse}: the filter did not run as before");
@@ -2714,7 +2774,7 @@ exec "$REAL_GIT" "$@"
                 git_at(at, &["add", "."]);
                 git_at(at, &["commit", "-qm", "more"]);
             }
-            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
             git_at(work, &["clone", "-q", part.to_str().unwrap(), "part"]);
             assert!(checkout.clean_at_push(&folder.log).await.unwrap() && !ran(), "set-up: {case}");
             match case {
@@ -2766,7 +2826,7 @@ exec "$REAL_GIT" "$@"
             }
             git_at(&origin, &["add", "."]);
             git_at(&origin, &["commit", "-qm", "more"]);
-            folder.checkout(&given).await.unwrap();
+            folder.checkout(&given, None).await.unwrap();
             // Another content under the name of the committed one, in the folder and in its git.
             let other_content = |name: &str, text: &str| {
                 let id = git_at(work, &["rev-parse", &format!("HEAD:{name}")]);
@@ -2789,7 +2849,7 @@ exec "$REAL_GIT" "$@"
             for file in ["x.txt", "new/a.md"] { write(&origin.join(file), "words\n"); }
             if case == "new include" { write(&origin.join(".lfsconfig"), include); }
             moves_on(&origin, "two\n");
-            folder.checkout(&given).await.unwrap();
+            folder.checkout(&given, None).await.unwrap();
             assert_eq!(fs::read_to_string(work.join("new/a.md")).unwrap(), "words\n", "set-up: {case}: no update");
             if fs::read_to_string(work.join(".git/asked")).unwrap().contains("asks left") { led.push(case); }
         }
@@ -2800,7 +2860,7 @@ exec "$REAL_GIT" "$@"
     async fn a_list_or_a_file_over_its_limit_counts_as_not_the_commits() {
         let temp = TempDir::new("steering-limits");
         let (folder, given, _) = before_the_first_clone(temp.path(), "f");
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         let work = folder.opened_work().unwrap();
         let seal = || Seal::of(&folder.node, &folder.work).unwrap();
         // With no such file in the folder, a list that was only cut short would show no difference.
@@ -2828,14 +2888,14 @@ exec "$REAL_GIT" "$@"
                     git_at(&folder.work, &["checkout", "-q", "-b", "own"]);
                     let away = temp.path().join("away");
                     fs::rename(&origin, &away).unwrap();
-                    assert!(folder.checkout(&given).await.is_err() && copies(&folder).len() == 2, "set-up: no failed clone");
+                    assert!(folder.checkout(&given, None).await.is_err() && copies(&folder).len() == 2, "set-up: no failed clone");
                     fs::rename(&away, &origin).unwrap();
                     drop(folder);
                     folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
                 }
                 _ => {}
             }
-            let workspace = folder.checkout(&given).await.unwrap();
+            let workspace = folder.checkout(&given, None).await.unwrap();
             assert_eq!(workspace.0, !told, "set-up: {case}");
             let brief = folder.prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers).await.unwrap().brief;
             let said: Vec<_> = brief.lines().filter(|line| line.contains("kept-work/")).collect();
@@ -2850,7 +2910,7 @@ exec "$REAL_GIT" "$@"
         let Some(dir) = with_git_settings(test, "[filter \"off\"]\n\tclean =\n\trequired = false\n") else { return };
         let (folder, given, _) = behind(&dir).await;
         write(&folder.work.join(".gitattributes"), "* text\n");
-        assert!(folder.checkout(&given).await.unwrap().0, "the folder was set aside although no filter can run");
+        assert!(folder.checkout(&given, None).await.unwrap().0, "the folder was set aside although no filter can run");
         assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "two\n");
         assert_eq!(fs::read_to_string(folder.work.join(".gitattributes")).unwrap(), "* text\n");
     }
@@ -2859,7 +2919,7 @@ exec "$REAL_GIT" "$@"
     async fn the_pushed_commit_is_not_read_where_a_swapped_work_folder_leads() {
         let temp = TempDir::new("pushed-swapped");
         let (folder, given, _) = behind(temp.path()).await;
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         let own = checkout.pushed();
         assert!(own.is_some(), "set-up: nothing is pushed");
         let other = temp.path().join("other");
@@ -2881,7 +2941,7 @@ exec "$REAL_GIT" "$@"
         let tool = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "codex").unwrap();
         let answers = Answers::write(&temp.path().join("run"), Vec::new()).unwrap();
         let folder = Folder::open(temp.path(), given.task).unwrap();
-        let workspace = folder.checkout(&given).await.unwrap();
+        let workspace = folder.checkout(&given, None).await.unwrap();
         let other = temp.path().join("other");
         write(&other.join("RESULT.md"), "of another task\n");
         fs::rename(&folder.work, folder.root.join("aside")).unwrap();
@@ -3020,9 +3080,9 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&node, task).unwrap();
-        let direct = folder.checkout_with(&given, |_| Ok(u64::MAX)).await;
+        let direct = folder.checkout_with(&given, None, |_| Ok(u64::MAX)).await;
         assert!(matches!(direct, Err(SetUp::SignIn)), "a caller that tells the room itself goes round the refusal");
-        let made = folder.checkout(&given).await;
+        let made = folder.checkout(&given, None).await;
         let settings = fs::read_to_string(folder.work.join(".git/config")).unwrap_or_default();
         assert!(!settings.contains(SIGN_IN), "the checkout's settings hold the sign-in: {settings}");
         let why = made.err().expect("the address is refused").to_string();
@@ -3030,6 +3090,129 @@ exec "$REAL_GIT" "$@"
         assert!(!folder.work.exists() && !node.join(seal::SEALS).exists(), "the node made a git folder");
         let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
         assert!(!why.contains(SIGN_IN) && !log.contains(SIGN_IN), "{why}\n{log}");
+    }
+
+    #[tokio::test]
+    async fn a_served_address_takes_no_task_round_the_refusal_of_a_sign_in() {
+        let temp = TempDir::new("signed-in-served");
+        let signed_in = "http://someone:secret@127.0.0.1:1";
+        for (repo, core) in [(format!("{signed_in}/name.git").as_str(), "http://127.0.0.1:1"), ("area", signed_in)] {
+            let given: Given = serde_json::from_value(serde_json::json!({
+                "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": repo, "repo_from_core": true,
+            }))
+            .unwrap();
+            let folder = Folder::open(temp.path(), given.task).unwrap();
+            let core = crate::protocol::Core::new(core, TOKEN.to_owned()).unwrap();
+            let made = folder.checkout(&given, core.repository(&given)).await;
+            assert!(matches!(made, Err(SetUp::SignIn)), "{repo} at {}: {:?}", core.base_url(), made.err());
+            assert!(!temp.path().join(seal::SEALS).exists(), "the node made a git folder");
+        }
+    }
+
+    /// An area repository with one commit on `main`, bare and as the folder it is written in, and a run on it.
+    fn area_and_run(dir: &Path) -> (PathBuf, PathBuf, Given) {
+        let (seed, bare) = (dir.join("seed"), dir.join("area.git"));
+        write(&seed.join("a.md"), "one\n");
+        write(&seed.join(".gitattributes"), "*.md filter=f\n");
+        git_at(&seed, &["init", "-q", "-b", "main"]);
+        git_at(&seed, &["add", "."]);
+        git_at(&seed, &["commit", "-qm", "one"]);
+        git_at(dir, &["clone", "-q", "--bare", "seed", "area.git"]);
+        git_at(&bare, &["update-server-info"]);
+        let given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": "area", "repo_from_core": true,
+            "base": "main",
+        }))
+        .unwrap();
+        (seed, bare, given)
+    }
+
+    /// Puts `commit` of the repository `from` on the branch of `checkout` in `bare`, as the core does with a push it takes.
+    fn takes(bare: &Path, from: &Path, commit: &str, checkout: &Checkout) {
+        git_at(from, &["push", "-q", bare.to_str().unwrap(), &format!("{commit}:refs/heads/{}", checkout.branch)]);
+        git_at(bare, &["update-server-info"]);
+    }
+
+    #[tokio::test]
+    async fn no_program_of_the_person_and_no_file_gets_what_git_shows_the_core() {
+        let test = "no_program_of_the_person_and_no_file_gets_what_git_shows_the_core";
+        let settings = "[filter \"f\"]\n\tsmudge = DIR/program smudge\n\tclean = DIR/program clean\n\
+            [credential]\n\thelper = DIR/program helper\n[core]\n\taskPass = DIR/askpass\n\tfsmonitor = DIR/program fsmonitor\n\
+            [push]\n\tgpgSign = if-asked\n[gpg]\n\tprogram = DIR/gpg\n\
+            [trace2]\n\tnormalTarget = DIR/trace\n\teventTarget = DIR/trace\n\tperfTarget = DIR/trace\n\tconfigParams = http.*\n";
+        let Some(dir) = with_git_settings(test, settings) else { return };
+        let (seed, bare, given) = area_and_run(&dir);
+        let claim = given.claim.to_string();
+        // The update lets a filter write beside the work folder only in the log.
+        let program = "#!/bin/sh\nnote() { { echo \"$1\" >> 'DIR/noted'; } 2>/dev/null || echo \"$1\" >&2; }\n\
+            note \"ran ${0##*/} $1\"\n! env | grep -q -e TOKEN -e CLAIM || note \"saw ${0##*/} $1\"\n\
+            case \"$1\" in smudge|clean) exec cat;; esac\nexit 1\n"
+            .replace("DIR", dir.to_str().unwrap()).replace("TOKEN", TOKEN).replace("CLAIM", &claim);
+        for name in ["program", "askpass", "gpg"] { script(&dir, name, &program); }
+        let noted = |what: &str| -> Vec<String> {
+            let all = [dir.join("noted"), dir.join("node/tasks").join(given.task.to_string()).join(LOG)].map(|at| fs::read_to_string(at).unwrap_or_default());
+            all.iter().flat_map(|text| text.lines()).filter_map(|line| line.strip_prefix(what)).map(str::to_owned).collect()
+        };
+
+        let core = serve(&bare, given.claim);
+        let folder = Folder::open(&dir.join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given, core.repository(&given)).await.unwrap().1.unwrap();
+        let cloned = noted("ran program smudge").len();
+        assert!(cloned > 0, "set-up: the clone started no filter");
+        write(&seed.join("b.md"), "two\n");
+        git_at(&seed, &["-c", "filter.f.clean=cat", "add", "."]);
+        git_at(&seed, &["commit", "-qm", "two"]);
+        takes(&bare, &seed, "HEAD", &checkout);
+        let (continued, checkout) = folder.checkout(&given, core.repository(&given)).await.unwrap();
+        assert!(continued && folder.work.join("b.md").exists(), "set-up: the folder was not updated");
+        assert!(noted("ran program smudge").len() > cloned, "set-up: the update started no filter");
+        git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "three"]);
+        let mut asked = false;
+        let leak = checkout.unwrap().push(&folder.log, &[handed("API", b"made-up-value")], async |_: &str| { asked = true; true }).await;
+        assert!(leak.is_none() && asked, "set-up: the push was not tried");
+
+        // At a 401 git looks for a sign-in of its own.
+        let other = serve(&bare, Uuid::new_v4());
+        let refused = Folder::open(&dir.join("refused"), given.task).unwrap();
+        assert!(refused.checkout(&given, other.repository(&given)).await.is_err(), "set-up: the core took another claim");
+
+        assert_eq!(noted("saw "), [""; 0], "programs that got the headers");
+        // Git asks the person's file monitor when it compares files, which no git that talks to the core does.
+        let may = ["program smudge", "program clean", "program fsmonitor"];
+        let others: Vec<_> = noted("ran ").into_iter().filter(|ran| !may.contains(&ran.as_str())).collect();
+        assert!(others.is_empty(), "git started other programs of the person: {others:?}");
+        let mut left = vec![dir.clone()];
+        while let Some(at) = left.pop() {
+            for entry in fs::read_dir(at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() && !path.is_symlink() { left.push(path); continue; }
+                if ["program", "askpass", "gpg"].iter().any(|name| path.ends_with(name)) || !path.is_file() { continue; }
+                let held = fs::read(&path).unwrap();
+                for header in [TOKEN, claim.as_str()] {
+                    assert!(!held.windows(header.len()).any(|at| at == header.as_bytes()), "{} holds a header", path.display());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_the_core_refuses_is_not_recorded_and_one_whose_answer_is_lost_is() {
+        let temp = TempDir::new("served-push");
+        let (_, bare, given) = area_and_run(temp.path());
+        let core = serve(&bare, given.claim);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given, core.repository(&given)).await.unwrap().1.unwrap();
+        git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let head = git_at(&folder.work, &["rev-parse", "HEAD"]);
+
+        assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+        assert_eq!(checkout.pushed(), None, "a refused push counts as made");
+        assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "a refused push counts as saved work");
+        // The core moves the branch, and all the node hears is an error.
+        let taken = async |commit: &str| { takes(&bare, &folder.work, commit, &checkout); true };
+        assert!(checkout.push(&folder.log, &[], taken).await.is_none());
+        assert_eq!(checkout.pushed(), Some(head), "origin was not asked after the push failed");
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap());
     }
 
     #[tokio::test]
@@ -3047,7 +3230,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&node, task).unwrap();
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         let base = folder.revision().unwrap();
         write(&folder.work.join("README.md"), "two\n");
         git_at(&folder.work, &["commit", "-qam", "two"]);
@@ -3056,7 +3239,7 @@ exec "$REAL_GIT" "$@"
             node: lina_core::VERSION.into(), engine: None, kit: None, protocol: None, setup: "s".into(),
             checkout: Some(base.clone()), image: None, tool_version: None,
         });
-        assert!(folder.checkout(&given).await.unwrap().0, "the worker's own commit is kept");
+        assert!(folder.checkout(&given, None).await.unwrap().0, "the worker's own commit is kept");
 
         let (program, ran) = (temp.path().join("program"), temp.path().join("ran"));
         write(&program, format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()));
@@ -3070,7 +3253,7 @@ exec "$REAL_GIT" "$@"
             git_at(&folder.work, &["config", key, value]);
         }
         fs::remove_file(folder.work.join(".git/objects").join(&base[..2]).join(&base[2..])).unwrap();
-        assert!(folder.checkout(&given).await.is_err());
+        assert!(folder.checkout(&given, None).await.is_err());
         assert!(!ran.exists(), "a program of the worker ran outside its sandbox");
     }
 
@@ -3097,7 +3280,7 @@ exec "$REAL_GIT" "$@"
             }))
             .unwrap();
             let folder = Folder::open(&at.join("node"), TASK).unwrap();
-            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
             let part = folder.work.join("part");
             git_init(&part);
             git_at(&part, &["commit", "-q", "--allow-empty", "-m", "part"]);
@@ -3106,7 +3289,7 @@ exec "$REAL_GIT" "$@"
             assert!(checkout.push(&folder.log, &[], async |_| true).await.is_none());
             // The node's other uses of git: the look into a submodule, a resumed checkout and what git tracks.
             assert!(checkout.clean_at_push(&folder.log).await.unwrap());
-            assert!(folder.checkout(&given).await.unwrap().0);
+            assert!(folder.checkout(&given, None).await.unwrap().0);
             write_after(&folder.work, &[after_file(1, "notes.md")], Some(&folder.node), &folder.log).unwrap();
             return;
         }
@@ -3159,7 +3342,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         let (file, index) = (folder.work.join("a.md"), folder.work.join(".git/index"));
         let hours_ago = |hours: u64| std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
         let set = |path: &Path, time| File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
@@ -3284,7 +3467,7 @@ exec "$REAL_GIT" "$@"
         let answers = Answers::write(&temp.path().join("run"), Vec::new()).unwrap();
         let folder = Folder::open(temp.path(), given.task).unwrap();
         write(&folder.root.join("brief.md/file"), "");
-        let workspace = folder.checkout(&given).await.unwrap();
+        let workspace = folder.checkout(&given, None).await.unwrap();
         let prepared = folder.prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers).await;
         assert!(prepared.is_ok(), "no run of the task can start");
         assert_eq!(fs::read_to_string(folder.root.join("brief.md")).unwrap(), prepared.unwrap().brief);
@@ -3309,7 +3492,7 @@ exec "$REAL_GIT" "$@"
                 symlink(&outside, &brief).unwrap();
             }
             given.brief = words.to_owned();
-            let workspace = folder.checkout(&given).await.unwrap();
+            let workspace = folder.checkout(&given, None).await.unwrap();
             let prepared = folder.prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers).await.unwrap();
             assert_eq!(fs::read_to_string(&outside).unwrap(), "keep\n", "the node wrote the brief through a link");
             assert!(prepared.brief.starts_with(words) && !brief.is_symlink());
@@ -3325,13 +3508,13 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        assert!(!folder.checkout(&given).await.unwrap().0);
-        assert!(folder.checkout(&given).await.unwrap().0, "a later run goes on in the folder");
+        assert!(!folder.checkout(&given, None).await.unwrap().0);
+        assert!(folder.checkout(&given, None).await.unwrap().0, "a later run goes on in the folder");
         fs::remove_dir(&folder.work).unwrap();
         let other = temp.path().join("other");
         fs::create_dir(&other).unwrap();
         symlink(&other, &folder.work).unwrap();
-        assert!(!folder.checkout(&given).await.unwrap().0, "the run goes on where the link leads");
+        assert!(!folder.checkout(&given, None).await.unwrap().0, "the run goes on where the link leads");
         assert!(!folder.work.is_symlink() && folder.work.is_dir());
         assert!(other.is_dir(), "what the link leads to is gone");
     }
@@ -3383,7 +3566,7 @@ exec "$REAL_GIT" "$@"
                 given.pinned = started.then(|| {
                     serde_json::from_value(serde_json::json!({"node": "n", "setup": "s", "checkout": commit})).unwrap()
                 });
-                let end = folder.checkout_with(&given, |_| Ok(free)).await.err();
+                let end = folder.checkout_with(&given, None, |_| Ok(free)).await.err();
                 let as_full = matches!(&end, Some(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
                 let as_step = matches!(&end, Some(SetUp::Git(failed)) if failed == step);
                 let full = started && free == CLONE_KEEPS_FREE;
@@ -3430,10 +3613,10 @@ exec "$REAL_GIT" "$@"
         write(&half.join("left"), "a part of a clone");
         // With a folder at its name the marker cannot be written, as on a disk that the half copy filled.
         write(&marker.join("in"), "the way");
-        assert!(matches!(folder.checkout(&given).await, Err(SetUp::Io(_))), "set-up: the marker was written");
+        assert!(matches!(folder.checkout(&given, None).await, Err(SetUp::Io(_))), "set-up: the marker was written");
         assert!(!half.exists(), "the half copy still takes the room that the marker needs");
         fs::remove_dir_all(&marker).unwrap();
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         assert!(marker.is_file() && folder.work.join("README.md").exists());
     }
 
@@ -3472,7 +3655,7 @@ exec "$REAL_GIT" "$@"
         let (go, wait) = std::sync::mpsc::channel::<()>();
         runtime.spawn_blocking(move || wait.recv());
         runtime.block_on(async {
-            let mut making = Box::pin(folder.checkout(&given));
+            let mut making = Box::pin(folder.checkout(&given, None));
             // The clone's last step is its list of ignored files. The copy is handed on in the same turn.
             let cloned = || {
                 fs::read_dir(node.join(seal::SEALS)).into_iter().flatten().any(|seal| {
@@ -3507,7 +3690,7 @@ exec "$REAL_GIT" "$@"
         let tool = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "codex").unwrap();
         let answers = Answers::write(&temp.path().join("run"), Vec::new()).unwrap();
         let folder = Folder::open(temp.path(), given.task).unwrap();
-        let workspace = folder.checkout(&given).await.unwrap();
+        let workspace = folder.checkout(&given, None).await.unwrap();
         let (other, aside) = (temp.path().join("other"), temp.path().join("aside"));
         fs::create_dir_all(other.join("work")).unwrap();
         fs::rename(&folder.root, &aside).unwrap();
@@ -3542,7 +3725,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&temp.path().join("node"), task).unwrap();
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "unpublished"]);
         let unsaved = folder.work.join("unsaved.md");
         write(&unsaved, "unsaved\n");
@@ -3551,24 +3734,24 @@ exec "$REAL_GIT" "$@"
         let branch = format!("refs/heads/lina/{task}");
         git_at(&folder.work, &["symbolic-ref", "refs/heads/alias", &branch]);
         git_at(&folder.work, &["symbolic-ref", "HEAD", "refs/heads/alias"]);
-        let continued = folder.checkout(&given).await.unwrap().0;
+        let continued = folder.checkout(&given, None).await.unwrap().0;
         assert!(continued && unsaved.exists(), "unpublished work on the task's branch was thrown away");
         assert_eq!(subject().trim(), "unpublished");
 
         let head = folder.work.join(".git/HEAD");
         for unreadable in ["nothing\n", "ref: refs/heads/none\n"] {
             write(&head, unreadable);
-            assert!(folder.checkout(&given).await.is_err(), "{unreadable:?}");
+            assert!(folder.checkout(&given, None).await.is_err(), "{unreadable:?}");
             assert!(unsaved.exists(), "unpublished work was thrown away for {unreadable:?}");
         }
         write(&head, format!("ref: {branch}\n"));
-        assert!(folder.checkout(&given).await.unwrap().0);
+        assert!(folder.checkout(&given, None).await.unwrap().0);
         assert_eq!(subject().trim(), "unpublished");
 
         git_at(&folder.work, &["symbolic-ref", "-d", "refs/heads/alias"]);
         git_at(&folder.work, &["checkout", "-q", "-b", "other"]);
         git_at(&folder.work, &["pack-refs", "--all"]);
-        assert!(!folder.checkout(&given).await.unwrap().0, "a folder on another branch starts from a new clone");
+        assert!(!folder.checkout(&given, None).await.unwrap().0, "a folder on another branch starts from a new clone");
         assert!(!unsaved.exists());
     }
 
@@ -3597,13 +3780,13 @@ exec "$REAL_GIT" "$@"
             // measured on its own, with git 2.53.0.
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
             runtime.block_on(async {
-                folder.checkout(&given).await.unwrap();
+                folder.checkout(&given, None).await.unwrap();
                 git_at(&origin, &["checkout", "-q", "-b", &format!("lina/{task}")]);
                 write(&origin.join("README.md"), "two\n");
                 git_at(&origin, &["commit", "-qam", "two"]);
                 git_at(&origin, &["checkout", "-q", "main"]);
                 assert!(std::process::Command::new("mkfifo").arg(&left).status().unwrap().success());
-                send.send(folder.checkout(&given).await.unwrap().0).unwrap();
+                send.send(folder.checkout(&given, None).await.unwrap().0).unwrap();
             });
         });
         let continued = ended.recv_timeout(std::time::Duration::from_secs(60));
@@ -3635,7 +3818,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&temp.path().join("node"), task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         git_at(&folder.work, &["clone", "-q", part.to_str().unwrap(), "part"]);
         let (program, ran) = (temp.path().join("program"), temp.path().join("ran"));
         write(&program, format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()));
@@ -3722,7 +3905,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&root.join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         git_at(&folder.work, &["clone", "-q", part.to_str().unwrap(), "part"]);
         assert!(checkout.clean_at_push(&folder.log).await.unwrap());
         change_in_the_second_of_the_index(&folder.work.join(changed), "a.md");
@@ -3744,7 +3927,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         let (work, branch) = (&folder.work, format!("lina/{}", given.task));
         git_at(work, &["checkout", "-q", "--detach"]);
         write(&work.join("other.md"), MADE_UP);
@@ -3846,7 +4029,7 @@ exec "$REAL_GIT" "$@"
             }))
             .unwrap();
             let folder = Folder::open(&root.join("node"), given.task).unwrap();
-            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
             git_at(&folder.work, &["clone", "-q", part.to_str().unwrap(), "part"]);
             assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "{claim}: clean before the change");
             let dir = folder.work.join(changed);
@@ -3882,7 +4065,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         let work = &folder.work;
         let clean = async || checkout.clean_at_push(&folder.log).await.unwrap();
         write(&work.join("ignored"), "one\n");
@@ -3932,7 +4115,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         assert!(checkout.clean_at_push(&folder.log).await.unwrap());
         let mut missed = Vec::new();
         for (dir, file) in [("d", "a.md"), ("new", "b.md")] {
@@ -3976,7 +4159,7 @@ exec "$REAL_GIT" "$@"
             }))
             .unwrap();
             let folder = Folder::open(&temp.path().join(case).join("node"), given.task).unwrap();
-            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
             if !checkout.clean_at_push(&folder.log).await.unwrap() { refused.push(case); }
             let closed = folder.work.join("d");
             write(&closed.join("a.md"), "one, and more\n");
@@ -4018,7 +4201,7 @@ exec "$REAL_GIT" "$@"
             }))
             .unwrap();
             let folder = Folder::open(&temp.path().join(case).join("node"), given.task).unwrap();
-            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
             write(&folder.work.join("a.md"), "two\n");
             git_at(&folder.work, &["commit", "-qam", "two"]);
             assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "{case}: not pushed yet");
@@ -4053,7 +4236,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "origin has the commit");
         let away = temp.path().join("away");
         fs::rename(&origin, &away).unwrap();
@@ -4087,7 +4270,7 @@ exec "$REAL_GIT" "$@"
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
         let mut pushed = Vec::new();
         for case in ["new", "continued"] {
-            let (continued, checkout) = folder.checkout(&given).await.unwrap();
+            let (continued, checkout) = folder.checkout(&given, None).await.unwrap();
             assert_eq!(continued, case == "continued");
             let checkout = checkout.unwrap();
             write(&origin.join("a.md"), case);
@@ -4107,7 +4290,7 @@ exec "$REAL_GIT" "$@"
         let temp = TempDir::new("origin-own-push");
         let (_, given) = origin_and_run(&temp);
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         write(&folder.work.join("a.md"), "two\n");
         git_at(&folder.work, &["commit", "-qam", "two"]);
         git_at(&folder.work, &["push", "-q", "origin", &checkout.branch]);
@@ -4120,7 +4303,7 @@ exec "$REAL_GIT" "$@"
         let temp = TempDir::new("origin-other-push");
         let (origin, given) = origin_and_run(&temp);
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         write(&folder.work.join("a.md"), "two\n");
         git_at(&folder.work, &["commit", "-qam", "two"]);
         assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
@@ -4139,7 +4322,7 @@ exec "$REAL_GIT" "$@"
         let temp = TempDir::new("origin-objects");
         let (origin, given) = origin_and_run(&temp);
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         write(&origin.join("a.md"), "moved\n");
         git_at(&origin, &["commit", "-qam", "moved"]);
         for text in ["two\n", "three\n"] {
@@ -4165,7 +4348,7 @@ exec "$REAL_GIT" "$@"
             let temp = TempDir::new(&format!("scan-objects-{case}"));
             let (origin, given) = origin_and_run(&temp);
             let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
             write(&origin.join("a.md"), "moved\n");
             git_at(&origin, &["commit", "-qam", "moved"]);
             let moved = seal::sha(&origin.join(".git"), "HEAD").unwrap();
@@ -4204,7 +4387,7 @@ exec "$REAL_GIT" "$@"
         let temp = TempDir::new("scan-then-write");
         let (origin, given) = origin_and_run(&temp);
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         write(&folder.work.join("b.md"), "nothing to hide\n");
         git_at(&folder.work, &["add", "b.md"]);
         git_at(&folder.work, &["commit", "-qm", "work"]);
@@ -4244,7 +4427,7 @@ exec "$REAL_GIT" "$@"
         git_at(&origin, &["add", "."]);
         git_at(&origin, &["commit", "-qm", "known"]);
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         write(&origin.join("a.md"), "moved\n");
         git_at(&origin, &["commit", "-qam", "moved"]);
         let handed = [Handed { item: "mail".into(), env: "MAIL".into(), file: false, value: value.into() }];
@@ -4266,7 +4449,7 @@ exec "$REAL_GIT" "$@"
         // Over this address git reads every object for a clone, but none to say where its branches are.
         given.repo = Some(format!("file://{}", origin.display()));
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         let lost = git_at(&origin, &["rev-parse", "HEAD:a.md"]);
         let lost = lost.trim();
         fs::remove_file(origin.join(".git/objects").join(&lost[..2]).join(&lost[2..])).unwrap();
@@ -4297,7 +4480,7 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         let index = folder.work.join(".git/index");
         let whole = fs::read(&index).unwrap();
         assert!(checkout.clean_at_push(&folder.log).await.unwrap());

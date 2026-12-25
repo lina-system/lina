@@ -1296,6 +1296,7 @@ dependencies = [
  "croner",
  "deadpool-postgres",
  "eventsource-stream",
+ "flate2",
  "futures-util",
  "getrandom 0.4.4",
  "hkdf",

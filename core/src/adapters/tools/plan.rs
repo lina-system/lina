@@ -325,7 +325,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "outward": {"type": "array", "items": {"type": "string", "enum": ["push", "pull_request", "comment"]}, "description": "The outward steps the task allows; none when left out. It allows and approves nothing by itself: the rules of the run and the person's approval still decide each step. Not on a part handed to an agent"},
                     "kind": {"type": "string", "enum": ["code", "research", "operations", "other"], "description": "Use code for a branch checked by its forge, research for a sourced report, operations for a checked change to a running service (requires change.md, health-before.json and health-after.json), other for remaining work including plain file tasks."},
                     "replaces": {"type": "integer", "minimum": 1, "description": "Number of the done or dropped task whose promised result needs fresh proof. Drop pending work in this call. Repeat its purpose. For an owner's file correction cite their decision in this call, use a file condition checking the corrected content, and upload that file."},
-                    "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable. An address with a password, a token or another sign-in is refused: the work machine is signed in to Git by its owner"},
+                    "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git', or the name of one of the person's areas for its repository on their Forge. A bare 'owner/name' is not cloneable. An address with a password, a token or another sign-in is refused: the work machine is signed in to Git by its owner"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "For a code task: the only files and folders, from the repository root, its branch may change, e.g. 'src/parser/' or 'docs/parser.md'; any when left out. A branch that changes another file, or moves one in or out of them, is rejected and comes back to you"},
                     "at_delivery": {"type": "boolean", "description": "Only with a url done_when check on a direct task: set true when the page is mutable and promised to still match at goal delivery. Leave false or omitted for snapshots, files, commands, and receipts of earlier submissions."},
@@ -606,15 +606,22 @@ async fn change(
     }
     // Validate everything before mutating so a refused call commits no partial plan changes.
 
-    if add.iter().any(|t| names_branch(&t.proof)) {
+    if add.iter().any(|t| matches!(t.kind, TaskKind::Code { .. })) {
         let areas = goals::area_repos(tx).await?;
-        for task in add.iter().filter(|t| names_branch(&t.proof)) {
+        for task in add {
             let TaskKind::Code { repo, .. } = &task.kind else {
                 continue;
             };
-            let held = forge.and_then(|git| git.repo_named(repo));
             ensure!(
-                held.is_some_and(|name| areas.contains(&name)),
+                !areas.contains(repo)
+                    || forge.is_some_and(|git| git.served(repo, &areas).is_some()),
+                format!(
+                    "'{repo}' is an area whose repository the core cannot hand to work machines, which it does only from a Forge on its own machine: give the repository's address"
+                )
+            );
+            ensure!(
+                !names_branch(&task.proof)
+                    || forge.is_some_and(|git| git.area_named(repo, &areas).is_some()),
                 format!(
                     "the repository of '{}' is not one of the person's Forge, so the core keeps no record of its push: leave the branch proof out",
                     task.title

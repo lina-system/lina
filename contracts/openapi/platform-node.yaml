@@ -348,6 +348,26 @@ paths:
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [claim, head], properties: {claim: {type: string, format: uuid}, head: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}, pushing: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}}}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/repository/info/refs:
+    get:
+      operationId: nodeRepositoryRefs
+      description: 'The first request of git''s smart HTTP protocol for the repository of a code run whose Preparation has repo_from_core (lina#2084). Give git the address /api/lina/node/runs/{run}/repository and both headers. The core finds the repository from the run; no request names one. git-upload-pack answers from the claim on, git-receive-pack once the run is started.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: service, in: query, required: true, schema: {type: string, enum: [git-upload-pack, git-receive-pack]}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}, {name: git-protocol, in: header, required: false, schema: {type: string}, description: version=2 is spoken; anything else is answered in the first version.}]
+      responses: {'200': {description: The refs, content: {application/x-git-upload-pack-advertisement: {schema: {type: string, format: binary}}, application/x-git-receive-pack-advertisement: {schema: {type: string, format: binary}}}}, '400': {$ref: '#/components/responses/InvalidGitRequest'}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownRepository'}, '409': {$ref: '#/components/responses/StaleClaim'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /runs/{run}/repository/git-upload-pack:
+    post:
+      operationId: nodeRepositoryFetch
+      description: 'One request of a clone or a fetch, at most 10 MiB, plain or gzip.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}, {name: git-protocol, in: header, required: false, schema: {type: string}}]
+      requestBody: {required: true, content: {application/x-git-upload-pack-request: {schema: {type: string, format: binary}}}}
+      responses: {'200': {description: The answer of git, content: {application/x-git-upload-pack-result: {schema: {type: string, format: binary}}}}, '400': {$ref: '#/components/responses/InvalidGitRequest'}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownRepository'}, '409': {$ref: '#/components/responses/StaleClaim'}, '413': {$ref: '#/components/responses/TooLarge'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /runs/{run}/repository/git-receive-pack:
+    post:
+      operationId: nodeRepositoryPush
+      description: 'A push of the run''s own branch, at most 5 GiB. The core judges its first lines before it keeps any of the pack, reads one push of a run at a time, and ends one that stands still or whose claim ended. It keeps the commit as the run''s pushing, has git check the pack apart from the repository, and moves the branch only while the claim holds the run. The answer of git says whether the branch moved: a commit that does not follow its tip is refused there, with status 200.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/x-git-receive-pack-request: {schema: {type: string, format: binary}}}}
+      responses: {'200': {description: The answer of git, content: {application/x-git-receive-pack-result: {schema: {type: string, format: binary}}}}, '400': {$ref: '#/components/responses/InvalidGitRequest'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {description: 'Code push_refused: the push names another ref, more than one, or a deletion. Nothing moved.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '404': {$ref: '#/components/responses/UnknownRepository'}, '409': {$ref: '#/components/responses/StaleClaim'}, '413': {$ref: '#/components/responses/TooLarge'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
   /runs/{run}/sends:
     post:
       operationId: nodeSend
@@ -408,6 +428,10 @@ components:
     LargeFilesError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     InvalidActivity: {description: 'Code invalid_activity: the rows do not continue the seq numbers without a gap, or the batch has the wrong shape. Nothing was stored.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StaleClaim: {description: 'Code stale_claim: the claim no longer holds the run.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    InvalidGitRequest: {description: 'Code invalid_service, invalid_request or interrupted: the request is not one of git''s, or stopped before its end.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    UnknownRepository: {description: 'Code unknown_repository: the run''s repository is not an area repository on the core''s machine, or it is not there.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    TooLarge: {description: Code too_large., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    ForgeError: {description: 'Code forge_error: git failed on the core.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
     SnapshotRequest:
       type: object
@@ -550,6 +574,7 @@ components:
         accepts_wait: {type: boolean, default: false, description: Request a queue epoch when offering capacity.}
         accepts_device_sign_in: {type: boolean, default: false}
         accepts_sign_in: {type: boolean, default: false}
+        accepts_core_repository: {type: boolean, default: false, description: 'The node can use a repository the core serves. Without it a Preparation never has repo_from_core.'}
         facts: {$ref: '#/components/schemas/Facts'}
         room: {type: integer, minimum: 0, description: Legacy offer for new work. Ignored when live is present.}
         live: {$ref: '#/components/schemas/Live'}
@@ -681,7 +706,8 @@ components:
         branch: {type: string, nullable: true}
         branch_pushed: {type: boolean}
         branch_at: {type: string, nullable: true}
-        repo: {type: string, nullable: true}
+        repo: {type: string, nullable: true, description: 'The address the node clones a code task''s repository from, or its area''s name when repo_from_core is true.'}
+        repo_from_core: {type: boolean, default: false, description: 'The core serves the repository on /runs/{run}/repository, and the node clones it from there and pushes to it there (lina#2084).'}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true}
         setup: {type: string}

@@ -253,7 +253,7 @@ esac
         }))
         .unwrap();
         let folder = Folder::open(self.temp.path(), task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let checkout = folder.checkout(&given, None).await.unwrap().1.unwrap();
         (folder, checkout)
     }
 
