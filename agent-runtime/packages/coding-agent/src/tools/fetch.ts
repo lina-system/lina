@@ -589,7 +589,7 @@ async function renderUrlJsonQuery(url: string, ctx: RenderContext): Promise<Fetc
 	const scratch = path.join(os.tmpdir(), `omp-url-json-${crypto.randomUUID()}.json`);
 	await Bun.write(scratch, result.content);
 	try {
-		const content = await executeJsonQuery(scratch, { query, raw: false, compact: false }, ctx.signal);
+		const content = await executeJsonQuery(ctx.session, scratch, { query, raw: false, compact: false }, ctx.signal);
 		const notes = [...result.notes, `Applied jq filter ${query} to ${parsed.href}`];
 		return { ...result, url, content, original: result.content, notes };
 	} finally {

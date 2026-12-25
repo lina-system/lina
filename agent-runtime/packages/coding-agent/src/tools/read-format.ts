@@ -10,6 +10,7 @@ import type { ToolSession } from "../sdk";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
+	maskedWhole,
 	noTruncResult,
 	type TruncationResult,
 	truncateHead,
@@ -524,7 +525,7 @@ export async function buildInMemoryTextResult(
 	if (truncation.firstLineExceedsLimit) {
 		const firstLine = allLines ? (allLines[startLine] ?? "") : selectedRange.split("\n", 1)[0];
 		const firstLineBytes = Buffer.byteLength(firstLine, "utf-8");
-		const snippet = truncateHeadBytes(firstLine, maxBytes);
+		const snippet = truncateHeadBytes(await maskedWhole(session, firstLine), maxBytes);
 
 		if (shouldAddHashLines) {
 			outputText = `[Line ${startLineDisplay} is ${formatBytes(

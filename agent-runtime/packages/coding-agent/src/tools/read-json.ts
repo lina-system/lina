@@ -7,6 +7,7 @@ import type { ReadToolDetails } from "./details/read";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
+	maskedWhole,
 	truncateHead,
 	truncateHeadBytes,
 	truncateMiddle,
@@ -279,6 +280,7 @@ async function readStderr(stderrPath: string): Promise<string> {
  * @throws ToolError when jq fails, times out, or the caller aborts.
  */
 async function runJq(
+	session: ToolSession,
 	filePath: string,
 	query: string,
 	flags: string[],
@@ -327,7 +329,7 @@ async function runJq(
 		if (result.timedOut && !stopped) {
 			throw new ToolError(`JSON query timed out after ${JSON_QUERY_TIMEOUT_MS / 1000} seconds`);
 		}
-		const stderr = boundJqStderr(sanitizeText(await readStderr(stderrPath)));
+		const stderr = boundJqStderr(await maskedWhole(session, sanitizeText(await readStderr(stderrPath))));
 		if (!stopped && (result.exitCode !== 0 || callbackError)) {
 			throw new ToolError(`Failed to execute JSON query: ${stderr || `jq exited with code ${result.exitCode}`}`);
 		}
@@ -359,6 +361,7 @@ function withStderr(text: string, stderr: string): string {
  * requested page exceed the capture cap.
  */
 export async function executeJsonQuery(
+	session: ToolSession,
 	filePath: string,
 	selector: JsonSelector,
 	signal?: AbortSignal,
@@ -366,11 +369,11 @@ export async function executeJsonQuery(
 	const { page } = selector;
 	if (!page) {
 		const flags = [...(selector.raw ? ["-r"] : []), ...(selector.compact ? ["-c"] : [])];
-		const { output, stderr } = await runJq(filePath, selector.query, flags, { signal });
+		const { output, stderr } = await runJq(session, filePath, selector.query, flags, { signal });
 		return withStderr(output.endsWith("\n") ? output.slice(0, -1) : output, stderr);
 	}
 
-	const { output, stopped, stderr } = await runJq(filePath, selector.query, ["-c"], {
+	const { output, stopped, stderr } = await runJq(session, filePath, selector.query, ["-c"], {
 		signal,
 		stopAfterLines: page.offset + page.limit + 1,
 	});
@@ -472,9 +475,9 @@ export async function readJson(
 		await using scratch = await TempDir.create("@omp-read-json-");
 		const inputPath = scratch.join("input.json");
 		await Bun.write(inputPath, resolvedJsonPath.content);
-		queryOutput = await executeJsonQuery(inputPath, resolvedJsonPath.selector, signal);
+		queryOutput = await executeJsonQuery(session, inputPath, resolvedJsonPath.selector, signal);
 	} else {
-		queryOutput = await executeJsonQuery(resolvedJsonPath.absolutePath, resolvedJsonPath.selector, signal);
+		queryOutput = await executeJsonQuery(session, resolvedJsonPath.absolutePath, resolvedJsonPath.selector, signal);
 	}
 
 	const output = prependSuffixResolutionNotice(queryOutput, file?.suffixResolution);
@@ -500,7 +503,7 @@ export async function readJson(
 		// UTF-8-safe byte prefix as one partial line instead of an empty result.
 		const newline = output.indexOf("\n");
 		const firstLine = newline === -1 ? output : output.slice(0, newline);
-		const snippet = truncateHeadBytes(firstLine, maxBytes);
+		const snippet = truncateHeadBytes(await maskedWhole(session, firstLine), maxBytes);
 		truncation = {
 			...truncation,
 			content: snippet.text,

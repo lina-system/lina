@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { resolveLocalUrlToPath } from "../../src/internal-urls";
 import { wrapToolWithMetaNotice } from "../../src/tools/output-meta";
 import { ReadTool } from "../../src/tools/read";
+import { ArtifactManager } from "../../src/session/artifacts";
+import { buildInMemoryTextResult } from "../../src/tools/read-format";
 import { DEFAULT_MAX_BYTES } from "../../src/tools/streaming-output";
 
 import { resultText as getText, toolSession } from "../helpers/Ucodingagen5";
@@ -107,6 +109,42 @@ describe("JSON query in read tool", () => {
 			outputBytes: DEFAULT_MAX_BYTES,
 			totalBytes: value.length,
 		});
+	});
+
+	it("masks a value whole before a preview or an error message is cut", async () => {
+		const secret = "Qz7vKx2WmR9tLp4Yc8Hd";
+		const leaks = (shown: string) =>
+			Array.from({ length: secret.length - 3 }, (_, at) => secret.slice(at, at + 4)).some(piece =>
+				shown.includes(piece),
+			);
+		const manager = new ArtifactManager(path.join(tempDir, "kept"), null, undefined, async full =>
+			full.replaceAll(secret, "#"),
+		);
+		const masking = { ...session, getArtifactManager: () => manager };
+		const tool = new ReadTool(masking);
+		// The byte limit of a page falls into the secret.
+		const line = `${"x".repeat(DEFAULT_MAX_BYTES - 9)}${secret} end`;
+		const file = path.join(tempDir, "secret-line.json");
+		await Bun.write(file, JSON.stringify({ line }));
+		const preview = getText(await tool.execute("json-query", { path: `${file}?q=.line&raw=true` }));
+		expect(preview).toContain("xxx#");
+		expect(leaks(preview)).toBe(false);
+		const converted = getText(
+			await buildInMemoryTextResult(masking, line, undefined, undefined, {
+				details: {},
+				entityLabel: "text",
+				immutable: true,
+			}),
+		);
+		expect(converted).toContain("xxx#");
+		expect(leaks(converted)).toBe(false);
+		// The middle of a long line of jq's errors is cut out; each length puts the secret elsewhere at the cut.
+		for (let before = 230; before < 260; before += 4) {
+			const query = `("${"y".repeat(before)}${secret}${"z".repeat(600)}" | stderr) | 1`;
+			const noted = getText(await tool.execute("json-query", { path: `${file}?q=${query}` }));
+			expect(noted).toContain("[jq stderr: yyy");
+			expect(leaks(noted)).toBe(false);
+		}
 	});
 
 	it("fails cleanly with descriptive error on invalid jq syntax", async () => {

@@ -791,6 +791,19 @@ export async function saveOutputArtifact(session: ToolSession, text: string): Pr
 	}
 }
 
+/** Stands for a text that the host did not mask. */
+export const NOT_SHOWN = "[not shown: the core did not redact it]";
+
+/**
+ * `text` as a host that keeps the session's text masks it, for a caller about to shorten it: a value that a cut
+ * shortens is not recognised later. Without such a host, `text` itself.
+ */
+export async function maskedWhole(session: ToolSession, text: string): Promise<string> {
+	const artifacts = session.getArtifactManager?.();
+	if (!artifacts || artifacts.streams || text === "") return text;
+	return (await artifacts.keep(text)) ?? NOT_SHOWN;
+}
+
 /**
  * How an output sink of `session` keeps its capture: streamed into a claimed file, or held and saved once, whole,
  * when the session's folder takes text only whole.
