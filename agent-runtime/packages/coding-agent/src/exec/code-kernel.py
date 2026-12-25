@@ -294,7 +294,7 @@ def main():
         cell.flush()
         cell.running = False
         send(type="done", id=cell.id, ok=failure is None)
-        os.write(marks, f"\x18\n{token}:{cell.id}\n".encode())
+        os.write(marks, f"\x18\n{token}:{cell.id}\n\x18".encode())
 
     def interrupt(cell):
         with cell.lock:

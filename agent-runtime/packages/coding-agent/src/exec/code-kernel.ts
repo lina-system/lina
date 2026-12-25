@@ -135,7 +135,8 @@ class KernelProcess {
 	readonly #token = `lina-kernel-${crypto.randomUUID()}`;
 	/**
 	 * Ends a cell's part of the process's output. The kernel writes it on a line of its own, behind a CAN
-	 * character: that ends a control sequence the cell left unfinished, which would take the mark along.
+	 * character: that ends a control sequence the cell left unfinished, which would take the mark along. Another
+	 * follows, so that no secret that begins with a newline holds the mark's last one back.
 	 */
 	readonly #mark = `${this.#token}:`;
 	/** Cells whose `done` came and whose mark did not, or the other way round. */
@@ -189,11 +190,14 @@ class KernelProcess {
 				signal: this.#abort.signal,
 				resident: true,
 				minimize: false,
-				// Before the clean-up of control characters, which can take the start of a secret along.
-				mask: host.mask(),
+				// Keeps the clean-up of control characters from taking the start of a secret along. The secret itself is masked
+				// here, once the marks are out: one can hold the text of a short secret.
+				mask: host.mask()?.unmasked,
 				onChunk: text => this.#processOutput(text),
 				chunkThrottleMs: 0,
 			});
+			// What looked like the start of a mark was the program's own.
+			this.#told(this.#mask?.push(this.#held) ?? this.#held);
 			this.#told(this.#mask?.pause() ?? "");
 			return this.#cause(result, cpuSeconds);
 		} finally {

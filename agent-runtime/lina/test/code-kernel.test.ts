@@ -603,6 +603,26 @@ test("a secret behind an unfinished control sequence of a kernel's process is ma
 	expect(leaks(printed!.text)).toBe(false);
 }, 90_000);
 
+test.each(["python", "javascript"] as const)("a secret that is part of a %s kernel's end mark does not hold a cell back", async language => {
+	// `lina` and `1` are in every mark; the last begins with the newline a mark ends in.
+	for (const secret of ["lina", "1", "\nabcdefgh"]) {
+		const engine = await h.open(await makeLayout(), { code_kernel, env: { DEPLOY_TOKEN: secret } });
+		const code =
+			language === "python"
+				? "import os\n_ = os.write(1, ('<' + os.environ['DEPLOY_TOKEN'] + '>').encode())"
+				: "require('fs').writeSync(1, '<' + process.env.DEPLOY_TOKEN + '>'); undefined";
+		const [printed] = await turn(engine, cell(language, code, { timeout: 10 }));
+		expect(printed).toMatchObject({ isError: false, details: { cells: [{ execution: "completed" }] } });
+		expect(printed!.text).toStartWith(`<${MASK}>`);
+	}
+}, 90_000);
+
+test("what looks like the start of an end mark is shown when the kernel ends", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [crashed] = await turn(engine, cell("python", "import os, time\nos.write(1, b'li')\ntime.sleep(0.5)\nos._exit(3)"));
+	expect(crashed!.text).toContain("exited with status 3:\nli");
+}, 90_000);
+
 test("a subagent is sent to bash instead of a kernel of its own", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel });
 	h.recorder.scriptOnlyFor("You are the build helper.");

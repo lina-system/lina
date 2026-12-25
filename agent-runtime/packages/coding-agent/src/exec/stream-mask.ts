@@ -39,6 +39,13 @@ export class StreamMask {
 		return this.#raw;
 	}
 
+	/** Does only the work of {@link raw}: for a reader that looks for its own marks in the stripped text and masks it then. */
+	get unmasked(): StreamMask {
+		const mask = new StreamMask([], this.#mask);
+		mask.#raw = this.raw;
+		return mask;
+	}
+
 	/** Whether a whole text holds a value, or ends in what looks like the start of one. */
 	finds(text: string): boolean {
 		const whole = new StreamMask(this.#values, this.#mask);
