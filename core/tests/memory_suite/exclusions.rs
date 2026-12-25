@@ -4214,6 +4214,19 @@ impl Beside {
         }
     }
 
+    /// The core stops after the exclusion is stored and before the turn that ended beside it is erased.
+    async fn cut_short(&self) {
+        self.end_erased().await;
+        let excluding = backend(&self.s).await;
+        {
+            let mut exclude = Box::pin(self.exclude());
+            let early = until_waits(&self.c, excluding, &mut exclude.as_mut()).await;
+            ok!(early.is_none(), "the exclusion did not wait for the end");
+        }
+        batch!(self.ending, "COMMIT");
+        ok!(self.withheld().await > 0);
+    }
+
     async fn withheld(&self) -> i64 {
         q1!(
             self.c,
@@ -4354,19 +4367,10 @@ async fn an_exclusion_does_not_wait_for_a_turn_that_runs() {
     eq!(holders(&b.c, "QZ4471").await, Vec::<String>::new());
 }
 
-/// The core stops after the exclusion is stored and before the turn that ended beside it is erased.
 #[tokio::test]
 async fn the_next_start_finishes_an_exclusion_that_a_stop_cut_short() {
     let b = Beside::new("exclusion_cut_short").await;
-    b.end_erased().await;
-    let excluding = backend(&b.s).await;
-    {
-        let mut exclude = Box::pin(b.exclude());
-        let early = until_waits(&b.c, excluding, &mut exclude.as_mut()).await;
-        ok!(early.is_none(), "the exclusion did not wait for the end");
-    }
-    batch!(b.ending, "COMMIT");
-    ok!(b.withheld().await > 0);
+    b.cut_short().await;
     ok!(b.left().await.len() > 1);
     // The conversation was summed up before the core started again.
     batch!(
@@ -4382,6 +4386,101 @@ async fn the_next_start_finishes_an_exclusion_that_a_stop_cut_short() {
 
     drop(CoreLock::take(&b.db.app_dsn()).await.unwrap());
     finish_withheld_at_start(&b.s, &b.home).await;
+    eq!(b.left().await, Vec::<String>::new());
+    eq!(b.withheld().await, 0);
+}
+
+/// An appraisal read the ended turn before the exclusion erased it. What it stored is no older record: it goes with the turn.
+#[tokio::test]
+async fn a_late_erasure_reaches_the_inner_notes_and_the_mood_made_from_the_turn() {
+    let b = Beside::new("exclusion_late_notes").await;
+    b.db.world_on();
+    b.cut_short().await;
+    let said = format!(
+        "FROM (SELECT message_id AS id, message_id || ':' || xmin AS revision FROM talk.messages WHERE turn_id = '{}') AS m",
+        b.other
+    );
+    let appraised = format!(
+        "SELECT memory.record_inner_note('owner', 'message', m.id, m.revision, NULL, NULL,
+             'glad to know QZ4471', 'I like the kiln.', 'the way to QZ4471', now()) {said};
+         SELECT memory.record_inner_note('owner', 'timer', NULL, NULL, NULL, key, felt, 'I like the kiln.', 'the blue kiln', at)
+         FROM (VALUES ('older', 'curious about QZ4471', now() - interval '1 hour'),
+             ('since', 'still thinking of QZ4471', now()), ('unrelated', 'calm', now())) AS n(key, felt, at);
+         SELECT world.bond_apply_event('owner', 'thanks', 'deriver_reading', 'late', current_date, now(), m.id, m.revision,
+             NULL, NULL, NULL, 'the way to QZ4471', 'the usual walk', false, false, NULL) {said};"
+    );
+    sc!(&b.s, "b", |tx| Ok(tx.batch_execute(&appraised).await?));
+    batch!(
+        b.c,
+        &format!(
+            "INSERT INTO memory.reads (agent_id, holder, turn_id, via, inner_id, words, source_message_id)
+             SELECT 'b', holder, '{}', 'inner', note_id::text, felt || E'\\n' || held, source_message_id
+             FROM memory.inner_notes WHERE source_timer_key IS DISTINCT FROM 'older'",
+            b.other
+        )
+    );
+
+    finish_withheld_at_start(&b.s, &b.home).await;
+    eq!(b.withheld().await, 0);
+    let notes: Vec<String> = rows!(
+        b.c,
+        "SELECT concat_ws('|', coalesce(source_timer_key, 'message'), felt, plain_unsaid, held, revision)
+         FROM memory.inner_notes ORDER BY 1"
+    );
+    eq!(
+        notes,
+        [
+            "message||I like the kiln.||2",
+            "older|curious about QZ4471|I like the kiln.|the blue kiln|1",
+            "since||I like the kiln.|the blue kiln|2",
+            "unrelated|calm|I like the kiln.|the blue kiln|1",
+        ]
+    );
+    let receipts: Vec<String> = rows!(
+        b.c,
+        "SELECT words FROM memory.reads WHERE via = 'inner' ORDER BY 1"
+    );
+    eq!(receipts, ["calm\nthe blue kiln", "the blue kiln"]);
+    let mood: String = q1!(
+        b.c,
+        "SELECT concat_ws('|', mood_name, coalesce(mood_about, 'nothing'), mood_expected, revision) FROM world.bonds"
+    );
+    eq!(mood, "glad|nothing|the usual walk|2");
+    // The note from before the turn is an older record. Nothing else holds the value.
+    batch!(
+        b.c,
+        "DELETE FROM memory.inner_notes WHERE source_timer_key = 'older'"
+    );
+    eq!(b.left().await, Vec::<String>::new());
+}
+
+/// An appraisal that has read an inner note may repeat its words in a new one. The late erasure waits until that one is stored.
+#[tokio::test]
+async fn a_late_erasure_waits_for_an_appraisal_that_is_being_stored() {
+    let b = Beside::new("exclusion_late_appraisal").await;
+    let note = |key: &str| {
+        format!(
+            "SELECT memory.record_inner_note('owner', 'timer', NULL, NULL, NULL, '{key}', 'glad to know QZ4471', 'I see.', '', now())"
+        )
+    };
+    b.cut_short().await;
+    let read = note("read");
+    sc!(&b.s, "b", |tx| Ok(tx.batch_execute(&read).await?));
+    let appraising = owner(&b.db).await;
+    batch!(
+        appraising,
+        &format!(
+            "BEGIN; SET LOCAL lina.agent_id = 'b'; SELECT world.bond_lock_pair('owner'); {}",
+            note("repeated")
+        )
+    );
+    let erasing = backend(&b.s).await;
+    let mut finish = std::pin::pin!(finish_withheld_at_start(&b.s, &b.home));
+    let early = until_waits(&b.c, erasing, &mut finish).await;
+    batch!(appraising, "COMMIT");
+    if early.is_none() {
+        finish.await;
+    }
     eq!(b.left().await, Vec::<String>::new());
     eq!(b.withheld().await, 0);
 }
@@ -5110,6 +5209,8 @@ async fn the_app_cannot_call_the_functions_that_erase_or_read_without_checking_t
     for call in [
         "SELECT talk.erase_withheld(gen_random_uuid())",
         "SELECT memory.erase_withheld_sources('{1}', '{room}')",
+        "SELECT memory.erase_withheld_notes('a', 'owner', '{1}', now(), '{room}', '{NULL}', '{room}')",
+        "SELECT world.erase_withheld_mood('a', '{1}', now(), '{room}', '{NULL}', '{room}')",
         "SELECT goals.erase_withheld_requests(ARRAY[gen_random_uuid()], '{room}', '{QZ4471}', '{NULL}')",
         "SELECT talk.keep_from(1, 'room')",
         "SELECT talk.withhold_open_turns()",

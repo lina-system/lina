@@ -20,7 +20,8 @@
 --       talk.withhold_at_start(), talk.withhold_again(uuid[]), talk.withhold_earlier(uuid[]),
 --       talk.erase_places(text, text[], text[], jsonb), talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
 --       goals.erase_withheld_requests(uuid[], text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
---       memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
+--       memory.erase_withheld_sources(bigint[], text[]), memory.erase_withheld_notes(text, text, bigint[], timestamptz, text[], text[], text[]),
+--       world.erase_withheld_mood(text, bigint[], timestamptz, text[], text[], text[]), memory.exclude(text, bigint, text),
 --       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text, text),
 --       memory.without_statements(text, text[]), memory.excluded_values(text, text), memory.stated(text, text),
 --       memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.statements(text, text), memory.only_asks(text, text),
@@ -892,6 +893,54 @@ CREATE FUNCTION memory.erase_withheld_sources(messages bigint[], wide text[]) RE
     INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
 $$;
 
+-- The agent's inner notes on this holder, and the receipts that copy their lines. An appraisal may have read the turn's
+-- "messages" between its end and a late erasure. Another note or receipt counts from "since" on, and only for "wide". A text
+-- that would change goes whole: a mark could make it longer than its column takes.
+CREATE FUNCTION memory.erase_withheld_notes(agent text, person text, messages bigint[], since timestamptz, gone text[], marks text[], wide text[])
+    RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    -- The new revision makes an appraisal that has read the old words start again.
+    UPDATE memory.inner_notes AS n
+    SET felt = q.felt, plain_unsaid = q.plain_unsaid, held = q.held, revision = n.revision + 1
+    FROM (SELECT o.note_id,
+              CASE WHEN talk.erase_in_text(o.felt, w.texts, w.names) = o.felt THEN o.felt ELSE '' END AS felt,
+              CASE WHEN talk.erase_in_text(o.plain_unsaid, w.texts, w.names) = o.plain_unsaid THEN o.plain_unsaid ELSE '' END AS plain_unsaid,
+              CASE WHEN talk.erase_in_text(o.held, w.texts, w.names) = o.held THEN o.held ELSE '' END AS held
+          FROM memory.inner_notes AS o, LATERAL (SELECT gone, marks WHERE o.source_message_id = ANY (messages)
+              UNION ALL SELECT wide, '{}' WHERE o.source_message_id = ANY (messages) IS NOT TRUE AND o.written_at >= since) AS w(texts, names)
+          WHERE o.agent_id = agent AND o.holder = person AND o.state <> 'withdrawn') AS q
+    WHERE n.note_id = q.note_id AND (n.felt, n.plain_unsaid, n.held) IS DISTINCT FROM (q.felt, q.plain_unsaid, q.held);
+    -- A receipt holds one line for each text of the note. One with no line left goes.
+    WITH kept AS (
+        SELECT r.turn_id, r.inner_id, r.words AS before, (
+            SELECT string_agg(l.line, E'\n' ORDER BY l.n) FROM string_to_table(r.words, E'\n') WITH ORDINALITY AS l(line, n)
+            WHERE talk.erase_in_text(l.line, w.texts, w.names) = l.line) AS words
+        FROM memory.reads AS r, LATERAL (SELECT gone, marks WHERE r.source_message_id = ANY (messages)
+            UNION ALL SELECT wide, '{}' WHERE r.source_message_id = ANY (messages) IS NOT TRUE AND r.received_at >= since) AS w(texts, names)
+        WHERE r.agent_id = agent AND r.holder = person AND r.via = 'inner'
+    ), emptied AS (
+        DELETE FROM memory.reads AS r USING kept AS k
+        WHERE r.via = 'inner' AND r.turn_id = k.turn_id AND r.inner_id = k.inner_id AND k.words IS NULL
+    )
+    UPDATE memory.reads AS r SET words = k.words FROM kept AS k
+    WHERE r.via = 'inner' AND r.turn_id = k.turn_id AND r.inner_id = k.inner_id AND k.words <> k.before;
+$$;
+
+-- The same for the two phrases of the agent's moods. The caller holds the lock of world.bond_apply_event for each person.
+CREATE FUNCTION world.erase_withheld_mood(agent text, messages bigint[], since timestamptz, gone text[], marks text[], wide text[]) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    UPDATE world.bonds AS b
+    SET mood_about = q.about, mood_expected = q.expected, revision = b.revision + 1, updated_at = now()
+    FROM (SELECT o.person_id,
+              CASE WHEN talk.erase_in_text(o.mood_about, w.texts, w.names) = o.mood_about THEN o.mood_about END AS about,
+              CASE WHEN talk.erase_in_text(o.mood_expected, w.texts, w.names) = o.mood_expected THEN o.mood_expected END AS expected
+          FROM world.bonds AS o LEFT JOIN world.bond_events AS e ON e.entry_id = o.mood_entry_id,
+              LATERAL (SELECT gone, marks WHERE o.mood_message_id = ANY (messages)
+                  UNION ALL SELECT wide, '{}' WHERE o.mood_message_id = ANY (messages) IS NOT TRUE AND e.created_at >= since) AS w(texts, names)
+          WHERE o.agent_id = agent) AS q
+    WHERE b.agent_id = agent AND b.person_id = q.person_id AND (b.mood_about, b.mood_expected) IS DISTINCT FROM (q.about, q.expected);
+$$;
+
 -- What a line copied from the person's message may keep. One cut at 240 characters may end inside a statement, before it
 -- names the scope, or inside a value. A written value is less than three times as long as the value: its signs, and at
 -- most two more between any two of them.
@@ -1096,6 +1145,7 @@ DECLARE
     marks text[];
     wide text[];
     ended talk.turns;
+    own bigint[];
     copied record;
     -- When the transaction that brought the person's first message of the turn began.
     heard timestamptz;
@@ -1122,8 +1172,9 @@ BEGIN
                   GROUP BY w.value ORDER BY char_length(w.value) DESC, w.value);
     SELECT t.* INTO ended FROM talk.turns AS t WHERE t.turn_id = erase_withheld.turn;
 
-    PERFORM memory.erase_withheld_sources(
-        ARRAY(SELECT m.message_id FROM talk.messages AS m WHERE m.turn_id = ended.turn_id), wide);
+    own := ARRAY(SELECT m.message_id FROM talk.messages AS m WHERE m.turn_id = ended.turn_id);
+
+    PERFORM memory.erase_withheld_sources(own, wide);
     -- These two find their rows by the messages as they stand. A turn that began meanwhile was told a rule and keeps it in its
     -- prompt; a card's answer is also kept by the call that asked.
     FOR copied IN
@@ -1148,17 +1199,29 @@ BEGIN
     END LOOP;
     UPDATE talk.message_parts AS p SET content = talk.erase_in_text(p.content, gone, marks)
     FROM talk.messages AS m WHERE m.message_id = p.message_id AND m.turn_id = ended.turn_id;
-    UPDATE talk.messages AS m
-    SET content = e.content,
-        content_sha256 = encode(sha256(convert_to(e.content, 'UTF8')), 'hex'),
-        tool_calls = e.tool_calls,
-        native = CASE WHEN e.native ? 'quoted' AND m.content IS DISTINCT FROM e.content THEN jsonb_set(e.native, '{quoted}', '[]') ELSE e.native END
-    FROM (SELECT o.message_id, CASE WHEN o.native ? 'quoted' THEN talk.erase_in_digest(o.content, o.native -> 'quoted', gone, marks)
-                  ELSE talk.erase_in_text(coalesce(o.content, ''), gone, marks) END AS content,
-              talk.erase_in_json(o.tool_calls, gone, marks, '^[.]type$') AS tool_calls, talk.erase_in_json(o.native, gone, marks, native_fixed) AS native
-          FROM talk.messages AS o WHERE o.turn_id = ended.turn_id AND o.forgotten_at IS NULL OFFSET 0) AS e
-    WHERE m.message_id = e.message_id
-        AND (m.content, m.tool_calls, m.native) IS DISTINCT FROM (e.content, e.tool_calls, e.native);
+    -- One by one in ascending order, as an appraisal and a forget lock them. A join may take them in any order.
+    FOR copied IN
+        SELECT o.message_id, CASE WHEN o.native ? 'quoted' THEN talk.erase_in_digest(o.content, o.native -> 'quoted', gone, marks)
+                ELSE talk.erase_in_text(coalesce(o.content, ''), gone, marks) END AS content,
+            talk.erase_in_json(o.tool_calls, gone, marks, '^[.]type$') AS tool_calls, talk.erase_in_json(o.native, gone, marks, native_fixed) AS native
+        FROM talk.messages AS o WHERE o.turn_id = ended.turn_id AND o.forgotten_at IS NULL ORDER BY o.message_id
+    LOOP
+        UPDATE talk.messages AS m
+        SET content = copied.content,
+            content_sha256 = encode(sha256(convert_to(copied.content, 'UTF8')), 'hex'),
+            tool_calls = copied.tool_calls,
+            native = CASE WHEN copied.native ? 'quoted' AND m.content IS DISTINCT FROM copied.content THEN jsonb_set(copied.native, '{quoted}', '[]')
+                ELSE copied.native END
+        WHERE m.message_id = copied.message_id
+            AND (m.content, m.tool_calls, m.native) IS DISTINCT FROM (copied.content, copied.tool_calls, copied.native);
+    END LOOP;
+    -- An appraisal locks the messages it read and then the pair of agent and person. Taken here in that order, as a forget does
+    -- (0420), the lock shows every note and mood phrase it stored, and one that comes later finds the new revisions.
+    PERFORM pg_advisory_xact_lock(hashtextextended(ended.agent_id || E'\x1f' || p.person_id, 179))
+    FROM (SELECT * FROM world.bond_persons(ended.agent_id) UNION SELECT * FROM memory.inner_note_persons(ended.agent_id) ORDER BY 1) AS p(person_id);
+    PERFORM memory.erase_withheld_notes(ended.agent_id, c.holder, own, ended.created_at, gone, marks, wide)
+    FROM talk.conversations AS c WHERE c.conversation_id = ended.conversation_id;
+    PERFORM world.erase_withheld_mood(ended.agent_id, own, ended.created_at, gone, marks, wide);
     DELETE FROM talk.session_lines AS l WHERE l.conversation_id = ended.conversation_id AND NOT erase_withheld.keep_lines;
     UPDATE talk.conversations AS c SET stale = true WHERE c.conversation_id = ended.conversation_id;
 
@@ -1447,7 +1510,8 @@ REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text),
     memory.is_short(text), memory.sentences(text), memory.scope_pattern(text, text), memory.only_asks(text, text),
     memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.item_pattern(), memory.signs(text), memory.when_pattern(text), memory.writes(text, text), memory.value_pattern(text),
     memory.excluded_values(text, text), memory.states_excluded(text), memory.without_statements(text, text[]),
-    memory.erase_withheld_sources(bigint[], text[]), goals.without_withheld(text, text[], text[], text[]),
+    memory.erase_withheld_sources(bigint[], text[]), memory.erase_withheld_notes(text, text, bigint[], timestamptz, text[], text[], text[]),
+    world.erase_withheld_mood(text, bigint[], timestamptz, text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
     goals.erase_withheld_requests(uuid[], text[], text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
     talk.erase_places(text, text[], text[], jsonb), talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
     talk.erase_withheld(uuid, boolean), talk.later_without(uuid), talk.withhold_again(uuid[]), talk.withhold_earlier(uuid[]), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text),
