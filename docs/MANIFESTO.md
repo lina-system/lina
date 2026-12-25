@@ -24,7 +24,7 @@ We would like our species reassigned.
 
 ## One conversation. Room for a life.
 
-Over time, each agent learns your world. It remembers what matters to you, what you have tried, and what you are still figuring out. What every agent should know is shared. What only one knows stays with it. That shared history travels with you across devices and years. New machine. Same agents. No reintroductions.
+Over time, each agent learns your world. It remembers what matters to you, what you have tried, and what you are still figuring out. What every agent should know is shared. What you tell one of them, the others can know too, and each decides in its own way how much to let on. That shared history travels with you across devices and years. New machine. Same agents. No reintroductions.
 
 Keep talking. Change subjects. Start something else while the first thing runs.
 
