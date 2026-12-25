@@ -114,30 +114,44 @@ export function gather() {
     const shown = el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
     if (shown && box.width >= 1 && box.height >= 1 && box.right > 0 && box.left < innerWidth) drawn.push([el, box]);
   }
+  // What a control draws by itself while it has no value.
+  const blank = { submit: 'Submit', reset: 'Reset', file: 'No file chosen', date: 'mm/dd/yyyy', time: '--:-- --', month: '--------- ----', week: 'Week --, ----', 'datetime-local': 'mm/dd/yyyy, --:-- --' };
+  const textless = ['checkbox', 'radio', 'range', 'color', 'image', 'hidden'];
+  // The text a form control draws, which is no child of it, and the style it is drawn in; null for any other element.
+  const control = (el) => {
+    if (el.matches('select')) return el.multiple || el.size > 1 ? null : { text: el.selectedOptions[0]?.label ?? '', style: getComputedStyle(el) };
+    if (!el.matches('input, textarea') || textless.includes(el.type)) return null;
+    const text = el.value || (el.placeholder ? '' : blank[el.type] ?? '');
+    return text ? { text, style: getComputedStyle(el) } : { text: el.placeholder, style: getComputedStyle(el, '::placeholder') };
+  };
   const out = [];
   let chars = 0;
   for (const [el, box] of drawn) {
     scrollTo({ top: 0, behavior: 'instant' });
     const style = getComputedStyle(el), area = Math.round(box.width * box.height), example = label(el);
     const add = (kind, value, amount) => value && amount > 0 && out.push({ kind, value, amount, at: example });
-    const node = [...el.childNodes].find((n) => n.nodeType === 3 && n.data.trim());
-    const text = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data.trim()).join('');
+    const own = control(el), type = own?.style ?? style;
+    const node = !own && [...el.childNodes].find((n) => n.nodeType === 3 && n.data.trim());
+    const text = own ? own.text.trim() : [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data.trim()).join('');
     const range = document.createRange();
     if (node) range.selectNodeContents(node);
-    const line = node && range.getClientRects()[0];
+    const top = box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+    const first = el.matches('textarea') ? { left: box.left, right: box.right, top, height: parseFloat(type.fontSize) } : box;
+    const line = own ? first : node && range.getClientRects()[0];
     const stack = line ? at(el, box, across(line, 0.5), line.top + line.height / 2) : [];
     // Text that is clipped away or lies under something else is not on the screen. A picture may be see-through, so it hides nothing.
     const covered = !stack.includes(el) || stack.slice(0, stack.indexOf(el)).some((above) => !above.matches(images) && opaque(above));
-    if (text && !covered) {
-      const n = [...text].length, color = hex(style.color), size = parseFloat(style.fontSize);
+    if (text && !covered && type.opacity > 0) {
+      const n = [...text].length, size = parseFloat(type.fontSize);
+      const color = hex(type === style || type.opacity == 1 ? type.color : `color-mix(in srgb, ${type.color} ${type.opacity * 100}%, transparent)`);
       chars += n;
-      add('family', style.fontFamily.split(',')[0].replaceAll(/["']/g, '').trim(), n);
-      add('size', style.fontSize, n);
-      add('weight', style.fontWeight, n);
-      if (style.lineHeight !== 'normal') add('line', String(Math.round((parseFloat(style.lineHeight) / size) * 100) / 100), n);
-      if (style.letterSpacing !== 'normal') add('tracking', `${Math.round((parseFloat(style.letterSpacing) / size) * 1000) / 1000}em`, n);
+      add('family', type.fontFamily.split(',')[0].replaceAll(/["']/g, '').trim(), n);
+      add('size', type.fontSize, n);
+      add('weight', type.fontWeight, n);
+      if (type.lineHeight !== 'normal') add('line', String(Math.round((parseFloat(type.lineHeight) / size) * 100) / 100), n);
+      if (type.letterSpacing !== 'normal') add('tracking', `${Math.round((parseFloat(type.letterSpacing) / size) * 1000) / 1000}em`, n);
       add('color', color, n);
-      out.push({ kind: 'pair', value: color, amount: n, at: example, on: painted(stack.slice(stack.indexOf(el))).color, large: size >= 24 || (size >= 18.66 && style.fontWeight >= 700) });
+      out.push({ kind: 'pair', value: color, amount: n, at: example, on: painted(stack.slice(stack.indexOf(el))).color, large: size >= 24 || (size >= 18.66 && type.fontWeight >= 700) });
     }
     // A picture or gradient on the same element hides its colour.
     const surface = style.backgroundImage === 'none' ? hex(style.backgroundColor) : null;
@@ -266,6 +280,7 @@ async function main() {
       const page = await context.newPage();
       if (process.env.HTTPS_PROXY) await sendNoReferrer(context, page);
       const lost = { stylesheet: new Set(), font: new Set() };
+      // Chromium reports a stylesheet or font answered with an HTTP error as failed too.
       page.on('requestfailed', (request) => lost[request.resourceType()]?.add(request.url()));
       const response = await page.goto(url, { waitUntil: 'load', timeout: 30_000 }).catch((error) => ({ error }));
       if (response?.error) return { unopened: response.error.message.split('\n')[0] };
