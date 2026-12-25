@@ -37,12 +37,9 @@ pub(super) async fn clear(
     let mut items: Vec<&str> = entries.0.iter().map(|e| e.item.as_str()).collect();
     items.sort_unstable();
     items.dedup();
+    let said = store::within(tx, &agent, async || session::person_words(tx, goal).await).await?;
     let mut clear = true;
     for item in items {
-        let said = store::within(tx, &agent, async || {
-            session::words_holding(tx, goal, item).await
-        })
-        .await?;
         let words = said.iter().map(|(decision, said, at)| Words {
             decision: *decision,
             text: &said.words,

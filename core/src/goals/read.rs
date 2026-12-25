@@ -426,10 +426,10 @@ const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approva
     WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND opened_by = 'agent'))";
 // The to-do holds its latest answer only. One given before `told_at` is the one that message brought: its turn is made right
 // after the answer, and a card answered again got that answer later.
-const PERSON_ANSWERS: &str = "SELECT told.todo_id, told.told_at, w.what, w.answer
+const PERSON_ANSWERS: &str = "SELECT told.todo_id, told.told_at, w.what,
+        CASE WHEN w.state = 'done' AND w.ended_by = 'person' AND w.state_at <= told.told_at THEN w.answer END
     FROM unnest($1::uuid[], $2::timestamptz[]) AS told (todo_id, told_at)
-    JOIN goals.todos AS w ON w.todo_id = told.todo_id AND w.state_at <= told.told_at
-    WHERE w.state = 'done' AND w.ended_by = 'person' AND w.answer IS NOT NULL";
+    JOIN goals.todos AS w ON w.todo_id = told.todo_id";
 const WENT: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos WHERE todo_id = $1";
 const KEEPER: &str = "SELECT keeper FROM goals.todos WHERE todo_id = $1";
 const OPEN_RAISED: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
@@ -929,14 +929,14 @@ pub async fn todo_told(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told
     told(tx, TOLD, todo).await
 }
 
-/// A card's question, which the agent wrote, and what the person answered.
+/// A card's question, which the agent wrote, and what the person answered. No answer for a to-do that is open again or
+/// was answered again later, and none for a secret, which the store never holds.
 pub(crate) struct CardAnswer {
     pub question: String,
-    pub answer: String,
+    pub answer: Option<String>,
 }
 
-/// The answers that messages brought, by the to-do each one names and the time its turn was made. None for a to-do
-/// that is open again or was answered again later, and none for a secret, which the store never holds.
+/// The cards that messages answered, by the to-do each one names and the time it told the answer.
 pub(crate) async fn person_answers(
     tx: &Transaction<'_>,
     told: &[(Uuid, SystemTime)],

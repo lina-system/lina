@@ -4280,6 +4280,15 @@ impl Planned {
         let body = r.text().await.unwrap();
         assert!(body.contains("event: run.completed"), "{body}");
     }
+    /// Records the person's two messages as their decisions on the goal.
+    async fn decided_on_all(&self) {
+        let q = "SELECT message_id FROM talk.messages WHERE speaker = 'owner' ORDER BY message_id";
+        let said = scoped(&self.s, async |tx| Ok(tx.query(q, &[]).await?)).await;
+        assert_eq!(said.len(), 2);
+        for message in said {
+            decided_on(&self.s, self.goal, "The person decided.", message.get(0)).await;
+        }
+    }
     /// The agent asks on a card with `choices` whether to use the item, the person picks `answer`, and what they said
     /// before and on the card is recorded as their decisions on the goal. Returns the card.
     async fn answers(&self, before: &str, answer: &str) -> Uuid {
@@ -4289,12 +4298,7 @@ impl Planned {
         let url = format!("{}/api/lina/goals/items/{card}/answer", self.core);
         let r = authed_req(Method::POST, url, Some(&json!({"option": answer}))).await;
         assert_eq!(r.status(), StatusCode::OK);
-        let q = "SELECT message_id FROM talk.messages WHERE speaker = 'owner' ORDER BY message_id";
-        let said = scoped(&self.s, async |tx| Ok(tx.query(q, &[]).await?)).await;
-        assert_eq!(said.len(), 2);
-        for message in said {
-            decided_on(&self.s, self.goal, "The person decided.", message.get(0)).await;
-        }
+        self.decided_on_all().await;
         card
     }
     /// Whether the task may run, and why.
@@ -4401,6 +4405,104 @@ async fn an_answer_on_a_card_allows_the_item_only_when_the_answer_itself_names_i
         if reopen {
             let url = format!("{}/api/lina/goals/items/{card}/reopen", p.core);
             let r = authed_req(Method::POST, url, None).await;
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        assert_eq!(p.verdict().await, want, "{name}");
+    }
+}
+
+/// The person answers the card with a message in the chat, by words or by an option's number.
+#[tokio::test]
+async fn a_chat_message_that_answers_on_a_card_is_judged_as_the_cards_answer() {
+    const NAMED: &str = "Order two chairs with the mail account.";
+    for (name, before, reply, want) in [
+        (
+            "grounds_reply_no",
+            "Order two chairs.",
+            "No, mail is private",
+            (false, json!(secrets::REFUSED)),
+        ),
+        (
+            "grounds_reply_yes",
+            NAMED,
+            "Yes, please",
+            (false, json!(secrets::NO_YES)),
+        ),
+        // The recommended option is shown first.
+        (
+            "grounds_reply_first",
+            NAMED,
+            "1",
+            (false, json!(secrets::REFUSED)),
+        ),
+        (
+            "grounds_reply_second",
+            "Order two chairs.",
+            "2",
+            (true, json!(secrets::ALLOWED)),
+        ),
+    ] {
+        let p = Planned::start(name, asks_for_mail(), false).await;
+        p.says("agents/alpha", json!([{"type": "text", "text": before}]))
+            .await;
+        let card = todo_by_what(&p.s, ASKED_MAIL).await;
+        p.says(
+            &format!("goals/items/{card}"),
+            json!([{"type": "text", "text": reply}]),
+        )
+        .await;
+        p.decided_on_all().await;
+        assert_eq!(p.verdict().await, want, "{name}");
+    }
+}
+
+/// A goal's session asks on a card of the goal, whose answer makes no message.
+#[tokio::test]
+async fn an_answer_on_a_card_of_the_goal_itself_decides_and_is_not_older_words() {
+    let options = ["Use mail", "Do not use mail", "Yes"].map(str::to_owned);
+    for (name, answer, reopen, want) in [
+        (
+            "grounds_own_use",
+            "Use mail",
+            false,
+            (true, json!(secrets::ALLOWED)),
+        ),
+        (
+            "grounds_own_not",
+            "Do not use mail",
+            false,
+            (false, json!(secrets::REFUSED)),
+        ),
+        (
+            "grounds_own_yes",
+            "Yes",
+            false,
+            (false, json!(secrets::NO_YES)),
+        ),
+        (
+            "grounds_own_reopened",
+            "Use mail",
+            true,
+            (false, json!(secrets::NO_YES)),
+        ),
+    ] {
+        let p = Planned::start(name, vec![], false).await;
+        if answer != "Use mail" {
+            person_said(&p.s, p.goal, "Use mail for this.").await;
+        }
+        let card = insert_todo(&p.s, new_todo(Some(p.goal), None, ASKED_MAIL, &options))
+            .await
+            .0;
+        let url = format!("{}/api/lina/goals/items/{card}", p.core);
+        let r = authed_req(
+            Method::POST,
+            format!("{url}/answer"),
+            Some(&json!({"option": answer})),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        if reopen {
+            let r = authed_req(Method::POST, format!("{url}/reopen"), None).await;
             assert_eq!(r.status(), StatusCode::OK);
         }
         assert_eq!(p.verdict().await, want, "{name}");

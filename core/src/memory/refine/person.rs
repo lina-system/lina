@@ -38,7 +38,7 @@ fn heard_sql() -> String {
 
 fn said_sql() -> String {
     format!(
-        "SELECT t.conversation_id, t.seq, t.message_id, t.content, t.typed, t.answers, t.told_at,
+        "SELECT t.conversation_id, t.seq, t.message_id, t.content, t.typed, t.answers, t.in_chat, t.told_at,
             to_char(t.at AT TIME ZONE $1::text, 'YYYY-MM-DD') AS day,
             coalesce((SELECT a.content FROM ({REPLIES}) AS a
                       WHERE a.conversation_id = t.conversation_id

@@ -198,8 +198,8 @@ fn refuses(text: &str) -> bool {
 /// its own: the characters next to it are not ASCII letters or digits, `_` or `-`, so `email`, `mailchimp` and `mail-2`
 /// do not name `mail`, while `mail을` and `"mail"` do. Case is ignored.
 fn mark(text: &str, item: &str) -> Option<String> {
-    let text = text.to_lowercase().replace('\u{2019}', "'");
-    let item = item.to_lowercase();
+    let plain = |s: &str| s.to_lowercase().replace('\u{2019}', "'");
+    let (text, item) = (plain(text), plain(item));
     let word =
         |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     let (mut marked, mut last, mut found) = (String::new(), 0, false);
@@ -349,6 +349,16 @@ mod tests {
                 words: None
             }
         );
+    }
+
+    #[test]
+    fn an_apostrophe_in_the_items_name_is_the_same_curly_or_straight() {
+        for (text, item) in [
+            ("Don\u{2019}t use Jun\u{2019}s mail", "Jun's mail"),
+            ("Don't use Jun's mail", "Jun\u{2019}s mail"),
+        ] {
+            assert_eq!(named(text, item), Some(Said::Refuse), "{text}");
+        }
     }
 
     #[test]

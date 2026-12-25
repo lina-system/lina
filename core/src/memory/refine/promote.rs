@@ -10,7 +10,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::records;
 
 const LINES: i64 = 30;
-const SAID: i64 = 10;
+const SAID: usize = 10;
+/// How many are read to find them: an answer that does not name the page itself is dropped.
+const SAID_READ: i64 = 50;
 const SAID_CHARS: usize = 600;
 const PAGES: &str = "SELECT p.slug, p.title FROM memory.pages AS p
     WHERE p.holder = public.lina_current_person()
@@ -99,7 +101,9 @@ impl Refiner for Promote {
         for page in tx.query(PAGES, &[&self.night.first_page()]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));
             let lines = tx.query(&external, &[&slug, &LINES]).await?;
-            let rows = tx.query(&owner, &[&model.timezone, &title, &SAID]).await?;
+            let rows = tx
+                .query(&owner, &[&model.timezone, &title, &SAID_READ])
+                .await?;
             let texts = records::read_said(tx, &rows).await?;
             // The question of a card is the agent's, so only an answer that names the page itself counts.
             let names = title.trim().to_lowercase();
@@ -108,6 +112,7 @@ impl Refiner for Promote {
                 !s.words.trim().is_empty()
                     && (s.asked.is_none() || s.words.to_lowercase().contains(&names))
             });
+            said.truncate(SAID);
             if !lines.iter().any(|l| !l.get::<_, bool>(1)) || lines.len() + said.len() < 2 {
                 continue;
             }

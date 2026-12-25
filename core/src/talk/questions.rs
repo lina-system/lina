@@ -20,6 +20,8 @@ pub(crate) struct WentAhead {
 pub(crate) struct Heard {
     pub(crate) went: Vec<WentAhead>,
     pub(crate) answered: Vec<AnsweredCard>,
+    /// The card the message answered.
+    pub(crate) card: Option<Uuid>,
     /// It put one on hold.
     pub(crate) held: bool,
 }
@@ -126,6 +128,7 @@ pub(crate) async fn heard(
         let answer = option.unwrap_or_else(|| words.to_owned());
         answered.extend(chat_answer(tx, row, &answer).await?);
         return Ok(Heard {
+            card: (!answered.is_empty()).then_some(id),
             answered,
             ..Heard::default()
         });
@@ -146,10 +149,11 @@ pub(crate) async fn heard(
         .filter(waiting)
         .filter(|r| matches(r).is_some())
         .count();
-    let mut went = Vec::new();
+    let (mut went, mut card) = (Vec::new(), None);
     for r in rows.iter().filter(waiting) {
         if let Some(answer) = matches(r).filter(|_| labelled == 1) {
             answered.extend(chat_answer(tx, r, &answer).await?);
+            card = (!answered.is_empty()).then_some(r.todo.0);
         } else if goals::todo_default(tx, r.todo, Ending::Heard)
             .await?
             .is_some()
@@ -164,6 +168,7 @@ pub(crate) async fn heard(
     Ok(Heard {
         went,
         answered,
+        card,
         held: false,
     })
 }

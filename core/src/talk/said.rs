@@ -28,8 +28,10 @@ macro_rules! said {
         concat!(
             "coalesce(m.content, '') AS content, CASE WHEN m.native -> 'input' IS NOT NULL THEN ",
             crate::talk::said::typed!(),
-            " END AS typed, m.native ->> 'answers' AS answers,
-             (SELECT made.created_at FROM talk.turns AS made WHERE made.turn_id = m.turn_id) AS told_at"
+            " END AS typed, coalesce(m.native ->> 'answers', m.native #>> '{answered_card,id}') AS answers,
+             m.native ? 'answers' IS NOT TRUE AS in_chat,
+             coalesce((m.native #>> '{answered_card,at}')::timestamptz,
+                      (SELECT made.created_at FROM talk.turns AS made WHERE made.turn_id = m.turn_id)) AS told_at"
         )
     };
 }
@@ -38,7 +40,7 @@ pub(crate) use said;
 /// One message of the person.
 #[derive(Clone, Default)]
 pub(crate) struct Said {
-    /// What the person typed, or their answer alone when the message answers a card.
+    /// What the person typed, or their answer alone when they gave it on a card.
     pub words: String,
     /// The question of the card that the message answers, which the agent wrote.
     pub asked: Option<String>,
@@ -64,23 +66,28 @@ pub(crate) async fn read(tx: &Transaction<'_>, rows: &[Row]) -> Result<Vec<Said>
         .iter()
         .map(|r| {
             let content = super::words(r.get("content"));
-            if r.get::<_, Option<&str>>("answers").is_none() {
-                let (words, attached) = split(content, r.get("typed"));
+            let answered = card(r).and_then(|told| answers.get(&told));
+            // Without an answer, as when the person took it back, nothing they said on the card counts.
+            let answer = answered.map(|card| card.answer.clone().unwrap_or_default());
+            let asked = answered.map(|card| card.question.clone());
+            if !r.get::<_, bool>("in_chat") {
                 return Said {
-                    words: words.to_owned(),
-                    asked: None,
-                    attached: quoted::quotes(attached),
+                    words: answer.unwrap_or_default(),
+                    asked: asked.or_else(|| Some(content.to_owned())),
+                    attached: String::new(),
                 };
             }
-            // Without the answer nothing in the text is known to be the person's.
-            let (asked, words) = card(r).and_then(|told| answers.get(&told)).map_or_else(
-                || (content.to_owned(), String::new()),
-                |card| (card.question.clone(), card.answer.clone()),
-            );
+            let (typed, attached) = split(content, r.get("typed"));
             Said {
-                words,
-                asked: Some(asked),
-                attached: String::new(),
+                // An option can be picked by its number, and an answer taken back is none.
+                words: match answer {
+                    Some(answer) if answer.is_empty() || typed.trim().parse::<usize>().is_ok() => {
+                        answer
+                    }
+                    _ => typed.to_owned(),
+                },
+                asked,
+                attached: quoted::quotes(attached),
             }
         })
         .collect())
