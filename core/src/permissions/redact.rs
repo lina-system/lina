@@ -364,22 +364,29 @@ fn looks_secret(value: &str) -> bool {
 }
 const FIELD_NAME: &str = r"[A-Za-z_][A-Za-z0-9_.\-]*";
 
-static FIELD_PATTERNS: LazyLock<(Vec<Regex>, Regex)> = LazyLock::new(|| {
+/// A field with its value in quotes: the pattern of a closed value, and of one no quote closes before the text ends.
+struct Quoted {
+    closed: Regex,
+    open: Regex,
+}
+
+static FIELD_PATTERNS: LazyLock<(Vec<Quoted>, Regex)> = LazyLock::new(|| {
     let f = FIELD_NAME;
     let quoted = [
-        format!(r#"(?i)"(?P<name>{f})"\s*:\s*"(?P<value>(?:\\.|[^"\\])*)""#),
-        format!(r"(?i)'(?P<name>{f})'\s*:\s*'(?P<value>(?:\\.|[^'\\])*)'"),
-        format!(r#"(?i)(?P<name>{f})\s*=\s*"(?P<value>(?:\\.|[^"\\])*)""#),
-        format!(r"(?i)(?P<name>{f})\s*=\s*'(?P<value>(?:\\.|[^'\\])*)'"),
+        (format!(r#""(?P<name>{f})"\s*:\s*"#), '"'),
+        (format!(r"'(?P<name>{f})'\s*:\s*"), '\''),
+        (format!(r"(?P<name>{f})\s*=\s*"), '"'),
+        (format!(r"(?P<name>{f})\s*=\s*"), '\''),
     ];
     let colon = format!(r#"(?im)(?P<name>{f})\s*:\s*(?P<value>[^\s,;&|"']+)[ \t]*\r?(?:$|[,;&])"#);
-    (
-        quoted
-            .into_iter()
-            .map(|p| Regex::new(&p).unwrap())
-            .collect(),
-        Regex::new(&colon).unwrap(),
-    )
+    let quoted = quoted.into_iter().map(|(field, q)| Quoted {
+        closed: Regex::new(&format!(r"(?i){field}{q}(?P<value>(?:\\.|[^{q}\\])*){q}")).unwrap(),
+        open: Regex::new(&format!(
+            r"(?i){field}{q}(?P<value>(?s:\\.|[^{q}\\])*\\?)\z"
+        ))
+        .unwrap(),
+    });
+    (quoted.collect(), Regex::new(&colon).unwrap())
 });
 
 /// Redacts `text` read from a file. `secret_file` also masks shell assignments (e.g. rc files).
@@ -406,12 +413,7 @@ pub fn file_content(text: &str, secret_file: bool) -> String {
 
 fn secret_fields(text: &str) -> Cow<'_, str> {
     let (quoted, colon) = &*FIELD_PATTERNS;
-    let mut out = Cow::Borrowed(text);
-    for pat in quoted {
-        if let Cow::Owned(next) = mask_fields(&out, pat, false) {
-            out = Cow::Owned(next);
-        }
-    }
+    let mut out = quoted_fields(text, quoted);
     if let Cow::Owned(next) = form_fields(&out) {
         out = Cow::Owned(next);
     }
@@ -597,6 +599,132 @@ fn form_pair(text: &str, at: usize) -> Option<usize> {
         }
     }
     Some(bytes.len())
+}
+
+/// Masks the values of quoted fields. A value may hold line ends, but one cut before its end quote takes the quote that
+/// opens the next field for it. Where the two cannot be told apart, the text is read both ways and what either reading
+/// finds is masked.
+fn quoted_fields<'a>(text: &'a str, patterns: &[Quoted]) -> Cow<'a, str> {
+    let mut found = Vec::new();
+    for cut in [false, true] {
+        let mut read = Cow::Borrowed(text);
+        for pattern in patterns {
+            let values = quoted_values(&read, pattern, cut);
+            if values.is_empty() {
+                continue;
+            }
+            // The next pattern sees no name inside a value found here, and every place stays the same.
+            let mut bytes = read.into_owned().into_bytes();
+            for &(start, end) in &values {
+                bytes[start..end].fill(b'*');
+            }
+            read = Cow::Owned(String::from_utf8(bytes).expect("whole values are replaced"));
+            found.extend(values);
+        }
+    }
+    if found.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    found.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end) in found {
+        if start >= at {
+            out.push_str(&text[at..start]);
+            out.push_str(SECRET);
+        }
+        at = at.max(end);
+    }
+    out.push_str(&text[at..]);
+    Cow::Owned(out)
+}
+
+/// Where the secret values of quoted fields stand. `cut` takes a value over several lines for one cut at a line end when
+/// its end quote can also open a value.
+fn quoted_values(text: &str, pattern: &Quoted, cut: bool) -> Vec<(usize, usize)> {
+    let (mut found, mut at) = (Vec::new(), 0);
+    while let Some(caps) = pattern.closed.captures_at(text, at) {
+        let value = caps.name("value").unwrap();
+        let mut end = value.end();
+        at = caps.get(0).unwrap().end();
+        if let Some(line_end) = value.as_str().rfind('\n') {
+            let line_end = value.start() + line_end;
+            if opens_field(&text[line_end + 1..], end - line_end - 1)
+                || (cut && opens_value(text, end))
+            {
+                at = line_end;
+                end = value.start() + text[value.start()..line_end].trim_end_matches('\r').len();
+            }
+        }
+        if conceal(&caps["name"], &text[value.start()..end], false) {
+            found.push((value.start(), end));
+        }
+    }
+    if let Some(caps) = pattern.open.captures(text) {
+        let (name, value) = (&caps["name"], caps.name("value").unwrap());
+        // Text after the cut value is not told from it, so a name that needs a likely value is judged by its line.
+        let line = value.as_str().lines().next().unwrap_or("");
+        let judged = if line.is_empty() {
+            value.as_str()
+        } else {
+            line
+        };
+        if !closes(text, value.start() - 1, at) && conceal(name, judged, false) {
+            found.push((value.start(), text.len()));
+        }
+    }
+    found
+}
+
+/// Whether the last quote of `text`, at `at`, closes a text and opens none: it ends a value read up to `read`, it is the
+/// second of a pair on its line, another quote mark follows, as in `grep '"token":"' app.log`, or after `name=` a space
+/// or a closing sign, as in `grep "TOKEN=" .env`. A quote right before a word opens one all the same.
+fn closes(text: &str, at: usize, read: usize) -> bool {
+    let after = &text[at + 1..];
+    if after.starts_with(char::is_alphanumeric) {
+        return false;
+    }
+    let ends = |c: char| c.is_whitespace() || ")]}>,;/<\\".contains(c);
+    if after.starts_with(['`', '\'', '"'])
+        || (text[..at].trim_end().ends_with('=') && after.starts_with(ends))
+    {
+        return true;
+    }
+    let quote = text.as_bytes()[at];
+    let line = &text.as_bytes()[text[..at].rfind('\n').map_or(0, |end| end + 1)..at];
+    let word = |i: usize| line.get(i).is_some_and(u8::is_ascii_alphanumeric);
+    let quotes = (0..line.len()).filter(|&i| {
+        let escaped = i > 0 && line[i - 1] == b'\\';
+        let apostrophe = quote == b'\'' && i > 0 && word(i - 1) && word(i + 1);
+        line[i] == quote && !escaped && !apostrophe
+    });
+    at < read || quotes.count() % 2 == 1
+}
+
+/// Whether the quote at `at` of `line` opens the first field name of the line, as in `{"name":`.
+fn opens_field(line: &str, at: usize) -> bool {
+    static FIELD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r#"\A(?:\d+\|)?[ \t{{\[(,]*(?:"{FIELD_NAME}"|'{FIELD_NAME}')\s*:"#
+        ))
+        .unwrap()
+    });
+    let lead = line[..at].trim_start_matches(|c: char| c.is_ascii_digit() || c == '|');
+    lead.chars().all(|c| " \t{[(,".contains(c)) && FIELD.is_match(line)
+}
+
+/// Whether the quote at `at` can open a value or a field name: right before a name with its end quote and a colon, or
+/// after a space or a sign that leads to a value and right before text.
+fn opens_value(text: &str, at: usize) -> bool {
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r#"\A{FIELD_NAME}["']\s*:"#)).unwrap());
+    if NAME.is_match(&text[at + 1..]) {
+        return true;
+    }
+    let before = text[..at].chars().next_back();
+    let after = text[at + 1..].chars().next();
+    before.is_none_or(|c| c.is_whitespace() || "{[(,:=".contains(c))
+        && after.is_some_and(|c| !c.is_whitespace())
 }
 
 fn mask_fields<'a>(text: &'a str, pattern: &Regex, reject_clock: bool) -> Cow<'a, str> {
@@ -1069,6 +1197,89 @@ mod tests {
         assert_eq!(mask.end(), format!("token-{SECRET}").as_bytes());
         assert_eq!(mask.push(b"-long and qjx"), format!("{SECRET} and {SECRET}").as_bytes());
         assert_eq!(exact(&["token-qjx-long".into(), "qjx".into()], "id token-qjx-long and qjx"), format!("id {SECRET} and {SECRET}"));
+    }
+
+    #[test]
+    fn a_value_cut_before_its_end_quote_does_not_open_the_next_line() {
+        let cases = [
+            // The first line lost its end, so the next quote begins a field and does not end the value.
+            ("{\"note\":\"cut he\n{\"password\":\"hunter2\",\"n\":1}", "{\"note\":\"cut he\n{\"password\":\"{S}\",\"n\":1}"),
+            ("{'note': 'cut he\n{'password': 'hunter2'}", "{'note': 'cut he\n{'password': '{S}'}"),
+            ("NOTE=\"cut he\nlogin PASSWORD=\"hunter2\"\nend", "NOTE=\"cut he\nlogin PASSWORD=\"{S}\"\nend"),
+            // A cut secret is masked, and so is the one on the next line. Its ordinary neighbour stays.
+            ("{\"password\":\"hunt\n{\"password\":\"hunter2\"}", "{\"password\":\"{S}\n{\"password\":\"{S}\"}"),
+            ("{\"password\":\"hunt\n{\"note\":\"stays\"}", "{\"password\":\"{S}\n{\"note\":\"stays\"}"),
+            ("{\"api_key\":\"MIIB\nabcd\n{\"note\":\"stays\"}", "{\"api_key\":\"{S}\n{\"note\":\"stays\"}"),
+            // A quote that can be either is read both ways, and what either finds is masked.
+            ("1|{\"note\":\"cut\n2|\"password\":\"hunter2\"}", "1|{\"note\":\"cut\n2|\"password\":\"{S}\"}"),
+            ("NOTE=\"cut\nPASSWORD=\")hunter2\"", "NOTE=\"cut\nPASSWORD=\"{S}\""),
+            ("PASSWORD=\"hunt\nlogin PASSWORD=\"hunter2\"", "PASSWORD=\"{S}\"{S}\""),
+            ("a.json:3:{\"api_key\":\"MIIB\n.env:1:PASSWORD=\"hunter2\"", "a.json:3:{\"api_key\":\"{S}\"{S}\""),
+            ("{\"api_key\":\"MIIB\nexport DB_PASSWORD=\"hunter2\"", "{\"api_key\":\"{S}\"{S}\""),
+            ("{\"a\":\"cut\n{\"note\":\"cut\n-\"password\":\"hunter2\"}", "{\"a\":\"cut\n{\"note\":\"cut\n-\"password\":\"{S}\"}"),
+            // A masked value that ends like a name hides nothing after it.
+            ("request body={\"token\":\"QUJDRUY=\"} password=\"hunter2\"", "request body={\"token\":\"{S}\"} password=\"{S}\""),
+            ("{'token': 'QUJDRUY='} password='hunter2'", "{'token': '{S}'} password='{S}'"),
+            ("PASSWORD=\"a token='b\" API_KEY='hunter2'", "PASSWORD=\"{S}\" API_KEY='{S}'"),
+            ("{\"password\": \"TOKEN='\" + t + \"'\"}", "{\"password\": \"{S}\" + t + \"'\"}"),
+            // A value that really holds line ends is masked to its own end quote.
+            ("<server apiKey=\"MIIBaaaa\nbbbbTAIL=\"/>", "<server apiKey=\"{S}\"/>"),
+            ("<server apiKey=\"MIIBaaaa\nbbbbTAIL=\"></server>", "<server apiKey=\"{S}\"></server>"),
+            ("Use `API_KEY=\"MIIBaaaa\nbbbbTAIL=\"`.", "Use `API_KEY=\"{S}\"`."),
+            ("echo API_KEY=\"MIIBaaaa\nbbbbTAIL=\">.env", "echo API_KEY=\"{S}\">.env"),
+            ("password = \"one\ntwo: \"+suffix", "password = \"{S}\"+suffix"),
+            ("API_KEY=\"\nTAIL=\"/>", "API_KEY=\"{S}\"/>"),
+            ("<a note=\"x\ny=\"/><b password=\"hunter2\"/>", "<a note=\"x\ny=\"/><b password=\"{S}\"/>"),
+            ("{\"password\":\"one\ntwo\nthree\",\"note\":\"stays\"}", "{\"password\":\"{S}\",\"note\":\"stays\"}"),
+            ("API_KEY=\"MIIB\nabcd\nefgh=\"\nNOTE=\"stays\"", "API_KEY=\"{S}\"\nNOTE=\"stays\""),
+            ("{\"api_key\": \"MIIB\nabcd\nefgh=\"}", "{\"api_key\": \"{S}\"}"),
+            ("{\"note\":\"one\ntwo\",\"password\":\"hunter2\"}", "{\"note\":\"one\ntwo\",\"password\":\"{S}\"}"),
+        ];
+        for (text, masked) in cases {
+            assert_eq!(file_content(text, false), masked.replace("{S}", SECRET), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_value_that_is_never_closed_is_masked_to_the_end() {
+        let masked = [
+            ("{\"user\":\"casey\",\"password\":\"hunt", "{\"user\":\"casey\",\"password\":\"{S}"),
+            ("{'api_key': 'abc12", "{'api_key': '{S}"),
+            ("login PASSWORD=\"hunt", "login PASSWORD=\"{S}"),
+            ("set token='abc\nand the next line", "set token='{S}"),
+            ("{\"api_key\":\"MIIB\nabcd\nefgh", "{\"api_key\":\"{S}"),
+            ("{\"password\":\"hunt\\", "{\"password\":\"{S}"),
+            ("NOTE=\"cut he PASSWORD=\"hunt", "NOTE=\"cut he PASSWORD=\"{S}"),
+            ("it's login password='hunt", "it's login password='{S}"),
+            ("a.json:3:{\"api_key\":\"MIIB\n.env:1:PASSWORD=\"hunt", "a.json:3:{\"api_key\":\"{S}\"{S}"),
+        ];
+        for (text, masked) in masked {
+            assert_eq!(file_content(text, false), masked.replace("{S}", SECRET), "{text}");
+        }
+        // The last quote of these closes a text, or its field has no secret name.
+        let kept = [
+            "grep \"TOKEN=\" .env and read what it prints",
+            "Use `password=\"` here, then plain words",
+            "{\"note\":\"it says PASSWORD=\"} then more text",
+            "{\"note\":\"plain text that was cut",
+            "NOTE=\"plain text\nthat was cut 12",
+            "What does password=\" mean? Then summarise the report.",
+            "if 'password=\"' in line:\n    count += 1\nreturn count",
+            "curl \"https://x.test/\n?token=\" and rest",
+            "{\"path\":\"C:\\\\\",\"note\":\"my token=\"} rest",
+            "Run grep '\"password\":\"' app.log and tell me how many lines match.",
+            "grep '\"token\": \"' app.log | wc -l\necho done",
+            "if '\"api_key\":\"' in line:\n    count += 1\nreturn count",
+            "line.includes('\"token\":\"')\nnext()",
+            "Look for `\"password\": \"` in the file, then report.",
+            "print(\"'token': '\")\nmore()",
+            "They said \"wait here\nand left at 12:30",
+            "{\"key\":\"apples and pears\nsold 12 today",
+            "echo 'one\ntwo TOKEN=' and the rest stays",
+        ];
+        for text in kept {
+            assert_eq!(file_content(text, false), text);
+        }
     }
 
     #[test]

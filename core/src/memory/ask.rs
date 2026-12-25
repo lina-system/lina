@@ -849,6 +849,8 @@ pub async fn answer(
     };
     let response = build_response(&snap, parsed, missing_vector.as_deref());
     let cited_lines = line_ids_from_citations(&response["citations"]);
+    // What is kept is what is returned. The citations are references, which a later read compares.
+    let masked = redact::stored_json(&response);
 
     let mut stale = false;
     store
@@ -866,10 +868,10 @@ pub async fn answer(
                             &snap.about_key,
                             &snap.holders_key,
                             &snap.versions_hash,
-                            &response["answer"].as_str().unwrap_or_default(),
+                            &masked["answer"].as_str().unwrap_or_default(),
                             &Json(&response["citations"]),
-                            &response["unknown"].as_str(),
-                            &response["external"].as_str(),
+                            &masked["unknown"].as_str(),
+                            &masked["external"].as_str(),
                         ],
                     )
                     .await?
@@ -894,7 +896,7 @@ pub async fn answer(
             json!({"error": "underlying memory changed while answering; ask again for fresh evidence."}),
         );
     }
-    Ok(redact::stored_json(&response))
+    Ok(masked)
 }
 
 fn validate_cached(

@@ -1644,7 +1644,7 @@ pub async fn run_unstarted(
         tx,
         run,
         Move::to(&[State::Running], State::Unverified)
-            .cause(Some(cause))
+            .cause(Some(&redact::stored(cause)))
             .claim(claim),
     )
     .await
@@ -1933,6 +1933,9 @@ pub(crate) async fn run_check_opt(
         Check::Rejected(c) => (State::Rejected, Some(c), Some(CORE), "rejected"),
         Check::Unverified(c) => (State::Unverified, Some(c), None, "unverified"),
     };
+    // It can name the run's files, whose names the worker chose.
+    let cause = cause.map(redact::stored);
+    let cause = cause.as_deref();
     if enters == State::Proven {
         let unknown_end = tx
             .query_opt(
