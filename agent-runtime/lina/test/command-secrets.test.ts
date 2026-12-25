@@ -1,0 +1,66 @@
+/** No piece of a secret handed to the commands of a run is shown or kept, whatever limit cuts the output (docs/core/engine.md). */
+import { expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import { call, makeLayout, say, useHarness } from "./engine-process";
+
+const h = useHarness();
+const SECRET = "Qz7vKx2WmR9tLp4Yc8Hd";
+/** Longer than a line may be. */
+const LONG = "Jw3nBf6Gs1".repeat(120);
+/** Whether any five characters of a secret are there. */
+const leaks = (text: string): boolean =>
+	[SECRET, LONG.slice(0, 14)].some(secret =>
+		Array.from({ length: secret.length - 4 }, (_, at) => secret.slice(at, at + 5)).some(piece =>
+			text.includes(piece),
+		),
+	);
+
+const DONE = { text: "Done." };
+test.each([
+	// Each line has the secret at another place across the width a line is cut at.
+	[
+		"a line is cut at",
+		{ command: `for n in $(seq 740 775); do printf "%\${n}s%s\\n" "" "$DEPLOY_TOKEN"; done; echo "$DEPLOY_KEY"` },
+	],
+	// More than the model gets and more than the saved file keeps.
+	[
+		"a long output and its file are cut at",
+		{
+			command: `awk 'BEGIN { for (n = 0; n < 700000; n++) printf "%s%d%s", ENVIRON["DEPLOY_TOKEN"], n, n % 20 ? " " : "\\n"; }'`,
+		},
+	],
+	// The runtime sums up what a program of this name prints, and cuts its lines at 250 characters.
+	["a summary cuts a line at", { command: "./rsync" }],
+	// The secret comes in two pieces; the time limit stops the command with half of it written once more.
+	[
+		"two pieces and a stop meet at",
+		{
+			command: `printf %s "\${DEPLOY_TOKEN:0:9}"; sleep 0.3; printf '%s\\n' "\${DEPLOY_TOKEN:9}"; printf %s "\${DEPLOY_TOKEN:0:12}"; sleep 30`,
+			timeout: 1,
+		},
+	],
+	["a background command's output is cut at", { command: `printf '%750s%s\\n' "" "$DEPLOY_TOKEN"`, async: true }],
+])(
+	"a secret at the point %s leaves no piece",
+	async (_point, args) => {
+		const layout = await makeLayout();
+		const lines = `for n in $(seq 230 270); do printf "%\${n}s%s\\n" "" "$DEPLOY_TOKEN" | tr ' ' x; done`;
+		await Bun.write(path.join(layout.project, "rsync"), `#!/bin/sh\n${lines}\n`);
+		await fs.chmod(path.join(layout.project, "rsync"), 0o755);
+		const engine = await h.open(layout, { async_jobs: true, env: { DEPLOY_TOKEN: SECRET, DEPLOY_KEY: LONG } });
+		h.recorder.script(call("bash", args), DONE, DONE);
+		engine.send(say("Run."));
+		await engine.driveTurn();
+		const seen = [JSON.stringify(h.recorder.chatBodies), JSON.stringify(engine.seen)];
+		const sessions = path.join(layout.engineHome, "sessions");
+		for (const name of await fs.readdir(sessions, { recursive: true })) {
+			const file = path.join(sessions, name);
+			if ((await fs.stat(file)).isFile()) seen.push(await fs.readFile(file, "utf8"));
+		}
+		// What a line keeps of the mask at its width.
+		expect(seen[0]).toContain("«redacted-");
+		expect(seen.map(leaks)).toEqual(seen.map(() => false));
+	},
+	60_000,
+);

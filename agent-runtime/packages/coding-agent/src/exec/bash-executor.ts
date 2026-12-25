@@ -51,6 +51,7 @@ import {
 	cfgShellPath,
 	type ShellMinimizerSettings,
 } from "./settings";
+import type { StreamMask } from "./stream-mask";
 
 /**
  * Environment naming the agent session a command runs for: `PI_SESSION_ID` and
@@ -167,6 +168,8 @@ export interface BashExecutorOptions {
 	saveArtifact?: OutputSinkOptions["saveArtifact"];
 	/** Mask captured output before previews or spill files expose it. */
 	sanitizeOutput?: (text: string) => string;
+	/** Masks the command's stream before the sink cuts it; used by this one run. */
+	mask?: StreamMask;
 	/**
 	 * Invoked when the native minimizer rewrote the command's output, giving
 	 * the caller a chance to persist the lossless original capture (typically
@@ -766,6 +769,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 				: undefined,
 		allocateArtifact: options?.allocateArtifact,
 		saveArtifact: options?.saveArtifact,
+		mask: options?.mask,
 		sanitizeOutput: options?.sanitizeOutput,
 		headBytes: resolveOutputSinkHeadBytes(settings),
 		artifactMaxBytes: resolveOutputSinkArtifactMaxBytes(settings),
@@ -1090,7 +1094,8 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 		// only once the original is addressable — a caller that returns no id
 		// (or an unavailable allocator) must keep the raw stream rather than
 		// silently dropping the diagnostics the summary elided.
-		const minimized = winner.result.minimized;
+		// The rewrite was cut from the raw bytes, so the masked stream stays when they held a value.
+		const minimized = options?.mask?.masked ? undefined : winner.result.minimized;
 		let minimizedMeta: MinimizedMeta | undefined;
 		if (minimized && minimized.text !== minimized.originalText) {
 			const info = {

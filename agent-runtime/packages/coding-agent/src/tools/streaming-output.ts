@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import type { AgentToolUpdateCallback } from "@lina-agent-runtime/agent-core";
 import { formatBytes, materializeString, sanitizeText } from "@lina-agent-runtime/utils";
+import type { StreamMask } from "../exec/stream-mask";
 import { sanitizeWithOptionalSixelPassthrough } from "../utils/sixel-passthrough";
 import { formatRawOutputNotice } from "./output-meta-format";
 import type { ToolSession } from "./registry";
@@ -105,6 +106,11 @@ export interface OutputSinkOptions {
 	 * of `allocateArtifact` when both are given.
 	 */
 	saveArtifact?: (text: string) => Promise<string | undefined>;
+	/**
+	 * Masks the complete stream before any limit cuts it: the column cap, the inline windows and the artifact cap.
+	 * An end that could start a value is held back until more comes or {@link OutputSink.dump} gives it out.
+	 */
+	mask?: StreamMask;
 	/** Sanitize the assembled preview and the complete retained artifact before exposing either. */
 	sanitizeOutput?: (text: string) => string;
 	/**
@@ -1001,6 +1007,7 @@ export class OutputSink {
 	#allocateArtifact?: ArtifactAllocator;
 	readonly #saveArtifact?: (text: string) => Promise<string | undefined>;
 	#savedArtifactId?: string;
+	readonly #mask?: StreamMask;
 	readonly #sanitizeOutput?: (text: string) => string;
 	#privateArtifactChunks?: string[];
 	readonly #spillThreshold: number;
@@ -1031,6 +1038,7 @@ export class OutputSink {
 		const {
 			allocateArtifact,
 			saveArtifact,
+			mask,
 			sanitizeOutput,
 			spillThreshold = DEFAULT_MAX_BYTES,
 			headBytes = 0,
@@ -1042,6 +1050,7 @@ export class OutputSink {
 		} = options ?? {};
 		this.#saveArtifact = saveArtifact;
 		this.#allocateArtifact = saveArtifact ? undefined : allocateArtifact;
+		this.#mask = mask;
 		this.#sanitizeOutput = sanitizeOutput;
 		this.#spillThreshold = spillThreshold;
 		this.#headLimit = Math.max(0, Math.min(headBytes, Math.floor(spillThreshold / 2)));
@@ -1103,6 +1112,13 @@ export class OutputSink {
 	push(chunk: string, options?: { inline?: string; emitInline?: boolean }): void {
 		if (this.#finalized) return;
 		chunk = sanitizeWithOptionalSixelPassthrough(chunk, text => sanitizeText(this.#normalizeCarriageReturns(text)));
+		// After the clean-up, which can join a value that control characters split.
+		if (this.#mask) chunk = this.#mask.push(chunk);
+		this.#take(chunk, options);
+	}
+
+	/** Stores one clean, masked chunk and tells the live callback. */
+	#take(chunk: string, options?: { inline?: string; emitInline?: boolean }): void {
 		const inline = options?.inline;
 		const substituted = inline !== undefined;
 		const inlineChunk = inline === undefined ? chunk : sanitizeText(inline);
@@ -1692,6 +1708,8 @@ export class OutputSink {
 			this.#pendingCarriageReturn = false;
 			this.push(NL);
 		}
+		const held = this.#mask?.pause();
+		if (held && !this.#finalized) this.#take(held);
 		const noticeLine = notice ? `[${notice}]\n` : "";
 
 		// Flush any chunk still held back by the throttle so the live preview

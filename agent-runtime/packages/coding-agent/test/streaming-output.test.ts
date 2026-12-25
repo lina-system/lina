@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { outputMeta } from "@lina-agent-runtime/coding-agent/tools/output-meta";
+import { StreamMask } from "@lina-agent-runtime/coding-agent/exec/stream-mask";
 import { formatOutputNotice, stripOutputNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta-format";
 import {
 	enforceInlineByteCap,
@@ -293,6 +294,70 @@ describe("OutputSink", () => {
 		expect(sink.preview()).toBe("ix @@keyed@@");
 		expect((await sink.dump()).artifactId).toBe("masked");
 		expect(await artifact()).toBe("prefix @@keyed@@");
+	});
+
+	describe("masks before it cuts", () => {
+		const SECRET = "Qz7vKx2WmR9tLp4Yc8Hd";
+		const mask = () => new StreamMask([SECRET], "#");
+		/** Whether any four characters of the secret are there. */
+		const leaks = (text: string) =>
+			Array.from({ length: SECRET.length - 3 }, (_, at) => SECRET.slice(at, at + 4)).some(piece =>
+				text.includes(piece),
+			);
+
+		test("at the width of a line, wherever the secret stands in it", async () => {
+			for (let before = 0; before <= 40; before++) {
+				const sink = new OutputSink({ mask: mask(), maxColumns: 32 });
+				sink.push(`${"x".repeat(before)}${SECRET} end\n`);
+				expect(leaks(sink.preview())).toBe(false);
+				expect(leaks((await sink.dump()).output)).toBe(false);
+			}
+		});
+
+		test("at the kept beginning and end, and at the cap of the saved file", async () => {
+			for (let shift = 0; shift < 24; shift++) {
+				let saved = "";
+				const seen: string[] = [];
+				const sink = new OutputSink({
+					mask: mask(),
+					spillThreshold: 64,
+					headBytes: 32,
+					artifactMaxBytes: 200,
+					saveArtifact: async text => {
+						saved = text;
+						return "kept";
+					},
+					onChunk: chunk => seen.push(chunk, sink.preview()),
+				});
+				for (let n = 0; n < 120; n++) sink.push(`${"y".repeat(n === 0 ? shift : 3)}${SECRET}`);
+				const { output, truncated, artifactElidedBytes } = await sink.dump();
+				expect({ truncated, cut: artifactElidedBytes! > 0 }).toEqual({ truncated: true, cut: true });
+				expect(saved).toContain("#yyy#");
+				for (const text of [output, saved, ...seen]) expect(leaks(text)).toBe(false);
+			}
+		});
+
+		test("in two pieces of the stream, also with a control sequence in between and at a stop half way", async () => {
+			for (let at = 1; at < SECRET.length; at++) {
+				const chunks: string[] = [];
+				const sink = new OutputSink({ mask: mask(), onChunk: chunk => chunks.push(chunk) });
+				sink.push(`a ${SECRET.slice(0, at)}`);
+				sink.push(`\u001b[0m${SECRET.slice(at)} b ${SECRET.slice(0, 12)}`);
+				expect((await sink.dump()).output).toBe("a # b #");
+				expect(chunks.join("")).toBe("a # b #");
+			}
+		});
+
+		test("and leaves output without the secret, and every limit, as they are", async () => {
+			const options = { spillThreshold: 96, headBytes: 40, maxColumns: 24, artifactMaxBytes: 300 };
+			const run = async (extra: OutputSinkOptions) => {
+				const { sink, artifact } = await spillingSink("same", { ...options, ...extra });
+				// The last piece ends like the secret begins.
+				for (let n = 0; n < 60; n++) sink.push(`line ${n} ${"wide ".repeat(n % 9)}\r\nQz${n === 59 ? "" : "8 "}`);
+				return { summary: await sink.dump(), saved: await artifact() };
+			};
+			expect(await run({ mask: mask() })).toEqual(await run({}));
+		});
 	});
 
 	test("chunks pushed while the spill file is claimed reach it in order", async () => {

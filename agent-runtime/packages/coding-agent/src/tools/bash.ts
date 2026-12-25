@@ -116,6 +116,7 @@ import {
 	cfgBashGitGuard,
 	cfgBashPatterns,
 } from "../exec/settings";
+import { StreamMask } from "../exec/stream-mask";
 import { ovnfsCommand } from "../task/settings";
 
 export interface ServiceReady {
@@ -561,11 +562,25 @@ export function setHostCommandEnv(env: Record<string, string>, mask?: string): v
 	hostCommandValues = { values: values.sort((a, b) => b.length - a.length), mask: mask ?? "" };
 }
 
+/** Masks the host's values in the stream of one command; undefined when the host gave none to mask. */
+function hostStreamMask(): StreamMask | undefined {
+	const { values, mask } = hostCommandValues;
+	// Also as the sink cleans output: with plain line ends.
+	return values.length === 0
+		? undefined
+		: new StreamMask([...values, ...values.map(value => value.replace(/\r\n?/g, "\n"))], mask);
+}
+
 /** `sanitize`, then the host's values masked; `sanitize` itself when the host gave none to mask. */
 function maskingHostValues(sanitize: ((text: string) => string) | undefined): ((text: string) => string) | undefined {
 	const { values, mask } = hostCommandValues;
 	if (values.length === 0) return sanitize;
-	return text => values.reduce((masked, value) => masked.replaceAll(value, mask), sanitize?.(text) ?? text);
+	// What is masked already stays as it is, also when a value occurs in the mask itself.
+	return text =>
+		(sanitize?.(text) ?? text)
+			.split(mask)
+			.map(part => values.reduce((masked, value) => masked.replaceAll(value, mask), part))
+			.join(mask);
 }
 
 const bashSchemaBase = type({
@@ -1818,6 +1833,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 							},
 						}),
 						...outputSpill(this.session),
+						mask: hostStreamMask(),
 						sanitizeOutput,
 						onChunk: chunk => {
 							outputModified = Date.now();
@@ -2683,6 +2699,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 						onChange: emitFrame,
 					}),
 					...outputSpill(this.session),
+					mask: hostStreamMask(),
 					sanitizeOutput,
 					// Stream the sink's own inline view rather than re-buffering chunks.
 					onPreview: emitFrame
