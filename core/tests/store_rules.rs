@@ -79,6 +79,8 @@ mod support;
 mod vectors;
 #[path = "store_rules/withdrawn.rs"]
 mod withdrawn;
+#[path = "store_rules/withdrawn_grounds.rs"]
+mod withdrawn_grounds;
 #[path = "store_rules/world_bonds.rs"]
 mod world_bonds;
 #[path = "store_rules/world_events.rs"]
