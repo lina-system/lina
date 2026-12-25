@@ -233,14 +233,6 @@ async fn left(folder: &Path) {
 
 impl Profile {
     /// Locks the profile, or says `None` while a host or a browser still has it.
-    fn take(node: &Path, profile: Uuid) -> io::Result<Option<Self>> {
-        Self::take_in(node, profile, Path::new("/proc"))
-    }
-
-    fn take_in(node: &Path, profile: Uuid, proc: &Path) -> io::Result<Option<Self>> {
-        Self::take_in_with(node, profile, proc, || {})
-    }
-
     fn take_in_with(
         node: &Path,
         profile: Uuid,
@@ -498,7 +490,10 @@ pub async fn serve_for_test(node: &Path, program: &Path) -> io::Result<()> {
 /// The lock a running host has on its profile.
 #[cfg(test)]
 pub fn hold_for_test(node: &Path, profile: Uuid) -> File {
-    Profile::take(node, profile).unwrap().unwrap().log
+    Profile::take_in_with(node, profile, Path::new("/proc"), || {})
+        .unwrap()
+        .unwrap()
+        .log
 }
 
 #[cfg(test)]
