@@ -241,7 +241,9 @@ impl AppraisalPayload {
     fn words(&self) -> String {
         let notes = self.held_notes.iter().chain(&self.let_go_notes);
         let earlier = self.earlier_readings.iter();
-        let texts: Vec<&str> = (self.persona_summary.iter())
+        let texts: Vec<&str> = self
+            .persona_summary
+            .iter()
             .chain(&self.bond_state)
             .chain(notes.map(|note| &note.held))
             .chain(earlier.flat_map(|reading| [&reading.said, &reading.felt]))
