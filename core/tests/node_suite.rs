@@ -948,8 +948,19 @@ async fn a_run_whose_goal_stops_while_its_files_are_read_is_not_handed_out() {
     let next = r.h.queue_run(r.report, REPORT, None).await;
     let scripted = r.h.scripted(&r.token);
     let poll = tokio::spawn(async move { scripted.poll(1, &[]).await });
-    eventually("task 2's run is not claimed", async || {
-        (r.h.run_state(next).await == "running").then_some(())
+    // The claim alone makes the run `running`. Its files are read only once the node's start is accepted (lina#2989).
+    eventually("task 2's run did not start", async || {
+        r.h.shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT start_accepted FROM goals.runs WHERE run_id = $1",
+                    &[&next.0],
+                )
+                .await?;
+            Ok(row.get::<_, bool>(0))
+        })
+        .await
+        .then_some(())
     })
     .await;
     assert!(
