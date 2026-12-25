@@ -161,7 +161,7 @@ function readInTlc(files: string[], jar: string, testName: string) {
   const r = spawnSync(
     process.env.JAVA || "java",
     ["-cp", jar, path.join(here, "ConfigOracle.java")],
-    { input: `${files.join("\n")}\n`, encoding: "utf8", maxBuffer: 1 << 30, timeout: timeoutMs },
+    { input: `${files.join("\n")}\n`, encoding: "utf8", maxBuffer: 1 << 30, timeout: timeoutMs, killSignal: "SIGKILL" },
   );
   checkTimeout(r, testName, "ConfigOracle", timeoutMs);
   assert.equal(r.status, 0, r.error?.message ?? r.stderr);

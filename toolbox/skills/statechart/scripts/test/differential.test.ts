@@ -270,10 +270,11 @@ const plainTlc = (
   lines: string[],
   testName: string,
   signal: AbortSignal,
+  running: Promise<unknown>[],
 ) => {
   fs.writeFileSync(path.join(dir, `${name}.cfg`), `${[...c.base, ...lines].join("\n")}\n`);
   fs.mkdirSync(path.join(dir, `tmp-${name}`));
-  return spawnBounded(
+  const run = spawnBounded(
     process.env.JAVA || "java",
     [
       `-Djava.io.tmpdir=${path.join(dir, `tmp-${name}`)}`,
@@ -298,6 +299,8 @@ const plainTlc = (
       signal,
     },
   );
+  running.push(run);
+  return run;
 };
 
 type Claim = { breaks: boolean; steps?: number };
@@ -311,7 +314,13 @@ const claimOf = (r: Run, breaks: number[], traced: boolean): Claim => {
   return { breaks: true, steps: Math.max(states, 1) - 1 };
 };
 
-async function plainAnswers(dir: string, c: Case, testName: string, signal: AbortSignal) {
+async function plainAnswers(
+  dir: string,
+  c: Case,
+  testName: string,
+  signal: AbortSignal,
+  running: Promise<unknown>[],
+) {
   const rules = new Map<string, Promise<Claim>>();
   for (const name of c.invariants)
     rules.set(
@@ -323,12 +332,15 @@ async function plainAnswers(dir: string, c: Case, testName: string, signal: Abor
         [`INVARIANT ${name}`, "CHECK_DEADLOCK FALSE"],
         testName,
         signal,
+        running,
       ).then((r) => claimOf(r, [12], true)),
     );
   if (c.deadlock)
     rules.set(
       "NoDeadlock",
-      plainTlc(dir, c, "deadlock", [], testName, signal).then((r) => claimOf(r, [11], true)),
+      plainTlc(dir, c, "deadlock", [], testName, signal, running).then((r) =>
+        claimOf(r, [11], true),
+      ),
     );
   if (c.property)
     rules.set(
@@ -340,9 +352,18 @@ async function plainAnswers(dir: string, c: Case, testName: string, signal: Abor
         [`PROPERTY ${c.property}`, "CHECK_DEADLOCK FALSE"],
         testName,
         signal,
+        running,
       ).then((r) => claimOf(r, [12, 13], false)),
     );
-  const states = plainTlc(dir, c, "states", ["CHECK_DEADLOCK FALSE"], testName, signal).then(
+  const states = plainTlc(
+    dir,
+    c,
+    "states",
+    ["CHECK_DEADLOCK FALSE"],
+    testName,
+    signal,
+    running,
+  ).then(
     (r) => {
       const found = /([\d,]+) distinct states found/.exec(r.stdout);
       if (r.status !== 0 || !found)
@@ -385,13 +406,14 @@ function compilerAnswers(r: Run, c: Case) {
 async function answer(c: Case, testName: string) {
   const timeoutMs = tlcTimeoutMs();
   const stop = new AbortController();
+  const running: Promise<unknown>[] = [];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-differential-"));
   try {
     fs.writeFileSync(path.join(dir, `${c.module}.tla`), c.tla);
     fs.writeFileSync(path.join(dir, `${c.module}.cfg`), configOf(c));
     if (c.view !== undefined) fs.writeFileSync(path.join(dir, "view.mjs"), c.view);
-    const compile = (view: string[]) =>
-      spawnBounded(
+    const compile = (view: string[]) => {
+      const run = spawnBounded(
         process.execPath,
         [path.join(here, "../statechart.ts"), `${c.module}.tla`, ...view, "--out", "out"],
         {
@@ -404,9 +426,12 @@ async function answer(c: Case, testName: string) {
           signal: stop.signal,
         },
       );
+      running.push(run);
+      return run;
+    };
     const [viewed, plain] = await Promise.all([
       compile(c.view === undefined ? [] : ["--view", "view.mjs"]),
-      plainAnswers(dir, c, testName, stop.signal),
+      plainAnswers(dir, c, testName, stop.signal, running),
     ]);
     const refused =
       c.view !== undefined &&
@@ -417,6 +442,7 @@ async function answer(c: Case, testName: string) {
     return compiled.stdout;
   } finally {
     stop.abort();
+    await Promise.allSettled(running);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -589,6 +615,126 @@ for (const [what, c, says] of [
     const report = await answer(c, t.name);
     for (const said of says) assert.ok(report.includes(said), `${said}\nis not in\n${report}`);
   });
+
+test("answer() waits for all started children to settle before removing dir and reports the first error", async (t) => {
+  const savedJava = process.env.JAVA;
+  const savedJar = process.env.TLA2TOOLS;
+  const savedTimeout = process.env.STATECHART_TEST_TLC_TIMEOUT_MS;
+  const outerDir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-diff-settle-"));
+  const siblingPidFile = path.join(outerDir, "sibling.pid");
+  const siblingTmpFile = path.join(outerDir, "sibling.pid.tmp");
+  const compilePidFile = path.join(outerDir, "compile.pid");
+  const compileTmpFile = path.join(outerDir, "compile.pid.tmp");
+  const raceFile = path.join(outerDir, "race.txt");
+  const jar = path.join(outerDir, "fake.jar");
+  const waitAndFail = path.join(outerDir, "wait-and-fail.mjs");
+  const fakeJava = path.join(outerDir, "fake-java.sh");
+  const sh = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+  fs.writeFileSync(jar, "");
+  fs.writeFileSync(
+    waitAndFail,
+    `import fs from "node:fs";
+const dir = ${JSON.stringify(outerDir)};
+const pidFile = ${JSON.stringify(siblingPidFile)};
+let done = false;
+let watcher;
+const finish = (code, msg) => {
+  if (done) return;
+  done = true;
+  clearTimeout(timer);
+  watcher?.close();
+  if (msg) process.stderr.write(msg);
+  process.exit(code);
+};
+const check = () => {
+  if (fs.existsSync(pidFile)) finish(1, "first-failure-sentinel\\n");
+};
+const timer = setTimeout(() => finish(2, "timed out waiting for sibling pid\\n"), 10_000);
+watcher = fs.watch(dir, () => check());
+watcher.on("error", (err) => finish(2, String(err) + "\\n"));
+check();
+`,
+  );
+  fs.writeFileSync(
+    fakeJava,
+    `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    inv-NotString.cfg)
+      trap '' TERM
+      printf '%s\\n' "$$" > ${sh(siblingTmpFile)}
+      mv ${sh(siblingTmpFile)} ${sh(siblingPidFile)}
+      while :; do
+        if ! : > "$PWD/write-check" 2>/dev/null; then
+          printf 'dir-gone\\n' > ${sh(raceFile)}
+          exec sleep 60
+        fi
+      done
+      ;;
+    states.cfg)
+      exec ${sh(process.execPath)} ${sh(waitAndFail)}
+      ;;
+  esac
+done
+printf '%s\\n' "$$" > ${sh(compileTmpFile)}
+mv ${sh(compileTmpFile)} ${sh(compilePidFile)}
+exec sleep 60
+`,
+  );
+  fs.chmodSync(fakeJava, 0o755);
+  const c: Case = {
+    module: "Collide",
+    tla: moduleText(
+      "Collide",
+      "CONSTANT A",
+      "VARIABLE x",
+      'Init == x = "A"',
+      String.raw`ToModel == x = "A" /\ x' = A`,
+      String.raw`Back == x = A /\ x' = "A"`,
+      "Next == ToModel \\/ Back",
+      "Spec == Init /\\ [][Next]_x",
+      'NotString == x # "A"',
+    ),
+    base: ["CONSTANT A = A", "SPECIFICATION Spec"],
+    invariants: ["NotString"],
+    deadlock: false,
+  };
+  process.env.JAVA = fakeJava;
+  process.env.TLA2TOOLS = jar;
+  delete process.env.STATECHART_TEST_TLC_TIMEOUT_MS;
+  try {
+    await assert.rejects(() => answer(c, t.name), /first-failure-sentinel/);
+    assert.equal(
+      fs.existsSync(raceFile),
+      false,
+      "sibling saw dir removed while still writing",
+    );
+    const siblingPid = Number(fs.readFileSync(siblingPidFile, "utf8").trim());
+    assert.throws(() => process.kill(siblingPid, 0), { code: "ESRCH" });
+    if (fs.existsSync(compilePidFile)) {
+      const compilePid = Number(fs.readFileSync(compilePidFile, "utf8").trim());
+      assert.throws(() => process.kill(compilePid, 0), { code: "ESRCH" });
+    }
+  } finally {
+    if (savedJava === undefined) delete process.env.JAVA;
+    else process.env.JAVA = savedJava;
+    if (savedJar === undefined) delete process.env.TLA2TOOLS;
+    else process.env.TLA2TOOLS = savedJar;
+    if (savedTimeout === undefined) delete process.env.STATECHART_TEST_TLC_TIMEOUT_MS;
+    else process.env.STATECHART_TEST_TLC_TIMEOUT_MS = savedTimeout;
+    for (const f of [siblingPidFile, compilePidFile]) {
+      if (fs.existsSync(f)) {
+        const pid = Number(fs.readFileSync(f, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {}
+        }
+      }
+    }
+    fs.rmSync(outerDir, { recursive: true, force: true });
+  }
+});
 
 test("a hung TLC run inside differential.test.ts fails with the test name and TLC output so far", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-diff-hang-"));

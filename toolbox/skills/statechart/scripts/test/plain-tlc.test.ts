@@ -418,6 +418,57 @@ setInterval(() => {}, 10_000);`;
   }
 });
 
+test("test/java.ts kills a SIGTERM-ignoring child at its timeout and leaves no process behind", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-java-sigkill-"));
+  const recDir = path.join(dir, "rec");
+  fs.mkdirSync(recDir);
+  const pidFile = path.join(dir, "child.pid");
+  const tmpFile = path.join(dir, "child.pid.tmp");
+  const fakeJava = path.join(dir, "fake-java.sh");
+  const sh = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+  fs.writeFileSync(
+    fakeJava,
+    `#!/bin/sh
+trap '' TERM
+printf '%s\\n' "$$" > ${sh(tmpFile)}
+mv ${sh(tmpFile)} ${sh(pidFile)}
+printf 'TLC progress: 42 states found\\n'
+printf 'hung-step-stderr\\n' >&2
+exec sleep 60
+`,
+  );
+  fs.chmodSync(fakeJava, 0o755);
+  try {
+    const r = spawnSync(process.execPath, [path.join(here, "java.ts"), "-config", "Login.cfg"], {
+      encoding: "utf8",
+      timeout: 5_000,
+      env: {
+        ...process.env,
+        STATECHART_RECORD: recDir,
+        STATECHART_JAVA: fakeJava,
+        STATECHART_JAVA_TIMEOUT_MS: "400",
+      },
+    });
+    assert.equal(r.status, 124);
+    assert.match(r.stderr, /timed out after 400 ms/);
+    const combined = `${r.stdout}${r.stderr}`;
+    assert.match(combined, /TLC progress: 42 states found/);
+    assert.match(combined, /hung-step-stderr/);
+    const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("spawnBounded stops the child and settles when given an already-aborted signal", async (t) => {
   const marker = `statechart-preaborted-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const findPids = () => {

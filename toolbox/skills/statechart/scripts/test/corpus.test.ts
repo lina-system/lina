@@ -152,7 +152,7 @@ const plainTlc = (base: string, testName: string) => {
       `${name}.cfg`,
       `${name}.tla`,
     ],
-    { cwd: path.dirname(base), encoding: "utf8", timeout: timeoutMs },
+    { cwd: path.dirname(base), encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL" },
   );
   checkTimeout(r, testName, `plain TLC run (${name})`, timeoutMs);
   const stdout = r.stdout ?? "";

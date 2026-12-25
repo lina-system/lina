@@ -185,7 +185,7 @@ export function writeHangingJava(
   const sh = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
   fs.writeFileSync(
     file,
-    `#!/bin/sh\nprintf '%s' ${sh(stdout)}\nprintf '%s' ${sh(stderr)} >&2\nexec sleep 60\n`,
+    `#!/bin/sh\ntrap '' TERM\nprintf '%s' ${sh(stdout)}\nprintf '%s' ${sh(stderr)} >&2\nexec sleep 60\n`,
   );
   fs.chmodSync(file, 0o755);
   return file;
@@ -211,7 +211,7 @@ function tlc(dir: string, module: string, cfg: string, testName: string, timeout
       path.join(dir, `${run}-meta`),
       module,
     ],
-    { cwd: dir, encoding: "utf8", timeout: timeoutMs },
+    { cwd: dir, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL" },
   );
   checkTimeout(r, testName, `plain TLC run (${module})`, timeoutMs);
   const out = (r.stdout ?? "") + (r.stderr ?? "");

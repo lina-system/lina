@@ -26,7 +26,7 @@ const java = (folder: string, args: string[]) => {
   const r = spawnSync(process.env.STATECHART_JAVA ?? "java", args, {
     encoding: "utf8",
     maxBuffer: 1 << 30,
-    ...(limit !== undefined ? { timeout: limit } : {}),
+    ...(limit !== undefined ? { timeout: limit, killSignal: "SIGKILL" } : {}),
   });
   const out = r.stdout ?? "";
   const err = r.stderr ?? "";
