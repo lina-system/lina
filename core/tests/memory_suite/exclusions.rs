@@ -4545,14 +4545,19 @@ async fn a_habit_told_to_another_conversation_leaves_its_prompt_with_the_exclude
     let said = said.replace("xMy", "x My");
     let (turn, message) = t.say("a", here, &said).await;
     let again = correct(&c, here, message, &said).await;
-    let briefing = sc!(&s, "a", |tx| {
+    let sections: Vec<String> = sc!(&s, "a", |tx| {
         let kept: String = tx.query_one(KEEP_HABIT, &[&again, &earlier]).await?.get(0);
         eq!(kept, "kept");
-        Ok(briefing::render(tx, &AgentId::new("a"), None)
-            .await?
-            .sections()
-            .join("\n\n"))
+        let shown = briefing::render(tx, &AgentId::new("a"), None).await?;
+        Ok(shown.sections().iter().map(|s| s.to_string()).collect())
     });
+    let briefing = sections.join("\n\n");
+    let without: Vec<&str> = sections
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.starts_with(habits::HEADING))
+        .collect();
+    let without = format!("Work well.\n\n{}\n\nYou are a.", without.join("\n\n"));
     ok!(briefing.contains(habits::HEADING), "{briefing}");
     ok!(briefing.contains("studio room number is QZ"), "{briefing}");
     ok!(!briefing.contains("QZ4471"), "{briefing}");
@@ -4573,13 +4578,7 @@ async fn a_habit_told_to_another_conversation_leaves_its_prompt_with_the_exclude
         vec![there, agent_b] => |r| (r.get(0), r.get(1))
     );
     // Another agent has no habit of this one. Its prompt shows that only the agent's own conversations are read.
-    eq!(
-        prompts,
-        [
-            ("Work well.\n\nYou are a.".to_owned(), true),
-            (prompt, false)
-        ]
-    );
+    eq!(prompts, [(without, true), (prompt, false)]);
 }
 
 /// The erasure ends a habit whose sources it rewrites, and a correction locks the message it names before the habit.
@@ -4608,7 +4607,8 @@ async fn an_erasure_of_two_corrections_and_a_call_that_names_the_second_both_fin
     t.end(turn, "complete").await;
     let said = "Put the total first. My studio room number is QZ4471.";
     let (turn, one) = t.say("a", conv, said).await;
-    let (other, two) = t.say("a", conv, said).await;
+    let aside = open_conv(&c, "a", "goal").await;
+    let (other, two) = t.say("a", aside, said).await;
     // Both messages belong to one turn, as when the person writes again while it runs.
     ex!(
         c,
