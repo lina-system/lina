@@ -661,17 +661,22 @@ static TAKEN_BACK: LazyLock<Regex> = LazyLock::new(|| {
 /// "Never save it, ask me first" is a condition, in the request or right after it.
 static ASK_FIRST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?x)\bask(?:ed)?\s+(?:me\s+)?(?:first|before)\b|\bcheck\s+with\s+me\b
-            |(?:먼저|하기\s+전에)\s+(?:(?:나|저)한테\s+)?(?:물어|확인)",
+        r"(?x)\b(?:ask|be\s+asked)\s+(?:me\s+)?(?:first|before)\b|\bcheck\s+with\s+me\b
+            |(?:먼저|미리|전에)\s+(?:꼭\s+)?(?:(?:나|저)한테\s+)?(?:꼭\s+)?물어
+            |(?:나|저)한테\s+(?:먼저\s+)?확인|물어보고\s+(?:저장|기록|기억)\s*해",
     )
     .unwrap()
 });
-/// "Save it in my contacts": a place of the person's own.
+/// "Save it in my contacts": a place of the person's own. "Put it in my letter" only uses the detail, so these words need
+/// a place that keeps contacts.
 static PLACED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?x)\b(?:keep|save|store|remember|record|put|add|want)\s+(?:it|them|that)\s+(?:(?:only|just)\s+)?
+        r"(?x)\b(?:keep|save|store|remember|record)\s+(?:it|them|that)\s+(?:(?:only|just)\s+)?
                 (?:in|to|into)\s+(?:my|the\s+contacts)\b
-            |에(?:만|는)?\s*(?:(?:저장|기록|추가)\s*해|넣어|적어)",
+            |\b(?:put|add|want)\s+(?:it|them|that)\s+(?:(?:only|just)\s+)?
+                (?:in|to|into)\s+(?:my|the)\s+(?:contacts?|phone|notebook|diary)\b
+            |에(?:만|는)?\s*(?:저장|기록)\s*해
+            |(?:연락처|전화번호부|수첩|다이어리|폰)에(?:만|는)?\s*(?:추가\s*해|넣어|적어)",
     )
     .unwrap()
 });
@@ -680,8 +685,9 @@ static PLACED: LazyLock<Regex> = LazyLock::new(|| {
 fn wishes(sentence: &str, wish: &Regex) -> bool {
     static CLAUSE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[,:(–—]|\b(?:and|but|then)\b").unwrap());
-    static NOT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b(?:not|never|don['’]?t)\b").unwrap());
+    static NOT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:not|never|don['’]?t)\b|지(?:도|는)?\s*(?:마|말)").unwrap()
+    });
     CLAUSE
         .split(sentence)
         .any(|clause| wish.is_match(clause) && !NOT.is_match(clause))
@@ -2610,6 +2616,81 @@ mod tests {
                 "From now on, don't keep my room number and phone number as well.",
                 &["room number", "phone number"],
                 &[],
+            ),
+            (
+                "방 번호는 QZ4471이야. 메일에 넣어 줘. 기억하지 마.",
+                &["방 번호"],
+                &[],
+            ),
+            (
+                "방 번호는 QZ4471이야. 편지에 적어 줘. 그리고 기억하지 마.",
+                &["방 번호"],
+                &[],
+            ),
+            (
+                "방 번호는 QZ4471이야. 초대장에 적어 줘. 앞으로 방 번호는 저장하지 마.",
+                &["방 번호"],
+                &[],
+            ),
+            (
+                "앞으로 방 번호는 저장하지 마. 영업시간 먼저 확인해 줘.",
+                &["방 번호"],
+                &[],
+            ),
+            (
+                "회의는 3시야. 캘린더에 추가해 줘. 앞으로 방 번호는 저장하지 마.",
+                &["방 번호"],
+                &[],
+            ),
+            (
+                "My room number is QZ4471. Put it into my message to Dana. Don't keep it.",
+                &["room number"],
+                &[],
+            ),
+            (
+                "My room number is QZ4471. Put it in my letter to Dana. Don't keep it.",
+                &["room number"],
+                &[],
+            ),
+            (
+                "From now on, don't keep my room number. I asked before.",
+                &["room number"],
+                &[],
+            ),
+            (
+                "The meeting is at 3, add it to my calendar. From now on, don't keep my room number.",
+                &["room number"],
+                &[],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 연락처에 적어 두지 마.",
+                &["전화번호"],
+                &[],
+            ),
+            (
+                "앞으로 전화번호는 저장하지 마. 물어보고 저장해.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 저장하지 마. 저장하기 전에 꼭 물어봐.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 저장하지 마. 먼저 나한테 확인해.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 저장하지 마. 미리 물어봐.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "From now on, don't save my phone number in your notes. Add it to my contacts.",
+                &[],
+                &["phone number"],
             ),
         ] {
             for (details, wanted) in [(about, true), (not_about, false)] {
