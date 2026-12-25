@@ -14,6 +14,8 @@ use crate::dom::{Element, Node};
 const DOCUMENT_EXTENSIONS: [&str; 5] = [".pdf", ".docx", ".pptx", ".xlsx", ".epub"];
 /// Most linked documents kept, in document order.
 const MAX_DOCUMENT_LINKS: usize = 20;
+/// Most frames kept, in document order.
+const MAX_FRAMES: usize = 2;
 
 /// Kind of alternate representation a page advertises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,8 +62,10 @@ pub struct Facts {
 	/// `og:type`.
 	pub og_type:        Option<String>,
 	/// Page-specific Markdown and feed alternates, site-wide and comment feeds
-	/// excluded.
+	/// excluded. On a profile, a feed titled with its person's name counts.
 	pub alternates:     Vec<Alternate>,
+	/// Frames of the page's own host (deduplicated, at most 2).
+	pub frames:         Vec<Url>,
 	/// Meta refresh redirect to another URL.
 	pub refresh:        Option<Refresh>,
 	/// Parsed `application/ld+json` blocks, as written.
@@ -85,7 +89,8 @@ pub struct Facts {
 struct Pending<'a> {
 	base:          Option<&'a str>,
 	canonical:     Option<&'a str>,
-	alternates:    Vec<(&'a str, String)>,
+	alternates:    Vec<(&'a str, String, &'a str)>,
+	frames:        Vec<&'a str>,
 	documents:     Vec<&'a str>,
 	refresh:       Option<&'a str>,
 	og_title:      Option<&'a str>,
@@ -150,6 +155,7 @@ pub fn collect(nodes: &[Node], page_url: &Url) -> Facts {
 				}
 				links.push(tag.children.end);
 			},
+			"frame" | "iframe" => pending.frames.extend(nonempty(tag.attr("src"))),
 			_ => {},
 		}
 		i += 1;
@@ -225,9 +231,11 @@ fn link<'a>(pending: &mut Pending<'a>, tag: &'a Element) {
 		if token.eq_ignore_ascii_case("canonical") && pending.canonical.is_none() {
 			pending.canonical = Some(href);
 		} else if token.eq_ignore_ascii_case("alternate") {
-			pending
-				.alternates
-				.push((href, tag.attr("type").unwrap_or_default().to_ascii_lowercase()));
+			pending.alternates.push((
+				href,
+				tag.attr("type").unwrap_or_default().to_ascii_lowercase(),
+				tag.attr("title").unwrap_or_default(),
+			));
 		}
 	}
 }
@@ -361,7 +369,11 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 		.path()
 		.strip_suffix('/')
 		.unwrap_or_else(|| page_url.path());
-	for (href, kind) in pending.alternates {
+	let person = facts
+		.author
+		.as_deref()
+		.filter(|_| facts.og_type.as_deref() == Some("profile"));
+	for (href, kind, title) in pending.alternates {
 		if is_site_wide_feed(href) {
 			continue;
 		}
@@ -374,7 +386,10 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 				&& path
 					.strip_prefix(page_path)
 					.is_some_and(|rest| rest.starts_with('/') || rest.starts_with('.')));
-		if !page_specific {
+		// A profile's feed often lives outside its path (`/@ada`, `/rss/ada`).
+		let names_person =
+			target.host() == page_url.host() && person.is_some_and(|person| title.contains(person));
+		if !page_specific && !names_person {
 			continue;
 		}
 		let kind = if kind.contains("markdown") {
@@ -387,6 +402,20 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 			continue;
 		};
 		facts.alternates.push(Alternate { kind, href: target });
+	}
+
+	for href in pending.frames {
+		if facts.frames.len() >= MAX_FRAMES {
+			break;
+		}
+		if let Ok(target) = base.join(href)
+			&& matches!(target.scheme(), "http" | "https")
+			&& target.host() == page_url.host()
+			&& target != *page_url
+			&& !facts.frames.contains(&target)
+		{
+			facts.frames.push(target);
+		}
 	}
 
 	for href in pending.documents {
@@ -516,6 +545,27 @@ mod tests {
 		]);
 		// The homepage has no page-specific alternate at all.
 		assert!(facts(head, "https://example.test/").alternates.is_empty());
+	}
+
+	#[test]
+	fn a_profile_takes_the_feed_that_names_its_person() {
+		let head = |kind: &str| {
+			format!(
+				r#"<meta property="og:type" content="{kind}"><meta name="author" content="Ada">
+				<link rel="alternate" type="application/rss+xml" title="All posts" href="/rss/all">
+				<link rel="alternate" type="application/rss+xml" title="Ada rss" href="/rss/ada">
+				<link rel="alternate" type="application/rss+xml" title="Ada rss" href="https://other.test/rss/ada">"#
+			)
+		};
+		let feeds = |kind: &str| -> Vec<String> {
+			facts(&head(kind), "https://example.test/@ada")
+				.alternates
+				.iter()
+				.map(|a| a.href.to_string())
+				.collect()
+		};
+		assert_eq!(feeds("profile"), ["https://example.test/rss/ada"]);
+		assert!(feeds("article").is_empty());
 	}
 
 	#[test]
