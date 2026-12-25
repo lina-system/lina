@@ -21,7 +21,7 @@
 --       talk.erase_places(text, text[], text[], jsonb), talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
 --       goals.erase_withheld_requests(uuid[], text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
 --       memory.erase_withheld_sources(bigint[], text[]), memory.erase_withheld_notes(text, text, bigint[], timestamptz, text[], text[], text[]),
---       world.erase_withheld_mood(text, bigint[], timestamptz, text[], text[], text[]), memory.exclude(text, bigint, text),
+--       world.erase_withheld_mood(text, bigint[], timestamptz, text[], text[], text[]), memory.corrects_work(text, text[]), memory.exclude(text, bigint, text),
 --       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text, text),
 --       memory.without_statements(text, text[]), memory.excluded_values(text, text), memory.stated(text, text),
 --       memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.statements(text, text), memory.only_asks(text, text),
@@ -1134,6 +1134,12 @@ BEGIN
     WHERE g.goal_id IN (SELECT o::uuid FROM jsonb_array_elements(replies) AS m, jsonb_array_elements_text(m #> '{native,opened}') AS o);
 END $$;
 
+-- Whether one of the messages "uids" corrects the agent's work, so that a habit may quote it.
+CREATE FUNCTION memory.corrects_work(agent text, uids text[]) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM memory.corrections AS c WHERE c.agent_id = agent AND c.message_uid = ANY (uids) AND c.about = 'work');
+$$;
+
 -- Takes what is withheld out of everything the turn wrote. The session's lines go whole, since an engine's stored
 -- reasoning cannot be edited: the next turn opens from the message rows. While a later turn is open they stay, since its
 -- engine counts on them; that turn withholds the same, so they go at its end.
@@ -1192,10 +1198,11 @@ BEGIN
     -- A habit quotes the turn's correction in the prompt of any conversation of the agent. The quote may be cut inside a value,
     -- so the section goes whole. No live habit has the line left in its place, so a chat and a goal both render the prompt again
     -- before they use it (section_is_fresh in core/src/memory/habits.rs); a goal does not read `stale`.
-    UPDATE talk.conversations AS c SET system_prompt = regexp_replace(c.system_prompt, habits, E'\n\n## Habits from repeated corrections\n- [not kept]'), stale = true
-    WHERE c.agent_id = ended.agent_id AND c.system_prompt ~ habits
-        AND EXISTS (SELECT FROM memory.corrections AS r JOIN talk.messages AS m ON m.agent_id = r.agent_id AND m.uid = r.message_uid
-            WHERE m.turn_id = ended.turn_id AND r.agent_id = ended.agent_id AND r.about = 'work');
+    IF memory.corrects_work(ended.agent_id, ARRAY(SELECT m.uid FROM talk.messages AS m WHERE m.turn_id = ended.turn_id)) THEN
+        UPDATE talk.conversations AS c
+        SET system_prompt = regexp_replace(c.system_prompt, habits, E'\n\n## Habits from repeated corrections\n- [not kept]'), stale = true
+        WHERE c.agent_id = ended.agent_id AND c.system_prompt ~ habits;
+    END IF;
     SELECT min(m.ts) INTO heard FROM talk.messages AS m WHERE m.turn_id = ended.turn_id AND m.role = 'user' AND m.speaker = 'owner';
     FOR copied IN
         SELECT * FROM goals.erase_withheld_answers(ended.agent_id, ended.conversation_id, heard,
@@ -1522,7 +1529,7 @@ REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text),
     memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.item_pattern(), memory.signs(text), memory.when_pattern(text), memory.writes(text, text), memory.value_pattern(text),
     memory.excluded_values(text, text), memory.states_excluded(text), memory.without_statements(text, text[]),
     memory.erase_withheld_sources(bigint[], text[]), memory.erase_withheld_notes(text, text, bigint[], timestamptz, text[], text[], text[]),
-    world.erase_withheld_mood(text, bigint[], timestamptz, text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
+    world.erase_withheld_mood(text, bigint[], timestamptz, text[], text[], text[]), memory.corrects_work(text, text[]), goals.without_withheld(text, text[], text[], text[]),
     goals.erase_withheld_requests(uuid[], text[], text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
     talk.erase_places(text, text[], text[], jsonb), talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
     talk.erase_withheld(uuid, boolean), talk.later_without(uuid), talk.withhold_again(uuid[]), talk.withhold_earlier(uuid[]), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text),

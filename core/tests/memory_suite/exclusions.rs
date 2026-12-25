@@ -5393,6 +5393,7 @@ async fn the_app_cannot_call_the_functions_that_erase_or_read_without_checking_t
         "SELECT memory.erase_withheld_sources('{1}', '{room}')",
         "SELECT memory.erase_withheld_notes('a', 'owner', '{1}', now(), '{room}', '{NULL}', '{room}')",
         "SELECT world.erase_withheld_mood('a', '{1}', now(), '{room}', '{NULL}', '{room}')",
+        "SELECT memory.corrects_work('a', '{a:x1}')",
         "SELECT goals.erase_withheld_requests(ARRAY[gen_random_uuid()], '{room}', '{QZ4471}', '{NULL}')",
         "SELECT talk.keep_from(1, 'room')",
         "SELECT talk.withhold_open_turns()",
