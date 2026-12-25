@@ -956,6 +956,82 @@ describe("push notifications and bell notices", () => {
     expect(reloaded.unread).toBe(2);
   });
 
+  /** Adds `count` newer notices in the same second as `sameSecondList`, ahead of every earlier notice. */
+  const sameSecondBurst = (scene: SyntheticSource["scene"], exact: Map<string, number>, at: number, count: number) => {
+    const base = Math.max(...exact.values()), span = (at + 0.9999 - base) / (count + 1);
+    const added = Array.from({ length: count }, (_, i) => {
+      const id = `7f1d2c3a-0000-4000-8000-${String(900 - i).padStart(12, "0")}`;
+      exact.set(id, base + (count - i) * span);
+      return { ...arrival("bb"), id, at, sentence: `폭주 같은 초 알림 ${i}`, item_id: null, read: false };
+    });
+    scene.notices.unshift(...added);
+    return added;
+  };
+
+  test("a burst of more than 100 notices in the same second that replaces the first page still lets mark all clear every loaded page", async () => {
+    const { source, at, exact, marked, notices } = sameSecondList(120);
+    marked.mockResolvedValueOnce({ ok: false, status: 500, detail: "" } as Awaited<ReturnType<typeof source.markNoticesRead>>);
+    const view = await openList(source);
+    await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
+    fireEvent.scroll(view.getByTestId("notices"));
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(120));
+    const added = sameSecondBurst(source.scene, exact, at, 105);
+    await act(async () => { await view.store.invalidate([["notices"]]); });
+    act(() => { source.setStreamDown(true); source.dropStreams(); });
+    expect(view.store.get("notices")!.notices[0].id).toBe(added[0].id);
+    fireEvent.click(view.getByTestId("notices-mark-all"));
+    await act(async () => { await marked.mock.results[1].value; });
+    const first = view.store.get("notices")!, older = view.store.get("notices", noticesBefore(notices[99].id))!;
+    expect(source.scene.notices.filter((n) => !n.read)).toHaveLength(0);
+    expect([first.notices.every((n) => n.read), first.unread, older.notices.every((n) => n.read), older.unread]).toEqual([true, 0, true, 0]);
+    expect(unreadTab(view).textContent).toBe(`${W.noticesUnread}0`);
+  });
+
+  test("marking through an older page notice leaves a same-second burst on the replaced first page unread", async () => {
+    const { source, at, exact, marked, notices } = sameSecondList(120);
+    marked.mockResolvedValueOnce({ ok: false, status: 500, detail: "" } as Awaited<ReturnType<typeof source.markNoticesRead>>);
+    const view = await openList(source);
+    await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
+    fireEvent.scroll(view.getByTestId("notices"));
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(120));
+    sameSecondBurst(source.scene, exact, at, 105);
+    await act(async () => { await view.store.invalidate([["notices"]]); });
+    act(() => { source.setStreamDown(true); source.dropStreams(); });
+    await act(async () => { await view.store.markNoticesRead(notices[99]); });
+    const first = view.store.get("notices")!, older = view.store.get("notices", noticesBefore(notices[99].id))!;
+    const coreUnread = source.scene.notices.filter((n) => !n.read).length;
+    expect(coreUnread).toBe(105 + 99);
+    expect([first.notices.every((n) => !n.read), first.unread, older.notices.every((n) => n.read), older.unread]).toEqual([true, coreUnread, true, coreUnread]);
+  });
+
+  test("an out-of-order first-page notice read cannot overwrite a newer burst or link the burst as older", async () => {
+    const { source, at, exact, notices } = sameSecondList(120);
+    const read = source.read.bind(source), staleGate = openGate(), staleStarted = openGate();
+    let holdFirst = true;
+    source.read = (async (name, id) => {
+      const result = await read(name, id);
+      if (name === "notices" && id === undefined && holdFirst) {
+        holdFirst = false;
+        staleStarted.open();
+        await staleGate.promise;
+      }
+      return result;
+    }) as typeof source.read;
+    const store = new Store(source);
+    store.want([["notices"]]);
+    await staleStarted.promise;
+    const added = sameSecondBurst(source.scene, exact, at, 105);
+    await store.refresh();
+    expect(store.get("notices")!.notices[0].id).toBe(added[0].id);
+    staleGate.open();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.get("notices")!.notices[0].id).toBe(added[0].id);
+    await store.markNoticesRead(notices[0]);
+    const first = store.get("notices")!;
+    expect(first.notices.every((n) => !n.read)).toBe(true);
+    expect(first.unread).toBe(105);
+  });
+
   /** `count` notices that arrive between two reads of the list. */
   const burst = (source: SyntheticSource, count: number) => {
     const at = source.scene.notices[0].at;

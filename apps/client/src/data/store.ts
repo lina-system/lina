@@ -106,6 +106,7 @@ export class Store {
     for (const [key, route] of Object.entries(kept.routes)) {
       if (WORK_ONLY && AGENT_OPS_ROUTES.has(key.split(":")[0] as RouteName)) continue;
       this.entries.set(key, { data: route.data, receivedAt: route.receivedAt, status: "ok", mark });
+      if (key === "notices") this.noteNoticeOrder((route.data as Routes["notices"]).notices);
       const final = /^items:final:(\d+)$/.exec(key);
       if (final) this.finalLimit = Number(final[1]);
     }
@@ -218,14 +219,22 @@ export class Store {
       this.offlineSince = result.kind === "failed" && result.offline ? (this.offlineSince ?? result.at) : null; this.boardFailed = result.kind === "failed";
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
-    // `readCore` runs beside the queue, so an answer to an older read can arrive last.
-    if (name === "status" && (before?.asked ?? 0) > asked) return false;
+    // `readCore` runs beside the queue, and `loadMissing` can overlap a refresh of the first notice page, so an answer to an older read must not replace a newer one.
+    if ((name === "status" || (name === "notices" && id === undefined)) && (before?.asked ?? 0) > asked) return false;
     switch (result.kind) {
       case "data": {
         // A read can still hold as unread what was marked after it set out, so every marking confirmed since then is applied.
         const data = name === "notices" ? (() => {
           const page = result.data as Routes["notices"], cursor = noticeCursor(id);
           this.noteNoticeOrder(page.notices, cursor);
+          // A burst can replace the whole first page; link its tail to the newest known notice it pushed off.
+          const prevPage = before?.data as Routes["notices"] | undefined;
+          if (id === undefined && prevPage && page.notices.length === NOTICE_PAGE) {
+            const ids = new Set(page.notices.map((n) => n.id));
+            const prev = prevPage.notices.find((n) => !ids.has(n.id));
+            const last = page.notices[page.notices.length - 1];
+            if (prev && prev.at <= last.at) this.linkNotice(last.id, prev.id);
+          }
           return this.noticeMarks.slice(marked).reduce((cur, mark) => readThrough(cur, mark, cursor), page);
         })() : result.data;
         this.entries.set(key, { data, receivedAt: result.at, status: "ok", asked, mark });
@@ -431,14 +440,15 @@ export class Store {
   /** A retry pressed while an older page is being read joins that read, so if it fails the page is read once more. */
   retryOlderNotices(): void { for (const read of this.olderNotices.values()) read.again = true; }
 
+  private linkNotice(newer: string, older: string): void {
+    if (newer === older || this.olderFrom(older).has(newer)) return;
+    let next = this.noticeAfter.get(newer);
+    if (!next) this.noticeAfter.set(newer, (next = new Set()));
+    next.add(older);
+  }
   private noteNoticeOrder(notices: readonly Notice[], cursor?: string): void {
-    const link = (newer: string, older: string) => {
-      let next = this.noticeAfter.get(newer);
-      if (!next) this.noticeAfter.set(newer, (next = new Set()));
-      next.add(older);
-    };
-    if (cursor && notices.length) link(cursor, notices[0].id);
-    for (let i = 0; i + 1 < notices.length; i += 1) link(notices[i].id, notices[i + 1].id);
+    if (cursor && notices.length) this.linkNotice(cursor, notices[0].id);
+    for (let i = 0; i + 1 < notices.length; i += 1) this.linkNotice(notices[i].id, notices[i + 1].id);
   }
   private olderFrom(id: string): Set<string> {
     const older = new Set([id]);
