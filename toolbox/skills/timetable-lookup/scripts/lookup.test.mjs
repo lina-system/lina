@@ -177,6 +177,8 @@ test('changed or corrupted columns are never read as no trains', async () => {
     ['days_unknown', withCell(5, undefined)],
     ['columns_changed', withoutColumn(2)],
     ['columns_changed', withoutColumn(4)],
+    // The same in a table of one train.
+    ...[2, 4].map((column) => ['columns_changed', workbook({ 가상선: [HEADER, first(SHEET[2]).with(column, undefined)] })]),
     ['columns_changed', workbook({ 가상선: [HEADER.with(4, ''), ...SHEET.slice(2)] })],
     ['columns_changed', workbook({ 가상선: [HEADER, SHEET[2].slice(0, 6).toSpliced(2, 0, undefined), SHEET[3]] })],
     ['not_a_workbook', withCell(2, FORMULA)],

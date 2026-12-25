@@ -1644,9 +1644,16 @@ mod tests {
             json!({"kind": "timetable", "repo": null, "proof": [{"kind": "file", "what": "the trains"}]}),
         );
         std::fs::remove_dir_all(&home).unwrap();
-        let why = refused.err().expect("the timetable kit is unavailable");
+        let why = refused.expect_err("the timetable kit is unavailable");
+        let kit = crate::kits::bundled()
+            .iter()
+            .find(|kit| kit.kind.as_str() == "timetable")
+            .unwrap();
+        let reason = &kit.unavailable.as_ref().unwrap().reason;
         assert!(
-            why.contains("the timetable kit is unavailable: permission_unconfirmed: "),
+            why.contains(&format!(
+                "the timetable kit is unavailable: permission_unconfirmed: {reason}"
+            )),
             "{why}"
         );
     }

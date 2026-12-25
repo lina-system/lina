@@ -291,6 +291,7 @@ mod tests {
             "image-judge",
             "research-report",
             "operations-change",
+            "timetable-lookup",
         ] {
             assert!(
                 !got.contains(&name),
