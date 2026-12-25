@@ -18,6 +18,7 @@ use lina_core::backup;
 use lina_core::channels::{self, IntakeError};
 use lina_core::forge::Git;
 use lina_core::forge::ci::Ci;
+use lina_core::forge::sign_in::{BadSignIn, FORGE, FORGE_SYNC};
 use lina_core::forge::sync::{BadSync, OutsideSync, Scope};
 use lina_core::grade::{self, GradeError};
 use lina_core::judge;
@@ -26,11 +27,13 @@ use lina_core::kits::{self, refs::Library};
 use lina_core::large_files::{self, Address, LargeFiles, NotThreshold, Threshold};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
+use lina_core::memory::rhythm::{self, RhythmError};
 use lina_core::model::Magpie;
 use lina_core::nodes::{self, roster};
 use lina_core::panics;
 use lina_core::permissions::passkey::Site;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
+use lina_core::permissions::withdrawn::close_mcp_installs;
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
@@ -75,6 +78,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels held <channel> <machine>
        lina-core keep channels lift <channel> <machine>
        lina-core passkey off
+       lina-core messages rhythm <room> [--weeks <n>] [--session-gap-hours <n>]
        lina-core person show
        lina-core person set [--lina-agent <id>] [--todo-agent <id>] [--watch-agent <id>] [--timezone <zone>] [--name <text>]
        lina-core responsibility list
@@ -130,6 +134,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name> | --record <name>]
        lina-core storage list <folder>
+       lina-core storage reapply <folder>
        lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store-container <name>]
                                  [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
                                  [--missing-withdrawals accept]
@@ -217,6 +222,8 @@ enum Error {
     #[error(transparent)]
     People(#[from] PeopleError),
     #[error(transparent)]
+    Rhythm(#[from] RhythmError),
+    #[error(transparent)]
     Agent(#[from] agent::SetError),
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
@@ -246,6 +253,8 @@ enum Error {
     HalfSync(#[from] lina_core::forge::sync::HalfSync),
     #[error(transparent)]
     BadSync(#[from] BadSync),
+    #[error(transparent)]
+    BadSignIn(#[from] BadSignIn),
 }
 
 fn owner_config() -> Result<Config, Error> {
@@ -595,7 +604,9 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             ),
         }
     }
-    let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
+    let forge = forge.map(|url| FORGE.address(url)).transpose()?;
+    let sync_url = sync_url.map(|url| FORGE_SYNC.address(url)).transpose()?;
+    let forge_sync = OutsideSync::new(sync_url.as_deref(), sync_repos, forge.is_some())?;
     let forge_sync = outside_sync(forge_sync, sync_refs, sync_ci)?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
@@ -703,7 +714,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let launch = backup::Launch {
         program: env::current_exe()?,
         home: home.clone(),
-        forge: forge.map(str::to_owned),
+        forge: forge.clone(),
         store_container,
         large_files: lf_url.map(|url| (url.to_owned(), region.to_owned())),
     };
@@ -714,7 +725,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         engine: PathBuf::from(engine),
         engine_limit,
         forge: forge.map(|u| {
-            Git::new(u, &home).with_checks(
+            Git::new(&u, &home).with_checks(
                 forge_sync
                     .as_ref()
                     .map(OutsideSync::checks)
@@ -1170,6 +1181,32 @@ async fn responsibility_remove(
         .await
         .map_err(|e| Error::Storage(e.to_string()))?;
     println!("{removed}");
+    Ok(())
+}
+
+async fn messages_rhythm(room: &str, flags: &[&str]) -> Result<(), Error> {
+    let (mut weeks, mut session_gap_hours) = (12, 6);
+    parse_pairs(flags, |flag, value| {
+        let value = value
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or(Error::Usage)?;
+        match flag {
+            "--weeks" => weeks = value,
+            "--session-gap-hours" => session_gap_hours = value,
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let ask = rhythm::Ask {
+        room,
+        weeks,
+        session_gap_hours,
+        now: SystemTime::now().into(),
+    };
+    let found = rhythm::rhythm(&owner_client().await?, &ask).await?;
+    println!("{found:#}");
     Ok(())
 }
 
@@ -2195,6 +2232,57 @@ async fn storage_withdrawals(folder: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// For a store that was put back in its own place, with the files and repositories left as they are: restore.sh of the
+/// install command goes back to an earlier release this way, before it starts the server.
+async fn storage_reapply(folder: &Path) -> Result<(), Error> {
+    let refused = |why: String| Error::Storage(format!("{why}. Nothing was applied"));
+    let kept = withdrawals::read(folder)?.ok_or_else(|| {
+        refused(format!(
+            "{} is not in {}",
+            withdrawals::FILE,
+            folder.display()
+        ))
+    })?;
+    let mut client = owner_store().await?;
+    let store = client
+        .query_one(
+            "SELECT (SELECT max(version) FROM public.schema_migrations), installation_id FROM public.installation",
+            &[],
+        )
+        .await?;
+    let (schema, installation): (String, Uuid) = (store.get(0), store.get(1));
+    if MIGRATIONS.last().is_none_or(|(v, ..)| *v != schema) {
+        return Err(refused(format!(
+            "the store is of migration {schema}, which is not this lina-core's"
+        )));
+    }
+    if installation != kept.installation {
+        return Err(refused(format!(
+            "{} is another installation's",
+            withdrawals::FILE
+        )));
+    }
+    let tx = client.transaction().await?;
+    close_mcp_installs(&tx).await?;
+    tx.commit().await?;
+    // The store is the dump as it was put back: this command migrates nothing.
+    let settings_at = withdrawals::settings_at(&client).await?;
+    let applied = kept
+        .apply(&mut client, withdrawals::Brain::Kept, settings_at)
+        .await?;
+    println!(
+        "withdrawals since the backup: {} forgotten, {} rooms left out, {} access revoked, known through {}",
+        applied.forgotten,
+        applied.left_out,
+        applied.revoked,
+        kept.through.format("%F %H:%M:%S UTC")
+    );
+    if applied.no_passkey_left {
+        println!("{}", withdrawals::NO_PASSKEY_LEFT);
+    }
+    Ok(())
+}
+
 async fn channels_backfill() -> Result<(), Error> {
     let owner = OwnerStore::connect(owner_config()?, 1).await?;
     println!("lina-core: {}", backfill::import(&owner).await?);
@@ -2297,6 +2385,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["passkey", "off"] => passkey_off().await,
+        ["messages", "rhythm", room, flags @ ..] => messages_rhythm(room, flags).await,
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["responsibility", "list"] => {
@@ -2333,6 +2422,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
         ["storage", "list", folder] => storage_list(Path::new(folder)),
+        ["storage", "reapply", folder] => storage_reapply(Path::new(folder)).await,
         ["storage", "restore", folder, day, flags @ ..] => {
             storage_restore::run(folder, day, flags).await
         }

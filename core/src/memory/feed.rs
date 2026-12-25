@@ -1,6 +1,8 @@
 //! News items agents propose for the person's information feed (lina#814). The store checks every citation; this names
 //! its answers. A contribution is no fact and no rule: nothing here writes a line, a notice, a goal or a World row.
 
+pub mod preferences;
+
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
@@ -21,6 +23,8 @@ const INSIDE: [&str; 6] = [
     ".home",
     ".corp",
 ];
+const UNPLACED: &str = "SELECT contribution_id, addresses FROM memory.feed_unplaced()";
+const PLACE: &str = "SELECT memory.feed_place($1, $2)";
 const OWNER_LIST: &str =
     "SELECT contribution_id, agent_id, holder, turn_id, source_id, span_id, passage, link, title,
         event, change, summary, reason, event_on::text, published_on::text,
@@ -116,6 +120,19 @@ impl From<tokio_postgres::Error> for Error {
     }
 }
 
+/// Keeps where the contributions of this scope come from, for those that do not say so yet.
+async fn place_contributions(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    for row in tx.query(UNPLACED, &[]).await? {
+        let addresses: Vec<String> = row.get(1);
+        let places: Vec<String> = addresses
+            .iter()
+            .filter_map(|address| place(address))
+            .collect();
+        tx.execute(PLACE, &[&row.get::<_, i64>(0), &places]).await?;
+    }
+    Ok(())
+}
+
 /// Whether *address* is one page on a public host name. It is judged as a reader parses it, so another spelling of an
 /// inside address is inside too.
 fn outside(address: &str) -> bool {
@@ -183,6 +200,20 @@ fn normal_escapes(part: &str) -> String {
         }
     }
     out + rest
+}
+
+/// Where *address* leads, as an exclusion compares it: its normal form as `//host/path`, without the scheme, a leading
+/// `www.` and the ports 80 and 443.
+fn place(address: &str) -> Option<String> {
+    let form = normal_address(address)?;
+    let (_, rest) = form.split_once("://")?;
+    let (site, page) = rest.split_at(rest.find('/')?);
+    let site = site.strip_prefix("www.").unwrap_or(site);
+    let site = site
+        .strip_suffix(":80")
+        .or_else(|| site.strip_suffix(":443"))
+        .unwrap_or(site);
+    Some(format!("//{site}{}", if page == "/" { "" } else { page }))
 }
 
 /// What *address* is compared by. A file's path or a tool's name has only the form it was kept in.
@@ -267,7 +298,10 @@ pub async fn contribute(
         )
         .await?;
     Err(match row.get::<_, &str>("outcome") {
-        "added" => return Ok(Contributed::Added(row.get("contribution_id"))),
+        "added" => {
+            place_contributions(tx).await?;
+            return Ok(Contributed::Added(row.get("contribution_id")));
+        }
         "repeated" => return Ok(Contributed::Repeated(row.get("contribution_id"))),
         "unknown_source" => Error::UnknownSource,
         "not_outside" => Error::NotOutside,

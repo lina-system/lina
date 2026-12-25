@@ -89,6 +89,7 @@
   {"skill": "recall", "positive": "Recall my work on auth from my recent chat history and hand back a tight current-state brief.", "negative": "Sort these three integers."},
   {"skill": "reflect", "positive": "Reflect on the active transcript and route durable learnings into concrete edits on existing skills.", "negative": "Open a blank file."},
   {"skill": "reframe", "positive": "Reframe this problem: teach me the expert words and borrow vocabulary from neighboring fields.", "negative": "Add two timestamps."},
+  {"skill": "report-document", "positive": "Write this report document in Korean under the pinned Korean Protocol for the report tool.", "negative": "Rename this local variable from x to count."},
   {"skill": "research-report", "positive": "Write a research-report: turn the question into claims, read primary sources, and date each citation.", "negative": "Toggle dark mode."},
   {"skill": "scopechk", "positive": "Check whether this feature falls inside the target module's written scope before moving it in.", "negative": "Format a phone number."},
   {"skill": "sharpen", "positive": "Sharpen this task prompt to make it deeper, not bigger, then rewrite the prompt.", "negative": "Escape quotes in a string."},

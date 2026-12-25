@@ -11,7 +11,9 @@ use std::{
 
 use lina_core::{
     goals::{self, EndedBy, NewRun, NewTask, StartedBy, TaskKind},
-    nodes, permissions,
+    nodes,
+    outgoing::{self, NewRisk, Purpose},
+    permissions,
     scheduler::{RoutineChange, cron},
     store::{AgentId, Store},
     talk,
@@ -458,6 +460,16 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         .await
         .unwrap();
     let push_key = get(&core, "GET /push/key", "/push/key").await.json();
+    // A notice released now, so the new device is given its push. Nothing listens at the endpoint, so the sender
+    // reaches no push service.
+    let wake: String = sh! { store, |tx| {
+        let now = outgoing::now_utc();
+        let risk = NewRisk { agent: "alpha", purpose: Purpose::Answer, item_kind: Some("storage"), item_id: Some("push"), title: "The disk is nearly full", body: "", attention: None, once_key: Some("push") };
+        outgoing::record_risk(tx, risk, now).await.unwrap();
+        outgoing::dispatch_due(tx, now, "UTC").await?;
+        lina_core::push::push_subscribe(tx, "http://127.0.0.1:9/synthetic", &[4; 65], &[7; 16], None, None).await?;
+        Ok(tx.query_one("SELECT wake_id FROM public.pushes WHERE tag = 'storage:push'", &[]).await?.get(0))
+    } };
     // The node lens waits for its run's preview requests for as long as the rows run, which is what offers it.
     let offering = {
         let (next, claim) = (
@@ -691,6 +703,31 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let add = json!({"name": "phone", "created": passkey.create(challenge)});
     let lose = format!("/passkeys/{}/remove", passkey.credential());
     let listed = json!({"agent": "beta", "route": "mail"});
+    let followed = async |subject: &str| {
+        use lina_core::memory::feed::preferences::{Interval, Names, Subject, follow};
+        let (agents, request) = (["alpha".to_owned()], Uuid::new_v4());
+        let names = Names::from([("alpha".to_owned(), "alpha".to_owned())]);
+        sh! { store, |tx| follow(tx, request, Subject::Topic, subject, &agents, Interval::Default, &names).await }
+            .unwrap()
+            .follow
+            .id
+    };
+    let (edited, removed) = (followed("Tides").await, followed("Comets").await);
+    let (paused, resumed) = (followed("Bridges").await, followed("Lighthouses").await);
+    let excluded = {
+        use lina_core::memory::feed::preferences::{Signal, Target, signal};
+        sh! { store, |tx| signal(tx, Uuid::new_v4(), Signal::Exclude, Target::Topic, "Rumours").await }
+            .unwrap()
+            .feedback
+            .id
+    };
+    let feed = |fields: Value| {
+        let mut body = json!({"request_id": Uuid::new_v4()});
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        body
+    };
     let rows = ops! {
         "permissions" "POST /mcp/ended/{id}/check" => to(&check), to(&check).other_device();
         "permissions" "POST /mcp/ended/{id}/revoke" => to(&revoke_ended), to(&revoke_ended).other_device();
@@ -736,6 +773,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "world" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");
         "world" "GET /person/avatar" => to("/person/avatar");
         "platform" "GET /push/key" => to("/push/key");
+        "platform" "GET /push/messages/{wake}" => to(format!("/push/messages/{wake}")), to("/push/messages/none");
         "talk" "POST /agents/{agent}/talk" => with("/agents/alpha/talk", hi.clone()), with("/agents/nobody/talk", hi.clone());
         "talk" "GET /agents/{agent}/talk" => to("/agents/alpha/talk"), to("/agents/nobody/talk");
         "talk" "POST /goals/items/{item_id}/talk" => with(format!("/goals/items/{g}/talk"), hi.clone()), with(format!("/goals/items/{z}/talk"), hi);
@@ -776,6 +814,14 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /runs/{run}/preview" => to(format!("/runs/{}/preview", serving.run.0)), to(format!("/runs/{z}/preview"));
         "goals" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
         "memory" "GET /feed/contributions" => to("/feed/contributions?limit=10"), to("/feed/contributions?limit=0");
+        "memory" "GET /feed/settings" => to("/feed/settings"), to("/feed/settings").other_device();
+        "memory" "POST /feed/follows" => with("/feed/follows", feed(json!({"kind": "source", "subject": "https://example.com/news", "agents": ["alpha"], "check_minutes": 60}))), with("/feed/follows", feed(json!({"kind": "topic", "subject": "Tides", "agents": ["alpha"]})));
+        "memory" "PATCH /feed/follows/{id}" => with(format!("/feed/follows/{edited}"), feed(json!({"revision": 1, "check_minutes": 30}))), with(format!("/feed/follows/{edited}"), feed(json!({"revision": 1, "check_minutes": null})));
+        "memory" "DELETE /feed/follows/{id}" => to(format!("/feed/follows/{removed}?request_id={removed}&revision=1")), to(format!("/feed/follows/{removed}?request_id={paused}&revision=2"));
+        "memory" "POST /feed/follows/{id}/pause" => with(format!("/feed/follows/{paused}/pause"), feed(json!({"revision": 1}))), with(format!("/feed/follows/{z}/pause"), feed(json!({"revision": 1})));
+        "memory" "POST /feed/follows/{id}/resume" => with(format!("/feed/follows/{resumed}/resume"), feed(json!({"revision": 1}))), with(format!("/feed/follows/{z}/resume"), feed(json!({"revision": 1})));
+        "memory" "POST /feed/feedback" => with("/feed/feedback", feed(json!({"signal": "hide", "target_kind": "item", "target": "sample-1"}))), with("/feed/feedback", feed(json!({"signal": "hide", "target_kind": "topic", "target": "Tides"})));
+        "memory" "POST /feed/feedback/{id}/undo" => with(format!("/feed/feedback/{excluded}/undo"), feed(json!({}))), with("/feed/feedback/999999/undo", feed(json!({})));
         "permissions" "GET /decisions" => to("/decisions?agent=alpha&limit=10"), to("/decisions?limit=0");
         "permissions" "GET /decisions/{id}" => to(format!("/decisions/{undone}")), to("/decisions/99999999");
         "permissions" "POST /decisions/{id}/undo" => to(format!("/decisions/{undone}/undo")), to(format!("/decisions/{undone}/undo"));

@@ -1,4 +1,4 @@
-import { OsEventTypeList } from "@evenrealities/even_hub_sdk";
+import { evenHubEventFromJson, OsEventTypeList } from "@evenrealities/even_hub_sdk";
 import { describe, expect, test } from "vitest";
 import type { AgentTalkHistory, ChangeMessage, Item, Items } from "../../client/src/api/client";
 import type { ChangeHandlers, ReadResult, Source } from "../../client/src/data/source";
@@ -262,7 +262,18 @@ describe("a card whose item the core no longer lists (lina#1683)", () => {
     );
     touch({ listEvent: { eventType: OsEventTypeList.DOUBLE_CLICK_EVENT } });
     await settle();
-    expect(drawn.at(-1)).toBe("Open folder A\n\nFirst.\n\nOpen folder B\n\nSecond.");
+    expect(drawn.at(-1)).toBe("결정 필요\n\nOpen folder A\n\nFirst.\n\nOpen folder B\n\nSecond.");
+  });
+
+  test.each([[true, "결정 필요\n\n"], [false, ""]])("the sign above the conversation says whether a question waits on the person (%s)", async (waits, sign) => {
+    const { drawn, touch } = await open(
+      [makeTodo({ id: "day", title: "Which day?", state: "waiting", on_person: waits, todo: { options: ["Monday", "Friday"], went_ahead: !waits } })],
+      [card("day")],
+    );
+    expect(drawn.at(-1)).toBe("Which day?");
+    touch({ listEvent: { eventType: OsEventTypeList.DOUBLE_CLICK_EVENT } });
+    await settle();
+    expect(drawn.at(-1)).toBe(`${sign}Which day?`);
   });
 
   test("an answered approval keeps its kind label", async () => {
@@ -537,6 +548,231 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
   });
 });
 
+describe("moving through the lens (lina#82)", () => {
+  const PRESS = { sysEvent: {} }, DOUBLE = { sysEvent: { eventType: 3 } }, LIST = { listEvent: { containerID: 2, containerName: "options" } };
+  const swipe = (eventType: 1 | 2) => ({ textEvent: { containerID: 1, containerName: "talk", eventType } });
+  const said = ["하나", "둘", "셋"].map((content, at) => ({ id: `m${at}`, role: "assistant" as const, content, timestamp: at }));
+  const upTo = (count: number) => said.slice(0, count).map((message) => message.content).join("\n\n");
+
+  async function open(options: string[] = []) {
+    const sent: string[] = [], streams: ChangeHandlers[] = [];
+    const question = () => ({ id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: "waiting", on_person: true, todo: { accepts: { options, reason: null }, options } });
+    const card = { id: "card-q1", role: "assistant", content: "", timestamp: 3, ref: { kind: "item", id: "q1" } };
+    const source = {
+      read: async (name: string) => (name === "settings" ? { kind: "unchanged", at: 0 } : data(name === "agents" ? AGENTS : { items: options.length ? [question()] : [] })),
+      agentTalkHistory: async () => data({ ...HISTORY, messages: options.length ? [...said, card] : said }),
+      answer: async (_id: string, body: { option: string }) => (sent.push(body.option), { ok: true }),
+      changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close() {} }),
+    } as unknown as Source;
+    let touch: (event: unknown) => void = () => {};
+    const pages: { text: string; options: readonly string[] }[] = [];
+    /** What the glasses do with a page: `pages` holds only those they drew. */
+    const glasses: { accept: () => boolean | Promise<boolean> } = { accept: () => true };
+    const keep: LensBridge["rebuildPageContainer"] = async (page) => {
+      const drawn = await glasses.accept();
+      if (drawn) pages.push({ text: page.textObject?.[0]?.content ?? "", options: page.listObject?.[0]?.itemContainer?.itemName ?? [] });
+      return drawn;
+    };
+    const bridge: LensBridge = {
+      createStartUpPageContainer: async (page) => (await keep(page), 0),
+      rebuildPageContainer: keep,
+      onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
+    };
+    /** The lens's timers: they run at once, or wait for the test while `held`. */
+    const timers = { held: false, waiting: [] as { ms: number; run: () => void }[] };
+    new Lens(bridge, source, { setTimeout: (run, ms) => (timers.held ? timers.waiting.push({ ms, run }) : run()), random: () => 0 }).start();
+    await settle();
+    const after = async (event: unknown) => {
+      touch(event);
+      await settle();
+      return pages.at(-1)!;
+    };
+    /** The agent asks while the lens is in use. */
+    const ask = async (next: string[]) => {
+      options = next;
+      streams[0].message({ cursor: "c1", events: [{ source: "goals", kind: "todo", id: "q1", at: null }] });
+      await settle();
+      return pages.at(-1)!;
+    };
+    return { sent, after, ask, glasses, timers };
+  }
+
+  test("a double press goes one message back and from the first to the newest, and a press goes one forward", async () => {
+    const { after } = await open();
+    expect((await after(DOUBLE)).text).toBe(upTo(2));
+    expect((await after(DOUBLE)).text).toBe(upTo(1));
+    expect((await after(PRESS)).text).toBe(upTo(2));
+    expect((await after(DOUBLE)).text).toBe(upTo(1));
+    expect((await after(DOUBLE)).text).toBe(upTo(3));
+  });
+
+  test("a swipe the glasses report over text still moves one message", async () => {
+    const { after } = await open();
+    expect((await after(swipe(1))).text).toBe(upTo(2));
+    expect((await after(swipe(2))).text).toBe(upTo(3));
+  });
+
+  test("while a question waits, a double press goes back, a press goes forward, and only a press at the newest message returns to the options", async () => {
+    const { after } = await open(["화요일", "목요일"]);
+    expect((await after(DOUBLE)).text).toBe(`결정 필요\n\n${upTo(3)}\n\n언제가 좋아요?`);
+    expect((await after(DOUBLE)).text).toBe(`결정 필요\n\n${upTo(3)}`);
+    expect(await after(PRESS)).toEqual({ text: `결정 필요\n\n${upTo(3)}\n\n언제가 좋아요?`, options: [] });
+    expect((await after(PRESS)).options).toHaveLength(2);
+  });
+
+  test.each([
+    ["on an older message", [DOUBLE, DOUBLE, PRESS], 2, 2],
+    ["back at the newest", [DOUBLE, PRESS], 3, 0],
+    ["by swipe", [swipe(1)], 2, 2],
+  ])("a question that arrives while the person reads %s is announced, and is answered only after a press at the newest message opened its options", async (_where, gestures, shown, behind) => {
+    const { sent, after, ask } = await open();
+    for (const gesture of gestures) await after(gesture);
+    const { text } = await ask(["화요일", "목요일"]);
+    await after(LIST);
+    expect(sent).toEqual([]);
+    expect(text.startsWith(`결정 필요\n\n${upTo(shown)}`)).toBe(true);
+    for (let press = 0; press < behind; press += 1) expect((await after(PRESS)).options).toEqual([]);
+    expect((await after(PRESS)).options).toEqual(["화요일", "목요일"]);
+    expect(sent).toEqual([]);
+    await after(LIST);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test("options that a press opened take no answer until one second after the glasses drew them", async () => {
+    const { sent, after, glasses, timers } = await open(["화요일", "목요일"]);
+    await after(DOUBLE);
+    timers.held = true;
+    let drew: (drawn: boolean) => void = () => {};
+    glasses.accept = () => new Promise((settled) => (drew = settled));
+    await after(PRESS);
+    expect(timers.waiting).toEqual([]);
+    drew(true);
+    await settle();
+    expect((await after(LIST)).options).toEqual(["목요일", "화요일"]);
+    expect(sent).toEqual([]);
+    expect(timers.waiting.map((timer) => timer.ms)).toEqual([1000]);
+    timers.waiting[0].run();
+    await after(LIST);
+    expect(sent).toEqual(["목요일"]);
+  });
+
+  test("the pause of options that were closed again does not end that of the ones opened next", async () => {
+    const { sent, after, timers } = await open(["화요일", "목요일"]);
+    timers.held = true;
+    for (const gesture of [DOUBLE, PRESS, DOUBLE, PRESS]) await after(gesture);
+    for (const timer of timers.waiting.slice(0, -1)) timer.run();
+    await after(LIST);
+    expect(sent).toEqual([]);
+    timers.waiting.at(-1)!.run();
+    await after(LIST);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test("options that open by themselves take an answer at once", async () => {
+    const { sent, after, ask, timers } = await open();
+    timers.held = true;
+    expect((await ask(["화요일", "목요일"])).options).toHaveLength(2);
+    await after(LIST);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test("while a redraw is on its way, a press on the list still drawn sends no other option", async () => {
+    const { sent, after, glasses } = await open(["화요일", "목요일", "금요일"]);
+    const held: ((drawn: boolean) => void)[] = [];
+    glasses.accept = () => new Promise((settled) => held.push(settled));
+    await after(DOUBLE);
+    expect((await after(LIST)).options[0]).toBe("화요일");
+    await after(LIST);
+    expect(sent).toEqual([]);
+    glasses.accept = () => true;
+    for (const settled of held) settled(true);
+    const { options } = await after(PRESS);
+    await after(LIST);
+    expect(sent).toEqual([options[0]]);
+  });
+
+  test("while other options are on their way, a press on the ones still drawn sends neither", async () => {
+    const { sent, after, ask, glasses } = await open(["화요일", "목요일"]);
+    const held: ((drawn: boolean) => void)[] = [];
+    glasses.accept = () => new Promise((settled) => held.push(settled));
+    await ask(["오전", "오후"]);
+    await after(LIST);
+    await ask(["서울", "부산"]);
+    // The glasses drew the second list; the third is still on its way.
+    held[0](true);
+    await settle();
+    expect((await after(LIST)).options).toEqual(["오전", "오후"]);
+    expect(sent).toEqual([]);
+    held[1](true);
+    await settle();
+    await after(LIST);
+    expect(sent).toEqual(["서울"]);
+  });
+
+  test("a startup page the glasses refuse is created again at the next gesture", async () => {
+    const calls: string[] = [];
+    let touch: (event: unknown) => void = () => {};
+    const bridge: LensBridge = {
+      createStartUpPageContainer: async () => (calls.push("create"), calls.length === 1 ? 1 : 0),
+      rebuildPageContainer: async () => (calls.push("rebuild"), true),
+      onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
+    };
+    const source = { read: () => new Promise(() => {}), changes: () => ({ close() {} }) } as unknown as Source;
+    new Lens(bridge, source).start();
+    await settle();
+    touch(PRESS);
+    await settle();
+    touch(PRESS);
+    await settle();
+    expect(calls).toEqual(["create", "create"]);
+  });
+
+  test("a gesture the SDK does not know answers nothing, and a press sent without a type answers", async () => {
+    const { sent, after } = await open(["화요일", "목요일"]);
+    await after(evenHubEventFromJson({ type: "listEvent", jsonData: { containerID: 2, eventType: 42 } }));
+    await after(evenHubEventFromJson({ type: "listEvent", jsonData: { Container_ID: 2, Event_Type: 42 } }));
+    expect(sent).toEqual([]);
+    await after(evenHubEventFromJson({ type: "listEvent", jsonData: { containerID: 2 } }));
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test("a page the glasses refuse is sent again at the next gesture, and until then no press answers from it", async () => {
+    const { sent, after, glasses } = await open(["화요일", "목요일", "금요일"]);
+    glasses.accept = () => false;
+    await after(DOUBLE);
+    expect((await after(LIST)).options[0]).toBe("화요일");
+    await after(LIST);
+    expect(sent).toEqual([]);
+    glasses.accept = () => true;
+    expect((await after(LIST)).options).toEqual([]);
+    glasses.accept = () => false;
+    await after(PRESS);
+    glasses.accept = () => true;
+    const { options } = await after(PRESS);
+    expect(options).toHaveLength(3);
+    await after(LIST);
+    expect(sent).toEqual([options[0]]);
+  });
+
+  test("every option can be sent with the highlight left on the first row, and the row pressed is the option sent", async () => {
+    const days = ["화요일", "목요일", "금요일"];
+    for (const [turns, day] of days.entries()) {
+      const { sent, after } = await open(days);
+      for (let turn = 0; turn < turns; turn += 1) {
+        await after(DOUBLE);
+        expect((await after(PRESS)).options[0]).toBe(days[turn + 1]);
+      }
+      await after({ listEvent: { containerID: 2, containerName: "options" } });
+      expect(sent).toEqual([day]);
+    }
+    const { sent, after } = await open(days);
+    await after(DOUBLE);
+    const { options } = await after(PRESS);
+    await after({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: 2 } });
+    expect(sent).toEqual([options[2]]);
+  });
+});
+
 describe("the glasses client's source", () => {
   /** Taps the choice at `index` on `question`, and gives what went out to the core. */
   async function tapped(question: { id: string }, index: number) {
@@ -578,6 +814,37 @@ describe("the glasses client's source", () => {
     const card = makeTodo({ id: "q1", todo: { approval, options: ["approve", "reject"] } });
     expect((await tapped(card, 1)).map((sent) => sent.body)).toEqual([{ option: "approve", revision: "shown-1" }]);
   });
+});
+
+test("an older history that arrives while a newer read is out does not come back with that read's 304 (lina#1683)", async () => {
+  type Reply = { kind: "data"; data: AgentTalkHistory; at: number } | { kind: "unchanged"; at: number };
+  const words = (content: string) => data({ ...HISTORY, messages: [{ id: "m1", role: "assistant" as const, content, timestamp: 1 }] }) as Reply;
+  const streams: ChangeHandlers[] = [], held: ((reply: Reply) => void)[] = [];
+  let next: Reply | null = words("First.");
+  const source = {
+    read: async (name: string) => (name === "agents" ? data(AGENTS) : name === "settings" ? data({}) : data({ items: [] })),
+    agentTalkHistory: async () => next ?? new Promise<Reply>((resolve) => held.push(resolve)),
+    changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close: () => {} }),
+  } as unknown as Source;
+  const { lens, drawn } = glasses(source);
+  const read = async (cursor: string, reply: Reply | null) => {
+    next = reply;
+    streams[0].message({ cursor, events: [{ source: "talk", kind: "message", id: "m1", at: null }] });
+    await settle();
+  };
+  lens.start();
+  await settle();
+  await read("c1", null);
+  await read("c2", words("Newest."));
+  expect(drawn.at(-1)).toBe("Newest.");
+  await read("c3", null);
+  expect(held).toHaveLength(2);
+  held[0](words("Old."));
+  await settle();
+  held[1]({ kind: "unchanged", at: 0 });
+  await settle();
+  expect(drawn.at(-1)).toBe("Newest.");
+  expect(drawn).not.toContain("Old.");
 });
 
 describe("the agent the settings name", () => {

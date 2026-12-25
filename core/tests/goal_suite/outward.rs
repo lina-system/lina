@@ -9,7 +9,7 @@ fn send() -> Kind {
     Kind::parse("message_send").unwrap()
 }
 
-fn draft() -> Value {
+pub(crate) fn draft() -> Value {
     json!({"to": "the vendor's sales channel", "text": "We take the blue chairs."})
 }
 
@@ -18,7 +18,16 @@ fn red() -> Value {
 }
 
 async fn running(s: &Store, task: TaskId, brief: &str) -> (MachineId, RunId, Claim) {
-    let (machine, _) = join_machine(s, "m1", &["claude"], &[]).await;
+    running_on(s, "m1", task, brief).await
+}
+
+pub(crate) async fn running_on(
+    s: &Store,
+    name: &str,
+    task: TaskId,
+    brief: &str,
+) -> (MachineId, RunId, Claim) {
+    let (machine, _) = join_machine(s, name, &["claude"], &[]).await;
     let new = NewRun {
         brief,
         started_by: StartedBy::Plan,
@@ -44,41 +53,47 @@ async fn claim(s: &Store, machine: MachineId) -> (RunId, Claim) {
 
 /// The run declares the act of sending `content`, which asks Permissions in the same transaction.
 async fn begin(s: &Store, run: RunId, claim: Claim, content: &Value) -> Option<(String, Begun)> {
+    shared(s, async |tx| declare(tx, run, claim, content).await).await
+}
+
+pub(crate) async fn declare(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    content: &Value,
+) -> Result<Option<(String, Begun)>, StoreError> {
     let act = OutwardAct {
         kind: send(),
         summary: "Tell the vendor which chairs",
         content,
     };
-    shared(s, async |tx| {
-        goals::outward_begin(tx, run, claim, act).await
-    })
-    .await
+    goals::outward_begin(tx, run, claim, act).await
 }
 
-async fn ask(s: &Store, run: RunId, claim: Claim, content: &Value) -> Option<Begun> {
+pub(crate) async fn ask(s: &Store, run: RunId, claim: Claim, content: &Value) -> Option<Begun> {
     begin(s, run, claim, content).await.map(|(_, begun)| begun)
 }
 
-fn card(a: Option<Begun>) -> Uuid {
+pub(crate) fn card(a: Option<Begun>) -> Uuid {
     match a {
         Some(Begun::Wait { todo }) => todo.0,
         other => panic!("the act did not wait on a card: {other:?}"),
     }
 }
 
-async fn acts(s: &Store, task: TaskId) -> Vec<(String, bool)> {
+pub(crate) async fn acts(s: &Store, task: TaskId) -> Vec<(String, bool)> {
     let sql = "SELECT state, floor FROM goals.acts WHERE task_id = $1 ORDER BY created_at";
     let rows = query(s, sql, &[&task.0]).await;
     rows.iter().map(|r| (r.get(0), r.get(1))).collect()
 }
 
 /// The approvals of outward acts spent so far, which only the goal agent's scope reads.
-async fn spent(s: &Store) -> i64 {
+pub(crate) async fn spent(s: &Store) -> i64 {
     let sql = "SELECT count(*) FROM permissions.call_grants WHERE content_version LIKE 'outward:%' AND used_at IS NOT NULL";
     sq1(s, "alpha", sql, &[]).await
 }
 
-async fn approve(s: &Store, todo: Uuid, option: &str) {
+pub(crate) async fn approve(s: &Store, todo: Uuid, option: &str) {
     let ended = scoped(s, "alpha", async |tx| {
         goals::todo_answer(tx, TodoId(todo), Answering::Option(option)).await
     })
@@ -86,7 +101,7 @@ async fn approve(s: &Store, todo: Uuid, option: &str) {
     assert!(matches!(ended, goals::Answered::Ended(_)), "{ended:?}");
 }
 
-async fn open_cards(s: &Store) -> i64 {
+pub(crate) async fn open_cards(s: &Store) -> i64 {
     let sql = "SELECT count(*) FROM goals.todos WHERE state = 'open' AND once_key LIKE 'outward:%'";
     q1(s, sql, &[]).await
 }

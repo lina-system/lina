@@ -155,6 +155,7 @@ test.describe("a comparison over HTTP", () => {
       },
     });
     await page.goto("/app/#/threads/ag-1/G1");
+    await page.getByTestId("thread-menu").click();
     await page.getByTestId("thread-detail").click();
     await page.getByRole("tab", { name: "결과물", exact: true }).click();
     await page.getByTestId("goal-views").getByText(queue.title).click();
@@ -188,6 +189,7 @@ test.describe("a comparison over HTTP", () => {
       },
     });
     await page.goto("/app/#/threads/ag-1/G1");
+    await page.getByTestId("thread-menu").click();
     await page.getByTestId("thread-detail").click();
     await page.getByRole("tab", { name: "결과물", exact: true }).click();
     await page.getByTestId("goal-views").getByText(queue.title).click();

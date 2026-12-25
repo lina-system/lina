@@ -16,6 +16,7 @@ import { currentPath, back, baseOf, href, isFrame, navigate, openTodoPanel, pars
 import { ago, dayLabel } from "../../../client/src/time";
 import { useActions } from "../ui/actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
+import { CheckIcon, CloseIcon } from "../ui/icons";
 import { agentName, Box, CloseButton, ErrorLine, itemTime, Link, Refused, refusedProps, useApp, useDismiss } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../../../client/src/words";
@@ -128,29 +129,33 @@ const titleKey = (id: string) => `title:${id}`;
 
 /**
  * A goal's title, which a press turns into its name field: Enter saves, Escape cancels, and leaving it saves a changed
- * name. In a header bar (`bar`) the field covers the bar with `취소` and `저장` beside it and the refusal under it.
+ * name. In a header bar (`bar`) the field covers the bar with a check and a cross beside it and the refusal under it.
+ * Closing it from inside gives the focus to `returnTo` (the bar's pencil), else to the title.
  */
-export function GoalTitle({ item, shown, bar = false }: { item: Item; shown: string; bar?: boolean }) {
+export function GoalTitle({ item, shown, bar = false, opener, returnTo }: { item: Item; shown: string; bar?: boolean; opener?: { current: (() => void) | null }; returnTo?: { readonly current: HTMLElement | null } }) {
   const actions = useActions(), key = titleKey(item.id), field = useRef<{ from: string; text: string } | null>(null);
-  const [text, setText] = useState<string | null>(null), [holdFocus, setHoldFocus] = useState(true);
+  const [text, setText] = useState<string | null>(null), [holdFocus, setHoldFocus] = useState(true), title = useRef<HTMLButtonElement>(null), refocus = useRef(false);
   const open = () => { const from = storedTitle(item.title) ?? item.title; actions.dismiss(key); field.current = { from, text: from }; setHoldFocus(true); setText(from); };
+  if (opener) opener.current = open;
   const close = () => { field.current = null; actions.dismiss(key); setText(null); };
+  const closeFromInside = () => { refocus.current = true; close(); };
+  useLayoutEffect(() => { if (text === null && refocus.current) { refocus.current = false; (returnTo?.current ?? title.current)?.focus(); } }, [text]);
   const send = async (fromEnter: boolean) => {
     if (!field.current || actions.busy(key) || !field.current.text.trim()) return;
     setHoldFocus(fromEnter);
-    if (await actions.rename(item.id, field.current.text)) close();
+    if (await actions.rename(item.id, field.current.text)) (fromEnter ? closeFromInside : close)();
   };
   const leave = () => { if (!field.current || actions.busy(key)) return; if (field.current.text === field.current.from) close(); else void send(false); };
-  if (text === null) return <button type="button" class={bar ? "detail-title-edit one-line" : "detail-title-edit"} aria-label={W.renameGoal(shown)} title={bar ? W.renameGoal(shown) : undefined} onClick={open}>{shown}</button>;
-  const input = <KoreanInput label={W.goalTitle} value={text} saved={field.current?.from} onValue={(next) => { if (field.current) field.current.text = next; setText(next); }} onEnter={() => void send(true)} onEscape={close} onBlur={bar ? undefined : leave} autoFocus={holdFocus} disabled={actions.busy(key)} inline />;
+  if (text === null) return <button type="button" ref={title} class={bar ? "detail-title-edit one-line" : "detail-title-edit"} aria-label={W.renameGoal(shown)} title={bar ? W.renameGoal(shown) : undefined} onClick={open}>{shown}</button>;
+  const input = <KoreanInput label={W.goalTitle} value={text} saved={field.current?.from} onValue={(next) => { if (field.current) field.current.text = next; setText(next); }} onEnter={() => void send(true)} onEscape={closeFromInside} onBlur={bar ? undefined : leave} autoFocus={holdFocus} disabled={actions.busy(key)} inline />;
   if (!bar) return input;
   // The buttons take a press without taking the focus, so a press on `취소` is not first a leave that saves.
   const keepFocus = (event: MouseEvent) => event.preventDefault();
   return (
     <form class="rename-form" data-testid="goal-rename" onSubmit={(event) => { event.preventDefault(); void send(true); }} onFocusOut={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) leave(); }}>
       {input}
-      <button type="button" class="text-button" onMouseDown={keepFocus} onClick={close}>{W.cancel}</button>
-      <button type="submit" class="text-button" onMouseDown={keepFocus} disabled={actions.busy(key) || !text.trim()}>{W.save}</button>
+      <button type="submit" class="rename-save" aria-label={W.save} title={W.save} onMouseDown={keepFocus} disabled={actions.busy(key) || !text.trim()}><CheckIcon /></button>
+      <button type="button" class="rename-cancel" aria-label={W.cancel} title={W.cancel} onMouseDown={keepFocus} onClick={closeFromInside}><CloseIcon /></button>
       <ErrorLine line={actions.error(key)?.line} />
     </form>
   );

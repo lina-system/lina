@@ -6,6 +6,8 @@ use lina_mock_magpie as magpie;
 mod candidate;
 #[path = "forge_pulls/checks.rs"]
 mod checks;
+#[path = "support/git_host.rs"]
+mod git_host;
 #[path = "forge_pulls/outside.rs"]
 mod outside;
 #[path = "support/releases.rs"]
@@ -2364,6 +2366,17 @@ fn serve_refuses_outside_checks_that_could_publish_unnamed_branches() {
             [&copied[..], &["--forge-sync-refs", "main"]].concat(),
             "--forge-sync-refs takes",
         ),
+        (
+            vec![
+                "--forge",
+                "file:///nowhere/{repo}.git",
+                "--forge-sync",
+                "https://someone:pa/ss@git.example.com/{repo}.git",
+                "--forge-sync-repos",
+                "album",
+            ],
+            "holds an @ after its host",
+        ),
     ] {
         let mut serve = Command::new(env!("CARGO_BIN_EXE_lina-core"));
         serve.args([
@@ -2788,4 +2801,39 @@ async fn already_present_finding_requires_merge_base_evidence_and_no_carryover_a
         start,
         "same file:line must not carry over across heads or reasons"
     );
+}
+
+#[tokio::test]
+async fn a_changed_test_quotes_the_masked_result_as_its_reason() {
+    let mut c = Ctx::setup("changed_tests_masked").await;
+    let file = |sum: u8| {
+        format!(
+            "#[cfg(test)]\nmod tests {{\n    #[test]\n    fn changed_case() {{\n        assert_eq!(1 + 2, {sum});\n    }}\n}}\n"
+        )
+    };
+    fs::create_dir_all(c.work.join("tests")).unwrap();
+    let start = c.push_branch("origin/main", "main", "tests/math.rs", &file(3));
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let head = c.push_branch(
+        &start,
+        &format!("lina/{}", task.0),
+        "tests/math.rs",
+        &file(4),
+    );
+    // The reason is cut at 240 characters, inside the invented token.
+    let secret = format!("ghp_{}", "a1B2c3".repeat(6));
+    let lead = format!("changed_case: {}", "expected ".repeat(23));
+    let memo = format!("result: done\nstands: Updated.\nnext: Review.\n\n{lead}{secret}\n");
+    let run = c.run_ended(task, &head, Some(&memo)).await;
+
+    c.drive().await;
+
+    let link = c.seen(run).await.pull_request.unwrap();
+    let pr = c.pull_request(&link).await;
+    let [changed] = &pr.changed_tests[..] else {
+        panic!("one changed test: {}", pr.changed_tests.len());
+    };
+    let reason = changed.reason.as_deref().unwrap();
+    assert!(reason.starts_with("changed_case: expected"), "{reason}");
+    assert!(!reason.contains("a1B2c3"), "{reason}");
 }

@@ -14,6 +14,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio_postgres::Client;
 
+use crate::git_host::guarded;
 use crate::{cli_err, cli_ok, db_init, git_cfg, open_conv, owner, store, support, tmp_dir};
 
 const COMMITTED_AT: &str = "2026-02-03T04:05:06+09:00";
@@ -108,8 +109,11 @@ impl Scratch {
     }
     async fn check_as(&self, flags: &[&str], key: &[(&str, &str)]) -> Output {
         let forge = format!("file://{}/{{repo}}.git", self.dir.display());
+        self.check_at(&forge, flags, key).await
+    }
+    async fn check_at(&self, forge: &str, flags: &[&str], key: &[(&str, &str)]) -> Output {
         tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
-            .args(["storage", "check", "--forge", &forge])
+            .args(["storage", "check", "--forge", forge])
             .args(flags)
             .env("LINA_STORE_DSN", self.db.app_dsn())
             .env("LINA_HOME", self.dir.join("home"))
@@ -446,4 +450,43 @@ async fn a_pushed_commit_the_history_lacks_is_listed_and_one_merged_with_its_bra
     let said: Vec<_> = std::str::from_utf8(&out.stdout).unwrap().lines().collect();
     let from = said.iter().position(|l| *l == PULLS).unwrap();
     eq! { &said[from..], [PULLS.to_owned(), format!("films\t{lost}"), "objects no pointer names".into()] };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_gives_git_the_address_of_the_forge_without_its_sign_in() {
+    let (s, _) = Scratch::init("storage_check_address", "address", &["inbox", "brain"]).await;
+    let head = commit(&s.repo("films"), "film.txt", Some("a film"));
+    let (host, guard) = guarded(&s.dir).await;
+    let address = format!("http://{}@{host}", guard.encoded());
+    let out = s.check_at(&address, &[], &[]).await;
+    ok! { cli_ok(&out).contains(&format!("head films {head} ")), "{out:?}" };
+    ok! { guard.signed_in() > 0 };
+    // The person's own command shows what they wrote into it.
+    let by_git = |line: &String| !line.contains(" --forge ");
+    let showed: Vec<_> = guard.showed().into_iter().filter(by_git).collect();
+    assert_eq!(showed, [""; 0]);
+    let said = String::from_utf8(out.stderr).unwrap();
+    ok! { said.contains("LINA_FORGE_SIGN_IN") && !said.contains(&guard.mark), "{said}" };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_takes_the_sign_in_from_its_environment_and_shows_it_nowhere() {
+    let (s, _) = Scratch::init("storage_check_sign_in", "sign-in", &["inbox", "brain"]).await;
+    let head = commit(&s.repo("films"), "film.txt", Some("a film"));
+    let (host, guard) = guarded(&s.dir).await;
+    let address = format!("http://{host}");
+    let check = async |sign_in: &str| {
+        s.check_at(&address, &[], &[("LINA_FORGE_SIGN_IN", sign_in)])
+            .await
+    };
+    let refused = cli_err(&check(&format!("some one:{}", guard.mark)).await);
+    eq! { guard.signed_in(), 0 };
+    let out = check(&guard.sign_in()).await;
+    ok! { cli_ok(&out).contains(&format!("head films {head} ")), "{out:?}" };
+    assert_eq!(guard.showed(), [""; 0]);
+    let said = refused + &String::from_utf8(out.stderr).unwrap();
+    ok! { !said.contains(&guard.mark), "{said}" };
+    // A folder of this machine takes no sign-in, so one that is set for another address does not stop it.
+    let sign_in = guard.sign_in();
+    cli_ok(&s.check_as(&[], &[("LINA_FORGE_SIGN_IN", &sign_in)]).await);
 }

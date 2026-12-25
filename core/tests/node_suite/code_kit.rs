@@ -21,12 +21,13 @@ use crate::{TaskOpts, lina_node, run_info};
 const BRIEF: &str = "Count the lemons in the crate list once and keep the label kit-proof-1.";
 const ARENA_BRIEF: &str = "Count the lemons with arena and keep the label kit-proof-2.";
 /// The never list of `toolbox/kits/code/manifest.yaml`.
-const NEVER: [&str; 5] = [
+const NEVER: [&str; 6] = [
     "which-skill",
     "automate-me",
     "ketchup-video",
     "recall",
     "reflect",
+    "report-document",
 ];
 const ON_REQUEST: [&str; 3] = ["arena", "swarm", "interrogate"];
 /// The entry skills of the browser, image, operations, research, timetable and transcribe kits.

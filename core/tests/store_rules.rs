@@ -26,6 +26,8 @@ mod decision_feedback;
 mod display_rule;
 #[path = "store_rules/feed.rs"]
 mod feed;
+#[path = "store_rules/feed_preferences.rs"]
+mod feed_preferences;
 #[path = "store_rules/figure_checks.rs"]
 mod figure_checks;
 #[path = "store_rules/grants.rs"]
@@ -79,6 +81,8 @@ mod support;
 mod vectors;
 #[path = "store_rules/withdrawn.rs"]
 mod withdrawn;
+#[path = "store_rules/withdrawn_grounds.rs"]
+mod withdrawn_grounds;
 #[path = "store_rules/world_bonds.rs"]
 mod world_bonds;
 #[path = "store_rules/world_events.rs"]

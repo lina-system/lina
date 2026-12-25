@@ -43,6 +43,9 @@ export function eventsUrl(href: string, ticket: string, since: string | null): s
 }
 const REFUSED_CODES: ReadonlySet<number> = new Set([1008, 4401, 4403]), NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
 
+// After a reload the browser would answer an unchanged list from its cache, with the time of the old reading.
+const NODES_PATH = routePath("devices");
+
 export class HttpSource implements Source {
   readonly readFeed = readFeed;
   readonly readTimeline = readTimeline;
@@ -189,6 +192,7 @@ export class HttpSource implements Source {
     } catch (error) { return { ok: false, status: error instanceof SyntaxError ? 200 : 0 }; }
   }
 
+  // Untagged: nothing keeps the last answer, so a 304 would leave the caller without a key.
   pushKey = () => this.get<PushKey>(PUSH_KEY_PATH, undefined, false);
   savePushSubscription = (body: PushSubscriptionRequest) => this.post<PushSubscriptionResult>(PUSH_SUBSCRIPTIONS_PATH, body);
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
@@ -201,7 +205,7 @@ export class HttpSource implements Source {
     const etag = tagged ? this.etags.get(url) : undefined;
     if (etag) headers["If-None-Match"] = etag;
     let response: Response;
-    try { response = await this.fetchImpl(url, { headers, credentials: "same-origin", signal }); } catch { return { kind: "failed", offline: true, at: nowSeconds() }; }
+    try { response = await this.fetchImpl(url, { headers, credentials: "same-origin", signal, cache: url === NODES_PATH ? "no-store" : "default" }); } catch { return { kind: "failed", offline: true, at: nowSeconds() }; }
     const at = nowSeconds();
     if (response.status === 304) return { kind: "unchanged", at };
     if (response.status === 404 || response.status === 405) return { kind: "missing", at };

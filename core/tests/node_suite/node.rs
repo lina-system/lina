@@ -2857,7 +2857,9 @@ async fn runtime652_start_once_and_protect() {
         .await
         .unwrap();
     assert_eq!(progress.status(), StatusCode::CONFLICT);
-    let start = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"setup":p["setup"],"kit":p["kit"]}}});
+    // A node of an older version sends the version line as its tool printed it, and earlier cores stored it so.
+    let line = format!("2.1.4 ghp_{}", "aB3d".repeat(9));
+    let start = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"setup":p["setup"],"kit":p["kit"],"tool_version":line}}});
     let mut stale = start.clone();
     stale["start"]["claim"] = json!(Uuid::new_v4());
     assert!(post(stale).await["run"].is_null());
@@ -2870,6 +2872,20 @@ async fn runtime652_start_once_and_protect() {
             .unwrap()
             .contains("marker652")
     );
+    let stored = async |sql: &str| -> Option<String> {
+        h.shared(async |tx| Ok(tx.query_one(sql, &[&id.0]).await?.get(0)))
+            .await
+    };
+    let read = "SELECT started_runtime->>'tool_version' FROM goals.runs WHERE run_id=$1";
+    assert_eq!(
+        stored(read).await.as_deref(),
+        Some("2.1.4 «redacted:ghp_…»")
+    );
+    let earlier = format!(
+        "UPDATE goals.runs SET started_runtime=started_runtime||'{{\"tool_version\":\"{line}\"}}' WHERE run_id=$1 RETURNING started_runtime->>'tool_version'"
+    );
+    assert_eq!(stored(&earlier).await, Some(line.clone()));
+    assert_eq!(post(start.clone()).await["run"], first["run"]);
     let mut mismatch = start.clone();
     mismatch["start"]["observed"]["node"] = json!("other");
     assert!(post(mismatch).await["run"].is_null());
@@ -2916,6 +2932,203 @@ async fn runtime652_start_once_and_protect() {
         assert_eq!(refs.permits_collection(lina_core::VERSION), !remaining);
     }
     eprintln!("RESTART652 replay_after_restart=true two_refs=true release_after_last=true");
+}
+
+/// lina#2036: another hand-back would end the same way, so the run keeps the reason and the branch stays the person's.
+#[tokio::test]
+async fn a_hand_back_refused_for_the_version_of_its_tool_keeps_the_reason() {
+    let h = Harness::with_args("hand_back_off_pin", &["--lease", "90"]).await;
+    let opts = TaskOpts {
+        kind: TaskKind::Code {
+            repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+            base: None,
+        },
+        tool: Some("pinned-stand-in"),
+        ..Default::default()
+    };
+    let (_, task, _) = h.queue_one("agent", opts).await;
+    let head = "a".repeat(40);
+    h.shared(async |tx| {
+        assert_eq!(
+            goals::branch_take_over(tx, task).await?,
+            goals::Moved::Moved
+        );
+        assert_eq!(
+            goals::branch_hand_back(tx, task, &head).await?,
+            goals::Moved::Moved
+        );
+        Ok(())
+    })
+    .await;
+    let (_, token) = h.join("agent-box").await;
+    let node = h.scripted(&token);
+    let post = async |body: Value| {
+        node.client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let poll = json!({"build":lina_core::VERSION,"room":1,"tools":["pinned-stand-in"],"claims":[],"facts":super::facts()});
+    let p = post(poll).await["prepare"].take();
+    let run = RunId(serde_json::from_value(p["run"].clone()).unwrap());
+    let start = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"kit":p["kit"],"setup":p["setup"],"checkout":head,"tool_version":"pinned-stand-in 0.9.0"}}});
+    assert!(post(start).await["run"].is_null());
+    let (state, cause, ..) = super::run_info(&h.store, run).await;
+    assert_eq!(
+        (state.as_str(), cause.as_str()),
+        (
+            "cancelled",
+            "pinned-stand-in: installed pinned-stand-in 0.9.0, pinned pinned-stand-in 1.0.0"
+        )
+    );
+    let item = h
+        .shared(async |tx| goals::item(tx, task.0, Duration::ZERO).await)
+        .await;
+    assert_eq!(
+        serde_json::to_value(item).unwrap()["task"]["branch_holder"],
+        json!("owner")
+    );
+}
+
+/// A node of an older version sends what the tool printed, and an earlier core stored it so.
+#[tokio::test]
+async fn a_pinned_tools_version_is_compared_and_named_masked() {
+    let h = Harness::with_args("pin_masked", &["--lease", "90"]).await;
+    let opts = TaskOpts {
+        tool: Some("pinned-stand-in"),
+        ..Default::default()
+    };
+    let (_, _, id) = h.queue_one("agent", opts).await;
+    let (_, token) = h.join("agent-box").await;
+    let node = h.scripted(&token);
+    let start_at = async |version: &str| {
+        let post = async |body: Value| {
+            let request = node.client.post(format!("{}/poll", node.base));
+            let answer = request.bearer_auth(&token).json(&body).send().await;
+            let answer = answer.unwrap().error_for_status().unwrap();
+            answer.json::<Value>().await.unwrap()
+        };
+        let p = post(json!({"build":lina_core::VERSION,"room":1,"tools":["pinned-stand-in"],"claims":[],"facts":super::facts()})).await["prepare"].take();
+        assert_eq!(p["run"], json!(id.0));
+        post(json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"kit":p["kit"],"setup":p["setup"],"tool_version":version}}})).await["run"].take()
+    };
+    let first = start_at("pinned-stand-in 1.0.0").await;
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let printed = |version: &str| {
+        let token = "aB3d".repeat(9);
+        format!("pinned-stand-in {version} ghp_{token}\n-----BEGIN PRIVATE KEY-----\nQk9sQk9s")
+    };
+    let line = printed("0.9.0");
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET started_runtime=started_runtime || jsonb_build_object('tool_version',$2::text) WHERE run_id=$1";
+        assert_eq!(tx.execute(sql, &[&id.0, &line]).await?, 1);
+        Ok(())
+    })
+    .await;
+    let masked =
+        "pinned-stand-in 0.9.0 «redacted:ghp_…»\n[REDACTED PRIVATE KEY]\n[REDACTED PRIVATE KEY]";
+    for sent in [line.as_str(), masked] {
+        let resumed = start_at(sent).await;
+        assert_eq!(resumed["run"], json!(id.0), "{sent}");
+        assert_eq!(
+            ends_at_a_limit(&node, &resumed).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert!(start_at(&printed("0.8.0")).await.is_null());
+    let (state, cause, ..) = super::run_info(&h.store, id).await;
+    assert_eq!(state, "unverified");
+    assert!(
+        cause.contains("0.8.0") && cause.contains("0.9.0"),
+        "{cause}"
+    );
+    assert!(
+        !cause.contains("aB3d") && !cause.contains("Qk9s"),
+        "{cause}"
+    );
+}
+
+/// lina#2036: a run keeps the version of its first start, so a core whose pin moved since still resumes it, at that
+/// version only.
+#[tokio::test]
+async fn a_waiting_run_resumes_at_its_own_version_after_the_pin_moved() {
+    let h = Harness::with_args("pin_moved", &["--lease", "90"]).await;
+    let opts = TaskOpts {
+        tool: Some("pinned-stand-in"),
+        ..Default::default()
+    };
+    let (_, _, id) = h.queue_one("agent", opts).await;
+    let (_, token) = h.join("agent-box").await;
+    let node = h.scripted(&token);
+    let post = async |body: Value| {
+        node.client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let start_at = async |version: &str| {
+        let poll = json!({"build":lina_core::VERSION,"room":1,"tools":["pinned-stand-in"],"claims":[],"facts":super::facts()});
+        let p = post(poll).await["prepare"].take();
+        assert_eq!(p["run"], json!(id.0));
+        post(json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"kit":p["kit"],"setup":p["setup"],"tool_version":version}}})).await["run"].take()
+    };
+    let first = start_at("pinned-stand-in 1.0.0").await;
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    // As if the first start had recorded no version: the run resumes at the pin and is not queued again without end.
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET started_runtime=started_runtime - 'tool_version' WHERE run_id=$1";
+        assert_eq!(tx.execute(sql, &[&id.0]).await?, 1);
+        Ok(())
+    })
+    .await;
+    let unrecorded = start_at("pinned-stand-in 1.0.0").await;
+    assert_eq!(
+        unrecorded["run"],
+        json!(id.0),
+        "the run without a record resumes"
+    );
+    assert_eq!(
+        ends_at_a_limit(&node, &unrecorded).await,
+        StatusCode::NO_CONTENT
+    );
+    // As if the run had started before the pin moved to the version of this build.
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET started_runtime=started_runtime || jsonb_build_object('tool_version','pinned-stand-in 0.9.0') WHERE run_id=$1";
+        assert_eq!(tx.execute(sql, &[&id.0]).await?, 1);
+        Ok(())
+    })
+    .await;
+    let resumed = start_at("pinned-stand-in 0.9.0").await;
+    assert_eq!(resumed["run"], json!(id.0), "the run resumes");
+    assert_eq!(
+        ends_at_a_limit(&node, &resumed).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(start_at("pinned-stand-in 1.0.0").await.is_null());
+    let (state, cause, ..) = super::run_info(&h.store, id).await;
+    assert_eq!(
+        (state.as_str(), cause.as_str()),
+        (
+            "unverified",
+            "pinned-stand-in: installed pinned-stand-in 1.0.0, pinned pinned-stand-in 0.9.0"
+        )
+    );
 }
 
 #[tokio::test]

@@ -513,6 +513,8 @@ export function resolveOutputSinkArtifactMaxBytes(s: Settings | undefined): numb
 	return Math.max(0, Math.floor(megabytes * 1024 * 1024));
 }
 
+const NOT_SHOWN = "The result of this call is not shown: the core did not redact it.";
+
 /**
  * If the tool result text exceeds the spill threshold, save the full output
  * as a session artifact and replace the content with a head+tail (middle
@@ -560,7 +562,10 @@ async function spillLargeResultToArtifact(
 	}
 	const joined = textParts.length === 1 ? textParts[0] : textParts.join("\n");
 	// This join can reconstruct a multiline secret split across content blocks.
-	const fullText = context?.toolSecrets?.sanitizeText(joined) ?? joined;
+	const ownText = context?.toolSecrets?.sanitizeText(joined) ?? joined;
+	// A host that keeps the session's text masks it whole; a value that the cut below shortens would not be recognised.
+	const masked = await sessionManager.getArtifactManager().keep(ownText);
+	const fullText = masked ?? NOT_SHOWN;
 
 	// Save the full output as an artifact so the elided bytes stay recoverable.
 	// In a persistent session this hits `Bun.write`, which can throw (disk full,
@@ -573,7 +578,8 @@ async function spillLargeResultToArtifact(
 	let notKept = false;
 	// A failed stream capture only left a preview here. Saving that preview
 	// would invent a misleading full-output recovery link, not recover the log.
-	if (!existingMeta?.artifactError) {
+	if (masked === undefined) notKept = true;
+	else if (!existingMeta?.artifactError) {
 		try {
 			artifactId = await sessionManager.saveArtifact(fullText);
 			notKept = artifactId === undefined && !sessionManager.getArtifactManager().streams;
@@ -658,7 +664,7 @@ async function spillLargeResultToArtifact(
 
 	const newMeta: OutputMeta = {
 		...existingMeta,
-		truncation: truncationMeta,
+		truncation: masked === undefined ? existingMeta?.truncation : truncationMeta,
 		...(notKept && { artifactError: "not-kept" }),
 	};
 	const newDetails = { ...result.details, meta: newMeta };

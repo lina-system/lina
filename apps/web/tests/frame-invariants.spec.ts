@@ -179,6 +179,7 @@ test("a goal's detail beside its thread keeps 320 px", async ({ page }) => {
   for (const width of [900, 1024, 1043, 1121]) {
     await page.setViewportSize({ width, height: 900 });
     await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo");
+    await page.getByTestId("thread-menu").click();
     await page.getByTestId("thread-detail").click();
     const detail = page.getByTestId("detail-pane");
     await expect(detail).toBeVisible();

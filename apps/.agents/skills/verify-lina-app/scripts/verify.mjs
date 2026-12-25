@@ -1514,6 +1514,35 @@ const drivers = {
       check(await field.inputValue() === "" && new URL(page.url()).hash === "#/settings", "Escape did more than clear the search");
       return line.replace(/\s+/g, " ");
     });
+    await step("save a spending limit by keyboard, and keep the typed text over the limit in force when it is invalid, overtaken or refused", async () => {
+      const group = page.getByTestId("settings-spending"), field = (name) => group.getByRole("textbox", { name });
+      const writes = () => page.evaluate(() => window.__linaSettingsWrites.map(({ status }) => status).join());
+      await openApp(page, "#/settings/advanced");
+      const read = [];
+      for (const name of ["하루 지출 상한", "월 지출 상한", "지출 초과 허용 (%)"]) read.push(await field(name).inputValue());
+      check(read.join() === "120,600,50", "the limits in force read " + read.join());
+      const day = field("하루 지출 상한"), month = field("월 지출 상한");
+      await day.fill("1.0000001");
+      await day.press("Enter");
+      await group.getByRole("alert").getByText("0부터 9007199254.740991까지, 소수 6자리까지", { exact: true }).waitFor();
+      check(await writes() === "", "an invalid limit was sent");
+      await day.fill("200.5");
+      await day.press("Enter");
+      await group.getByText("적용 중").waitFor({ state: "detached" });
+      check(await day.inputValue() === "200.5" && await writes() === "200", "the day reads " + await day.inputValue() + " after the writes " + await writes());
+      await month.fill("90");
+      await page.evaluate(() => window.__linaSettingsElsewhere.write({ spending: { day: 300000000, month: 700000000, margin_percent: 10 } }));
+      await group.getByText("적용 중 700", { exact: true }).waitFor();
+      check(await month.inputValue() === "90" && await day.inputValue() === "300", "after a change from elsewhere the day reads " + await day.inputValue() + " and the month " + await month.inputValue());
+      await openApp(page, "#/settings/advanced", "&settings=refused");
+      await day.fill("200");
+      await group.getByRole("button", { name: "저장", exact: true }).click();
+      const refusal = group.getByRole("alert");
+      await refusal.waitFor();
+      await group.getByText("적용 중 120", { exact: true }).waitFor();
+      check(await day.inputValue() === "200", "a refused save left " + await day.inputValue());
+      return "120, 600, 50; 200.5 saved; 90 over 700; " + await refusal.innerText();
+    });
     await step("choose no thinking and maximum on the same runner", async () => {
       await openApp(page, "#/settings/runner/claude/effort");
       for (const name of ["없음", "최대"]) {
@@ -1570,6 +1599,30 @@ const drivers = {
       await frame.waitFor({ state: "detached" });
       await page.getByTestId("screen-nodes").waitFor();
       return "back on #/nodes";
+    });
+    await step("a node's page tells an allowed permission from a denied one and from one nobody checked", async () => {
+      await rows().filter({ hasText: "탐색 로그인 필요" }).getByRole("link").click();
+      const permissions = await text(page.getByTestId("node-permissions")), facts = await text(page.getByTestId("node-facts"));
+      check(/화면 기록\s*허용됨\s*화면 제어\s*거부됨\s*브라우저\s*확인 안 됨/.test(permissions), "the permissions read " + permissions);
+      check(facts.includes("기기 전체") && !facts.includes("마지막 값"), "the measured facts read " + facts);
+      await page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `permissions-${page.viewportSize().width}.png`) });
+      await page.getByTestId("back").click();
+      await page.getByTestId("detail-frame").waitFor({ state: "detached" });
+      return permissions;
+    });
+    await step("a disconnected node shows its last values with their time, and Back returns to the list", async () => {
+      await rows().filter({ hasText: "연결 끊김" }).getByRole("link").click();
+      const status = await text(page.getByTestId("node-status")), facts = await text(page.getByTestId("node-facts")), permissions = await text(page.getByTestId("node-permissions"));
+      check(status === "연결 끊김 · 글결 시간 초과 · 마지막 확인 3시간 전", "the status line reads " + status);
+      check(["마지막 값 3시간 전", "리눅스", "x86_64", "컨테이너 슬롯", "40 GB"].every((word) => facts.includes(word)), "the measured facts read " + facts);
+      check(permissions.split("확인 안 됨").length === 4 && permissions.includes("마지막 값 3시간 전") && permissions.includes("글결 시간 초과 · 탐색 정상"), "the permissions read " + permissions);
+      check(!(await text(page.getByTestId("device-page"))).includes("사용 가능"), "a disconnected node reads as usable");
+      await page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `offline-${page.viewportSize().width}.png`) });
+      await page.getByTestId("back").click();
+      await page.getByTestId("detail-frame").waitFor({ state: "detached" });
+      await page.getByTestId("screen-nodes").waitFor();
+      check(new URL(page.url()).hash === "#/nodes", "Back opened " + new URL(page.url()).hash);
+      return status + "; " + facts;
     });
     const tool = page.getByTestId("machine-tool").filter({ hasText: "글결" });
     const captureLogin = (state) => page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `login-${state}-${page.viewportSize().width}.png`) });
@@ -1719,19 +1772,21 @@ const drivers = {
       const thread = page.getByTestId("goal-thread");
       await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
       check((await list.isVisible()) === !phone, "the wrong number of panes remained open");
-      // The header: the title renames in place and gives way to its field; the progress button leads to the goal's detail.
-      const head = page.locator(".thread-head");
+      // The header: the title renames in place and gives way to its field; the ways out stand in its menu on desktop.
+      const head = page.locator(".thread-head"), openMenu = async () => { if (!phone) await head.getByRole("button", { name: "목표 메뉴" }).click(); };
       await head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" }).click();
       const name = page.getByRole("textbox", { name: "목표 이름" });
       check((await name.inputValue()) === "릴리스 노트 정리", "the name field does not hold the goal's title");
-      check((await page.getByTestId("goal-rename").getByRole("button").allInnerTexts()).join(" ") === "취소 저장", "the name field lacks 취소 and 저장");
+      check((await page.getByTestId("goal-rename").getByRole("button").evaluateAll((all) => all.map((each) => each.getAttribute("aria-label")))).join(" ") === "저장 취소", "the name field lacks 저장 and 취소");
       await name.press("Escape");
       await head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" }).waitFor();
+      await openMenu();
       await head.getByRole("link", { name: "진행 상황과 결과물" }).click();
       await page.getByTestId("screen-goal").waitFor();
       await page.goBack();
       await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
       await thread.locator("textarea").fill("Release draft");
+      await openMenu();
       await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
       check((await page.getByTestId("agent-talk").locator("textarea").inputValue()) === "", "a goal draft crossed into chat");
       return new URL(page.url()).hash;

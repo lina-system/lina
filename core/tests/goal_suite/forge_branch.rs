@@ -35,6 +35,86 @@ async fn a_stopped_implementation_reports_the_step_failure_and_the_review_route(
     assert!(attempts[1].brief.contains(&attempts[0].cause));
 }
 
+#[tokio::test]
+async fn the_cause_of_a_run_keeps_its_workers_last_line_and_playbook_entry_masked() {
+    let (db, s) = store("cause_masked").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let secret = format!("ghp_{}", "a1B2c3".repeat(6));
+    let line =
+        |words: &str| json!({"cause": "stopped", "exit_code": 1, "line": words, "result": null});
+    // The entry is cut at 160 characters, inside the invented token.
+    let entry = format!("Ran debloat: {}{secret}", "removed ".repeat(17));
+    let memo = format!("{MEMO}\nSteps\n- {entry}\n");
+    let playbook = json!({"cause": "stopped", "exit_code": 0, "line": "missing step or detail", "result": memo});
+    let code = TaskKind::Code {
+        repo: "example/chairs".into(),
+        base: None,
+    };
+    let cases = [
+        (
+            other(),
+            line("The page was not read"),
+            "stopped 1: The page was not read",
+        ),
+        (
+            other(),
+            line(&format!("Refused: {secret}")),
+            "stopped 1: Refused: ",
+        ),
+        (
+            code,
+            playbook,
+            "invalid playbook evidence (exit 0): missing step or detail: Ran debloat: removed",
+        ),
+    ];
+    let mut handed = Vec::new();
+    for (n, (kind, report, begins)) in cases.into_iter().enumerate() {
+        let title = format!("Totals {n}");
+        let (_, _, tasks) = open_goal(
+            &s,
+            "alpha",
+            &title,
+            "Check totals",
+            &[new_task(&title, kind)],
+        )
+        .await;
+        handed.push((tasks[0], report, begins));
+    }
+    let m = keyed(vec![]);
+    let core = Core::start(&db, &m);
+    let runner = Runner::new(&core, &token);
+    for (task, _, _) in &handed {
+        shared(&s, async |tx| {
+            let new = NewRun {
+                brief: "Check the totals",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            goals::run_queue(tx, *task, new).await
+        })
+        .await;
+    }
+    for _ in 0..handed.len() {
+        let given = runner.take().await;
+        let (_, report, begins) = handed
+            .iter()
+            .find(|(task, _, _)| *task == given.task)
+            .unwrap();
+        assert_eq!(
+            runner.end(&given, report.clone()).await,
+            StatusCode::NO_CONTENT
+        );
+        let cause = runs(&s, given.task).await.swap_remove(0).cause;
+        // The check of the run may already have added its own words after a colon.
+        assert!(cause.starts_with(begins), "{begins}: {cause}");
+        if !report.to_string().contains("a1B2") {
+            let added = &cause[begins.len()..];
+            assert!(added.is_empty() || added.starts_with(": "), "{cause}");
+        }
+        assert!(!cause.contains("a1B2"), "{cause}");
+    }
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)

@@ -82,7 +82,7 @@ Code and tables keep their own spacing.
   the thread scrolls under it (Glass, below).
 - A slim row runs across its top, ruled off from the field. When an agent works on a goal it holds the goal's name in the
   accent colour and, once the goal has a plan, a small ring and its verified tasks out of its planned ones (`13/42`).
-  Never the goal's sentence. In a goal's own thread the row says `보낼 곳` and the goal's name.
+  Never the goal's sentence. In a goal's own thread the row says `보낼 곳` and the goal's name as a tag.
 - Below it one row holds the tools, the text field and a 44 px send button, which keeps the accent fill. The tools stand
   at the left, 44 px each: the picture button, the quote of a saved source and, as an icon, `목표 지정`. The empty field
   says on one line whose it is: the agent in an agent's chat (`Pesk에게 메시지`), also while a goal is chosen above it,
@@ -230,15 +230,19 @@ opens its facts, its controls and its run history.
 
 ## Goal thread
 
-- A goal's thread uses the same column, spacing and composer. Its header holds the goal's title with the goal's state
-  beside it (under it on a phone), then two ways out: an icon to the goal's progress and results, and the agent's face
-  and name to that agent's ordinary chat (the face alone on a phone and in a window up to 1120 px wide). On a phone the
-  menu icon ends the header.
-- A press on the title turns the header into the goal's name field with `취소` and `저장`. Enter or `저장` saves, Escape
-  or `취소` cancels, and leaving the field saves a changed name. A refusal shows under the header.
-- After the latest answer stand flat rows, each opening its detail: how far the goal is (`진행 2/3` with its ring and what it
-  does now), what waits on the owner in it, and the goals it follows or that follow it. Its reports and files come after
-  them as cards.
+- A goal's thread uses the same column, spacing and composer. Its header holds the goal's title over one small line: the
+  agent's face, the goal's state and when it started (`진행 중 · 2일 전 시작`; no face there on a phone). On a wide window a pencil renames the goal, and the menu beside it leads to the
+  goal's progress and results and to its agent's ordinary chat; following either closes it. A phone keeps those two ways
+  as icons in the header.
+- The pencil or a press on the title turns the header into the goal's name field, beside the way back. A check saves and
+  a cross cancels (`저장`, `취소`), as Enter and Escape do, and leaving the field saves a changed name. A refusal shows
+  under the header.
+- After the latest answer stands one card of rows ruled apart, each opening its detail: how far the goal is (`진행 2/3`
+  with its ring, or its state while no count exists) and what it does now, what waits on the owner in it, the follow-ups
+  on it, its steps and its to-dos, and the goals linked to it. Its reports and files come after the card.
+- An approval's row has a lock and reads `승인 필요`; a question's reads `답을 기다리는 질문`. A to-do the core
+  takes no answer to, such as a wait for a connection, reads only `할 일`. In dark the ring takes the ink of
+  the marks beside it, because the agents' colours are too faint on the dark tint.
 
 ## Rendering
 

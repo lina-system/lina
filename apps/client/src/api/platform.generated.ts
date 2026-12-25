@@ -486,6 +486,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/push/messages/{wake}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getPushMessage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/push/subscriptions": {
         parameters: {
             query?: never;
@@ -959,7 +975,6 @@ export interface components {
             item: string;
         };
         CloseMessage: {
-            badge?: number;
             tag: string;
             /** @enum {string} */
             type: "close";
@@ -1108,6 +1123,7 @@ export interface components {
             what: string;
             /** Format: date-time */
             when: string;
+            /** @description Who sent it. For later replies to be linked to the to-do (lina#1595), the key, name or mail address alone of the account stored as its sender, in any letter case. A name matches only while the account still carries it, so prefer the key. A mail header such as `Name <address>` is accepted but matches no account. */
             who: string;
         };
         IntakeRequest: {
@@ -1135,6 +1151,7 @@ export interface components {
                 /** @enum {string} */
                 owner?: "off" | "observe" | "auto";
             };
+            daily_preparations?: number;
             kit_rules?: {
                 keyword?: string;
                 kind?: string;
@@ -1372,6 +1389,20 @@ export interface components {
             expires_in: number;
             name: string;
         };
+        /** @description Latest authenticated capacity report. RecordNode.live is absent for legacy nodes and until the first report after restart. */
+        NodeLive: {
+            avail_cpus: number;
+            avail_memory_mib: number;
+            build_runs: number;
+            cap?: number;
+            /** @description Space for new work. Absent when the node could not measure it. */
+            disk_mib?: number;
+            free_gpus: number[];
+            idle_memory_mib?: number;
+            /** @enum {string} */
+            pressure: "ok" | "backpressure" | "drain";
+            unrealized_memory_mib: number;
+        };
         NodeProbe: {
             elapsed_ms: number;
             proven_at: number | null;
@@ -1390,6 +1421,8 @@ export interface components {
         NodesView: {
             at: number;
             nodes: components["schemas"]["RecordNode"][];
+            /** @description Seconds without contact after which the core counts a node as silent. The app calls it disconnected by the same number. */
+            silentAfter: number;
             /** @enum {integer} */
             version: 1;
         };
@@ -1484,7 +1517,7 @@ export interface components {
         };
         OutgoingRow: {
             agent: string;
-            attention?: components["schemas"]["OutgoingAttention"];
+            attention?: (components["schemas"]["OutgoingAttention"] | null) | null;
             body: string;
             /** @enum {string} */
             class: "now" | "later" | "listed";
@@ -1535,7 +1568,7 @@ export interface components {
             /** @enum {integer} */
             version: 1;
         };
-        PushMessage: components["schemas"]["ShowMessage"] | components["schemas"]["CloseMessage"];
+        PushMessage: components["schemas"]["WakeMessage"] | components["schemas"]["CloseMessage"];
         QuotaAccount: {
             active: boolean;
             /** @description A hash that names the account. When two cards in one answer have the same id, the core cannot tell them apart: it keeps no samples of them and their rates are null. Two accounts the gateway shows as one card share one id and one history. */
@@ -1607,6 +1640,11 @@ export interface components {
             warn: boolean;
         };
         RecordNode: {
+            /**
+             * @description How the node separates runs. Null from a node too old to say it.
+             * @enum {string|null}
+             */
+            allocation?: "container_slots" | "account_slots" | "whole_device" | null;
             arch: string | null;
             cap: number;
             cpus: number | null;
@@ -1618,21 +1656,20 @@ export interface components {
                 /** @enum {string} */
                 vendor?: "nvidia" | "amd" | "apple";
             }[];
+            /** @description What the node measured of each permission. Null means not checked, never allowed. browser is a browser that LINA workers can use on the node; no node measures it yet. */
+            grants?: {
+                accessibility: boolean | null;
+                browser: boolean | null;
+                screenRecording: boolean | null;
+            };
             joined: boolean;
             keeper: string;
-            /** @description Latest authenticated capacity report. Absent for legacy nodes and until the first report after restart. */
-            live?: {
-                avail_cpus: number;
-                avail_memory_mib: number;
-                build_runs: number;
-                cap?: number;
-                disk_mib?: number;
-                free_gpus: number[];
-                idle_memory_mib?: number;
-                /** @enum {string} */
-                pressure: "ok" | "backpressure" | "drain";
-                unrealized_memory_mib: number;
+            /** @description The newest report the core knows, with its time in Unix seconds. It survives a core restart, then up to five minutes old, and is absent until the current registration reports. live is absent for a node that reports no capacity. */
+            lastReport?: {
+                at: number;
+                live?: components["schemas"]["NodeLive"];
             };
+            live?: components["schemas"]["NodeLive"];
             memory: number | null;
             name: string;
             /** @enum {string|null} */
@@ -1887,6 +1924,7 @@ export interface components {
             notifications?: {
                 enabled?: boolean;
             };
+            spending?: components["schemas"]["SpendingLimits"];
             todos?: {
                 ceiling?: number;
                 times?: string[];
@@ -1944,6 +1982,8 @@ export interface components {
             }[];
             revision: components["schemas"]["Revision"];
             settings: components["schemas"]["Settings"];
+            /** @description The limits in force, whether saved in settings or the defaults. The core always sends them. */
+            spending?: components["schemas"]["SpendingLimits"];
             version: number;
             warnings: components["schemas"]["PathError"][];
             watch_agent?: string;
@@ -1973,6 +2013,12 @@ export interface components {
             message: string;
             /** @enum {string} */
             source: "work" | "worker" | "devices" | "metrics" | "quota" | "hermes" | "magpie";
+        };
+        /** @description Limits on paid work across all goals. day and month are in millionths of the spending currency. A goal pauses when its actual cost passes its estimates by more than margin_percent. Null in a patch returns to the defaults. */
+        SpendingLimits: {
+            day: number;
+            margin_percent: number;
+            month: number;
         };
         StatusCheck: {
             at: number;
@@ -2046,6 +2092,17 @@ export interface components {
         ValidationError: {
             detail: string;
             errors: components["schemas"]["PathError"][];
+        };
+        WakeMessage: {
+            /** @enum {string} */
+            kind: "ask";
+            tag: string;
+            /** @enum {string} */
+            type: "show";
+            /** @enum {integer} */
+            v: 1;
+            /** @enum {integer} */
+            wake: 2;
         };
         WorldUsageRow: {
             agent: string;
@@ -3033,6 +3090,54 @@ export interface operations {
                 content?: never;
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreError"];
+                };
+            };
+        };
+    };
+    getPushMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The `tag` of the WakeMessage the device received. */
+                wake: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the push says now. Never cached. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShowMessage"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreError"];
+                };
+            };
+            /** @description The item no longer waits, or the push went to a device of another pairing. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreError"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
