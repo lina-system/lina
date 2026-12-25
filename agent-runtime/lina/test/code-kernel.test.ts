@@ -564,6 +564,12 @@ test.each([
 	expect(printed!.text).toStartWith("12\n13\n34\n35\n");
 }, 90_000);
 
+test("a program's word without a newline stays whole before what the cell prints next", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [printed] = await turn(engine, cell("python", "import subprocess, time\nsubprocess.run(['printf', 'total'])\ntime.sleep(0.3)\nprint(': 5')"));
+	expect(printed!.text).toStartWith("total: 5\n");
+}, 90_000);
+
 test("a cell that leaves a control sequence unfinished ends, and keeps its kernel", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel });
 	const [unfinished, kept] = await turn(

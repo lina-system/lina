@@ -141,6 +141,8 @@ class KernelProcess {
 	/** Cells whose `done` came and whose mark did not, or the other way round. */
 	readonly #half = new Map<string, boolean | undefined>();
 	#held = "";
+	/** Whether {@link #held} begins a line. */
+	#lineStart = true;
 	/** End of the process's output, masked. */
 	#tail = "";
 	readonly #mask: StreamMask | undefined;
@@ -265,12 +267,13 @@ class KernelProcess {
 			const mark = this.#held.indexOf(this.#mark);
 			const end = mark < 0 ? -1 : this.#held.indexOf("\n", mark);
 			// Held back: a mark, or the start of one, whose rest is in a later chunk.
-			const whole = mark < 0 ? this.#held.length - overlap(this.#held, this.#mark) : mark;
+			const whole = mark < 0 ? this.#markStart() : mark;
 			// The newline before a mark is the mark's. One that ended an earlier chunk is out already: a program's last line
 			// must not wait, or what the cell prints next would join it.
 			const text = this.#held.slice(0, mark > 0 && this.#held[mark - 1] === "\n" ? mark - 1 : whole);
 			this.#told(this.#mask?.push(text) ?? text);
 			if (end < 0) {
+				if (whole > 0) this.#lineStart = this.#held[whole - 1] === "\n";
 				this.#held = this.#held.slice(whole);
 				return;
 			}
@@ -278,7 +281,15 @@ class KernelProcess {
 			this.#told(this.#mask?.pause() ?? "");
 			this.#part(this.#held.slice(mark + this.#mark.length, end), undefined);
 			this.#held = this.#held.slice(end + 1);
+			this.#lineStart = true;
 		}
+	}
+
+	/** Where the start of a mark at the end of the held text begins, or its length. A mark stands on a line of its own. */
+	#markStart(): number {
+		const start = this.#held.length - overlap(this.#held, this.#mark);
+		const atLineStart = start > 0 ? this.#held[start - 1] === "\n" : this.#lineStart;
+		return atLineStart ? start : this.#held.length;
 	}
 
 	#told(text: string): void {
