@@ -63,13 +63,50 @@ function* outputLines(output: Output) {
 }
 const messagesOf = (output: Output): Iterable<Part> => ({ [Symbol.iterator]: () => readMessages(outputLines(output)) });
 type FileResult = { status: number | null; stdout: string; output: Output; error: Error | undefined };
+const tlcTimeoutMs = () => {
+  const raw = Number(process.env.STATECHART_TLC_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : undefined;
+};
+const partialOutput = (files: string[]) => {
+  const chunks: string[] = [];
+  for (const file of files) {
+    try {
+      const text = fs.readFileSync(file, "utf8");
+      if (text) chunks.push(text);
+    } catch {}
+  }
+  const raw = chunks.join("");
+  const rendered = [...plainText(readMessages(splitLines(raw)))].join("").trim();
+  const text = rendered || raw.trim();
+  return text.split("\n").slice(-40).join("\n");
+};
 const runToFiles = (file: string, args: string[], { out, ...options }: { out: string; cwd: string; env: NodeJS.ProcessEnv }) =>
   new Promise<FileResult>((resolve) => {
     const files = [`${out}.stdout`, `${out}.stderr`], fds = files.map((f) => fs.openSync(f, "w"));
     let child: ChildProcess;
     try { child = spawn(file, args, { ...options, stdio: ["ignore", ...fds], windowsHide: true }); } finally { for (const fd of fds) fs.closeSync(fd); }
-    let error: Error | undefined; const settle = (code: number | null) => resolve({ status: error ? null : code, stdout: files[0], output: joined(files), error });
-    child.on("error", (e) => { error = e; if (child.pid === undefined) settle(null); });
+    const limit = tlcTimeoutMs();
+    let error: Error | undefined, settled = false, timer: NodeJS.Timeout | undefined, killTimer: NodeJS.Timeout | undefined;
+    const settle = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve({ status: error ? null : code, stdout: files[0], output: joined(files), error });
+    };
+    if (limit !== undefined) {
+      timer = setTimeout(() => {
+        const shown = partialOutput(files);
+        const timeout = new Error(`timed out after ${limit} ms${shown ? `\nTLC output so far:\n${shown}` : ""}`);
+        timeout.name = "TlcTimeoutError";
+        error = timeout;
+        child.kill("SIGKILL");
+        killTimer = setTimeout(() => settle(null), 1_000);
+        killTimer.unref?.();
+      }, limit);
+      timer.unref?.();
+    }
+    child.on("error", (e) => { error ??= e; if (child.pid === undefined) settle(null); });
     child.on("close", (code) => { if (child.pid !== undefined) settle(code); });
   });
 async function findTlc(cwd: string) {
@@ -121,6 +158,7 @@ export async function check(specFile: string, configFile: string): Promise<Check
     const rules = stateRules(spec), all = [...rules, ...spec.properties.map((name) => ({ kind: "property" as const, name }))];
     const verdicts = new Map<string, Verdict>(), decide = (rule: Rule, outcome: Outcome, r?: FileResult) => verdicts.set(ruleKey(rule), { rule, outcome, messages: r && messagesOf(r.output) });
     fs.writeFileSync(path.join(dir, "ChartBound.tla"), boundRun(spec.module));
+    const failed = (r: FileResult) => new Error(`TLC could not check ${specFile} (exit ${r.status}):\n${stopOf(r).message}`);
     const groups = [all], states = { distinct: 0, initial: 0, complete: false, cut: false }; let first: FileResult | undefined, stop: Stop | undefined;
     for (let k = 1; groups.length;) {
       const group = groups[0].filter((rule) => !verdicts.has(ruleKey(rule))); if (first && !group.length) { groups.shift(); continue; }
@@ -128,6 +166,7 @@ export async function check(specFile: string, configFile: string): Promise<Check
       if (invariants.length) extra.push(`INVARIANT ${invariants.join(" ")}`); if (properties.length) extra.push(`PROPERTY ${properties.join(" ")}`);
       const bounded = first !== undefined && !states.complete; if (bounded) extra.push("CONSTRAINT ChartBound");
       const r = await runJava(name, "tlc2.TLC", ["-tool", ...PINNED_FLAGS, ...(names(group, "deadlock").length ? [] : ["-deadlock"]), ...config(name, spec.written, extra), bounded ? "ChartBound" : spec.module]);
+      if (r.error?.name === "TlcTimeoutError") throw failed(r);
       first ??= r; const { broke, distinct, initial } = readVerdict(messagesOf(r.output));
       states.distinct = Math.max(states.distinct, distinct); states.initial = Math.max(states.initial, initial);
       const rule = broke && brokenRule(group, broke), cut = bounded && distinct >= RERUN_STATES;
@@ -142,7 +181,7 @@ export async function check(specFile: string, configFile: string): Promise<Check
       } else throw new Error(`TLC exited ${r.status} on ${specFile}, but its output names no rule that broke:\n${tail(r)}`);
     }
     for (const rule of all) if (!verdicts.has(ruleKey(rule))) decide(rule, "not checked");
-    const exit = exitClass(first!.status), failed = (r: FileResult) => new Error(`TLC could not check ${specFile} (exit ${r.status}):\n${stopOf(r).message}`);
+    const exit = exitClass(first!.status);
     if (exit === 2) throw failed(first!);
     const initialOnly = initialOnlyProperties(sany, spec);
     const propertiesWith = (bugOf: (trace: Trace) => Lasso | undefined): Property[] => all.filter((r) => r.kind === "property").map((rule) => {
@@ -152,6 +191,7 @@ export async function check(specFile: string, configFile: string): Promise<Check
     if (states.distinct <= CHART_STATES) {
       const tag = `chart-${randomBytes(16).toString("hex")}`; fs.writeFileSync(path.join(dir, "ChartRun.tla"), chartRun(spec, tag));
       const drawn = await runJava("ChartRun", "tlc2.TLC", ["-tool", ...PINNED_FLAGS, "-deadlock", ...config("ChartRun", spec.written, ["INVARIANT ChartMark", "CONSTRAINT ChartBudget"]), "-dump", "dot,actionlabels", path.join(dir, "graph"), "ChartRun"]);
+      if (drawn.error?.name === "TlcTimeoutError") throw failed(drawn);
       const file = path.join(dir, "graph.dot"); if (!fs.existsSync(file)) throw failed(drawn);
       if (readVerdict(messagesOf(drawn.output)).distinct <= CHART_STATES) {
         const graph = parseDot(fileLines(file)), find = finder(graph, spec.variables), drawing = drawn.status === 0 ? undefined : { status: drawn.status }, broken = new Set<string>();

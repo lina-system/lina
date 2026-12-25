@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { agrees, skip } from "./tlc.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 const late = [
   "---- MODULE Late ----",
@@ -24,9 +31,9 @@ const lateCfg = (mode: string, rules: string) =>
 test(
   "a rule that breaks before another rule fails to evaluate breaks in either order",
   { skip },
-  () => {
-    const first = agrees("Late", { Late: late }, lateCfg("none", "Below InDomain"));
-    const last = agrees("Late", { Late: late }, lateCfg("none", "InDomain Below"));
+  (t) => {
+    const first = agrees("Late", { Late: late }, lateCfg("none", "Below InDomain"), t.name);
+    const last = agrees("Late", { Late: late }, lateCfg("none", "InDomain Below"), t.name);
     assert.equal(first.status, 1);
     assert.deepEqual(first.breaks, new Map([["Below", 2]]));
     assert.deepEqual(first.holds, []);
@@ -35,9 +42,9 @@ test(
   },
 );
 
-test("a rule that breaks before a step fails to evaluate breaks", { skip }, () => {
+test("a rule that breaks before a step fails to evaluate breaks", { skip }, (t) => {
   for (const mode of ["div", "assert"]) {
-    const v = agrees("Late", { Late: late }, lateCfg(mode, "Small"));
+    const v = agrees("Late", { Late: late }, lateCfg(mode, "Small"), t.name);
     assert.equal(v.status, 1);
     assert.deepEqual(v.breaks, new Map([["Small", 1]]));
     assert.deepEqual(v.unchecked, ["NoDeadlock"]);
@@ -57,29 +64,31 @@ const warnPath = (next: string) => [
   "====",
 ];
 
-test("a rule that breaks before it fails to evaluate breaks", { skip }, () => {
+test("a rule that breaks before it fails to evaluate breaks", { skip }, (t) => {
   const v = agrees(
     "WarnPath",
     { WarnPath: warnPath("One \\/ Two") },
     "INIT Init\nNEXT Next\nINVARIANT Zero\n",
+    t.name,
   );
   assert.equal(v.status, 1);
   assert.equal(v.breaks.get("Zero"), 1);
 });
 
-test("a rule that fails to evaluate before TLC reaches a break exits 2", { skip }, () => {
+test("a rule that fails to evaluate before TLC reaches a break exits 2", { skip }, (t) => {
   for (const deadlock of ["", "CHECK_DEADLOCK FALSE\n"]) {
     const v = agrees(
       "WarnPath",
       { WarnPath: warnPath("Two \\/ One") },
       `INIT Init\nNEXT Next\nINVARIANT Zero\n${deadlock}`,
+      t.name,
     );
     assert.equal(v.status, 2);
     assert.deepEqual(v.holds, []);
   }
 });
 
-test("a rule that no verdict run checks stays not checked under a SYMMETRY", { skip }, () => {
+test("a rule that no verdict run checks stays not checked under a SYMMETRY", { skip }, (t) => {
   const v = agrees(
     "Hide",
     {
@@ -98,6 +107,7 @@ test("a rule that no verdict run checks stays not checked under a SYMMETRY", { s
       ],
     },
     "CONSTANTS a = a b = b S = {a, b}\nSYMMETRY Perms\nINIT Init\nNEXT Next\nINVARIANTS Early Boom Bad\n",
+    t.name,
   );
   assert.equal(v.status, 1);
   assert.deepEqual(v.breaks, new Map([["Early", 1]]));
@@ -105,7 +115,7 @@ test("a rule that no verdict run checks stays not checked under a SYMMETRY", { s
   assert.deepEqual(v.unchecked, ["Bad", "Boom", "NoDeadlock"]);
 });
 
-test("a deadlock breaks whatever shape the SPECIFICATION has", { skip }, () => {
+test("a deadlock breaks whatever shape the SPECIFICATION has", { skip }, (t) => {
   const live = agrees(
     "Live",
     {
@@ -122,6 +132,7 @@ test("a deadlock breaks whatever shape the SPECIFICATION has", { skip }, () => {
       ],
     },
     "SPECIFICATION LiveSpec\nINVARIANT TypeOK\n",
+    t.name,
   );
   assert.deepEqual(live.breaks, new Map([["NoDeadlock", 2]]));
   assert.deepEqual(live.holds, ["TypeOK"]);
@@ -143,13 +154,14 @@ test("a deadlock breaks whatever shape the SPECIFICATION has", { skip }, () => {
         ],
       },
       "SPECIFICATION Spec\n",
+      t.name,
     );
     assert.equal(v.status, 1);
     assert.ok(v.breaks.has("NoDeadlock"));
   }
 });
 
-test("a SPECIFICATION from an INSTANCE checks deadlock and finds none", { skip }, () => {
+test("a SPECIFICATION from an INSTANCE checks deadlock and finds none", { skip }, (t) => {
   const v = agrees(
     "Outer",
     {
@@ -169,12 +181,13 @@ test("a SPECIFICATION from an INSTANCE checks deadlock and finds none", { skip }
       ],
     },
     "SPECIFICATION Spec\n",
+    t.name,
   );
   assert.equal(v.status, 0);
   assert.deepEqual(v.holds, ["NoDeadlock"]);
 });
 
-test("a state at a CONSTRAINT bound is no deadlock", { skip }, () => {
+test("a state at a CONSTRAINT bound is no deadlock", { skip }, (t) => {
   const v = agrees(
     "Bound",
     {
@@ -189,6 +202,7 @@ test("a state at a CONSTRAINT bound is no deadlock", { skip }, () => {
       ],
     },
     "INIT Init\nNEXT Next\nCONSTRAINT Small\n",
+    t.name,
   );
   assert.equal(v.status, 0);
   assert.deepEqual(v.holds, ["NoDeadlock"]);
@@ -198,7 +212,7 @@ test("a state at a CONSTRAINT bound is no deadlock", { skip }, () => {
 test(
   "a model with no initial state passes as it does in TLC, and the report says why",
   { skip },
-  () => {
+  (t) => {
     const v = agrees(
       "NoInit",
       {
@@ -213,6 +227,7 @@ test(
         ],
       },
       "INIT Init\nNEXT Next\nINVARIANT Small\n",
+      t.name,
     );
     assert.equal(v.status, 0);
     assert.deepEqual(v.holds, ["NoDeadlock", "Small"]);
@@ -226,7 +241,7 @@ test(
 test(
   "a run after a break stops at the state bound and leaves its rules not checked",
   { skip },
-  () => {
+  (t) => {
     const v = agrees(
       "Cycle",
       {
@@ -242,6 +257,7 @@ test(
         ],
       },
       "SPECIFICATION Spec\nINVARIANT Early\nPROPERTY Back\n",
+      t.name,
     );
     assert.equal(v.status, 1);
     assert.deepEqual(v.breaks, new Map([["Early", 3]]));
@@ -253,3 +269,68 @@ test(
     );
   },
 );
+
+const runAgreesWithFakeJava = (fakeJavaSource: string, testName: string, module = "Login") => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-hang-"));
+  try {
+    const fakeJava = path.join(dir, "fake-java.mjs");
+    fs.writeFileSync(fakeJava, `#!/usr/bin/env node\n${fakeJavaSource}\n`);
+    fs.chmodSync(fakeJava, 0o755);
+    const corpusDir = path.join(here, "corpus", "Login");
+    const files = { Login: fs.readFileSync(path.join(corpusDir, "Login.tla"), "utf8").trimEnd().split("\n") };
+    const cfg = fs.readFileSync(path.join(corpusDir, "Login.cfg"), "utf8");
+    const tlcUrl = pathToFileURL(path.join(here, "tlc.ts")).href;
+    const driver = `import { agrees } from ${JSON.stringify(tlcUrl)};
+agrees(${JSON.stringify(module)}, ${JSON.stringify(files)}, ${JSON.stringify(cfg)}, ${JSON.stringify(testName)});`;
+    return spawnSync(process.execPath, ["--input-type=module", "-e", driver], {
+      encoding: "utf8",
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        JAVA: fakeJava,
+        TLA2TOOLS: path.join(dir, "fake.jar"),
+        STATECHART_TEST_TLC_TIMEOUT_MS: "400",
+        STATECHART_REPLAY: corpusDir,
+      },
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test("a hung TLC run inside statechart fails with the test name and TLC output so far", (t) => {
+  const r = runAgreesWithFakeJava(
+    `process.stdout.write("TLC progress: 42 states found\\n");
+process.stderr.write("hung-step-stderr\\n");
+setInterval(() => {}, 10_000);`,
+    t.name,
+  );
+  assert.notEqual(r.status, 0);
+  const combined = `${r.stdout}${r.stderr}`;
+  assert.match(combined, new RegExp(t.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(combined, /timed out after 400 ms/);
+  assert.match(combined, /TLC progress: 42 states found/);
+  assert.match(combined, /hung-step-stderr/);
+});
+
+test("a hung plain TLC comparison run fails with the test name and TLC output so far", (t) => {
+  const replayJava = path.join(here, "java.ts");
+  const r = runAgreesWithFakeJava(
+    `import { spawnSync } from "node:child_process";
+const args = process.argv.slice(2);
+if (args.includes("tla2sany.xml.XMLExporter") || args.includes("-tool")) {
+  const out = spawnSync(process.execPath, [${JSON.stringify(replayJava)}, ...args], { stdio: "inherit" });
+  process.exit(out.status ?? 1);
+}
+process.stdout.write("Plain TLC progress: 7 states found\\n");
+process.stderr.write("hung-plain-stderr\\n");
+setInterval(() => {}, 10_000);`,
+    t.name,
+  );
+  assert.notEqual(r.status, 0);
+  const combined = `${r.stdout}${r.stderr}`;
+  assert.match(combined, new RegExp(t.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(combined, /plain TLC run \(Login\) timed out after 400 ms/);
+  assert.match(combined, /Plain TLC progress: 7 states found/);
+  assert.match(combined, /hung-plain-stderr/);
+});

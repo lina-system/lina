@@ -72,7 +72,10 @@ try {
     const worker = spawn(process.execPath, [...runtime, path.join(import.meta.dirname, "worker.ts"), ...workerArgs], { detached: true, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
     janitor = spawn(process.execPath, [...runtime, path.join(import.meta.dirname, "janitor.ts"), String(worker.pid), stage, tmp], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
     const toJanitor = janitor.stdin; toJanitor?.on("error", () => {});
-    const exited = new Promise<number>((resolve) => worker.on("exit", (code) => { toJanitor?.write("exited\n"); resolve(code ?? 2); }));
+    const exited = new Promise<number>((resolve) => {
+      worker.on("error", (error) => { console.error(messageOf(error)); toJanitor?.write("exited\n"); resolve(2); });
+      worker.on("exit", (code) => { toJanitor?.write("exited\n"); resolve(code ?? 2); });
+    });
     await Promise.race([stopped, exited]);
     if (worker.pid !== undefined && ((worker.exitCode === null && worker.signalCode === null) || process.platform !== "win32")) await killGroup(worker.pid);
     const verdict = await exited;

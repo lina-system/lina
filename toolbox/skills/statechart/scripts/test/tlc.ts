@@ -30,7 +30,15 @@ function properties(cfg: string) {
   return names;
 }
 
-function tlc(dir: string, module: string, cfg: string) {
+const DEFAULT_TLC_TIMEOUT_MS = 120_000;
+const tlcTimeoutMs = () => {
+  const raw = Number(process.env.STATECHART_TEST_TLC_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TLC_TIMEOUT_MS;
+};
+const timeoutError = (testName: string, phase: string, limitMs: number, output: string) =>
+  `${testName}: ${phase} timed out after ${limitMs} ms.${output.trim() ? `\nTLC output so far:\n${output.trim()}` : ""}`;
+
+function tlc(dir: string, module: string, cfg: string, testName: string, timeoutMs: number) {
   const run = `alone-${fs.readdirSync(dir).length}`;
   const file = path.join(dir, `${run}.cfg`);
   fs.writeFileSync(file, cfg);
@@ -50,9 +58,11 @@ function tlc(dir: string, module: string, cfg: string) {
       path.join(dir, `${run}-meta`),
       module,
     ],
-    { cwd: dir, encoding: "utf8" },
+    { cwd: dir, encoding: "utf8", timeout: timeoutMs },
   );
-  const out = r.stdout + r.stderr;
+  const out = (r.stdout ?? "") + (r.stderr ?? "");
+  if (r.error && "code" in r.error && r.error.code === "ETIMEDOUT")
+    assert.fail(timeoutError(testName, `plain TLC run (${module})`, timeoutMs, out));
   const temporal = properties(cfg);
   const broke =
     out.match(/^Error: (?:Invariant|Action property|Property) (\S+) is violated/m)?.[1] ??
@@ -87,7 +97,13 @@ export type Verdict = {
   report: string;
 };
 
-export function agrees(module: string, files: { [name: string]: string[] }, cfg: string): Verdict {
+export function agrees(
+  module: string,
+  files: { [name: string]: string[] },
+  cfg: string,
+  testName = module,
+): Verdict {
+  const timeoutMs = tlcTimeoutMs();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-plain-"));
   try {
     for (const [name, lines] of Object.entries(files))
@@ -97,9 +113,19 @@ export function agrees(module: string, files: { [name: string]: string[] }, cfg:
     const cli = spawnSync(
       process.execPath,
       [path.join(here, "../statechart.ts"), path.join(dir, `${module}.tla`), "--out", out],
-      { encoding: "utf8" },
+      {
+        encoding: "utf8",
+        timeout: timeoutMs * 4,
+        env: { ...process.env, STATECHART_TLC_TIMEOUT_MS: String(timeoutMs) },
+      },
     );
-    const plain = tlc(dir, module, cfg);
+    const cliOut = `${cli.stdout ?? ""}${cli.stderr ?? ""}`;
+    if (
+      (cli.error && "code" in cli.error && cli.error.code === "ETIMEDOUT") ||
+      /timed out after \d+ ms/.test(cliOut)
+    )
+      assert.fail(timeoutError(testName, `statechart (${module})`, timeoutMs, cliOut));
+    const plain = tlc(dir, module, cfg, testName, timeoutMs);
     const report = fs.existsSync(out) ? fs.readFileSync(path.join(out, "report.md"), "utf8") : "";
     const shown = `${cli.stderr}${report}`;
     assert.equal(
@@ -143,11 +169,11 @@ export function agrees(module: string, files: { [name: string]: string[] }, cfg:
     const chart = fs.existsSync(chartFile) ? fs.readFileSync(chartFile, "utf8") : "";
     if (plain.broke) assert.equal(breaks.get(plain.broke), plain.steps, shown);
     for (const rule of holds) {
-      const r = tlc(dir, module, alone(cfg, rule));
+      const r = tlc(dir, module, alone(cfg, rule), testName, timeoutMs);
       assert.equal(r.status, 0, `${rule} holds in the report, but TLC says:\n${r.out}`);
     }
     for (const [rule, steps] of breaks) {
-      const r = tlc(dir, module, alone(cfg, rule));
+      const r = tlc(dir, module, alone(cfg, rule), testName, timeoutMs);
       assert.equal(r.broke, rule, `${rule} breaks in the report, but TLC says:\n${r.out}`);
       if (!bounded.has(rule)) assert.equal(steps, r.steps, rule);
     }
