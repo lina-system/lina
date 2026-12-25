@@ -585,6 +585,57 @@ test("Back keeps the message being read when the full history puts older ones ab
   await expect.poll(async () => Math.abs((await offset()) - read)).toBeLessThanOrEqual(1);
 });
 
+test("a reply that arrives while a scroll down is not told yet leaves the window where the owner moved it", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000), messages: AgentTalkHistory["messages"] = longTalk("ag-1", now).messages.map((message, i) => ({ ...message, id: `m${i}` }));
+  // Holds the browser's scroll events back from the app, as when a reply is drawn before the event of the same frame.
+  await page.addInitScript(() => window.addEventListener("scroll", (event) => { if ((window as unknown as { holdScroll?: boolean }).holdScroll) event.stopImmediatePropagation(); }, true));
+  const { change } = await servePlannedGoal(page, messages);
+  await page.goto("/app/#/threads/ag-1/G1");
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), top = () => scroller.evaluate((el) => el.scrollTop);
+  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await expect.poll(top).toBeGreaterThan(2000);
+  await scroller.evaluate((el) => { el.scrollTop = Math.round(el.scrollHeight / 2); });
+  await expect(page.getByTestId("talk-jump")).toBeVisible();
+  await settled();
+  const read = await top();
+  await scroller.evaluate((el) => { (window as unknown as { holdScroll?: boolean }).holdScroll = true; el.scrollTop += 300; });
+  messages.push({ role: "assistant", content: "마지막 확인도 끝났어요.", id: "later", timestamp: now });
+  await change(() => {}, { source: "talk", kind: "message", id: "ag-1", at: now });
+  await expect(page.locator('[data-thread-key="later"]')).toHaveCount(1);
+  await settled();
+  expect(Math.abs((await top()) - read - 300)).toBeLessThanOrEqual(1);
+});
+
+test("going to the latest while this device's copy is shown lets the thread follow its end again later", async ({ page }) => {
+  await servePlannedGoal(page, longTalk("ag-1", Math.floor(Date.now() / 1000)).messages.map((message, i) => ({ ...message, id: `m${i}` })));
+  await page.goto("/app/#/threads/ag-1/G1");
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), jump = page.getByTestId("talk-jump"), copy = page.getByTestId("talk-copy");
+  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
+  await scroller.evaluate((el) => { el.scrollTop = Math.round(el.scrollHeight / 2); });
+  await expect(jump).toBeVisible();
+  await settled();
+  await page.getByTestId("thread-linked").first().dispatchEvent("click");
+  await expect(page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]')).toBeVisible();
+  let give = () => {};
+  const held = new Promise<void>((resolve) => (give = resolve));
+  await page.route((url) => url.pathname === talkPath("G1"), async (route) => { await held; await route.fallback(); });
+  await page.goBack();
+  await expect(copy).toBeVisible();
+  await jump.click();
+  await expect(jump).toHaveCount(0);
+  give();
+  await expect(copy).toHaveCount(0);
+  await settled();
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 100; });
+  await expect(jump).toBeVisible();
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ ...size, height: size.height + 200 });
+  await expect(jump).toHaveCount(0);
+});
+
 test("the item endpoint receives the same id after lost transport and a fresh id for the next instruction", async ({ page }) => {
   const posts: { path: string; body: TalkRequest }[] = [], messages: AgentTalkHistory["messages"] = [];
   await serveCore(page, {

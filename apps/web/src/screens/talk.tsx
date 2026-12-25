@@ -406,7 +406,6 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
       // controls have their size once the next frame is drawn.
       topMessage.current = { element: row, gap: reading.gap };
       restoring.current = true;
-      if (!partial) settlePlace(scroller);
     }
     else if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
     else if (atEnd.current && smoothly() && last && fresh(last) && wordsCame(before.lines, lines)) {
@@ -418,10 +417,11 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
       const arrived = arrivedAfter(before.lines, lines), scroller = scrollerOf(list.current!);
       if (arrived) setUnseen((c) => c + arrived);
       // The full history can put older lines above the copy's, which must not become the place read.
-      if (scroller.scrollTop < lastTop.current) moved(scroller);
+      // A move of the owner's that no scroll event has told yet is taken first, up or down.
+      if (scroller.scrollTop !== lastTop.current) moved(scroller);
       if (!atEnd.current) keepPlace(scroller);
-      if (restoring.current && !partial && !settling.current) settlePlace(scroller);
     }
+    if (restoring.current && !partial && !settling.current) settlePlace(scrollerOf(list.current!));
     if (!atEnd.current && !restoring.current) noteTop();
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [historyPending, partial, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
