@@ -145,7 +145,7 @@ test("native Back after reload keeps the six most recent levels including Home",
     await expect(page).toHaveURL(new RegExp(`/talk/ag-${id}$`));
     await expect(search).toHaveCount(0);
   }
-  expect(await page.evaluate(() => history.state)).toEqual({ i: 5 });
+  expect(await page.evaluate(() => history.state.i)).toBe(5);
   await page.reload();
   await expect(page.getByTestId("chat-back")).toBeVisible();
   for (const [name, id] of [["Pesk", 3], ["Quenna", 2]] as const) {
@@ -156,7 +156,7 @@ test("native Back after reload keeps the six most recent levels including Home",
   }
   await page.goBack();
   await expect(page.getByTestId("goal-list")).toBeVisible();
-  expect(await page.evaluate(() => history.state)).toEqual({ i: 0 });
+  expect(await page.evaluate(() => history.state.i)).toBe(0);
 });
 
 test("phone node removal returns to the original list and Back goes to Me", async ({ page }) => {
@@ -246,7 +246,7 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
   for (const index of [0, 1, 2, 0]) {
     await page.getByTestId(`goal-talk-${index}`).getByRole("link").click();
     await expect(page).toHaveURL(new RegExp(`/talk/ag-${index + 1}$`));
-    expect(await page.evaluate(() => history.state)).toEqual({ i: 1 });
+    expect(await page.evaluate(() => history.state.i)).toBe(1);
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId("tab-bar")).toHaveCount(0);

@@ -341,21 +341,30 @@ describe("an address of a removed model page", () => {
   });
 
   test.each([true, false])("Back never returns to one a session kept from before the page was removed (wide %s)", async (wide) => {
-    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models", "#/settings/usage"] } }));
+    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models", "#/settings/usage"] }, signIn: null }));
     setWide(wide);
-    window.history.replaceState({ i: 0 }, "", "/app/#/me");
-    window.history.pushState({ i: 1 }, "", "#/settings/models");
-    window.history.pushState({ i: 2 }, "", "#/settings/usage");
+    window.history.replaceState({ i: 0, signIn: null }, "", "/app/#/me");
+    window.history.pushState({ i: 1, signIn: null }, "", "#/settings/models");
+    window.history.pushState({ i: 2, signIn: null }, "", "#/settings/usage");
     const view = render(<App store={new Store(makeSrc())} />);
     await waitFor(() => expect(view.getByTestId("setting-page").dataset.page).toBe("usage"));
     await act(async () => { window.history.back(); });
     await settled(view);
   });
 
-  test("a session kept on one opens Settings", async () => {
-    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models"] } }));
+  test("a session from a version that named no sign-in opens the root", async () => {
+    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/usage"] } }));
     setWide(true);
-    window.history.replaceState({ i: 1 }, "", "/app/#/settings/models");
+    window.history.replaceState({ i: 1 }, "", "/app/#/settings/usage");
+    render(<App store={new Store(makeSrc())} />);
+    await waitFor(() => expect(window.location.hash).toBe("#/talk"));
+    expect(sessionStorage.getItem("lina-app:paths")).not.toContain("usage");
+  });
+
+  test("a session kept on one opens Settings", async () => {
+    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models"] }, signIn: null }));
+    setWide(true);
+    window.history.replaceState({ i: 1, signIn: null }, "", "/app/#/settings/models");
     await settled(render(<App store={new Store(makeSrc())} />));
   });
 });

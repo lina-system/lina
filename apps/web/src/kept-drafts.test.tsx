@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
 import { forgetToken, readToken, TOKEN_KEY, writeToken } from "../../client/src/data/token";
@@ -357,16 +357,14 @@ test("another person's token takes the pins of the one before off the device, an
   const pins = ["lina-app:desk-pins", "lina-app:tool-pins"], left = () => pins.map((key) => localStorage.getItem(key));
   writeToken("token-a");
   for (const key of pins) localStorage.setItem(key, '["one"]');
-  sessionStorage.setItem("lina-app:paths", '{"active":"desk","paths":{}}');
   const onKept = vi.fn();
   render(<TokenEntry store={new Store(new HttpSource("web"))} onKept={onKept} />);
   await enter("token-a");
   await waitFor(() => expect(onKept).toHaveBeenCalledTimes(1));
   expect(left()).toEqual(['["one"]', '["one"]']);
-  expect(sessionStorage.getItem("lina-app:paths")).not.toBeNull();
   await enter("token-b");
   await waitFor(() => expect(onKept).toHaveBeenCalledTimes(2));
-  expect([...left(), sessionStorage.getItem("lina-app:paths")]).toEqual([null, null, null]);
+  expect(left()).toEqual([null, null]);
 });
 
 test.each([["stays the one stored", "token-b", 1], ["is replaced by another window's", "token-c", 0]] as const)("a token entered goes on only once the older drafts are cleared, and if it %s", async (_, stored, times) => {
@@ -426,4 +424,120 @@ test("no token stands once the account's name is cleared for another sign-in", a
   await enter("token-b");
   spy.mockRestore();
   expect(standing).toEqual([null]);
+});
+
+describe("the addresses a window visited belong to one sign-in", () => {
+  const paths = () => sessionStorage.getItem("lina-app:paths") ?? "", left = () => [paths().includes("former"), window.location.hash.includes("former")];
+  const restart = vi.fn();
+  const start = async () => { restart.mockClear(); render(<App store={new Store(signedIn(new SyntheticSource()))} restart={restart} />); await act(settle); };
+  const reload = async () => { await act(async () => cleanup()); await start(); };
+  const elsewhere = (token: string | null) => act(async () => {
+    if (token === null) forgetToken(); else writeToken(token);
+    window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY }));
+  });
+  async function visit() {
+    writeToken("token-a");
+    window.history.replaceState(null, "", "/app/#/desk?file=former");
+    await start();
+    expect(left()).toEqual([true, true]);
+  }
+
+  test("the same person keeps them over a reload", async () => {
+    await visit();
+    await reload();
+    expect(left()).toEqual([true, true]);
+  });
+
+  test("signed out in another window and reloaded, the next person starts at the root", async () => {
+    await visit();
+    await elsewhere(null);
+    await reload();
+    await enter("token-b");
+    await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
+    expect(left()).toEqual([false, false]);
+  });
+
+  test.each([true, false])("signed in as the next person in another window, it starts at the root after a reload (heard of it: %s)", async (heard) => {
+    await visit();
+    if (heard) await elsewhere("token-b"); else writeToken("token-b");
+    await reload();
+    expect(screen.queryByTestId("token-entry")).toBeNull();
+    expect(left()).toEqual([false, false]);
+  });
+
+  test("without a reload the address in use goes too, and neither the saved paths nor the history entry hold the token", async () => {
+    await visit();
+    expect(paths() + JSON.stringify(window.history.state)).not.toContain("token-a");
+    await elsewhere(null);
+    expect(left()).toEqual([false, false]);
+  });
+
+  test("another person's token that replaces this one here takes them before the app starts again", async () => {
+    writeToken("token-a");
+    window.history.replaceState(null, "", "/app/#/desk?file=former");
+    const core = new SyntheticSource(), found: boolean[][] = [];
+    vi.spyOn(core, "pair").mockResolvedValue({ ok: true, data: { token: "token-b", id: "00000000-0000-4000-8000-000000000001", name: "b" } });
+    render(<App store={new Store(signedIn(core))} restart={() => found.push(left())} />);
+    await act(settle);
+    expect(left()).toEqual([true, true]);
+    await act(async () => setPairCode("CODE"));
+    fireEvent.click(screen.getByTestId("pair-replace"));
+    await waitFor(() => expect(found).toEqual([[false, false]]));
+  });
+
+  test("Back does not return to an entry of the former person", async () => {
+    await visit();
+    await act(async () => navigate("#/desk"));
+    writeToken("token-b");
+    await reload();
+    await act(async () => { const heard = new Promise((done) => window.addEventListener("popstate", done, { once: true })); window.history.back(); await heard; });
+    expect(left()).toEqual([false, false]);
+  });
+
+  test("an address opened from a link while nobody is signed in opens for the one who signs in, and stays over a reload", async () => {
+    await visit();
+    await elsewhere(null);
+    await act(async () => cleanup());
+    window.history.pushState(null, "", "/app/#/desk?file=linked");
+    await start();
+    await enter("token-b");
+    await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
+    await reload();
+    expect([...left(), window.location.hash]).toEqual([false, false, "#/desk?file=linked"]);
+  });
+
+  test("an address opened on the token screen belongs to the one who then signs in, also after the app starts again", async () => {
+    await visit();
+    await elsewhere(null);
+    await act(async () => { const heard = new Promise((done) => window.addEventListener("hashchange", done, { once: true })); window.location.hash = "#/desk?file=linked"; await heard; });
+    await enter("token-b");
+    await waitFor(() => expect(restart).toHaveBeenCalledOnce());
+    await reload();
+    expect(window.location.hash).toBe("#/desk?file=linked");
+    writeToken("token-c");
+    await reload();
+    expect([window.location.hash.includes("linked"), paths().includes("linked")]).toEqual([false, false]);
+  });
+
+  test("Back does not lead the next person to an address opened before the last sign-in", async () => {
+    window.history.replaceState(null, "", "/app/#/desk?file=linked");
+    await start();
+    await act(async () => navigate("#/desk"));
+    await enter("token-b");
+    await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
+    writeToken("token-c");
+    await reload();
+    await act(async () => { const heard = new Promise((done) => window.addEventListener("popstate", done, { once: true })); window.history.back(); await heard; });
+    expect([window.location.hash.includes("linked"), paths().includes("linked")]).toEqual([false, false]);
+  });
+
+  test("a QR opened while the page is still starting leaves its code in no address", async () => {
+    // A page that is still starting has a router that knows no path yet.
+    vi.resetModules();
+    const unbind = (await import("./pair-link")).bindPairLink(), heard = new Promise((done) => window.addEventListener("hashchange", done, { once: true }));
+    window.location.hash = "#pair=EARLY";
+    await heard;
+    unbind();
+    expect(window.location.href).not.toContain("EARLY");
+  });
 });

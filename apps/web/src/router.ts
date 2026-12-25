@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { readJson, writeJson } from "../../client/src/data/storage";
+import { readJson, readStorage, writeJson } from "../../client/src/data/storage";
+import { readToken, SIGN_IN_KEY } from "../../client/src/data/token";
 import { WORK_ONLY } from "./mode";
 import type { SideItem } from "./side";
 
@@ -179,6 +180,13 @@ const sessionKey = "lina-app:paths";
 const positions = new Map<string, NavState["scroll"]>();
 type Paths = Partial<Record<Destination, readonly string[]>>;
 let paths: Paths = {}, active: Destination = "home";
+// The saved paths and each history entry name the sign-in that visited them, by its id and never by its token; null is
+// nobody. The address the window stands on when someone signs in becomes theirs; Back opens no other entry of nobody.
+type SignIn = string | null;
+let signIn: SignIn = null;
+const signInNow = (): SignIn => (readToken() === null ? null : readStorage(SIGN_IN_KEY) ?? "");
+const foreign = (kept: { readonly signIn?: SignIn }) => kept.signIn !== null && kept.signIn !== signIn;
+const entryAt = (i: number) => ({ i, signIn });
 export const activeTab = () => active;
 export const tabFor = (route: Route): Destination => route.name === "feed" || route.name === "article" ? "feed" : route.name === "desk" || route.name === "file" || route.name === "view" ? "desk" : tabOf(route) === "status" || route.name === "scenario" || route.name === "scenarios" ? "settings" : "home";
 export const homeList = (route: Route) => route.name === "talks" || route.name === "threads" || (WORK_ONLY && route.name === "todos" && !route.panel);
@@ -204,12 +212,20 @@ function remember(tab: Destination, stack: readonly string[]) {
   }
   active = tab;
   paths = { ...paths, [tab]: stack };
-  writeJson("session", sessionKey, { active, paths });
+  writeJson("session", sessionKey, { active, paths, signIn });
 }
-/** Drops where this tab has been; the screen it stands on stays, for an address that only carries something in to give way to. */
+/** Drops where the person who leaves has been and stands at the root. What was opened since, with nobody signed in, stays. */
 export function forgetPaths() {
-  paths = { [active]: currentPath().slice(-1) }; recent = {}; positions.clear();
-  writeJson("session", sessionKey, null);
+  if (signIn === null) return;
+  signIn = null; paths = {}; recent = {}; positions.clear(); pending = null;
+  commit({ tab: "home", stack: [roots.home], direction: "none" }, history.state?.i ?? 0);
+}
+/** The person who signed in goes on from where this window stands. */
+export function claimPaths() {
+  if (signIn === signInNow()) return;
+  signIn = signInNow();
+  writeJson("session", sessionKey, { active, paths, signIn });
+  history.replaceState(entryAt(shownDepth), "");
 }
 /** An address of Settings as it reads today, so that no entry Back returns to keeps one of a removed page. */
 function living(hash: string) {
@@ -223,20 +239,25 @@ function externalAddress(hash: string) {
   return (route.name === "feed" || (route.name === "todos" && hash.startsWith("#/talk?"))) && !pageOf(hash) ? href(route) : living(hash);
 }
 function startSession() {
+  signIn = signInNow();
   shownDepth = history.state?.i ?? 0;
   paths = {}; positions.clear(); pending = null; ownBack = false;
   const hash = currentHash(), route = parse(hash);
-  const saved = readJson<{ active: Destination; paths: Paths } | null>("session", sessionKey, null);
-  if (saved && Number.isInteger(history.state?.i) && saved.paths?.[saved.active]?.at(-1) === hash) {
+  const saved = readJson<{ active: Destination; paths: Paths; signIn?: SignIn } | null>("session", sessionKey, null);
+  // Only an entry this app wrote can be the former person's; an address opened from outside has no depth.
+  const former = Number.isInteger(history.state?.i) && (foreign(history.state) || (saved !== null && foreign(saved)));
+  if (saved && !former && Number.isInteger(history.state?.i) && saved.paths?.[saved.active]?.at(-1) === hash) {
     active = saved.active;
     paths = Object.fromEntries(Object.entries(saved.paths).map(([tab, stack]) => [tab, stack.map(living)]));
-    if (living(hash) !== hash) history.replaceState(history.state, "", living(hash));
+    // What nobody signed in had opened is now this person's.
+    writeJson("session", sessionKey, { active, paths, signIn });
+    history.replaceState(entryAt(shownDepth), "", living(hash) === hash ? undefined : living(hash));
     return;
   }
-  const target = externalAddress(hash);
+  const target = former ? roots.home : externalAddress(hash);
   shownDepth = 0;
-  remember(tabFor(route), [target]);
-  history.replaceState({ i: 0 }, "", window.location.hash ? target : undefined);
+  remember(tabFor(former ? parse(target) : route), [target]);
+  history.replaceState(entryAt(0), "", window.location.hash ? target : undefined);
 }
 type ScrollReader = () => Record<string, number>;
 let readScroll: ScrollReader = () => ({});
@@ -259,7 +280,7 @@ let pending: Move | null = null;
 function commit({ tab, stack, direction }: Move, depth: number) {
   shownDepth = depth;
   remember(tab, stack);
-  history.replaceState({ i: depth }, "", stack[stack.length - 1]);
+  history.replaceState(entryAt(depth), "", stack[stack.length - 1]);
   for (const listener of listeners) listener(direction);
 }
 function move(tab: Destination, stack: readonly string[], direction: Direction) {
@@ -280,7 +301,7 @@ function move(tab: Destination, stack: readonly string[], direction: Direction) 
     else history.go(target - depth);
     return;
   }
-  for (let i = depth + 1; i <= target; ++i) history.pushState({ i }, "", stack[stack.length - 1 - (target - i)]);
+  for (let i = depth + 1; i <= target; ++i) history.pushState(entryAt(i), "", stack[stack.length - 1 - (target - i)]);
   commit(next, target);
 }
 /** Where a tab's kept path starts, once it has been opened. */
@@ -306,6 +327,11 @@ function popped() {
   const hash = currentHash();
   if (typeof depth !== "number") {
     commit({ tab: tabFor(parse(hash)), stack: [externalAddress(hash)], direction: "none" }, 0);
+    return;
+  }
+  // Nobody's entry was opened before the sign-in, and it may have been another person's sign-in.
+  if (history.state.signIn !== signIn) {
+    commit({ tab: "home", stack: [roots.home], direction: "none" }, 0);
     return;
   }
   const path = currentPath(), delta = shownDepth - depth;
@@ -344,7 +370,8 @@ export function navigate(to: Route | string, options: { replace?: boolean; direc
 /** An address that only carried something in: its entry stands for where the app already was, one step above that entry. */
 export function stayHere(): void {
   shownDepth += 1;
-  history.replaceState({ i: shownDepth }, "", currentPath().at(-1));
+  // Before the app has started there is no such place yet, and it opens as without an address.
+  history.replaceState(entryAt(shownDepth), "", paths[active]?.at(-1) ?? window.location.pathname + window.location.search);
 }
 export function openTodoPanel(panel: TodoPanel): void {
   const shown = parse(currentHash());

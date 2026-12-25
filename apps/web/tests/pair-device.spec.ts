@@ -153,6 +153,24 @@ test("a window that was reading during the sign-out asks before it replaces the 
   await expect(message(page)).toHaveValue(DRAFT);
 });
 
+test("after a sign-out in another window and a reload, neither the first screen nor Back leads the next person to a former address", async ({ page, context }) => {
+  const core = new SharedCore(), second = await secondWindow(core, page, context), saved = () => second.evaluate(() => sessionStorage.getItem("lina-app:paths"));
+  await second.goto("/app/#/todos");
+  await expect(second.getByTestId("todo-row").first()).toBeVisible();
+  await goTo(second, THREAD);
+  await expect(message(second)).toBeVisible();
+  expect(await saved()).toContain(GOAL);
+  await signOut(page, second);
+  await second.reload();
+  await second.getByTestId("token-entry").getByLabel("앱 토큰").fill("token-b");
+  await second.getByRole("button", { name: "들어가기" }).click();
+  await expect(second.getByTestId("token-entry")).toHaveCount(0);
+  expect(second.url() + await saved()).not.toMatch(/todos|threads/);
+  await second.goBack();
+  await expect.poll(() => second.url()).toContain("#/talk");
+  expect(second.url() + await saved()).not.toMatch(/todos|threads/);
+});
+
 test("a QR that failed and is tried again asks about the sign-in that another window stored meanwhile", async ({ page, context }) => {
   const core = new SharedCore(), second = await secondWindow(core, page, context), code = await codeOf(core);
   let cut = true;
@@ -320,7 +338,7 @@ test("after declining a QR, Back leads to the screen before the one it was opene
   await expect.poll(hash).toBe("#/settings");
 });
 
-test("a signed-in device keeps its place and draft when it declines a QR, and starts again as the new sign-in when it takes it", async ({ page }) => {
+test("a signed-in device keeps its place and draft when it declines a QR, and starts again at the root as the new sign-in when it takes it", async ({ page }) => {
   const core = new SharedCore(), thread = `#/threads/ag-1/${GOAL}`, field = page.getByTestId("goal-thread").locator("textarea"), told = page.getByTestId("device-limits");
   await core.serve(page, { writable: false });
   const started = await core.source.startPairing(NAME);
@@ -337,10 +355,13 @@ test("a signed-in device keeps its place and draft when it declines a QR, and st
   expect(new URL(page.url()).hash).toBe(thread);
   await expect(phoneViewport(page) ? page.locator("h1") : field).toBeFocused();
   await openQr();
-  const tokens = new Set<string | undefined>();
+  const tokens = new Set<string | undefined>(), loaded = page.waitForEvent("load");
   await page.getByTestId("pair-replace").click();
   await expect(page.getByTestId("pair-entry")).toHaveCount(0);
   page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/api/")) tokens.add(request.headers()["x-lina-token"]); });
+  await loaded;
+  await expect.poll(() => new URL(page.url()).hash).toBe("#/talk");
+  await goTo(page, thread);
   await expect(field).toHaveValue("");
   await expect(told).toBeVisible();
   await expect.poll(() => core.open).toBe(1);

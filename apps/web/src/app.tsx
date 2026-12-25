@@ -17,7 +17,7 @@ import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, Outgoing, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
-import { activeTab, back, baseOf, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
+import { activeTab, back, baseOf, claimPaths, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
 import { AppSidebar, SearchButton, SearchLayer, Sidebar } from "./screens/chat-list";
 import { GoalList, GoalStrip, GoalNavigation, useGoalNavigation, useGoals } from "./screens/goal-list";
@@ -456,6 +456,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
       return false;
     }
     claimKeptWords();
+    claimPaths();
     setKept(token);
     return true;
   };
@@ -463,7 +464,8 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   useEffect(() => {
     const changed = () => {
       const token = readToken();
-      if (token !== null && samePerson(token, kept)) return;
+      if (token !== null && samePerson(token, kept)) return claimPaths();
+      if (kept !== null) forgetPaths();
       setKept(null);
       // What this window was refused before says nothing about the sign-in stored now, not even under the same token.
       if (token !== null) store.credentialTaken();
