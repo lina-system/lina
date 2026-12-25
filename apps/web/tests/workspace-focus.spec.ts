@@ -267,6 +267,8 @@ test("words selected in a chat come back when the width crosses the layout switc
   });
   expect(shells).toEqual(["phone", "wide"]);
   await expect(byId(page, "talk-loading")).toBeVisible();
+  // The effects of the second drawing have run before the messages come.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   release();
   await chatDrawn(page);
   expect(await selected(page)).toBe(CHAT_WORDS);

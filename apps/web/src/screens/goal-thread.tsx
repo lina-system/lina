@@ -49,7 +49,7 @@ function ThreadMenu({ id, agent, ordinary }: { id: string; agent: string; ordina
   const close = () => { if (menu.current?.contains(document.activeElement)) opener.current?.focus(); setOpen(false); };
   // The header stays beside the detail a link opens, so following one closes the menu, as tabbing out of it does.
   const go = (event: MouseEvent) => { linkClick(event); close(); };
-  useDismiss(open, close, { ref: menu });
+  useDismiss(open, close, { ref: menu, preventDefault: true });
   return <div class="thread-menu" ref={menu} onFocusOut={(event) => { const to = event.relatedTarget as Node | null; if (to && !event.currentTarget.contains(to)) setOpen(false); }}>
     <button type="button" class="tool" ref={opener} aria-label={T.menu} title={T.menu} aria-expanded={open} onClick={() => setOpen(!open)} data-testid="thread-menu"><TalkSvg d={MORE} /></button>
     {open && <div class="popover">

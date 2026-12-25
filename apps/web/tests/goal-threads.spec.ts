@@ -965,6 +965,26 @@ test("on a wide window related work stands beside its row, inside the window, wi
   expect((await place("G2")).below, "the row is lower on a panel the window's foot holds up").toBeGreaterThan(upper.below);
 });
 
+test("Escape closes the goal thread's menu and leaves the related work open under it", async ({ page }) => {
+  test.skip(phoneViewport(page), "a phone's thread has no menu");
+  await page.goto(`${APP}#/threads/ag-1/G1`);
+  // The message field takes the focus once the history is read.
+  await expect(page.locator(".agent-talk-form textarea")).toBeFocused();
+  await goal(page, "G1").focus();
+  await page.keyboard.press("Shift+F10");
+  await page.keyboard.press("Enter");
+  const panel = list(page).getByTestId("goal-solo"), menu = page.getByTestId("thread-menu");
+  await expect(panel).toBeVisible();
+  await menu.click();
+  await expect(page.getByTestId("thread-detail")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("thread-detail")).toHaveCount(0);
+  await expect(menu).toBeFocused();
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+});
+
 test("on a wide window a right-click on a goal or Shift+F10 opens its menu, whose entries open related work, quote the goal in chat and rename it", async ({ page }) => {
   test.skip(phoneViewport(page), "wide layout only");
   await page.goto(`${APP}#/talk/ag-2`);
