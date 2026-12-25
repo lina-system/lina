@@ -1170,7 +1170,8 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     VALUES ('owner', 'work', 'https://shop.example', 'Shop', $1, 10)", ids[2].0 };
     ex! { r.c, "UPDATE world.agents SET mcp_servers = '{parcels}' WHERE agent_id = 'alpha'" };
     // All three are silent and told when the backup is made.
-    ex! { r.c, "UPDATE public.nodes SET seen_at = now() - interval '1 day', seen_current = true" };
+    ex! { r.c, "UPDATE public.nodes SET seen_at = now() - interval '1 day', seen_current = true,
+    contact_at = now() - interval '1 day', last_live = '{}'" };
     let silence = std::time::Duration::from_secs(60);
     sh! { &s, |tx| nodes::nodes_record_quiet(tx, SystemTime::now(), silence).await };
     let alerting = "SELECT n.name FROM public.outgoing AS o JOIN public.nodes AS n ON strpos(o.once_key, n.node_id::text) > 0
@@ -1248,6 +1249,9 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     ok! { generation > 15, "the node has closed generation {generation}" };
     let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
     eq! { runs, ["cancelled", "queued"] };
+    // Its last report belonged to the token it lost.
+    let reported: Vec<String> = rows! { c, "SELECT name FROM public.nodes WHERE contact_at IS NOT NULL OR last_live IS NOT NULL ORDER BY name" };
+    eq! { reported, ["same"] };
     // A node that is shut out can never report again, so its alert ends with its access.
     let told: Vec<String> = rows! { c, alerting };
     eq! { told, ["same"] };

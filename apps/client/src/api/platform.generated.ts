@@ -1519,6 +1519,20 @@ export interface components {
             expires_in: number;
             name: string;
         };
+        /** @description Latest authenticated capacity report. RecordNode.live is absent for legacy nodes and until the first report after restart. */
+        NodeLive: {
+            avail_cpus: number;
+            avail_memory_mib: number;
+            build_runs: number;
+            cap?: number;
+            /** @description Space for new work. Absent when the node could not measure it. */
+            disk_mib?: number;
+            free_gpus: number[];
+            idle_memory_mib?: number;
+            /** @enum {string} */
+            pressure: "ok" | "backpressure" | "drain";
+            unrealized_memory_mib: number;
+        };
         NodeProbe: {
             elapsed_ms: number;
             proven_at: number | null;
@@ -1537,6 +1551,8 @@ export interface components {
         NodesView: {
             at: number;
             nodes: components["schemas"]["RecordNode"][];
+            /** @description Seconds without contact after which the core counts a node as silent. The app calls it disconnected by the same number. */
+            silentAfter: number;
             /** @enum {integer} */
             version: 1;
         };
@@ -1754,6 +1770,11 @@ export interface components {
             warn: boolean;
         };
         RecordNode: {
+            /**
+             * @description How the node separates runs. Null from a node too old to say it.
+             * @enum {string|null}
+             */
+            allocation?: "container_slots" | "account_slots" | "whole_device" | null;
             arch: string | null;
             cap: number;
             cpus: number | null;
@@ -1765,21 +1786,20 @@ export interface components {
                 /** @enum {string} */
                 vendor?: "nvidia" | "amd" | "apple";
             }[];
+            /** @description What the node measured of each permission. Null means not checked, never allowed. browser is a browser that LINA workers can use on the node; no node measures it yet. */
+            grants?: {
+                accessibility: boolean | null;
+                browser: boolean | null;
+                screenRecording: boolean | null;
+            };
             joined: boolean;
             keeper: string;
-            /** @description Latest authenticated capacity report. Absent for legacy nodes and until the first report after restart. */
-            live?: {
-                avail_cpus: number;
-                avail_memory_mib: number;
-                build_runs: number;
-                cap?: number;
-                disk_mib?: number;
-                free_gpus: number[];
-                idle_memory_mib?: number;
-                /** @enum {string} */
-                pressure: "ok" | "backpressure" | "drain";
-                unrealized_memory_mib: number;
+            /** @description The newest report the core knows, with its time in Unix seconds. It survives a core restart, then up to five minutes old, and is absent until the current registration reports. live is absent for a node that reports no capacity. */
+            lastReport?: {
+                at: number;
+                live?: components["schemas"]["NodeLive"];
             };
+            live?: components["schemas"]["NodeLive"];
             memory: number | null;
             name: string;
             /** @enum {string|null} */

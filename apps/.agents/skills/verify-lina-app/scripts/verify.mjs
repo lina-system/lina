@@ -1571,6 +1571,30 @@ const drivers = {
       await page.getByTestId("screen-nodes").waitFor();
       return "back on #/nodes";
     });
+    await step("a node's page tells an allowed permission from a denied one and from one nobody checked", async () => {
+      await rows().filter({ hasText: "탐색 로그인 필요" }).getByRole("link").click();
+      const permissions = await text(page.getByTestId("node-permissions")), facts = await text(page.getByTestId("node-facts"));
+      check(/화면 기록\s*허용됨\s*화면 제어\s*거부됨\s*브라우저\s*확인 안 됨/.test(permissions), "the permissions read " + permissions);
+      check(facts.includes("기기 전체") && !facts.includes("마지막 값"), "the measured facts read " + facts);
+      await page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `permissions-${page.viewportSize().width}.png`) });
+      await page.getByTestId("back").click();
+      await page.getByTestId("detail-frame").waitFor({ state: "detached" });
+      return permissions;
+    });
+    await step("a disconnected node shows its last values with their time, and Back returns to the list", async () => {
+      await rows().filter({ hasText: "연결 끊김" }).getByRole("link").click();
+      const status = await text(page.getByTestId("node-status")), facts = await text(page.getByTestId("node-facts")), permissions = await text(page.getByTestId("node-permissions"));
+      check(status === "연결 끊김 · 글결 시간 초과 · 마지막 확인 3시간 전", "the status line reads " + status);
+      check(["마지막 값 3시간 전", "리눅스", "x86_64", "컨테이너 슬롯", "40 GB"].every((word) => facts.includes(word)), "the measured facts read " + facts);
+      check(permissions.split("확인 안 됨").length === 4 && permissions.includes("마지막 값 3시간 전") && permissions.includes("글결 시간 초과 · 탐색 정상"), "the permissions read " + permissions);
+      check(!(await text(page.getByTestId("device-page"))).includes("사용 가능"), "a disconnected node reads as usable");
+      await page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `offline-${page.viewportSize().width}.png`) });
+      await page.getByTestId("back").click();
+      await page.getByTestId("detail-frame").waitFor({ state: "detached" });
+      await page.getByTestId("screen-nodes").waitFor();
+      check(new URL(page.url()).hash === "#/nodes", "Back opened " + new URL(page.url()).hash);
+      return status + "; " + facts;
+    });
     const tool = page.getByTestId("machine-tool").filter({ hasText: "글결" });
     const captureLogin = (state) => page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `login-${state}-${page.viewportSize().width}.png`) });
     await step("only the checked tool shows signed in", async () => {

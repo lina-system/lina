@@ -489,6 +489,96 @@ async fn restart_preserves_a_recent_legacy_record_but_drops_live_contact() {
 }
 
 #[tokio::test]
+async fn an_offline_node_keeps_its_last_report_with_its_time_until_its_token_is_renewed() {
+    let (mut h, gate) = gated("livelast", &[]).await;
+    let (_, token) = h.join("box").await;
+    let node = async |h: &Harness| api(h, Method::GET, "/nodes", None).await.1["nodes"][0].clone();
+    assert!(node(&h).await.get("lastReport").is_none());
+    let mut body = report();
+    body["live"]["disk_mib"] = json!(4096);
+    assert_eq!(send(&h.scripted(&token), &body).await, StatusCode::OK);
+    // The stored report is replaced once it is five minutes old.
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE public.nodes SET contact_at = now() - interval '6 minutes'",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    body["live"]["disk_mib"] = json!(2048);
+    assert_eq!(send(&h.scripted(&token), &body).await, StatusCode::OK);
+    let before = node(&h).await["lastReport"].clone();
+    assert_eq!(before["live"]["disk_mib"], 2048);
+    let args = owner_args(&gate.0);
+    drop(h.core);
+    h.core = Core::start_with_args(
+        &h.db,
+        &h.magpie,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let after = node(&h).await;
+    assert_eq!(after["reported"], true);
+    assert!(after.get("live").is_none(), "an old report is not current");
+    assert_eq!(after["lastReport"]["live"], before["live"]);
+    let (then, now) = (&before["at"], &after["lastReport"]["at"]);
+    assert!(then.as_i64().unwrap().abs_diff(now.as_i64().unwrap()) <= 1);
+    let renew = json!({"renew": true});
+    let (status, _) = api(&h, Method::POST, "/nodes/box/remove", Some(renew)).await;
+    assert_eq!(status, StatusCode::OK);
+    let renewed = node(&h).await;
+    assert!(renewed.get("lastReport").is_none());
+    assert_eq!(renewed["reported"], false);
+}
+
+/// The core stores the contact of some live reports at once (lina#2557), and `gated` starts it with its default hold.
+#[tokio::test]
+async fn a_report_stored_with_its_contact_keeps_its_capacity_over_a_restart() {
+    let (mut h, gate) = gated("livefirst", &["--lease", "6"]).await;
+    let (_, token) = h.join("box").await;
+    let mut body = report();
+    body["live"]["disk_mib"] = json!(4096);
+    assert_eq!(send(&h.scripted(&token), &body).await, StatusCode::OK);
+    let mut args = vec!["--lease".to_owned(), "6".to_owned()];
+    args.extend(owner_args(&gate.0));
+    drop(h.core);
+    h.core = Core::start_with_args(
+        &h.db,
+        &h.magpie,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let (_, read) = api(&h, Method::GET, "/nodes", None).await;
+    assert_eq!(read["nodes"][0]["lastReport"]["live"]["disk_mib"], 4096);
+    // The app calls a node disconnected by the wait after which the core tells of a silent one.
+    assert_eq!(read["silentAfter"], 6 + 1800);
+}
+
+#[tokio::test]
+async fn a_permission_reads_as_allowed_denied_or_not_checked() {
+    let (h, _gate) = gated("livegrants", &[]).await;
+    let (_, token) = h.join("box").await;
+    let runner = h.scripted(&token);
+    let mut old = facts();
+    old["permissions"] = json!(["accessibility"]);
+    let mut new = facts();
+    new["grants"] = json!({"screen_recording": false, "accessibility": true});
+    new["allocation"] = json!("whole_device");
+    for (sent, screen, control, allocation) in [
+        (facts(), Value::Null, Value::Null, Value::Null),
+        (old, Value::Null, json!(true), Value::Null),
+        (new, json!(false), json!(true), json!("whole_device")),
+    ] {
+        runner.poll_with(0, &[], &sent).await;
+        let node = api(&h, Method::GET, "/nodes", None).await.1["nodes"][0].clone();
+        let expected =
+            json!({"screenRecording": screen, "accessibility": control, "browser": null});
+        assert_eq!(node["grants"], expected);
+        assert_eq!(node["allocation"], allocation);
+    }
+}
+
+#[tokio::test]
 async fn renewal_keeps_recent_history_but_waits_for_the_new_token_to_report() {
     for live in [false, true] {
         let (h, _gate) = gated(if live { "renewlive" } else { "renewroom" }, &[]).await;

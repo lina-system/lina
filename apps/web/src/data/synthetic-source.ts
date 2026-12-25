@@ -1055,7 +1055,7 @@ export class SyntheticSource implements Source {
     if (name.trim().length < 1 || name.length > 64) return fail(400, "name must be 1 to 64 characters", "invalid_name");
     if (nodes.some((e) => e.name === name && e.joined)) return fail(409, "a node of this name has joined", "node_exists");
     if (!keeper) return fail(409, "no agent can keep this node", "no_keeper");
-    if (!nodes.some((e) => e.name === name)) nodes.push({ ...machineRow(name, keeper, null, 1, 0, []), os: null, arch: null, cpus: null, memory: null });
+    if (!nodes.some((e) => e.name === name)) nodes.push({ ...machineRow(name, keeper, null, 1, 0, []), os: null, arch: null, cpus: null, memory: null, allocation: null });
     this.changed(work("machine", name));
     setTimeout(() => this.nodeJoins(name), NODE_JOIN_MS);
     return okData({ name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S });
@@ -1080,6 +1080,7 @@ export class SyntheticSource implements Source {
     const node = nodes[at], recovered_runs = node.running;
     if (renew) {
       delete node.live;
+      delete node.lastReport;
       Object.assign(node, { joined: false, reported: false, running: 0 });
       setTimeout(() => {
         if (!nodes.includes(node) || node.reported) return;

@@ -78,7 +78,10 @@ async fn machines(State(app): AppState, headers: HeaderMap) -> Res {
     let machines = app
         .shared(async |tx| nodes::machines_with_contacts(tx, Some(&contacts)).await)
         .await?;
-    Ok(tagged_stamped(&headers, json!({"nodes": machines})))
+    Ok(tagged_stamped(
+        &headers,
+        json!({"nodes": machines, "silentAfter": app.silence().as_secs()}),
+    ))
 }
 
 /// The button that joins a new node: opens the same single-use invite as `lina-core node invite`, kept by the
