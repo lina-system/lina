@@ -738,6 +738,59 @@ async fn forgetting_a_rule_takes_a_long_list_out() {
     gone_from_calls(&db, &next, RULE).await;
 }
 
+/// The engine cuts the middle out of a result above 24 KiB, and a forget cannot find a rule there. So a list comes in pages.
+#[tokio::test]
+async fn forgetting_a_rule_takes_out_the_page_of_a_very_long_list_that_holds_it() {
+    let (db, m, core) = start_alpha(
+        "talk_forget_args_rule_list_pages",
+        rs! { says("Hello."), rcall!("call_first", rule {"action": "list"}), says("Listed.") },
+    );
+    say_ok(&core, "Hello there.").await;
+    let own = owner(&db).await;
+    own.execute(
+        "INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
+         SELECT gen_random_uuid(), 1, 'conduct', 'agent', 'agent:alpha',
+             CASE n WHEN 0 THEN $1 ELSE 'Rule ' || n || ': ' || repeat('keep the ledger tidy ', 50) END,
+             (SELECT uid FROM talk.messages WHERE speaker = 'owner'), now() + n * interval '1 minute', 'agent:alpha', 'active'
+         FROM generate_series(0, 30) AS n",
+        &[&RULE],
+    )
+    .await
+    .unwrap();
+    say_ok(&core, "Which rules hold?").await;
+    let page = |id: &str| -> Value {
+        let said = pair(&m.requests().pop().unwrap(), id).1;
+        serde_json::from_str(&said).unwrap()
+    };
+    let first = page("call_first");
+    drop(core);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_second", rule {"action": "list", "next": vs(&first, "next")}), says("Listed."),
+            says("Still here."),
+        },
+    );
+    say_ok(&core, "And the others?").await;
+    let sent = m.requests().pop().unwrap();
+    let second: Value = serde_json::from_str(&pair(&sent, "call_second").1).unwrap();
+    assert!(second.get("next").is_none(), "{second}");
+    let told: Vec<&str> = [&first, &second]
+        .into_iter()
+        .flat_map(|page| arr(&page["rules"]))
+        .map(|rule| vs(rule, "id"))
+        .collect();
+    let all: Vec<String> = db_col(&db, "SELECT rule_id::text FROM memory.standing_rules ORDER BY said_at DESC").await;
+    assert_eq!(told, all);
+    has! { &second.to_string(); RULE };
+    forget_as(&own, "alpha", RULE_ITSELF, RULE).await;
+    say_ok(&core, "Go on.").await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_second");
+    has! { &pair(&next, "call_first").1; "Rule 30:" };
+    gone_from_calls(&db, &next, RULE).await;
+}
+
 /// The list was read before the rule was forgotten in another conversation, and is stored after it.
 #[tokio::test]
 async fn a_list_stored_after_its_rule_was_forgotten_does_not_reach_the_next_request() {
