@@ -186,7 +186,7 @@
   background: var(--separator);
 }
 .activity-records li.is-done::before {
-  background: var(--accent-fill);
+  background: var(--done-fill);
 }
 .activity-clock {
   padding-top: 2px;
@@ -206,9 +206,9 @@
   background: var(--card-raised);
 }
 .is-done > .activity-mark {
-  border-color: var(--accent-fill);
-  background: var(--accent-fill);
-  color: var(--on-accent);
+  border-color: var(--done-fill);
+  background: var(--done-fill);
+  color: var(--on-fill);
 }
 .activity-mark .icon {
   width: 12px;

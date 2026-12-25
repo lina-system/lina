@@ -36,7 +36,7 @@
 .plan-mark { flex: none; box-sizing: border-box; width: 18px; height: 18px; border: 1.5px dashed var(--label-2); border-radius: var(--r-round); }
 .plan-mark[data-state="in_progress"] { border: 2px solid var(--accent); }
 .plan-mark[data-state="waiting"], .plan-mark[data-state="stopped"] { border: 2px solid var(--label-2); }
-.plan-mark[data-state="done"] { border: 0; background: var(--accent-fill) center / 12px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 6.2 2.3 2.3 4.7-5'/%3E%3C/svg%3E"); }
+.plan-mark[data-state="done"] { border: 0; background: var(--done-fill) center / 12px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 6.2 2.3 2.3 4.7-5'/%3E%3C/svg%3E"); }
 .plan-files { padding: 0 0 6px 30px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .plan-file { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .plan-file > .icon { flex: none; width: 16px; height: 16px; color: var(--label-2); }

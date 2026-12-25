@@ -242,6 +242,7 @@ if PATH=$tmp/bin:$PATH install_from "$candidate" >"$tmp/failed.out" 2>&1; then
 fi
 grep -q "No space left on device" "$tmp/failed.out" || fail "the upgrade did not stop at the backup"
 old "after a failed backup"
+[[ -z $(db "SELECT to_regclass('public.storage_results')") || $(db "SELECT count(*) FROM public.storage_results") == 0 ]] || fail "a failed upgrade backup stored a result"
 diff "$tmp/programs" <(programs) || fail "a failed backup changed the programs"
 [[ -z $(ls "$root/backups") ]] || fail "a failed backup left a folder behind"
 expect "a failed backup stops the upgrade; programs, store and server are untouched"
@@ -367,6 +368,7 @@ PATH=$tmp/twice:$PATH install_from "$candidate" >"$tmp/upgrade.out" 2>&1 || fail
 grep -qF "backup: $root/repos/yard.git is not in the backup" "$tmp/upgrade.out" || fail "the upgrade does not name the repository that its backup leaves out"
 [[ -s $(printed Backup "$tmp/upgrade.out")/work.bundle ]] || fail "the backup lacks the repository of an area"
 new_version=$("$root/lina-core" --version)
+[[ -z $(db "SELECT to_regclass('public.storage_results')") || $(db "SELECT count(*) FROM public.storage_results") == 0 ]] || fail "an upgrade backup stored a result"
 [[ $new_version != "$old_version" ]] || fail "the upgrade left $old_version"
 backup=$(printed Backup "$tmp/upgrade.out")
 restore=$(printed "Restore it" "$tmp/upgrade.out")

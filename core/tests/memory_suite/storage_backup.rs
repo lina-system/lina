@@ -642,3 +642,286 @@ async fn a_backup_takes_the_sign_in_from_its_environment_and_shows_it_nowhere() 
     let here = format!("file://{}/{{repo}}.git", h.forge.display());
     cli_ok(&h.backup(&here, &guard.sign_in()));
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_upgrade_backup_does_not_open_or_close_manual_backup_alerts() {
+    fn db_name(dsn: &str) -> &str {
+        dsn.split_whitespace()
+            .find_map(|pair| pair.strip_prefix("dbname="))
+            .unwrap()
+    }
+
+    fn write_exec(path: &Path, body: &str) {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn make_candidate(dir: &Path) {
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "x86_64",
+            "aarch64" => "arm64",
+            other => panic!("unsupported arch for install.sh test: {other}"),
+        };
+        let folder_name = format!("lina-server-0.1.0-alpha.2-linux-{arch}");
+        let pkg = dir.join("pkg").join(&folder_name);
+        fs::create_dir_all(&pkg).unwrap();
+        write_exec(&pkg.join("install.sh"), "#!/usr/bin/env bash\nexit 0\n");
+        write_exec(
+            &pkg.join("lina-core"),
+            "#!/usr/bin/env bash\n[ \"$1\" = \"--version\" ] && echo 'lina-core 0.1.0-alpha.2'\n",
+        );
+        let archive = format!("{folder_name}.tar.gz");
+        let tar = Command::new("tar")
+            .args(["-czf", dir.join(&archive).to_str().unwrap(), "-C"])
+            .arg(dir.join("pkg"))
+            .arg(&folder_name)
+            .status()
+            .unwrap();
+        assert!(tar.success());
+        let sum = Command::new("sha256sum")
+            .arg(&archive)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(sum.status.success());
+        fs::write(dir.join("SHA256SUMS"), sum.stdout).unwrap();
+    }
+
+    fn setup_install(
+        label: &str,
+        db: &support::Database,
+        refuse_record: bool,
+    ) -> (PathBuf, PathBuf, PathBuf) {
+        let home = tmp_dir(&format!("install_home_{label}"));
+        let root = home.join("lina-server");
+        let bin = tmp_dir(&format!("install_bin_{label}"));
+        fs::create_dir_all(root.join("repos")).unwrap();
+        fs::create_dir_all(root.join("store")).unwrap();
+        fs::write(root.join("store/compose.yaml"), "services: {}\n").unwrap();
+        fs::write(root.join("install.sh"), "#!/usr/bin/env bash\nexit 0\n").unwrap();
+        fs::write(
+            root.join("env"),
+            format!(
+                "LINA_HOME={}\nLINA_STORE_OWNER_DSN={}\nLINA_STORE_DSN={}\n",
+                root.display(),
+                db.owner_dsn(),
+                db.app_dsn()
+            ),
+        )
+        .unwrap();
+        let record_guard = if refuse_record {
+            r#"for arg in "$@"; do
+    if [ "$arg" = "--record" ]; then
+        echo "usage: lina-core storage backup <folder> --forge <url>" >&2
+        exit 2
+    fi
+done
+"#
+        } else {
+            ""
+        };
+        write_exec(
+            &root.join("lina-core"),
+            &format!(
+                "#!/usr/bin/env bash\nif [ \"${{1:-}}\" = \"--version\" ]; then\n    echo 'lina-core 0.1.0-alpha.1'\n    exit 0\nfi\n{record_guard}exec '{}' \"$@\"\n",
+                env!("CARGO_BIN_EXE_lina-core")
+            ),
+        );
+        let owner_dsn = db.owner_dsn();
+        let pg_port = port(&owner_dsn);
+        let dbname = db_name(&owner_dsn);
+        let real_pg_dump = String::from_utf8(
+            Command::new("sh")
+                .args(["-c", "command -v pg_dump"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        let real_pg_restore = String::from_utf8(
+            Command::new("sh")
+                .args(["-c", "command -v pg_restore"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        let real_psql = String::from_utf8(
+            Command::new("sh")
+                .args(["-c", "command -v psql"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        write_exec(
+            &bin.join("docker"),
+            &format!(
+                r#"#!/usr/bin/env bash
+case "${{1:-}} ${{2:-}}" in
+    "info " | "compose version" | "volume inspect")
+        exit 0
+        ;;
+    "compose --env-file")
+        if [[ " $* " == *" ps -q db"* ]]; then
+            echo fake-db
+            exit 0
+        fi
+        ;;
+    "inspect -f")
+        if [[ "$3" == *State.Status* ]]; then
+            echo "running healthy"
+        else
+            echo "/lina-server-db-1"
+        fi
+        exit 0
+        ;;
+    "exec --env")
+        if [ "${{5:-}}" = "pg_dump" ]; then
+            if [ "${{FAIL_DUMP:-0}}" = "1" ]; then
+                echo "pg_dump: error: No space left on device" >&2
+                exit 1
+            fi
+            shift 5
+            exec '{real_pg_dump}' --host 127.0.0.1 --port {pg_port} "$@"
+        fi
+        ;;
+    "exec -i")
+        shift 4
+        exec '{real_pg_restore}' "$@"
+        ;;
+    "exec lina-server-db-1")
+        if [ "${{3:-}}" = "psql" ]; then
+            query=${{@: -1}}
+            PGPASSWORD=owner exec '{real_psql}' --host 127.0.0.1 --port {pg_port} -U lina -d '{dbname}' -Atc "$query"
+            exit $?
+        fi
+        ;;
+esac
+echo "unexpected docker call: $*" >&2
+exit 97
+"#,
+            ),
+        );
+        write_exec(
+            &bin.join("systemctl"),
+            r#"#!/usr/bin/env bash
+case "$*" in
+    "--user show-environment")
+        exit 0
+        ;;
+    "--user is-active lina-server")
+        echo inactive
+        exit 3
+        ;;
+esac
+echo "unexpected systemctl call: $*" >&2
+exit 98
+"#,
+        );
+        (home, root, bin)
+    }
+
+    fn run_install(home: &Path, bin: &Path, candidate: &Path, fail_dump: bool) -> Output {
+        use std::io::Write as _;
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../deploy/server/install.sh");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let mut cmd = Command::new("bash");
+        cmd.args(["-s", "--", "--from"])
+            .arg(candidate)
+            .env("HOME", home)
+            .env("PATH", path)
+            .env("FAIL_DUMP", if fail_dump { "1" } else { "0" })
+            .env_remove("LINA_BACKUP_BY_CORE")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let bytes = fs::read(&script).unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn find_dump(root: &Path) -> Option<PathBuf> {
+        let backups = fs::read_dir(root.join("backups")).ok()?;
+        for entry in backups.flatten() {
+            let name = entry.file_name();
+            if !name.to_string_lossy().contains("-from-0.1.0-alpha.1") {
+                continue;
+            }
+            for inner in fs::read_dir(entry.path()).ok()?.flatten() {
+                let dump = inner.path().join("db.dump");
+                if dump.is_file() {
+                    return Some(inner.path());
+                }
+            }
+        }
+        None
+    }
+
+    let candidate = tmp_dir("install_candidate_2840");
+    make_candidate(&candidate);
+
+    // 1. A good upgrade backup leaves an open alert for a failed manual backup open.
+    {
+        let db = support::database("storage_backup_upgrade_keeps_alert");
+        set_agents(&db, &["alpha"]);
+        db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+        let (home, root, bin) = setup_install("good", &db, false);
+        let manual_folder = tmp_dir("storage_backup_upgrade_manual");
+        let missing_forge = tmp_dir("storage_backup_upgrade_missing_forge");
+        cli_err(&backup(&db, &manual_folder, &missing_forge, &[]));
+        let c = owner(&db).await;
+        let open_before: Vec<bool> =
+            rows! { c, "SELECT resolved_at IS NULL FROM public.outgoing WHERE kind = 'risk'" };
+        eq! { open_before, [true] };
+        let failing_before: bool = q1! { c, "SELECT failing_since IS NOT NULL FROM public.storage_results WHERE operation = 'backup' AND target = 'main'" };
+        ok! { failing_before };
+
+        repo(&root.join("repos"), "inbox");
+        let out = run_install(&home, &bin, &candidate, false);
+        cli_ok(&out);
+        let day = find_dump(&root).expect("upgrade backup created");
+        ok! { day.join("inbox.bundle").is_file() };
+        let open_after: Vec<bool> =
+            rows! { c, "SELECT resolved_at IS NULL FROM public.outgoing WHERE kind = 'risk'" };
+        eq! { open_after, [true], "a good upgrade backup must leave the manual backup alert open" };
+        let failing_after: bool = q1! { c, "SELECT failing_since IS NOT NULL FROM public.storage_results WHERE operation = 'backup' AND target = 'main'" };
+        ok! { failing_after, "a good upgrade backup must not clear the manual backup failure" };
+    }
+
+    // 2. A failed upgrade backup opens no alert and still says what failed and that nothing was upgraded.
+    {
+        let db = support::database("storage_backup_upgrade_no_alert");
+        set_agents(&db, &["alpha"]);
+        db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+        let (home, root, bin) = setup_install("fail", &db, false);
+        repo(&root.join("repos"), "inbox");
+        let out = run_install(&home, &bin, &candidate, true);
+        let err = cli_err(&out);
+        ok! { err.contains("No space left on device"), "{err}" };
+        ok! { err.contains("the backup failed, so nothing was upgraded"), "{err}" };
+        let c = owner(&db).await;
+        eq! { cnt!(c, "public.storage_results"), 0, "a failed upgrade backup must store no result" };
+        let alerts: i64 = q1! { c, "SELECT count(*) FROM public.outgoing WHERE kind = 'risk'" };
+        eq! { alerts, 0, "a failed upgrade backup must open no alert" };
+    }
+
+    // 3. An installed release that does not know --record still takes its backup.
+    {
+        let db = support::database("storage_backup_upgrade_old_release");
+        let (home, root, bin) = setup_install("old", &db, true);
+        repo(&root.join("repos"), "inbox");
+        let out = run_install(&home, &bin, &candidate, false);
+        cli_ok(&out);
+        let day = find_dump(&root).expect("upgrade backup created by older release");
+        ok! { day.join("inbox.bundle").is_file() };
+    }
+}

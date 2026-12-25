@@ -37,6 +37,7 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | [0029](0029-team-authority.md) | In a team, the owner of the work decides and each person approves their own name | Accepted |
 | [0030](0030-judge-improvement-on-a-cheap-model.md) | An improvement counts when it shows on a cheap model in a paired comparison | Accepted |
 | [0031](0031-first-version-builds-itself.md) | 0.1.0 is complete when LINA can be used to develop LINA | Accepted |
+| [0032](0032-core-serves-apps-and-os.md) | The core is the server, and apps and LINA OS are its clients | Accepted |
 
 ## Adding a record
 
