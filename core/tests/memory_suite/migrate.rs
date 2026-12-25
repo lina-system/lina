@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use lina_core::goals::{self, NewTodo, OpenedBy};
 use lina_core::outgoing;
-use lina_core::settings;
+use lina_core::settings::{self, SettingsEdit, SettingsWrite, settings_revision, settings_write};
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -2986,6 +2986,82 @@ async fn the_world_switch_migration_keeps_world_rows_closes_open_work_and_refuse
     }
     batch! { c, "INSERT INTO public.outgoing (id, agent, kind, purpose, class, title)
     VALUES (gen_random_uuid(), 'alpha', 'notice', 'answer', 'now', 'Work')" };
+}
+
+/// A migrated store and its settings revisions. `cards` are caps cards of one goal, oldest answer first:
+/// `(n, day_cap, month_cap, margin, approved)`.
+async fn migrated_with_caps_cards(
+    cards: &str,
+) -> (support::Unmigrated, Vec<(i32, i32, Value, Value)>) {
+    let (store, c) = store_below(&number_of("_spending_limits.sql")).await;
+    batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO public.settings (rev, by, base, settings) VALUES
+        (1, '{{\"kind\": \"app\", \"principal\": \"owner\", \"device\": \"phone\"}}', 0, '{{\"todos\": {{\"ceiling\": 3}}}}');
+    WITH cards AS (
+        SELECT gen_random_uuid() AS todo_id, card.* FROM (VALUES {cards}) AS card(n, day_cap, month_cap, margin, approved)
+    ), todos AS (
+        INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, opened_by, state, answer, ended_by, state_at)
+        SELECT todo_id, 'alpha', '00000000-0000-0000-0000-0000000000a1', 'Limits ' || n, '', 'agent', 'done',
+            CASE WHEN approved THEN 'approve' ELSE 'reject' END, 'person', now() FROM cards
+        RETURNING todo_id
+    )
+    INSERT INTO goals.spend_cards (todo_id, goal_id, kind, day_cap, month_cap, margin, approved, answered_at)
+    SELECT todo_id, '00000000-0000-0000-0000-0000000000a1', 'caps', day_cap, month_cap, margin, approved,
+        now() + n * interval '1 minute' FROM cards JOIN todos USING (todo_id)") };
+    store.migrate("lina");
+    let revisions = rows! { c, "SELECT rev, base, settings, changes FROM public.settings ORDER BY rev"
+    => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+    (store, revisions)
+}
+
+#[tokio::test]
+async fn the_spending_limits_migration_keeps_the_newest_approved_caps_and_every_other_setting() {
+    let first = (1, 0, json!({"todos": {"ceiling": 3}}), json!([]));
+    eq! {
+        migrated_with_caps_cards("(1, 10, 20, 5, true), (2, 3000000, 40000000, 0, true), (3, 900, 900, 900, false)").await.1,
+        [
+            first.clone(),
+            (
+                2,
+                1,
+                json!({"todos": {"ceiling": 3}, "spending": {"day": 3_000_000, "month": 40_000_000, "margin_percent": 0}}),
+                json!([
+                    {"path": "spending.day", "from": null, "to": 3_000_000},
+                    {"path": "spending.month", "from": null, "to": 40_000_000},
+                    {"path": "spending.margin_percent", "from": null, "to": 0},
+                ]),
+            ),
+        ]
+    };
+    eq! { migrated_with_caps_cards("(1, 900, 900, 900, false)").await.1, [first] };
+}
+
+#[tokio::test]
+async fn an_undo_after_the_upgrade_never_drops_the_spending_limits_it_carried_over() {
+    let (db, _) = migrated_with_caps_cards("(1, 3000000, 40000000, 0, true)").await;
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
+    let edit = async |edit: SettingsEdit<'_>| {
+        let by = json!({"kind": "app", "principal": "owner", "device": "phone"});
+        sh! { &s, |tx| {
+            let etag = settings_revision(tx, None).await?.unwrap().etag();
+            settings_write(tx, &etag, edit, &by, false).await
+        } }
+    };
+    let newest = async || {
+        let newest = sh! { &s, |tx| settings_revision(tx, None).await }.unwrap();
+        (newest.rev, newest.settings)
+    };
+    let carried = json!({"todos": {"ceiling": 3}, "spending": {"day": 3_000_000, "month": 40_000_000, "margin_percent": 0}});
+    ok! { matches!(edit(SettingsEdit::Rollback).await, SettingsWrite::Invalid(_)) };
+    eq! { newest().await, (2, carried.clone()) };
+    let change = json!({"todos": {"ceiling": 4}});
+    ok! { matches!(edit(SettingsEdit::Patch(&change)).await, SettingsWrite::Written { .. }) };
+    ok! { matches!(edit(SettingsEdit::Rollback).await, SettingsWrite::Written { .. }) };
+    eq! { newest().await, (4, carried) };
 }
 
 /// The tables of `channels` with the rows that point at them, by the name each table has before the move from `memory`.

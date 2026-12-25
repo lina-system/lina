@@ -15,7 +15,7 @@ use lina_core::goals::contract::activity::privacy;
 use lina_core::goals::contract::node_tools::{
     Brief, Kind, Mode, Proof as Check, SHELL, Tool, UPDATE, VERSION,
 };
-use lina_core::nodes::{Failure, FailureKind, Gpu, GpuVendor, Permissions};
+use lina_core::nodes::{Failure, FailureKind, Gpu, GpuVendor, Grants};
 use lina_core::wire::frame::VERSION as PROTOCOL;
 use lina_core::wire::pump::{HELLO_LIMIT, isolate};
 use rustix::process::Signal;
@@ -360,14 +360,14 @@ fn read_drm_amd_gpus(drm_root: &Path) -> Vec<RawGpu> {
         .collect()
 }
 
-pub async fn read_permissions() -> Permissions {
+pub async fn read_grants() -> Grants {
     if !cfg!(target_os = "macos") || !Path::new(DRIVER).is_file() {
-        return Permissions::default();
+        return Grants::default();
     }
-    ask_permissions(Command::new(DRIVER), PROBE_LIMIT).await
+    ask_grants(Command::new(DRIVER), PROBE_LIMIT).await
 }
 
-async fn ask_permissions(mut cmd: Command, limit: Duration) -> Permissions {
+async fn ask_grants(mut cmd: Command, limit: Duration) -> Grants {
     // Not `permissions status`: with no daemon to ask, that opens the person's own CuaDriver.app.
     cmd.args(["call", "check_permissions", r#"{"prompt":false}"#])
         .env_clear();
@@ -386,18 +386,22 @@ async fn ask_permissions(mut cmd: Command, limit: Duration) -> Permissions {
         .env("CUA_DRIVER_RS_UPDATE_CHECK", "false")
         .env("CUA_DRIVER_HOST_BUNDLE_ID", "app.lina-os.helper");
     let Ok(out) = run_timed(cmd, limit, false).await else {
-        return Permissions::default();
+        return Grants::default();
     };
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&out.stdout) else {
-        return Permissions::default();
+        return Grants::default();
     };
     // Any other attribution reports the grants of whichever app started that daemon.
     let attribution = obj.get("source").and_then(|s| s.get("attribution"));
     if attribution.is_some_and(|a| a != "driver-daemon") {
-        return Permissions::default();
+        return Grants::default();
     }
-    let holds = |k| obj.get(k).and_then(Value::as_bool) == Some(true);
-    Permissions::new(holds("screen_recording"), holds("accessibility"))
+    let answer = |k| obj.get(k).and_then(Value::as_bool);
+    Grants {
+        screen_recording: answer("screen_recording"),
+        accessibility: answer("accessibility"),
+        browser: None,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1004,6 +1008,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{TempDir, stand_in_cmd};
+    use lina_core::nodes::Permissions;
 
     const FIRST: ProbedGpu = ProbedGpu {
         gpu: Gpu { index: 0, memory: 24564, vendor: Some(GpuVendor::Nvidia) },
@@ -1030,22 +1035,24 @@ mod tests {
         // Answers only the command that asks a running daemon and never opens an app.
         let own = "[ \"$1 $2\" = 'call check_permissions' ] && printf '%s' '{\"accessibility\": true, \"source\": {\"attribution\": \"driver-daemon\"}}'\n";
         let other_app = "printf '%s' '{\"accessibility\": true, \"screen_recording\": true, \"source\": {\"attribution\": \"host\"}}'\n";
-        for (name, body, limit, expected) in [
-            ("one", one, Duration::from_secs(2), json!(["accessibility"])),
-            ("both", both, Duration::from_secs(2), json!(["screen_recording", "accessibility"])),
-            ("neither", neither, Duration::from_secs(2), json!([])),
-            ("own", own, Duration::from_secs(2), json!(["accessibility"])),
-            ("other_app", other_app, Duration::from_secs(2), json!([])),
-            ("garbage", "printf '%s' 'nope'\n", Duration::from_secs(2), json!([])),
-            ("asleep", "exec sleep 30\n", Duration::from_millis(200), json!([])),
+        for (name, body, limit, expected, grants) in [
+            ("one", one, Duration::from_secs(2), json!(["accessibility"]), json!({"screen_recording": false, "accessibility": true})),
+            ("both", both, Duration::from_secs(2), json!(["screen_recording", "accessibility"]), json!({"screen_recording": true, "accessibility": true})),
+            ("neither", neither, Duration::from_secs(2), json!([]), json!({"accessibility": false})),
+            ("own", own, Duration::from_secs(2), json!(["accessibility"]), json!({"accessibility": true})),
+            ("other_app", other_app, Duration::from_secs(2), json!([]), json!({})),
+            ("garbage", "printf '%s' 'nope'\n", Duration::from_secs(2), json!([]), json!({})),
+            ("asleep", "exec sleep 30\n", Duration::from_millis(200), json!([]), json!({})),
         ] {
-            let got = ask_permissions(stand_in_cmd(temp.path(), name, body), limit).await;
-            assert_eq!(serde_json::to_value(&got).unwrap(), expected, "{name}");
+            let got = ask_grants(stand_in_cmd(temp.path(), name, body), limit).await;
+            assert_eq!(serde_json::to_value(got).unwrap(), grants, "{name}");
+            assert_eq!(serde_json::to_value(got.held()).unwrap(), expected, "{name}");
         }
-        let missing = ask_permissions(Command::new(temp.path().join("missing-driver")), Duration::from_secs(2)).await;
-        assert_eq!(serde_json::to_value(&missing).unwrap(), json!([]));
+        let missing = ask_grants(Command::new(temp.path().join("missing-driver")), Duration::from_secs(2)).await;
+        assert_eq!(serde_json::to_value(missing).unwrap(), json!({}));
+        assert_eq!(missing.held(), Permissions::default());
         if !cfg!(target_os = "macos") {
-            assert_eq!(read_permissions().await, Permissions::default());
+            assert_eq!(read_grants().await, Grants::default());
         }
     }
 

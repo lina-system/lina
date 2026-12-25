@@ -172,6 +172,16 @@ for (const phone of [false, true]) {
   assert.match(unreadPush, /알림 설정을 읽지 못함[^]*disabled[^]*class="switch unknown"/)
   assert.doesNotMatch(unreadPush, /role="switch"|aria-checked|켜짐|꺼짐/)
   run('pushOn=true')
+  // The spending limits are three labelled fields with one save action, and the search finds them.
+  const spending = run('settingPages.advanced[2]()').match(/<h3>지출 상한<\/h3>[^]*?<\/section>/)?.[0] ?? ''
+  assert.deepEqual([...spending.matchAll(/<label>(.*?)<input[^>]* value="(.*?)"/g)].map(([, label, value]) => [label, value]), [
+    ['하루 지출 상한', '120'],
+    ['월 지출 상한', '600'],
+    ['지출 초과 허용 (%)', '50'],
+  ])
+  assert.equal(spending.match(/<button/g)?.length, 1)
+  assert.match(run(`settingQuery='예산';settingResults()`), /지출 상한/)
+  run(`settingQuery=''`)
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
     // Every row of the connection page opens the goal or file it names.

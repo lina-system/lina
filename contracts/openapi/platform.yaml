@@ -484,6 +484,20 @@ components:
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     SourceError: {type: object, required: [source, message], properties: {source: {type: string, enum: [work, worker, devices, metrics, quota, hermes, magpie]}, message: {type: string}}}
     Errors: {type: array, items: {$ref: '#/components/schemas/SourceError'}}
+    NodeLive:
+      type: object
+      description: Latest authenticated capacity report. RecordNode.live is absent for legacy nodes and until the first report after restart.
+      required: [avail_memory_mib, avail_cpus, free_gpus, pressure, build_runs, unrealized_memory_mib]
+      properties:
+        avail_memory_mib: {type: integer, minimum: 0}
+        avail_cpus: {type: number, minimum: 0}
+        free_gpus: {type: array, items: {type: integer, minimum: 0}}
+        pressure: {type: string, enum: [ok, backpressure, drain]}
+        build_runs: {type: integer, minimum: 0}
+        unrealized_memory_mib: {type: integer, minimum: 0}
+        disk_mib: {type: integer, minimum: 0, description: 'Space for new work. Absent when the node could not measure it.'}
+        idle_memory_mib: {type: integer, minimum: 0}
+        cap: {type: integer, minimum: 0}
     RecordNode:
       type: object
       additionalProperties: false
@@ -494,20 +508,25 @@ components:
         joined: {type: boolean}
         reported: {type: boolean, description: 'The current registration has reported. A renewed node can retain a historical seenAt before its first report.'}
         seenAt: {type: integer, nullable: true}
-        live:
+        live: {$ref: '#/components/schemas/NodeLive'}
+        lastReport:
           type: object
-          description: Latest authenticated capacity report. Absent for legacy nodes and until the first report after restart.
-          required: [avail_memory_mib, avail_cpus, free_gpus, pressure, build_runs, unrealized_memory_mib]
+          additionalProperties: false
+          description: 'The newest report the core knows, with its time in Unix seconds. It survives a core restart, then up to five minutes old, and is absent until the current registration reports. live is absent for a node that reports no capacity.'
+          required: [at]
           properties:
-            avail_memory_mib: {type: integer, minimum: 0}
-            avail_cpus: {type: number, minimum: 0}
-            free_gpus: {type: array, items: {type: integer, minimum: 0}}
-            pressure: {type: string, enum: [ok, backpressure, drain]}
-            build_runs: {type: integer, minimum: 0}
-            unrealized_memory_mib: {type: integer, minimum: 0}
-            disk_mib: {type: integer, minimum: 0}
-            idle_memory_mib: {type: integer, minimum: 0}
-            cap: {type: integer, minimum: 0}
+            at: {type: integer}
+            live: {$ref: '#/components/schemas/NodeLive'}
+        grants:
+          type: object
+          additionalProperties: false
+          description: 'What the node measured of each permission. Null means not checked, never allowed. browser is a browser that LINA workers can use on the node; no node measures it yet.'
+          required: [screenRecording, accessibility, browser]
+          properties:
+            screenRecording: {type: boolean, nullable: true}
+            accessibility: {type: boolean, nullable: true}
+            browser: {type: boolean, nullable: true}
+        allocation: {type: string, nullable: true, enum: [container_slots, account_slots, whole_device, null], description: 'How the node separates runs. Null from a node too old to say it.'}
         cap: {type: integer, minimum: 0}
         running: {type: integer, minimum: 0}
         tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true, description: 'Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired.'}, signingIn: {type: boolean}, missing: {type: boolean, description: 'The last sign-in failed and the node no longer reports the tool. This row is for display only.'}, signInChecked: {type: boolean, description: 'True only for a session confirmed by the tool status command.'}, signInRequest: {type: string, format: uuid, description: 'Pending request that the owner may cancel.'}}}}
@@ -738,7 +757,7 @@ components:
         enabled: {type: integer, nullable: true}
         disabled: {type: integer, nullable: true}
         enabledModels: {type: array, nullable: true, items: {type: object, required: [provider, model], properties: {provider: {type: string, nullable: true}, model: {type: string, nullable: true}}}}
-    NodesView: {type: object, additionalProperties: false, required: [version, at, nodes], properties: {version: {type: integer, enum: [1]}, at: {type: number}, nodes: {type: array, items: {$ref: '#/components/schemas/RecordNode'}}}}
+    NodesView: {type: object, additionalProperties: false, required: [version, at, silentAfter, nodes], properties: {version: {type: integer, enum: [1]}, at: {type: number}, silentAfter: {type: integer, minimum: 0, description: 'Seconds without contact after which the core counts a node as silent. The app calls it disconnected by the same number.'}, nodes: {type: array, items: {$ref: '#/components/schemas/RecordNode'}}}}
     QuotaView:
       type: object
       required: [version, at, errors, quota, missing]
@@ -969,6 +988,7 @@ components:
           properties:
             enabled: {type: boolean}
         intake: {$ref: '#/components/schemas/IntakeSettings'}
+        spending: {$ref: '#/components/schemas/SpendingLimits'}
         kits:
           type: object
           description: Owner preferences for built-in work kits, constrained to each kit's manifest ceiling. Unset kits use their sample config.
@@ -978,6 +998,15 @@ components:
             operations: {$ref: '#/components/schemas/OperationsKitConfig'}
         todos: {type: object, additionalProperties: false, properties: {ceiling: {type: integer, minimum: 1}, times: {type: array, minItems: 1, maxItems: 24, items: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}}
         worker: {type: object, additionalProperties: false, properties: {default_runner: {type: string}, access: {type: object, additionalProperties: {type: string, enum: [read-only, workspace-write, full]}}, runners: {type: object, additionalProperties: {$ref: '#/components/schemas/Runner'}}, models: {type: object, additionalProperties: false, properties: {aliases: {type: object, additionalProperties: {type: object, properties: {provider: {type: string}, id: {type: string}, thinking: {type: string}}}}, defaults: {type: object, additionalProperties: {type: string}}, fallback: {type: string}}}, routing: {type: array, items: {$ref: '#/components/schemas/Rule'}}}}
+    SpendingLimits:
+      type: object
+      description: Limits on paid work across all goals. day and month are in millionths of the spending currency. A goal pauses when its actual cost passes its estimates by more than margin_percent. Null in a patch returns to the defaults.
+      additionalProperties: false
+      required: [day, month, margin_percent]
+      properties:
+        day: {type: integer, minimum: 0, maximum: 9007199254740991}
+        month: {type: integer, minimum: 0, maximum: 9007199254740991}
+        margin_percent: {type: integer, minimum: 0, maximum: 2147483647}
     ResearchKitConfig:
       type: object
       additionalProperties: false
@@ -1084,6 +1113,9 @@ components:
         at: {type: number}
         revision: {$ref: '#/components/schemas/Revision'}
         settings: {$ref: '#/components/schemas/Settings'}
+        spending:
+          description: The limits in force, whether saved in settings or the defaults. The core always sends them.
+          allOf: [{$ref: '#/components/schemas/SpendingLimits'}]
         writable: {type: boolean}
         lina_agent: {type: string}
         watch_agent: {type: string}
