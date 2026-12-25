@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::goals::handoff;
 use crate::store::{AgentId, StoreError, Transaction};
 
+use super::said::{said, typed};
 pub(crate) use super::{Turn, agent, words};
 pub(crate) use crate::goals::finished_goals;
 
@@ -1019,16 +1020,24 @@ pub(crate) const OWNER_MESSAGES: &str = "SELECT DISTINCT ON (split_part(uid, '#'
         AND holder = public.lina_current_person()
     ORDER BY split_part(uid, '#', 1), message_id DESC";
 
-pub(crate) const OWNER_TURNS: &str = "SELECT t.conversation_id, t.seq, m.message_id, m.content,
-        coalesce(m.ts, m.observed_at) AS at, char_length(coalesce(m.content, '')) AS chars
+/// The person's messages in ended turns, for [`said::read`](super::said::read). One in which they typed nothing, such as a
+/// file alone, is left out.
+pub(crate) const OWNER_TURNS: &str = concat!(
+    "SELECT t.conversation_id, t.seq, m.message_id, ",
+    said!(),
+    ", coalesce(m.ts, m.observed_at) AS at, char_length(coalesce(m.content, '')) AS chars
     FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
     WHERE m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND m.holder = public.lina_current_person()
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
+        AND (m.native -> 'input' IS NULL OR btrim(",
+    typed!(),
+    ") IS DISTINCT FROM '')
         AND t.state IN ('complete', 'failed', 'interrupted')
         AND NOT EXISTS (SELECT FROM talk.turns AS running
                         WHERE running.conversation_id = t.conversation_id AND running.seq < t.seq
-                            AND running.state NOT IN ('complete', 'failed', 'interrupted'))";
+                            AND running.state NOT IN ('complete', 'failed', 'interrupted'))"
+);
 
 pub(crate) const ACTIVITY: &str = "SELECT conversation_id, coalesce(ts, observed_at) AS at
     FROM talk.messages";

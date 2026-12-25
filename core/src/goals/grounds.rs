@@ -43,9 +43,10 @@ pub(super) async fn clear(
             session::words_holding(tx, goal, item).await
         })
         .await?;
-        let words = said.iter().map(|(decision, text, at)| Words {
+        let words = said.iter().map(|(decision, said, at)| Words {
             decision: *decision,
-            text: text.as_str(),
+            text: &said.words,
+            asked: said.asked.as_deref(),
             at: *at,
         });
         let withdrawn = secrets::withdrawn_at(tx, item).await?;

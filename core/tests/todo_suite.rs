@@ -4247,6 +4247,112 @@ async fn words_that_hold_the_item_only_inside_another_word_are_no_ground() {
     assert_eq!(count(s, CARDS).await, 0);
 }
 
+/// A core whose goal session records what the person says in each turn as their decision, and what it holds.
+struct Planned {
+    _db: Database,
+    s: Store,
+    core: String,
+    goal: GoalId,
+    task: TaskId,
+}
+impl Planned {
+    async fn start(name: &str, replies: Vec<(&'static str, Reply)>) -> Self {
+        let (db, s) = store(name).await;
+        let v = vault(&[("mail", &[("password", MAIL_PW)])]).await;
+        let (goal, _, sign_in, _) = mail_and_plain(&s, "Order chairs").await;
+        let m = Magpie::keyed(session, replies);
+        let core = serve_core(name, &db, &m, Some(v), false).await;
+        Self {
+            _db: db,
+            s,
+            core,
+            goal,
+            task: sign_in,
+        }
+    }
+    /// The person posts `parts` to `to`, and the turn it opens ends.
+    async fn says(&self, to: &str, parts: Value) {
+        let url = format!("{}/api/lina/{to}/talk", self.core);
+        let r = authed_req(Method::POST, url, Some(&json!({"parts": parts}))).await;
+        let body = r.text().await.unwrap();
+        assert!(body.contains("event: run.completed"), "{body}");
+    }
+    /// Whether the task may run, and why.
+    async fn verdict(&self) -> (bool, Value) {
+        let queued = queued_now(&self.s, self.task).await.is_some();
+        (
+            queued,
+            grounds(&self.s, self.goal).await.pop().unwrap()["why"].take(),
+        )
+    }
+}
+/// The goal session's `plan` that records the person's message of this turn as their decision, and its last words.
+fn decides(said: &str) -> [(&'static str, Reply); 2] {
+    let decided = json!({"decided": [{"said": said, "tier": 1, "by": "person"}]});
+    [
+        ("goal", next_call("plan", decided)),
+        ("goal", text("Noted.")),
+    ]
+}
+
+#[tokio::test]
+async fn an_item_named_only_in_an_attached_file_is_no_ground_and_one_the_person_types_is() {
+    const LIST: &str = "Order what this list says.";
+    let typed = "Sign in with the mail account.";
+    let replies = [decides(LIST), decides(typed)]
+        .into_iter()
+        .flatten()
+        .collect();
+    let p = Planned::start("grounds_file", replies).await;
+    let file = json!({"type": "file", "name": "list.txt", "media_type": "text/plain",
+        "data": STANDARD.encode("Sign in with the mail account.\nTwo green chairs.\n")});
+    let to = format!("goals/items/{}", p.goal.0);
+    p.says(&to, json!([{"type": "text", "text": LIST}, file]))
+        .await;
+    assert_eq!(p.verdict().await, (false, json!(secrets::NO_WORDS)));
+    p.says(&to, json!([{"type": "text", "text": typed}, file]))
+        .await;
+    assert_eq!(p.verdict().await, (true, json!(secrets::ALLOWED)));
+}
+
+#[tokio::test]
+async fn an_item_named_in_a_cards_question_is_a_ground_only_after_the_persons_yes() {
+    const ASKED: &str = "May I sign in with the mail account?";
+    for (name, answer, want) in [
+        ("grounds_card_no", "No", (false, json!(secrets::REFUSED))),
+        ("grounds_card_yes", "Yes", (true, json!(secrets::ALLOWED))),
+        (
+            "grounds_card_other",
+            "Later",
+            (false, json!(secrets::NO_WORDS)),
+        ),
+    ] {
+        let ask = json!({"question": ASKED, "choices": ["Yes", "No", "Later"], "recommend": "No", "reason": "The shop asks for it."});
+        let replies = vec![
+            ("app", next_call("clarify", ask)),
+            ("app", text("I asked.")),
+            ("app", text("Noted.")),
+        ];
+        let p = Planned::start(name, replies).await;
+        p.says(
+            "agents/alpha",
+            json!([{"type": "text", "text": "Order two chairs."}]),
+        )
+        .await;
+        let card = todo_by_what(&p.s, ASKED).await;
+        let url = format!("{}/api/lina/goals/items/{card}/answer", p.core);
+        let r = authed_req(Method::POST, url, Some(&json!({"option": answer}))).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let q = "SELECT message_id FROM talk.messages WHERE native ->> 'answers' = $1";
+        let message: i64 = scoped(&p.s, async |tx| {
+            Ok(tx.query_one(q, &[&card.to_string()]).await?.get(0))
+        })
+        .await;
+        decided_on(&p.s, p.goal, "The person answered.", message).await;
+        assert_eq!(p.verdict().await, want, "{answer}");
+    }
+}
+
 #[tokio::test]
 async fn the_persons_latest_words_that_say_not_to_use_the_item_hold_it_even_after_it_was_allowed() {
     let fields: &[(&str, &str)] = &[("password", MAIL_PW)];

@@ -95,6 +95,10 @@ fn line_ref(name: &str, reference: Option<&str>) -> Result<Option<i64>, Value> {
         .transpose()
 }
 
+fn refs(texts: &[String]) -> Vec<&str> {
+    texts.iter().map(String::as_str).collect()
+}
+
 async fn remember(
     tx: &Transaction<'_>,
     ctx: &Ctx,
@@ -136,13 +140,17 @@ async fn remember(
         return Ok(reason);
     }
     let mut outside = crate::talk::records::outside_texts(tx, ctx.turn).await?;
-    outside.extend(source.attached);
-    // A card's question is the agent's text, like its last reply.
-    let mut replies = source.asked;
+    // What the agent wrote before the person's words, first what the message answers: a card's question, or its last reply.
+    let mut replies: Vec<String> = source.said.asked.into_iter().collect();
     replies.extend(crate::talk::records::prev_reply(tx, source.message_id).await?);
-    let replies = replies.join("\n");
-    let outside_refs: Vec<&str> = outside.iter().map(String::as_str).collect();
-    if let Some(reason) = admission::ground(text, &source.words, &outside_refs, Some(&replies)) {
+    outside.push(source.said.attached);
+    for said in source.earlier {
+        replies.extend(said.asked);
+        outside.push(said.attached);
+    }
+    if let Some(reason) =
+        admission::ground(text, &source.said.words, &refs(&outside), &refs(&replies))
+    {
         return Ok(reason);
     }
     tx.batch_execute("SAVEPOINT candidate").await?;

@@ -6,9 +6,9 @@ use serde_json::Value;
 use tokio_postgres::{Client, Row};
 use uuid::Uuid;
 
-use crate::quoted;
 use crate::store::{StoreError, Transaction};
 use crate::talk::Turn;
+use crate::talk::said::{self, Said, said};
 
 const FIRST_QUEUED: &str = "SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'queued' ORDER BY seq LIMIT 1";
 
@@ -148,17 +148,14 @@ const CITED_OWNER_MESSAGE: &str = "SELECT message_id FROM talk.messages
           ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END
     ORDER BY message_id DESC LIMIT 1";
 
-const REMEMBER_SOURCE: &str = "SELECT m.message_id,
-        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $2::text, 'YYYY-MM-DD'), coalesce(m.content, ''),
-        CASE WHEN m.native -> 'input' IS NOT NULL THEN (
-            SELECT coalesce(string_agg(part ->> 'text', E'\\n\\n' ORDER BY n), '')
-            FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
-            WHERE part ->> 'type' = 'text') END,
-        m.native ->> 'answers', t.created_at
-    FROM talk.messages AS m JOIN talk.turns AS t ON t.turn_id = m.turn_id
+const REMEMBER_SOURCE: &str = concat!(
+    "SELECT m.message_id, to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $2::text, 'YYYY-MM-DD'), ",
+    said!(),
+    " FROM talk.messages AS m
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
-    ORDER BY m.message_id DESC";
+    ORDER BY m.message_id DESC"
+);
 
 /// When the person last wrote message `m`: when the core received it, or saved its last edit. A row can be stored later.
 macro_rules! written_at {
@@ -535,14 +532,12 @@ pub(crate) async fn cited_owner_message(
 pub(crate) struct RememberSource {
     pub message_id: i64,
     pub date: String,
-    /// What the model read of it: what the person typed, then what the core put beside that.
+    /// What the model read of it: the words, then what the core put beside them.
     pub content: String,
-    /// What the person typed, or their answer alone when the message answers a card.
-    pub words: String,
-    /// What the agent asked on the cards that messages of the turn answer.
-    pub asked: Vec<String>,
-    /// The text of files and pages the core put beside the person's messages of the turn.
-    pub attached: Vec<String>,
+    /// What the person says in it.
+    pub said: Said,
+    /// What the person says in their other messages of the turn, newest first.
+    pub earlier: Vec<Said>,
 }
 
 pub(crate) async fn remember_source_message(
@@ -551,54 +546,17 @@ pub(crate) async fn remember_source_message(
     timezone: &str,
 ) -> Result<Option<RememberSource>, StoreError> {
     let rows = tx.query(REMEMBER_SOURCE, &[&turn, &timezone]).await?;
-    let Some(newest) = rows.first() else {
+    let mut said = said::read(tx, &rows).await?.into_iter();
+    let (Some(newest), Some(own)) = (rows.first(), said.next()) else {
         return Ok(None);
     };
-    // The core wrote the text of a message that answers a card, with the agent's question in it.
-    let card = |r: &Row| r.get::<_, Option<&str>>(4).map(str::parse::<Uuid>);
-    let told: Vec<(Uuid, SystemTime)> = rows
-        .iter()
-        .filter_map(|r| Some((card(r)?.ok()?, r.get(5))))
-        .collect();
-    let mut answers = crate::goals::person_answers(tx, &told).await?;
-    let mut source = RememberSource {
+    Ok(Some(RememberSource {
         message_id: newest.get(0),
         date: newest.get(1),
-        content: super::words(newest.get(2)).to_owned(),
-        words: String::new(),
-        asked: Vec::new(),
-        attached: Vec::new(),
-    };
-    for (n, r) in rows.iter().enumerate() {
-        let words = if let Some(todo) = card(r) {
-            let brought = todo.ok().and_then(|id| answers.remove(&(id, r.get(5))));
-            // Without the answer nothing in the text is known to be the person's.
-            let (asked, answer) = brought.map_or_else(
-                || (super::words(r.get(2)).to_owned(), String::new()),
-                |card| (card.question, card.answer),
-            );
-            source.asked.push(asked);
-            answer
-        } else {
-            let (words, attached) = typed_and_attached(r.get(2), r.get(3));
-            source.attached.push(quoted::quotes(attached));
-            words.to_owned()
-        };
-        if n == 0 {
-            source.words = words;
-        }
-    }
-    Ok(Some(source))
-}
-
-/// Splits a stored message into what the person typed and what the core put after it. A message without input parts
-/// is the person's words alone.
-fn typed_and_attached<'a>(content: &'a str, typed: Option<&'a str>) -> (&'a str, &'a str) {
-    let content = super::words(content);
-    match typed {
-        Some(typed) => (typed, content.strip_prefix(typed).unwrap_or(content)),
-        None => (content, ""),
-    }
+        content: super::words(newest.get("content")).to_owned(),
+        said: own,
+        earlier: said.collect(),
+    }))
 }
 
 pub(crate) async fn rule_source_message(

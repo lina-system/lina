@@ -3,7 +3,9 @@
 //! The ground is the person's own words on that goal: their decision on the newest message, by when it was said,
 //! that names the item as a word of its own, not inside another word like `email` for `mail`. Words that say not to use it (`don't use mail`,
 //! `mail 쓰지 마`) hold the task, however it was allowed before. An earlier use of the item, by this goal or any
-//! other, is not a ground. Archiving or deleting the item after those words were said withdraws them. Without a ground only
+//! other, is not a ground. Text the person did not write is none either: a file, a fetched page, or the question of a card. A
+//! yes on a card takes its question up, a no refuses the item the question names, and any other answer counts only for
+//! what it names itself. Archiving or deleting the item after those words were said withdraws them. Without a ground only
 //! that task waits: nothing is read from the vault, no card opens, and the goal's other tasks go on. Goals reads the
 //! words and records each verdict (crate::goals::run_queue); this says what they come to.
 
@@ -20,11 +22,13 @@ pub const NO_WORDS: &str =
 pub const WITHDRAWN: &str = "held before it runs: this vault item was archived or deleted after the person's words named it";
 pub const REFUSED: &str = "held before it runs: the person's latest words on this goal that name this vault item say not to use it";
 
-/// A decision of the person on the goal, and the text of the message they said it in and when they said it.
+/// A decision of the person on the goal, what they typed in the message they said it in, and when they said it.
 #[derive(Clone, Copy, Debug)]
 pub struct Words<'a> {
     pub decision: i64,
     pub text: &'a str,
+    /// The question of the card that `text` answers, which the agent wrote.
+    pub asked: Option<&'a str>,
     pub at: SystemTime,
 }
 
@@ -49,7 +53,7 @@ pub fn ground<'a>(
 ) -> Ground {
     let latest = words
         .into_iter()
-        .find_map(|w| named(w.text, item).map(|said| (w, said)));
+        .find_map(|w| said_of(&w, item).map(|said| (w, said)));
     match latest {
         None => Ground::Held {
             why: NO_WORDS,
@@ -137,6 +141,75 @@ const NOT_KO: &[&str] = &[
     "빼", "제외", "않", "못 ", "못쓰", "못하", "그만", "멈춰", "안 써", "안 쓰", "안 열",
 ];
 
+/// How an answer to a card says yes: by its first word, or by a phrase it starts with.
+const YES: &[&str] = &[
+    "yes",
+    "yep",
+    "yeah",
+    "yup",
+    "ok",
+    "okay",
+    "sure",
+    "approve",
+    "approved",
+    "allow",
+    "allowed",
+    "confirm",
+    "confirmed",
+    "네",
+    "네네",
+    "넵",
+    "예",
+    "응",
+    "어",
+    "그래",
+    "그래요",
+    "좋아",
+    "좋아요",
+];
+const YES_STARTS: &[&str] = &[
+    "go ahead",
+    "do it",
+    "please do",
+    "승인",
+    "허락",
+    "허용",
+    "진행",
+];
+/// What says no in an answer to a card, beside what refuses in any message.
+const NO: &[&str] = &[
+    "reject", "rejected", "decline", "declined", "deny", "denied",
+];
+const NO_KO: &[&str] = &["아니", "아뇨", "싫", "거절", "거부"];
+
+/// What the person says of the item: in their own words, or by a yes or a no to the question that names it.
+fn said_of(words: &Words<'_>, item: &str) -> Option<Said> {
+    if let Some(said) = named(words.text, item) {
+        return Some(said);
+    }
+    let asked = named(words.asked?, item)?;
+    let answer = words.text.trim().to_lowercase().replace('\u{2019}', "'");
+    if refuses(&answer)
+        || each_word(&answer).any(|w| NO.contains(&w))
+        || NO_KO.iter().any(|k| answer.contains(k))
+    {
+        return Some(Said::Refuse);
+    }
+    let yes = each_word(&answer).next().is_some_and(|w| YES.contains(&w))
+        || YES_STARTS.iter().any(|y| answer.starts_with(y));
+    yes.then_some(asked)
+}
+
+fn each_word(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+}
+
+/// Whether `clause`, in small letters, holds a word that refuses.
+fn refuses(clause: &str) -> bool {
+    each_word(clause).any(|w| NOT_WORDS.contains(&w)) || NOT_KO.iter().any(|k| clause.contains(k))
+}
+
 /// Whether `text` names `item` and, if it does, whether a clause that names it says not to use it. A mention counts
 /// only as a word of its own: the characters next to it are not ASCII letters or digits, `_` or `-`, so `email`,
 /// `mailchimp` and `mail-2` do not name `mail`, while `mail을` and `"mail"` do. Case is ignored. A message that both
@@ -166,10 +239,6 @@ fn named(text: &str, item: &str) -> Option<Said> {
     for w in AFTER {
         marked = marked.replace(w, &format!("{w}\n"));
     }
-    let refuses = |clause: &str| {
-        let mut words = clause.split(|c: char| !(c.is_alphanumeric() || c == '\''));
-        words.any(|w| NOT_WORDS.contains(&w)) || NOT_KO.iter().any(|k| clause.contains(k))
-    };
     let mut clauses = marked.split(ENDS).filter(|c| c.contains(MARK));
     Some(if clauses.any(refuses) {
         Said::Refuse
@@ -256,6 +325,7 @@ mod tests {
         let w = |decision, text, s| Words {
             decision,
             text,
+            asked: None,
             at: at(s),
         };
         let newest_first = [
@@ -287,6 +357,87 @@ mod tests {
                 why: NO_WORDS,
                 words: None
             }
+        );
+    }
+
+    #[test]
+    fn a_cards_question_counts_only_with_the_answer_the_person_gave_to_it() {
+        let after_typed = |typed, answer, question| {
+            let words = |decision, text, asked| Words {
+                decision,
+                text,
+                asked,
+                at: SystemTime::UNIX_EPOCH,
+            };
+            ground(
+                "mail",
+                [words(2, answer, Some(question)), words(1, typed, None)],
+                None,
+            )
+        };
+        let (held, allowed) = (
+            |why, words| Ground::Held { why, words },
+            |words| Ground::Allowed { words },
+        );
+        let may = "May I sign in with mail?";
+        for yes in [
+            "Yes",
+            "Yes, please.",
+            "ok",
+            "Go ahead",
+            "approve",
+            "네",
+            "응, 해줘",
+            "승인할게",
+        ] {
+            assert_eq!(after_typed("Order chairs", yes, may), allowed(2), "{yes}");
+        }
+        for no in [
+            "No",
+            "no, thanks",
+            "Yes, but not now",
+            "reject",
+            "Not this time",
+            "아니",
+            "아니요",
+            "싫어",
+            "하지 마",
+        ] {
+            assert_eq!(
+                after_typed("Use mail", no, may),
+                held(REFUSED, Some(2)),
+                "{no}"
+            );
+        }
+        // Neither a yes nor a no: what the person said before stands.
+        for other in ["Green", "Ask me tomorrow", ""] {
+            assert_eq!(
+                after_typed("Order chairs", other, may),
+                held(NO_WORDS, None),
+                "{other}"
+            );
+            assert_eq!(after_typed("Use mail", other, may), allowed(1), "{other}");
+        }
+        // An answer that names the item is the person's own word on it.
+        assert_eq!(
+            after_typed("Order chairs", "mail", "Which account: mail or bank?"),
+            allowed(2)
+        );
+        assert_eq!(
+            after_typed("Use mail", "Not mail", "Which account?"),
+            held(REFUSED, Some(2))
+        );
+        assert_eq!(
+            after_typed(
+                "Order chairs",
+                "Yes",
+                "Shall I leave mail alone and not open it?"
+            ),
+            held(REFUSED, Some(2))
+        );
+        assert_eq!(
+            after_typed("Order chairs", "Yes", "Shall I order green ones?"),
+            held(NO_WORDS, None)
         );
     }
 

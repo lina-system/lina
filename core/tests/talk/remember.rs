@@ -1023,3 +1023,28 @@ async fn remember_asks_for_the_fact_after_a_bare_yes_on_a_card() {
     assert_eq!(result["reason"], "acknowledgement", "{result}");
     has! { vs(&result, "error"); "Nothing was written", "ask them to say it in their own words", "Do not tell them that it was remembered" };
 }
+
+/// A plain fact asked for on a card is kept after a yes, as in the chat.
+#[tokio::test]
+async fn remember_keeps_a_plain_fact_after_a_yes_on_a_card_and_not_after_a_no() {
+    const FACT: &str = "The person has a dog.";
+    let (kept, result) = remember_after_card("talk_remember_card_fact", "Do you have a dog?", "Yes", FACT).await;
+    assert_eq!(kept, [FACT], "{result}");
+    let (kept, _) = remember_after_card("talk_remember_card_no_fact", "Do you have a dog?", "No", FACT).await;
+    assert_eq!(kept, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn remember_refuses_what_only_a_fetched_page_states() {
+    let addr = serve_text("/ann.txt", FILED).await;
+    let (db, _, _) = start_agents("talk_remember_page", &["alpha"], vec![]);
+    let (m, core) = run(
+        &db,
+        rs! { rcall!("call_page", remember {"text": FILED}), says("Done.") },
+    );
+    say_ok(&core, &format!("Look at @url:http://{addr}/ann.txt")).await;
+    let sent = m.requests();
+    assert!(sent[0].body.to_string().contains(FILED), "the page was not read");
+    let result = res(sent.last().unwrap(), "call_page");
+    assert_eq!(result["reason"], "forwarded", "{result}");
+}

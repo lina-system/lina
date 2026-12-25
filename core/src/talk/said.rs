@@ -1,0 +1,123 @@
+//! What the person said in a message of theirs, apart from what the core stored beside it. The row's text also holds the
+//! text of attached files and fetched pages, and in the answer to a card the agent's question. Whatever rests on the
+//! person's own words reads them here.
+
+use std::collections::HashMap;
+use std::time::SystemTime;
+
+use tokio_postgres::Row;
+use uuid::Uuid;
+
+use crate::quoted;
+use crate::store::{StoreError, Transaction};
+
+/// The text parts of message `m` as the person typed them, empty when they typed none. NULL for a row from before the
+/// parts were kept with their text.
+macro_rules! typed {
+    () => {
+        "(SELECT CASE WHEN count(*) = count(part ->> 'text') THEN coalesce(string_agg(part ->> 'text', E'\\n\\n' ORDER BY n), '') END
+             FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p (part, n)
+             WHERE m.native -> 'input' IS NOT NULL AND part ->> 'type' = 'text')"
+    };
+}
+pub(crate) use typed;
+
+/// The columns of message `m` that [`read`] takes.
+macro_rules! said {
+    () => {
+        concat!(
+            "coalesce(m.content, '') AS content, CASE WHEN m.native -> 'input' IS NOT NULL THEN ",
+            crate::talk::said::typed!(),
+            " END AS typed, m.native ->> 'answers' AS answers,
+             (SELECT made.created_at FROM talk.turns AS made WHERE made.turn_id = m.turn_id) AS told_at"
+        )
+    };
+}
+pub(crate) use said;
+
+/// One message of the person.
+#[derive(Clone, Default)]
+pub(crate) struct Said {
+    /// What the person typed, or their answer alone when the message answers a card.
+    pub words: String,
+    /// The question of the card that the message answers, which the agent wrote.
+    pub asked: Option<String>,
+    /// The text of files and pages the core put beside the words.
+    pub attached: String,
+}
+
+/// Reads each of `rows`, which hold the columns of [`said!`], in their order.
+pub(crate) async fn read(tx: &Transaction<'_>, rows: &[Row]) -> Result<Vec<Said>, StoreError> {
+    let card = |r: &Row| -> Option<(Uuid, SystemTime)> {
+        Some((
+            r.get::<_, Option<&str>>("answers")?.parse().ok()?,
+            r.get::<_, Option<_>>("told_at")?,
+        ))
+    };
+    let told: Vec<_> = rows.iter().filter_map(card).collect();
+    let answers = if told.is_empty() {
+        HashMap::new()
+    } else {
+        crate::goals::person_answers(tx, &told).await?
+    };
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let content = super::words(r.get("content"));
+            if r.get::<_, Option<&str>>("answers").is_none() {
+                let (words, attached) = split(content, r.get("typed"));
+                return Said {
+                    words: words.to_owned(),
+                    asked: None,
+                    attached: quoted::quotes(attached),
+                };
+            }
+            // Without the answer nothing in the text is known to be the person's.
+            let (asked, words) = card(r).and_then(|told| answers.get(&told)).map_or_else(
+                || (content.to_owned(), String::new()),
+                |card| (card.question.clone(), card.answer.clone()),
+            );
+            Said {
+                words,
+                asked: Some(asked),
+                attached: String::new(),
+            }
+        })
+        .collect())
+}
+
+/// Splits a message's text into what the person typed and what the core put after it.
+fn split<'a>(content: &'a str, typed: Option<&'a str>) -> (&'a str, &'a str) {
+    match typed {
+        Some(typed) => (typed, content.strip_prefix(typed).unwrap_or(content)),
+        None => content.split_at(quoted::first_block(content).unwrap_or(content.len())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split;
+    use crate::quoted::{self, Quoted};
+
+    #[test]
+    fn the_text_of_a_file_is_not_typed_with_or_without_the_parts_of_the_message() {
+        let item = Quoted {
+            source: "a.txt",
+            date: "",
+            origin: "a file",
+            text: "Use mail.",
+        };
+        let content = format!("Have a look.\n\n{}", quoted::block(&[item]));
+        for typed in [Some("Have a look."), None] {
+            let (words, attached) = split(&content, typed);
+            assert_eq!(
+                (words.trim_end(), &*quoted::quotes(attached)),
+                ("Have a look.", "Use mail.")
+            );
+        }
+        assert_eq!(split("Have a look.", None), ("Have a look.", ""));
+        // A file alone: nothing was typed.
+        assert_eq!(split(&content[14..], Some("")).0, "");
+        assert_eq!(split(&content[14..], None).0, "");
+    }
+}

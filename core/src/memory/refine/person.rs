@@ -38,13 +38,13 @@ fn heard_sql() -> String {
 
 fn said_sql() -> String {
     format!(
-        "SELECT t.conversation_id, t.seq, t.message_id, coalesce(t.content, ''),
-            to_char(t.at AT TIME ZONE $1::text, 'YYYY-MM-DD'),
+        "SELECT t.conversation_id, t.seq, t.message_id, t.content, t.typed, t.answers, t.told_at,
+            to_char(t.at AT TIME ZONE $1::text, 'YYYY-MM-DD') AS day,
             coalesce((SELECT a.content FROM ({REPLIES}) AS a
                       WHERE a.conversation_id = t.conversation_id
                           AND (a.seq, a.message_id) < (t.seq, t.message_id)
-                      ORDER BY a.seq DESC, a.message_id DESC LIMIT 1), ''),
-            t.chars, coalesce({heard} <= now() - ($2::bigint * interval '1 second'), false)
+                      ORDER BY a.seq DESC, a.message_id DESC LIMIT 1), '') AS reply,
+            t.chars, coalesce({heard} <= now() - ($2::bigint * interval '1 second'), false) AS quiet
         FROM ({OWNER_TURNS}) AS t WHERE {PAST} ORDER BY t.conversation_id, t.seq, t.message_id",
         heard = heard_sql()
     )
@@ -241,11 +241,12 @@ impl Refiner for Person {
             return Ok(None);
         };
         let rows = tx.query(&said_sql(), &[&model.timezone, &QUIET]).await?;
-        let length = |row: &tokio_postgres::Row| usize::try_from(row.get::<_, i32>(6)).unwrap_or(0);
+        let length =
+            |row: &tokio_postgres::Row| usize::try_from(row.get::<_, i32>("chars")).unwrap_or(0);
         for conv in rows.chunk_by(|a, b| a.get::<_, Uuid>(0) == b.get::<_, Uuid>(0)) {
             let (past, quiet) = (
                 conv.iter().map(length).sum::<usize>(),
-                conv[0].get::<_, bool>(7),
+                conv[0].get::<_, bool>("quiet"),
             );
             if past < LEAST || (self.waits && past < DUE && !quiet) {
                 continue;
@@ -258,11 +259,16 @@ impl Refiner for Person {
                 }
                 size += more;
                 to_turn = turn[0].get(1);
-                said.extend(turn.iter().map(|r| Said {
+                let read = crate::talk::said::read(tx, turn).await?;
+                // The answer to a card belongs to its question, which the agent wrote, and not to the reply before it.
+                said.extend(turn.iter().zip(read).map(|(r, read)| Said {
                     id: r.get(2),
-                    text: r.get(3),
-                    date: r.get(4),
-                    context: r.get(5),
+                    text: match r.get::<_, &str>("content").split_once("\n\n") {
+                        Some((first_line, _)) => format!("{first_line}\n\n{}", read.words),
+                        None => read.words,
+                    },
+                    date: r.get("day"),
+                    context: read.asked.unwrap_or_else(|| r.get("reply")),
                 }));
             }
             let cited: Vec<i64> = said.iter().map(|s| s.id).collect();
