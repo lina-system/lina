@@ -133,8 +133,11 @@ class KernelProcess {
 	readonly #abort = new AbortController();
 	readonly #events: KernelEvents;
 	readonly #token = `lina-kernel-${crypto.randomUUID()}`;
-	/** Ends a cell's part of the process's output. On a line of its own: an unfinished control sequence takes the end of its line. */
-	readonly #mark = `\n${this.#token}:`;
+	/**
+	 * Ends a cell's part of the process's output. The kernel writes it on a line of its own, because an unfinished
+	 * control sequence takes the end of its line.
+	 */
+	readonly #mark = `${this.#token}:`;
 	/** Cells whose `done` came and whose mark did not, or the other way round. */
 	readonly #half = new Map<string, boolean | undefined>();
 	#held = "";
@@ -260,10 +263,12 @@ class KernelProcess {
 		this.#held += chunk;
 		for (;;) {
 			const mark = this.#held.indexOf(this.#mark);
-			const end = mark < 0 ? -1 : this.#held.indexOf("\n", mark + 1);
+			const end = mark < 0 ? -1 : this.#held.indexOf("\n", mark);
 			// Held back: a mark, or the start of one, whose rest is in a later chunk.
 			const whole = mark < 0 ? this.#held.length - overlap(this.#held, this.#mark) : mark;
-			const text = this.#held.slice(0, whole);
+			// The newline before a mark is the mark's. One that ended an earlier chunk is out already: a program's last line
+			// must not wait, or what the cell prints next would join it.
+			const text = this.#held.slice(0, mark > 0 && this.#held[mark - 1] === "\n" ? mark - 1 : whole);
 			this.#told(this.#mask?.push(text) ?? text);
 			if (end < 0) {
 				this.#held = this.#held.slice(whole);

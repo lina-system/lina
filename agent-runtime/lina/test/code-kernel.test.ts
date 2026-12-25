@@ -525,19 +525,21 @@ test("a secret that a cut of the output falls into leaves no piece behind", asyn
 
 test("a secret over the edge of two pieces of output leaves no piece behind", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel, env: { DEPLOY_TOKEN: SECRET } });
-	const [own, raw, half, crashed] = await turn(
+	const [own, raw, half, ownHalf, crashed] = await turn(
 		engine,
 		// A frame of the kernel holds 32,768 characters. Short lines, so only the edge can cut the secret.
 		cell("python", "import os, time\nsecret = os.environ['DEPLOY_TOKEN']\nprint(('x' * 99 + '\\n') * 327 + 'x' * 58 + secret)"),
 		cell("python", "for part in (secret[:9], secret[9:] + '\\n'):\n    os.write(1, part.encode())\n    time.sleep(0.5)"),
 		// What a cell left half written is given out with it, masked, not with the next one.
 		cell("python", "os.write(1, ('half ' + secret[:9]).encode())\nNone"),
+		cell("python", "print('half ' + secret[:9], end='')"),
 		// It crashes with the secret half written.
 		cell("python", "os.write(1, secret[:12].encode())\ntime.sleep(0.5)\nos._exit(3)"),
 	);
 	expect(half!.text).toContain(`half ${MASK}`);
+	expect(ownHalf!.text).toContain(`half ${MASK}`);
 	expect(crashed!.text).toContain(`exited with status 3:\n${MASK}`);
-	for (const answer of [own!, raw!, half!, crashed!]) expect(leaks(answer.text)).toBe(false);
+	for (const answer of [own!, raw!, half!, ownHalf!, crashed!]) expect(leaks(answer.text)).toBe(false);
 	expect(leaks(JSON.stringify(h.recorder.chatBodies))).toBe(false);
 }, 90_000);
 
@@ -551,6 +553,15 @@ test.each([
 	expect(printed!.text).toContain("working");
 	expect(printed!.text).toContain(MASK);
 	expect(leaks(printed!.text)).toBe(false);
+}, 90_000);
+
+test.each([
+	["python", "import subprocess, time\nfor n in (12, 34):\n    subprocess.run(['echo', str(n)])\n    time.sleep(0.3)\n    print(n + 1)"],
+	["javascript", "for (const n of [12, 34]) {\n  Bun.spawnSync(['echo', String(n)], { stdout: 'inherit' });\n  await Bun.sleep(300);\n  console.log(n + 1);\n}"],
+] as const)("the lines of a program and of a %s cell stay apart", async (language, code) => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [printed] = await turn(engine, cell(language, code));
+	expect(printed!.text).toStartWith("12\n13\n34\n35\n");
 }, 90_000);
 
 test("a cell that leaves a control sequence unfinished ends, and keeps its kernel", async () => {
