@@ -294,6 +294,49 @@ test('a claim with no evidence is unverified and the report does not pass', asyn
   assert.deepEqual(verdicts(out), { rain: 'verified', hunch: 'unverified' });
 });
 
+// A key claim resting on two sources that hold the same figure, with field notes read against it.
+const keyClaim = ({ first = {}, second = {}, counter = {} } = {}) => ({
+  sources: [
+    source('report', '/report.html', { origin: 'Harbor Town', ...first }),
+    source('copy', '/moved', { origin: 'River Office', ...second }),
+    source('notes', '/notes.txt'),
+  ],
+  claims: [{
+    id: 'rain', key: true, evidence: [RAIN, { ...RAIN, source: 'copy' }],
+    counter: { search: 'Harbor Town 2024 rainfall wrong', read: ['notes'], holds: true, ...counter },
+  }],
+});
+
+test('a key claim stands on two origins or a first-hand source, and on a counter-search that did not refute it', async () => {
+  const same = { origin: ' harbor  town' };
+  for (const [body, reasons] of [
+    [keyClaim(), []],
+    [keyClaim({ second: same }), ['its sources share one origin, and none is first-hand']],
+    [keyClaim({ first: { first_hand: true }, second: same }), []],
+    [keyClaim({ counter: { holds: false } }), ['its counter-search refuted it']],
+  ]) {
+    const { code, out } = await run(body);
+    assert.deepEqual([code, out.claims[0].reasons], [reasons.length ? 1 : 0, reasons]);
+  }
+  const unopened = keyClaim();
+  unopened.sources[2].url = `${SITE}/gone`;
+  const { code, out } = await run(unopened);
+  assert.deepEqual([code, out.claims[0].reasons], [1, ['the counter-search source notes did not open']]);
+});
+
+test('a key claim without an origin or a counter-search of its own is refused', async () => {
+  for (const [body, problem] of [
+    [keyClaim({ first: { origin: undefined } }), 'rain: rests on "report", which needs an "origin"'],
+    [keyClaim({ counter: { search: ' ' } }), 'rain: a key claim needs a "counter" with "search", "read" and "holds"'],
+    [keyClaim({ counter: { read: [] } }), 'rain: "counter.read" needs a source the claim does not rest on'],
+    [keyClaim({ counter: { read: ['report'] } }), 'rain: "counter.read" needs a source the claim does not rest on'],
+    [keyClaim({ counter: { read: ['notes', 'lost'] } }), 'rain: "counter.read" names "lost", which is not in "sources"'],
+  ]) {
+    const { code, out } = await run(body);
+    assert.deepEqual([code, out.problems], [2, [problem]]);
+  }
+});
+
 test('ids are labels: __proto__ and constructor work like any other', async () => {
   const { code, out } = await run({
     sources: [source('__proto__', '/report.html'), source('constructor', '/notes.txt')],

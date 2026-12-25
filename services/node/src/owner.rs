@@ -401,14 +401,23 @@ impl Ledger {
 
         let mut file = OpenOptions::new()
             .create(true)
-            .append(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
             .open(&self.path)
             .map_err(OwnerError::Ledger)?;
         file.lock().map_err(OwnerError::Ledger)?;
         let len = file.metadata().map_err(OwnerError::Ledger)?.len();
+        // A power loss or kill can leave the last line without its newline; trim it before writing.
+        let keep = complete_len(&mut file, len).map_err(OwnerError::Ledger)?;
+        if keep < len {
+            file.set_len(keep).map_err(OwnerError::Ledger)?;
+        }
+        file.seek(SeekFrom::Start(keep))
+            .map_err(OwnerError::Ledger)?;
         if let Err(err) = file.write_all(&line).and_then(|()| file.sync_all()) {
             // Half a line, as a full disk leaves it, would make the whole ledger unreadable.
-            return Err(OwnerError::Ledger(match file.set_len(len) {
+            return Err(OwnerError::Ledger(match file.set_len(keep) {
                 Ok(()) => err,
                 Err(undo) => io::Error::other(format!("{err}; ledger not restored: {undo}")),
             }));
@@ -426,15 +435,10 @@ impl Ledger {
             Err(e) => return Err(e),
         };
         file.lock()?;
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
+        let mut raw = Vec::new();
+        file.read_to_end(&mut raw)?;
         let mut out = Vec::new();
-        for line in text.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let mut entry: LedgerEntry = serde_json::from_str(line)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        for (_, mut entry) in parse_ledger_lines(&raw)? {
             if f(&mut entry) {
                 let encoded = serde_json::to_vec(&entry)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -442,7 +446,7 @@ impl Ledger {
                 out.push(b'\n');
             }
         }
-        rewrite_or_restore(&mut file, &text, &out)?;
+        rewrite_or_restore(&mut file, &raw, &out)?;
         let _ = file.unlock();
         Ok(())
     }
@@ -474,19 +478,10 @@ impl Ledger {
         // Reservation readers must not see a partial append or the empty
         // interval during sweep compaction.
         file.lock_shared()?;
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
+        let mut raw = Vec::new();
+        file.read_to_end(&mut raw)?;
         file.unlock()?;
-        let mut entries = Vec::new();
-        for line in text.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let entry: LedgerEntry = serde_json::from_str(line)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            entries.push(entry);
-        }
-        Ok(entries)
+        parse_ledger_lines(&raw).map(|rows| rows.into_iter().map(|(_, entry)| entry).collect())
     }
 
     /// Claims `dir`, a canonical path, for removal. `None` when a live owner recorded it as its temp folder.
@@ -516,28 +511,61 @@ impl Ledger {
             Err(e) => return Err(e),
         };
         file.lock()?;
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
+        let mut raw = Vec::new();
+        file.read_to_end(&mut raw)?;
         let mut out = Vec::new();
-        for line in text.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let entry: LedgerEntry = serde_json::from_str(line)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        for (line, entry) in parse_ledger_lines(&raw)? {
             if keep(&entry) {
                 out.extend_from_slice(line.as_bytes());
                 out.push(b'\n');
             }
         }
-        rewrite_or_restore(&mut file, &text, &out)?;
+        rewrite_or_restore(&mut file, &raw, &out)?;
         let _ = file.unlock();
         Ok(())
     }
 }
 
-/// Replaces the ledger's text, putting `old` back when the disk does not take `new` in full.
-fn rewrite_or_restore(file: &mut File, old: &str, new: &[u8]) -> io::Result<()> {
+/// Byte length up to and including the last newline, ignoring an unfinished trailing line.
+fn complete_len(file: &mut File, len: u64) -> io::Result<u64> {
+    const CHUNK: u64 = 4096;
+    let mut end = len;
+    let mut buf = [0u8; CHUNK as usize];
+    while end > 0 {
+        let start = end.saturating_sub(CHUNK);
+        let take = (end - start) as usize;
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf[..take])?;
+        if let Some(pos) = buf[..take].iter().rposition(|&b| b == b'\n') {
+            return Ok(start + pos as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
+/// Parses every newline-terminated line in `raw`, ignoring an unfinished final line.
+fn parse_ledger_lines(raw: &[u8]) -> io::Result<Vec<(&str, LedgerEntry)>> {
+    let complete = match raw.iter().rposition(|&b| b == b'\n') {
+        Some(end) => &raw[..=end],
+        None => &[],
+    };
+    let text =
+        std::str::from_utf8(complete).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let entry: LedgerEntry = serde_json::from_str(line)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        rows.push((line, entry));
+    }
+    Ok(rows)
+}
+
+/// Replaces the ledger's bytes, putting `old` back when the disk does not take `new` in full.
+fn rewrite_or_restore(file: &mut File, old: &[u8], new: &[u8]) -> io::Result<()> {
     let mut put = |bytes: &[u8]| {
         file.seek(SeekFrom::Start(0))?;
         file.set_len(0)?;
@@ -547,8 +575,7 @@ fn rewrite_or_restore(file: &mut File, old: &str, new: &[u8]) -> io::Result<()> 
     let Err(err) = put(new) else {
         return Ok(());
     };
-    put(old.as_bytes())
-        .map_err(|undo| io::Error::other(format!("{err}; ledger not restored: {undo}")))?;
+    put(old).map_err(|undo| io::Error::other(format!("{err}; ledger not restored: {undo}")))?;
     Err(err)
 }
 
@@ -2524,6 +2551,166 @@ pub(crate) mod tests {
         assert_eq!(refused.kind(), io::ErrorKind::FileTooLarge);
         let after = ledger.read_all().expect("ledger after a refused rewrite");
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn ledger_ignores_unfinished_last_line_and_next_write_removes_it() {
+        struct Scratch(PathBuf);
+        impl Scratch {
+            fn new(name: &str) -> Self {
+                let path = env::temp_dir().join(format!("lina-owner-{name}-{}", Uuid::new_v4()));
+                fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+        }
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let owner = test_owner();
+        let append_raw = |path: &Path, bytes: &[u8]| {
+            let mut f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            f.write_all(bytes).unwrap();
+        };
+
+        let scratch = Scratch::new("cut-tail");
+        let ledger = Ledger::in_folder(&scratch.0);
+        let mut entry1 = ledger.record(ObjectKind::Volume, "v1", &owner).unwrap();
+        append_raw(ledger.path(), b"{\"kind\":\"volume\",\"id\":\"cut\xc3");
+
+        let read = ledger.read_all().expect("read with unfinished tail");
+        assert_eq!(read, vec![entry1.clone()]);
+
+        let entry2 = ledger.record(ObjectKind::Volume, "v2", &owner).unwrap();
+        let read = ledger.read_all().expect("read after append");
+        assert_eq!(read, vec![entry1.clone(), entry2.clone()]);
+        let raw = fs::read(ledger.path()).unwrap();
+        assert_eq!(raw.last(), Some(&b'\n'));
+        assert_eq!(raw.iter().filter(|&&b| b == b'\n').count(), 2);
+        assert!(!raw.windows(3).any(|w| w == b"cut"));
+
+        append_raw(
+            ledger.path(),
+            b"{\"kind\":\"volume\",\"id\":\"cut-mutate\xc3",
+        );
+        ledger
+            .mutate_entries(|e| {
+                if e.id == "v1" {
+                    e.cleanup_error = Some("noted".to_owned());
+                }
+                true
+            })
+            .expect("mutate with unfinished tail");
+        entry1.cleanup_error = Some("noted".to_owned());
+        let raw = fs::read(ledger.path()).unwrap();
+        assert_eq!(raw.last(), Some(&b'\n'));
+        assert_eq!(raw.iter().filter(|&&b| b == b'\n').count(), 2);
+        assert!(!raw.windows(10).any(|w| w == b"cut-mutate"));
+        assert_eq!(ledger.read_all().unwrap(), vec![entry1, entry2.clone()]);
+
+        append_raw(
+            ledger.path(),
+            b"{\"kind\":\"volume\",\"id\":\"cut-retain\xc3",
+        );
+        ledger
+            .retain(|e| e.id == "v2")
+            .expect("retain with unfinished tail");
+        let raw = fs::read(ledger.path()).unwrap();
+        assert_eq!(raw.last(), Some(&b'\n'));
+        assert_eq!(raw.iter().filter(|&&b| b == b'\n').count(), 1);
+        assert!(!raw.windows(10).any(|w| w == b"cut-retain"));
+        assert_eq!(ledger.read_all().unwrap(), vec![entry2]);
+
+        let only = Scratch::new("cut-only");
+        let only_ledger = Ledger::in_folder(&only.0);
+        append_raw(
+            only_ledger.path(),
+            b"{\"kind\":\"volume\",\"id\":\"only-cut\xc3",
+        );
+        assert!(
+            only_ledger
+                .read_all()
+                .expect("read with only unfinished line")
+                .is_empty()
+        );
+        let entry3 = only_ledger
+            .record(ObjectKind::Volume, "v3", &owner)
+            .unwrap();
+        assert_eq!(only_ledger.read_all().unwrap(), vec![entry3]);
+        let raw = fs::read(only_ledger.path()).unwrap();
+        assert_eq!(raw.last(), Some(&b'\n'));
+        assert_eq!(raw.iter().filter(|&&b| b == b'\n').count(), 1);
+        assert!(!raw.windows(8).any(|w| w == b"only-cut"));
+    }
+
+    #[test]
+    fn ledger_refuses_damaged_complete_line_and_keeps_file() {
+        struct Scratch(PathBuf);
+        impl Scratch {
+            fn new(name: &str) -> Self {
+                let path = env::temp_dir().join(format!("lina-owner-{name}-{}", Uuid::new_v4()));
+                fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+        }
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let owner = test_owner();
+        for (name, suffix) in [
+            ("damaged-line", &b"not valid json\n"[..]),
+            ("damaged-plus-cut", &b"not valid json\n{\"cut"[..]),
+        ] {
+            let scratch = Scratch::new(name);
+            let ledger = Ledger::in_folder(&scratch.0);
+            ledger.record(ObjectKind::Volume, "v1", &owner).unwrap();
+            let mut f = OpenOptions::new().append(true).open(ledger.path()).unwrap();
+            f.write_all(suffix).unwrap();
+            drop(f);
+            let before = fs::read(ledger.path()).unwrap();
+
+            assert_eq!(
+                ledger.read_all().unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "{name}: read_all"
+            );
+            assert_eq!(
+                fs::read(ledger.path()).unwrap(),
+                before,
+                "{name}: read_all kept file"
+            );
+
+            assert_eq!(
+                ledger.mutate_entries(|_| true).unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "{name}: mutate_entries"
+            );
+            assert_eq!(
+                fs::read(ledger.path()).unwrap(),
+                before,
+                "{name}: mutate_entries kept file"
+            );
+
+            assert_eq!(
+                ledger.retain(|_| true).unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "{name}: retain"
+            );
+            assert_eq!(
+                fs::read(ledger.path()).unwrap(),
+                before,
+                "{name}: retain kept file"
+            );
+        }
     }
 
     fn strs(items: &[&str]) -> Vec<String> {

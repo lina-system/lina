@@ -155,8 +155,8 @@ pub fn listed(sources_file: &[u8]) -> (usize, usize) {
     (count("sources"), count("claims"))
 }
 
-/// Each claim the check did not verify, with why: a source that did not open, a quote not in its source, or a
-/// computed value that differs.
+/// Each claim the check did not verify, with why: a source that did not open, a quote not in its source, a computed
+/// value that differs, or a key claim that does not stand.
 fn unverified(out: &Value) -> Vec<String> {
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
     let unopened: BTreeMap<String, String> = out["sources"]
@@ -194,6 +194,9 @@ fn unverified(out: &Value) -> Vec<String> {
                 "{id}: the value {} differs from the computed {}",
                 claim["calc"]["claimed"], claim["calc"]["computed"]
             ));
+        }
+        for why in claim["reasons"].as_array().into_iter().flatten() {
+            reasons.push(format!("{id}: {}", text(why)));
         }
         if reasons.len() == before {
             reasons.push(format!("{id}: failed"));
