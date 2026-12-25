@@ -260,7 +260,7 @@ const STATE: &str = concat!("WITH card AS MATERIALIZED (
         CASE WHEN deadline IS NULL THEN false
              WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
              ELSE true END,
-        starts_with(coalesce(once_key, ''), 'connection:')
+        starts_with(coalesce(once_key, ''), 'connection:'), once_key
     FROM card");
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again. Runs on
 /// the row that `STATE` locked and read as defaulted.
@@ -440,7 +440,7 @@ pub async fn todo_approval(
 
 /// Stores what the card asks for. Every approval has a `revision`, the one an answer names to show it was made on this
 /// content: the given one, else the digest of its data, else a hash of the whole request.
-async fn store_approval(
+pub(super) async fn store_approval(
     tx: &Transaction<'_>,
     todo: TodoId,
     approval: &Value,
@@ -1298,7 +1298,7 @@ pub async fn todo_revise(
     revise_with_outgoing(tx, todo, revision, false, false).await
 }
 
-async fn revise_with_outgoing(
+pub(super) async fn revise_with_outgoing(
     tx: &Transaction<'_>,
     todo: TodoId,
     revision: Revision<'_>,
@@ -1530,6 +1530,16 @@ pub async fn todo_answer(
     {
         return Ok(Answered::Refused(
             "The approval request has expired.".into(),
+        ));
+    }
+    // What the work had read may be gone since the card was written. The card says so now, and this approve is of the
+    // words before it.
+    if let Answer::Option(crate::permissions::ask::todo::APPROVE) = answer
+        && let Some(once_key) = row.get::<_, Option<&str>>(9)
+        && super::outward::hold(tx, once_key).await?.is_some()
+    {
+        return Ok(Answered::Refused(
+            crate::permissions::outward::WITHDRAWN.into(),
         ));
     }
     // An approval card ends only on its own approve or reject (lina#772): typed words are neither.

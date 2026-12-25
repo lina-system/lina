@@ -68,6 +68,7 @@ pub mod lessons;
 pub mod node_tools;
 mod outward;
 mod plan;
+pub(crate) mod prepare;
 pub mod private_kits;
 pub mod progress;
 mod proposals;
@@ -327,7 +328,7 @@ pub use ledger::{
     NewOwnerRequest, OwnedRun, RequestOrigin, RequestStatus,
 };
 pub(crate) use outward::blocked_send;
-pub use outward::{OutwardAct, outward_begin, outward_begin_checked};
+pub use outward::{OutwardAct, outward_begin, outward_begin_checked, outward_withdrawn};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
 pub use proposals::open_pending as open_proposal_cards;
 pub use pull_request::{
