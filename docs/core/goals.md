@@ -671,7 +671,7 @@ The last non-empty line a check writes is its answer, one JSON object with exact
 `kind` is a short name of up to 64 lower-case letters, digits, `-` and `_`. The core masks secrets in the evidence and keeps its first 2,000 characters. A non-zero exit, a timeout, output that reaches the 64 KiB limit (for a shell check, up to three bytes less), a missing executable or any other last line is `unknown`, and the record keeps which it was.
 
 - A pre-check names one file in the core's `routine-checks` folder and runs under the same limits as a routine's. It gets `LINA_DUTY_ID` in its environment and has 60 seconds.
-- A shell check names a script and what its node must offer. Its standard output becomes the run's `RESULT.md`. It has one hour, waiting for a node included. An agent's script must pass the command policy for shell tasks. A goal carries the run to the node, and no list, search, notice or model turn shows that goal.
+- A shell check names a script and what its node must offer. Its standard output becomes the run's `RESULT.md`. It has one hour, waiting for a node included, and by default a run that reports no activity for 40 minutes is [stopped earlier](#stalled-runs). An agent's script must pass the command policy for shell tasks. A goal carries the run to the node, and no list, search, notice or model turn shows that goal.
 
 The schedule is a cron expression in a time zone, with checks at least 15 minutes apart. A duty has one check running at a time. After downtime it checks once, not once for each time it missed. A check that a restart cut off counts as `unknown` once its time is over.
 

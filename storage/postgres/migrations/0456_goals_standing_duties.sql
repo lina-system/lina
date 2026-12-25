@@ -3,7 +3,7 @@
 -- An incident is one row for a duty, target, kind and sequence number, and it names its goal in a required column, so
 -- it can never hold a second goal. A duty has at most one running check.
 -- A check that runs as a shell run on a node is carried by a goal no list shows: goals.items and memory.search leave
--- such goals out.
+-- such goals out, and memory.search their decisions too.
 -- No existing row is changed.
 -- Rollback: recreate goals.items as in 0371_goals_task_deadlines.sql and memory.search as in
 --   0411_open_and_search.sql, then
@@ -230,6 +230,7 @@ BEGIN ATOMIC
         FROM wanted, holders, unnest(wanted.terms) AS term,
             LATERAL (SELECT d.decision_id FROM goals.decisions AS d
                      WHERE 'owner' = ANY (holders.list)
+                         AND NOT EXISTS (SELECT FROM goals.duty_checks AS c WHERE c.goal_id = d.goal_id)
                          AND strpos(memory.fold(coalesce(d.sentence, d.data::text)), term) > 0) AS found
         GROUP BY found.decision_id
     ), hits AS (

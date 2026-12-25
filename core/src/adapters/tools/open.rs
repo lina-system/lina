@@ -129,11 +129,14 @@ const TODO: &str = "SELECT to_char(t.state_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T
         nullif(t.note, ''), nullif(t.answer, '')) AS text) AS body
     WHERE t.todo_id = $1";
 
-const DECISION: &str = "SELECT to_char(d.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+const DECISION: &str = concat!(
+    "SELECT to_char(d.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         CASE d.origin WHEN 'person' THEN 'owner' WHEN 'agent' THEN 'agent' ELSE d.origin END,
         substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
     FROM goals.decisions AS d, LATERAL (SELECT coalesce(d.sentence, d.data::text) AS text) AS body
-    WHERE d.decision_id = $1";
+    WHERE d.decision_id = $1 AND NOT ",
+    goals::carries_check!("d.goal_id")
+);
 
 const TITLED: &str = concat!(
     "SELECT goal_id FROM goals.goals g WHERE title = $1 AND NOT ",

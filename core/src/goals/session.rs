@@ -102,16 +102,14 @@ const PLANNED_TOOLS: &str = "SELECT DISTINCT tool FROM goals.tasks WHERE goal_id
 const GOALS: &str = concat!(
     "SELECT g.goal_id, g.title, s.reading, s.detail, g.line, coalesce(a.name, g.agent), w.watches
     FROM goals.goals g JOIN ",
-    super::stands!(concat!("WHERE agent = $1 OR ", world::read::watches!("$1"))),
+    super::stands!(concat!("agent = $1 OR ", world::read::watches!("$1"))),
     " s USING (goal_id) ",
     world::read::join_listed!("g.agent"),
     "
     CROSS JOIN (SELECT ",
     world::read::watches!("$1"),
     " AS watches) w
-    WHERE (w.watches OR g.agent = $1) AND NOT ",
-    super::duty::carries_check!("g.goal_id"),
-    " ORDER BY g.created_at, g.goal_id"
+    WHERE w.watches OR g.agent = $1 ORDER BY g.created_at, g.goal_id"
 );
 
 macro_rules! place {

@@ -175,7 +175,7 @@ pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
             panics::spawn("routine check", run_check(Arc::clone(&app), check));
         }
         for check in batch.duties {
-            tokio::spawn(run_duty_check(Arc::clone(&app), check));
+            panics::spawn("duty check", run_duty_check(Arc::clone(&app), check));
         }
     }
 }

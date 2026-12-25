@@ -866,6 +866,13 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
     let carrier: String = q1(&s, carrier, &[]).await;
     let run = "SELECT 'run:' || run_id FROM goals.runs WHERE cause LIKE 'timeout%'";
     let run: String = q1(&s, run, &[]).await;
+    // What the core records when a node goes quiet during a check.
+    let decision = "INSERT INTO goals.decisions (goal_id, agent, data, origin)
+        SELECT goal_id, agent, '{\"kind\": \"node_quiet\"}', 'default' FROM goals.goals
+        WHERE goal_id = (SELECT goal_id FROM goals.duty_checks WHERE goal_id IS NOT NULL LIMIT 1)
+        RETURNING 'decision:' || decision_id";
+    let decision: String =
+        shared(&s, async |tx| Ok(tx.query_one(decision, &[]).await?.get(0))).await;
     let m = keyed(vec![
         ("app", call("recorded_failure", json!({}))),
         ("app", call("search", json!({"query": "nightly check"}))),
@@ -879,6 +886,7 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
         ("app", call("open", json!({"ref": carrier}))),
         ("app", call("recorded_failure", json!({"ref": run}))),
         ("app", call("work_list", json!({}))),
+        ("app", call("open", json!({"ref": decision}))),
         ("app", text("Nothing there.")),
     ]);
     let core = owner_core(&db, &m, "duty-shell", false);
@@ -888,9 +896,9 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
     assert_eq!(results[0]["records"], json!([]), "{}", results[0]);
     let hits = results[1]["hits"].as_array().unwrap();
     assert!(hits.iter().all(|hit| hit["kind"] != "goal"), "{hits:?}");
-    assert_eq!(results.len(), 6);
+    assert_eq!(results.len(), 7);
     assert_eq!(results[5]["runs"], json!([]), "{}", results[5]);
-    for opened in &results[2..5] {
+    for opened in results[2..5].iter().chain(&results[6..]) {
         assert!(opened.to_string().contains("is not readable"), "{opened}");
     }
 }
@@ -940,6 +948,18 @@ async fn an_open_goal_that_carries_a_check_is_offered_to_no_one_and_counts_as_no
         model: Some("test-model".into()),
         ..IntakeConfig::default()
     };
+    // Intake asks a model only after it beat the rules on a labelled sample.
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let won = "INSERT INTO public.intake_model_results
+        (source, model, reasoning_effort, model_correct, rules_correct, total)
+        VALUES ('owner', 'test-model', $1, 30, 0, 30)";
+    owner
+        .execute(won, &[&config.reasoning_effort])
+        .await
+        .unwrap();
     let request = IntakeRequest {
         request_key: "carrier".into(),
         agent: "alpha".into(),

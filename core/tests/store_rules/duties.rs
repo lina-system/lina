@@ -53,6 +53,16 @@ async fn duties_are_the_owners_and_hold_one_goal_for_an_incident() {
     let found = "SELECT left(text, 6) FROM memory.search(ARRAY['goal'], NULL, NULL, 50) WHERE kind = 'goal' ORDER BY 1";
     assert_eq!(q1::<String>(&app, found, &[]).await, ["Goal 1", "Goal 3"]);
 
+    // Nor does it find what was decided about the goal that carries the check.
+    let note = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin)
+        SELECT goal_id, agent, 'Quillwort ' || title, 'agent' FROM goals.goals";
+    exec(&owner, note).await;
+    let decided = "SELECT text FROM memory.search(ARRAY['quillwort'], NULL, NULL, 50) WHERE kind = 'decision' ORDER BY 1";
+    assert_eq!(
+        q1::<String>(&app, decided, &[]).await,
+        ["Quillwort Goal 1", "Quillwort Goal 3"]
+    );
+
     exec(
         &app,
         "BEGIN; SELECT set_config('lina.holder', 'roster:99', true)",
