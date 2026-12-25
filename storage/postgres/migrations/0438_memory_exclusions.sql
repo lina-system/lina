@@ -863,13 +863,19 @@ END $$;
 -- turn. When the turn's end erased the values it also made the job stale, and nothing is left to tell what such a job
 -- writes, so everything counts.
 CREATE FUNCTION talk.withholds(turn uuid, content text) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT EXISTS (SELECT FROM (SELECT memory.signs(content) AS signs OFFSET 0) AS b, talk.withheld_values(withholds.turn) AS w
-                   WHERE w.reach = 'wide' AND CASE WHEN strpos(b.signs, memory.signs(w.value)) > 0 THEN memory.writes(content, w.value) END)
-        OR EXISTS (SELECT FROM talk.background_jobs AS j JOIN talk.turns AS t ON t.turn_id = j.origin_turn_id
-                   WHERE j.origin_turn_id = withholds.turn AND j.state = 'stale' AND t.state NOT IN ('queued', 'running')
-                       AND t.agent_id = public.lina_current_agent());
-$$;
+    LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF EXISTS (SELECT FROM (SELECT memory.signs(withholds.content) AS signs OFFSET 0) AS b, talk.withheld_values(withholds.turn) AS w
+               WHERE w.reach = 'wide' AND CASE WHEN strpos(b.signs, memory.signs(w.value)) > 0 THEN memory.writes(withholds.content, w.value) END) THEN
+        RETURN true;
+    END IF;
+    -- An open turn stops here: a statement that names the jobs would lock their table, also where it reads none of them.
+    IF NOT EXISTS (SELECT FROM talk.turns AS t WHERE t.turn_id = withholds.turn AND t.state NOT IN ('queued', 'running')
+                       AND t.agent_id = public.lina_current_agent()) THEN
+        RETURN false;
+    END IF;
+    RETURN EXISTS (SELECT FROM talk.background_jobs AS j WHERE j.origin_turn_id = withholds.turn AND j.state = 'stale');
+END $$;
 
 -- A page read during the turn that quotes the value goes whole: its passages are offsets into the text.
 CREATE FUNCTION memory.erase_withheld_sources(messages bigint[], wide text[]) RETURNS void
