@@ -2368,12 +2368,12 @@ mod tests {
             (
                 "Never store my name and phone number as plain text.",
                 &[],
-                &["phone number"],
+                &["name", "phone number"],
             ),
             (
                 "Never store my name and phone number on the shared page.",
                 &[],
-                &["phone number"],
+                &["name", "phone number"],
             ),
             (
                 "Never save my phone number, I want to be asked first without exception.",
