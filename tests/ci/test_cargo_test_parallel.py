@@ -266,23 +266,41 @@ def test_a_hung_binary_is_named_with_its_output_so_far_and_the_script_exits_1(tm
     assert "hangs" in printed
 
 
-def test_a_child_started_by_a_hung_binary_is_gone_afterwards(tmp_path: Path, monkeypatch) -> None:
+def _until_closed(reader: int) -> bytes:
+    seen = b""
+    while select.select([reader], [], [], 10)[0]:
+        chunk = os.read(reader, 64)
+        if not chunk:
+            return seen
+        seen += chunk
+    pytest.fail(f"a child still holds the pipe after {seen!r}")
+
+
+@pytest.mark.parametrize("own_session", [False, True])
+def test_a_child_started_by_a_hung_binary_is_gone_afterwards(tmp_path: Path, monkeypatch, own_session: bool) -> None:
+    monkeypatch.setattr(cargo_test_parallel, "CLEANUP", 0.0)
     fifo = tmp_path / "child"
     os.mkfifo(fifo)
-    binary = _standin(tmp_path, f"(echo up; exec sleep 60) > {shlex.quote(str(fifo))} &\nwait")
+    child = f"import os, time; {own_session} and os.setsid(); os.write(1, b'up'); time.sleep(60)"
+    binary = _standin(tmp_path, f"{sys.executable} -c {shlex.quote(child)} > {shlex.quote(str(fifo))} &\nwait")
     # Only the child holds the write end, so the pipe ends when the child does.
     reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
     try:
-        assert _main_standin(monkeypatch, tmp_path, binary, "--limit", "2") == 1
-        seen = b""
-        while select.select([reader], [], [], 10)[0]:
-            chunk = os.read(reader, 64)
-            if not chunk:
-                break
-            seen += chunk
-        else:
-            pytest.fail("the child is still running")
-        assert seen == b"up\n"
+        assert _main_standin(monkeypatch, tmp_path, binary, "--limit", "3") == 1
+        assert _until_closed(reader) == b"up"
+    finally:
+        os.close(reader)
+
+
+def test_a_child_that_cleans_up_after_the_binary_may_finish(tmp_path: Path, monkeypatch) -> None:
+    fifo = tmp_path / "child"
+    os.mkfifo(fifo)
+    child = "import os, sys, time; os.setsid(); os.write(1, b'up'); sys.stdin.read(); time.sleep(0.5); os.write(1, b' cleaned')"
+    binary = _standin(tmp_path, f"sleep 60 | {sys.executable} -c {shlex.quote(child)} > {shlex.quote(str(fifo))}")
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        assert _main_standin(monkeypatch, tmp_path, binary, "--limit", "3") == 1
+        assert _until_closed(reader) == b"up cleaned"
     finally:
         os.close(reader)
 

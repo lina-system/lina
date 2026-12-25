@@ -94,7 +94,7 @@ The lens and browser paths also apply to CI edits. An unknown diff runs both. Th
 
 Each x86-64 Linux runner builds with the dependency cache warmed on `main`; the macOS and arm64 caches come from the nightly run.
 `cargo nextest list --partition` assigns each test by its name, so it runs in exactly one partition. `scripts/ci/cargo_test_parallel.py` runs the selected cases together
-with `--exact` so they share one Postgres cluster per binary. `--limit SECONDS` ends a test binary that runs longer than that, together with the processes it started, and prints its label with the output so far. An ignored or missing case fails the
+with `--exact` so they share one Postgres cluster per binary. `--limit SECONDS` ends a test binary that runs longer than that, together with the processes it started, and prints its label with the output so far. A process that cleans up after the test gets 30 seconds to finish. An ignored or missing case fails the
 run. The forge timing test runs alone at the end of its partition. Only the required aggregate
 name can suppress a repeat on an identical queue tree. The macOS partitions share one build, which is kept for a day:
 after that, re-run all jobs instead of the failed ones.

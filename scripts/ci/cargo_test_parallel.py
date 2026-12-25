@@ -9,6 +9,7 @@ Usage: cargo_test_parallel.py --jobs N [--limit SECONDS] <cargo test selection, 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ from pathlib import Path
 
 # Runs alone after the parallel batch so concurrent binaries do not skew timing (lina#232).
 ALONE = (("lina-core forge", "the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_bare_tree"),)
+CLEANUP = 30.0  # seconds a process outside the group of a hung binary has to end by itself
 Run = tuple[str, str, str, list[str]]
 Binary = tuple[str, str, str]
 _IGNORED = re.compile(rb"^test result: .*; (\d+) ignored;", re.MULTILINE)
@@ -118,11 +120,39 @@ def _pump(proc: subprocess.Popen[bytes], limit: float) -> tuple[bytearray, bytea
     return stdout_buf, stderr_buf, timed_out
 
 
-def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+def _processes() -> dict[int, tuple[int, str]]:
+    """The parent and the start time of every process that has not ended."""
+    listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], check=True, capture_output=True, text=True,
+                            env={**os.environ, "LC_ALL": "C"})
+    rows = (line.split(None, 3) for line in listed.stdout.splitlines())
+    return {int(pid): (int(parent), started) for pid, parent, stat, started in rows if not stat.startswith("Z")}
+
+
+def _still_there(pids: list[int], before: dict[int, tuple[int, str]]) -> list[int]:
+    now = _processes()
+    return [pid for pid in pids if pid in now and now[pid][1] == before[pid][1]]
+
+
+def _end(proc: subprocess.Popen[bytes]) -> None:
+    before = _processes()
+    family = [proc.pid]
+    for pid in family:
+        family.extend(child for child, (parent, _) in before.items() if parent == pid)
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         proc.kill()
+    proc.wait()
+    # A child in a group of its own is still there. The one that removes a test's container starts
+    # when the binary has ended, so each gets a moment before it is ended too.
+    deadline = time.monotonic() + CLEANUP
+    while left := _still_there(family[1:], before):
+        if time.monotonic() > deadline:
+            for pid in left:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            return
+        time.sleep(0.2)
 
 
 def _run(binary: Run, limit: float | None = None) -> tuple[str, int, float, bytes]:
@@ -145,8 +175,7 @@ def _run(binary: Run, limit: float | None = None) -> tuple[str, int, float, byte
         except subprocess.TimeoutExpired:
             timed_out = True
     if timed_out:
-        _kill_group(proc)
-        proc.wait()
+        _end(proc)
         _drain(proc.stdout.fileno(), stdout_buf)
         _drain(proc.stderr.fileno(), stderr_buf)
         proc.stdout.close()
