@@ -2,8 +2,9 @@
 // Measure what a browser draws on one page: text styles, colour pairs, surfaces, borders, corners, shadows, spacing.
 // Usage: node measure.mjs <http(s) url | page.html> --out <folder>
 // Writes <folder>/measured.json and one picture per view. Exit codes: 0 measured; 1 the page shows nothing to
-// measure (refused, sign-in, CAPTCHA, empty); 2 usage, or no browser.
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+// measure (refused, sign-in, CAPTCHA, empty); 2 usage, or no browser; 3 the page or its styles did not load.
+import { createHash, X509Certificate } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -32,25 +33,49 @@ export function gather() {
   };
   const images = 'svg, img, picture, video, canvas, iframe, object, embed';
   const skipped = images + ', script, style, noscript, template, head';
-  // Hit testing passes over an element that ignores the pointer.
-  const reach = document.head.appendChild(document.createElement('style'));
-  reach.textContent = '* { pointer-events: auto !important }';
+  // Hit testing passes over an element that ignores the pointer. A page's content policy cannot refuse this kind of sheet.
+  const reach = new CSSStyleSheet();
+  reach.replaceSync('* { pointer-events: auto !important }');
+  const roots = [document], frames = [];
   scrollTo({ top: 0, behavior: 'instant' });
   const elements = [];
   const walk = (root) => {
     for (const el of root.children) {
+      if (el.matches('iframe')) frames.push(el);
       if (el.matches(skipped)) continue;
       elements.push(el);
-      if (el.shadowRoot) walk(el.shadowRoot);
+      if (el.shadowRoot) {
+        roots.push(el.shadowRoot);
+        walk(el.shadowRoot);
+      }
       walk(el);
     }
   };
   walk(document);
-  // Everything at one point of the page, topmost first. The point is scrolled to the middle, clear of a sticky header.
-  const at = (root, x, y) => {
-    scrollTo({ top: y - innerHeight / 2, behavior: 'instant' });
-    return root.elementsFromPoint(x, y - scrollY);
+  for (const root of roots) root.adoptedStyleSheets = [...root.adoptedStyleSheets, reach];
+  // Everything at one point, topmost first, with what a component paints before the component itself.
+  const pierce = (root, x, y, seen = new Set()) => {
+    for (const el of root.elementsFromPoint(x, y)) {
+      if (seen.has(el)) continue;
+      if (el.shadowRoot && el.shadowRoot !== root) pierce(el.shadowRoot, x, y, seen);
+      seen.add(el);
+    }
+    return [...seen];
   };
+  // What lies at a point of an element's box. The point is scrolled to the middle, clear of a sticky header, and
+  // follows an element that stays put or sticks while the page scrolls.
+  const at = (el, box, x, y) => {
+    scrollTo({ top: y - innerHeight / 2, behavior: 'instant' });
+    const now = el.getBoundingClientRect();
+    return pierce(document, x + now.left - box.left, y + now.top - box.top);
+  };
+  // The x at this share of the part of a box that is on the screen.
+  const across = (box, share) => {
+    const left = Math.max(box.left, 0), right = Math.min(box.right, innerWidth);
+    return left + (right - left) * share;
+  };
+  const opaque = (el) => hex(getComputedStyle(el).backgroundColor)?.length === 7;
+  const picture = (el) => el.matches(images) || getComputedStyle(el).backgroundImage !== 'none';
   // What the first painted element shows: its colour, or null for an image, a gradient or a see-through colour.
   const painted = (stack) => {
     for (const el of stack) {
@@ -66,10 +91,18 @@ export function gather() {
     let seen = 0;
     for (let row = 0; row < rows; row++)
       for (const column of [0.1, 0.5, 0.9]) {
-        const stack = at(el.getRootNode(), box.left + box.width * column, box.top + (box.height * (row + 0.5)) / rows);
-        if (painted(stack).el === el) seen++;
+        const stack = at(el, box, across(box, column), box.top + (box.height * (row + 0.5)) / rows), top = stack.indexOf(el);
+        if (top >= 0 && !stack.slice(0, top).some((above) => opaque(above) || picture(above))) seen++;
       }
     return seen / (rows * 3);
+  };
+  // Whether an edge of a box is on the screen: nothing opaque from outside the box lies over it.
+  const edged = (el, box) => {
+    const middle = box.top + box.height / 2, inset = Math.min(0.5, box.width / 2, box.height / 2);
+    return [[across(box, 0.5), box.top + inset], [across(box, 0.5), box.bottom - inset], [box.left + inset, middle], [box.right - inset, middle]].some(([x, y]) => {
+      const stack = at(el, box, x, y), top = stack.indexOf(el);
+      return top >= 0 && !stack.slice(0, top).some((above) => !el.contains(above) && opaque(above));
+    });
   };
   const label = (el) => {
     const name = [...el.classList].slice(0, 2).map((c) => '.' + c).join('');
@@ -92,10 +125,9 @@ export function gather() {
     const range = document.createRange();
     if (node) range.selectNodeContents(node);
     const line = node && range.getClientRects()[0];
-    const stack = line ? at(el.getRootNode(), line.left + line.width / 2, line.top + line.height / 2) : [];
-    // Text that is clipped away or lies under something else is not on the screen.
-    const solid = (above) => !el.contains(above) && !above.matches(images) && hex(getComputedStyle(above).backgroundColor)?.length === 7;
-    const covered = !stack.includes(el) || stack.slice(0, stack.indexOf(el)).some(solid);
+    const stack = line ? at(el, box, across(line, 0.5), line.top + line.height / 2) : [];
+    // Text that is clipped away or lies under something else is not on the screen. A picture may be see-through, so it hides nothing.
+    const covered = !stack.includes(el) || stack.slice(0, stack.indexOf(el)).some((above) => !above.matches(images) && opaque(above));
     if (text && !covered) {
       const n = [...text].length, color = hex(style.color), size = parseFloat(style.fontSize);
       chars += n;
@@ -112,20 +144,29 @@ export function gather() {
     if (surface) add('surface', surface, Math.round(area * uncovered(el, box)));
     const sides = ['Top', 'Right', 'Bottom', 'Left'].filter((side) => parseFloat(style[`border${side}Width`]) > 0 && style[`border${side}Style`] !== 'none');
     const borders = new Set(sides.map((side) => hex(style[`border${side}Color`])).filter(Boolean));
-    for (const border of borders) add('border', border, area);
     const shadow = style.boxShadow !== 'none';
-    if ((surface || style.backgroundImage !== 'none' || borders.size || shadow) && parseFloat(style.borderTopLeftRadius) > 0) add('radius', style.borderTopLeftRadius, area);
-    if (shadow) add('shadow', style.boxShadow, area);
-    for (const name of ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'rowGap', 'columnGap'])
-      if (parseFloat(style[name]) > 0) add('space', style[name], 1);
+    const boxed = surface || style.backgroundImage !== 'none' || borders.size || shadow;
+    const radii = new Set(boxed ? ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map((corner) => style[`border${corner}Radius`]).filter((radius) => parseFloat(radius) > 0) : []);
+    const spaces = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'rowGap', 'columnGap'].map((name) => style[name]).filter((space) => parseFloat(space) > 0);
+    if ((borders.size || radii.size || shadow || spaces.length) && edged(el, box)) {
+      for (const border of borders) add('border', border, area);
+      for (const radius of radii) add('radius', radius, area);
+      if (shadow) add('shadow', style.boxShadow, area);
+      for (const space of spaces) add('space', space, 1);
+    }
   }
-  reach.remove();
+  for (const root of roots) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== reach);
   scrollTo({ top: 0, behavior: 'instant' });
-  const visible = (query) => [...document.querySelectorAll(query)].some((el) => el.checkVisibility() && el.getBoundingClientRect().height > 1);
+  const onScreen = (el) => {
+    const box = el.getBoundingClientRect();
+    return el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && box.width > 1 && box.height > 1 && box.right > 0 && box.bottom > 0 && box.left < innerWidth;
+  };
+  const checks = frames.filter((frame) => /captcha|challenges\.cloudflare\.com/i.test(frame.src) && onScreen(frame));
   return {
     records: out, chars, title: document.title,
-    signIn: visible('input[type=password]'),
-    captcha: visible('iframe[src*="captcha" i], iframe[src*="challenges.cloudflare.com"]'),
+    signIn: elements.some((el) => el.matches('input[type=password]') && onScreen(el)),
+    // A badge or a check inside an ordinary form is part of the page. An open puzzle, or a page of little else, is a wall.
+    captcha: checks.some((frame) => /\/bframe/.test(frame.src)) || (checks.length > 0 && chars < 1000),
   };
 }
 
@@ -166,14 +207,45 @@ export function refusal({ status, signIn, captcha, chars }) {
 }
 
 function playwright() {
-  // The run installs the library beside its work, so the skill folder stays as shipped.
-  try {
-    return createRequire(join(process.cwd(), 'package.json'))('playwright-core');
-  } catch (error) {
-    if (error.code !== 'MODULE_NOT_FOUND') throw error;
-    console.error('playwright-core is not installed here: npm install --no-save playwright-core@1.64.1');
-    process.exit(2);
+  // The run's own copy comes first, then the one in the slot image (deploy/slot/Dockerfile).
+  for (const folder of [process.cwd(), '/opt/playwright'])
+    try {
+      return createRequire(join(folder, 'package.json'))('playwright-core');
+    } catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    }
+  console.error('playwright-core is not installed here: npm install --no-save playwright-core@1.64.1');
+  process.exit(2);
+}
+
+/**
+ * How Chromium starts. In a run the proxy variables name the node's outbound gate. Chromium speaks SOCKS5 to it, which
+ * marks its traffic as a page's, as the browser host does (services/browser/src/egress.ts).
+ */
+export function launchOptions(env) {
+  if (!env.HTTPS_PROXY) return {};
+  const { host, hostname } = new URL(env.HTTPS_PROXY);
+  const args = [
+    '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE ${hostname}`,
+  ];
+  if (env.NODE_EXTRA_CA_CERTS) {
+    const key = new X509Certificate(readFileSync(env.NODE_EXTRA_CA_CERTS)).publicKey.export({ type: 'spki', format: 'der' });
+    args.push(`--ignore-certificate-errors-spki-list=${createHash('sha256').update(key).digest('base64')}`);
   }
+  return { chromiumSandbox: true, args, proxy: { server: `socks5://${host}`, bypass: '<-loopback>' } };
+}
+
+/** The gate holds a request that carries data out, a referrer included. Asked to send none, a page can load its styles. */
+async function sendNoReferrer(context, page) {
+  const session = await context.newCDPSession(page);
+  session.on('Fetch.requestPaused', ({ requestId, responseStatusCode, responseHeaders = [] }) => {
+    if (!responseStatusCode) return session.send('Fetch.continueRequest', { requestId }).catch(() => {});
+    const kept = responseHeaders.filter(({ name }) => name.toLowerCase() !== 'referrer-policy');
+    // A page that closes meanwhile takes the request with it.
+    session.send('Fetch.continueResponse', { requestId, responseCode: responseStatusCode, responseHeaders: [...kept, { name: 'Referrer-Policy', value: 'no-referrer' }] }).catch(() => {});
+  });
+  await session.send('Fetch.enable', { patterns: ['Document', 'Stylesheet'].map((resourceType) => ({ resourceType, requestStage: 'Response' })) });
 }
 
 async function main() {
@@ -183,18 +255,25 @@ async function main() {
     process.exit(2);
   }
   const url = /^https?:/.test(positionals[0]) ? positionals[0] : pathToFileURL(resolve(positionals[0])).href;
-  const browser = await playwright().chromium.launch();
+  const browser = await playwright().chromium.launch(launchOptions(process.env)).catch((error) => {
+    console.error(`no browser starts here: ${error.message}`);
+    process.exit(2);
+  });
   mkdirSync(values.out, { recursive: true });
   try {
     const views = await Promise.all(VIEWS.map(async ({ width, scheme }) => {
       const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: scheme, reducedMotion: 'reduce' });
       const page = await context.newPage();
-      const response = await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
+      if (process.env.HTTPS_PROXY) await sendNoReferrer(context, page);
+      const lost = { stylesheet: new Set(), font: new Set() };
+      page.on('requestfailed', (request) => lost[request.resourceType()]?.add(request.url()));
+      const response = await page.goto(url, { waitUntil: 'load', timeout: 30_000 }).catch((error) => ({ error }));
+      if (response?.error) return { unopened: response.error.message.split('\n')[0] };
       // Content that waits for the scroll is drawn first.
       await page.evaluate(async () => {
-        // The height at the start is the limit: some pages grow for as long as anyone scrolls.
-        const end = document.documentElement.scrollHeight;
-        for (let y = 0; y < end; y += innerHeight) {
+        // Some pages grow for as long as anyone scrolls, so growth is followed for 40 screens at most.
+        const start = document.documentElement.scrollHeight, end = Math.max(start, innerHeight * 40);
+        for (let y = 0; y < Math.min(end, document.documentElement.scrollHeight); y += innerHeight) {
           scrollTo({ top: y, behavior: 'instant' });
           await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
         }
@@ -202,13 +281,22 @@ async function main() {
       // A page that never stops asking for data is measured as it stands.
       await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
       await page.evaluate(() => document.fonts.ready.then(() => {}));
+      // Without its own styles the page would be measured in the browser's defaults.
+      const [style] = lost.stylesheet;
+      if (style) return { unopened: `${lost.stylesheet.size} of its stylesheets did not load, first ${style}` };
       const drawn = await page.evaluate(gather);
       const why = refusal({ status: response?.status() ?? 0, ...drawn });
       if (why) return { why };
       const name = `${width}-${scheme}`, picture = `${name}.png`;
       await page.screenshot({ path: join(values.out, picture) });
-      return { name, picture, title: drawn.title, chars: drawn.chars, records: drawn.records, final: page.url() };
+      return { name, picture, title: drawn.title, chars: drawn.chars, records: drawn.records, lost_fonts: [...lost.font], final: page.url() };
     }));
+    const failed = views.find((view) => view.unopened);
+    if (failed) {
+      console.log(JSON.stringify({ result: 'unopened', url, reason: failed.unopened }));
+      process.exitCode = 3;
+      return;
+    }
     const refused = views.find((view) => view.why);
     if (refused) {
       console.log(JSON.stringify({ result: 'refused', url, reason: refused.why }));
@@ -217,7 +305,7 @@ async function main() {
     }
     const measured = {
       url, final: views[0].final, title: views[0].title, measured_at: new Date().toISOString(),
-      views: views.map(({ name, picture, chars }) => ({ name, picture, chars })),
+      views: views.map(({ name, picture, chars, lost_fonts }) => ({ name, picture, chars, lost_fonts })),
       kinds: summarize(views),
     };
     writeFileSync(join(values.out, 'measured.json'), JSON.stringify(measured, null, 1) + '\n');

@@ -75,10 +75,12 @@ RUN set -eu; \
 # the system libraries they load, as CI does with `npx playwright install --with-deps`. The version is the app's
 # @playwright/test in app/package.json. The browser folder stays writable, so a run whose app pins a newer Playwright
 # can add its browsers with `npx playwright install chromium webkit` (without --with-deps: the slot has no root).
+# The library itself is in /opt/playwright for the measure-design skill: a run's outbound gate holds an npm install.
 ARG PLAYWRIGHT_VERSION=1.64.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN cd /tmp \
     && npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium webkit \
+    && npm install --prefix /opt/playwright "playwright-core@${PLAYWRIGHT_VERSION}" \
     && rm -rf /var/lib/apt/lists/* /root/.npm \
     && chmod -R a+w /opt/ms-playwright
 

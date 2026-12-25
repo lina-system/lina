@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { contrast, refusal, summarize } from './measure.mjs';
+import { contrast, launchOptions, refusal, summarize } from './measure.mjs';
 
 test('equal values join across views and the most used comes first', () => {
   const kinds = summarize([
@@ -31,4 +31,12 @@ test('a page that hides its design is refused, never an empty design', () => {
   assert.match(refusal({ ...page, signIn: true }), /sign-in/);
   assert.match(refusal({ ...page, captcha: true }), /CAPTCHA/);
   assert.match(refusal({ ...page, chars: 3 }), /almost no text/);
+});
+
+test('in a run the browser has no way out but the gate', () => {
+  assert.deepEqual(launchOptions({}), {});
+  const { proxy, args, chromiumSandbox } = launchOptions({ HTTPS_PROXY: 'http://127.0.0.1:4100' });
+  assert.deepEqual(proxy, { server: 'socks5://127.0.0.1:4100', bypass: '<-loopback>' });
+  assert.ok(args.includes('--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'));
+  assert.equal(chromiumSandbox, true);
 });
