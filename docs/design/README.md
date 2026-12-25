@@ -8,6 +8,8 @@ Start UI changes in the [canonical prototype](prototype/README.md). Run its [che
 
 | Task | Reference |
 | --- | --- |
+| See how LINA looks | [Design guide](../../DESIGN.md) |
+| Check what every screen must keep | [UX laws](ux-laws.md) |
 | Find a screen's purpose or review evidence | [Web app design and M4 review](web-app.md) |
 | Change shared visual values | [Design tokens](web-app.md#shared-design-tokens) and [tokens.json](tokens.json) |
 | Lay out a card or show an approval request | [Cards in the app](cards.md) and [questions and approvals](cards.md#questions-and-approvals) |
