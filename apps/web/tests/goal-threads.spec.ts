@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
-import { agentTalkPath, sentMessageId, talkPath, talkText, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { agentTalkPath, conversationItems, routePath, sentMessageId, talkPath, talkText, type AgentTalkHistory, type Automation, type GoalItem, type RouteName, type TaskItem, type TalkRequest } from "../../client/src/api/client";
+import { SyntheticSource } from "../src/data/synthetic-source";
 import { APP, findClippedText, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
 import { longTalk } from "./long-talk";
 
@@ -21,6 +22,8 @@ const related = async (page: Page, id: string) => {
   }
   return row.getByRole("button");
 };
+/** A wide window keeps the ways out of a goal thread in its header's menu; a phone shows them in the header. */
+const openThreadMenu = async (page: Page) => { if (!phoneViewport(page)) await page.getByRole("button", { name: "목표 메뉴" }).click(); };
 const backToList = async (page: Page) => {
   if (phoneViewport(page)) await page.getByTestId("back").click();
   await expect(list(page)).toBeVisible();
@@ -247,59 +250,297 @@ test("goal filter, independent menu, solo, private drafts and return", async ({ 
   await backToList(page);
   await goal(page, "G1").click();
   await expect(field).toHaveValue("release draft");
+  await openThreadMenu(page);
   const ordinary = page.getByRole("link", { name: "Pesk 일반 대화" });
   await expect(ordinary.locator(".mark")).toBeVisible();
   await ordinary.click();
   await expect(field).toHaveValue("ordinary");
 });
 
-test("a goal thread's header names the goal's state beside its title, renames the goal in place and leads to its detail; what the goal is doing follows the latest answer", async ({ page }) => {
+test("a goal thread's header names who talks, the goal's state and its start under its title, renames the goal in place and leads to its detail; what the goal is doing follows the latest answer", async ({ page }) => {
   const phone = phoneViewport(page);
   await page.goto(`${APP}#/threads/ag-1/G1`);
   const thread = page.getByTestId("goal-thread"), head = page.locator(".thread-head");
   await expect(thread.getByTestId("talk-reply")).toBeVisible();
-  // The state stands beside the title on a wide window and under it on a phone; the agent's name leads to its ordinary chat.
+  // Under the title stand the goal's state and start, after its agent's face on a wide window.
   const title = head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" });
-  await expect(head.locator("small")).toHaveText("진행 중");
-  const at = await head.evaluate((el) => { const [t, s] = [el.querySelector("h1")!.getBoundingClientRect(), el.querySelector("small")!.getBoundingClientRect()]; return { beside: s.left >= t.right && s.top < t.bottom, under: s.top >= t.bottom - 1 && Math.abs(s.left - t.left) < 1 }; });
-  expect(at).toEqual({ beside: !phone, under: phone });
-  const ordinary = head.getByRole("link", { name: "Pesk 일반 대화" });
-  // The name shows beside the face in a window wider than 1120 px; narrower windows and phones keep the face alone.
-  await expect(ordinary.locator(".thread-label")).toHaveText("Pesk");
-  expect(await ordinary.locator(".thread-label").isVisible()).toBe(!phone && (page.viewportSize()?.width ?? 0) > 1120);
+  await expect(head.locator("small .one-line")).toHaveText("진행 중 · 2일 전 시작");
+  await expect(head.locator("small .mark")).toHaveCount(phone ? 0 : 1);
+  if (!phone) {
+    const [name, rename, more] = await Promise.all([title, head.getByTestId("thread-rename"), head.getByTestId("thread-menu")].map(async (el) => (await el.boundingBox())!));
+    expect(name.x + name.width).toBeLessThanOrEqual(rename.x);
+    expect(rename.x + rename.width).toBeLessThanOrEqual(more.x);
+  }
+  expect(await head.evaluate((el) => { const [t, s] = [el.querySelector("h1")!.getBoundingClientRect(), el.querySelector("small")!.getBoundingClientRect()]; return s.top >= t.bottom - 1 && Math.abs(s.left - t.left) < 1; })).toBe(true);
+  // A wide window keeps the two ways out in a menu, which Escape closes and gives the focus back.
+  const ordinary = head.getByRole("link", { name: "Pesk 일반 대화" }), menu = head.getByRole("button", { name: "목표 메뉴" });
+  await openThreadMenu(page);
+  await expect(ordinary).toHaveAttribute("href", "#/talk/ag-1");
+  if (!phone) {
+    await ordinary.focus();
+    await page.keyboard.press("Escape");
+    await expect(ordinary).toHaveCount(0);
+    await expect(menu).toBeFocused();
+    // Tabbing out of it closes it too.
+    await menu.click();
+    await ordinary.focus();
+    await page.keyboard.press("Tab");
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+  }
   // What the goal is doing stands after the latest answer, above the composer, which names where the message goes.
   const context = thread.locator(".thread-context");
   await expect(context).toContainText("릴리스마다 바뀐 점을 한곳에 모으는 중");
   expect(await thread.evaluate((el) => { const [last, ctx, form] = [[...el.querySelectorAll("ol.talk > li")].at(-1)!, el.querySelector(".thread-context")!, el.querySelector(".agent-talk-form")!].map((e) => e.getBoundingClientRect()); return last.bottom <= ctx.top && ctx.bottom <= form.top; })).toBe(true);
   await expect(thread.getByTestId("talk-target")).toHaveText("보낼 곳릴리스 노트 정리");
   await expect(thread.getByRole("textbox", { name: "메시지" })).toHaveAttribute("placeholder", "릴리스 노트 정리에 메시지");
-  // A press on the title gives the name field with 취소 and 저장; Escape and 취소 leave the name as it was.
+  // A press on the title gives the name field with 저장 and 취소; Escape and 취소 leave the name as it was.
   await title.click();
   const name = page.getByRole("textbox", { name: "목표 이름" }), form = page.getByTestId("goal-rename");
   await expect(name).toBeFocused();
   await expect(name).toHaveValue("릴리스 노트 정리");
-  await expect(form.getByRole("button")).toHaveText(["취소", "저장"]);
+  expect(await form.getByRole("button").evaluateAll((all) => all.map((each) => each.getAttribute("aria-label")))).toEqual(["저장", "취소"]);
   await name.fill("  ");
   await expect(form.getByRole("button", { name: "저장" })).toBeDisabled();
   await name.press("Escape");
   await expect(title).toBeVisible();
+  await expect(phone ? title : head.getByTestId("thread-rename")).toBeFocused();
   await title.click();
   await name.fill("바뀌지 않을 이름");
   await form.getByRole("button", { name: "취소" }).click();
   await expect(title).toBeVisible();
   // 저장 renames the goal: the header, and on a wide window the goal's row beside it, carry the new name.
-  await title.click();
+  await (phone ? title : head.getByRole("button", { name: "목표 이름 바꾸기", exact: true })).click();
   await name.fill("릴리스 노트 다듬기");
   await form.getByRole("button", { name: "저장" }).click();
   await expect(head.getByRole("button", { name: "릴리스 노트 다듬기 이름 바꾸기" })).toBeVisible();
   await expect(name).toHaveCount(0);
   if (!phone) await expect(goal(page, "G1")).toContainText("릴리스 노트 다듬기");
-  // The progress button opens the goal's detail, and going back returns to the thread.
+  // The way to progress and results opens the goal's detail, and going back returns to the thread.
+  await openThreadMenu(page);
   await head.getByRole("link", { name: "진행 상황과 결과물" }).click();
   await expect(page).toHaveURL(/#\/goals\/G1$/);
   await expect(page.getByTestId("screen-goal")).toBeVisible();
+  // The header stays beside the detail on a wide window, with its menu closed by the press on the link.
+  if (!phone) await expect(menu).toHaveAttribute("aria-expanded", "false");
   await page.goBack();
   await expect(thread.getByTestId("talk-reply")).toBeVisible();
+  await expect(ordinary).toHaveCount(phone ? 1 : 0);
+});
+
+const NEXT = "항목별 설명 쓰기", LAST = "깨지는 변경 확인", UNREADABLE = "unreadable";
+const rowOf = <K extends "goal" | "task">(source: SyntheticSource, kind: K, id: string) => {
+  const row = source.scene.rows.find((each) => each.id === id && each.kind === kind);
+  if (!row) throw new Error(`no ${kind} ${id}`);
+  return row as K extends "goal" ? GoalItem : TaskItem;
+};
+/** G1 with three steps, one of them proved, between an earlier and a later goal and one the core does not give. */
+async function servePlannedGoal(page: Page, messages: AgentTalkHistory["messages"] = [{ role: "assistant", content: "변경 목록은 모았어요.", id: "a", timestamp: 1 }]) {
+  const routes: readonly (readonly [RouteName, string?])[] = [...LIST_ROUTES, ["item", "G1"], ["item", "G4"], ["item", "G5"], ["items", conversationItems("conv-G1")]];
+  const checks: { status: number; automations: Automation[]; held?: Promise<void> } = { status: 200, automations: [] };
+  let socket!: WebSocketRoute, scene!: SyntheticSource, served!: Map<string, unknown>;
+  await serveCore(page, {
+    routes,
+    prepare: (source) => {
+      Object.assign(rowOf(source, "goal", "G1").goal, { tasks_verified: 1, tasks_planned: 3, follows: "G4", followed_by: ["G5", UNREADABLE] });
+      const first = rowOf(source, "task", "k-101"), runs = [{ ...first.task.runs[0], state: "proven" as const }];
+      Object.assign(first, { state: "done", task: { ...first.task, runs } });
+      source.scene.rows.push(
+        { ...first, id: "k-201", title: NEXT, state: "running", task: { ...first.task, n: 2, after: [1], runs: [{ ...runs[0], run: "r-201", state: "checking" }] } },
+        { ...first, id: "k-202", title: LAST, state: "not_started", task: { ...first.task, n: 3, after: [2], runs: [] } },
+      );
+    },
+    mutate: (source, bodies) => { scene = source; served = bodies; },
+    onSocket: (opened) => { socket = opened; },
+    onApi: async (route, url) => {
+      if (url.pathname === routePath("automations", "ag-1")) {
+        await checks.held;
+        await route.fulfill({ status: checks.status, json: { automations: checks.automations } });
+        return true;
+      }
+      const id = ["G1", "G4", "G5"].find((each) => url.pathname === talkPath(each));
+      if (!id) return false;
+      await route.fulfill({ json: { agent: id === "G5" ? "ag-2" : "ag-1", session_id: `conv-${id}`, messages } });
+      return true;
+    },
+  });
+  /** Changes the scene, serves it from then on and tells the open page through the event stream alone. */
+  const change = async (edit: (source: SyntheticSource) => void, event: object) => {
+    edit(scene);
+    // A source answers `unchanged` for rows edited in place, so one that has served nothing reads them.
+    const source = new SyntheticSource({ scene: scene.scene });
+    for (const [name, id] of routes) {
+      const result = await source.read(name, id);
+      if (result.kind === "data") served.set(routePath(name, id), result.data);
+    }
+    socket.send(JSON.stringify({ cursor: "c2", events: [event] }));
+  };
+  return { change, checks };
+}
+
+test("a goal's progress and its linked goals are rows of one card that follow the event stream, and an unreadable goal leaves no trace", async ({ page }) => {
+  const { change } = await servePlannedGoal(page);
+  const refused = page.waitForResponse((response) => new URL(response.url()).pathname === routePath("item", UNREADABLE));
+  await page.goto("/app/#/threads/ag-1/G1");
+  expect((await refused).status()).toBe(404);
+  const card = page.locator(".thread-context > ul").first(), progress = page.getByTestId("thread-progress"), linked = page.getByTestId("thread-linked");
+  await expect(progress.locator("strong")).toHaveText("진행 1/3");
+  await expect(progress.getByRole("img")).toHaveAccessibleName("33%");
+  await expect(progress.locator("small")).toHaveText(`${NEXT} · 검증 중`);
+  await expect(progress).toHaveAttribute("href", "#/goals/G1");
+  await expect(linked.locator("strong")).toHaveText(["온보딩 문서 갱신", "검색 속도 개선"]);
+  await expect(linked.locator("small")).toHaveText([/^이전 목표/, /^후속 목표/]);
+  // The progress, the one open question and the two readable goals fill the card: no row, count or gap stands for the third.
+  const shape = await card.evaluate((el) => {
+    const rows = [...el.children].map((row) => row.getBoundingClientRect()), box = el.getBoundingClientRect(), style = getComputedStyle(el);
+    return { rows: rows.length, gaps: rows.slice(1).map((row, i) => Math.round(row.top - rows[i].bottom)), end: Math.round(box.bottom - rows.at(-1)!.bottom - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth)),
+      rules: [...el.children].map((row) => getComputedStyle(row).borderTopWidth), chevrons: el.querySelectorAll("li > a > .icon:last-child").length };
+  });
+  expect(shape).toEqual({ rows: 4, gaps: [0, 0, 0], end: 0, rules: ["0px", "1px", "1px", "1px"], chevrons: 4 });
+  await expect(page.getByTestId("goal-thread")).not.toContainText(UNREADABLE);
+
+  await page.evaluate(() => { document.documentElement.dataset.opened = "once"; });
+  await change((source) => {
+    rowOf(source, "goal", "G1").goal.tasks_verified = 2;
+    rowOf(source, "task", "k-201").state = "done";
+    rowOf(source, "goal", "G5").title = "검색 색인 바꾸기";
+  }, { source: "goals", kind: "task", id: "G5" });
+  await expect(linked.locator("strong").last()).toHaveText("검색 색인 바꾸기");
+  await change(() => {}, { source: "goals", kind: "task", id: "G1" });
+  await expect(progress.locator("strong")).toHaveText("진행 2/3");
+  await expect(progress.getByRole("img")).toHaveAccessibleName("67%");
+  await expect(progress.locator("small")).toHaveText(`${LAST} · 예정`);
+  await expect(page.locator("html")).toHaveAttribute("data-opened", "once");
+});
+
+test("a goal's own follow-ups tell a delay from an outcome out of reach, follow the event stream and never pass off an unread list as none", async ({ page }) => {
+  const { change, checks } = await servePlannedGoal(page);
+  const followUp = (id: string, name: string, more: Partial<Automation>): Automation =>
+    ({ id, name, kind: "follow_up", target_kind: "goal", target_id: "G1", state: "waiting", when: "", revision: 1, fires: [], next_run: Math.floor(Date.parse("2027-01-05T09:00:00+09:00") / 1000), ...more });
+  const delayed = followUp("f1", "인쇄소 견적", { external_wait_reason: "인쇄소 답이 늦어짐" });
+  const own = [followUp("f4", "단계의 확인", { target_kind: "task", target_id: "k-201", external_wait_reason: "검토자 답을 기다림" }), followUp("f5", "질문의 확인", { target_kind: "todo", target_id: "T2" })];
+  checks.automations = [delayed, ...own, followUp("f6", "다른 할 일의 확인", { target_kind: "todo", target_id: "T3" }), followUp("f2", "다른 목표의 확인", { target_id: "G4" }), followUp("f3", "끝난 확인", { state: "fired", next_run: null })];
+  let give = () => {};
+  checks.held = new Promise<void>((resolve) => (give = resolve));
+  await page.goto("/app/#/threads/ag-1/G1");
+  const unread = page.getByTestId("thread-checks-unread"), rows = page.getByTestId("thread-check"), routine = { source: "goals", kind: "routine", id: "f1" };
+  // While the list is being read no row stands for it, so a goal without follow-ups does not move.
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await expect(unread).toHaveCount(0);
+  await expect(page.locator(".thread-context")).not.toContainText("불러오는 중");
+  give();
+  // The goal's own follow-ups and those of its steps and to-dos.
+  await expect(rows.locator("strong")).toHaveText(["인쇄소 견적", "단계의 확인", "질문의 확인"]);
+  await expect(unread).toHaveCount(0);
+  await expect(rows.locator("small").first()).toHaveText(/^인쇄소 답이 늦어짐 · 다음 실행 1월 5일 \d\d:00$/);
+  await expect(rows.locator("small").nth(1)).toHaveText(/^검토자 답을 기다림 · 다음 실행 1월 5일 \d\d:00$/);
+  await expect(page.locator(".thread-context")).not.toContainText(/다른 목표의 확인|다른 할 일의 확인/);
+
+  checks.automations = [followUp("f1", "인쇄소 견적", { state: "ended", next_run: null, end_reason: "unattainable", end_evidence: "인쇄소가 주문을 취소함", end_alternatives: ["전자 문서로 배포"] })];
+  await change(() => {}, routine);
+  await expect(rows.locator("small")).toHaveText(["달성 불가 · 인쇄소가 주문을 취소함 · 대안: 전자 문서로 배포"]);
+
+  checks.status = 500;
+  await change(() => {}, routine);
+  await expect(unread).toContainText("읽기 실패");
+  await expect(rows).toHaveCount(1);
+  Object.assign(checks, { status: 200, automations: [delayed] });
+  await unread.getByRole("button", { name: "다시 시도" }).click();
+  await expect(unread).toHaveCount(0);
+  await expect(rows.locator("small")).toContainText("인쇄소 답이 늦어짐");
+
+  // A goal that ended still says why an outcome was out of reach, and waits for nothing.
+  checks.automations = [delayed, followUp("f7", "인쇄 주문", { state: "ended", next_run: null, end_reason: "unattainable", end_evidence: "인쇄소가 주문을 취소함" })];
+  await change((source) => { rowOf(source, "goal", "G1").state = "done"; }, { source: "goals", kind: "task", id: "G1" });
+  await change(() => {}, routine);
+  await expect(rows).toHaveText(["인쇄 주문달성 불가 · 인쇄소가 주문을 취소함"]);
+});
+
+for (const [kind, address] of [["an agent's chat", "#/talk/ag-1"], ["a goal thread", "#/threads/ag-1/G1"]] as const) test(`${kind} read just above its end follows replies again once a taller window reaches the end`, async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000), messages: AgentTalkHistory["messages"] = longTalk("ag-1", now).messages.map((message, i) => ({ ...message, id: `m${i}` }));
+  let socket!: WebSocketRoute;
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["item", "G1"], ["items", conversationItems("conv-G1")]],
+    onSocket: (opened) => { socket = opened; },
+    onApi: async (route, url) => {
+      if (url.pathname !== talkPath("G1") && url.pathname !== agentTalkPath("ag-1")) return false;
+      await route.fulfill({ json: { agent: "ag-1", session_id: url.pathname === talkPath("G1") ? "conv-G1" : "app-ag-1", messages } });
+      return true;
+    },
+  });
+  await page.goto(`/app/${address}`);
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), jump = page.getByTestId("talk-jump");
+  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 100; });
+  await expect(jump).toBeVisible();
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ ...size, height: size.height + 200 });
+  await expect(jump).toHaveCount(0);
+  messages.push({ role: "assistant", content: "마지막 확인도 끝났어요.\n\n- 목록\n- 검토\n- 결과", id: "later", timestamp: now });
+  socket.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at: now }] }));
+  await expect(page.getByTestId("talk-reply").last()).toContainText("마지막 확인도 끝났어요.");
+  await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThanOrEqual(1);
+  await expect(jump).toHaveCount(0);
+});
+
+test("Back from a goal opened in the thread's rows returns to the same thread and reading position", async ({ page }) => {
+  await servePlannedGoal(page, longTalk("ag-1", Math.floor(Date.now() / 1000)).messages.map((message, i) => ({ ...message, id: `m${i}` })));
+  await page.goto("/app/#/threads/ag-1/G1");
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns");
+  const top = () => scroller.evaluate((el) => el.scrollTop);
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await expect.poll(top).toBeGreaterThan(2000);
+  // Read up far enough that the thread no longer follows its end, with the rows still in view.
+  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 90; });
+  await expect(page.getByTestId("talk-jump")).toBeVisible();
+  await settled();
+  // The button back to the latest takes room from the window. Bring the first linked row whole into view, or the press
+  // on it would scroll the thread to its end first.
+  await page.getByTestId("thread-linked").first().evaluate((row) => {
+    const el = row.closest<HTMLElement>(".phone-main") ?? row.closest<HTMLElement>(".agent-talk-turns")!;
+    el.scrollTop += Math.max(0, Math.ceil(row.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom));
+  });
+  await settled();
+  const read = await top();
+  await expect(page.getByTestId("talk-jump")).toBeVisible();
+  const opened = { "thread-progress": page.getByTestId("screen-goal"), "thread-linked": page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]') };
+  for (const [row, address] of [["thread-progress", /#\/goals\/G1$/], ["thread-linked", /#\/threads\/ag-1\/G4$/]] as const) {
+    await page.getByTestId(row).first().click();
+    await expect(page).toHaveURL(address);
+    await expect(opened[row]).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(/#\/threads\/ag-1\/G1$/);
+    await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+    await expect.poll(async () => Math.abs((await top()) - read), row).toBeLessThanOrEqual(1);
+    // The place must also hold once the controls under the thread have taken their size.
+    await settled();
+    expect(Math.abs((await top()) - read), `${row}, settled`).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("talk-jump")).toBeVisible();
+  }
+});
+
+test("Back from a goal's detail keeps a long reply read in the middle of the thread where it was", async ({ page }) => {
+  await servePlannedGoal(page, longTalk("ag-1", Math.floor(Date.now() / 1000)).messages.map((message, i) => ({ ...message, id: `m${i}` })));
+  await page.goto("/app/#/threads/ag-1/G1");
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), detail = page.getByTestId("screen-goal");
+  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
+  // Deep inside the reply, which wraps to another height beside the opened detail. This stands apart from the case above:
+  // opening another thread first hides the browser's own scroll anchoring, which moved the reply.
+  const reply = page.locator('[data-thread-key="m25"]'), offset = () => reply.evaluate((el) => el.getBoundingClientRect().top);
+  await scroller.evaluate((el) => { el.scrollTop += el.querySelector('[data-thread-key="m25"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 240; });
+  await settled();
+  const place = await offset();
+  await page.getByTestId("thread-progress").dispatchEvent("click");
+  await expect(detail).toBeVisible();
+  await settled();
+  await page.goBack();
+  // A wide window keeps the thread beside the detail, so only the detail's leaving says the thread has its width back.
+  await expect(detail).toHaveCount(0);
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await settled();
+  await expect.poll(async () => Math.abs((await offset()) - place)).toBeLessThanOrEqual(1);
 });
 
 test("the item endpoint receives the same id after lost transport and a fresh id for the next instruction", async ({ page }) => {
@@ -464,6 +705,7 @@ test("reading a goal preserves the ordinary chat's message position", async ({ p
   await openList(page);
   await goal(page, "G1").click();
   await expect(page.getByTestId("goal-thread").getByTestId("talk-reply")).toBeVisible();
+  await openThreadMenu(page);
   await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
   await expect(page.getByTestId("agent-talk").getByTestId("talk-reply")).toHaveCount(talk.messages.length / 2);
   await expect.poll(top).toBeCloseTo(1600, 0);
