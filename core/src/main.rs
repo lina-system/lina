@@ -26,6 +26,7 @@ use lina_core::kits::{self, refs::Library};
 use lina_core::large_files::{self, Address, LargeFiles, NotThreshold, Threshold};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
+use lina_core::memory::rhythm::{self, RhythmError};
 use lina_core::model::Magpie;
 use lina_core::nodes::{self, roster};
 use lina_core::panics;
@@ -75,6 +76,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels held <channel> <machine>
        lina-core keep channels lift <channel> <machine>
        lina-core passkey off
+       lina-core messages rhythm <room> [--weeks <n>] [--session-gap-hours <n>]
        lina-core person show
        lina-core person set [--lina-agent <id>] [--todo-agent <id>] [--watch-agent <id>] [--timezone <zone>] [--name <text>]
        lina-core responsibility list
@@ -216,6 +218,8 @@ enum Error {
     Backfill(#[from] BackfillError),
     #[error(transparent)]
     People(#[from] PeopleError),
+    #[error(transparent)]
+    Rhythm(#[from] RhythmError),
     #[error(transparent)]
     Agent(#[from] agent::SetError),
     #[error(transparent)]
@@ -1170,6 +1174,32 @@ async fn responsibility_remove(
         .await
         .map_err(|e| Error::Storage(e.to_string()))?;
     println!("{removed}");
+    Ok(())
+}
+
+async fn messages_rhythm(room: &str, flags: &[&str]) -> Result<(), Error> {
+    let (mut weeks, mut session_gap_hours) = (12, 6);
+    parse_pairs(flags, |flag, value| {
+        let value = value
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or(Error::Usage)?;
+        match flag {
+            "--weeks" => weeks = value,
+            "--session-gap-hours" => session_gap_hours = value,
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let ask = rhythm::Ask {
+        room,
+        weeks,
+        session_gap_hours,
+        now: SystemTime::now().into(),
+    };
+    let found = rhythm::rhythm(&owner_client().await?, &ask).await?;
+    println!("{found:#}");
     Ok(())
 }
 
@@ -2297,6 +2327,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["passkey", "off"] => passkey_off().await,
+        ["messages", "rhythm", room, flags @ ..] => messages_rhythm(room, flags).await,
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["responsibility", "list"] => {

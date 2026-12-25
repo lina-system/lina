@@ -74,6 +74,7 @@ excluded core/src/memory/pages/history.rs: files and versions of Brain pages
 excluded core/src/memory/pages/page.rs: files and versions of Brain pages
 excluded core/src/memory/people.rs: links between channel accounts of one person
 excluded core/src/memory/reads.rs: receipts of what a turn read
+excluded core/src/memory/rhythm.rs: message counts of a room against its usual weeks
 excluded core/src/memory/routine_outputs.rs: expected and missing outputs of routines
 excluded core/src/memory/source_times.rs: times of the sources a turn used
 excluded core/src/memory/sources.rs: originals an agent read
