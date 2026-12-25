@@ -1,6 +1,6 @@
 -- Forgetting a message, or a kept channel message, also clears it, its lines and its passages from earlier search and
 -- open results. A learned finding leaves them when the forget removes it or it quotes the forgotten text (lina#2505).
--- Rollback: DROP TRIGGER forget_withdrawn_finding ON memory.findings; DROP TRIGGER forget_quoting_findings ON
+-- Rollback: DROP TRIGGER forget_withdrawn_finding ON memory.findings; DROP TRIGGER quotes_leave_findings ON
 --     memory.forgotten; DROP TRIGGER forget_quoting_findings ON memory.sources; DROP FUNCTION
 --     memory.forget_withdrawn_finding(), memory.forget_quoting_findings(); restore memory.forget_channel from
 --     0384_channel_records.sql, memory.forget_message_results from 0383_forget_expand_ask_results.sql and
@@ -690,7 +690,8 @@ CREATE FUNCTION channels.message_said(target bigint) RETURNS text
 $$;
 REVOKE ALL ON FUNCTION channels.message_said(bigint) FROM PUBLIC;
 
--- From 0384, with earlier results and quoting findings cleaned.
+-- From 0384, with earlier results and quoting findings cleaned. The ledger row now comes before both, as for a message, so
+-- that what they withdraw is noted on the goals that had read it (0447).
 CREATE OR REPLACE FUNCTION memory.forget_channel(target_chan bigint, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, affected_pages bigint[])
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -727,6 +728,10 @@ BEGIN
     JOIN memory.pages AS p ON p.slug = l.page_slug
     WHERE s.message_id = target_chan;
 
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, channel_room_id, channel_key, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('chan', 'chan:' || target_chan, NULL, row_chan.room_id, row_chan.key, NULL, '*', actor_person, order_message)
+    ON CONFLICT DO NOTHING;
+
     -- Before the page text is cleared and the delete below takes the lines drawn from this message with it.
     PERFORM talk.forget_quoted_results(q.lines, q.spans, '{}'::text[], q.cleared_pages, q.touched_pages, q.entries,
         ARRAY['chan:' || target_chan])
@@ -746,10 +751,6 @@ BEGIN
     LOOP
         PERFORM memory.clear_compiled_history(affected_slug, first_event);
     END LOOP;
-
-    INSERT INTO memory.forgotten (kind, target_key, source_message_id, channel_room_id, channel_key, content_sha256, agent_id, person_ref, order_message_id)
-    VALUES ('chan', 'chan:' || target_chan, NULL, row_chan.room_id, row_chan.key, NULL, '*', actor_person, order_message)
-    ON CONFLICT DO NOTHING;
 
     UPDATE memory.extraction_jobs AS ej
     SET outcome = 'withdrawn', claim = NULL
@@ -1068,6 +1069,10 @@ BEGIN
         RETURNING f.finding_id
     )
     SELECT array_agg(finding_id) INTO withdrawn FROM low;
+    -- What a goal read in one of them is gone, as with a finding that rests on a forgotten passage (memory.note_withdrawn).
+    PERFORM goals.note_withdrawn_ground(r.turn_id, r.run_id, NULL, NULL)
+    FROM memory.reads AS r WHERE r.finding_id = ANY(withdrawn)
+    GROUP BY r.turn_id, r.run_id ORDER BY r.turn_id, r.run_id;
     WITH retracted AS (
         UPDATE learning.proposals
         SET state = 'withdrawn', title = '', body = '', evidence_span_ids = '{}', updated_at = now()
@@ -1116,7 +1121,8 @@ END $$;
 REVOKE ALL ON FUNCTION memory.forget_quoting_findings() FROM PUBLIC;
 CREATE TRIGGER forget_quoting_findings BEFORE DELETE ON memory.sources
     FOR EACH ROW EXECUTE FUNCTION memory.forget_quoting_findings();
-CREATE TRIGGER forget_quoting_findings AFTER INSERT ON memory.forgotten
+-- Its name sorts after note_forgotten_grounds, which locks the passages and lines before a goal is noted.
+CREATE TRIGGER quotes_leave_findings AFTER INSERT ON memory.forgotten
     FOR EACH ROW WHEN (NEW.kind = 'span') EXECUTE FUNCTION memory.forget_quoting_findings();
 
 -- A finding that lost too many sources to a forget is removed, so every version of it leaves earlier results. That

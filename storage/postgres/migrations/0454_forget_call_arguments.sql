@@ -3,7 +3,7 @@
 -- in every conversation that holds the call. A call that still runs is left alone and emptied when it ends.
 -- Rollback: DROP TRIGGER messages_forget_late_call ON talk.messages; DROP TRIGGER forget_ended_calls ON talk.turns; DROP
 --     TRIGGER line_sources_keep_gone ON memory.line_sources; restore talk.forget_quoted_results from
---     0383_forget_expand_ask_results.sql; DROP FUNCTION talk.forget_late_call(), talk.forget_ended_calls(),
+--     0383_forget_expand_ask_results.sql and memory.note_forgotten_summary from 0447_withdrawn_grounds.sql; DROP FUNCTION talk.forget_late_call(), talk.forget_ended_calls(),
 --     talk.forget_due_calls(uuid), talk.calls_open(uuid), talk.forget_rule_calls(uuid), talk.empty_call_lines(uuid),
 --     talk.empty_call(bigint, text), talk.calls_of(text[]), talk.shortest_copy(), talk.keeping_calls(uuid[]),
 --     talk.emptied_result(text, text, text[]), talk.calling_message(bigint), talk.kept_refs(text),
@@ -893,6 +893,8 @@ CREATE FUNCTION talk.forget_rule_calls(rule uuid) RETURNS void
     INSERT INTO talk.gone_rule_messages (rule_id, message_id)
     SELECT rule, m.message_id FROM talk.messages AS m WHERE m.uid IN (SELECT memory.messages_of_rule(rule))
     ON CONFLICT DO NOTHING;
+    -- The ledger row comes only after this (memory.note_forgotten_summary).
+    SELECT set_config('lina.forgets', 'on', true);
     SELECT memory.move_forget_mark();
     SELECT talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[],
         p_gone_refs => ARRAY['rule:' || rule]);
@@ -938,10 +940,28 @@ BEGIN
         WHERE m.turn_id = turn AND m.role = 'tool' AND m.tool_name = 'rule'
     );
     IF cardinality(gone) > 0 THEN
+        -- The ledger row was written by the request, in an earlier transaction (memory.note_forgotten_summary).
+        PERFORM set_config('lina.forgets', 'on', true);
         PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[], p_gone_refs => gone);
     END IF;
 END $$;
 REVOKE ALL ON FUNCTION talk.forget_due_calls(uuid) FROM PUBLIC;
+
+-- From 0447. A summary is also withdrawn before the ledger row of its request, or at the end of a call, when there is none.
+-- Such a transaction sets lina.forgets until it commits, because digests that lose the summary withdraw others only then
+-- (talk.digests_leave_results).
+CREATE OR REPLACE FUNCTION memory.note_forgotten_summary() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF (current_setting('lina.forgets', true) = 'on' OR EXISTS (SELECT FROM memory.forgotten WHERE forgotten_at = now()))
+        AND EXISTS (SELECT FROM memory.reads WHERE summary_id = OLD.summary_id) THEN
+        -- A note locks its goal, which others lock after the events lock. A request holds that by now, the end of a call may not.
+        PERFORM pg_advisory_xact_lock(hashtextextended('public.events', 0));
+        PERFORM goals.note_withdrawn_ground(r.turn_id, r.run_id, NULL, NULL)
+        FROM memory.reads r WHERE r.summary_id = OLD.summary_id ORDER BY r.turn_id, r.run_id;
+    END IF;
+    RETURN OLD;
+END $$;
 
 -- Whether the turn holds a call without a result.
 CREATE FUNCTION talk.calls_open(turn uuid) RETURNS boolean
