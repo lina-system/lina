@@ -17,6 +17,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::memory::briefing;
+use crate::memory::exclusion;
 use crate::memory::refine::{self, ReadServed};
 use crate::model::{Magpie, Purpose};
 use crate::permissions::floor;
@@ -1331,7 +1332,15 @@ async fn settle_review(
             Ok(text) => {
                 let (parsed_status, parsed_reason, parsed_rationale, parsed_finding) =
                     parse_answer(&text);
+                let said = json!([parsed_rationale, parsed_finding]);
                 match parsed_finding {
+                    // The person asked LINA not to keep it, so neither the finding nor the reason for it stays.
+                    _ if exclusion::stated_in(tx, &said).await? => (
+                        ReviewStatus::Deferred,
+                        "excluded_detail".to_owned(),
+                        String::new(),
+                        None,
+                    ),
                     Some(raw_finding)
                         if matches!(parsed_status, ReviewStatus::Kept | ReviewStatus::Refined) =>
                     {

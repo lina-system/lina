@@ -3,15 +3,32 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
-import { type McpRemoteSpec, mcpIdentity, mcpPublicIdentity } from "@lina-agent-runtime/coding-agent/mcp/host/contract";
+import {
+	createMCPJsonRpcError,
+	formatMCPToolFailure,
+	MCPTransportError,
+	nonRetryableMCPTransportError,
+	normalizeMCPTransportError,
+	reportsLostSession,
+} from "@lina-agent-runtime/coding-agent/mcp/errors";
+import {
+	decodeHostError,
+	encodeHostError,
+	type McpRemoteSpec,
+	mcpIdentity,
+	mcpPublicIdentity,
+} from "@lina-agent-runtime/coding-agent/mcp/host/contract";
 import { encodeMcpHeaderValue, HttpUpstream } from "@lina-agent-runtime/coding-agent/mcp/host/http-upstream";
 import { LocalMcpHost } from "@lina-agent-runtime/coding-agent/mcp/host/local";
 import type { McpPeer } from "@lina-agent-runtime/coding-agent/mcp/host/peer";
 import { mcpUpstreams } from "@lina-agent-runtime/coding-agent/mcp/host/peers";
 import { McpStore } from "@lina-agent-runtime/coding-agent/mcp/host/store";
 import { HostLink } from "@lina-agent-runtime/coding-agent/mcp/link";
-import { analyzeAuthError } from "@lina-agent-runtime/coding-agent/mcp/oauth-discovery";
+import {
+	analyzeAuthError,
+	extractOAuthChallengeScopes,
+	extractOAuthEndpoints,
+} from "@lina-agent-runtime/coding-agent/mcp/oauth-discovery";
 import {
 	MCP_LEGACY_PROTOCOL_VERSION,
 	MCP_PROTOCOL_VERSION,
@@ -1008,6 +1025,283 @@ describe("handshake-era Streamable HTTP failures", () => {
 		expect(error).toMatchObject({ transport: "http", ...expected });
 		// Without the runtime's fetch advice.
 		expect((error as Error).message).not.toContain("verbose");
+	});
+
+	it.each([
+		["a JSON body", `{"access_token":"s3cret-value","hint":"retry later"}`],
+		["spaces in the value", `{"client_secret": "s3cret-value and s3cret-more", "hint":"retry later"}`],
+		["an escaped quote in the value", String.raw`{"password":"a\"s3cret-value","hint":"retry later"}`],
+		["JSON inside a JSON text", String.raw`{"body":"{\"token\":\"s3cret-value\"}","hint":"retry later"}`],
+		["single quotes", `{'api_key': 's3cret-value', 'hint': 'retry later'}`],
+		["an authorization header", `{"authorization":"Bearer s3cret-value","hint":"retry later"}`],
+		["a session cookie", `{"set-cookie":"sid=s3cret-value; Path=/","hint":"retry later"}`],
+		["a bare value", `{"token": s3cret-value, "hint":"retry later"}`],
+		["a quoted value after a plain name", `password="my s3cret-value" hint: retry later`],
+	])("masks a secret in an error answer: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).toContain("[redacted]");
+		expect(error.message).toContain("retry later");
+		expect(error.message).not.toContain("s3cret");
+	});
+
+	it.each([
+		["a list", `{"tokens":["s3cret-a","s3cret-b"],"hint":"retry later"}`],
+		["an object", `{"credentials":{"user":{"id":1},"pin":"s3cret-a"},"hint":"retry later"}`],
+		["a header object", `{"authorization":{"type":"basic","value":"s3cret-a"},"hint":"retry later"}`],
+		["a value that ends in a backslash", String.raw`{"password":"abc\\","token":"s3cret-b","hint":"retry later"}`],
+		[
+			"escaped quotes by number",
+			String.raw`{"body":"{\u0022token\u0022:\u0022s3cret-a\u0022}","hint":"retry later"}`,
+		],
+		["text inside JSON", String.raw`{"message":"password=\"my s3cret-a\"","hint":"retry later"}`],
+		["text with an escaped quote", String.raw`login failed: password="a\"s3cret-b" retry later`],
+		["text with a doubled quote", `bad connection string: Password="a""s3cret-b" retry later`],
+	])("masks a secret and keeps what follows it: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).toContain("[redacted]");
+		expect(error.message).toContain("retry later");
+		expect(error.message).not.toContain("s3cret");
+	});
+
+	it.each([
+		["a list", `{"hint":"retry later","tokens":["s3cret-a","s3cret-b"`],
+		["an object", `{"hint":"retry later","credentials":{"user":{"id":1},"pin":"s3cret-a"`],
+		["a header object", `{"hint":"retry later","authorization":{"type":"basic","value":"s3cret-a"`],
+		["a value with spaces", `{"hint":"retry later","access_token":"my s3cret-a`],
+		["a value after a backslash", String.raw`{"hint":"retry later","password":"abc\\","token":"s3cret-b`],
+		["escaped quotes by number", String.raw`{"hint":"retry later","body":"{\u0022token\u0022:\u0022my s3cret-a`],
+	])("masks a secret in JSON that was cut off: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).toContain("retry later");
+		expect(error.message).not.toContain("s3cret");
+	});
+
+	it.each([
+		["a scheme after a quoted name", `Invalid header "Authorization": Bearer s3cret-b, retry later`],
+		[
+			"a scheme in a JSON message",
+			`{"message":"Invalid header 'Authorization': Bearer s3cret-b","hint":"retry later"}`,
+		],
+		[
+			"single quotes after a backslash",
+			String.raw`{'password': 'abc\\', 'token': 's3cret-b', 'hint': 'retry later'}`,
+		],
+		["single quotes in plain text", `password='my s3cret-b' retry later`],
+		["a value that starts with a bracket", `password="]s3cret-b" retry later`],
+		["a prefixed text", `{'token': b'my s3cret-b', 'hint': 'retry later'}`],
+		["an object after a plain name", `credentials: {"pin":"s3cret-b"} retry later`],
+		["a list of objects", `{"errors":[{"token":"s3cret-b"}],"hint":"retry later"}`],
+		[
+			"an answer longer than the patterns read",
+			`{"token":"s3cret-b","pad":"${"x".repeat(100)}","hint":"retry later","rest":"${"y".repeat(9_000)}"}`,
+		],
+		[
+			"a credential beside a sign-in address",
+			`{"authorization":{"value":"s3cret-b","url":"https://auth.example.com"},"hint":"retry later"}`,
+		],
+		["a quoted scheme", `Rejected Authorization: "Bearer s3cret-b" because: retry later`],
+		["a quoted credential after a scheme", `Rejected Authorization: Bearer "s3cret-b", retry later`],
+		["the same in a JSON message", `{"error":"Unsupported header: Bearer 's3cret-b'","hint":"retry later"}`],
+		["a list after a plain name", `token=[{"id":"s3cret-b"}] retry later`],
+		["JSON in quotes after a plain name", `password='{"pin":"s3cret-b"}' retry later`],
+		["a list after a quoted name", `Invalid "credentials": [{"pin":"s3cret-b"}] retry later`],
+		["brackets in a value", `Invalid "password": "ab{}s3cret-b" retry later`],
+		["text before JSON", `token=s3cret-a {"a":1} retry later`],
+		["text after JSON", `{"a":1} token=s3cret-a retry later`],
+		["an equals sign after a quoted name", `Invalid "token"="s3cret-b" retry later`],
+		[
+			"cut JSON inside JSON, after a backslash",
+			JSON.stringify({ body: JSON.stringify({ password: "a\\", token: "s3cret-b", hint: "retry later!" }) }).slice(
+				0,
+				-5,
+			),
+		],
+	])("masks only the secret: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).toContain("[redacted]");
+		expect(error.message).toContain("retry later");
+		expect(error.message).not.toContain("s3cret");
+	});
+
+	it.each([
+		["JSON without a secret", `{ "request_id": 12345678901234567890, "token": null, "token_expired": true }`],
+		["cut JSON without a secret", `{"token":null,"token_expired":true,"hint":"retry later`],
+	])("quotes an answer as it is: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+		expect(error.message).toBe(`HTTP 500: ${body}`);
+	});
+
+	it.each([
+		["an issuer with a placeholder", { issuer: "https://auth.example.com/{tenantid}/v2.0" }],
+		["a map of scopes", { scopes: { read: "Read" } }],
+	])("finds the sign-in addresses after %s", async (_label, before) => {
+		const authorization = {
+			...before,
+			authorization_url: "https://auth.example.com/authorize",
+			token_url: "https://auth.example.com/token",
+		};
+		const { url } = serve(() => Response.json({ authorization }, { status: 401 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+		expect(extractOAuthEndpoints(error)).toMatchObject({ tokenUrl: "https://auth.example.com/token" });
+	});
+
+	it("quotes a very long answer without holding up the engine", async () => {
+		const { url } = serve(() => new Response(`"token"${" ".repeat(1_000_000)}`, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+		expect(error.message).toContain("HTTP 500");
+	});
+
+	it.each([
+		["a scope named like a secret", { scope: "token:read" }],
+		[
+			"more text than the message shows",
+			{ scope: "token:read", detail: Array.from({ length: 450 }, (_, i) => `n${i}`) },
+		],
+	])("signs in with what the server said, not with what is shown: %s", async (_label, extra) => {
+		const body = {
+			...extra,
+			token: "s3cret-b",
+			authorization_url: "https://auth.example.com/authorize",
+			token_url: "https://auth.example.com/token",
+		};
+		const headers = { "WWW-Authenticate": `Bearer error="invalid_token", error_description="{tenant}"` };
+		const { url } = serve(() => Response.json(body, { status: 401 }));
+		const failure = await rejectionOf((await legacyUpstream(url)).request("tools/list"));
+		const { url: challenged } = serve(() => Response.json({ authorization: body }, { status: 401, headers }));
+		const other = await rejectionOf((await legacyUpstream(challenged)).request("tools/list"));
+
+		expect((failure as MCPTransportError).answer).toBe(`HTTP 401: ${JSON.stringify(body)}`);
+		expect(extractOAuthEndpoints(failure as Error)).toMatchObject({
+			tokenUrl: "https://auth.example.com/token",
+			scopes: "token:read",
+		});
+		expect((other as MCPTransportError).answer).toContain("{tenant}");
+		// Over the link to a session, and never where a person or an agent reads.
+		const line = JSON.stringify(encodeHostError(failure as MCPTransportError));
+		const received = decodeHostError(JSON.parse(line)) as MCPTransportError;
+		expect(received.answer).toBe((failure as MCPTransportError).answer);
+		for (const error of [failure, received]) {
+			expect(`${Bun.inspect(error)}${JSON.stringify(error)}${error}`).not.toContain("s3cret");
+			expect(formatMCPToolFailure(error, "server", "tool")).not.toContain("s3cret");
+		}
+	});
+
+	it.each([
+		["see https://api.example/?key=s3cret-b&page=2", "see https://api.example/?key=[redacted]&page=2"],
+		[`{"token_url":"https://auth.example/t"}`, `{"token_url":"https://auth.example/t"}`],
+		[String.raw`{"to\u006ben":"s3cret-b","a":1}`, String.raw`{"to\u006ben":"[redacted]","a":1}`],
+		[String.raw`{"m":"\"token\":\"s3cret-b","a":1}`, String.raw`{"m":"\"token\":\"[redacted]","a":1}`],
+		[`{'password': 'it''s s3cret-b', 'a': 1}`, `{'password': '[redacted]', 'a': 1}`],
+		[`{"Authorization": Bearer "my s3cret-b", "a": 1}`, `{"Authorization": [redacted] [redacted]", "a": 1}`],
+		[`{"token":{"token":"S1","b":"s3cret-b"},"a":1}`, `{"token":[redacted],"a":1}`],
+		[`{"token":["a]} s3cret-b"],"a":1}`, `{"token":[redacted],"a":1}`],
+		[`{"token":"it's s3cret-b","a":1}`, `{"token":"[redacted]","a":1}`],
+		[
+			String.raw`{"x":"{\"token\":\"q\\\"s3cret-b\",\"a\":1}"}`,
+			String.raw`{"x":"{\"token\":\"[redacted]\",\"a\":1}"}`,
+		],
+		[String.raw`{"x":"\"token\":\"s3cret-b\"","a":1}`, String.raw`{"x":"\"token\":\"[redacted]\"","a":1}`],
+		[`{"token" => "s3cret-b", "a" => 1}`, `{"token" => "[redacted]", "a" => 1}`],
+		[String.raw`{"auth\/token":"s3cret-b","a":1}`, String.raw`{"auth\/token":"[redacted]","a":1}`],
+		[
+			String.raw`{"{\u0022token\u0022:\u0022s3cret-b\u0022}":1}`,
+			String.raw`{"{\u0022token\u0022:\u0022[redacted]\u0022}":1}`,
+		],
+		[`token=${"x".repeat(2_000)}, retry later`, "token=[redacted], retry later"],
+		[`"token": null-s3cret-b, retry`, `"token": [redacted], retry`],
+		[`Bearer realm="r", token=`, `Bearer realm="r", token=`],
+	])("masks exactly the secret of %s", (said, shown) => {
+		expect(createMCPJsonRpcError("http", { code: -32_000, message: said }).message).toBe(
+			`MCP error -32000: ${shown}`,
+		);
+	});
+
+	it("keeps what the server said when an error is classified, and the challenge after a very long answer", () => {
+		const challenge = `[WWW-Authenticate: Bearer scope="token:write"]`;
+		const said = `HTTP 404: ${"x".repeat(20_000)} ${challenge}`;
+		const error = normalizeMCPTransportError(new Error(said), { transport: "http", stage: "connect" });
+		for (const kept of [error, nonRetryableMCPTransportError(error)]) {
+			expect(extractOAuthChallengeScopes(kept)).toBe("token:write");
+			expect(kept.message).not.toContain("WWW-Authenticate");
+			expect(kept.answer.length).toBeLessThanOrEqual(4_000);
+		}
+	});
+
+	it("keeps what the server said in a JSON-RPC error with an HTTP status, and sends it over the link only when masked", async () => {
+		const answers = [`Invalid "token": session expired`, "Session expired"];
+		for (const message of answers) {
+			const { url } = serve(({ body }) =>
+				Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32_000, message } }, { status: 400 }),
+			);
+			const upstream = new HttpUpstream(httpSpec(url), "modern");
+			upstreams.push(upstream);
+			await upstream.connect();
+			const error = (await rejectionOf(
+				upstream.request("tools/list", { _meta: requestMeta() }),
+			)) as MCPTransportError;
+			expect(reportsLostSession(error)).toBe(true);
+			const { rpc: _, ...bare } = error;
+			const line = JSON.stringify(
+				encodeHostError(new MCPTransportError({ ...bare, message: error.message, answer: error.answer })),
+			);
+			expect(line.includes("answer")).toBe(message === answers[0]);
+		}
+	});
+
+	it("knows an expired session behind a masked or shortened text", () => {
+		for (const said of [
+			`Invalid "token": session expired`,
+			`Invalid token=${"x".repeat(5_000)}: session not found`,
+		]) {
+			const error = createMCPJsonRpcError("http", { code: -32_000, message: said });
+			expect(reportsLostSession(error)).toBe(true);
+			expect(error.message).toContain("[redacted]");
+		}
+	});
+
+	it.each([
+		["a list under a secret's name", `{"error":"insufficient_scope","token_scopes":["cabinet:read"]}`, ""],
+		["a long secret", `token=${"a".repeat(4_000)}`, ""],
+		["a description that ends in a secret's name", "", `error_description="missing token:", `],
+		["a description that quotes a secret's name", "", `error_description="Invalid 'token': expired", `],
+		["an answer that ends in a quoted secret's name", "Missing scope for 'Authorization':", ""],
+		["an answer that fills the message", "x".repeat(990), ""],
+	])("keeps the sign-in challenge after %s", async (_label, body, description) => {
+		const challenge = `Bearer error="insufficient_scope", ${description}scope="mcp:read"`;
+		const { url } = serve(() => new Response(body, { status: 403, headers: { "WWW-Authenticate": challenge } }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+		expect(extractOAuthChallengeScopes(error)).toBe("mcp:read");
+	});
+
+	it.each([
+		["at the top level", (oauth: object) => ({ client_secret: "s3cret-value", token: null, ...oauth })],
+		["under authorization", (oauth: object) => ({ access_token: "s3cret-value", authorization: oauth })],
+	])("keeps the sign-in addresses of an error answer readable: %s", async (_label, bodyWith) => {
+		const body = bodyWith({
+			bearer_methods_supported: ["header"],
+			id_token_signing_alg_values_supported: ["RS256"],
+			tokens: [],
+			token_type: "bearer",
+			authorization_url: "https://auth.example.com/authorize",
+			token_endpoint: "https://auth.example.com/token",
+		});
+		const { url } = serve(() => Response.json(body, { status: 401 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).not.toContain("s3cret");
+		expect(extractOAuthEndpoints(error)).toMatchObject({
+			authorizationUrl: "https://auth.example.com/authorize",
+			tokenUrl: "https://auth.example.com/token",
+		});
 	});
 
 	it("keeps a server error's data bounded and redacted, and the trace id of its response", async () => {

@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::{Ctx, Needs, Step, Tools, arg_str, conv_goal, err, parse_args};
 use crate::goals::{self, GoalId};
-use crate::memory::corrections;
 use crate::memory::pages::{self, AreaPageError};
+use crate::memory::{corrections, exclusion};
 use crate::permissions::redact;
 use crate::talk::{Kind, records};
 use crate::world::agent;
@@ -144,6 +144,11 @@ async fn lookup(ctx: &Ctx, kind: Kind, requested: Option<Uuid>) -> Result<Found,
                     && !words.contains("«redacted")
                     && !words.contains(redact::KEY_MASK),
                 "This message holds what looks like a secret, so nothing was written to the shared area page."
+            );
+            ensure!(
+                !exclusion::withholds(tx, ctx.turn, &words).await?
+                    && exclusion::without(tx, &words, None).await? == words,
+                exclusion::REFUSED
             );
             let goal = goal_id.or(msg_goal).ok_or_else(|| {
                 err("Name the goal whose area page should record this message.")

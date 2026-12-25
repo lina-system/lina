@@ -412,6 +412,13 @@ describe("RFC 9728 path-inserted protected resource", () => {
 		}
 	});
 
+	it("masks a secret in the addresses that an issuer mismatch names", () => {
+		const secret = "https://gw.example/as?access_token=s3cret-b";
+		const error = new OAuthIssuerMismatchError([{ authServer: secret, advertisedBy: secret, issuer: secret }]);
+		expect(error.message).toContain("advertised by https://gw.example/as?access_token=[redacted]");
+		expect(JSON.stringify(error.rejections)).not.toContain("s3cret");
+	});
+
 	it("reports the advertised AS issuer mismatch instead of falling back to an unadvertised origin-root AS", async () => {
 		// LiteLLM-style gateway: `/slack/mcp` advertises `https://gw.example/slack`, whose AS metadata wrongly
 		// claims the origin as issuer. The origin-root protected-resource metadata advertises the gateway's

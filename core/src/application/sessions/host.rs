@@ -29,6 +29,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::goals;
+use crate::memory::exclusion;
 use crate::permissions::ask::grant::{self, Spent};
 use crate::permissions::ask::todo::{self, Todo, content_version};
 use crate::permissions::ask::{Question, act_key};
@@ -344,6 +345,12 @@ impl Host<'_> {
                 .refuse_call(call, BlockRule::UnsavedResult, MUTATION_BLOCKED)
                 .await);
         }
+        if mutating
+            && call.tool != "exclude"
+            && let Some((rule, reason)) = self.withheld(&arguments).await
+        {
+            return Err(self.refuse_call(call, rule, reason).await);
+        }
         let staged = match &question {
             Some(q @ Question::Approval { .. }) => {
                 self.stage_or_ask(&hosted_call(self.turn, call), &arguments, &[], q, mutating)
@@ -414,7 +421,11 @@ impl Host<'_> {
             Err(refused) => refused.clone(),
         };
         let is_error = result.get("error").is_some();
-        (self.tools.fit(&call.tool, result.to_string()), is_error)
+        (
+            self.tools
+                .fit(self.conversation, &call.tool, result.to_string()),
+            is_error,
+        )
     }
 
     async fn run_admitted(&self, call: &Call, admitted: &Admitted) -> Value {
@@ -1127,6 +1138,22 @@ impl Host<'_> {
         }
     }
 
+    /// Why a call that would keep a detail the person excluded does not run: its record would outlive the turn.
+    async fn withheld(&self, arguments: &Value) -> Option<Barred> {
+        let text = arguments.to_string();
+        match self
+            .scoped(async |tx| exclusion::withholds(tx, self.turn, &text).await)
+            .await
+        {
+            Ok(false) => None,
+            Ok(true) => Some((BlockRule::Excluded, exclusion::REFUSED)),
+            Err(error) => {
+                report(&error);
+                Some((BlockRule::Unrecorded, UNKEPT))
+            }
+        }
+    }
+
     /// Stores a block as the verdict of `ask` and gives its reason. The call does not run whether or not the row is
     /// written.
     pub async fn refuse(&self, ask: &Ask, rule: BlockRule, reason: &str) -> String {
@@ -1135,12 +1162,19 @@ impl Host<'_> {
     }
 
     async fn store_block(&self, ask: &Ask, block: Block, replaces: Option<Allowed>) -> String {
-        let what = asked_for(ask);
+        let asked = asked_for(ask);
+        // A decision row is never deleted, so it names only the tool when the call holds a detail the person excluded.
+        let withheld = self.withheld(&json!([asked, block.reason])).await;
+        // A bare tool name is no ground for a later judgment.
+        let (what, reason, stands) = match withheld {
+            Some((_, instead)) => (&ask.tool, instead, false),
+            None => (&asked, block.reason.as_str(), block.stands),
+        };
         let refusal = Refusal {
             rule: block.rule,
-            what: &what,
-            reason: &block.reason,
-            stands: block.stands,
+            what,
+            reason,
+            stands,
             replaces,
         };
         self.store_refusal(&self.call_of(ask), refusal).await;
@@ -1179,6 +1213,12 @@ impl Host<'_> {
     /// The verdict on a call of the engine's own tools or of an MCP server's: why it may run, or the reason it may not.
     pub async fn ask(&self, ask: &Ask) -> Result<Allowed, String> {
         let mutating = Self::ask_mutating(ask);
+        // A command and its paths go into append-only decision rows, also when it only reads.
+        if (mutating || ask.tool == "bash" || ask.targets.is_some())
+            && let Some((rule, reason)) = self.withheld(&json!([ask.arguments, ask.targets])).await
+        {
+            return Err(self.refuse(ask, rule, reason).await);
+        }
         let text = (ask.server.is_none() && ask.tool == "bash")
             .then(|| ask.arguments.get("command").and_then(Value::as_str))
             .flatten();

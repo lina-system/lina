@@ -1,9 +1,63 @@
+use lina_core::application::inner_layer::LiveInner;
+use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::memory::reads;
+use lina_core::world::bonds::{self, BondEventInput, EventKind};
+use lina_core::world::context::{Provider as _, RequestKind, render_slot, system_clock};
 
 use crate::common::*;
 
+/// One word of each private thing the goal test stores: what the mood is about, and the note's three texts.
+const PRIVATE: [&str; 4] = [
+    "sentinelmood",
+    "sentinelfelt",
+    "sentinelunsaid",
+    "sentinelheld",
+];
+
+/// World on with a judge set, and alpha holding a mood and an inner note that its next social request would carry.
+async fn feel(own: &tokio_postgres::Client, s: &Store) {
+    own.batch_execute(
+        r#"SELECT world.set_enabled(true, now());
+           INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+               '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+    )
+    .await
+    .unwrap();
+    let now = system_clock()();
+    let mut event =
+        BondEventInput::deriver_reading(EventKind::RoughWords, "goal-ep", now.date_naive(), now);
+    event.about_phrase = Some("a sentinelmood remark".to_owned());
+    event.expected_phrase = Some("calm feedback".to_owned());
+    let note = NewInnerNote {
+        person_id: inner::OWNER_PERSON_ID.to_owned(),
+        source: InnerSource::Timer("goal-night".to_owned()),
+        felt: "quietly sentinelfelt".to_owned(),
+        plain_unsaid: "I sentinelunsaid it".to_owned(),
+        held: "a sentinelheld evening".to_owned(),
+        written_at: None,
+    };
+    scoped(s, "alpha", async |tx| {
+        bonds::apply(tx, &event).await.unwrap();
+        inner::record(tx, &note).await.unwrap();
+        Ok(())
+    })
+    .await;
+    let snapshot = LiveInner::new(s.clone(), system_clock())
+        .snapshot(&alpha())
+        .await
+        .unwrap();
+    let social = render_slot(&snapshot, "alpha", RequestKind::EligibleSocial, |_| true).unwrap();
+    assert_contains_all(&social, &["sentinelmood", "sentinelfelt", "sentinelheld"]);
+}
+
+fn assert_no_private_feeling(text: &str) {
+    for word in PRIVATE {
+        assert!(!text.contains(word), "{word} leaked in {text}");
+    }
+}
+
 #[tokio::test]
-async fn goal_turns_and_runs_record_frozen_rules_in_one_read_and_write_no_inner_rows() {
+async fn goal_turns_and_runs_record_frozen_rules_in_one_read_and_get_no_private_feeling() {
     let (db, s) = store("goal_reads_rules").await;
     let (_, tok) = invite_join(&s, "box").await;
     let (own, conn) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
@@ -28,6 +82,7 @@ async fn goal_turns_and_runs_record_frozen_rules_in_one_read_and_write_no_inner_
     })
     .await;
 
+    feel(&own, &s).await;
     let spec = NewTask {
         done_when: "RESULT.md says it is done".into(),
         brief: "Count the items.".into(),
@@ -45,6 +100,7 @@ async fn goal_turns_and_runs_record_frozen_rules_in_one_read_and_write_no_inner_
         "run brief should carry active fixed rule: {}",
         given.brief
     );
+    assert_no_private_feeling(&given.brief);
 
     // 2. Edit the fixed rule to version 2 before a goal-session turn runs.
     scoped(&s, "alpha", async |tx| {
@@ -81,7 +137,10 @@ async fn goal_turns_and_runs_record_frozen_rules_in_one_read_and_write_no_inner_
     assert_eq!(turn_rule.rule_version, 2);
     assert_eq!(turn_rule.words, "Use lists.");
 
-    // 5. Neither the goal session nor its run writes any inner rows.
+    // 5. No request of the goal session carries the mood or the note, and neither it nor its run writes any inner rows.
+    for request in asked(&m, "goal") {
+        assert_no_private_feeling(&request.body.to_string());
+    }
     let inner_count: i64 = own
         .query_one("SELECT count(*) FROM memory.reads WHERE via = 'inner'", &[])
         .await

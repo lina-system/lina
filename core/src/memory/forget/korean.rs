@@ -9,15 +9,19 @@ use regex::Regex;
 
 use super::TargetRef;
 
+const NOT_KEPT: &str = r"(?:(?:기억|저장|기록|보관)\s*하|남기)지\s*(?:마(?:요|세요|십시오|라)?|말아(?:\s*(?:줘요?|주세요|주십시오)|요|라)?)";
+static NOT_KEPT_LAST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?:^|\s){NOT_KEPT}$")).unwrap());
 static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?x)^(?:제발\s+)?(?P<object>.+?)\s+(?:좀\s+)?(?:
+        &r"(?x)^(?:제발\s+)?(?P<object>.+?)\s+(?:좀\s+)?(?:
             (?:(?:잊어|지워)(?:\s*버려)?|(?:삭제|제거)\s*해|없애)
                 (?:\s*(?:줘요?|주세요|주십시오|주라)|라)?
             |(?:잊으|지우|없애|(?:삭제|제거)\s*하)(?:세요|십시오)
             |(?:삭제|제거)\s*부탁\s*(?:해요?|드려요|드립니다)
-            |(?:(?:기억|저장|기록|보관)\s*하|남기)지\s*(?:마(?:요|세요|십시오|라)?|말아(?:\s*(?:줘요?|주세요|주십시오)|요|라)?)
-        )$",
+            |(?P<not_kept>${not_kept})
+        )$"
+        .replace("${not_kept}", NOT_KEPT),
     )
     .unwrap()
 });
@@ -41,20 +45,40 @@ static PREVIOUS: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// Whether the sentence ends in "do not remember it", with or without an object.
+pub(in crate::memory) fn is_not_kept(sentence: &str) -> bool {
+    NOT_KEPT_LAST.is_match(sentence)
+}
+
+/// What a sentence says before "do not remember it".
+pub(in crate::memory) fn before_not_kept(sentence: &str) -> &str {
+    NOT_KEPT_LAST
+        .find(sentence)
+        .map_or(sentence, |found| &sentence[..found.start()])
+}
+
+pub(super) struct Command<'a> {
+    pub(super) object: &'a str,
+    /// "Do not remember it" rather than "forget it".
+    pub(super) not_kept: bool,
+}
+
 /// What the message asks to forget, or `None` when it does not end in a command.
-pub(super) fn object(text: &str) -> Option<&str> {
-    COMMAND
-        .captures(text)
-        .map(|found| found.name("object").unwrap().as_str())
+pub(super) fn command(text: &str) -> Option<Command<'_>> {
+    let found = COMMAND.captures(text)?;
+    Some(Command {
+        object: found.name("object")?.as_str(),
+        not_kept: found.name("not_kept").is_some(),
+    })
 }
 
 /// Whether a command with references means exactly these: nothing but joining words between them, so that
 /// `line:12는 기억, line:13은 지워줘` (keep the first, delete the second) deletes neither.
 pub(super) fn names_only_references(text: &str) -> bool {
-    let Some(object) = object(text) else {
+    let Some(command) = command(text) else {
         return false;
     };
-    let object = HISTORY.replace(object, "");
+    let object = HISTORY.replace(command.object, "");
     let words: Vec<&str> = object
         .split_whitespace()
         .map(|word| {
@@ -138,6 +162,25 @@ fn closed(syllable: char) -> bool {
     is_syllable(syllable) && !(syllable as u32 - '가' as u32).is_multiple_of(28)
 }
 
+/// Whether a particle fits behind `stem`: one for a last syllable that ends in a consonant, or one for the others. A word in
+/// other letters takes both.
+pub(in crate::memory) fn fits(stem: &str, after_consonant: bool) -> bool {
+    stem.chars()
+        .next_back()
+        .is_some_and(|last| !is_syllable(last) || closed(last) == after_consonant)
+}
+
+/// Whether a word carries a particle that gives it a part in the sentence: "번호는", "안내에만".
+pub(in crate::memory) fn has_particle(word: &str) -> bool {
+    let mut chars = word.chars();
+    match chars.next_back() {
+        Some('은' | '을' | '이' | '과') => fits(chars.as_str(), true),
+        Some('는' | '를' | '가' | '와') => fits(chars.as_str(), false),
+        Some('도' | '만' | '로' | '에') => !chars.as_str().is_empty(),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,7 +194,7 @@ mod tests {
             ("이거 저장하지 말아 주세요", "이거"),
             ("line:12 지워 버려", "line:12"),
         ] {
-            assert_eq!(object(text), Some(wanted), "{text}");
+            assert_eq!(command(text).map(|c| c.object), Some(wanted), "{text}");
         }
         for text in [
             "line:12 잊지 마",
@@ -162,7 +205,7 @@ mod tests {
             "\"line:12 잊어줘\"",
             "잊어줘",
         ] {
-            assert_eq!(object(text), None, "{text}");
+            assert!(command(text).is_none(), "{text}");
         }
     }
 

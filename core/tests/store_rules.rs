@@ -36,6 +36,8 @@ mod feed_preferences;
 mod figure_checks;
 #[path = "store_rules/grants.rs"]
 mod grants;
+#[path = "store_rules/habits.rs"]
+mod habits;
 #[path = "store_rules/heart.rs"]
 mod heart;
 #[path = "store_rules/holder_isolation.rs"]
@@ -44,6 +46,8 @@ mod holder_isolation;
 mod identity;
 #[path = "store_rules/inner_deriver.rs"]
 mod inner_deriver;
+#[path = "store_rules/inner_events.rs"]
+mod inner_events;
 #[path = "store_rules/inner_notes.rs"]
 mod inner_notes;
 #[path = "store_rules/learning.rs"]

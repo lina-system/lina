@@ -202,6 +202,7 @@ fn blocked(rule: BlockRule) -> &'static str {
         BlockRule::InterruptedReport => "중단된 보고서",
         BlockRule::MemoryUnverified => "기억이 최신인지 확인하지 못함",
         BlockRule::ReusedCall => "이미 쓴 호출 번호",
+        BlockRule::Excluded => "남기지 않기로 한 내용",
         BlockRule::UnsavedResult => "앞선 호출의 결과를 저장하지 못함",
         BlockRule::Unrecorded => "기록을 남기지 못해 실행하지 않음",
         BlockRule::TakenBack => "실행 전에 승인을 거둠",

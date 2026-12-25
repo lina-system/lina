@@ -21,11 +21,14 @@ use uuid::Uuid;
 use super::calls::{self, Calls};
 use super::point::{self, Pointer, PointerKind};
 use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutputs, TurnContext};
+use super::records::{self, Withholding};
 use super::repeats::{self, Repeats};
 use super::{Kind, Mode, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
+use crate::memory::exclusion::{self, Change};
+use crate::memory::forget::ForgetError;
 use crate::memory::sources::{self, Held, Original};
 use crate::model::{self, Call, Part, Purpose, cache};
 use crate::permissions::decision::Allowed;
@@ -36,7 +39,7 @@ use crate::playbook::Pair;
 use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
-use crate::store::{STORE_FAILED, StoreError, Transaction};
+use crate::store::{AgentId, CoreLock, STORE_FAILED, Store, StoreError, Transaction};
 use crate::talk::before;
 use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
@@ -55,7 +58,7 @@ use crate::wire::frame::{
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event, STOPPED};
-use crate::world::context::{FeelingScope, Slot};
+use crate::world::context::{FeelingScope, InnerUse, Slot};
 
 pub struct Engine {
     pub(crate) engines: std::sync::Arc<Engines>,
@@ -268,6 +271,7 @@ struct HeldCommit {
     pending_calls: Vec<(String, String)>,
     held_tool_marks: Vec<HeldToolMark>,
     racy_held_tools: Vec<RacyHeldTool>,
+    inner: Vec<InnerUse>,
 }
 
 fn fail(cause: Cause, text: impl Into<String>) -> Failure {
@@ -487,7 +491,9 @@ struct Setup {
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
     world_slot_sent: Option<String>,
-    /// The held lines that slot carries.
+    /// The inner notes that slot carries. They become receipts only when this attempt's reply is stored.
+    inner_sent: Vec<InnerUse>,
+    /// The held and inner lines that slot carries.
     held_lines_sent: Vec<String>,
     /// The last request's prompt named a taste from the agent's World.
     world_tastes_sent: bool,
@@ -522,17 +528,6 @@ impl Setup {
     }
 
     fn turn_context(&self, turn: &Turn) -> TurnContext {
-        let review = super::transfer_show::review(turn);
-        let eligible_social = crate::world::context::request_kind(
-            self.kind == Kind::Goal,
-            self.talk,
-            turn.routine,
-            self.reset_reply,
-            self.awaiting,
-            self.final_record,
-            review,
-            self.protected_work,
-        ) == crate::world::context::RequestKind::EligibleSocial;
         let checked = crate::world::context::reply_is_checked(
             self.kind == Kind::Goal,
             self.talk,
@@ -540,7 +535,7 @@ impl Setup {
             self.reset_reply,
             self.awaiting,
             self.final_record,
-            review,
+            super::transfer_show::review(turn),
             self.protected_work,
             self.worked,
         );
@@ -551,7 +546,6 @@ impl Setup {
             message: turn.message.clone(),
             routine: turn.routine,
             owner_talk: self.talk,
-            eligible_social,
             checked,
             held_lines: self.held_lines_sent.clone(),
             attempt: self.presend_attempt,
@@ -562,7 +556,6 @@ impl Setup {
     /// its tools do is never held back.
     async fn work_ends_hold(&self, services: &Services, turn: &Turn) -> bool {
         let worked = TurnContext {
-            eligible_social: false,
             checked: false,
             ..self.turn_context(turn)
         };
@@ -1029,6 +1022,7 @@ pub async fn run(
     stop: impl Future<Output = ()>,
     finished: impl FnOnce(),
 ) -> Option<String> {
+    let began = SystemTime::now();
     let mut stop = pin!(stop);
     let started = tokio::select! {
         biased;
@@ -1219,6 +1213,7 @@ pub async fn run(
                     pending_calls: Vec::new(),
                     held_tool_marks: mem::take(&mut c.held_tool_marks),
                     racy_held_tools: mem::take(&mut c.racy_held_tools),
+                    inner: mem::take(&mut c.setup.inner_sent),
                 });
                 deferred_reads = mem::take(&mut c.deferred_read_lines);
                 held_background = mem::take(&mut c.held_background);
@@ -1302,6 +1297,24 @@ pub async fn run(
     }
     let follow_up = matches!(ended, Ended::UnansweredLimit(_));
     let hold_reply = stream.hold;
+    // Read before the turn settles, since settling erases the values.
+    let withheld = turn
+        .scoped(&services.store, async |tx| {
+            records::withhold_own(tx, turn.id, false).await?;
+            records::withheld_wide(tx, turn.id).await
+        })
+        .await
+        .unwrap_or_else(|error| {
+            crate::store::report(&error);
+            Vec::new()
+        });
+    // The engine has ended. A core that stops from here on still finds the values, and the next one removes the files.
+    remove_saved(&services.home, turn.conversation, withheld.clone(), began).await;
+    let files = TurnFiles {
+        home: &services.home,
+        since: began,
+        searched: withheld,
+    };
     match ended {
         Ended::Completed | Ended::RoundLimit => {
             if held_commit
@@ -1329,6 +1342,7 @@ pub async fn run(
                 held_commit,
                 hold_reply,
                 stream.scope,
+                &files,
             )
             .await;
             if commit_ok {
@@ -1382,7 +1396,7 @@ pub async fn run(
                 failure.cause.name(),
                 failure.text
             );
-            super::fail(&services.store, &turn, &failure, follow_up).await;
+            super::fail(&services.store, &turn, &failure, follow_up, &files).await;
             end_frames(&frames, Frame::Error(failure));
         }
         Ended::Stopped | Ended::HeldBack => {
@@ -1422,7 +1436,8 @@ pub async fn run(
             {
                 crate::store::report(&error);
             }
-            let last = interrupt(services, &turn, matches!(ended, Ended::HeldBack)).await;
+            let held_back = matches!(ended, Ended::HeldBack);
+            let last = interrupt(services, &turn, &files, held_back).await;
             end_frames(&frames, Frame::RunCancelled { message_id: last });
         }
     }
@@ -1704,15 +1719,7 @@ async fn assemble_open_prompt_with_slots(
         final_record,
         feeling,
     )
-    .await?
-    .map(|slot| Slot {
-        text: crate::permissions::redact::stored(&slot.text),
-        held_lines: slot
-            .held_lines
-            .iter()
-            .map(|line| crate::permissions::redact::stored(line))
-            .collect(),
-    });
+    .await?;
     let prompt =
         crate::world::context::append_slot(&base, slot.as_ref().map(|slot| slot.text.as_str()));
     let redacted_terms = term_slot(store, turn, kind, final_record)
@@ -1838,11 +1845,11 @@ async fn world_slot_changed_for_attempt(
         final_record,
         feeling,
     )
-    .await?
-    .map(|slot| crate::permissions::redact::stored(&slot.text));
-    Ok(current.as_deref() != Some(sent))
+    .await?;
+    Ok(current.is_none_or(|slot| slot.text != sent))
 }
 
+/// The World slot of this request, redacted as it is sent.
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors the independent eligibility gates evaluated per request"
@@ -1899,7 +1906,23 @@ async fn world_slot(
                 live.get(&src.message_id)
                     .is_some_and(|rev| rev == &src.revision)
             },
-        ))
+        )
+        .map(|slot| Slot {
+            text: crate::permissions::redact::stored(&slot.text),
+            held_lines: slot
+                .held_lines
+                .iter()
+                .map(|line| crate::permissions::redact::stored(line))
+                .collect(),
+            inner: slot
+                .inner
+                .into_iter()
+                .map(|used| InnerUse {
+                    words: crate::permissions::redact::stored(&used.words),
+                    ..used
+                })
+                .collect(),
+        }))
     })
     .await
     .map_err(Failure::store)
@@ -1973,10 +1996,8 @@ async fn launch(
         engine.home.clone(),
     );
     launch.args = vec!["lina".into()];
-    if setup.kind == Kind::App {
-        launch.tmp = Some(scratch(services, turn)?);
-        launch.held = true;
-    }
+    launch.tmp = Some(scratch(services, turn)?);
+    launch.held = setup.kind == Kind::App;
     let session = turn.session();
     let rows = Rows {
         turn: turn.id,
@@ -2035,8 +2056,13 @@ async fn launch(
         setup.feeling(),
     )
     .await?;
-    (setup.world_slot_sent, setup.held_lines_sent) =
-        slot_sent.map_or_else(Default::default, |slot| (Some(slot.text), slot.held_lines));
+    (
+        setup.world_slot_sent,
+        setup.held_lines_sent,
+        setup.inner_sent,
+    ) = slot_sent.map_or_else(Default::default, |slot| {
+        (Some(slot.text), slot.held_lines, slot.inner)
+    });
     setup.world_tastes_sent = crate::world::tastes::without_world_tastes(&prompt).is_some();
     if setup.tool_digests.is_none() {
         setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
@@ -2077,6 +2103,211 @@ async fn launch(
         }
     };
     started.map_err(|e| fail(Cause::Unreachable, e.to_string()))
+}
+
+/// Where a turn of `conversation` leaves files: its long results in the core's shared folder, the engine's session, and
+/// the engine's own long results, which it saves under the folder it gets as `TMPDIR`.
+fn saved(home: &Path, conversation: Uuid) -> Vec<PathBuf> {
+    let scratch = secrets::scratch(home, conversation);
+    let results = scratch.join("tool-results");
+    // A command of the conversation may write here, so it can put a link to a folder that is not the turn's.
+    let own = [&scratch, &results]
+        .into_iter()
+        .all(|folder| fs::symlink_metadata(folder).is_ok_and(|about| about.is_dir()));
+    let mut places = vec![
+        home.join(policy::ENGINE)
+            .join("sessions")
+            .join(conversation.to_string()),
+    ];
+    places.extend(own.then_some(results));
+    let prefix = crate::tools::file_prefix(conversation);
+    let shared = fs::read_dir(home.join("tool-results"));
+    places.extend(
+        shared
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|entry| entry.path()),
+    );
+    places
+}
+
+/// The files of a turn whose engine has ended, searched for the values it withheld at that point.
+pub(crate) struct TurnFiles<'a> {
+    home: &'a Path,
+    since: SystemTime,
+    searched: Vec<String>,
+}
+
+impl TurnFiles<'_> {
+    /// Searches them once more when an exclusion reached the turn after that. It runs in the transaction that ends the
+    /// turn, once that holds the turn's row: whoever excludes later waits for the row and removes the files itself.
+    pub(crate) async fn remove_late(
+        &self,
+        tx: &Transaction<'_>,
+        turn: &Turn,
+    ) -> Result<(), StoreError> {
+        let mut values = records::withheld_wide(tx, turn.id).await?;
+        values.retain(|value| !self.searched.contains(value));
+        remove_saved(self.home, turn.conversation, values, self.since).await;
+        Ok(())
+    }
+}
+
+/// Removes the files that a turn of `conversation` saved since `since` and that hold one of `values`. Returns whether none
+/// is left.
+async fn remove_saved(
+    home: &Path,
+    conversation: Uuid,
+    values: Vec<String>,
+    since: SystemTime,
+) -> bool {
+    if values.is_empty() {
+        return true;
+    }
+    let home = home.to_owned();
+    let removed = tokio::task::spawn_blocking(move || {
+        exclusion::remove_files(saved(&home, conversation), &values, since)
+    });
+    removed.await.unwrap_or_else(|error| {
+        eprintln!("lina-core: removing the files that hold an excluded detail: {error}");
+        false
+    })
+}
+
+/// Removes such files of the turns a stopped core left open. It runs before those turns are settled, which erases the values.
+pub async fn remove_saved_at_start(lock: &CoreLock, home: &Path) -> Result<(), StoreError> {
+    if let Err(error) = lock.query("SELECT talk.withhold_at_start()").await {
+        crate::store::report(&error);
+    }
+    for row in lock.query(records::WITHHELD_TURNS).await? {
+        let turn = Withholding::from(row);
+        if !turn.ended {
+            remove_saved(home, turn.conversation, turn.values, turn.since).await;
+        }
+    }
+    Ok(())
+}
+
+/// Adds or releases the exclusion of `detail` (`exclusion::change`), and answers once it is finished: a turn that ended at
+/// the same moment is erased here, with its files under `home`.
+pub async fn change_exclusion(
+    store: &Store,
+    home: &Path,
+    agent: &AgentId,
+    turn: Uuid,
+    change: Change,
+    detail: &str,
+    values: &[String],
+) -> Result<Value, ForgetError> {
+    let (mut done, others) = exclusion::change(store, agent, turn, change, detail, values).await?;
+    if !finish_withheld(store, home, others).await {
+        done["not_finished"] = json!(
+            "a turn that ended at this moment still holds the detail; LINA erases it when it next starts. Tell the person that this is not finished yet"
+        );
+    }
+    Ok(done)
+}
+
+/// Erases what those of `turns` that have ended still withhold, and removes their files. An open turn does it at its own
+/// end. Returns whether every ended one is done; a failure is reported, and its rows stay for the next start.
+async fn finish_withheld(store: &Store, home: &Path, mut turns: Vec<Withholding>) -> bool {
+    let mut done = true;
+    while let Some(turn) = turns.pop() {
+        match finish_one(store, home, turn).await {
+            Ok(Some(later)) => turns.extend(later),
+            Ok(None) => done = false,
+            Err(error) => {
+                crate::store::report(&error);
+                done = false;
+            }
+        }
+    }
+    done
+}
+
+/// Gives the later turns of the conversation that withhold the same from now on, as one of them may be ending too. `None`
+/// when the turn is not finished.
+async fn finish_one(
+    store: &Store,
+    home: &Path,
+    turn: Withholding,
+) -> Result<Option<Vec<Withholding>>, StoreError> {
+    const BOUND: &str = "SET LOCAL lock_timeout = '5s'";
+    /// How often a turn may begin in the conversation between the two steps below.
+    const TRIES: usize = 3;
+    // A transaction of its own, so nothing waits for the turn's row with the forget lock held.
+    let ended = store
+        .shared_quiet(async |tx| {
+            tx.batch_execute(BOUND).await?;
+            let row = tx
+                .query_one("SELECT talk.has_ended($1)", &[&turn.turn])
+                .await?;
+            Ok(row.get::<_, Option<bool>>(0).unwrap_or(true))
+        })
+        .await?;
+    if !ended {
+        return Ok(Some(Vec::new()));
+    }
+    let mut later = Vec::new();
+    for _ in 0..TRIES {
+        // One turn's row at a time, and none with the forget lock held.
+        while let Some(next) = store
+            .shared_quiet(async |tx| {
+                tx.batch_execute(BOUND).await?;
+                records::withhold_later(tx, turn.turn).await
+            })
+            .await?
+        {
+            later.push(next);
+        }
+        // Before the rows go: a core that stops in between still finds the values.
+        if !remove_saved(home, turn.conversation, turn.values.clone(), turn.since).await {
+            return Ok(None);
+        }
+        let finished: bool = store
+            .shared(async |tx| {
+                tx.batch_execute(BOUND).await?;
+                // The order of a turn's end: the forget lock, the events' lock, then the rows.
+                tx.execute(crate::memory::forget::LOCK, &[]).await?;
+                tx.execute(events::LOCK, &[]).await?;
+                let row = tx
+                    .query_one("SELECT talk.finish_withheld($1)", &[&turn.turn])
+                    .await?;
+                Ok(row.get(0))
+            })
+            .await?;
+        if finished {
+            let mut others = store
+                .shared_quiet(async |tx| records::withholding(tx).await)
+                .await?;
+            others.retain(|other| later.contains(&other.turn));
+            return Ok(Some(others));
+        }
+    }
+    Ok(None)
+}
+
+/// Finishes the ended turns a stopped core or a failure left. It never keeps the core from starting.
+pub async fn finish_withheld_at_start(store: &Store, home: &Path) {
+    const BOUND: Duration = Duration::from_secs(30);
+    let finish = async {
+        match store
+            .shared_quiet(async |tx| records::withholding(tx).await)
+            .await
+        {
+            Ok(turns) => {
+                finish_withheld(store, home, turns).await;
+            }
+            Err(error) => crate::store::report(&error),
+        }
+    };
+    if tokio::time::timeout(BOUND, finish).await.is_err() {
+        eprintln!(
+            "lina-core: erasing what ended turns withhold took too long; the next start goes on with it"
+        );
+    }
 }
 
 fn scratch(services: &Services, turn: &Turn) -> Result<PathBuf, Failure> {
@@ -2249,6 +2480,7 @@ async fn setup(
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
+        inner_sent: Vec::new(),
         held_lines_sent: Vec::new(),
         world_tastes_sent: false,
         tool_digests: None,
@@ -4718,6 +4950,67 @@ async fn store_replacement(
     }
 }
 
+/// Whether `line` is what a forget has left of `sent`: words of it, in their order. Only the end of a line loses its full
+/// stops, and a forget can make another word the last one.
+fn is_left_of(line: &str, sent: &str) -> bool {
+    let words = |text: &'_ str| -> Vec<String> {
+        let words = text.split_whitespace();
+        words
+            .map(|word| word.trim_end_matches('.').to_owned())
+            .collect()
+    };
+    let mut sent = words(sent).into_iter();
+    words(line)
+        .into_iter()
+        .all(|word| sent.any(|said| said == word))
+}
+
+/// Records which inner notes shaped the reply being stored, with the words each note still has. A note whose message was
+/// forgotten since, and so is not in `live`, gets no receipt. The caller holds the forget lock, so no note loses words
+/// until the receipts are in.
+async fn record_inner(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    used: &[InnerUse],
+    live: &HashSet<i64>,
+) -> Result<(), StoreError> {
+    if used.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = used.iter().map(|note| note.note_id.as_str()).collect();
+    let current = crate::memory::inner::current_lines(tx, &ids).await?;
+    let notes: Vec<crate::memory::reads::InnerNote> = used
+        .iter()
+        .filter(|note| note.source_message.is_none_or(|id| live.contains(&id)))
+        .filter_map(|note| {
+            let mut lines: Vec<String> = current
+                .get(&note.note_id)?
+                .iter()
+                .map(|line| crate::permissions::redact::stored(line))
+                .collect();
+            // Each line of the note stands for one that was sent, so none is named twice.
+            let left: Vec<String> = note
+                .words
+                .lines()
+                .filter_map(|sent| {
+                    let (at, _) = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, line)| is_left_of(line, sent))
+                        .max_by_key(|(_, line)| line.len())?;
+                    Some(lines.remove(at))
+                })
+                .collect();
+            (!left.is_empty()).then(|| crate::memory::reads::InnerNote {
+                id: note.note_id.clone(),
+                words: left.join("\n"),
+                source_message: note.source_message,
+            })
+        })
+        .collect();
+    crate::memory::reads::record_inner(tx, turn.id, &notes).await
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "finalizes turn completion, optional held commit, and deferred label emission together"
@@ -4733,10 +5026,12 @@ async fn completed(
     held_commit: Option<HeldCommit>,
     hold_reply: bool,
     scope: Option<Uuid>,
+    files: &TurnFiles<'_>,
 ) -> bool {
     let session = turn.session();
     let committed = turn
         .scoped(&services.store, async |tx| {
+            super::records::lock_to_erase(tx, turn.id).await?;
             let replaced = held_commit
                 .as_ref()
                 .is_some_and(|commit| commit.replacement.is_some());
@@ -4744,10 +5039,12 @@ async fn completed(
             if let Some(commit) = &held_commit {
                 let has_held_tools = commit.replacement.is_none()
                     && (!commit.racy_held_tools.is_empty() || !commit.held_tool_marks.is_empty());
-                if has_held_tools {
+                let has_inner = commit.replacement.is_none() && !commit.inner.is_empty();
+                if has_held_tools || has_inner {
                     // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
                     // forget either commits before mark() or waits until held tool rows are visible
-                    // to talk.forget_quoted_results.
+                    // to talk.forget_quoted_results. In the same way it either commits before
+                    // record_inner reads the notes or waits until the receipts are visible to it.
                     tx.execute(crate::memory::forget::LOCK, &[]).await?;
                 }
                 let running = tx
@@ -4758,12 +5055,24 @@ async fn completed(
                     .await?
                     .is_some();
                 if running {
-                    // Lock order: events::LOCK, then the conversation's row, which each stored line locks.
+                    // Lock order: the messages the inner notes rest on, events::LOCK, then the conversation's row, which
+                    // each stored line locks. An edit of a message holds its row while it waits for events::LOCK.
+                    let cited: Vec<i64> = if has_inner {
+                        commit
+                            .inner
+                            .iter()
+                            .filter_map(|note| note.source_message)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let live = super::records::lock_live(tx, &cited).await?;
                     tx.execute(events::LOCK, &[]).await?;
                     tx.execute("SAVEPOINT presend_commit", &[]).await?;
                     if let Some(text) = &commit.replacement {
                         store_replacement(tx, &session, commit.rows, &commit.model, text).await?;
                     } else {
+                        record_inner(tx, turn, &commit.inner, &live).await?;
                         if let Some(held) = &commit.held {
                             let (fit, settled_calls) = held
                                 .commit_in_tx(tx, &session, Some(commit.rows), commit.fresh)
@@ -4899,6 +5208,7 @@ async fn completed(
             }
             let completed = super::complete(tx, turn, &usage).await?;
             if completed {
+                files.remove_late(tx, turn).await?;
                 session::limit_over(tx, turn).await?;
                 if rounds_spent {
                     session::rounds_spent(tx, turn).await?;
@@ -4960,13 +5270,13 @@ async fn completed(
     let (said, last, resolved_label, saved_pointers) = match committed {
         Ok(Ok(c)) => c,
         Ok(Err(failure)) => {
-            super::fail(&services.store, turn, &failure, false).await;
+            super::fail(&services.store, turn, &failure, false, files).await;
             end_frames(frames, Frame::Error(failure));
             return false;
         }
         Err(error) => {
             let failure = Failure::store(error);
-            super::fail(&services.store, turn, &failure, false).await;
+            super::fail(&services.store, turn, &failure, false, files).await;
             end_frames(frames, Frame::Error(failure));
             return false;
         }
@@ -5147,9 +5457,15 @@ fn mended(message: &Value) -> Option<Value> {
     Some(mended)
 }
 
-async fn interrupt(services: &Services, turn: &Turn, held_back: bool) -> String {
+async fn interrupt(
+    services: &Services,
+    turn: &Turn,
+    files: &TurnFiles<'_>,
+    held_back: bool,
+) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
+            super::records::lock_to_erase(tx, turn.id).await?;
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::talk::tool_calls::withdraw(tx, turn.id).await?;
             super::approval::interrupted(tx, turn.id).await?;
@@ -5159,6 +5475,7 @@ async fn interrupt(services: &Services, turn: &Turn, held_back: bool) -> String 
                 super::awaiting::stopped(tx, turn).await?;
             }
             if super::interrupted(tx, turn).await? {
+                files.remove_late(tx, turn).await?;
                 events::append(tx, &turn.agent).await?;
             }
             super::last(tx, turn).await
@@ -5203,7 +5520,7 @@ fn clear_held_state(
 mod tests {
     use super::{
         Allowed, Answer, HeldOutputs, Label, STOPPED, Stream, changed_scoped_term,
-        clear_held_state, frame, kept_at_stop, opener_missing, rewrite_goal_tool_lines,
+        clear_held_state, frame, kept_at_stop, opener_missing, rewrite_goal_tool_lines, saved,
         should_defer_world_reopen, tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
@@ -5255,6 +5572,21 @@ mod tests {
                 ("refused".to_owned(), block("Not this file.")),
             ]
         );
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_engines_result_folder_is_not_searched() {
+        let home = std::env::temp_dir().join(format!("lina-saved-{}", Uuid::new_v4()));
+        let conversation = Uuid::new_v4();
+        let results = home.join(format!("scratch/{conversation}/tool-results"));
+        std::fs::create_dir_all(&results).unwrap();
+        assert!(saved(&home, conversation).contains(&results));
+
+        let outside = home.join("outside");
+        std::fs::rename(&results, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &results).unwrap();
+        assert!(!saved(&home, conversation).contains(&results));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

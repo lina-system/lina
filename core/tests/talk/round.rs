@@ -83,7 +83,7 @@ async fn round_offered_tools_ordering_markers_and_repeated_ids() {
                 && tool_names(&sent[0].body) == OFFERED
         );
         let catalog = tool_desc(&sent[0].body, "tool_search");
-        assert!(catalog.contains("agent_skill, ask, cache_breaks, calculate, check_review, day_start, duty, expand, feed_propose, forget, goal_tell, mcp_connection, notebook, notifications_set, recorded_failure, report, report_guide, routine_set, secrets, skill_view, skills_list, todo_close, todo_prepare, view, work_list"));
+        assert!(catalog.contains("agent_skill, ask, cache_breaks, calculate, check_review, day_start, duty, exclude, expand, feed_propose, forget, goal_tell, mcp_connection, notebook, notifications_set, recorded_failure, report, report_guide, routine_set, secrets, skill_view, skills_list, todo_close, todo_prepare, view, work_list"));
         assert_eq!(sent[0].body["tools"], sent[1].body["tools"]);
         let calls: Vec<_> = sent[1].body["messages"]
             .as_array()

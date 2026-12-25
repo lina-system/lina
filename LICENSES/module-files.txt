@@ -60,12 +60,14 @@ excluded core/src/memory/admission/answers.rs: text checks on what may enter mem
 excluded core/src/memory/admission/senses.rs: text checks on what may enter memory
 excluded core/src/memory/briefing.rs: assembles the stored system prompt
 excluded core/src/memory/corrections.rs: the person's corrections, stored as records
+excluded core/src/memory/exclusion.rs: what the person asked not to keep, and its checks
 excluded core/src/memory/feed.rs: news items agents propose, stored as records
 excluded core/src/memory/feed/cards.rs: reads and corrects the cards of the feed, grouped by the store
 excluded core/src/memory/feed/preferences.rs: what a person follows in their feed and their feedback, stored as records
 excluded core/src/memory/forget.rs: forgetting and its access checks
 excluded core/src/memory/forget/korean.rs: forgetting and its access checks
 excluded core/src/memory/forget/withdrawn.rs: forgetting and its access checks
+excluded core/src/memory/habits.rs: the person's repeated corrections, quoted in the prompt
 excluded core/src/memory/keep.rs: intake of outside messages and records
 excluded core/src/memory/lines.rs: reads of one Brain line and its corrections
 excluded core/src/memory/mail_period.rs: intake of outside messages and records

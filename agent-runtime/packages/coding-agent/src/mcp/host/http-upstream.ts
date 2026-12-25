@@ -619,6 +619,7 @@ export class HttpUpstream implements MCPTransport {
 			stage: rpcError.stage,
 			failure: rpcError.failure,
 			message: rpcError.message,
+			answer: rpcError.answer,
 			retryable: false,
 			code: rpcError.code,
 			data: rpcError.data,

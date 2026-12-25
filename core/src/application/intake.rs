@@ -35,6 +35,7 @@ use crate::events;
 use crate::goals::handoff::{self, Handed};
 use crate::goals::prepare::{self, WorkPlan};
 use crate::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy, TodoId};
+use crate::memory::exclusion;
 use crate::model::Magpie;
 use crate::permissions::ask::todo::{APPROVE, REJECT};
 use crate::permissions::{floor, redact};
@@ -284,6 +285,8 @@ struct PreparedWrite {
     reply_target: Option<store::ResolvedReplyTarget>,
     sender: String,
     text: String,
+    /// `text` as a record may keep it.
+    kept: String,
     outside_source_label: String,
     outside_date: String,
     source_id: Option<String>,
@@ -775,9 +778,30 @@ async fn prepare_inner(
         }
     }
 
+    // The person's word on what LINA may keep needs an agent; a record would only repeat it (lina#2323).
+    if request.source == Source::Owner
+        && !matches!(route, Route::Pass | Route::AttachGoal)
+        && exclusion::changes(&text)
+    {
+        would_route = Some(route);
+        route = Route::Pass;
+        decided_by = "rule:exclusion_request".to_owned();
+        target_id = None;
+        reason = "changes what may be kept".to_owned();
+    }
+    let (kept, kept_reason) = store
+        .scoped(&agent, async |tx| {
+            Ok((
+                exclusion::without(tx, &text, None).await?,
+                exclusion::without(tx, &reason, Some(&text)).await?,
+            ))
+        })
+        .await?;
+    reason = kept_reason;
+
     // Work opens under the item's first line. A line made only of bucket words would title a goal that gathers
     // unrelated work (lina#67), so the item goes to the session, which opens a goal for each piece of work in it.
-    let title = summarize_title(&text);
+    let title = summarize_title(&kept);
     if route.opens_work()
         && let Err(bucket) = GoalTitle::parse(&title)
     {
@@ -787,6 +811,13 @@ async fn prepare_inner(
         target_id = None;
         reason = bucket.to_string();
     }
+
+    // Only a turn uses an excluded detail, and it erases its own message when it ends.
+    let text = if matches!(route, Route::Pass | Route::AttachGoal) {
+        text
+    } else {
+        kept.clone()
+    };
 
     let (work_kind, work_size, work_kit) =
         rules::select_work_plan(&text, kind_hint.as_deref(), size_hint, config);
@@ -855,6 +886,7 @@ async fn prepare_inner(
             reply_target: ctx.reply_target,
             sender: ctx.sender,
             text,
+            kept,
             outside_source_label,
             outside_date: outside_date.to_owned(),
             source_id,
@@ -1035,6 +1067,7 @@ pub(crate) async fn commit_prepared_with_steers(
         reply_target,
         sender,
         text,
+        kept,
         outside_source_label,
         outside_date,
         source_id,
@@ -1897,7 +1930,7 @@ pub(crate) async fn commit_prepared_with_steers(
                     .filter(|_| target_kind.as_deref() == Some("conversation"))
                     .or(delivery_target_conv);
                 let turn_id = owner_turn_id.or_else(|| queued_turn.as_ref().map(|t| t.id));
-                let summary = if text.is_empty() { &title } else { &text };
+                let summary = if kept.is_empty() { &title } else { &kept };
                 let ledger = goals::ledger::record_owner_request(
                     tx,
                     goals::NewOwnerRequest {

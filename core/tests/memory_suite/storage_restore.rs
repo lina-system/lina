@@ -12,7 +12,9 @@ use lina_core::artifacts;
 use lina_core::backup::{self, Disk};
 use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
+use lina_core::memory::exclusion::Change as Exclusion;
 use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::memory::habits;
 use lina_core::memory::impact::{self, Input};
 use lina_core::memory::milestones::MilestoneId;
 use lina_core::memory::ontology::Consumer;
@@ -22,6 +24,7 @@ use lina_core::nodes::{self, INVITE_LIFE, NodeChange};
 use lina_core::permissions::mcp_oauth::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, OwnerStore, Store};
+use lina_core::talk::change_exclusion;
 use lina_core::withdrawals;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -846,6 +849,59 @@ async fn a_store_put_back_in_place_drops_what_was_forgotten_and_leaves_a_newer_p
 }
 
 #[tokio::test]
+async fn what_was_excluded_or_released_after_the_backup_is_so_in_the_restored_store() {
+    let r = Rig::new("restore_excluded").await;
+    let s = store(&r.db, 2).await;
+    let order = async |uid: &str, change: Exclusion, detail: &str, words: &str| {
+        let by = Some("person:owner");
+        let (turn, ..) =
+            insert_turn_msg(&r.c, r.conversation, "alpha", "running", uid, by, words).await;
+        let (agent, home) = (AgentId::new("alpha"), r.dir.join("home"));
+        change_exclusion(&s, &home, &agent, turn, change, detail, &[])
+            .await
+            .unwrap();
+        ex! { r.c, "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1", turn };
+    };
+    let folder = r.backups();
+    let listed = || {
+        cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+        fs::read_to_string(folder.join("withdrawals.json")).unwrap()
+    };
+    fs::create_dir_all(&folder).unwrap();
+    let list = listed();
+    ok! { list.contains("\"format\": 1,"), "an earlier program can apply it: {list}" };
+    let keep_no_code = "From now on, don't keep my door code.";
+    order("alpha:1", Exclusion::Exclude, "door code", keep_no_code).await;
+    cli_ok(&r.backup());
+    let again = "You can keep my door code again.";
+    order("alpha:2", Exclusion::Release, "door code", again).await;
+    let keep_no_room = "My studio room number is QZ4471. Don't keep my studio room number.";
+    order(
+        "alpha:3",
+        Exclusion::Exclude,
+        "studio room number",
+        keep_no_room,
+    )
+    .await;
+    let list = listed();
+    ok! { list.contains("\"format\": 2,"), "an earlier program would pass over the exclusions: {list}" };
+    ok! { list.contains("studio room number") && !list.contains("QZ4471"), "{list}" };
+
+    let said = cli_ok(&r.restore());
+    ok! { said.contains(" 2 exclusions,"), "{said}" };
+    let c = r.restored().await;
+    let active: Vec<String> =
+        rows! { c, "SELECT scope FROM memory.exclusions WHERE released_at IS NULL" };
+    eq! { active, ["studio room number"] };
+    let words = "My studio room number is KX2031.";
+    let by = Some("person:owner");
+    let (turn, ..) =
+        insert_turn_msg(&c, r.conversation, "alpha", "running", "alpha:4", by, words).await;
+    ex! { c, "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1", turn };
+    eq! { cnt!(c, "talk.messages WHERE content LIKE '%KX2031%'"), 0 };
+}
+
+#[tokio::test]
 async fn a_restore_that_leaves_no_passkey_for_approvals_says_how_to_give_them_again() {
     let r = Rig::new("restore_no_passkey").await;
     let add = "INSERT INTO permissions.passkeys (credential_id, public_key, name, registered_by) VALUES (convert_to($1, 'UTF8'), decode(repeat('00', 65), 'hex'), $1, '{}')";
@@ -1379,7 +1435,7 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     for (damaged, advice) in [
         (&b"{"[..], "move it out of the folder"),
         (b"\xff", "move it out of the folder"),
-        (b"{\"format\": 2}", "use a newer lina-core"),
+        (b"{\"format\": 3}", "use a newer lina-core"),
     ] {
         fs::write(&list, damaged).unwrap();
         let said = cli_err(&accepted());
@@ -1473,6 +1529,50 @@ async fn forgetting_again_withdraws_the_milestones_and_feed_items_that_rested_on
 
     cli_ok(&r.restore());
     eq! { resting(&r.restored().await).await, [0, 0, 0, 1, 0, 0, 0], "restored" };
+}
+
+/// The list beside the sets holds no ended habit, so one the person objected to after the backup applies again until the
+/// next objection (docs/core/storage.md). One that ended before it stays ended.
+#[tokio::test]
+async fn a_habit_ended_after_the_backup_applies_again_until_the_next_objection() {
+    let r = Rig::new("restore_habits").await;
+    let s = store(&r.db, 2).await;
+    let correct = async |uid: &str, said: &str| -> Uuid {
+        let by = Some("person:owner");
+        insert_turn_msg(&r.c, r.conversation, "alpha", "complete", uid, by, said).await;
+        // A habit is only kept from the owner's own words in the conversation of the correction.
+        let native = serde_json::json!({"input": {"parts": [{"type": "text", "text": said}]}});
+        ex! { r.c, "UPDATE talk.messages SET conversation_id = $2, native = $3 WHERE uid = $1", uid, r.conversation.to_string(), native };
+        sc! { &s, "alpha", |tx| Ok(tx.query_one("INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+        VALUES (gen_random_uuid(), 'alpha', $1, $2, $3, 'work', '{\"reach\": {\"kind\": \"general\"}}') RETURNING correction_id",
+        &[&r.conversation, &uid, &said]).await?.get(0)) }
+    };
+    let habit = async |name: &str, said: &str| -> Uuid {
+        let first = correct(&format!("alpha:{name}-1"), said).await;
+        let second = correct(&format!("alpha:{name}-2"), said).await;
+        sc! { &s, "alpha", |tx| Ok(tx.query_one("SELECT habit FROM memory.keep_habit($1, $2)", &[&second, &first]).await?.get(0)) }
+    };
+    let active = async |s: &Store| -> Vec<Uuid> {
+        let found = sc! { s, "alpha", |tx| habits::active(tx).await };
+        found.iter().map(|habit| habit.id).collect()
+    };
+    let end = async |s: &Store, habit: Uuid| -> bool {
+        sc! { s, "alpha", |tx| habits::end(tx, habit, "alpha:enough").await }
+    };
+    let before = habit("total", "Put the total first.").await;
+    let after = habit("title", "Leave the title out.").await;
+    ok! { end(&s, before).await };
+    eq! { active(&s).await, [after] };
+    cli_ok(&r.backup());
+
+    ok! { end(&s, after).await };
+    ok! { active(&s).await.is_empty() };
+    cli_ok(&r.storage(&["storage", "withdrawals", r.backups().to_str().unwrap()]));
+    cli_ok(&r.restore());
+    let restored = Store::connect(&r.target.app_dsn("lina"), 2).await.unwrap();
+    eq! { active(&restored).await, [after] };
+    ok! { end(&restored, after).await };
+    ok! { active(&restored).await.is_empty() };
 }
 
 /// The forget of a message takes its words out of what the agent feels and likes, and the forget of a fixed rule ends

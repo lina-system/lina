@@ -661,7 +661,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             })?,
     );
     panics::record_in(&home);
-    let lock = CoreLock::take(&dsn).await?;
+    let lock = CoreLock::take_after(&dsn, async |lock| {
+        lina_core::talk::remove_saved_at_start(lock, &home).await
+    })
+    .await?;
     // Read under the lock, so a second core that is refused the store does not take the record from the one that runs.
     match panics::last(&home) {
         Ok(None) => {}
@@ -690,6 +693,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             }
             Err(error) => lina_core::store::report(&error),
         }
+        lina_core::talk::finish_withheld_at_start(&store, &home).await;
         let owner_store = OwnerStore::connect(owner_config()?, 2).await?;
         let model = {
             let client = owner_store.client().await?;
@@ -2224,8 +2228,9 @@ async fn storage_withdrawals(folder: &Path) -> Result<(), Error> {
     let home = set_home().ok_or(Error::Unset("LINA_HOME"))?;
     let kept = withdrawals::sync(&mut owner_store().await?, folder, &home).await?;
     println!(
-        "{} forgotten and {} rooms left out, known through {}",
+        "{} forgotten, {} exclusions and {} rooms left out, known through {}",
         kept.forgotten.len(),
+        kept.excluded.len(),
         kept.left_out.len(),
         kept.through.format("%F %H:%M:%S UTC")
     );
@@ -2271,8 +2276,9 @@ async fn storage_reapply(folder: &Path) -> Result<(), Error> {
         .apply(&mut client, withdrawals::Brain::Kept, settings_at)
         .await?;
     println!(
-        "withdrawals since the backup: {} forgotten, {} rooms left out, {} access revoked, known through {}",
+        "withdrawals since the backup: {} forgotten, {} exclusions, {} rooms left out, {} access revoked, known through {}",
         applied.forgotten,
+        applied.excluded,
         applied.left_out,
         applied.revoked,
         kept.through.format("%F %H:%M:%S UTC")

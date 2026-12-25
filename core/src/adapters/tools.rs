@@ -28,6 +28,7 @@ mod cache_breaks;
 mod check_review;
 mod day_start;
 mod duty;
+mod exclude;
 mod expand;
 mod feed_propose;
 mod forget;
@@ -81,7 +82,7 @@ use crate::talk::frames::Frame;
 pub(crate) use crate::talk::frames::Step;
 use crate::talk::{Kind, Turn};
 pub(crate) use crate::text::one_line;
-pub use budget::RESULT_MAX;
+pub use budget::{RESULT_MAX, file_prefix};
 
 pub type Body = Box<dyn Fn(Value, String) -> BoxFuture<'static, Value> + Send + Sync>;
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
@@ -416,7 +417,7 @@ impl Tools {
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
-                reg!(t, needs; area_page, forget, goal_open, kind, remember);
+                reg!(t, needs; area_page, exclude, forget, goal_open, kind, remember);
                 if needs.turn.routine {
                     routine_outcome::register(&mut t, needs);
                 }
@@ -434,6 +435,7 @@ impl Tools {
         }
         t.mutating_by("agent_skill", is_agent_skill_mutating);
         t.mutating_by("duty", is_duty_mutating);
+        t.mutating_by("exclude", exclude::is_mutating);
         t.mutating_by("plan", is_plan_mutating);
         t.mutating_by("secrets", is_secrets_mutating);
         t.mutating_by("notebook", is_notebook_mutating);
@@ -639,9 +641,10 @@ impl Tools {
         Ok(entry)
     }
 
-    pub fn fit(&self, name: &str, text: String) -> String {
+    pub fn fit(&self, conversation: Uuid, name: &str, text: String) -> String {
         budget::fit(
             &self.home,
+            conversation,
             self.entries.get(name).and_then(|e| e.budget),
             text,
         )
@@ -705,15 +708,17 @@ mod tests {
         let b: Body = Box::new(|a, _| Box::pin(future::ready(a)));
         tools.register("big", Entry::plain("", json!({"type": "object"}), Step::Other, Some(1_000), |_| String::new(), b));
         let text = "é line\n".repeat(300);
-        let fitted = tools.fit("big", text.clone());
+        let conversation = Uuid::new_v4();
+        let fitted = tools.fit(conversation, "big", text.clone());
+        assert!(fitted.contains(&format!("/tool-results/{}", file_prefix(conversation))));
         assert!(fitted.starts_with("<lina-saved-result>\nThis tool result was too large to show whole (2100 characters)."));
         assert!(fitted.contains("That file is yours to read: page through it with `read`") && fitted.chars().count() < 2_000);
         assert_eq!(saved(&fitted), text);
         let small = "x".repeat(32_000);
-        assert_eq!(tools.fit("search", small.clone()), small);
+        assert_eq!(tools.fit(conversation, "search", small.clone()), small);
         // 33,000 bytes in 11,000 characters: the bound counts bytes, as the route's own swap cannot count fewer.
         let wide = "가".repeat(11_000);
-        let capped = tools.fit("search", wide.clone());
+        let capped = tools.fit(conversation, "search", wide.clone());
         assert!(capped.starts_with("<lina-saved-result>") && saved(&capped) == wide);
     }
 
@@ -763,7 +768,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "agent_skill=other area_page=memory ask=memory cache_breaks=other calculate=other check_review=goal clarify=asking_the_person day_start=other duty=goal expand=memory feed_propose=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other notifications_set=other open=memory plan=goal recorded_failure=other remember=memory report=report report_guide=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "agent_skill=other area_page=memory ask=memory cache_breaks=other calculate=other check_review=goal clarify=asking_the_person day_start=other duty=goal exclude=memory expand=memory feed_propose=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other notifications_set=other open=memory plan=goal recorded_failure=other remember=memory report=report report_guide=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));

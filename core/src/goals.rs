@@ -310,7 +310,8 @@ pub use duty::{
     Answer as DutyAnswer, CheckSpec, DutyChange, DutyCheck, DutyError, DutyMove, duties,
     duty_agent, duty_move, duty_set, tick as duties_tick,
 };
-pub use end::admit as ends;
+pub use end::{Ended, admit as ends};
+pub(crate) use end::{ended_since, told_ending};
 pub use evidence::{TodosChecked, todos_check};
 pub use forge_issue::{IssueEdit, forge_issue, task_repo};
 pub use goal::{
