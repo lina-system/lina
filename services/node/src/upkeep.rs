@@ -774,7 +774,8 @@ pub(crate) async fn read_version(cmd: Command) -> Result<String, Option<Failure>
         return Err(Some(fail(FailureKind::Version, None, why)));
     }
     // Every reader of the line may report it to the core.
-    Ok(privacy::masked(String::from_utf8_lossy(&out.stdout).trim()))
+    let line = String::from_utf8_lossy(&out.stdout);
+    Ok(privacy::masked_end(line.trim(), false, VERSION_MAX))
 }
 
 async fn prove(job: &Job) -> Result<Mode, Failure> {
@@ -1246,10 +1247,15 @@ mod tests {
         for (said, sent) in [
             ("2.1.4 (Claude Code)".to_owned(), "2.1.4 (Claude Code)".to_owned()),
             (format!("2.1.4 {token}"), "2.1.4 «redacted:ghp_…»".to_owned()),
+            ("2.1.4\n-----BEGIN PRIVATE KEY-----\nQk9sQk9s".to_owned(), "2.1.4\n[REDACTED PRIVATE KEY]\n[REDACTED PRIVATE KEY]".to_owned()),
         ] {
             fs::write(&path, format!("#!/bin/sh\necho '{said}'\n")).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(version(tool, &path, None).await, Ok(sent));
+        }
+        // A pin that the mask changed would refuse its tool at every start.
+        for pin in lina_core::goals::contract::node_tools::TOOLS.iter().filter_map(|t| t.pin) {
+            assert_eq!(privacy::masked_end(pin, false, VERSION_MAX), pin);
         }
     }
 

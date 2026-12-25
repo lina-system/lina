@@ -295,10 +295,11 @@ pub(crate) async fn accept(
         start.observed.kit.as_deref(),
     );
     // A node of an older version sends the version line as its tool printed it, and a run may have been stored with it.
+    let masked = |line: &str| privacy::masked_end(line, false, usize::MAX);
     let mut observed = start.observed.clone();
-    observed.tool_version = observed.tool_version.as_deref().map(privacy::masked);
+    observed.tool_version = observed.tool_version.as_deref().map(masked);
     if let Some(Value::String(first)) = expected.as_mut().and_then(|e| e.get_mut("tool_version")) {
-        *first = privacy::masked(first);
+        *first = masked(first);
     }
     let observation = json!(&observed);
     let tool: Option<&str> = row.get(4);
