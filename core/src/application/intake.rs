@@ -986,13 +986,13 @@ pub(crate) async fn commit_prepared_with_steers(
                 text,
             } = *retry;
             let queued_turn = if let Some(pending) = stored.pending.take() {
-                complete_pending_cross_agent(
+                Box::pin(complete_pending_cross_agent(
                     store,
                     &agent,
                     &mut stored.decision,
                     pending,
                     daily_preparations,
-                )
+                ))
                 .await?
             } else {
                 None
@@ -1594,14 +1594,15 @@ pub(crate) async fn commit_prepared_with_steers(
                                 placement: placement.as_deref(),
                                 node: pinned_node_id,
                             };
-                            let prep = prepare::start(
+                            // Boxed, like the deferred work below: inline they make a commit outgrow a thread's 2 MiB stack.
+                            let prep = Box::pin(prepare::start(
                                 tx,
                                 &taker,
                                 todo_id,
                                 prep_item(&prep_title, &prep_direction),
                                 work,
                                 daily_preparations,
-                            )
+                            ))
                             .await?;
                             match prep {
                                 Some(prep) => {
@@ -2030,13 +2031,13 @@ pub(crate) async fn commit_prepared_with_steers(
 
     // Complete any deferred cross-agent work (on initial run or retry recovery).
     if let Some(pending) = stored.pending.take()
-        && let Some(turn) = complete_pending_cross_agent(
+        && let Some(turn) = Box::pin(complete_pending_cross_agent(
             store,
             &agent,
             &mut stored.decision,
             pending,
             daily_preparations,
-        )
+        ))
         .await?
     {
         queued_turn = Some(turn);
