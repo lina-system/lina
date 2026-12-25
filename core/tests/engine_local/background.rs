@@ -1539,3 +1539,255 @@ async fn a_finding_whose_wake_is_cut_off_by_a_restart_wakes_once_more() {
     let total: i64 = scalar(&owner, "SELECT count(*) FROM talk.turns", &[]).await;
     assert_eq!(total, 3, "the conversation's first turn and two wakes");
 }
+
+#[tokio::test]
+async fn leftover_turn_background_job_survives_startup_recovery() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use lina_core::scheduler::{RoutineChange, cron, tick};
+
+    let stand_in = StandIn::new("engine-bg", "startup-order");
+    let db = support::database("engine_bg_startup_order");
+    alpha(&db);
+    db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let store = Store::connect(&db.app_dsn(), 20).await.unwrap();
+    let owner = owner_client(&db).await;
+    let alpha_id = AgentId::new("alpha");
+    let beta_id = AgentId::new("beta");
+
+    // Seed an old running job for alpha (alphabetically before beta, so background::recover hits it first).
+    let (alpha_conv, alpha_turn) = idle_conversation(&owner, &alpha_id).await;
+    let old_running = background::start_job(
+        &store, &alpha_id, alpha_conv, alpha_turn, None, "old_call", "Old job",
+    )
+    .await
+    .unwrap();
+
+    // Seed a leftover queued routine turn for beta.
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let past = now - TimeDelta::days(800);
+    let routine = RoutineChange {
+        cron: Some("0 0 1 1 *"),
+        zone: Some("UTC"),
+        prompt: Some("Run check"),
+        check_script: None,
+        condition: None,
+        on: None,
+        ..Default::default()
+    };
+    cron::set(&store, &beta_id, "check", routine, past)
+        .await
+        .unwrap()
+        .unwrap();
+    let batch = tick::tick(&store, now).await;
+    drop(batch);
+    let leftover: i64 = scalar(
+        &owner,
+        "SELECT count(*) FROM talk.turns t WHERE t.agent_id = 'beta' AND talk.pending_routine(t)",
+        &[],
+    )
+    .await;
+    assert_eq!(leftover, 1, "beta has one queued leftover routine turn");
+
+    let release_file = stand_in.home.join("release-leftover");
+    let _ = std::fs::remove_file(&release_file);
+    let subagent_line = json!({
+        "type": "message",
+        "id": "sub_leftover",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "Leftover finding."}]}
+    })
+    .to_string();
+    let detached_task = format!(
+        "await:{}",
+        json!([
+            {"type": "wait", "file": release_file.to_str().unwrap()},
+            {"type": "line", "line": subagent_line},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ])
+    );
+    stand_in.next(&[
+        json!({
+            "type": "detach_task",
+            "id": "d_leftover",
+            "call": "call_leftover",
+            "label": "Leftover check",
+            "task": detached_task,
+            "context": ""
+        }),
+        json!({"type": "wait", "for": "detach_accepted"}),
+        answer_frame("a_leftover", Some(1), "Started leftover check."),
+    ]);
+    stand_in.every(&[
+        opening_line(),
+        answer_frame("a_wake", Some(1), "Delivered leftover finding."),
+    ]);
+
+    // Hold alpha's running job row so background::recover pauses, and hold a delivered_mid_run
+    // delivery row for alpha so intake::recover_pending_deliveries pauses after scheduler::pending
+    // queues beta's turn without blocking beta's own turn.
+    let hold_decision = Uuid::new_v4();
+    let hold_delivery = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, content, content_sha256)
+             VALUES ('a2a_note:alpha:hold-msg', 'agent', 'alpha', $1::text, $2, 'user', 'held', 'held')",
+            &[&alpha_conv.to_string(), &alpha_turn],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO public.intake_decisions (decision_id, request_key, agent, source, speaker_kind, route, decided_by, timeline_line)
+             VALUES ($1, 'hold-2741', 'alpha', 'agent', 'agent', 'aside', 'test', 'held')",
+            &[&hold_decision],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO public.agent_deliveries (
+                 delivery_id, decision_id, target_agent, sender_agent, message_id,
+                 agent_chat_conversation, agent_chat_message_uid, target_conversation,
+                 thread_root_decision_id, round_trip_count, decision, decided_by, state,
+                 target_timeline_line, delivered_at
+             ) VALUES (
+                 $1, $2, 'alpha', 'beta', 'hold-msg',
+                 $3, 'a2a_note:alpha:hold-msg', $3,
+                 $2, 1, 'aside', 'test', 'delivered_mid_run',
+                 'held', now()
+             )",
+            &[&hold_delivery, &hold_decision, &alpha_conv],
+        )
+        .await
+        .unwrap();
+    let lock_bg = owner_client(&db).await;
+    lock_bg.batch_execute("BEGIN").await.unwrap();
+    lock_bg
+        .query_one(
+            "SELECT 1 FROM talk.background_jobs WHERE job_id = $1 FOR UPDATE",
+            &[&old_running],
+        )
+        .await
+        .unwrap();
+    let lock_intake = owner_client(&db).await;
+    lock_intake.batch_execute("BEGIN").await.unwrap();
+    lock_intake
+        .query_one(
+            "SELECT 1 FROM public.agent_deliveries WHERE delivery_id = $1 FOR UPDATE",
+            &[&hold_delivery],
+        )
+        .await
+        .unwrap();
+
+    let magpie = Magpie::start(Vec::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core = lina_core::serve::Core {
+        app: None,
+        cors: None,
+        engine: stand_in.script.clone(),
+        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
+        forge: None,
+        forge_sync: None,
+        goal_driver: false,
+        hold: std::time::Duration::from_secs(1800),
+        home: stand_in.home.clone(),
+        large_files: lina_core::large_files::LargeFiles::built_in(
+            stand_in.home.join("large-files"),
+        ),
+        lease: std::time::Duration::from_secs(90),
+        model: lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key").unwrap(),
+        owner: lina_core::serve::Owner::local(),
+        owner_store: lina_core::store::OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
+            .await
+            .unwrap(),
+        preview_life: std::time::Duration::from_secs(1800),
+        public_url: None,
+        screen_summaries: None,
+        secrets: None,
+        spool: None,
+        stall: lina_core::goals::STALL,
+        store: store.clone(),
+        ticket_life: std::time::Duration::from_secs(30),
+        tool_limit: std::time::Duration::from_secs(60),
+        token: TOKEN.into(),
+    };
+    let serve_task = tokio::spawn(lina_core::serve::serve(listener, core));
+
+    // On unchanged code, beta starts before intake blocks and inserts its job while recover hasn't run.
+    // On fixed code, background::recover runs first and waits on lock_bg.
+    wait_until(
+        "beta started a job or background::recover waited on lock",
+        async || {
+            let beta_jobs: i64 = scalar(
+                &owner,
+                "SELECT count(*) FROM talk.background_jobs WHERE agent_id = 'beta'",
+                &[],
+            )
+            .await;
+            let recover_waiting: bool = scalar(
+                &owner,
+                "SELECT EXISTS (
+                    SELECT FROM pg_stat_activity
+                    WHERE datname = current_database()
+                      AND wait_event_type = 'Lock'
+                      AND query LIKE '%interrupted by restart%'
+                )",
+                &[],
+            )
+            .await;
+            (beta_jobs > 0 || recover_waiting).then_some(())
+        },
+    )
+    .await;
+
+    lock_intake.batch_execute("COMMIT").await.unwrap();
+    lock_bg.batch_execute("COMMIT").await.unwrap();
+
+    let beta_job = wait_until("beta's job row exists", async || {
+        owner
+            .query_opt(
+                "SELECT job_id FROM talk.background_jobs WHERE agent_id = 'beta' LIMIT 1",
+                &[],
+            )
+            .await
+            .unwrap()
+            .map(|r| r.get::<_, Uuid>(0))
+    })
+    .await;
+    // Wait until alpha's old running job is recovered before letting beta's detached task finish,
+    // so on unchanged code background::recover deterministically fails beta's job while it runs.
+    let old_rec = wait_until("alpha's old running job is recovered", async || {
+        let rec = background::job(&store, &alpha_id, old_running)
+            .await
+            .unwrap()?;
+        (rec.state != "running").then_some(rec)
+    })
+    .await;
+    std::fs::write(&release_file, "go").unwrap();
+
+    let beta_rec = wait_until("beta's job reaches a final state", async || {
+        let rec = background::job(&store, &beta_id, beta_job).await.unwrap()?;
+        matches!(
+            rec.state.as_str(),
+            "delivered" | "failed" | "cancelled" | "stale"
+        )
+        .then_some(rec)
+    })
+    .await;
+
+    serve_task.abort();
+    assert_eq!(old_rec.state, "failed", "{old_rec:?}");
+    assert_eq!(
+        old_rec.error_text.as_deref(),
+        Some("interrupted by restart"),
+        "{old_rec:?}"
+    );
+    assert_eq!(beta_rec.state, "delivered", "{beta_rec:?}");
+    assert_eq!(beta_rec.error_text, None, "{beta_rec:?}");
+    assert!(
+        beta_rec
+            .result_text
+            .as_deref()
+            .is_some_and(|s| s.contains("Leftover finding.")),
+        "{beta_rec:?}"
+    );
+}
