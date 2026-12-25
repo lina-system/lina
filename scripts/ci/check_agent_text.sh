@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The text every agent is handed, the root AGENTS.md and .agents/skills, stays short and names
-# only files that exist (docs/development/ci.md). A path is a single backticked token with a `/` in it, or
+# The text agents are handed, every AGENTS.md and .agents/skills, names only files that exist,
+# and the root AGENTS.md stays short (docs/development/ci.md). A path is a single backticked token with a `/` in it, or
 # the target of a Markdown link; a token is taken for a path when it ends in an extension or a
 # `/`, or starts with a folder of this repository.
 set -euo pipefail
@@ -44,6 +44,6 @@ while IFS= read -r file; do
             failed=1
         fi
     done < <(grep -oE '\]\([^) ]+\)' "$file" | sed -E 's/^\]\(//; s/\)$//; s/#.*$//' | sort -u)
-done < <(find AGENTS.md .agents/skills -type f -name '*.md' | sort)
+done < <({ find .agents/skills -type f -name '*.md'; git ls-files --cached --others --exclude-standard -- AGENTS.md '*/AGENTS.md'; } | sort)
 
 exit "$failed"

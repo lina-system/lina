@@ -4,6 +4,7 @@ This folder contains the LINA agent runtime (forked from oh-my-pi `19.4.6` at `e
 
 - LINA's own entry, build, checks, and integration tests live in `lina/`.
 - The runtime has no model-provider sign-in path and stores no provider token. `lina/checks/provider-login.ts` fails CI if one comes back.
+- The `~/.omp` data and cache roots and the `OMP_*` and `PI_*` variables keep their names from the fork. Do not rename them ([names that stay](../docs/development/modules.md#compatibility-and-history)).
 - A headless start sends no outbound request before the first model call. `lina/test/startup-requests.test.ts` holds that.
 
 # Development Rules
@@ -29,7 +30,7 @@ This folder (`agent-runtime/`) contains multiple TypeScript packages and Rust cr
 |`crates/shell`, `crates/builtins`|Embedded Rust shell engine and builtin commands (`rg`, `fd`, etc.)|
 |`crates/edit`, `crates/web`, `crates/xfs`, `crates/vcs`, `crates/vfs`, `crates/ast`, `crates/iso`, `crates/diff`, `crates/vendor`|Supporting Rust libraries for editing, web rendering, filesystems, VCS, AST, and diffing|
 
-**Catalog import convention**: code in this repo imports catalog _values_ (bundled models, model-thinking helpers, identity, descriptors, model manager/cache) from `@lina-agent-runtime/catalog/<module>` — never via `@lina-agent-runtime/ai`. The `pi-ai` barrel re-exports only the model/effort _types_ its own signatures use (`Model`, `Api`, `ThinkingConfig`, `Effort`, ...); type-only imports of those from `@lina-agent-runtime/ai` are fine.
+**Catalog import convention**: code in this repo imports catalog _values_ (bundled models, model-thinking helpers, identity, descriptors, model manager/cache) from `@lina-agent-runtime/catalog/<module>` — never via `@lina-agent-runtime/ai`. The `ai` barrel re-exports only the model/effort _types_ its own signatures use (`Model`, `Api`, `ThinkingConfig`, `Effort`, ...); type-only imports of those from `@lina-agent-runtime/ai` are fine.
 
 ## Code Quality
 
@@ -45,7 +46,7 @@ This folder (`agent-runtime/`) contains multiple TypeScript packages and Rust cr
 
 ## Central Utilities
 
-Before writing a helper, check whether one already exists in `packages/coding-agent/src/utils/`, `@lina-agent-runtime/utils`, or domain modules next to your callsite (VCS wrappers via `@lina-agent-runtime/natives/vcs` and `src/utils/active-repo-context.ts`, image handling, streams, temp files, caching). Extend central helpers rather than forking logic locally.
+Before writing a helper, check whether one already exists in `packages/coding-agent/src/utils/`, `@lina-agent-runtime/utils`, or domain modules next to your callsite (VCS wrappers via `@lina-agent-runtime/natives/vcs` and `packages/coding-agent/src/utils/active-repo-context.ts`, image handling, streams, temp files, caching). Extend central helpers rather than forking logic locally.
 
 ## Bun Over Node
 

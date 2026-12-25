@@ -1,7 +1,7 @@
 # LINA development guide
 
 Start with the [documentation map](docs/README.md) for the design rules and the primary docs for your task.
-Read `agent-runtime/AGENTS.md` before editing under `agent-runtime/`. Open the matching skill for your change.
+Before editing `core/`, `apps/` or `agent-runtime/`, read its `AGENTS.md`. Open the matching skill for your change.
 
 - Issue to merged pull request: `.agents/skills/delivery/SKILL.md`
 - Top-level docs (manifesto, architecture, roles, workflows): `.agents/skills/top-level-docs/SKILL.md`
