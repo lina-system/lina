@@ -285,7 +285,6 @@ describe("concurrent engine startup in a new home", () => {
 
 		const noteOnly = await h.start(layout);
 		noteOnly.send(openFrame(h.recorder, { session: "resume-note", worker_activity: true }));
-		await Bun.sleep(250);
 
 		const droppedNoteId = crypto.randomUUID();
 		const keptNoteId = crypto.randomUUID();
@@ -339,7 +338,6 @@ describe("concurrent engine startup in a new home", () => {
 				tools: [HOST_SEARCH],
 			}),
 		);
-		await Bun.sleep(250);
 
 		const now = Date.now();
 		const droppedNoteId = crypto.randomUUID();

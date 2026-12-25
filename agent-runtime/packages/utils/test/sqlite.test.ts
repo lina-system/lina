@@ -539,7 +539,7 @@ describe("concurrent startup initialization", () => {
 
 		const peers = [1, 2, 3].map(i => spawnSqliteOpener(["opener", dbPath, `peer-${i}`]));
 		await Bun.sleep(5_500);
-		await fs.promises.writeFile(releasePath, "go");
+		await Bun.write(releasePath, "go");
 
 		const results = await Promise.all([creator, ...peers].map(readOpenerResult));
 		for (const result of results) expect(result.ok).toBe(true);
@@ -571,7 +571,7 @@ describe("concurrent startup initialization", () => {
 			await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
 			expect(Date.now() - t0).toBeLessThan(500);
 		} finally {
-			await fs.promises.writeFile(releasePath, "go").catch(() => {});
+			await Bun.write(releasePath, "go").catch(() => {});
 			await creator.exited;
 		}
 	}, 20_000);
