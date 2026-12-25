@@ -446,7 +446,7 @@ async fn an_inner_note_leaves_one_receipt_with_the_reply_it_shaped_and_none_othe
         let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
         let (turn, _conv, turn_id) = seed_turn(&own).await;
         let alpha = AgentId::new(AGENT);
-        turn_world_on(&own).await;
+        db.world_on();
         set_judge_model(&own).await;
         let source = own
             .query_one(
@@ -567,7 +567,7 @@ async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_che
         let own = owner(&db).await;
         let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
         let (turn, _conv, turn_id) = seed_turn(&own).await;
-        turn_world_on(&own).await;
+        db.world_on();
         set_judge_model(&own).await;
         let rows = own
             .query(
@@ -655,6 +655,82 @@ async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_che
             .collect();
         assert_eq!(receipts, [receipt], "{name}");
     }
+}
+
+/// An edit holds its message row while it asks for the events lock. A reply that waits for that row to store its receipt
+/// must not hold the events lock yet (`0427_world_switch.sql`), or neither would ever go on.
+#[tokio::test]
+async fn a_reply_waits_for_its_notes_message_before_it_takes_the_events_lock() {
+    let at = ts("2026-12-21T00:00:00Z");
+    let name = "bond_guard_edit_first";
+    let db = support::database(name);
+    let own = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let (turn, _conv, turn_id) = seed_turn(&own).await;
+    db.world_on();
+    set_judge_model(&own).await;
+    let row = own
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ('source', 'agent', $1, 's', 'user', 'owner', 'owner', 'agent', 'Not now.', 'x', now())
+             RETURNING message_id, message_id::text || ':' || xmin::text",
+            &[&AGENT],
+        )
+        .await
+        .unwrap();
+    let note = NewInnerNote {
+        person_id: "owner".to_owned(),
+        source: InnerSource::Message {
+            message_id: row.get(0),
+            revision: row.get(1),
+        },
+        felt: "stung again".to_owned(),
+        plain_unsaid: "I tried my best".to_owned(),
+        held: String::new(),
+        written_at: Some(at),
+    };
+    store
+        .scoped(&AgentId::new(AGENT), async |tx| {
+            Ok(inner::record(tx, &note).await.unwrap())
+        })
+        .await
+        .unwrap();
+
+    let editor = owner(&db).await;
+    let pid = editor.query_one("SELECT pg_backend_pid()", &[]).await;
+    let pid: i32 = pid.unwrap().get(0);
+    editor
+        .batch_execute("BEGIN; SELECT FROM talk.messages WHERE uid = 'source' FOR UPDATE")
+        .await
+        .unwrap();
+    let engine = ScriptedEngine::new(name, &["Morning."]);
+    let (gateway, _) = spawn_mock_judge(vec![("ok", "scripted")]).await;
+    let edit = async {
+        let waits =
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))";
+        while !own
+            .query_one(waits, &[&pid])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::task::yield_now().await;
+        }
+        let events = "SELECT pg_try_advisory_xact_lock(hashtextextended('public.events', 0))";
+        let free: bool = editor.query_one(events, &[]).await.unwrap().get(0);
+        editor.batch_execute("COMMIT").await.unwrap();
+        free
+    };
+    let ((), free) = tokio::time::timeout(WAIT, async {
+        tokio::join!(run_live(store, gateway, &engine, &turn, at), edit)
+    })
+    .await
+    .unwrap();
+    assert!(free, "the reply held the events lock while it waited");
+    assert_eq!(stored_replies(&own, turn_id).await, ["Morning."]);
+    let receipts = "SELECT count(*) FROM memory.reads WHERE via = 'inner'";
+    let receipts: i64 = own.query_one(receipts, &[]).await.unwrap().get(0);
+    assert_eq!(receipts, 1);
 }
 
 /// With World off, or with no judge to check the reply, the turn streams as before and carries none of it.

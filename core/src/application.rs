@@ -2,6 +2,7 @@ pub mod capture;
 pub mod display_rule;
 pub mod evaluation;
 pub mod inner_deriver;
+pub mod inner_events;
 pub mod inner_layer;
 pub mod inner_life;
 pub mod intake;

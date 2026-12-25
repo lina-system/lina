@@ -447,6 +447,23 @@ pub async fn withdraw_claimed(
     Ok(row.get(0))
 }
 
+/// The bond events that the finished appraisals of `messages` led to or repeated.
+pub async fn bond_entries_of(
+    tx: &Transaction<'_>,
+    person_id: &str,
+    messages: &[i64],
+) -> Result<Vec<Uuid>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT created_bond_entry_id FROM memory.inner_deriver_jobs
+             WHERE person_id = $1 AND source_message_id = ANY($2) AND state = 'done'
+                 AND created_bond_entry_id IS NOT NULL",
+            &[&person_id, &messages],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 pub async fn list_jobs_for_person(
     tx: &Transaction<'_>,
     person_id: &str,
@@ -559,26 +576,42 @@ pub async fn fire_due_timers(
         .collect())
 }
 
-/// Returns the earliest due timestamp across queued/expired jobs and scheduled timers, if any.
+/// Whether a timer with this key was ever scheduled, so that a fired one is not set again.
+pub async fn timer_known(
+    tx: &Transaction<'_>,
+    person_id: &str,
+    timer_key: &str,
+) -> Result<bool, StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM memory.inner_deriver_timers WHERE person_id = $1 AND timer_key = $2)",
+            &[&person_id, &timer_key],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
+/// The earliest time after `after` at which a queued or expired job or a scheduled timer comes due. What was already due
+/// waits for a cause other than time, such as a model.
 pub async fn next_due_at(
     tx: &Transaction<'_>,
     person_id: &str,
+    after: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let after: SystemTime = after.into();
     let row = tx
         .query_one(
-            "SELECT least(
-                 (SELECT min(CASE WHEN state = 'claimed' THEN claim_expires_at ELSE due_at END)
-                  FROM memory.inner_deriver_jobs
-                  WHERE person_id = $1
-                    AND (
-                        (state = 'queued' AND attempts < max_attempts)
-                        OR state = 'claimed'
-                    )),
-                 (SELECT min(due_at)
-                  FROM memory.inner_deriver_timers
-                  WHERE person_id = $1 AND state = 'scheduled')
-             )",
-            &[&person_id],
+            "SELECT min(due) FROM (
+                 SELECT CASE WHEN state = 'claimed' THEN claim_expires_at ELSE due_at END
+                 FROM memory.inner_deriver_jobs
+                 WHERE person_id = $1
+                   AND ((state = 'queued' AND attempts < max_attempts) OR state = 'claimed')
+                 UNION ALL
+                 SELECT due_at FROM memory.inner_deriver_timers
+                 WHERE person_id = $1 AND state = 'scheduled'
+             ) AS waiting(due)
+             WHERE due > $2",
+            &[&person_id, &after],
         )
         .await?;
     let ts: Option<SystemTime> = row.get(0);
