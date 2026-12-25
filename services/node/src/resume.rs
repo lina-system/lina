@@ -1410,6 +1410,166 @@ mod tests {
         );
     }
 
+    /// A core that takes everything, and the IDs of the usage it was sent.
+    async fn listening() -> (Core, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+        let (send, sent) = tokio::sync::mpsc::unbounded_channel();
+        let router = axum::Router::new().fallback(async move |body: axum::Json<Value>| {
+            if let Some(id) = body.0.get("request_id") {
+                send.send(id.clone()).unwrap();
+            }
+            axum::http::StatusCode::NO_CONTENT
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (Core::new(&at, "test".into()).unwrap(), sent)
+    }
+
+    /// The journal of a session that has not reported the usage `id`.
+    fn unreported(id: Uuid) -> String {
+        let usage = json!({"usage": {"request_id": id, "model": "m", "measured": true,
+            "provided": ["input", "output"], "prompt_tokens": 1, "input": 1, "output": 1, "cache_read": 0,
+            "cache_write": 0, "started_at": 1, "duration_ms": 1, "failed": false}});
+        format!("{{\"line\":\"{{}}\"}}\n{usage}\n")
+    }
+
+    impl Claims {
+        /// Where a node before lina#2744 kept the journal of the run.
+        fn old_place(&self) -> std::path::PathBuf {
+            let at = format!("node/tasks/{}/{}/session.jsonl", self.task, self.run);
+            self.temp.path().join(at)
+        }
+
+        /// The first start of this version on the folder `node`, which an older one left with `journal`.
+        fn upgraded(&self, journal: &str) {
+            let node = self.temp.path().join("node");
+            disk::present(fs::remove_dir_all(node.join("journals"))).unwrap();
+            crate::test_support::write(&self.old_place(), journal);
+            crate::ready(&node).unwrap();
+        }
+
+        fn journal(&self, name: &str) -> std::path::PathBuf {
+            let at = format!("node/journals/{}/{}{name}.jsonl", self.task, self.run);
+            self.temp.path().join(at)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_goes_on_from_its_moved_journal_whatever_is_at_the_old_place() {
+        let claims = Claims::new("resume_moved");
+        let node = claims.node("node");
+        let saved = claims.saved(&node, 1).await;
+        drop(node);
+        claims.upgraded("{\"line\":\"{}\"}\n");
+        crate::test_support::write(&claims.old_place(), "{\"line\":\"{\\\"later\\\":1}\"}\n");
+        crate::ready(&claims.temp.path().join("node")).unwrap();
+        let node = claims.node("node");
+        let mut given = claims.given(2, Some(&saved));
+        let (continued, _) = claims.take(&node, &mut given).await.unwrap();
+        assert!(
+            continued,
+            "set-up: the run does not go on in its work folder"
+        );
+        let before = &mut BTreeSet::new();
+        let end = prepare(&claims.core, &node, &given, continued, None, 0, before).await;
+        assert!(
+            matches!(end, Err(Failure::Confirmation)),
+            "the run does not go on from the moved journal: {end:?}"
+        );
+        let next = snapshot(&node, &given, None, before).await.unwrap();
+        assert_eq!(next.pair.journal, "{\"line\":\"{}\"}\n");
+    }
+
+    #[tokio::test]
+    async fn a_claim_taken_over_after_the_move_reports_the_moved_journal_and_sets_it_aside() {
+        let mut claims = Claims::new("take_over_moved");
+        let (core, mut sent) = listening().await;
+        claims.core = core;
+        let node = claims.node("node");
+        claims
+            .take(&node, &mut claims.given(1, None))
+            .await
+            .unwrap();
+        drop(node);
+        let id = Uuid::new_v4();
+        claims.upgraded(&unreported(id));
+        let node = claims.node("node");
+        claims
+            .take(&node, &mut claims.given(2, None))
+            .await
+            .unwrap();
+        assert_eq!(sent.try_recv().ok(), Some(json!(id)), "the usage is lost");
+        let aside = fs::read_to_string(claims.journal(".before-2")).unwrap_or_default();
+        assert!(
+            aside.starts_with(&unreported(id)) && !claims.journal("").exists(),
+            "the journal of the evicted claim was not set aside at the new place: {aside:?}"
+        );
+        let folder = node.root.join(format!("{}.before-2", claims.run));
+        assert!(
+            folder.is_dir(),
+            "the folder of the evicted claim was not set aside"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_put_at_the_old_place_after_the_move_is_never_read() {
+        let mut claims = Claims::new("planted_later");
+        let (core, mut sent) = listening().await;
+        claims.core = core;
+        let node = claims.node("node");
+        claims
+            .take(&node, &mut claims.given(1, None))
+            .await
+            .unwrap();
+        drop(node);
+        let own = Uuid::new_v4();
+        claims.upgraded(&unreported(own));
+        crate::test_support::write(&claims.old_place(), unreported(Uuid::new_v4()));
+        crate::ready(&claims.temp.path().join("node")).unwrap();
+        let node = claims.node("node");
+        for generation in [2, 3] {
+            let mut given = claims.given(generation, None);
+            claims.take(&node, &mut given).await.unwrap();
+        }
+        let reported: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert_eq!(reported, [json!(own)], "usage was read from the old place");
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_journal_was_not_moved_is_one_without_a_journal() {
+        for left in ["a link", "a folder"] {
+            let claims = Claims::new("not_moved");
+            let node = claims.node("node");
+            let saved = claims.saved(&node, 1).await;
+            drop(node);
+            // The first start of this version finds something else where the journal was.
+            let journals = claims.temp.path().join("node/journals");
+            disk::present(fs::remove_dir_all(journals)).unwrap();
+            disk::present(fs::remove_file(claims.old_place())).unwrap();
+            if left == "a link" {
+                let other = claims.temp.path().join("other");
+                fs::write(&other, "{\"line\":\"{}\"}\n").unwrap();
+                std::os::unix::fs::symlink(&other, claims.old_place()).unwrap();
+            } else {
+                fs::create_dir(claims.old_place()).unwrap();
+            }
+            crate::ready(&claims.temp.path().join("node")).unwrap();
+            let node = claims.node("node");
+            let given = claims.given(2, Some(&saved));
+            let before = &mut BTreeSet::new();
+            let end = prepare(&claims.core, &node, &given, true, None, 0, before).await;
+            assert!(
+                matches!(end, Err(Failure::MissingJournal)),
+                "{left}: {end:?}"
+            );
+            let taken = claims.take(&node, &mut claims.given(3, None)).await;
+            assert!(
+                taken.is_ok_and(|(continued, _)| continued),
+                "{left}: the run does not start anew"
+            );
+        }
+    }
+
     #[test]
     fn a_restore_changes_nothing_where_a_swapped_folder_leads() {
         for whole in [false, true] {

@@ -14,6 +14,7 @@ mod drive;
 mod fetch;
 mod folder;
 mod forge_check;
+mod journals;
 pub mod mac_slot;
 mod machine_checks;
 mod measure;
@@ -1737,6 +1738,15 @@ async fn snapshots(core: Arc<Core>, folder: PathBuf, now: impl Fn() -> std::time
     }
 }
 
+/// What the node does to its folder at each start, before it takes or starts a run.
+fn ready(folder: &Path) -> Result<(), Error> {
+    secrets::clear(folder).map_err(Error::Secrets)?;
+    if let Err(error) = seal::sweep(folder) {
+        eprintln!("lina-node: could not remove the git folders a crash left: {error}");
+    }
+    Ok(())
+}
+
 async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     let file = state::open(folder).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Error::MissingState,
@@ -1860,10 +1870,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         reported,
         notes,
     };
-    secrets::clear(folder).map_err(Error::Secrets)?;
-    if let Err(error) = seal::sweep(folder) {
-        eprintln!("lina-node: could not remove the git folders a crash left: {error}");
-    }
+    ready(folder)?;
     let check_target = if runner.container.is_some() {
         check::Target::ContainerUnavailable
     } else {

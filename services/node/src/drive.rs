@@ -3610,6 +3610,63 @@ esac
     }
 
     #[tokio::test]
+    async fn an_external_tool_on_the_host_changes_nothing_in_the_journal_of_another_run() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::net_available() {
+            return;
+        }
+        let omo = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "omo").unwrap();
+        let node = TempDir::outside_tmp("other-journal");
+        // An engine run of another task that ended before the core had its last usage.
+        let held = Held { run: Uuid::new_v4(), claim: Uuid::new_v4() };
+        let other = Folder::open(node.path(), Uuid::new_v4()).unwrap();
+        let journal = other.root.join(held.run.to_string()).join("session.jsonl");
+        let step = |whose: &str| json!({"step": whose}).to_string();
+        let line = |whose: &str| json!({"line": step(whose)}).to_string();
+        let usage = |id: Uuid| {
+            json!({"usage": {"request_id": id, "model": "m", "measured": true, "provided": ["input", "output"],
+                "prompt_tokens": 1, "input": 1, "output": 1, "cache_read": 0, "cache_write": 0, "started_at": 1,
+                "duration_ms": 1, "failed": false}})
+            .to_string()
+        };
+        let (own, added) = (Uuid::new_v4(), Uuid::new_v4());
+        crate::test_support::write(&journal, format!("{}\n{}\n\"completed\"\n", line("own"), usage(own)));
+
+        // The tool is held as `start` holds it on a node without container slots.
+        let folder = Folder::open(node.path(), Uuid::new_v4()).unwrap();
+        fs::create_dir(&folder.work).unwrap();
+        let work = placed(&folder.root).unwrap().join("work");
+        let shared = shared_writable(&folder, omo, Mode::Confined).unwrap();
+        let writable: Vec<&Path> = std::iter::once(work.as_path()).chain(shared.iter().map(PathBuf::as_path)).collect();
+        let mut tool = held_command(Path::new("/bin/sh"), omo, Mode::Confined, &writable, None, &[9]).unwrap();
+        tool.args(["-c", "echo > own; echo > \"$2\"; printf '%s\\n' \"$3\" \"$4\" >> \"$1\"", "sh"])
+            .args([&journal, &node.path().join("reached")])
+            .args([line("added"), usage(added)])
+            .current_dir(&folder.work)
+            .stderr(Stdio::null());
+        tool.status().await.unwrap();
+        assert!(work.join("own").exists(), "set-up: the tool did not run");
+        assert!(!node.path().join("reached").exists(), "set-up: the tool is not held");
+
+        let (send, mut sent) = mpsc::unbounded_channel();
+        let router = Router::new().fallback(async move |Json(usage): Json<Value>| {
+            send.send(usage["request_id"].clone()).unwrap();
+            StatusCode::NO_CONTENT
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(&format!("http://{}", listener.local_addr().unwrap()), "test".into()).unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        engine::recover_usage(&core, &other.root, held).await.unwrap();
+        serving.abort();
+        let reported: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        let steps = lina_core::wire::worker::Journal::completed_lines(&other.root, held.run).unwrap();
+        assert_eq!(
+            (reported, steps),
+            (vec![json!(own)], vec![step("own")]),
+            "the node took usage or steps that a tool of another run wrote"
+        );
+    }
+
+    #[tokio::test]
     async fn a_held_run_works_in_a_node_folder_and_on_a_volume_the_operator_linked() {
         if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
             return;

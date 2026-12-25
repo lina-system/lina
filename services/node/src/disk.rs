@@ -727,6 +727,40 @@ mod tests {
     }
 
     #[test]
+    fn the_journals_of_a_task_count_toward_the_limit_and_go_with_its_folder() {
+        let temp = TempDir::new("disk-journals");
+        let root = temp.path();
+        let [recent, stale] = [Uuid::new_v4(), Uuid::new_v4()];
+        let journal = |task: Uuid| root.join(format!("journals/{task}/run.jsonl"));
+        for (id, days) in [(recent, 3), (stale, 9)] {
+            task(root, &id.to_string(), days);
+            aged(root, &format!("journals/{id}/run.jsonl"), 100, days);
+        }
+        assert_eq!(task_size(root, recent).unwrap(), 200, "the journals do not count toward their task");
+        assert!(sweep(root, 400, 0, true).unwrap());
+        assert!(journal(stale).exists(), "a journal went while there was room");
+        assert!(sweep(root, 200, 0, true).unwrap());
+        let left = [recent, stale].map(|id| (root.join(format!("tasks/{id}")).exists(), journal(id).exists()));
+        assert_eq!(left, [(true, true), (false, false)], "tasks with their journals: the recent and the stale one");
+        assert!(!root.join(format!("journals/{stale}")).exists());
+    }
+
+    #[test]
+    fn journals_go_at_the_next_sweep_when_the_folder_of_their_task_is_gone_and_no_run_holds_them() {
+        let temp = TempDir::new("disk-journals-left");
+        let (root, id) = (temp.path(), Uuid::new_v4());
+        let live = Folder::open(root, id).unwrap();
+        let journal = aged(root, &format!("journals/{id}/run.jsonl"), 100, 0);
+        fs::rename(&live.root, root.join("tasks/elsewhere")).unwrap();
+        assert!(sweep(root, u64::MAX, 0, true).unwrap());
+        assert!(journal.exists(), "the sweep removed the journal of a live run");
+        drop(live);
+        assert!(freed(journal.parent().unwrap()));
+        assert!(sweep(root, u64::MAX, 0, true).unwrap());
+        assert!(!journal.exists(), "a journal stays without its task");
+    }
+
+    #[test]
     fn concurrent_open_and_process_spawns_preserve_running_tasks() {
         let temp = TempDir::new("disk-start");
         let (root, id) = (temp.path(), Uuid::nil());
