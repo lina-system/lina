@@ -18,7 +18,7 @@ Values live in [tokens.json](docs/design/tokens.json). This file names tokens an
 
 ## Character
 
-LINA is a quiet place to work with several agents. Text comes first and faces stay small. A screen is calm because most of it is neutral, and one colour marks what the person can do.
+LINA is a quiet place to work with several agents. Text comes first and faces stay small. A screen is calm because one colour marks what the person can do and everything else stays muted.
 
 - The same thing uses the same part, value and word on every screen.
 - A part follows the width of its place. A pane is never removed to make room for a part.
@@ -26,7 +26,7 @@ LINA is a quiet place to work with several agents. Text comes first and faces st
 
 ## Colour
 
-Surfaces, lines and shadows are neutral grey with no blue or green cast. The accent is one cobalt.
+Surfaces, lines and shadows stay quiet enough that the accent is the only strong colour in a region. The accent is one cobalt.
 
 | Meaning | Tokens |
 | --- | --- |
