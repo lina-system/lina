@@ -29,8 +29,8 @@ const NEVER: [&str; 5] = [
     "reflect",
 ];
 const ON_REQUEST: [&str; 3] = ["arena", "swarm", "interrogate"];
-/// The entry skills of the browser, image, operations, research and transcribe kits.
-const OTHER_ENTRIES: [&str; 8] = [
+/// The entry skills of the browser, image, operations, research, timetable and transcribe kits.
+const OTHER_ENTRIES: [&str; 9] = [
     "browser-work",
     "computer-work",
     "image-generate",
@@ -38,6 +38,7 @@ const OTHER_ENTRIES: [&str; 8] = [
     "image-judge",
     "operations-change",
     "research-report",
+    "timetable-lookup",
     "transcribe",
 ];
 const SANDBOX: &str = "if printf out > ../outside-proof.txt; then echo outside-written; else echo outside-refused; fi; \

@@ -14,7 +14,7 @@ use crate::goals::agent_skills::{self, RecordedRunSkill, SkillSource};
 use crate::goals::check::record::{self, Evidence};
 use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
-use crate::goals::kit::{self, Verdict, browser, operations, research};
+use crate::goals::kit::{self, Verdict, browser, operations, research, timetable};
 use crate::goals::private_kits::{self, PrivateKitVersion};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::run_skills::{Folder, Skills};
@@ -233,6 +233,8 @@ enum Rerun {
     Operations,
     /// #540: the browser and computer kit's record check.
     Browser,
+    /// #873: the timetable kit's second search of the kept workbook.
+    Timetable,
 }
 
 impl Rerun {
@@ -245,6 +247,8 @@ impl Rerun {
             Some(Self::Operations)
         } else if browser::asked(skills) {
             Some(Self::Browser)
+        } else if timetable::asked(skills) {
+            Some(Self::Timetable)
         } else {
             None
         }
@@ -255,6 +259,7 @@ impl Rerun {
             Self::Research => research::checker(),
             Self::Operations => operations::checker(),
             Self::Browser => browser::checker(),
+            Self::Timetable => timetable::checker(),
         }
     }
 
@@ -267,6 +272,7 @@ impl Rerun {
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
             Self::Browser => Ok(()),
+            Self::Timetable => Ok(()),
         }
     }
 
@@ -275,6 +281,7 @@ impl Rerun {
             Self::Research => research::rerun(skills, uploaded, research::RERUN_LIMIT).await,
             Self::Operations => operations::rerun(skills, uploaded, operations::RERUN_LIMIT).await,
             Self::Browser => browser::rerun(skills, uploaded, browser::RERUN_LIMIT).await,
+            Self::Timetable => timetable::rerun(skills, uploaded, timetable::RERUN_LIMIT).await,
         }
     }
 
@@ -307,6 +314,10 @@ impl Rerun {
                     counted(changes, "change")
                 )
             }
+            Self::Timetable => format!(
+                "{} found again in the reviewed timetable",
+                counted(timetable::listed(file("timetable.json")), "planned train")
+            ),
         }
     }
 }

@@ -1,0 +1,11 @@
+{
+  "operator": "한국철도공사 (KORAIL)",
+  "page": "https://www.korail.com/ticket/reserve/train-timeTable",
+  "host": "www.korail.com",
+  "permission": {
+    "status": "unconfirmed",
+    "code": "permission_unconfirmed",
+    "reason": "KORAIL's official pages do not confirm that LINA may read the published KTX workbook and show rows from it."
+  },
+  "workbook": null
+}

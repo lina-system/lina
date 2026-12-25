@@ -79,6 +79,7 @@ pub enum PlannedKind {
     Code,
     Research,
     Operations,
+    Timetable,
     Other,
 }
 

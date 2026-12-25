@@ -7,6 +7,7 @@ pub mod operations;
 pub(crate) mod rerun;
 pub mod research;
 pub mod steps;
+pub mod timetable;
 
 use std::sync::LazyLock;
 
@@ -131,6 +132,18 @@ pub(crate) fn other_allows(name: &str, requested: &[String]) -> bool {
     !kits::bundled()
         .iter()
         .any(|kit| kit.skills.entry.iter().any(|entry| entry.as_str() == name))
+}
+
+/// Refuses a kit whose manifest says it may not be used yet.
+pub(crate) fn check_available(manifest: &kits::Manifest) -> Result<(), GatherError> {
+    match &manifest.unavailable {
+        None => Ok(()),
+        Some(why) => Err(GatherError::Unavailable {
+            kind: manifest.kind.as_str().to_owned(),
+            code: why.code.as_str().to_owned(),
+            reason: why.reason.clone(),
+        }),
+    }
 }
 
 /// Refuses secret env names that the selected kit manifest does not declare.
