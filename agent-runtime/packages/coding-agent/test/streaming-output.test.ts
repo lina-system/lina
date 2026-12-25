@@ -21,7 +21,7 @@ import {
 	truncateTail,
 	truncateTailBytes,
 } from "@lina-agent-runtime/coding-agent/tools/streaming-output";
-import { removeWithRetries } from "@lina-agent-runtime/utils";
+import { removeWithRetries, sanitizeText } from "@lina-agent-runtime/utils";
 import { flush } from "./helpers/fake-clock";
 import { spillTo } from "./helpers/spill";
 
@@ -403,6 +403,44 @@ describe("OutputSink", () => {
 					expect(shown[0]).toStartWith("start ");
 					expect(shown[0]).toEndWith("\nerror: failed\n");
 					if (rest.startsWith("\n")) expect(shown[0]).toBe(shown[1]!);
+				}
+			}
+		});
+
+		test("behind a control sequence that is not finished, wherever the stream is cut", async () => {
+			for (const open of ["\x1b[31", "\x1b[", "\x1b]0;t", "\x1bPq", "\x1b_x", "\x1b(", "\x1b"]) {
+				for (const between of ["", "\n", "\n\n", "\r\n", " "]) {
+					const text = `start ${open}${between}${SECRET}\nend\n`;
+					for (let at = 0; at < text.length; at++) {
+						const chunks: string[] = [];
+						const sink = new OutputSink({ mask: mask(), onChunk: chunk => chunks.push(chunk) });
+						sink.push(text.slice(0, at));
+						sink.push(text.slice(at));
+						const { output } = await sink.dump();
+						expect(output).toContain("#");
+						expect(output).toEndWith("\nend\n");
+						expect(leaks(output + chunks.join(""))).toBe(false);
+					}
+				}
+			}
+		});
+
+		test("and leaves control sequences without the secret as they are", async () => {
+			for (const open of ["\x1b[31", "\x1b[31m", "\x1b]0;t", "\x1b]0;t\x07", "\x1bPq", "\x1b(", "\x1b", "\x18"]) {
+				for (const between of ["", "\n", "\r\n"]) {
+					const text = `start ${open}${between}plain text\nend\n`;
+					for (let at = 0; at < text.length; at++) {
+						const [masked, bare] = await Promise.all(
+							[mask(), undefined].map(async stream => {
+								const sink = new OutputSink({ mask: stream });
+								sink.push(text.slice(0, at));
+								sink.push(text.slice(at));
+								return (await sink.dump()).output;
+							}),
+						);
+						expect(masked).toBe(bare!);
+						if (at === 0) expect(masked).toBe(sanitizeText(text.replaceAll("\r\n", "\n")));
+					}
 				}
 			}
 		});
