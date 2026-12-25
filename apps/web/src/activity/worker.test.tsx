@@ -10,6 +10,7 @@ import { openApp, settle } from "../test/helpers";
 import { RUN_STATE_WORD, STEP_DONE_WORD, STEP_WORD, W } from "../../../client/src/words";
 import { ActivityDetails } from "./Details";
 import { activityBatch, appendActivity } from "../../../client/src/activity/lines";
+import { A } from "../../../client/src/activity/words";
 import { WorkerActivity } from "./WorkerActivity";
 import css from "./details.css?raw";
 
@@ -50,6 +51,7 @@ test.each([
   ["Changed a file with 15 lines added and 0 removed.", "파일 1개 변경, 15줄 추가, 0줄 삭제"],
   ["A command finished successfully.", "명령 실행 완료"],
   ["A command failed.", "명령 실행 실패"],
+  ["Trying again with another model.", "진행 중 · 다시 시도 중"],
   ["Proof 12 is missing.", "12번 증거 누락"],
   ["Proof 2 was not confirmed.", "2번 증거 미확인"],
   ["The report names a proof the task does not have.", "보고서에 작업에서 요구하지 않은 증거가 있음"],
@@ -262,12 +264,13 @@ test("the engine's tools read as the chat's steps, while they run and in the rec
   expect(record).toEqual([STEP_DONE_WORD.reading_a_file, STEP_DONE_WORD.running_a_command, "Inspect"]);
 });
 
-test("the last usage per model, sources and proof are visible with raw output folded and unsafe addresses inert", () => {
+test("the last usage of each model as one total, sources and proof are visible with raw output folded and unsafe addresses inert", () => {
   const { run } = scene();
   const lines: ActivityLine[] = [
     { seq: 1, at, kind: "step", data: { id: "a", name: "Inspect", phase: "start", failed: null, intent: "Check totals" } },
     { seq: 2, at, kind: "usage", data: { model: "small", tokens: 20 } },
     { seq: 3, at, kind: "usage", data: { model: "small", tokens: 70 } },
+    { seq: 7, at, kind: "usage", data: { model: "large", tokens: 30 } },
     { seq: 4, at, kind: "source", data: { title: "Source", address: "https://example.org/data", read_at: at } },
     { seq: 5, at, kind: "command", data: { command: "check", exit_code: 0, tail: ["last line"] } },
     { seq: 6, at, kind: "end", data: { branch: "topic", pull_request: "javascript:void(0)", files: ["result.txt"], pictures: ["proof.png"], numbers: [{ value: "11", source: "totals" }] } },
@@ -275,8 +278,8 @@ test("the last usage per model, sources and proof are visible with raw output fo
   const view = render(<ActivityDetails run={run} lines={lines} />);
   expect(view.getByRole("link").getAttribute("href")).toBe("https://example.org/data");
   expect(view.getByText("last line").closest("details")?.open).toBe(false);
-  expect(view.getByText(/^70 /)).toBeTruthy();
-  expect(view.queryByText(/^20 /)).toBeNull();
+  expect(view.getAllByText(/ 토큰$/).map((row) => row.textContent)).toEqual(["100 토큰"]);
+  expect(view.container.innerHTML).not.toMatch(/small|large/);
   for (const value of ["topic", "result.txt", "proof.png", "totals"]) expect(view.getByText(value)).toBeTruthy();
 });
 
@@ -291,15 +294,15 @@ test("the core's pull request reads as PR with its branch, never as its internal
   expect(view.queryByRole("link")).toBeNull();
 });
 
-test("retries require an agent ID and show each reason with the requested model ID", () => {
+test("retries require an agent ID and say only that the agent was tried again, and no model that was used is named", () => {
   const { run } = scene();
   const agent = (seq: number, id: string, state: "start" | "failed"): ActivityLine => ({ seq, at, kind: "subagent", data: { id, agent: `editor ${id}`, model: `model ${id}`, state, tokens: 1 } });
   const lines: ActivityLine[] = [
     agent(1, "1", "start"), agent(2, "2", "start"), agent(3, "3", "start"),
-    { seq: 4, at, kind: "retry", data: { id: "1", from: "a", to: "b", reason: "check_failed" } },
-    { seq: 5, at, kind: "retry", data: { id: "1", from: "b", to: "c", reason: "unavailable" } },
-    { seq: 6, at, kind: "retry", data: { id: "2", from: "c", to: "d", reason: "check_failed" } },
-    { seq: 7, at, kind: "retry", data: { id: "3", from: "b", to: "d", reason: "low_confidence" } },
+    { seq: 4, at, kind: "retry", data: { id: "1", from: "model a", to: "model b", reason: "check_failed" } },
+    { seq: 5, at, kind: "retry", data: { id: "1", from: "model b", to: "model c", reason: "unavailable" } },
+    { seq: 6, at, kind: "retry", data: { id: "2", from: "model c", to: "model d", reason: "check_failed" } },
+    { seq: 7, at, kind: "retry", data: { id: "3", from: "model b", to: "model d", reason: "low_confidence" } },
     { seq: 8, at, kind: "subagent", data: { id: "2", agent: "editor 2", state: "end", model: "requested-id", tokens: 34 } },
     agent(9, "3", "failed"),
   ];
@@ -309,11 +312,11 @@ test("retries require an agent ID and show each reason with the requested model 
     expect(activityBatch([{ seq: 1, at, kind: "retry", data }], 0)).toBe(false);
   }
   const view = render(<ActivityDetails run={run} lines={lines} />);
-  for (const value of ["editor 1 · a → b · 검사 실패", "editor 1 · b → c · 모델 사용 불가", "editor 2 · c → d · 검사 실패", "editor 3 · b → d · 확신 부족"]) {
-    expect(view.container.textContent).toContain(value);
-  }
-  for (const value of ["진행 중 · 요청 모델 model 1", "완료 · 요청 모델 requested-id", "실패 · 요청 모델 model 3"]) expect(view.getByText(value)).toBeTruthy();
-  expect(view.queryByText(/model 2/)).toBeNull();
+  expect([...view.container.querySelectorAll(".act-retry")].map((line) => line.textContent)).toEqual(
+    ["editor 1", "editor 1", "editor 2", "editor 3"].map((name) => `${A.retry} ${name}`));
+  expect([...view.container.querySelectorAll(".act-row")].map((row) => [".act-main", ".act-sub", ".act-side"].map((part) => row.querySelector(part)?.textContent))).toEqual(
+    [["editor 1", "진행 중", "1 토큰"], ["editor 2", "완료", "34 토큰"], ["editor 3", "실패", "1 토큰"]]);
+  expect(view.container.innerHTML).not.toMatch(/model|requested-id/);
 });
 
 test("activity corners use shared radius tokens", () => {
