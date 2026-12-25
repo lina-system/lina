@@ -406,10 +406,20 @@ async fn a_read_that_ends_after_a_stop_or_a_changed_connection_starts_nothing() 
     sign_in(&core, "alpha", "work").await;
 
     // The goal stops while the read is on its way. The read worked, and the step still waits once the goal resumes.
+    // The core tells the stop in a turn of the same conversation, behind the read. It ends before the next message
+    // comes, or that message would join it.
     let stop = async {
         assert!(shared(&s, async |tx| goals::goal_stop(tx, goal, "enough").await).await);
+        until("the stop is not told", async || {
+            app_turns(&s).await == ["running", "queued"]
+        })
+        .await;
     };
     mail.read_during(&core, &script, "work", stop).await;
+    until("the turn that tells the stop does not end", async || {
+        app_turns(&s).await == ["complete", "complete"]
+    })
+    .await;
     assert_eq!(read_ok(&core, "alpha", "work").await, true);
     assert_eq!(todo_state(&s, work).await, "open");
     assert!(shared(&s, async |tx| goals::goal_resume(tx, goal).await).await);
@@ -503,7 +513,7 @@ async fn an_answer_does_not_stand_for_the_read_and_the_goal_session_reads_but_se
     let server = json!({"command": env!("CARGO_BIN_EXE_mcp-fixture"), "args": [log]});
     let file = json!({"mcpServers": {"files": server}}).to_string();
     std::fs::write(home.join("mcp.json"), file).unwrap();
-    let (goal, _, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
     let script = Script::default();
     let connection = json!({"route": "files"});
     script.turn(
@@ -546,6 +556,7 @@ async fn an_answer_does_not_stand_for_the_read_and_the_goal_session_reads_but_se
         ),
         ("goal", text("Both steps go on.")),
     ]);
+    wait_settled(&s, conv).await;
     talk_item(&core, goal.0, "Go on.").await;
     wait_runs(&s, order, 1).await;
     let ship = planned(&s, goal, SHIP).await;
