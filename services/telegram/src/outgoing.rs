@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use std::{fs, mem};
 
 use chrono::{DateTime, SecondsFormat};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,9 @@ struct Kept {
     /// The notification at `pos` while its message is on its way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sending: Option<Delivery>,
+    /// Where `pos` was before the message on its way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<CursorPos>,
     /// The card the message on its way shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     card: Option<Card>,
@@ -85,6 +88,7 @@ impl ReleasedCursor {
                     after_id: None,
                 },
                 sending: None,
+                before: None,
                 card: None,
                 cards: BTreeMap::new(),
                 unknown: Vec::new(),
@@ -112,8 +116,20 @@ impl ReleasedCursor {
         self.save()
     }
 
+    /// Goes back to before a notification of which nothing was sent, so the core is asked for it again.
+    fn take_back_unsent(&mut self) {
+        if self.kept.sending.as_ref().is_some_and(Delivery::is_unsent)
+            && let Some(before) = self.kept.before.take()
+        {
+            self.kept.pos = before;
+            self.kept.sending = None;
+            self.kept.card = None;
+        }
+    }
+
     fn sent(&mut self, delivery: &Delivery) -> Result<(), Error> {
         self.kept.sending = None;
+        self.kept.before = None;
         if delivery.is_uncertain() {
             self.kept.unknown.push(self.kept.pos.clone());
         }
@@ -245,8 +261,9 @@ impl Client {
     /// Asks the core again before every message, because the person may have turned notifications off, or seen or
     /// answered the item, while the one before it was on its way.
     /// The cursor moves past a notification in the same write that says its message is on its way, so a restart goes on
-    /// with that message and never starts it over.
+    /// with that message and never starts it over. One of which nothing was sent is asked for again first.
     pub(crate) async fn deliver_released(&self, cursor: &mut ReleasedCursor) -> Result<(), Error> {
+        cursor.take_back_unsent();
         self.deliver_notification(cursor).await?;
         while let Some(item) = self.next_released(cursor).await? {
             let Some(pos) = item.cursor else { break };
@@ -263,7 +280,7 @@ impl Client {
                     app_only,
                 });
             }
-            cursor.kept.pos = pos;
+            cursor.kept.before = Some(mem::replace(&mut cursor.kept.pos, pos));
             cursor.kept.card = card;
             cursor.kept.sending = Some(Delivery::new(self.owner, &[text], item.silent));
             self.deliver_notification(cursor).await?;
@@ -376,6 +393,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use std::env;
+    use std::time::Duration;
 
     use serde_json::json;
 
@@ -408,8 +426,9 @@ mod tests {
     }
 
     /// Runs one delivery against a core and a Bot API that both answer at one address, and returns the texts sent. The
-    /// core releases two notifications; with `turned_off`, the person turns notifications off during the first message.
-    async fn delivered(name: &str, turned_off: bool) -> Vec<String> {
+    /// core releases two notifications; with `turned_off`, the person turns notifications off during the first message,
+    /// which the Bot API refuses with `refused`. The bridge then looks for notifications once more.
+    async fn delivered(name: &str, turned_off: bool, refused: bool) -> Vec<String> {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -417,6 +436,7 @@ mod tests {
         let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let taken = std::sync::Arc::clone(&sent);
         let server = tokio::spawn(async move {
+            let mut tried = 0;
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
@@ -438,16 +458,21 @@ mod tests {
                     }
                 };
                 let reply = if head.starts_with("POST /bottest/sendMessage") {
-                    let message: Value = serde_json::from_str(&body).unwrap();
-                    let text = message["text"].as_str().unwrap().to_owned();
-                    taken.lock().unwrap().push(text);
-                    json!({"ok": true, "result": {"message_id": 1}})
+                    tried += 1;
+                    if refused && tried == 1 {
+                        json!({"ok": false, "error_code": 400, "description": "refused"})
+                    } else {
+                        let message: Value = serde_json::from_str(&body).unwrap();
+                        let text = message["text"].as_str().unwrap().to_owned();
+                        taken.lock().unwrap().push(text);
+                        json!({"ok": true, "result": {"message_id": 1}})
+                    }
                 } else {
                     let row = |n: u8| {
                         json!({"id": format!("id-{n}"), "title": format!("Alert {n}"), "body": "",
                             "delivery_kind": "single", "sent_at_rfc3339": "2026-12-14T12:00:00.000000Z"})
                     };
-                    let off = turned_off && !taken.lock().unwrap().is_empty();
+                    let off = turned_off && tried > 0;
                     let rows = match (off, head.lines().next().unwrap()) {
                         (true, _) => vec![],
                         (_, line) if line.contains("after_id=id-2") => vec![],
@@ -474,9 +499,12 @@ mod tests {
             bot_id: 1,
             core: origin,
             agent: "alpha".to_owned(),
+            app: None,
             owner: 1,
+            preview_after: Duration::from_secs(45),
         };
         let mut cursor = ReleasedCursor::load_or_init(&dir.join("receipts.json")).unwrap();
+        assert_eq!(client.deliver_released(&mut cursor).await.is_err(), refused);
         client.deliver_released(&mut cursor).await.unwrap();
         server.abort();
         fs::remove_dir_all(&dir).unwrap();
@@ -485,8 +513,17 @@ mod tests {
 
     #[tokio::test]
     async fn notifications_turned_off_between_two_messages_stop_the_second() {
-        assert_eq!(delivered("on", false).await, ["Alert 1", "Alert 2"]);
-        assert_eq!(delivered("off", true).await, ["Alert 1"]);
+        assert_eq!(delivered("on", false, false).await, ["Alert 1", "Alert 2"]);
+        assert_eq!(delivered("off", true, false).await, ["Alert 1"]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_notification_is_asked_for_again() {
+        assert_eq!(
+            delivered("again", false, true).await,
+            ["Alert 1", "Alert 2"]
+        );
+        assert_eq!(delivered("gone", true, true).await, [""; 0]);
     }
 
     #[test]

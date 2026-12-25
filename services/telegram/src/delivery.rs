@@ -167,6 +167,11 @@ impl Delivery {
         self.words.clear();
     }
 
+    /// Nothing of it was sent, not even with an unknown result.
+    pub(crate) fn is_unsent(&self) -> bool {
+        self.next == 0 && !self.sending && self.unknown.is_empty()
+    }
+
     pub(crate) fn is_uncertain(&self) -> bool {
         !self.unknown.is_empty()
     }
