@@ -9,7 +9,7 @@
   --chat-speaker: 16px; --chat-related: 8px; --chat-inside: 4px;
   --chat-gutter: var(--chat-inset);
   --chat-page: var(--talk-ground); --chat-card: var(--talk-raised); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
-  --chat-field: color-mix(in srgb, var(--chat-card) 75%, var(--soft));
+  --chat-field: var(--chat-card);
   --choice-bg: var(--accent-fill); --choice-ink: var(--on-accent);
   position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%;
 }
@@ -78,7 +78,7 @@
 /* The owner's words: a bubble on the right, at most 75% of the column. */
 .talk-group.is-mine { display: flex; justify-content: flex-end; }
 .is-mine > .talk-lines { display: flex; flex-direction: column; align-items: flex-end; gap: var(--chat-related); min-width: 0; max-width: 75%; }
-.is-mine .talk-bubble { padding: 9px 15px; border-radius: var(--r-bubble); background: var(--talk-bubble); background: light-dark(var(--talk-bubble), var(--soft)); white-space: pre-wrap; }
+.is-mine .talk-bubble { padding: 9px 15px; border-radius: var(--r-bubble); background: var(--talk-bubble); white-space: pre-wrap; }
 .talk-turn[data-state="stopped"] { flex-direction: column; align-items: flex-end; }
 .talk-turn[data-state="sending"] > .talk-bubble { opacity: 0.6; }
 .talk-turn[data-state="unsent"] { flex-direction: column; align-items: flex-end; }
@@ -153,7 +153,7 @@
 /* Keep the 20px mark inside its own button so the card edge cannot clip the touch target. */
 .stack .agent-talk button.item-card-mark { display: grid; place-items: center; width: var(--hit); height: var(--hit); border: 0; border-radius: 0; background: none; }
 .stack .agent-talk button.item-card-mark::after { position: static; box-sizing: border-box; width: 20px; height: 20px; border: 1.6px solid var(--field-line); border-radius: var(--r-row); }
-.stack .agent-talk button.item-card-mark.is-done::after { border-color: var(--accent-fill); background: var(--accent-fill) var(--check) center / 11px no-repeat; }
+.stack .agent-talk button.item-card-mark.is-done::after { border-color: var(--done-fill); background: var(--done-fill) var(--check) center / 11px no-repeat; }
 /* Centre the full touch target over the same slot as a progress ring. */
 .stack .talk-card .item-card.is-row button.item-card-mark { margin-inline: calc((var(--mark-slot) - var(--hit)) / 2); }
 

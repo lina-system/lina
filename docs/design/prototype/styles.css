@@ -1790,7 +1790,7 @@ main,
   border-color: currentColor;
 }
 .checked {
-  background: var(--accent-fill);
+  background: var(--done-fill);
   color: white;
 }
 .todoLine {

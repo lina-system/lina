@@ -2718,7 +2718,7 @@ const drivers = {
           const column = node.closest(".talk").getBoundingClientRect(), box = node.getBoundingClientRect();
           return { id: node.dataset.item ?? node.className, aligned: box.left === column.left && box.right === column.right, backgroundColor, boxShadow, borderWidth, borderRadius };
         }));
-        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(35, 37, 48)";
+        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(39, 39, 41)";
         const attached = cards.filter((card) => card.id === "c-todo");
         check(attached.length === 1 && attached[0].aligned && attached[0].borderRadius === "12px" && attached[0].backgroundColor === "rgba(0, 0, 0, 0)" && attached[0].boxShadow.includes("inset"), `${colorScheme} attached to-do: ${JSON.stringify(attached)}`);
         check(cards.filter((card) => card.id.includes("monitor-card")).length === 1, "the chat shows one monitor card");
