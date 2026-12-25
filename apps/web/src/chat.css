@@ -78,7 +78,7 @@
 /* The owner's words: a bubble on the right, at most 75% of the column. */
 .talk-group.is-mine { display: flex; justify-content: flex-end; }
 .is-mine > .talk-lines { display: flex; flex-direction: column; align-items: flex-end; gap: var(--chat-related); min-width: 0; max-width: 75%; }
-.is-mine .talk-bubble { padding: 9px 15px; border-radius: var(--r-bubble); background: var(--talk-bubble); white-space: pre-wrap; }
+.is-mine .talk-bubble { padding: 9px 15px; border-radius: var(--r-bubble); background: var(--talk-bubble); background: light-dark(var(--talk-bubble), var(--soft)); white-space: pre-wrap; }
 .talk-turn[data-state="stopped"] { flex-direction: column; align-items: flex-end; }
 .talk-turn[data-state="sending"] > .talk-bubble { opacity: 0.6; }
 .talk-turn[data-state="unsent"] { flex-direction: column; align-items: flex-end; }
