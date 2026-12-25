@@ -295,7 +295,7 @@ fn opened(task: &Path) -> io::Result<Option<Dir>> {
 }
 
 /// The log of a task. A run can put anything at its name: what is not a plain file of its own counts as no log.
-fn log(folder: &Dir) -> Option<File> {
+pub(super) fn log(folder: &Dir) -> Option<File> {
     folder.own(LOG).ok().flatten()
 }
 
@@ -395,19 +395,25 @@ fn is_task(name: &OsStr) -> bool {
         .is_some_and(|name| Uuid::parse_str(name).is_ok())
 }
 
+/// Whether a run holds the journals of `task`. This tells also when a run moved the task's folder away. What cannot be
+/// opened is kept.
+fn journals_held(journals: &Dir, task: &OsStr) -> bool {
+    let held = || -> io::Result<bool> {
+        Ok(match journals.folder(task)? {
+            Some(own) => locked(&own.file()?),
+            None => false,
+        })
+    };
+    held().unwrap_or(true)
+}
+
 /// Removes the journals of each task whose folder is gone, unless a run still holds them.
 fn drop_left(journals: &Dir, tasks: &Path) -> io::Result<()> {
     let tasks = Dir::open(tasks, "")?;
     for task in journals.names()? {
-        let left = || -> io::Result<bool> {
-            let held = match journals.folder(&task)? {
-                Some(own) => locked(&own.file()?),
-                None => false,
-            };
-            Ok(!held && tasks.folder(&task)?.is_none())
-        };
         if is_task(&task)
-            && left().unwrap_or(false)
+            && tasks.folder(&task).is_ok_and(|task| task.is_none())
+            && !journals_held(journals, &task)
             && let Err(e) = journals.remove(&task)
         {
             eprintln!("lina-node: could not remove the journals of task {task:?}: {e}");
@@ -468,7 +474,8 @@ fn drop_tasks(
         if !over(used) {
             break;
         }
-        if running(&task) {
+        let own = journals.zip(task.file_name().filter(|name| is_task(name)));
+        if running(&task) || own.is_some_and(|(journals, name)| journals_held(journals, name)) {
             continue;
         }
         let len = size(&task)?;
@@ -477,7 +484,7 @@ fn drop_tasks(
             continue;
         }
         used = used.saturating_sub(len);
-        if let (Some(journals), Some(name)) = (journals, task.file_name().filter(|n| is_task(n))) {
+        if let Some((journals, name)) = own {
             let len = size(&journals.path()?.join(name))?;
             match journals.remove(name) {
                 Ok(()) => used = used.saturating_sub(len),

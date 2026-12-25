@@ -3,14 +3,15 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::iter;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::fs::Mode;
+use rustix::fs::{FileType, Mode};
 use uuid::Uuid;
 
-use crate::disk::{UnlockOnDrop, shut};
+use crate::disk::{self, UnlockOnDrop, shut};
 use crate::folder::{Dir, FILE_MAX};
 
 pub const JOURNALS: &str = "journals";
@@ -51,7 +52,7 @@ fn bring_within(folder: &Path, wait: Duration) -> io::Result<()> {
         let tasks = Dir::open(&folder.join("tasks"), "")?;
         let until = Instant::now() + wait;
         for task in tasks.names()? {
-            if is_run(&task) {
+            if task.to_str().is_some_and(is_id) {
                 stays(
                     Path::new(&task),
                     bring_task(&tasks, &journals, &task, until),
@@ -63,12 +64,17 @@ fn bring_within(folder: &Path, wait: Duration) -> io::Result<()> {
     journals.file()?.sync_all()
 }
 
-/// Whether `name` is an ID, also one with the ending of a run that was set aside.
-fn is_run(name: &OsStr) -> bool {
-    name.to_str().is_some_and(|name| {
-        let id = name.split_once(".before-").map_or(name, |(id, _)| id);
-        Uuid::parse_str(id).is_ok()
-    })
+/// Whether `name` is an ID as the node writes it. A run can make a folder of any name, and one the node never makes must
+/// not count: with the ending of a journal it can be too long for a file.
+fn is_id(name: &str) -> bool {
+    Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name)
+}
+
+/// Whether `name` is the ID of a run, also of one that was set aside for a later claim.
+fn is_run(name: &str) -> bool {
+    let (id, claim) = name.split_once(".before-").unzip();
+    let made = |claim: &str| claim.parse::<i64>().is_ok_and(|n| n.to_string() == claim);
+    is_id(id.unwrap_or(name)) && claim.is_none_or(made)
 }
 
 /// Names what was not moved at `at` in `tasks`, and passes on an error that has to stop the start.
@@ -77,10 +83,13 @@ fn stays(at: &Path, moved: io::Result<Option<&str>>) -> io::Result<()> {
         Ok(None) => return Ok(()),
         Ok(Some(why)) => why.to_owned(),
         Err(e) if shut(&e) => e.to_string(),
+        Err(e) if e.raw_os_error().is_some() => {
+            return Err(io::Error::other(format!("tasks/{}: {e}", at.display())));
+        }
         Err(e) => return Err(e),
     };
     eprintln!(
-        "lina-node: no run journal was moved from tasks/{}: {why}. A run there is one without a journal",
+        "lina-node: no run journal was moved from tasks/{}: {why}. What is there counts as no journal",
         at.display()
     );
     Ok(())
@@ -96,20 +105,23 @@ fn bring_task(
     let Some(folder) = tasks.folder(task)? else {
         return Ok(Some("it is no folder"));
     };
-    let lock = folder.file()?;
-    while !crate::try_lock(&lock)? {
-        if Instant::now() >= until {
-            // Its journal may be sound, so it must not count as one that cannot be moved.
-            return Err(io::Error::other(format!(
-                "another process still uses the task folder tasks/{}. Stop it, such as a second node on this folder, and start the node again",
-                task.display()
-            )));
+    let mut held = Vec::new();
+    // A node from before the lock on the folder locks only the log.
+    for lock in iter::once(folder.file()?).chain(disk::log(&folder)) {
+        while !crate::try_lock(&lock)? {
+            if Instant::now() >= until {
+                // Its journal may be sound, so it must not count as one that cannot be moved.
+                return Err(io::Error::other(format!(
+                    "another process still uses the task folder tasks/{}. Stop it, such as a second node on this folder, and start the node again",
+                    task.display()
+                )));
+            }
+            thread::sleep(Duration::from_millis(100));
         }
-        thread::sleep(Duration::from_millis(100));
+        held.push(UnlockOnDrop(lock));
     }
-    let _held = UnlockOnDrop(lock);
     for run in folder.names()? {
-        if is_run(&run) {
+        if run.to_str().is_some_and(is_run) {
             let moved = bring_run(&folder, journals, task, &run);
             stays(&Path::new(task).join(&run), moved)?;
         }
@@ -126,10 +138,12 @@ fn bring_run(
     let Some(from) = folder.folder(run)? else {
         return Ok((folder.kind(run)?.is_some()).then_some("it is no folder"));
     };
-    if from.kind(OLD)?.is_none() {
-        return Ok(None);
-    }
-    let Some(old) = from.own(OLD)? else {
+    let old = match from.kind(OLD)? {
+        None => return Ok(None),
+        Some(FileType::RegularFile) => from.own(OLD)?,
+        Some(_) => None,
+    };
+    let Some(old) = old else {
         return Ok(Some("session.jsonl is no plain file with one name"));
     };
     let len = old.metadata()?.len();
@@ -141,13 +155,12 @@ fn bring_run(
         let to = journals.private(task)?;
         let mut name = run.to_owned();
         name.push(".jsonl");
-        // A copy is there only when it is whole: the start that made it was stopped before it removed the old file.
-        if to.kind(&name)?.is_none() {
-            to.put(&name, PRIVATE, |new| {
-                io::copy(&mut io::Read::take(old, len), new)?;
-                new.sync_all()
-            })?;
-        }
+        // Until the move is finished the old place counts, also when a start that was stopped made a copy: an older node
+        // can have gone on with the run since.
+        to.put(&name, PRIVATE, |new| {
+            io::copy(&mut io::Read::take(old, len), new)?;
+            new.sync_all()
+        })?;
         to.file()?.sync_all()?;
         journals.file()?.sync_all()
     };
