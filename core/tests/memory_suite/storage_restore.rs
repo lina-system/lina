@@ -1747,7 +1747,13 @@ async fn a_tool_server_the_person_put_back_later_survives_an_older_list_of_remov
     eq! { listed, ["again"] };
 }
 
-/// Approves an allowance for `service`, or the limits for all goals when there is none.
+/// Saves the limits for all goals in the settings.
+async fn set_limits(c: &Client, [day, month]: [i64; 2]) {
+    let limits = serde_json::json!({"day": day, "month": month, "margin_percent": 50});
+    set_settings(c, &serde_json::json!({ "spending": limits })).await;
+}
+
+/// Approves an allowance for `service`, or on a card the limits for all goals when there is none.
 async fn approve_spending(c: &Client, service: Option<&str>, amount: i64, caps: Option<[i64; 2]>) {
     let (day, month) = (caps.map(|c| c[0]), caps.map(|c| c[1]));
     ex! { c, "WITH asked AS (INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state, ended_by, answer)
@@ -1757,11 +1763,13 @@ async fn approve_spending(c: &Client, service: Option<&str>, amount: i64, caps: 
                 $1, $2, $3, $4, CASE WHEN $1 IS NULL THEN 50 END, true, clock_timestamp() FROM asked", service, amount, day, month };
 }
 
-/// The allowances and limits in force: the newest approved one of each.
+/// The limits saved in the newest settings and the newest approved allowance of each service.
 async fn spending(c: &Client) -> Vec<String> {
-    rows! { c, "SELECT concat_ws(' ', coalesce(service, 'caps'), amount, day_cap, month_cap, margin) FROM (
-        SELECT DISTINCT ON (kind, service) * FROM goals.spend_cards WHERE approved AND kind IN ('standing', 'caps')
-        ORDER BY kind, service, answered_at DESC) AS newest ORDER BY 1" }
+    rows! { c, "SELECT concat_ws(' ', 'caps', s->>'day', s->>'month', s->>'margin_percent') FROM (
+            SELECT settings->'spending' AS s FROM public.settings ORDER BY rev DESC LIMIT 1) AS newest
+        UNION ALL SELECT concat_ws(' ', service, amount) FROM (
+            SELECT DISTINCT ON (service) * FROM goals.spend_cards WHERE approved AND kind = 'standing'
+            ORDER BY service, answered_at DESC) AS newest ORDER BY 1" }
 }
 
 #[tokio::test]
@@ -1769,18 +1777,18 @@ async fn spending_lowered_after_the_backup_is_lowered_in_the_restored_store_and_
     let r = Rig::new("restore_spending").await;
     approve_spending(&r.c, Some("images"), 10, None).await;
     approve_spending(&r.c, Some("voice"), 5, None).await;
-    approve_spending(&r.c, None, 0, Some([100, 600])).await;
+    set_limits(&r.c, [100, 600]).await;
     cli_ok(&r.backup());
     approve_spending(&r.c, Some("images"), 3, None).await;
     approve_spending(&r.c, Some("voice"), 9, None).await;
     approve_spending(&r.c, Some("rental"), 7, None).await;
-    approve_spending(&r.c, None, 0, Some([40, 900])).await;
+    set_limits(&r.c, [40, 900]).await;
     let folder = r.backups();
     cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
 
     cli_ok(&r.restore());
     let c = r.restored().await;
-    eq! { spending(&c).await, ["caps 0 40 600 50", "images 3", "voice 5"] };
+    eq! { spending(&c).await, ["caps 40 600 50", "images 3", "voice 5"] };
 }
 
 #[tokio::test]
@@ -1795,8 +1803,8 @@ async fn first_spending_limits_set_after_the_backup_hold_and_an_older_allowance_
     let older = read_json(&list)["spending"].clone();
     approve_spending(&r.c, Some("images"), 8, None).await;
     cli_ok(&r.backup());
-    // The month is above the default, which holds in a store without a card.
-    approve_spending(&r.c, None, 0, Some([20_000_000, 900_000_000])).await;
+    // The month is above the default, which holds in a store that saved no limits.
+    set_limits(&r.c, [20_000_000, 900_000_000]).await;
     write();
     // As if the list had last seen the allowance before the person raised it, and the backup after that.
     let mut json = read_json(&list);
@@ -1808,7 +1816,54 @@ async fn first_spending_limits_set_after_the_backup_hold_and_an_older_allowance_
 
     cli_ok(&r.restore());
     let c = r.restored().await;
-    eq! { spending(&c).await, ["caps 0 20000000 600000000 50", "images 8"] };
+    eq! { spending(&c).await, ["caps 20000000 600000000 50", "images 8"] };
+}
+
+#[tokio::test]
+async fn limits_put_back_to_the_defaults_after_the_backup_do_not_rise_again_in_the_restored_store()
+{
+    let r = Rig::new("restore_default_limits").await;
+    set_limits(&r.c, [900_000_000, 900_000_000]).await;
+    cli_ok(&r.backup());
+    ex! { r.c, "INSERT INTO public.settings (rev, at, by, base, settings)
+    SELECT rev + 1, clock_timestamp(), by, rev, settings - 'spending' FROM public.settings ORDER BY rev DESC LIMIT 1" };
+    // A later change of another setting does not make the limits newer or older.
+    set_settings(&r.c, &serde_json::json!({"todos": {"ceiling": 4}})).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    eq! { spending(&r.restored().await).await, ["caps 120000000 600000000 50"] };
+}
+
+#[tokio::test]
+async fn limits_lowered_after_a_backup_that_kept_them_on_a_card_stay_low_when_the_restore_migrates_it()
+ {
+    let r = Rig::new("restore_card_limits").await;
+    let (old, c) = store_below(&number_of("_spending_limits.sql")).await;
+    move_ledger(&c).await;
+    let of_old = |mut command: Command| {
+        command
+            .env("LINA_STORE_OWNER_DSN", old.owner_dsn("lina"))
+            .env("LINA_STORE_DSN", old.app_dsn("lina"));
+        cli_ok(&command.output().unwrap())
+    };
+    ex! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model') ON CONFLICT DO NOTHING" };
+    approve_spending(&c, None, 0, Some([100, 600])).await;
+    of_old(r.backup_command());
+    old.migrate("lina");
+    set_limits(&c, [40, 900]).await;
+    let folder = r.backups();
+    of_old(r.command(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    let carried: i64 = q1!(
+        c,
+        "SELECT count(*) FROM public.settings WHERE by->>'device' = 'migrate' AND settings #>> '{spending,day}' = '100'"
+    );
+    eq! { carried, 1, "the restore's migration carried the limits of the card over" };
+    eq! { spending(&c).await, ["caps 40 600 50"] };
 }
 
 /// Writes a revision with these top-level settings over the newest ones.
