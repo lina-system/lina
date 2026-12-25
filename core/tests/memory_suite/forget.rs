@@ -3721,14 +3721,20 @@ async fn saving_vectors_waits_for_a_forget_before_it_locks_a_row() {
         "INSERT INTO memory.lines(agent_id,at,grade,text,who)
          VALUES ('a','2026-01-01','owner','The crate stands in the attic.','person:owner')"
     );
+    let magpie = Magpie::start(Vec::new());
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    magpie.embeddings(move |_| {
+        let _ = gate.recv();
+        Some(vec![0.125; WIDTH])
+    });
+    // The start of a core waits for a running forget too, so the forget begins after it.
+    let _core = Core::start(&db, &magpie);
     // What a running forget holds.
     batch!(
         c,
         "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))"
     );
-    let magpie = Magpie::start(Vec::new());
-    magpie.embeddings(|_| Some(vec![0.125; WIDTH]));
-    let _core = Core::start(&db, &magpie);
+    drop(open);
     waiting(&c, 1).await;
     ex!(c, "SELECT FROM memory.lines FOR UPDATE NOWAIT");
     batch!(c, "COMMIT");
