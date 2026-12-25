@@ -25,7 +25,7 @@ Each act needs its own card, tied to its full content. Taking back an approval s
 The core already ties a card to the act's content and lets each approval start it once. Three things differ from this choice today:
 
 - The approval also belongs to one claim of one run. When the work moves to another machine, it must ask again even if nothing changed.
-- An agent should be able to send agreed material to an agreed recipient in its own name under a standing assignment. The [architecture](../ARCHITECTURE.md#authority-and-recovery) requires a card for every outward delivery, and the core has no such assignment. The owner has to approve a change to the architecture before this can be built.
+- An agent should be able to send agreed material to an agreed recipient in its own name under a standing assignment. The [architecture](../ARCHITECTURE.md#authority-and-recovery) allows this, but the core has no such assignment yet and asks with a card for every outward delivery.
 - A terminal command can send data written in the command itself [without a card](../core/permissions.md#rules-for-a-terminal-command).
 
 One permission is given for a site and not for an act. To measure a design, the browser of a run needs the site's styles and fonts, and asking for them can carry a short text out in an address. The person is asked for each new site and allows only that one. It never covers a message, a payment or a sign-in. This is [planned](https://github.com/lina-system/lina/issues/3000) and not in the product yet.

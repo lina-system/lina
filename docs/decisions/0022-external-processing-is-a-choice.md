@@ -24,7 +24,7 @@ Each processing step has to know the choice and stop when its place is unavailab
 
 No device source feeds the day record yet, and the choice is not built. [Issue 1971](https://github.com/lina-system/lina/issues/1971) tracks the models for capture. Three things differ today:
 
-- The [architecture](../ARCHITECTURE.md#core) masks the text of every capture before any model sees it. The owner has to approve a change there first.
+- The core masks the text of every capture before any model sees it. The [architecture](../ARCHITECTURE.md#core) now allows the exception for a chosen outside model, and the code does not have it.
 - The capture guide keeps ambient sound and screens as text only and plans an outside fallback for slow local transcription. That fallback must not override a local choice.
 - Messages the person types are masked [for credentials only](../core/capture.md#what-exists-today). Card and account numbers stay in them.
 

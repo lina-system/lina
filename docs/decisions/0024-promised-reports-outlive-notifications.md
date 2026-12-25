@@ -26,11 +26,10 @@ Every promised report needs a stored time and a place in the conversation, whate
 
 The core already keeps the two apart. A [repository test](../../core/tests/goal_suite/tick.rs) turns notifications off, reopens the store and finds one report at the agreed time, with no alert then or later. It uses a built-in check without a model.
 
-Three things differ from this choice today:
+Two things differ from this choice today:
 
 - A routine protects one promised time. Later runs of a daily report are ordinary runs, and the agent can [finish them without a message](../core/routines.md#routine-results).
 - The person should also be able to turn off one kind of notification or one agent. Today there is a single switch for everything. [Issue 177](https://github.com/lina-system/lina/issues/177) tracks the rest.
-- The [architecture](../ARCHITECTURE.md#services) still names a shared quiet-hours policy, although the mode is gone from the code. The owner has to approve that correction.
 
 Nobody has yet checked what a phone shows when the person opens an old notification for something already settled on a computer. It should show the outcome and ask nothing again.
 

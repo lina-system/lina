@@ -6,7 +6,7 @@
 
 A person asks for a tour page to be rebuilt and adds, "Let Codex do the layout." Halfway through, Codex stops at a usage limit. LINA's own worker gets stuck on the ticket form. Should either one take over the other's part?
 
-Neither does. LINA's own worker handles all work for which the person named no tool. Another coding tool runs only where the person asked for it. The request can cover one step, one goal or a whole milestone, and the more specific request wins. Being stuck never changes who does the work. The person can name another tool.
+Neither does. LINA's own worker handles all work for which the person named no tool. Another coding tool runs only where the person asked for it. The request can cover one step, one goal or a whole milestone, and the more specific request wins. Being stuck never changes who does the work. The agent may recommend another tool and say why, and the person decides.
 
 Pointing at an open Claude Code session and saying "carry on with this" also names a tool. It covers that session only.
 
@@ -26,8 +26,8 @@ The current product differs in three ways:
 
 - Of the outside coding tools, only `omo` [runs as named](../core/nodes.md#current-worker-tools-confinement-leases-and-files), on nodes that enable it. If a new task names Claude Code, Codex or Antigravity, LINA's own worker runs instead. Grok is not listed.
 - The agent's goal session names `omo` on a task. The core does not check that the person asked for it.
-- The architecture describes a choice made for each task. This decision also allows a wider scope.
+- A request covers one task at a time in the code. The [architecture](../ARCHITECTURE.md#library) also allows a wider scope.
 
 Continuing an open session is not built. Nobody has tested whether each tool lets LINA find a session, or see that the person is still typing. Supervising a named run is [open work](https://github.com/lina-system/lina/issues/1821).
 
-A later change may add tools. It must keep failure from choosing one, and it must tell the person when a named tool cannot run. An [unknown outcome](0015-check-before-retry.md) still needs its own check before anyone repeats the work.
+The aim is for LINA's own worker to become good enough that outside tools are rarely needed. A later change may add or drop tools. It must keep failure from choosing one, and it must tell the person when a named tool cannot run. An [unknown outcome](0015-check-before-retry.md) still needs its own check before anyone repeats the work.
