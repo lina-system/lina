@@ -689,7 +689,7 @@ jobs:
       - name: Install Chromium
         run: |
           source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
-          npx playwright-core install --with-deps chromium
+          install_browsers playwright-core chromium
 
       - name: Type check
         run: npm run check
@@ -887,7 +887,7 @@ jobs:
       - name: Install Chromium and WebKit
         run: |
           source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
-          npx playwright install --with-deps chromium webkit
+          install_browsers playwright chromium webkit
 
       # Both owner-core specs invoke Cargo. Finish rustup's first install before workers race for it.
       - name: Prepare the pinned Rust toolchain for browser tests
@@ -1003,7 +1003,7 @@ jobs:
         run: |
           npm ci
           source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
-          npx playwright install --with-deps chromium
+          install_browsers playwright chromium
       - name: Build the app
         working-directory: apps
         run: npm run build
