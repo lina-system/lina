@@ -79,6 +79,14 @@ export function openGate() {
   return { promise, open };
 }
 
+/** Holds every read of `route` that starts from now on, until `open`. */
+export function holdReads(source: SyntheticSource, route: Parameters<SyntheticSource["read"]>[0]) {
+  const gate = openGate(), read = source.read.bind(source);
+  let waiting = false;
+  vi.spyOn(source, "read").mockImplementation((async (asked: typeof route, id?: string) => { if (asked === route) { waiting = true; await gate.promise; } return read(asked, id); }) as typeof source.read);
+  return { waiting: () => waiting, open: gate.open };
+}
+
 export function makeGoal(fields: Partial<Omit<GoalItem, "goal">> & { goal?: Partial<GoalItem["goal"]> } = {}): GoalItem {
   const id = fields.id ?? "g1";
   const { goal, ...rest } = fields;

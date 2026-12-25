@@ -83,6 +83,7 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 - [Lost connection](./connection.md) covers the banner over the to-dos while the live connection is lost, its time and its leaving.
 - [Desk](./desk.md) covers the inbox, nested file links and preview errors.
 - [Settings](./settings.md) covers the index and its pages: search, the `나` tab with its profile menu, notification switch and scheme, token usage, connections and the model gateway's status.
+- [Language](./language.md) covers the choice of Korean or English, the browser's language before a choice, and the draft a change keeps.
 - [Nodes](./nodes.md) covers the nodes screen: the work nodes with their connection and failing tools, and the one button that joins a new node.
 - [Pair a new device by QR](./pair-device.md) covers the QR on the devices page, the paired device and the three checks on the new one.
 - [Scenarios](./scenarios.md) covers the scenario catalog and one scenario's page, both without a service yet.

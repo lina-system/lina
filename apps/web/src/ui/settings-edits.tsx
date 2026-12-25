@@ -49,7 +49,8 @@ export class SettingsEdits {
 
   get view(): SettingsView | undefined { return this.store.get("settings"); }
   get writable() { return this.view?.writable === true; }
-  get busy() { return this.edits.length > 0; }
+  /** A change that lost to another window leaves `edits` before it is offered, so a turn counts until it ends. An undo is a turn too. */
+  get busy() { return this.edits.length > 0 || this.pending > 0; }
   get rollingBack() { return this.rolling; }
 
   get held(): HeldEdits | null {
@@ -61,6 +62,8 @@ export class SettingsEdits {
     if (this.store.status("settings") === "ok") this.lost = null;
     return null;
   }
+  /** A lost choice that equals the old copy on screen: no banner offers it until the settings are read again. */
+  get hidden() { return this.held === null && this.lost !== null; }
   saveHeld(): void {
     if (!this.writable) return;
     const edits = this.lost?.edits ?? [];
@@ -91,10 +94,10 @@ export class SettingsEdits {
 
   rollback(): Promise<void> {
     if (!this.writable || this.rolling) return Promise.resolve();
-    this.rolling = true; this.errors.delete(ROLLBACK_KEY); this.notify();
-    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => { this.basisSettings = this.view?.settings ?? {}; }).then(() => {
-      this.rolling = false; this.notify();
-    });
+    this.rolling = true; this.errors.delete(ROLLBACK_KEY);
+    const turn = this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => { this.basisSettings = this.view?.settings ?? {}; });
+    this.notify();
+    return turn.then(() => { this.rolling = false; });
   }
 
   private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void): Promise<void> {
@@ -106,8 +109,7 @@ export class SettingsEdits {
         const revision = this.basis;
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
         else await this.settle(key, revision, await send(revision), sent);
-        this.notify();
-      } finally { this.pending -= 1; }
+      } finally { this.pending -= 1; this.notify(); }
     };
     return (this.sending = this.sending.then(run, run));
   }

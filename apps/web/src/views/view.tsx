@@ -9,7 +9,7 @@ import { PreviewStatus, readFailure, RetryPreview } from "../screens/desk-media"
 import { href, linkClick } from "../router";
 import { CheckIcon, PlusIcon } from "../ui/icons";
 import type { AccessIO } from "../../../client/src/views/access-model";
-import { HEAD_WORD, lacking, matching } from "../../../client/src/views/view-words";
+import { HEAD_WORD, LIST_WORD } from "../../../client/src/views/view-words";
 import { AudioTake, length } from "./view-audio";
 import { AgainIcon, AlertIcon, GoneIcon, ListIcon, LockIcon, PauseIcon, UnreadIcon, WaveIcon } from "./view-icons";
 import { Sharing, type Agent } from "./view-sharing";
@@ -262,9 +262,9 @@ function Nothing({ part, filter, ctx }: { part: LayoutPart; filter: Filter; ctx:
   return (
     <div class="view-empty">
       <span class="view-empty-mark"><ListIcon /></span>
-      <p>{lacking(filter && name ? matching(name) : name)}</p>
+      <p>{LIST_WORD.lacking(filter && name ? LIST_WORD.matching(name) : name)}</p>
       {filter ? <button type="button" class="view-button is-quiet" onClick={showAll}>{VIEW_WORD.all}</button>
-        : first ? <button type="button" class="view-button is-quiet" onClick={(e) => focusFirst(drawn(e, form?.id))}><PlusIcon />{first.label} {VIEW_WORD.add}</button> : null}
+        : first ? <button type="button" class="view-button is-quiet" onClick={(e) => focusFirst(drawn(e, form?.id))}><PlusIcon />{W.act(first.label, VIEW_WORD.add)}</button> : null}
     </div>
   );
 }

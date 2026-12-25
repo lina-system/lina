@@ -200,8 +200,8 @@ export function NodeActions({ node, locked }: { node: RecordNode; locked: boolea
   return (
     <>
       <Group title={W.nodes}>
-        <SettingRow title={W.nodeName} sub={node.name} testid="node-name" control={act("rename", W.edit, `${W.nodeName} ${W.edit}`, "node-rename")} />
-        <SettingRow title={W.nodeKeeper} sub={keeper} testid="node-keeper" control={act("keeper", W.edit, `${W.nodeKeeper} ${W.edit}`, "node-keeper-edit")} />
+        <SettingRow title={W.nodeName} sub={node.name} testid="node-name" control={act("rename", W.edit, W.act(W.nodeName, W.edit), "node-rename")} />
+        <SettingRow title={W.nodeKeeper} sub={keeper} testid="node-keeper" control={act("keeper", W.edit, W.act(W.nodeKeeper, W.edit), "node-keeper-edit")} />
         <SettingRow title={W.nodeToken} control={act("renew", W.renew, W.nodeRenew, "node-renew")} />
         <SettingRow title={W.nodes} control={act("remove", W.takeOut, W.nodeRemove, "node-remove")} />
       </Group>

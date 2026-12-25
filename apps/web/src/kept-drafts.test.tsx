@@ -16,6 +16,7 @@ import { keptChats } from "./screens/talk";
 import { openApp, openGate, setWide, settle } from "./test/helpers";
 import { TokenEntry } from "./token-entry";
 import { Ctx, type AppContext } from "./ui/parts";
+import { SettingsEdits } from "./ui/settings-edits";
 import { talkTarget } from "./ui/talk-target";
 import { AudioTake } from "./views/view-audio";
 
@@ -103,6 +104,26 @@ test("chat and goal drafts restored for a refused sign-in are gone once another 
   await waitFor(() => expect(left()).toEqual([0, 0, undefined]));
 });
 
+// What is stored names the sign-in the page started with, and nothing is written once another account's token is stored.
+test.each([["another account", "token-b", []], ["the same account", "token-a", ["account-a"]]])("a language change after %s signed in in another window writes drafts under the names %j", async (_, token, names) => {
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const saved: string[] = [], opening = { result: { close() {}, transaction: () => change }, onsuccess: () => {} };
+  const change = { error: new DOMException("full", "QuotaExceededError"), onabort: () => {}, objectStore: () => ({ put: (drafts: string) => { saved.push(drafts); queueMicrotask(() => change.onabort()); }, delete: () => { queueMicrotask(() => change.onabort()); } }) };
+  vi.stubGlobal("indexedDB", { open: () => { queueMicrotask(() => opening.onsuccess()); return opening; } });
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  setWide(true);
+  window.history.replaceState(null, "", "/app/#/settings/language");
+  render(<App store={new Store(signedIn(new SyntheticSource()))} />);
+  const english = await screen.findByRole("radio", { name: "English" });
+  // The other window stores its token without this page hearing of it.
+  writeToken(token);
+  fireEvent.click(english);
+  await screen.findByText(W.updateFailed);
+  expect(saved.map((drafts) => (JSON.parse(drafts) as KeptDrafts).account)).toEqual(names);
+  error.mockRestore();
+});
+
 test("kept drafts are not restored for the account that signs in on the token screen", async () => {
   await startAgain(() => forgetToken());
   await enter("token-b");
@@ -141,13 +162,14 @@ test("the place in an open audio take is no unsaved text, at its start or later"
   // This page has no database for drafts, so a reload that nothing holds stops there and is reported.
   vi.spyOn(console, "error").mockImplementation(() => {});
   const store = new Store(new SyntheticSource()), { container } = render(<AudioTake content="https://core.example/take.wav" name="Take" about={null} />);
+  const edits = new SettingsEdits(store, { note() {} }, () => {});
   const place = screen.getByRole("slider") as HTMLInputElement, audio = container.querySelector("audio")!;
   expect(place.value).toBe("0");
-  expect(await reloadKeepingDrafts(store, null)).toBe("failed");
+  expect(await reloadKeepingDrafts(store, null, edits)).toBe("failed");
   Object.defineProperties(audio, { duration: { value: 90 }, currentTime: { value: 30, writable: true } });
   fireEvent(audio, new Event("timeupdate"));
   await waitFor(() => expect(place.value).toBe("30"));
-  expect(await reloadKeepingDrafts(store, null)).toBe("failed");
+  expect(await reloadKeepingDrafts(store, null, edits)).toBe("failed");
 });
 
 test("a new version of a Desk file holds the reload until the core answered", async () => {
@@ -161,15 +183,15 @@ test("a new version of a Desk file holds the reload until the core answered", as
     return Response.json({ commit: "new" });
   } }));
   writeToken("token-a");
-  const blob = new Blob(["old"]), upload = new File(["new"], "take.bin");
+  const edits = new SettingsEdits(store, { note() {} }, () => {}), blob = new Blob(["old"]), upload = new File(["new"], "take.bin");
   render(<Ctx.Provider value={{ store } as unknown as AppContext}><DeskVersions repo="inbox" path="take.bin" file={{ ok: true, kind: "bytes", blob, size: blob.size, etag: '"old"' }} onChanged={changed} /></Ctx.Provider>);
   fireEvent.change(screen.getByLabelText("새 버전 올리기"), { target: { files: [upload] } });
   fireEvent.click(screen.getByRole("button", { name: W.save }));
   await waitFor(() => expect(puts).toEqual([upload]));
-  expect(await reloadKeepingDrafts(store, "token-a")).toBe("busy");
+  expect(await reloadKeepingDrafts(store, "token-a", edits)).toBe("busy");
   answer.open();
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-  expect(await reloadKeepingDrafts(store, "token-a")).toBe("failed");
+  expect(await reloadKeepingDrafts(store, "token-a", edits)).toBe("failed");
 });
 
 test("access given from a view holds the reload until the core answered", async () => {
@@ -177,16 +199,16 @@ test("access given from a view holds the reload until the core answered", async 
   const answer = openGate(), source = new SyntheticSource(), allow = source.allowAccess;
   const asked = vi.spyOn(source, "allowAccess").mockImplementation(async (...request) => { await answer.promise; return allow(...request); });
   const { store } = await openApp("#/views/view_3f9a1c20b7de", { source });
-  const panel = await screen.findByTestId("view-sharing");
+  const edits = new SettingsEdits(store, { note() {} }, () => {}), panel = await screen.findByTestId("view-sharing");
   fireEvent.click(within(panel).getByText(VIEW_WORD.share));
   await waitFor(() => expect(within(panel).getAllByTestId("share-now").some((now) => now.textContent === VIEW_WORD.unchecked)).toBe(false));
   fireEvent.click(within(within(panel).getAllByTestId("share-file")[0]).getByRole("checkbox"));
   fireEvent.click(within(panel).getByRole("button", { name: VIEW_WORD.allowRead }));
   await waitFor(() => expect(asked).toHaveBeenCalledOnce());
-  expect(await reloadKeepingDrafts(store, null)).toBe("busy");
+  expect(await reloadKeepingDrafts(store, null, edits)).toBe("busy");
   await act(async () => answer.open());
   await within(panel).findByTestId("share-summary");
-  expect(await reloadKeepingDrafts(store, null)).toBe("failed");
+  expect(await reloadKeepingDrafts(store, null, edits)).toBe("failed");
 });
 
 test.each([["whose sign-in stands is written", false, 1], ["that another window's sign-out overtakes writes none of the words", true, 0]] as const)("a save for the reload %s", async (_, leaves, written) => {
@@ -207,7 +229,7 @@ test.each([["whose sign-in stands is written", false, 1], ["that another window'
   localStorage.setItem("lina-app:drafts-account", "account-a");
   const store = new Store(new HttpSource("web"));
   restoreDrafts(store, { format: 1, account: "account-a", goals: [], chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }] });
-  const save = reloadKeepingDrafts(store, "token-a");
+  const save = reloadKeepingDrafts(store, "token-a", new SettingsEdits(store, { note() {} }, () => {}));
   if (leaves) { forgetToken(); void clearKeptDrafts(); }
   // Holds the page after this save, so that the test does not reload.
   store.writing = 1;
@@ -233,7 +255,7 @@ test("a save that begins between the two steps of another sign-in is not the nex
   source.signInAs("token-a");
   restoreDrafts(store, { format: 1, account: "account-a", goals: [], chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }] });
   void clearKeptDrafts();                      // window 2: the name goes
-  void reloadKeepingDrafts(store, "token-a");  // window 1: a save begins
+  void reloadKeepingDrafts(store, "token-a", new SettingsEdits(store, { note() {} }, () => {}));  // window 1: a save begins
   writeToken("token-b");                       // window 2: the token is stored
   for (let go = opens.shift(); go; go = opens.shift()) { go(); await act(settle); }
   expect([...rows.values()].join()).not.toContain(CHAT);
@@ -299,7 +321,7 @@ test("a save that ends between the two steps of another sign-in is not the next 
   forgetToken();
   void clearKeptDrafts();
   clock.mockReturnValue(now + 1);
-  void reloadKeepingDrafts(store, "token-a");
+  void reloadKeepingDrafts(store, "token-a", new SettingsEdits(store, { note() {} }, () => {}));
   opens.splice(1, 1)[0]!();
   await Promise.resolve(); await Promise.resolve();
   writeToken("token-b");

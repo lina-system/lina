@@ -118,7 +118,7 @@ export function CardResults({ item }: { item: GoalItem | TaskItem | TodoItem }) 
     if (groups.length === 1) return <RunRows key={run.run} run={run} />;
     const repeated = groups.some((other) => other.run !== run && other.label === label &&
       other.run.artifacts.some((path) => run.artifacts.includes(path)));
-    const heading = repeated ? `${label}${SEP}${W.runs} ${run.attempt}` : label;
+    const heading = repeated ? `${label}${SEP}${FILE_WORDS.run(run.attempt)}` : label;
     return <div key={run.run} class="result-group" role="group" aria-labelledby={`results-${run.run}`}>
       <h3 class="box-head wrap-line" id={`results-${run.run}`}>{heading}</h3>
       <RunRows run={run} />

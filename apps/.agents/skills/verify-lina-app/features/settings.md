@@ -1,6 +1,6 @@
 # Settings and notifications
 
-The `나` tab and the owner's profile menu both offer the notices, the light, dark or system scheme and `설정`, and the notification switch. Settings lists eight pages in three groups. Each row shows its page's current value.
+The `나` tab and the owner's profile menu both offer the notices, the light, dark or system scheme and `설정`, and the notification switch. Settings lists nine pages in three groups. Each row shows its page's current value. `언어` is its own feature ([language](./language.md)).
 
 ## Platforms
 

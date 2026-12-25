@@ -1,5 +1,8 @@
-export const SETTINGS_WORD = {
+import { LANGUAGE, say } from "./language";
+
+export const SETTINGS_WORD = say("SETTINGS_WORD", {
   search: "설정 검색",
+  clear: "삭제",
   results: "검색 결과",
   menu: "설정 메뉴",
   deviceList: "기기 목록",
@@ -35,7 +38,7 @@ export const SETTINGS_WORD = {
   running: "실행 중인 작업",
   limit: "동시 작업 한도",
   offlineNodes: "연결 끊긴 노드",
-  unit: { work: "개", node: "대", token: "토큰" },
+  unit: { work: (_count: number) => "개", node: (_count: number) => "대", token: (_count: number) => "토큰" },
   services: "연결된 서비스",
   lastSeen: (time: string) => `마지막 확인 ${time}`,
   noNewWork: "새 작업을 받지 못함",
@@ -60,32 +63,43 @@ export const SETTINGS_WORD = {
   goals: (count: number) => `진행 중인 목표 ${count}개`,
   confirming: "확인 중",
   changed: "바뀜",
+  onlyChanged: (name: string, field?: string) => [name, field, "바뀜"].filter(Boolean).join(" "),
   modelCheck: "모델 확인 주소",
   intakeModel: "요청 분류 모델",
   health: "노드 상태",
   signIn: (tool: string) => `${tool} 로그인`,
   copyDetail: "세부 정보 복사",
   notChanged: "설정을 바꾸지 못함",
+  // Only old history lines still name these.
+  quiet: { title: "방해 금지", start: "시작", end: "종료" },
+  modelUses: { subagent: "하위 에이전트", judge: "답장 확인", agentDefault: "담당 기본값", parent: "상위 작업 따름" },
   example: { specialty: "예: 릴리스 담당", node: "예: 등대", device: "예: 거실 태블릿", server: "예: 사내 문서함", label: "예: 급함" },
-} as const;
+});
 
-export const SETTINGS_ALIAS = {
-  alerts: "알람 푸시 소식 notification",
-  push: "알람 푸시 켜기 끄기 notification",
-  agents: "담당 비서 agent",
-  agent: "담당 비서 이름 역할 얼굴 색 시간대 agent",
+// Other names a setting is found by. The Korean ones find it in every language, so they hold its Korean title too.
+const KOREAN_ALIAS = {
+  alerts: "알림 알람 푸시 소식 notification",
+  push: "알림 받기 알람 푸시 켜기 끄기 notification",
+  agents: "에이전트 담당 비서 agent",
+  agent: "에이전트 담당 비서 이름 역할 얼굴 색 시간대 agent",
+  language: "언어 영어 한국어 말 language english korean",
   accounts: "구독 계정 한도 남은 양 쿼터 subscription quota",
-  usage: "토큰 비용 token usage",
-  connections: "커넥터 mcp 서비스 계정 로그인 connector",
-  connection: "커넥터 mcp 서비스 계정 connector",
-  devices: "컴퓨터 머신 기계 device",
-  device: "컴퓨터 머신 기계 로그인 도구 device",
-  nodes: "컴퓨터 머신 참여 등록 node",
-  history: "이력 되돌리기 바뀐 설정 undo",
-  advanced: "규칙 권한 실행 도구 라우팅",
-  rules: "라벨 라우팅 자동 배정",
-  access: "읽기만 쓰기 허용 permission",
-  version: "앱 코어 업데이트 version",
-  schedule: "매일 매주 매월 반복 예약 일정 자동 스케줄 정기 schedule",
-  scenarios: "이용 예시 사례 예제 scenario example",
-} as const;
+  runner: "기본 실행 도구",
+  runners: "실행 도구",
+  usage: "사용량 토큰 비용 token usage",
+  connections: "연결 커넥터 mcp 서비스 계정 로그인 connector",
+  connection: "연결 커넥터 mcp 서비스 계정 connector",
+  devices: "기기 컴퓨터 머신 기계 device",
+  device: "기기 컴퓨터 머신 기계 로그인 도구 device",
+  nodes: "노드 컴퓨터 머신 참여 등록 node",
+  history: "기록 이력 되돌리기 바뀐 설정 undo",
+  advanced: "고급 규칙 권한 실행 도구 라우팅",
+  rules: "배정 규칙 라벨 라우팅 자동 배정",
+  access: "접근 권한 읽기만 쓰기 허용 permission",
+  version: "버전 앱 코어 업데이트 version",
+  schedule: "매일 매주 매월 반복 작업 예약 일정 자동 스케줄 정기 schedule",
+  scenarios: "시나리오 이용 예시 사례 예제 scenario example",
+};
+const alias = say("SETTINGS_ALIAS", KOREAN_ALIAS);
+const inBoth = (key: keyof typeof KOREAN_ALIAS) => (LANGUAGE === "ko" ? KOREAN_ALIAS[key] : `${alias[key]} ${KOREAN_ALIAS[key]}`);
+export const SETTINGS_ALIAS = Object.fromEntries(Object.keys(KOREAN_ALIAS).map((key) => [key, inBoth(key as keyof typeof KOREAN_ALIAS)])) as typeof alias;

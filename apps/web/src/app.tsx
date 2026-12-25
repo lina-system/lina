@@ -7,7 +7,7 @@ import { nextSeen, readSeen, writeSeen } from "./data/seen";
 import { nowSeconds } from "../../client/src/data/source";
 import { useClock, useStore, type Store, type Want } from "../../client/src/data/store";
 import { forgetToken, readToken } from "../../client/src/data/token";
-import { clearKeptDrafts } from "./kept-drafts";
+import { clearKeptDrafts, reloadKeepingDrafts } from "./kept-drafts";
 import { WORK_ONLY } from "./mode";
 import { PairEntry } from "./pair-entry";
 import { usePairCode } from "./pair-link";
@@ -505,7 +505,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
   const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); forgetPins(); forgetToolPins(); forgetPaths(); setKept(null); void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error)); } : null;
   const page = pageOf(nav.hash);
-  const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
+  const context: AppContext = { model, store, now, wide, selected, label, forgetDevice, reload: () => reloadKeepingDrafts(store, store.source instanceof HttpSource ? kept : readToken(), settingsEdits),
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
   // Another window may sign in at any time, and nothing redraws this one then. A refusal of its former token says nothing about that.
   const connected = () => (store.source instanceof HttpSource && (!store.denied || store.source.replaced) ? readToken() : null);

@@ -289,19 +289,16 @@ function changeWords(change: Line, settings: Settings): string[] {
 
 export interface ChangedValue { readonly label: string; readonly from: string; readonly to: string; }
 
-// Only old history lines still name these, so their words stay here.
-const QUIET = { title: "방해 금지", start: "시작", end: "종료" };
 const COMMANDS = ["argv", "follow_up_argv", "model_args"];
 // The fields of a device that hold no model and no command. The core takes others, too.
 const DEVICE_FIELDS = ["host", "role", "kind", "deny", "volumes", "root", "scan_s", "last", "auto", "lina"];
 const KNOWN = [...DEVICE_FIELDS, "off", "cap", "named_cap", "no_repo", "fast", "model_check", ...COMMANDS, "on", "access", "type", "model", "fallback_model", "provider", "id", "thinking"];
-const MODEL_USES = { subagent: "하위 에이전트", judge: "답장 확인", agentDefault: "담당 기본값", parent: "상위 작업 따름" };
 
 function changeValue(change: Line, settings: Settings): ChangedValue {
   const { place } = change, parts = change.path.split("."), field = parts.at(-1) ?? change.path;
   const both = (label: string, word: (value: unknown) => string): ChangedValue => ({ label, from: word(change.from), to: word(change.to) });
   // For a value that names a model, its address or a command: only that it changed.
-  const changed = (what: string): ChangedValue => ({ label: `${what} ${S.changed}`, from: "", to: "" });
+  const changed = (name: string, field?: string): ChangedValue => ({ label: S.onlyChanged(name, field), from: "", to: "" });
   const effort = (none: string) => (v: unknown) => (typeof v === "string" ? effortWord(v) : none);
   const flag = (onWhenAbsent: boolean, reversed = false) => (v: unknown) => ((typeof v === "boolean" ? v !== reversed : onWhenAbsent) ? W.switchOn : W.switchOff);
   const plainWord = (none: string) => (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : none);
@@ -311,7 +308,7 @@ function changeValue(change: Line, settings: Settings): ChangedValue {
   const level = (v: string | null) => (v === null ? W.defaultValue : isEffort(v) ? W.effortWord[v] : null);
   const levels = (what: string, from: string | null, to: string | null): ChangedValue | null => { const [was, is] = [level(from), level(to)]; return was && is ? { label: `${what} ${W.effort}`, from: was, to: is } : null; };
   if (parts[0] === "worker" && parts[1] === "models") {
-    if (parts[2] === "defaults" && parts[3]) return changed(`${W.modeDefault(parts.slice(3).join("."))} ${W.model}`);
+    if (parts[2] === "defaults" && parts[3]) return changed(W.modeDefault(parts.slice(3).join(".")), W.model);
     if (!place) return changed(parts[2] === "fallback" ? W.fallbackModel : W.model);
     const name = W.alias(place.name), [was, is] = [change.from, change.to].map((v) => canonical(typeof v === "string" ? v : undefined));
     return (place.field === "thinking" && !place.hidden && levels(name, was, is)) || changed(name);
@@ -322,10 +319,10 @@ function changeValue(change: Line, settings: Settings): ChangedValue {
     const access = (v: unknown) => (typeof v === "string" && Object.hasOwn(W.accessWord, v) ? W.accessWord[v] : W.defaultValue);
     if (field === "on") return both(name, flag(true));
     const [was, is] = [change.from, change.to].map((v) => parseModel(typeof v === "string" ? v : null, settings));
-    if (field === "model") return (was && is && was.provider === is.provider && was.id === is.id && levels(name, was.effort, is.effort)) || changed(`${name} ${W.model}`);
-    if (field === "fallback_model") return changed(`${name} ${W.fallbackModel}`);
+    if (field === "model") return (was && is && was.provider === is.provider && was.id === is.id && levels(name, was.effort, is.effort)) || changed(name, W.model);
+    if (field === "fallback_model") return changed(name, W.fallbackModel);
     if (field === "access") return both(`${name} ${W.access}`, access);
-    if (COMMANDS.includes(field)) return changed(`${name} ${W.command}`);
+    if (COMMANDS.includes(field)) return changed(name, W.command);
     // The core takes fields of a runner that the contract does not list, and any of them may hold a command.
     return changed(`${name} ${field}`);
   }
@@ -337,19 +334,19 @@ function changeValue(change: Line, settings: Settings): ChangedValue {
     // A switch or a number names no model and no command, so it is said even where only the path tells the device.
     if ((field === "cap" || field === "named_cap") && (!hidden || [change.from, change.to].every((v) => v == null || typeof v === "number"))) return both(`${name} ${W.concurrency}`, plainWord(String(CAP_MIN)));
     if (hidden) return changed(`${name} ${field}`);
-    if (field === "model_check") return changed(`${name} ${S.modelCheck}`);
+    if (field === "model_check") return changed(name, S.modelCheck);
     if (!DEVICE_FIELDS.includes(field)) return changed(`${name} ${field}`);
   }
   if (parts[0] === "model_uses") {
-    const [name, none] = parts[1] === "goal" ? [W.goal, MODEL_USES.agentDefault]
-      : parts[1] === "judge" ? [MODEL_USES.judge, W.defaultValue]
-      : [[MODEL_USES.subagent, parts[2]].filter(Boolean).join(" "), MODEL_USES.parent];
-    return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : changed(`${name} ${W.model}`);
+    const [name, none] = parts[1] === "goal" ? [W.goal, S.modelUses.agentDefault]
+      : parts[1] === "judge" ? [S.modelUses.judge, W.defaultValue]
+      : [[S.modelUses.subagent, parts[2]].filter(Boolean).join(" "), S.modelUses.parent];
+    return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : changed(name, W.model);
   }
   if (change.path === "intake.model") return changed(S.intakeModel);
   if (change.path === "notifications.enabled") return both(W.notifyAll, flag(true));
   if (parts[0] === "dnd") {
-    const { title, start, end } = QUIET;
+    const { title, start, end } = S.quiet;
     if (field === "daily_start" || field === "daily_end") return both(`${title} ${field === "daily_start" ? start : end}`, plainWord(W.empty));
     if (field === "zone") return both(`${title} ${W.timezone}`, plainWord(W.empty));
     return field === "enabled" ? both(title, flag(false)) : both(`${title} ${end}`, moment);

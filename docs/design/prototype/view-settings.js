@@ -32,6 +32,7 @@ Object.assign(paths, {
   servers: 'M3 4h18v7H3zM3 13h18v7H3zM7 7.5h.01M7 16.5h.01',
   history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2',
   undo: 'M9 6 4 11l5 5M4 11h10.5a4.5 4.5 0 0 1 0 9H11',
+  language: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M3 12h18M12 3q-8 9 0 18M12 3q8 9 0 18',
   command: 'M8.5 7.5 4 12l4.5 4.5M15.5 7.5 20 12l-4.5 4.5',
   missing: 'M6.5 3.5H14l4 4v13H6.5zM14 3.5v4h4',
 })
@@ -116,6 +117,12 @@ const settingPages = {
         '',
         names.map((name, i) => setLink('talk/' + i, name, '생각 깊이 ' + depths[i % 3], portrait(i))),
       ),
+  ],
+  language: [
+    '언어',
+    () => '한국어',
+    () =>
+      `<section class="set-group"><h3>언어</h3></section><div class="set-choices" role="radiogroup" aria-label="언어">${setChoice('한국어', '', true)}${setChoice('English', '', false)}</div>`,
   ],
   'default-runner': [
     '기본 실행 도구',
@@ -215,7 +222,7 @@ const settingPages = {
   ],
 }
 const settingGroups = [
-  ['사용 환경', ['alerts', 'agents']],
+  ['사용 환경', ['alerts', 'agents', 'language']],
   ['사용량과 연결', ['accounts', 'usage', 'connections']],
   ['기기와 관리', ['devices', 'nodes', 'history', 'advanced']],
 ]
@@ -226,7 +233,7 @@ const settingRoute = (key) => (key === 'nodes' ? key : 'settings/' + key)
 // Title, where it stands, whom it reaches, other names for it, and its route.
 const settingPlaces = () => [
   ...settingGroups.flatMap(([group, keys]) =>
-    keys.map((key) => [settingTitle(key), group, '모든 에이전트', settingWords[key] || '', settingRoute(key)]),
+    keys.map((key) => [settingTitle(key), group, key === 'language' ? '이 기기' : '모든 에이전트', settingWords[key] || '', settingRoute(key)]),
   ),
   ['배정 규칙', '고급', '모든 에이전트', '작업 라벨', 'settings/advanced'],
   ...names.map((name, i) => [name, '에이전트', name + '만', '에이전트 담당', 'talk/' + i]),
@@ -235,6 +242,7 @@ const settingPlaces = () => [
 const settingWords = {
   alerts: '소식 푸시',
   agents: '담당 비서',
+  language: '영어 한국어 english language',
   accounts: '구독 계정 한도 남은 양',
   usage: '토큰 비용',
   connections: '커넥터 mcp 계정 로그인',
@@ -348,7 +356,7 @@ function settingsView(id) {
   if (Object.hasOwn(pairPages, id ?? '')) return pairView(id)
   if (id)
     return setPage(settingPages[id][0], settingPages[id][2](), {
-      narrow: ['alerts', 'agents', 'accounts'].includes(id),
+      narrow: ['alerts', 'agents', 'language', 'accounts'].includes(id),
       nested: id === 'default-runner' ? 'advanced' : undefined,
       end: id === 'usage' ? usagePeriods() : id === 'devices' ? pairButton() : undefined,
     })

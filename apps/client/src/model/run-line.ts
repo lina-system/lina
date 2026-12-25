@@ -1,8 +1,11 @@
 import type { Run } from "../api/client";
+import { say } from "../language";
 import { runWord, SEP } from "../words";
 import words from "./run-lines.json" with { type: "json" };
 
-const translations = new Map(Object.entries(words));
+/** What a run line the core writes in English reads as here. */
+export const RUN_LINES = say("RUN_LINES", words);
+const translations = new Map(Object.entries(RUN_LINES));
 
 function fixedLine(text: string) {
   const template = text.replace(/\d+/g, "{}");
