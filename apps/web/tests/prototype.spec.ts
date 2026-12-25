@@ -114,6 +114,8 @@ test("each ordinary chat and goal reopens at its own reading place with its own 
   // The goal header leads to the ordinary chat.
   for (const goal of [child, parent]) {
     await fromList(goal);
+    // A wide window keeps that way in the header's menu.
+    if (!phone) await page.locator(".gt-menu > summary").click();
     await button(page, "리나 일반 대화").click();
     await settled(chat.hash);
     await same(chat);
