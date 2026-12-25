@@ -835,6 +835,11 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
         (&seen["result"], &seen["evidence"]),
         (&json!("unknown"), &json!("the check ended with a failure"))
     );
+    let seen = one(json!({"cause": "exit", "exit_code": null, "result": OK, "head": null})).await;
+    assert_eq!(
+        (&seen["result"], &seen["evidence"]),
+        (&json!("unknown"), &json!("the check has no exit code"))
+    );
     let seen =
         one(json!({"cause": "timeout", "exit_code": null, "result": OK, "head": null})).await;
     assert_eq!(seen["result"], "unknown", "{seen}");

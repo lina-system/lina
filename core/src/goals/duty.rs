@@ -807,6 +807,7 @@ async fn shell_answer(tx: &Transaction<'_>, goal: Uuid) -> Result<Option<Answer>
             Answer::unknown(script::OUTPUT_OVER)
         }
         (Some(0), result) => Answer::read(result.unwrap_or_default().as_bytes()),
+        (None, _) => Answer::unknown("the check has no exit code"),
         _ => Answer::unknown(script::EXIT_FAILED),
     }))
 }
