@@ -306,6 +306,7 @@ mod tests {
             "a link at the journal",
             "a folder at the journal",
             "a pipe at the journal",
+            "a socket at the journal",
             "a second name of the journal",
             "a run without rights",
         ];
@@ -329,6 +330,12 @@ mod tests {
                 "a pipe at the journal" => {
                     let made = Command::new("mkfifo").arg(&at).status().unwrap();
                     assert!(made.success());
+                }
+                "a socket at the journal" => {
+                    // The path of a socket has to be short when it is made.
+                    let short = std::env::temp_dir().join(&run[..13]);
+                    std::os::unix::net::UnixListener::bind(&short).unwrap();
+                    fs::rename(short, &at).unwrap();
                 }
                 "a second name of the journal" => {
                     // Not `other`: the links have to be refused for being links.
