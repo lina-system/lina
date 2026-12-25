@@ -1,0 +1,146 @@
+{
+  "by": "Odile Brandt",
+  "instruction": "When I finish the stairs the card has to show what I really watered. Drips keep unticking things, and then somebody waters them twice. If I tick the wrong one I want to be able to take it back. And flash the whole card when the round is finished.",
+  "choices": [
+    {
+      "id": "right-card",
+      "kind": "outcome",
+      "says": "At the end of a round the card shows exactly the plants that were watered.",
+      "from": "start",
+      "to": "round-end",
+      "effect": [
+        {
+          "path": "ticked",
+          "becomes": {
+            "value": {
+              "ivy": true,
+              "fern": true,
+              "cactus": false,
+              "basil": true,
+              "aloe": false,
+              "mint": true,
+              "palm": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "finish-signal",
+      "kind": "change",
+      "says": "The whole card flashes when the round is finished.",
+      "measure": {
+        "path": "flashing",
+        "as": "time",
+        "from": "last",
+        "to": "round-end"
+      },
+      "relation": "above",
+      "to": {
+        "value": 0
+      }
+    },
+    {
+      "id": "look",
+      "kind": "open",
+      "says": "Colours and lettering are up to the maker."
+    }
+  ],
+  "assumptions": [
+    {
+      "about": "right-card",
+      "says": "One recorded round stands for the weekly round."
+    }
+  ],
+  "people": [
+    {
+      "name": "Odile Brandt",
+      "role": "person"
+    },
+    {
+      "name": "worker-1",
+      "role": "agent"
+    },
+    {
+      "name": "worker-2",
+      "role": "agent"
+    }
+  ],
+  "direction": {
+    "by": "Odile Brandt",
+    "says": "A card I can trust without thinking about it, even with wet hands."
+  },
+  "outcome": "After a weekly round, no plant is shown wrongly.",
+  "sources": [
+    {
+      "id": "brief",
+      "what": "What the card is for",
+      "path": "brief.md"
+    },
+    {
+      "id": "visit",
+      "what": "Notes from watching one round",
+      "path": "sources/visit-notes.md"
+    },
+    {
+      "id": "recording",
+      "what": "The touches of that round",
+      "path": "sources/wet-round.json"
+    }
+  ],
+  "recording": "sources/wet-round.json",
+  "baseline": {
+    "id": "as-used",
+    "path": "versions/as-used"
+  },
+  "decision": {
+    "by": "Odile Brandt",
+    "says": "Start from the card that hangs there now."
+  },
+  "task": {
+    "choice": "right-card"
+  },
+  "proxies": [
+    {
+      "id": "finished",
+      "says": "Time the card says finished (ms)",
+      "better": "higher",
+      "measure": {
+        "path": "finished",
+        "as": "time",
+        "from": "start",
+        "to": "round-end"
+      }
+    },
+    {
+      "id": "waiting",
+      "says": "Time touches wait for a reaction (ms)",
+      "better": "lower",
+      "measure": {
+        "path": "waiting",
+        "as": "time",
+        "from": "start",
+        "to": "round-end"
+      }
+    }
+  ],
+  "stop": {
+    "says": "Stop when no row is wrong and every condition is met. Two tries in a row on one premise without fewer wrong rows is a plateau. Nine attempts at most.",
+    "plateau": 2,
+    "attempts": 9
+  },
+  "premises": [
+    {
+      "id": "drips-come-soon",
+      "by": "worker-1",
+      "role": "agent",
+      "says": "Drips come sooner after a finger than a deliberate second touch does."
+    },
+    {
+      "id": "fewer-touches",
+      "by": "worker-1",
+      "role": "agent",
+      "says": "With fewer touches needed, fewer can go wrong."
+    }
+  ]
+}

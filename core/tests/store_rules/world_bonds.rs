@@ -235,14 +235,16 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
 
     let alpha_client = agent(&db, "alpha").await;
 
-    // All 6 record facts refused if submitted as deriver_reading (both Rust and SQL gates).
+    // All 8 record facts refused if submitted as deriver_reading (both Rust and SQL gates).
     for kind in [
         EventKind::AdvicePassedOver,
         EventKind::PromisePutOff,
         EventKind::NoAnswer,
         EventKind::FirstMessageUnanswered,
         EventKind::LongAbsence,
+        EventKind::AbsenceAfterFirstMessage,
         EventKind::WorkDoneTogether,
+        EventKind::MisreadingCleared,
     ] {
         let err = store
             .scoped(&alpha_id, async |tx| {
@@ -974,6 +976,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             mood: None,
             held_lines: Vec::new(),
             inner_text: None,
+            inner_uses: Vec::new(),
             sources: Vec::new(),
             bond: Some(BondSlot {
                 state: alpha_state,

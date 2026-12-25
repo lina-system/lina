@@ -1,0 +1,46 @@
+{
+  "input": {
+    "said": [
+      {
+        "id": "W1",
+        "kind": "request",
+        "text": "I sit at the clinic desk all day and I keep wondering what a calmer waiting room could even look like. Don't build anything yet, just show me a few directions that are really different. Whatever they are, the number screen stays, some people can't hear us call."
+      }
+    ],
+    "references": [{ "id": "F1", "what": "A library reading room with low lamps" }],
+    "attempt": { "what": "Quiet music.", "failed": "People missed their number being called." },
+    "material": [{ "id": "M1", "what": "Visitor numbers by hour", "available": false }]
+  },
+  "brief": {
+    "title": "Directions for a calmer waiting room",
+    "said": [
+      {
+        "id": "W1",
+        "kind": "request",
+        "text": "I sit at the clinic desk all day and I keep wondering what a calmer waiting room could even look like. Don't build anything yet, just show me a few directions that are really different. Whatever they are, the number screen stays, some people can't hear us call."
+      }
+    ],
+    "attempt": { "what": "Quiet music.", "failed": "People missed their number being called." },
+    "action": { "what": "Wait for a turn at the clinic", "who": "Visitors, and the person at the desk", "when": "All day" },
+    "success": "The person at the desk sees a direction they had not thought of and can say why it suits the room.",
+    "wants": "inspiration",
+    "opens": "none",
+    "required": [
+      { "id": "R1", "text": "A few directions that differ from each other in kind.", "from": { "id": "W1", "quote": "a few directions that are really different" } }
+    ],
+    "exceptions": [
+      { "id": "E1", "text": "Every direction keeps the number screen.", "from": { "id": "W1", "quote": "the number screen stays" } }
+    ],
+    "references": [{ "id": "F1", "what": "A library reading room with low lamps", "use": "One example of calm. It is not the direction to take." }],
+    "techniques": [],
+    "open": [{ "id": "O1", "text": "Which direction to follow, if any.", "settle": "The person at the desk decides after seeing them." }],
+    "unknown": [{ "id": "M1", "what": "Visitor numbers by hour", "why": "They were not available, so how full the room gets is not known." }],
+    "checked": [
+      { "kind": "example", "what": "The library reading room", "found": "Its calm comes from light and spacing, not from silence." },
+      { "kind": "failure", "what": "Calm made only by lowering sound", "found": "It hides calls from people who need them." },
+      { "kind": "earlier", "what": "The quiet music", "found": "People missed their number." }
+    ],
+    "terms": [],
+    "questions": []
+  }
+}
