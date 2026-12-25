@@ -443,6 +443,7 @@ impl Reader {
 		self.browsed = false;
 		self.probed = false;
 		self.compressed = false;
+		self.frame = None;
 		self.remote = 0;
 		self.notes.clear();
 		self.pending = Pending::Idle;
@@ -2281,6 +2282,30 @@ mod tests {
 		);
 		assert_eq!(run.page().url, "https://x.test/post");
 		assert!(run.page().content.contains("Revenue grew"));
+	}
+
+	#[test]
+	fn a_frame_kept_by_an_abandoned_read_never_answers_the_next_one() {
+		let shell =
+			SHELL.replace("<div", r#"<iframe src="/post"></iframe><iframe src="/menu"></iframe><div"#);
+		let mut reader = Reader::new(Options::default());
+		let mut step = reader.open("https://x.test/ada/7");
+		// Left while the second frame is still being fetched.
+		while let Step::Fetch(request) = step {
+			if request.url == "https://x.test/menu" {
+				break;
+			}
+			let mut answer = match request.purpose {
+				Purpose::Page => html(&shell),
+				Purpose::Frame => html(ARTICLE),
+				_ => not_found(),
+			};
+			answer.url.clone_from(&request.url);
+			step = reader.resolve(answer);
+		}
+		assert!(reader.frame.is_some());
+		reader.open("https://x.test/other");
+		assert!(reader.frame.is_none());
 	}
 
 	#[test]

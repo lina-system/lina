@@ -402,7 +402,7 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 					.is_some_and(|rest| rest.starts_with('/') || rest.starts_with('.')));
 		// A profile's feed often lives outside its path (`/@ada`, `/rss/ada`).
 		let names_person =
-			target.host() == page_url.host() && person.is_some_and(|person| title.contains(person));
+			target.host() == page_url.host() && person.is_some_and(|person| names(title, person));
 		if !page_specific && !names_person {
 			continue;
 		}
@@ -442,6 +442,15 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 			facts.document_links.push(target);
 		}
 	}
+}
+
+/// Whether `title` holds `name` as whole words: `Ada rss` names Ada,
+/// `Adaptations` does not.
+fn names(title: &str, name: &str) -> bool {
+	title.match_indices(name).any(|(at, found)| {
+		!title[..at].ends_with(char::is_alphanumeric)
+			&& !title[at + found.len()..].starts_with(char::is_alphanumeric)
+	})
 }
 
 /// Site-wide, wiki-change and comment feeds never stand in for one page.
@@ -553,6 +562,7 @@ mod tests {
 			format!(
 				r#"<meta property="og:type" content="{kind}"><meta name="author" content="Ada">
 				<link rel="alternate" type="application/rss+xml" title="All posts" href="/rss/all">
+				<link rel="alternate" type="application/rss+xml" title="Adaptations" href="/rss/adaptations">
 				<link rel="alternate" type="application/rss+xml" title="Ada rss" href="/rss/ada">
 				<link rel="alternate" type="application/rss+xml" title="Ada rss" href="https://other.test/rss/ada">"#
 			)
