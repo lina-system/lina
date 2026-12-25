@@ -74,14 +74,26 @@ export function gather() {
     const left = Math.max(box.left, 0), right = Math.min(box.right, innerWidth);
     return left + (right - left) * share;
   };
-  const opaque = (el) => hex(getComputedStyle(el).backgroundColor)?.length === 7;
-  const picture = (el) => el.matches(images) || getComputedStyle(el).backgroundImage !== 'none';
+  const solid = new Map();
+  // Whether nothing shows through an element for its own opacity or that of anything around it.
+  const full = (el) => {
+    if (!solid.has(el)) solid.set(el, getComputedStyle(el).opacity === '1' && (!(el.parentElement ?? el.getRootNode().host) || full(el.parentElement ?? el.getRootNode().host)));
+    return solid.get(el);
+  };
+  // The boxes a style adds with ::before and ::after. No point of the page leads to them, so only their size is known.
+  const added = (el) => ['::before', '::after'].map((name) => ({ name, style: getComputedStyle(el, name) })).filter(({ style }) => !['none', 'normal'].includes(style.content) && style.display !== 'none' && style.visibility === 'visible' && style.opacity > 0)
+    .map((box) => ({ ...box, width: parseFloat(box.style.width) || 0, height: parseFloat(box.style.height) || 0 }));
+  // The style of an added box laid over all of an element, which hides the element's own background.
+  const over = (el) => added(el).findLast(({ style, width, height }) => ['absolute', 'fixed'].includes(style.position) && !(style.zIndex < 0) && style.opacity === '1' && width >= el.clientWidth && height >= el.clientHeight && (hex(style.backgroundColor)?.length === 7 || style.backgroundImage !== 'none'))?.style;
+  const shown = (el) => over(el) ?? getComputedStyle(el);
+  const opaque = (el) => hex(shown(el).backgroundColor)?.length === 7 && full(el);
+  const picture = (el) => el.matches(images) || shown(el).backgroundImage !== 'none';
   // What the first painted element shows: its colour, or null for an image, a gradient or a see-through colour.
   const painted = (stack) => {
     for (const el of stack) {
-      const style = getComputedStyle(el), color = hex(style.backgroundColor);
-      if (el.matches(images) || style.backgroundImage !== 'none') return { el, color: null };
-      if (color) return { el, color: color.length === 7 ? color : null };
+      const color = hex(shown(el).backgroundColor);
+      if (picture(el)) return { el, color: null };
+      if (color) return { el, color: opaque(el) ? color : null };
     }
     return { el: null, color: hex('Canvas') };
   };
@@ -111,8 +123,8 @@ export function gather() {
   const drawn = [];
   for (const el of elements) {
     const box = el.getBoundingClientRect();
-    const shown = el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-    if (shown && box.width >= 1 && box.height >= 1 && box.right > 0 && box.left < innerWidth) drawn.push([el, box]);
+    const visible = el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    if (visible && box.width >= 1 && box.height >= 1 && box.right > 0 && box.left < innerWidth) drawn.push([el, box]);
   }
   // What a control draws by itself while it has no value.
   const blank = { submit: 'Submit', reset: 'Reset', file: 'No file chosen', date: 'mm/dd/yyyy', time: '--:-- --', month: '--------- ----', week: 'Week --, ----', 'datetime-local': 'mm/dd/yyyy, --:-- --' };
@@ -154,12 +166,15 @@ export function gather() {
       out.push({ kind: 'pair', value: color, amount: n, at: example, on: painted(stack.slice(stack.indexOf(el))).color, large: size >= 24 || (size >= 18.66 && type.fontWeight >= 700) });
     }
     // A picture or gradient on the same element hides its colour.
-    const surface = style.backgroundImage === 'none' ? hex(style.backgroundColor) : null;
-    if (surface) add('surface', surface, Math.round(area * uncovered(el, box)));
+    const cover = over(el), surface = cover || style.backgroundImage !== 'none' ? null : hex(style.backgroundColor);
+    const boxes = added(el).map((box) => ({ colour: box.style.backgroundImage === 'none' ? hex(box.style.backgroundColor) : null, size: box.width * box.height })).filter((box) => box.colour && box.size > 0);
+    const open = surface || boxes.length ? uncovered(el, box) : 0;
+    if (surface) add('surface', surface, Math.round(area * open));
+    for (const { colour, size } of boxes) add('surface', colour, Math.round(size * open));
     const sides = ['Top', 'Right', 'Bottom', 'Left'].filter((side) => parseFloat(style[`border${side}Width`]) > 0 && style[`border${side}Style`] !== 'none');
     const borders = new Set(sides.map((side) => hex(style[`border${side}Color`])).filter(Boolean));
     const shadow = style.boxShadow !== 'none';
-    const boxed = surface || style.backgroundImage !== 'none' || borders.size || shadow;
+    const boxed = surface || cover || style.backgroundImage !== 'none' || borders.size || shadow;
     const radii = new Set(boxed ? ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map((corner) => style[`border${corner}Radius`]).filter((radius) => parseFloat(radius) > 0) : []);
     const spaces = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'rowGap', 'columnGap'].map((name) => style[name]).filter((space) => parseFloat(space) > 0);
     if ((borders.size || radii.size || shadow || spaces.length) && edged(el, box)) {
