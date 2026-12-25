@@ -18,7 +18,8 @@ use lina_core::backup;
 use lina_core::channels::{self, IntakeError};
 use lina_core::forge::Git;
 use lina_core::forge::ci::Ci;
-use lina_core::forge::sync::{BadSync, OutsideSync, Scope, shows_a_password};
+use lina_core::forge::sign_in::{BadSignIn, FORGE, FORGE_SYNC};
+use lina_core::forge::sync::{BadSync, OutsideSync, Scope};
 use lina_core::grade::{self, GradeError};
 use lina_core::judge;
 use lina_core::kits::evidence::{Evidence, Ran};
@@ -246,6 +247,8 @@ enum Error {
     HalfSync(#[from] lina_core::forge::sync::HalfSync),
     #[error(transparent)]
     BadSync(#[from] BadSync),
+    #[error(transparent)]
+    BadSignIn(#[from] BadSignIn),
 }
 
 fn owner_config() -> Result<Config, Error> {
@@ -595,15 +598,9 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             ),
         }
     }
-    let mut forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
-    if let Some(sync) = forge_sync.take() {
-        forge_sync = Some(match env::var("LINA_FORGE_SYNC_SIGN_IN") {
-            Ok(sign_in) if !sign_in.is_empty() => sync.with_sign_in(&sign_in)?,
-            Err(env::VarError::NotUnicode(_)) => return Err(BadSync::SignIn.into()),
-            _ => sync,
-        });
-    }
-    let password_shown = sync_url.map_or(Ok(false), shows_a_password)?;
+    let forge = forge.map(|url| FORGE.address(url)).transpose()?;
+    let sync_url = sync_url.map(|url| FORGE_SYNC.address(url)).transpose()?;
+    let forge_sync = OutsideSync::new(sync_url.as_deref(), sync_repos, forge.is_some())?;
     let forge_sync = outside_sync(forge_sync, sync_refs, sync_ci)?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
@@ -632,10 +629,6 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         (
             forge_sync.is_some() && sync_refs.is_none(),
             "no --forge-sync-refs: every branch of the --forge-sync-repos is copied outside, the workers' own branches too, and no tag",
-        ),
-        (
-            password_shown,
-            "the password in --forge-sync is in the core's own arguments, which every local user can read: leave it out there and set LINA_FORGE_SYNC_SIGN_IN=<user>:<password>",
         ),
         (
             spool.is_none(),
@@ -715,7 +708,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let launch = backup::Launch {
         program: env::current_exe()?,
         home: home.clone(),
-        forge: forge.map(str::to_owned),
+        forge: forge.clone(),
         store_container,
         large_files: lf_url.map(|url| (url.to_owned(), region.to_owned())),
     };
@@ -726,7 +719,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         engine: PathBuf::from(engine),
         engine_limit,
         forge: forge.map(|u| {
-            Git::new(u, &home).with_checks(
+            Git::new(&u, &home).with_checks(
                 forge_sync
                     .as_ref()
                     .map(OutsideSync::checks)

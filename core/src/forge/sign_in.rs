@@ -1,10 +1,11 @@
-//! Keeps the sign-in of a Git address out of git's arguments, which every local user can read. git gets the address
-//! without it and asks for it through a credential helper, which reads it from git's environment.
+//! Keeps the sign-in of a Git address out of the arguments of git and of the core, which every local user can read. git
+//! gets the address without it and asks for it through a credential helper, which reads it from git's environment.
 
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt as _;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
-use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, percent_encode};
 use tokio::process::Command;
 
 /// The commands that take an address. It is always the first argument after `--`.
@@ -17,6 +18,83 @@ const HOST: &str = "LINA_GIT_HOST";
 /// a host refuses names with an underscore. It names no value itself, and `printf` is part of the shell, so the values
 /// are in no argument here either.
 const HELPER: &str = r#"credential.helper=!f() { test "$1" = get || return 0; while IFS='=' read -r k v; do case "$k" in protocol) p=$v;; host) h=$v;; esac; done; test "$p" = "$LINA_GIT_PROTOCOL" && test "$h" = "$LINA_GIT_HOST" && printf 'username=%s\npassword=%s\n' "$LINA_GIT_USER" "$LINA_GIT_PASSWORD"; }; f"#;
+
+/// A flag with the address of a Git host, and the variable that gives its sign-in.
+pub struct Flag {
+    name: &'static str,
+    pub variable: &'static str,
+}
+
+pub const FORGE: Flag = Flag {
+    name: "--forge",
+    variable: "LINA_FORGE_SIGN_IN",
+};
+pub const FORGE_SYNC: Flag = Flag {
+    name: "--forge-sync",
+    variable: "LINA_FORGE_SYNC_SIGN_IN",
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum BadSignIn {
+    #[error("{1} is <user>:<password>, for an http or https address in {0}")]
+    Variable(&'static str, &'static str),
+    #[error(
+        "the address in {0} holds an @ after its host: leave a password out of it and set {1}=<user>:<password>, and write an @ of the path as %40"
+    )]
+    Unencoded(&'static str, &'static str),
+    #[error(
+        "the address in {0} holds a user name without a password, which may be a token: leave it out and set {1}=<user>:<password>"
+    )]
+    NameAlone(&'static str, &'static str),
+}
+
+impl Flag {
+    /// The address of this flag with the sign-in of its variable, which takes the place of one in the address. A folder of
+    /// this machine takes none, so a check of a local copy may run with the variable set.
+    pub fn address(&self, given: &str) -> Result<String, BadSignIn> {
+        if unencoded(given) {
+            return Err(BadSignIn::Unencoded(self.name, self.variable));
+        }
+        if name_alone(given) {
+            return Err(BadSignIn::NameAlone(self.name, self.variable));
+        }
+        if let Some(p) = parts(given) {
+            let instead = if web(p.scheme) {
+                format!("set {}=<user>:<password>", self.variable)
+            } else {
+                "sign in with a key".to_owned()
+            };
+            eprintln!(
+                "lina-core: the password in {} is in the arguments of this command, which every local user can read: leave it out there and {instead}",
+                self.name
+            );
+        }
+        match env::var_os(self.variable) {
+            Some(sign_in) if !sign_in.is_empty() && !local(given) => {
+                with(given, &sign_in).ok_or(BadSignIn::Variable(self.name, self.variable))
+            }
+            _ => Ok(given.to_owned()),
+        }
+    }
+}
+
+/// Whether git reads `address` as a folder of this machine.
+fn local(address: &str) -> bool {
+    match address.split_once("://") {
+        Some((scheme, _)) => scheme == "file",
+        // `<host>:<path>` is ssh.
+        None => !address.split('/').next().is_some_and(|s| s.contains(':')),
+    }
+}
+
+/// Whether a web address holds a user name and no password.
+fn name_alone(address: &str) -> bool {
+    address
+        .split_once("://")
+        .filter(|(scheme, _)| web(scheme))
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .is_some_and(|host| host.contains('@') && parts(address).is_none())
+}
 
 /// An address in parts: `<scheme>://<user>:<password>@<rest>`, both still encoded.
 struct Parts<'a> {
@@ -44,26 +122,18 @@ fn web(scheme: &str) -> bool {
     matches!(scheme, "http" | "https" | "ftp" | "ftps")
 }
 
-/// Whether git's own arguments would show a password for `address`.
-pub(super) fn shown(address: &str) -> bool {
-    parts(address).is_some()
-}
-
-/// Whether `address` reads like one whose password holds a `/`, `?` or `#` as it is. It then ends the host there, so nobody
-/// can tell the password from the path.
-pub(super) fn unencoded(address: &str) -> bool {
-    let Some((_, rest)) = address.split_once("://").filter(|(s, _)| web(s)) else {
-        return false;
-    };
-    let host = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (host, after) = rest.split_at(host);
-    let port = host.rsplit(']').next().and_then(|h| h.split_once(':'));
-    let odd = |(_, port): (&str, &str)| !port.bytes().all(|b| b.is_ascii_digit());
-    !host.contains('@') && after.contains('@') && port.is_some_and(odd)
+/// Whether a password of `address` may hold a `/`, `?` or `#` as it is. It then ends the host there, and nobody can tell
+/// the password from the path, so every `@` after the host counts.
+fn unencoded(address: &str) -> bool {
+    address
+        .split_once("://")
+        .filter(|(scheme, _)| web(scheme))
+        .and_then(|(_, rest)| rest.split_once(['/', '?', '#']))
+        .is_some_and(|(_, after)| after.contains('@'))
 }
 
 /// `address` without its password. Over ssh the user name stays, because it is part of where to go.
-pub(super) fn bare(address: &str) -> String {
+pub(crate) fn bare(address: &str) -> String {
     match parts(address) {
         Some(p) if web(p.scheme) => format!("{}://{}", p.scheme, p.rest),
         Some(p) => format!("{}://{}@{}", p.scheme, p.user, p.rest),
@@ -73,24 +143,39 @@ pub(super) fn bare(address: &str) -> String {
 
 /// `address` with this sign-in, `<user>:<password>` as they are, in place of its own. `None` when `sign_in` has no
 /// password or `address` is not of a kind that takes one.
-pub(super) fn with(address: &str, sign_in: &str) -> Option<String> {
-    let (user, password) = sign_in.split_once(':')?;
+fn with(address: &str, sign_in: &OsStr) -> Option<String> {
+    let sign_in = sign_in.as_bytes();
+    let colon = sign_in.iter().position(|b| *b == b':')?;
     let (scheme, rest) = address.split_once("://").filter(|(s, _)| web(s))?;
     let host = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let rest = &rest[rest[..host].rfind('@').map_or(0, |at| at + 1)..];
-    let encoded = |text| utf8_percent_encode(text, NON_ALPHANUMERIC);
+    let encoded = |bytes| percent_encode(bytes, NON_ALPHANUMERIC);
     Some(format!(
         "{scheme}://{}:{}@{rest}",
-        encoded(user),
-        encoded(password)
+        encoded(&sign_in[..colon]),
+        encoded(&sign_in[colon + 1..])
     ))
 }
 
+fn decoded(text: &str) -> OsString {
+    OsString::from_vec(percent_decode_str(text).collect())
+}
+
+/// The sign-in of `address` as a variable of [`Flag`] holds it.
+pub(crate) fn of(address: &str) -> Option<OsString> {
+    let p = parts(address).filter(|p| web(p.scheme))?;
+    let mut sign_in = decoded(p.user);
+    sign_in.push(":");
+    sign_in.push(decoded(p.password));
+    Some(sign_in)
+}
+
 /// Gives `args` to `git`, with the address of a remote command as [`bare`] names it and its sign-in in the environment.
-pub(super) fn arguments(git: &mut Command, args: &[&str]) {
+pub fn arguments(git: &mut Command, args: &[&str]) {
     let remote = REMOTE.contains(&args[0]);
     let at = args.iter().position(|arg| *arg == "--").map(|at| at + 1);
-    let Some(at) = at.filter(|at| remote && args.get(*at).is_some_and(|a| shown(a))) else {
+    let Some(at) = at.filter(|at| remote && args.get(*at).is_some_and(|a| parts(a).is_some()))
+    else {
         git.args(args);
         return;
     };
@@ -99,9 +184,8 @@ pub(super) fn arguments(git: &mut Command, args: &[&str]) {
         // The empty value sets aside the machine's own helpers, which would otherwise be asked first and be told to keep
         // the sign-in.
         git.args(["-c", "credential.helper=", "-c", HELPER]);
-        let decoded = |text| OsString::from_vec(percent_decode_str(text).collect());
         git.env(PROTOCOL, p.scheme)
-            .env(HOST, decoded(host))
+            .env(HOST, host)
             .env(USER, decoded(p.user))
             .env(PASSWORD, decoded(p.password));
     }
@@ -153,42 +237,75 @@ mod tests {
     }
 
     #[test]
-    fn a_password_that_ends_the_host_is_told_from_a_port_and_a_path() {
-        for odd in ["pa/ss", "pa?ss", "pa#ss"] {
-            let address = format!("https://someone:{odd}@git.example.com/{{repo}}.git");
-            assert!(unencoded(&address), "{address}");
+    fn an_address_whose_password_could_be_taken_for_its_path_is_refused() {
+        for odd in [
+            "someone:pa/ss@git.example.com",
+            "someone:pa?ss@git.example.com",
+            "someone:pa#ss@git.example.com",
+            "someone:/pass@git.example.com",
+            "someone:12/ss@git.example.com",
+            "someone:p@x/ss@git.example.com",
+            "someone:p]x/ss@git.example.com",
+            "some/one:pass@git.example.com",
+            // A token can stand there without a password.
+            "token@git.example.com",
+            "someone%3Apass@git.example.com",
+        ] {
+            let address = format!("https://{odd}/{{repo}}.git");
+            let said = FORGE.address(&address).unwrap_err().to_string();
+            assert!(
+                said.contains(FORGE.variable) && !said.contains("git.example.com"),
+                "{said}"
+            );
         }
         for plain in [
-            "https://git.example.com:8443/a@b/{repo}.git",
-            "https://git.example.com/a:b@c/{repo}.git",
-            "http://[::1]:8080/a@b/{repo}.git",
-            "http://[::1]/a@b/{repo}.git",
-            "https://someone:pa%2Fss@git.example.com/a@b/{repo}.git",
+            "https://git.example.com:8443/a%40b/{repo}.git",
+            "http://[::1]:8080/{repo}.git",
+            "https://someone:pa%2Fss@git.example.com/{repo}.git",
             "git@github.com:example/{repo}.git",
+            "ssh://git@git.example.com/a@b/{repo}.git",
             "file:///srv/a:b/c@d/{repo}.git",
+            "/srv/c@d/{repo}.git",
         ] {
-            assert!(!unencoded(plain), "{plain}");
+            assert!(!unencoded(plain) && !name_alone(plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_folder_of_this_machine_is_told_from_a_host() {
+        for here in [
+            "file:///srv/{repo}.git",
+            "/srv/a:b/{repo}.git",
+            "repos/{repo}.git",
+        ] {
+            assert!(local(here), "{here}");
+        }
+        for there in [
+            "https://git.example.com/{repo}.git",
+            "ssh://git.example.com/{repo}.git",
+            "git@github.com:example/{repo}.git",
+        ] {
+            assert!(!local(there), "{there}");
         }
     }
 
     #[test]
     fn a_sign_in_given_apart_takes_the_place_of_the_one_in_the_address() {
         let there = "https://git.example.com/{repo}.git";
-        let whole = with(there, "some one:a:b@/%").unwrap();
+        let whole = with(there, OsStr::new("some one:a:b@/%")).unwrap();
         assert_eq!(bare(&whole), there);
-        let p = parts(&whole).unwrap();
-        let decoded = |text| percent_decode_str(text).decode_utf8().unwrap();
-        assert_eq!(decoded(p.user), "some one");
-        assert_eq!(decoded(p.password), "a:b@/%");
+        assert_eq!(of(&whole).unwrap(), "some one:a:b@/%");
         let old = "https://old:gone@git.example.com/{repo}.git";
-        assert_eq!(with(old, "some one:a:b@/%"), Some(whole));
+        assert_eq!(with(old, OsStr::new("some one:a:b@/%")), Some(whole));
+        let not_text = OsStr::from_bytes(b"someone:caf\xe9");
+        assert_eq!(of(&with(there, not_text).unwrap()).unwrap(), not_text);
         for (address, sign_in) in [
             (there, "token-alone"),
             ("ssh://git.example.com/{repo}.git", "a:b"),
             ("git@github.com:example/{repo}.git", "a:b"),
             ("/srv/{repo}.git", "a:b"),
         ] {
-            assert_eq!(with(address, sign_in), None, "{address}");
+            assert_eq!(with(address, OsStr::new(sign_in)), None, "{address}");
         }
     }
 }
