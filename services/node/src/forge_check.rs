@@ -2,6 +2,7 @@
 use super::{Core, Live, slot::ContainerConfig};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use lina_core::forge::jobs::{Job, Request};
+use lina_core::goals::contract::activity::privacy;
 use std::{io, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -89,22 +90,28 @@ exec timeout -k 2 90 sh -c "$3" 2>&1
 "#;
 
 /// Test totals follow the output of the suite. Keep bounded memory even when
-/// the command writes much more than the job receipt can hold.
+/// the command writes much more than the job receipt can hold: at least the
+/// last sixteen times that is masked before its end is kept.
 async fn log_tail(mut output: impl tokio::io::AsyncRead + Unpin) -> io::Result<String> {
-    const LIMIT: usize = 16384;
-    let mut tail = Vec::with_capacity(2 * LIMIT);
+    // One byte less than a node of an older version sent, whose output the core reads as cut before it was masked.
+    const LIMIT: usize = 16383;
+    const HELD: usize = 16 * LIMIT;
+    let mut held = Vec::with_capacity(2 * LIMIT);
+    let mut cut = false;
     let mut buf = [0; 8192];
     loop {
         let n = output.read(&mut buf).await?;
         if n == 0 {
             break;
         }
-        tail.extend_from_slice(&buf[..n]);
-        if tail.len() > LIMIT {
-            tail.drain(..tail.len() - LIMIT);
+        held.extend_from_slice(&buf[..n]);
+        if held.len() > 2 * HELD {
+            held.drain(..held.len() - HELD);
+            cut = true;
         }
     }
-    Ok(String::from_utf8_lossy(&tail).replace('\0', "\u{fffd}"))
+    let held = String::from_utf8_lossy(&held);
+    Ok(privacy::masked_end(&held, cut, LIMIT))
 }
 
 async fn execute(
@@ -197,8 +204,41 @@ mod tests {
     async fn test_totals_survive_verbose_output() {
         let output = format!("{}\nLINA_TEST_COUNTS 35 2\n", "x".repeat(65536));
         let log = log_tail(output.as_bytes()).await.unwrap();
-        assert_eq!(log.len(), 16384);
+        assert_eq!(log.len(), 16383);
         assert!(log.ends_with("\nLINA_TEST_COUNTS 35 2\n"));
+    }
+
+    #[tokio::test]
+    async fn the_log_is_masked_before_it_is_cut() {
+        let token = format!("ghp_{}", "aB3d".repeat(9));
+        let rest = format!("\n{}\nLINA_TEST_COUNTS 35 2\n", "x".repeat(16383 - 44));
+        // The second output is longer than what is held.
+        for lines in [4000, 60000] {
+            let before = "test b ... ok\n".repeat(lines);
+            let output = format!("{before}\nremote: {token}{rest}");
+            let log = log_tail(output.as_bytes()).await.unwrap();
+            assert!(!log.contains(&token[token.len() - 8..]), "{}", &log[..200]);
+            assert!(log.len() <= 16383, "{}", log.len());
+            assert!(log.ends_with(&rest), "{}", &log[..200]);
+        }
+        let label = "authorization: ok\nLINA_TEST_COUNTS 35 0\n";
+        let log = log_tail(label.as_bytes()).await.unwrap();
+        assert!(log.ends_with("\nLINA_TEST_COUNTS 35 0\n"), "{log}");
+        let plain = "running 2 tests\ntest a ... ok\ntest b ... FAILED\nLINA_TEST_COUNTS 1 1\n";
+        assert_eq!(log_tail(plain.as_bytes()).await.unwrap(), plain);
+    }
+
+    #[tokio::test]
+    async fn a_key_block_that_never_closes_is_masked_and_the_totals_stay() {
+        let key = "Qk9s".repeat(16);
+        let block = format!("-----BEGIN PRIVATE KEY-----\n{key}\n");
+        let output = format!("reading\n{block}\nnext\n{block}LINA_TEST_COUNTS 1 0\n");
+        let log = log_tail(output.as_bytes()).await.unwrap();
+        assert!(
+            !log.contains("Qk9s") && log.starts_with("reading\n"),
+            "{log}"
+        );
+        assert!(log.ends_with("\nLINA_TEST_COUNTS 1 0\n"), "{log}");
     }
 
     #[tokio::test]

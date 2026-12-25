@@ -47,7 +47,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const scr = view.getByTestId("screen-settings");
     expect([...scr.children].map((c) => c.className)).toEqual(["settings-groups"]);
     expect([...scr.querySelectorAll("section")].map((group) => [group.querySelector("h2")?.textContent, ...Array.from(group.querySelectorAll("a"), (link) => link.getAttribute("href"))])).toEqual([
-      [W.settingsUse, "#/settings/alerts", "#/settings/agents"],
+      [W.settingsUse, "#/settings/alerts", "#/settings/agents", "#/settings/language"],
       [W.settingsData, "#/settings/accounts", "#/settings/usage", "#/settings/connections"],
       [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
     ]);
@@ -375,6 +375,16 @@ describe("work kinds", () => {
   });
 });
 
+// Undo reads `busy` when it is drawn, so a turn that ended without a word would leave it off.
+test("the last thing told about a refused change, and one queued behind it, is that nothing is being saved", async () => {
+  const store = new Store(makeSrc("stale")), told: boolean[] = [];
+  await store.invalidate([["settings"]]);
+  const edits: SettingsEdits = new SettingsEdits(store, { note() {} }, () => told.push(edits.busy));
+  for (const name of ["claude", "codex"]) edits.change("default-runner", { worker: { default_runner: name } });
+  await waitFor(() => expect([edits.held === null, edits.busy]).toEqual([false, false]));
+  expect([told[0], told.at(-1)]).toEqual([true, false]);
+});
+
 test("a missing runner keeps its last failed sign-in without offering another login", async () => {
   const source = new SyntheticSource();
   const [tool] = source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools;
@@ -587,4 +597,17 @@ test("a lost change discarded while the settings are read again stays discarded,
   gate.open();
   await edits["sending"];
   expect(edits["lost"]?.edits.map(({ key }) => key)).toEqual(["device:b:off"]);
+});
+
+test("choosing the saved values takes the reasons of the refused ones with them", async () => {
+  const view = { writable: true, revision: { id: "r0" }, settings: { devices: { nodes: { a: {}, b: {} } } } } as unknown as SettingsView, statuses = [412, 500];
+  const edits = new SettingsEdits({ get: () => view, status: () => "ok", write: async () => ({ ok: false, status: statuses.shift()!, detail: null }), invalidate: async () => {} } as unknown as Store, { note() {} }, () => {});
+  const keys = ["device:a:off", "device:b:off"], reasons = () => keys.map((key) => edits.error(key) !== undefined);
+  for (const node of ["a", "b"]) edits.change(`device:${node}:off`, { devices: { nodes: { [node]: { off: true } } } });
+  await edits["sending"];
+  edits.saveHeld();
+  await edits["sending"];
+  expect([edits.held?.mine.length, reasons()]).toEqual([2, [true, true]]);
+  edits.dropHeld();
+  expect([edits.held, reasons()]).toEqual([null, [false, false]]);
 });

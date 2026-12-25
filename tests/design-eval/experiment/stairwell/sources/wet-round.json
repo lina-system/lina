@@ -1,0 +1,28 @@
+{
+  "start": {"due":["ivy","fern","basil","mint","palm"]},
+  "events": [
+    {"t":1000,"type":"down","row":"ivy"},
+    {"t":1140,"type":"up","row":"ivy"},
+    {"t":1200,"type":"down","row":"ivy"},
+    {"t":1230,"type":"up","row":"ivy"},
+    {"t":3000,"type":"down","row":"fern"},
+    {"t":3130,"type":"up","row":"fern"},
+    {"t":3900,"type":"down","row":"fern"},
+    {"t":3940,"type":"up","row":"fern"},
+    {"t":6000,"type":"down","row":"basil"},
+    {"t":6150,"type":"up","row":"basil"},
+    {"t":8000,"type":"down","row":"cactus"},
+    {"t":8120,"type":"up","row":"cactus"},
+    {"t":8700,"type":"down","row":"cactus"},
+    {"t":8850,"type":"up","row":"cactus"},
+    {"t":10000,"type":"down","row":"mint"},
+    {"t":10160,"type":"up","row":"mint"},
+    {"t":10450,"type":"down","row":"mint"},
+    {"t":10480,"type":"up","row":"mint"},
+    {"t":12000,"type":"down","row":"palm","mark":"last"},
+    {"t":12140,"type":"up","row":"palm"},
+    {"t":12500,"type":"frame"},
+    {"t":13000,"type":"frame"},
+    {"t":14000,"type":"frame","mark":"round-end"}
+  ]
+}

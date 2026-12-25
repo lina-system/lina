@@ -75,6 +75,8 @@ mod events;
 mod evidence;
 #[path = "goals_suite/external_items.rs"]
 mod external_items;
+#[path = "goals_suite/feed.rs"]
+mod feed;
 #[path = "goals_suite/finish.rs"]
 mod finish;
 #[path = "goals_suite/follows.rs"]
@@ -113,6 +115,8 @@ mod outgoing;
 mod pairing;
 #[path = "goals_suite/passkeys.rs"]
 mod passkeys;
+#[path = "goals_suite/prepare.rs"]
+mod prepare;
 #[path = "goals_suite/progress.rs"]
 mod progress;
 #[path = "goals_suite/push.rs"]
@@ -123,6 +127,8 @@ mod quota;
 mod receipt;
 #[path = "goals_suite/recheck.rs"]
 mod recheck;
+#[path = "goals_suite/reply_evidence.rs"]
+mod reply_evidence;
 #[path = "goals_suite/routine.rs"]
 mod routine;
 #[path = "goals_suite/run_note.rs"]

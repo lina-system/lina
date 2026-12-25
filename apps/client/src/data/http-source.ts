@@ -2,10 +2,10 @@ import { readFeed, readTimeline } from "../api/unbuilt";
 import { scenarioDetail, scenarioSummary } from "../api/scenarios";
 import {
   agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
-  noticeReadPath, NOTICES_READ_PATH, OUTGOING_BADGE_PATH, OUTGOING_SEEN_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
+  noticeReadPath, NOTICES_READ_PATH, PAIR_PATH, PAIRINGS_PATH, OUTGOING_BADGE_PATH, OUTGOING_SEEN_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, talkSourcesPath, titlePath,
   type CallDecision, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type EventsTicket, type Item,
-  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type OutgoingBadge, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SeenRequest, type SeenResult, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
+  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type OutgoingBadge, type Paired, type PairingRemoved, type PairingStarted, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SeenRequest, type SeenResult, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
 } from "../api/client";
 import { SCENARIOS_PATH, scenarioPath, type ScenarioCatalog, type ScenarioDetail } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
@@ -14,7 +14,7 @@ import { pointerSize } from "../model/desk";
 import type { DeskViewConflictBody, DeskViewSavedBody, TalkSearch } from "../api/client";
 import type { AccessCan, AccessRead, AccessRefusal, AccessWrite, Allowed } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen, ViewRead, ViewRecord, ViewSummary } from "../views/view-model";
-import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult, type OAuth } from "./source";
+import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type PairResult, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult, type OAuth } from "./source";
 import { versionSource, type Lookup } from "./desk-versions";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
@@ -45,6 +45,8 @@ const REFUSED_CODES: ReadonlySet<number> = new Set([1008, 4401, 4403]), NOT_THE_
 
 // After a reload the browser would answer an unchanged list from its cache, with the time of the old reading.
 const NODES_PATH = routePath("devices");
+// The store reads one list at a time, so a request that a dead network never answers would hold back every later one.
+const READ_LIMIT_MS = 30_000;
 
 export class HttpSource implements Source {
   readonly readFeed = readFeed;
@@ -69,9 +71,10 @@ export class HttpSource implements Source {
 
   changes(since: string | null, handlers: ChangeHandlers): ChangeSocket {
     let ended = false, socket: WebSocket | undefined;
+    const asking = new AbortController();
     const end = (refused: boolean) => { if (!ended) { ended = true; handlers.closed(refused); } };
     void (async () => {
-      const result = await this.post<EventsTicket>(EVENTS_TICKET_PATH, undefined);
+      const result = await this.post<EventsTicket>(EVENTS_TICKET_PATH, undefined, { signal: asking.signal });
       if (ended) return;
       if (!result.ok) return end(result.status === 401 || result.status === 403);
       const ticket = result.data.ticket;
@@ -83,11 +86,11 @@ export class HttpSource implements Source {
       connected.onerror = () => connected.close();
       connected.onclose = (event: CloseEvent) => end(REFUSED_CODES.has(event.code));
     })();
-    return { close: () => { ended = true; socket?.close(); } };
+    return { close: () => { ended = true; asking.abort(); socket?.close(); } };
   }
 
   // Reads of the core's version can cross, and the store leaves out the older one. A tag kept from it would pin the older version by a 304.
-  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), undefined, name !== "status");
+  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), AbortSignal.timeout(READ_LIMIT_MS), name !== "status");
   /**
    * Binds this source to the first token it is given: a request goes out only while the stored token is that one, so work
    * one person started never goes on as another (lina#832). False for any other token, which needs a source of its own.
@@ -95,6 +98,8 @@ export class HttpSource implements Source {
   signInAs(token: string): boolean { this.signedIn ??= token; return this.signedIn === token; }
   /** Whether the token stored now is one this source may use. */
   get current(): boolean { const token = this.token(); return !!token && (this.signedIn === null || token === this.signedIn); }
+  /** Whether the stored token is another sign-in's: what the device keeps is no longer this one's, and a refusal here says nothing about it. */
+  get replaced(): boolean { return this.token() !== null && !this.current; }
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
     if (this.signedIn !== null && token !== this.signedIn) return null;
@@ -192,6 +197,7 @@ export class HttpSource implements Source {
     } catch (error) { return { ok: false, status: error instanceof SyntaxError ? 200 : 0 }; }
   }
 
+  // Untagged: nothing keeps the last answer, so a 304 would leave the caller without a key.
   pushKey = () => this.get<PushKey>(PUSH_KEY_PATH, undefined, false);
   savePushSubscription = (body: PushSubscriptionRequest) => this.post<PushSubscriptionResult>(PUSH_SUBSCRIPTIONS_PATH, body);
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
@@ -213,7 +219,7 @@ export class HttpSource implements Source {
     if (retryStatuses?.includes(response.status)) return { kind: "failed", offline: false, at, retryable: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
     try { const data = (await response.json()) as T, tag = response.headers.get("ETag"); if (tag && tagged) this.etags.set(url, tag); return { kind: "data", data, at }; }
-    catch { return { kind: "failed", offline: false, at }; }
+    catch { return { kind: "failed", offline: signal?.aborted ?? false, at }; }
   }
 
   addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });
@@ -267,6 +273,16 @@ export class HttpSource implements Source {
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
   updateNode = (name: string, change: NodeUpdate) => this.post<NodeDetails>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}`, change, { method: "PATCH" });
   removeNode = (name: string, renew: boolean) => this.post<NodeChange>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/remove`, renew ? { renew } : {});
+  startPairing = (name: string) => this.post<PairingStarted>(PAIRINGS_PATH, { name });
+  removePairing = (id: string) => this.post<PairingRemoved>(`${PAIRINGS_PATH}/${encodeURIComponent(id)}/remove`, {});
+  /** Goes out without the token kept here: the code is the only credential, and that token may be another device's or refused. */
+  async pair(code: string): Promise<PairResult> {
+    let response: Response;
+    try { response = await this.fetchImpl(PAIR_PATH, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify({ code }), credentials: "same-origin" }); } catch { return { ok: false, check: "address" }; }
+    const { json, code: refusal } = await readJsonError(response);
+    if (response.ok && typeof (json as Partial<Paired> | null)?.token === "string") return { ok: true, data: json as Paired };
+    return { ok: false, check: refusal === "bad_code" || refusal === "invalid_code" ? "code" : "core" };
+  }
   private freshGet<T>(url: string, signal?: AbortSignal): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url, signal); }
 
   async runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>> {

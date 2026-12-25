@@ -669,7 +669,7 @@ async fn the_icon_counts_a_question_until_it_is_answered_and_an_alert_until_it_i
     let tag = format!("todo:{}", asked.0);
     eq!(
         pushed(&s).await,
-        [json!({"v": 1, "type": "close", "tag": tag, "badge": 3})]
+        [json!({"v": 1, "type": "close", "tag": tag})]
     );
     ok!(dispatch(&s, now).await.released.is_empty());
     let (_, badge) = api_json(&core, Method::GET, "/outgoing/badge", None, None).await;

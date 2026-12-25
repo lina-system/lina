@@ -3,7 +3,7 @@ import { usesOf, type UsagePeriod, type UsageSums, type UseRow } from "../../../
 import { ListFilters } from "../ui/list-filters";
 import { agentName, useApp } from "../ui/parts";
 import { usageWords as U } from "../../../client/src/usage-words";
-import { W } from "../../../client/src/words";
+import { LOCALE, W } from "../../../client/src/words";
 import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
 import { Group, SettingRow } from "./settings-parts";
 import { EmptyCard, Stats } from "./settings/parts";
@@ -23,7 +23,7 @@ function UsageRow({ name, sums, testid }: { name: string; sums: UsageSums; testi
             const calls = U.calls(sums.unmeasured[period], sums.failed[period]);
             return (
               <span key={period} class="usage-period">
-                <span class="sub">{U[period]}</span> {sums[period].toLocaleString("ko-KR")}
+                <span class="sub">{U[period]}</span> {sums[period].toLocaleString(LOCALE)}
                 {calls && <span class="sub usage-calls">{calls}</span>}
               </span>
             );
@@ -40,7 +40,7 @@ function UseLine({ row }: { row: UseRow }) {
     <li class="row settings-row" data-testid="usage-use"><div class="row-body usage-use">
       <span class="lines"><span class="title wrap-line usage-name">{U.use[row.use]}</span>{calls && <span class="sub usage-calls">{calls}</span>}</span>
       {row.share !== null && <><progress max="100" value={row.share} aria-hidden="true" /><span class="sub usage-share">{U.share(row.share)}</span></>}
-      <span class="usage-tokens">{row.tokens.toLocaleString("ko-KR")} {S.unit.token}</span>
+      <span class="usage-tokens">{row.tokens.toLocaleString(LOCALE)} {S.unit.token(row.tokens)}</span>
     </div></li>
   );
 }

@@ -1,4 +1,5 @@
 //! A lease reserves a slot. Only a matching observation of that slot authorizes a start.
+use super::activity::privacy;
 use super::{Claim, Claimed, RunId, TaskId, answers, lock, resume, run};
 use crate::forge::{Git, Served};
 use crate::permissions::write_grant;
@@ -323,7 +324,7 @@ pub(crate) async fn accept(
     let Some(offer) = row.get::<_, Option<Value>>("runtime_offer") else {
         return Ok(None);
     };
-    let expected: Option<Value> = row.get("started_runtime");
+    let mut expected: Option<Value> = row.get("started_runtime");
     let branch = row
         .get::<_, Option<&str>>(6)
         .map(|_| super::branch::name(row.get(2), row.get(11)));
@@ -338,14 +339,44 @@ pub(crate) async fn accept(
         branch.as_deref(),
         start.observed.kit.as_deref(),
     );
-    let observation = json!(&start.observed);
-    let engine = row.get::<_, Option<&str>>(4) == Some("lina-engine");
+    // A node of an older version sends the version line as its tool printed it, and a run may have been stored with it.
+    let masked = |line: &str| privacy::masked_end(line, false, usize::MAX);
+    let mut observed = start.observed.clone();
+    observed.tool_version = observed.tool_version.as_deref().map(masked);
+    if let Some(Value::String(first)) = expected.as_mut().and_then(|e| e.get_mut("tool_version")) {
+        *first = masked(first);
+    }
+    let observation = json!(&observed);
+    let tool: Option<&str> = row.get(4);
+    let engine = tool == Some("lina-engine");
     if !start
         .observed
         .compatible(&offer, engine, row.get::<_, Option<&str>>(6).is_some())
         || current != start.observed.setup
-        || expected.is_some_and(|v| v != observation)
     {
+        release(tx, start.run, start.claim, machine).await?;
+        return Ok(None);
+    }
+    // Ended, not released: the queue would hand the run to the same program again (lina#2036).
+    if !row.get::<_, bool>("start_accepted")
+        && let Some(why) = tool.and_then(|t| {
+            let first = expected.as_ref().and_then(|e| e["tool_version"].as_str());
+            super::node_tools::off_pin(t, first, observed.tool_version.as_deref())
+        })
+    {
+        super::run::run_off_pin(tx, RunId(start.run), super::Claim(start.claim), &why).await?;
+        return Ok(None);
+    }
+    // A first start whose version was not recorded cannot differ in it: releasing the run would only offer it again.
+    let differs = expected.is_some_and(|mut first| {
+        if first.get("tool_version").is_none()
+            && let Some(version) = observation.get("tool_version")
+        {
+            first["tool_version"] = version.clone();
+        }
+        first != observation
+    });
+    if differs {
         release(tx, start.run, start.claim, machine).await?;
         return Ok(None);
     }

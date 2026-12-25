@@ -1,0 +1,28 @@
+.me-screen .appearance { padding-block: 17px 19px; }
+.appearance > h2 { margin-bottom: 13px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
+.scheme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--control-gap); }
+.scheme-options > button { display: grid; gap: 8px; border-radius: var(--r-box); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.scheme-options > [aria-pressed="true"] { color: var(--label); font-weight: var(--w-strong); }
+.scheme-view { display: flex; height: 92px; overflow: hidden; border: var(--line) solid var(--edge); border-radius: var(--r-box); }
+.scheme-options > button:hover .scheme-view { border-color: var(--field-line); }
+.scheme-options > [aria-pressed="true"] .scheme-view { border: 2px solid var(--accent); box-shadow: 0 0 0 3px var(--soft); }
+.scheme-name { display: flex; align-items: center; justify-content: center; gap: 5px; }
+.scheme-name > .icon { width: 14px; height: 14px; }
+[aria-pressed="true"] > .scheme-name > .icon { color: var(--accent); }
+
+/* A picture of each scheme: its colours stay the same whichever scheme the page is in. */
+.scheme-mini { --mini-ground: #f1f5f2; --mini-panel: #ffffff; --mini-line: #d6e0da; --mini-ink: #1b3a35; --mini-rail: #e4ece7; display: flex; flex: 1; min-width: 0; background: var(--mini-ground); }
+.scheme-mini[data-scheme="dark"] { --mini-ground: #14201d; --mini-panel: #1f2d29; --mini-line: #33443f; --mini-ink: #cfe2d9; --mini-rail: #0f1916; }
+.scheme-mini i { display: block; height: 4px; border-radius: var(--r-pill); background: var(--mini-line); }
+.mini-rail { display: grid; flex: none; align-content: start; gap: 4px; width: 22px; padding: 8px 5px; background: var(--mini-rail); }
+.mini-page { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; padding: 8px; }
+.mini-page > i { width: 60%; background: var(--mini-ink); opacity: 0.8; }
+.mini-card { display: flex; flex: 1; flex-direction: column; gap: 4px; padding: 6px; border: var(--line) solid var(--mini-line); border-radius: var(--r-row); background: var(--mini-panel); }
+.mini-card > i { width: 80%; height: 3px; }
+.mini-card > i + i { width: 55%; }
+.mini-card > b { width: min(26px, 100%); height: 8px; margin-top: auto; border-radius: var(--r-pill); background: #2e7a6a; }
+
+.scheme-segments { display: flex; padding: 3px; border-radius: var(--r-ctl); background: var(--bg-2); }
+.scheme-segments > button { min-width: var(--touch-min); min-height: var(--touch-min); padding: 0 var(--control-gap); border-radius: var(--r-row); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.scheme-segments > [aria-pressed="true"] { background: var(--card-raised); color: var(--label); font-weight: var(--w-strong); box-shadow: var(--shadow-raise); }
+@media (pointer: fine) { .profile-menu .scheme-segments > button { min-height: 26px; } }

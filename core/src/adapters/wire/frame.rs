@@ -227,10 +227,25 @@ pub struct Open {
     /// Enable async jobs, shell auto-backgrounding, and core-owned detached subagent handoff.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub async_jobs: bool,
+    /// Gives the session the `kernel` tool. Only a worker run has it: a conversation's commands are judged one by one
+    /// and a goal turn runs no program, so their `open` leaves the key out (docs/core/engine.md#code-kernel).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_kernel: Option<CodeKernel>,
     /// The session goes on with a turn whose first engine was ended because the turn became work. What that engine left
     /// running lives until the next turn ends, as with one engine (lina#1955).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub takes_over: bool,
+}
+
+/// The limits of a session's code kernels (lina#2002).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeKernel {
+    /// Memory each kernel process may allocate.
+    pub memory_mib: u64,
+    /// Processor time each kernel process may use before it is ended.
+    pub cpu_seconds: u64,
+    /// How long a call waits for its cell before the cell is detached.
+    pub detach_ms: u64,
 }
 
 /// The browser host a session drives with its `browser` tool.

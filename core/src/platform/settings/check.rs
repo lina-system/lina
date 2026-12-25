@@ -91,7 +91,7 @@ const SUBAGENT: Object = obj!(true, [], [
 ]);
 const MODEL_USES: Object = obj!(true, [], [
     "goal" => Shape::Fields(&CHOICE), "subagent" => Shape::Fields(&SUBAGENT),
-    "judge" => Shape::Fields(&CHOICE),
+    "judge" => Shape::Fields(&CHOICE), "appraisal" => Shape::Fields(&CHOICE),
 ]);
 const CHANNEL_READER: Object = obj!(true, ["item"], [
     "item" => Shape::Filled,
@@ -153,6 +153,7 @@ const INTAKE: Object = obj!(true, [], [
     "outside_rules" => Shape::List(&Shape::Fields(&INTAKE_OUTSIDE_RULE), Some(128)),
     "kit_rules" => Shape::List(&Shape::Fields(&INTAKE_KIT_RULE), Some(128)),
     "todo_domain_rules" => Shape::List(&Shape::Fields(&INTAKE_TODO_RULE), Some(64)),
+    "daily_preparations" => Shape::Whole(Some(0)),
     "model_enabled" => Shape::Bool,
     "model" => Shape::Filled,
     "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),

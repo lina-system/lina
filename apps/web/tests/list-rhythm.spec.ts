@@ -11,18 +11,18 @@ async function open(page: Page, route: string, width: number) {
   await settledAnimations(page);
 }
 
-test("both Me cards use one uninterrupted row rhythm and inset the mode selector", async ({ page }) => {
+test("both Me lists use one uninterrupted row rhythm and the scheme pictures share a size", async ({ page }) => {
   await open(page, "me", 390);
-  const rows = await page.locator(".me-screen .group-card > *").evaluateAll(all => all.map(el => {
-    const rect = el.getBoundingClientRect(), named = el.matches("[data-testid]") ? el : el.querySelector("[data-testid]");
-    return [named?.getAttribute("data-testid"), rect.height, el.previousElementSibling ? rect.top - el.previousElementSibling.getBoundingClientRect().bottom : 0];
+  const rows = await page.locator(".me-screen .rows > *").evaluateAll(all => all.map(el => {
+    const rect = el.getBoundingClientRect();
+    return [rect.height, el.previousElementSibling ? rect.top - el.previousElementSibling.getBoundingClientRect().bottom : 0];
   }));
-  expect.soft(rows).toEqual(["person", "theme-light", "me-settings", "nav-nodes", "nav-scenarios"].map(row => [row, 68, 0]));
-  const insets = await page.locator(".profile-mode").evaluate(el => {
-    const row = el.getBoundingClientRect(), tabs = el.querySelector(".underline-tabs")!.getBoundingClientRect();
-    return [tabs.top - row.top, row.bottom - tabs.bottom];
-  });
-  expect(insets).toEqual([12, 12]);
+  expect.soft(rows).toEqual(Array(5).fill([65, 0]));
+  const pictures = await page.locator(".scheme-view").evaluateAll(all => all.map(el => {
+    const box = el.getBoundingClientRect();
+    return [Math.round(box.width), box.height];
+  }));
+  expect(pictures).toEqual(Array(3).fill(pictures[0]));
 });
 
 test("the warnings of the settings read have a distinct tint", async ({ page }) => {

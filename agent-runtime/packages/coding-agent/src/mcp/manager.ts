@@ -47,6 +47,7 @@ import {
 	refreshStoredManagedMcpOAuthCredential,
 } from "./oauth-credentials";
 import type { MCPStoredOAuthCredential } from "./oauth-flow";
+import { MCPTransportError } from "./errors";
 import type { McpConnectionStatusEvent } from "./startup-events";
 import { resolveMCPStartupTimeoutMs } from "./timeout";
 
@@ -510,6 +511,8 @@ export class MCPManager implements MCPManagerApi {
 	#startupFailures = new Map<string, string>();
 	/** Newest connect/reconnect failure per server, cleared when it connects; explains "not connected". */
 	#lastConnectErrors = new Map<string, string>();
+	/** The error that failed the newest reconnect, which knows more than its text. */
+	#lastReconnectFailures = new Map<string, unknown>();
 	#sources = new Map<string, SourceMeta>();
 	/** Servers the newest config load left unconnected because a built-in transform dropped them. */
 	#builtinDrops = new Map<string, MCPDroppedServer>();
@@ -1878,9 +1881,21 @@ export class MCPManager implements MCPManagerApi {
 		const mount = this.#mounts.get(name);
 		if (mount && !this.#serverConfigs.has(name)) this.#serverConfigs.set(name, mount.config);
 		const connection = await this.reconnectServer(name, { manual: true });
+		const failure = this.#lastReconnectFailures.get(name);
 		if (!connection) {
 			const reason = this.#lastConnectErrors.get(name);
-			throw new Error(`Failed to restart MCP server "${name}"${reason ? `: ${reason}` : ""}`);
+			const failed = `Failed to restart MCP server "${name}"`;
+			const message = reason ? `${failed}: ${reason}` : failed;
+			if (!(failure instanceof MCPTransportError)) throw new Error(message);
+			// Whether the server asks for a sign-in is read from this error, and masking may have hidden it in the text.
+			throw new MCPTransportError({
+				transport: failure.transport,
+				stage: failure.stage,
+				failure: failure.failure,
+				message,
+				answer: failure.answer,
+				retryable: failure.retryable,
+			});
 		}
 		await this.#ownerToolsRun?.catch(() => {});
 		return this.#summarize(name);
@@ -1952,6 +1967,8 @@ export class MCPManager implements MCPManagerApi {
 	#forgetMount(name: string): Promise<void> {
 		this.#mounts.delete(name);
 		this.#lastConnectErrors.delete(name);
+		// A restart that joins the next mount clears nothing itself.
+		this.#lastReconnectFailures.delete(name);
 		return this.#teardownServer(name);
 	}
 
@@ -2105,6 +2122,7 @@ export class MCPManager implements MCPManagerApi {
 	): Promise<MCPServerConnection | null> {
 		const pending = this.#pendingReconnections.get(name);
 		if (pending) return pending;
+		this.#lastReconnectFailures.delete(name);
 		const attempt = this.#doReconnect(name, options ?? {});
 		this.#pendingReconnections.set(name, attempt);
 		try {
@@ -2177,6 +2195,7 @@ export class MCPManager implements MCPManagerApi {
 			// Stale tools stay registered so they remain selected: a later call
 			// retries the reconnect, or the user runs /mcp reconnect <name>.
 			const msg = error instanceof Error ? error.message : String(error);
+			this.#lastReconnectFailures.set(name, error);
 			logger.error("MCP reconnect failed", { path: `mcp:${name}`, error: msg });
 			this.#emitConnectionStatus({ type: "failed", serverName: name, error: msg });
 			return null;

@@ -534,7 +534,7 @@ components:
         checkout: {type: string, nullable: true}
         setup: {type: string}
         image: {type: string, nullable: true}
-        tool_version: {type: string, description: 'The `--version` line of the tool the run started on, when it is not the engine. Absent when the node did not read it.'}
+        tool_version: {type: string, description: 'The `--version` line of the tool the run started on, when it is not the engine. Absent when the node did not read it. A start on a pinned tool whose line is absent or not the pin, or a resume of one whose line is not that of the first start (or not the pin, if the first start recorded none), ends the run as unverified, with the reason as its cause.'}
     PollRequest:
       oneOf:
         - {$ref: '#/components/schemas/RegularPoll'}
@@ -806,7 +806,7 @@ components:
         model: {type: string, nullable: true, description: 'Optional model gateway address when distinct from the core origin.'}
         files: {type: string, nullable: true, description: 'Optional large-file store address when distinct from the core origin.'}
         hosts: {type: array, default: [], items: {type: string}, description: 'Lowercase host names declared by the task work kit.'}
-        writes: {type: array, items: {type: string, enum: [git_push, pull_request, merge, upload, mail_send, message_send, order_place]}, description: 'Write operations declared by a pinned private kit; omitted for bundled kits.'}
+        writes: {type: array, items: {type: string, enum: [git_push, pull_request, merge, upload, mail_send, message_send, order_place]}, description: 'Write operations declared by a pinned private kit; omitted for bundled kits. Empty for a run that only prepares a to-do, whatever its kit declares.'}
     Send:
       type: object
       required: [host, size]

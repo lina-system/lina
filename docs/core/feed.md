@@ -1,4 +1,4 @@
-# Information feed contributions
+# Information feed
 
 > Architecture: [Cognition engine (Moirai)](../ARCHITECTURE.md#cognition-engine-moirai)
 
@@ -112,3 +112,76 @@ Forgetting the source, its message or the passage deletes the contributions that
 `memory.feed_owner_contributions` raises `insufficient_privilege` in an agent scope, so listing every agent's items for the person gives no agent access to another's page or passage. It leaves out a row whose passage no longer matches its digest.
 
 `GET /api/lina/feed/contributions` ([memory.yaml](../../contracts/openapi/memory.yaml)) serves that list, newest first, to an [owner device](README.md#owner-client-gate) only. `limit` is 1 to 200. Send `next` as `before` to read on.
+
+## What the person chooses
+
+The person chooses the topics and sources their agents follow, and says what they think of single items. Migration `0443` keeps both. Every row belongs to the person (`holder`), so the choices stay when the person changes agents.
+
+| Table | Holds |
+| --- | --- |
+| `memory.feed_settings` | One row for each person: the settings revision, and the lock that every change and publication takes |
+| `memory.feed_follows` | A topic or source, the agents that check it, the interval, `active` or `paused`, and a revision. A removed follow keeps its row with `removed_at` |
+| `memory.feed_feedback` | Append-only signals on an item, topic or source. An undo is a later row whose `undoes` names the row it takes back |
+| `memory.feed_requests` | The change each client request made, so a retry gets it again and changes nothing |
+
+These choices affect the feed alone. They never create a [standing rule](pages.md), a permission, a goal, a to-do, a notice or a message.
+
+Item ids are opaque text until [#818](https://github.com/lina-system/lina/issues/818) defines cards.
+
+### Check interval
+
+A follow with no chosen interval is checked every 6 hours, at any hour. That default is provisional and is set only in `memory.feed_default_check_minutes()`. The shortest interval is 15 minutes, the same spacing as [routines](routines.md). The settings response returns the interval in effect for each follow.
+
+## Signals and how they combine
+
+| Signal | Target | Effect |
+| --- | --- | --- |
+| `read` | item | Marks it as read. No preference, no permission |
+| `save` | item | Keeps it as saved |
+| `hide` | item | Marks this one item as hidden, after a refresh too |
+| `fewer` | item, topic, source | Asks for fewer like it. Blocks nothing |
+| `exclude` | topic | No agent checks it. Items already proposed or found another way can still appear |
+| `exclude` | source | Keeps everything from its address out, whichever agent finds it |
+
+One rule resolves contradictory signals. **A signal stands until it is undone, and among standing signals the most restrictive wins, whatever their order.** Excluding wins over following and over `fewer`. Hiding wins over saving. A signal that already stands is not recorded again, so one undo restores exactly what held before. An explicit signal is never replaced by an inference.
+
+Names compare without regard to case or repeated spaces. `preferences::compared` tells an address from a name in words: an address starts with `http://` or `https://`, or with a full host name such as `example.com/club`. So "Node.js" is the address `node.js`, and the answer to an exclusion says "pages at node.js". White space and common invisible characters around a name are left out. A variation selector at the end of an address stays, because it can belong to an emoji. Any other form, such as `//example.com/club` or `<https://example.com>`, is a name in words.
+
+An address is compared in the form that [replays](#replays-and-removal) use (`normal_address`), without the scheme, a leading `www.` and the ports 80 and 443, and without regard to case. The host and the path are compared separately. An excluded address covers every address below it at any port, but not its subdomains. An excluded address that names another port covers that port only, and one that names a route such as `#/club` covers that route only. `*.example.com` covers no subdomain either. An address with a doubled slash, an escaped slash or another query is another address: excluding `example.com/club?id=1` does not cover `example.com/club?id=1&page=2`.
+
+A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name, not the addresses of its site. A name that says nothing, such as `/#top` or punctuation alone, is refused.
+
+`memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to or the link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. The row stays, so an undo shows it again. There are two exceptions:
+
+- A read of several addresses in one call keeps no address after a redirect, so an exclusion of the page a redirect led to does not apply there.
+- A row from before migration `0443` gets its addresses when the person next excludes a source, or when its agent next adds an item. A person who joins a group after excluding a source can see such a row of the group until then.
+
+A contribution names no topic and no item id yet. Until [#818](https://github.com/lina-system/lina/issues/818) defines cards, an excluded topic, or a source excluded in words, acts only on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts only on what `feed_item_states` answers. The explanation of each signal says so.
+
+## What an agent can learn
+
+| Caller | Can read |
+| --- | --- |
+| The person, outside an agent scope | All their follows, their feedback and what holds for an item |
+| An agent | The follows that name it (`feed_follows_readers`), and `memory.feed_checks()` for those to check now |
+| Another person, or an agent acting for them | Nothing (`public.lina_apply_holder_rls`) |
+
+An agent cannot read feedback. To respect an exclusion, it asks `memory.feed_excluded(topics, sources)` about a candidate it already holds and gets yes or no. The answer never names the topic or source that matched, or the agent that holds it. An agent that guesses a name can still learn whether that name is excluded. `memory.feed_publish_check` answers `unassigned` for a follow that does not name the agent, whether or not it exists.
+
+## Publishing under changed settings
+
+A check can outlive the settings it started with. The transaction that publishes calls `preferences::publish_check` (`core/src/memory/feed/preferences.rs`) before its write and publishes only on `Allowed`. The call takes a shared lock on the person's settings row, and every change takes that row exclusively:
+
+- A change that commits first is seen, and the answer is `Paused`, `Removed`, `Unassigned` or `Excluded`.
+- A change that comes later waits until the publication ends.
+
+The settings revision rises with every change to a follow and with each new or undone exclusion. A check compares it with the revision `checks` gave it at the start to tell that something changed.
+
+## Feed settings API
+
+The routes under `/api/lina/feed` ([memory.yaml](../../contracts/openapi/memory.yaml)) answer an [owner device](README.md#owner-client-gate) only.
+
+- `GET /feed/settings` returns the follows, the feedback in effect, the agents that can check something and `guide`, the words for a person who follows nothing yet.
+- Each change returns an `explanation` to show: its effect, which agents check the subject and when, and which follows an exclusion stops. The explanation of a follow that no agent checks names each reason: the exclusions that cover it, a pause, and agents that are no longer there. The answer to a signal or an undo does not name agents that are no longer there. A follow that is paused, or that another exclusion already covers, is not listed as stopped.
+- Each change carries a `request_id` the client makes once. A retry sends the same one and gets the change it made, also when an agent it names is gone since. Only the explanation follows the agents there are now. Another change with that id gets `409 request_reused`.
+- A change to a follow carries the `revision` read last. `409 stale` returns the follow as it is now in `current`.

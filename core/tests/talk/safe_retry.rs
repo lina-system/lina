@@ -163,7 +163,14 @@ async fn a_repeat_of_a_steered_message_that_still_waits_posts_it_once() {
         "a repeat after the turn took it posts nothing either"
     );
     assert_eq!(steered[0].data["message_id"], json!(own_id()));
-    assert_owner_entry(&hist(&core).await);
+    let history = hist(&core).await;
+    assert_owner_entry(&history);
+    let joined: Vec<&Value> = arr(&history["messages"])
+        .iter()
+        .filter(|entry| entry["role"] == "user")
+        .map(|entry| &entry["steered_into"])
+        .collect();
+    assert_eq!(joined, [&Value::Null, &frames(&b1)[0].data["message_id"]]);
 }
 
 #[tokio::test]
@@ -349,6 +356,16 @@ async fn a_repeat_on_an_item_posts_nothing_either() {
     .await;
     assert_eq!(in_goal, 1);
     assert_eq!(m.requests().len(), before, "the repeat asked no model");
+
+    let history = get_json(&core, &path).await;
+    let own = arr(&history["messages"])
+        .iter()
+        .find(|entry| entry["id"] == first[0].data["message_id"])
+        .unwrap();
+    assert!(
+        own["steered_into"].is_null(),
+        "the message opened its turn, though the goal's state is stored before it: {own}"
+    );
 }
 
 #[tokio::test]

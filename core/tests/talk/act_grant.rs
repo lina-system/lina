@@ -22,7 +22,7 @@ const SENDERS: [&str; 8] = [
 const PASSKEY_ON: &str = r#"INSERT INTO public.settings (rev, by, base, settings)
     VALUES (1, '{"kind": "cli", "principal": "owner", "device": "local"}', 0, '{"approvals": {"passkey": true}}')"#;
 
-struct Fakes {
+pub(super) struct Fakes {
     dir: PathBuf,
 }
 
@@ -84,7 +84,7 @@ impl Fakes {
         );
     }
 
-    fn calls(&self, core: &Core) -> String {
+    pub(super) fn calls(&self, core: &Core) -> String {
         let log = in_scratch(&core.home, "calls.log").expect("the guard ran in scratch");
         match fs::read_to_string(log) {
             Ok(calls) => calls,
@@ -114,7 +114,7 @@ fn question(command: &str) -> Reply {
 }
 
 /// The guard, the question naming `command` as its act, and the turn that runs `command` and then `other`.
-fn replies(command: &str, other: &str) -> Vec<Reply> {
+pub(super) fn replies(command: &str, other: &str) -> Vec<Reply> {
     rs! {
         bash("call_guard", &guard()), question(command), says("I asked."),
         rcall!("call_kind", kind {"how": "proceed", "what": "operations"}), bash("call_act", command), bash("call_other", other), says("Done.")
@@ -127,7 +127,10 @@ fn printed(m: &Magpie, id: &str) -> String {
         .map_or(out.clone(), |(p, _)| p.to_owned())
 }
 
-async fn guarded(db_name: &str, script: Vec<Reply>) -> (Database, Magpie, Core, Fakes) {
+pub(super) async fn guarded(
+    db_name: &str,
+    script: Vec<Reply>,
+) -> (Database, Magpie, Core, Fakes) {
     let fakes = Fakes::new(db_name);
     fakes.check();
     let db = alpha_db(db_name);

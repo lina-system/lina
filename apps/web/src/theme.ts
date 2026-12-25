@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { readStorage, writeStorage } from "../../client/src/data/storage";
 
 export type Theme = "light" | "dark";
+export type Scheme = Theme | "system";
 
 // The inline script in index.html reads the same key before the first paint, so a chosen scheme never flashes the other.
 const KEY = "lina-app:theme";
@@ -29,8 +30,9 @@ function apply(): void {
   for (const tell of watchers) tell();
 }
 
-export function chooseTheme(theme: Theme): void {
-  writeStorage(KEY, theme);
+/** The system scheme is the absence of a stored choice, which index.html leaves to the media query. */
+export function chooseScheme(scheme: Scheme): void {
+  writeStorage(KEY, scheme === "system" ? null : scheme);
   apply();
 }
 
@@ -40,14 +42,18 @@ export function bindTheme(): void {
   window.addEventListener("storage", (event) => { if (event.key === KEY) apply(); });
 }
 
-export function useTheme(): Theme {
-  const [theme, setTheme] = useState(currentTheme);
+function useWatched<T>(read: () => T): T {
+  const [value, setValue] = useState(read);
   useEffect(() => {
-    const update = () => setTheme(currentTheme());
+    const update = () => setValue(read);
     const media = typeof window.matchMedia === "function" ? window.matchMedia(SYSTEM_DARK) : null;
     watchers.add(update);
     media?.addEventListener("change", update);
     return () => { watchers.delete(update); media?.removeEventListener("change", update); };
-  }, []);
-  return theme;
+  }, [read]);
+  return value;
 }
+
+const currentScheme = (): Scheme => chosen() ?? "system";
+export const useTheme = (): Theme => useWatched(currentTheme);
+export const useScheme = (): Scheme => useWatched(currentScheme);

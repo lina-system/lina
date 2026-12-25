@@ -2,9 +2,6 @@ const $ = (s) => document.querySelector(s),
   mobile = matchMedia('(max-width:900px)')
 let page = 'desk',
   m4 = options.get('scope') === 'm4',
-  // null is a setting that could not be read. ?notify=unknown and ?notify=refused show the two failures.
-  notifyAll = options.get('notify') === 'unknown' ? null : true,
-  notifyWhy = { unknown: '읽기 실패', refused: '이 설정은 등록된 기기에서만 바꿀 수 있어서 저장하지 않음. 기기 목록에서 이 기기를 확인해야 함' }[options.get('notify')] ?? '',
   noticeTimer,
   search = ''
 function notify(s) {
@@ -44,24 +41,6 @@ function menu() {
     <nav>${top.map(link).join('')}</nav>${pinnedTools().length ? `<h4>핀 고정</h4><nav>${pinnedTools().map(([t, i]) => btn('tool:' + i, icon('panel') + t.title)).join('')}</nav>` : ''}${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
-// The notification switch and the scheme are set only in the profile menu. Its button shows the presence dot.
-const profileName = '김서연'
-function profileButton(label, cls = '') {
-  return btn('profile', portrait(5) + label, cls, profileName + ' 프로필')
-}
-function profileRows(page = false) {
-  const dark = document.documentElement.classList.contains('dark')
-  const scheme = [
-    ['light', '라이트'],
-    ['dark', '다크'],
-  ]
-  return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
-    <button type="button" ${notifyAll === null ? 'disabled' : `role="switch" aria-checked="${notifyAll}"`} data-do="notifyAll"${notifyWhy ? ' aria-describedby="notifyWhy"' : ''}>${icon('bell')}모든 기기 알림${notifyAll === null ? '' : `<small>${notifyAll ? '켜짐' : '꺼짐'}</small>`}<i class="switch ${notifyAll === null ? 'unknown' : notifyAll ? 'on' : ''}"></i></button>
-    ${notifyWhy ? `<div class="pm-why"><small id="notifyWhy" role="alert">${notifyWhy}</small>${notifyAll === null ? btn('notifyRetry', '다시 시도') : ''}</div>` : ''}
-    <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
-    <button type="button" data-notices="open">${icon('bell')}알림${icon('next')}</button>
-    ${page ? '' : '<h4>더 보기</h4>'}${(page ? ['settings'] : m4 ? ['settings', 'nodes'] : ['settings', 'nodes', 'scenario']).map((k) => btn('go:' + k, icon(k) + labels[k] + icon('next'))).join('')}`
-}
 function find() {
   return (
     [
@@ -82,10 +61,10 @@ const views = {
   settings: settingsView,
   nodes: nodesView,
   view: toolView,
-  account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
-  // A phone opens the profile menu as a page, like every other menu.
+  me: meView,
+  // A phone opens the profile menu and its notices as pages, like every other menu.
   profile: () => `<div class="page menuPage">${profileRows(true)}</div>`,
-  notices: () => `<div class="page">${noticesView()}</div>`,
+  notices: () => `<div class="page menuPage">${noticesView()}</div>`,
 }
 const common = {
   attach: (i) => chooseNote(files[i].name),
@@ -184,6 +163,11 @@ function screen(route) {
     const title = list ? '홈' : '연결 보기'
     return `<section class="workspace"><header>${list ? phoneMenu() : btn('back', icon('back'), 'square', '뒤로')}<h1 class="grow">${title}</h1></header>${coreNotice}<main><div class="${list ? 'phone-goals' : 'phone-links'}">${list ? goalSidebar.tree() : goalSidebar.connections(route.id)}</div></main></section>`
   }
+  // A new device has no menu yet.
+  if (route.page === 'pair') {
+    page = 'pair'
+    return enterView(route.id)
+  }
   if (route.page === 'goal') {
     page = 'goal'
     return goalTalk.conversation(route.id)
@@ -243,6 +227,7 @@ function setTheme(dark) {
 const talkBase = () => (besideChat.includes(current.sub) ? current.key : current.route)
 const actions = {
   ...common,
+  ...meActions,
   ...toolActions,
   go: (i) => go(i),
   goal: (i) => go('goal/' + i),
@@ -259,21 +244,12 @@ const actions = {
     m4 = !m4
     if (m4 && ['scenario', 'world'].includes(page)) go('todo')
   },
-  notifyAll: () => {
-    notifyAll = !notifyAll
-    notifyWhy = ''
-  },
-  notifyRetry: () => {
-    notifyAll = true
-    notifyWhy = ''
-  },
   undo: (step) => (undoing = step === 'ask'),
   period: (at) => (usagePeriod = +at),
   rule: () => {},
   flag: () => {},
   add: () => {},
   devicePush: () => (pushOn = !pushOn),
-  theme: (scheme) => setTheme(scheme === 'dark'),
   file: (i) => go('desk/' + i),
   folder: (i) => (folder = folders[i]),
   useCSV: () => go('desk/3', { calculator: true }),
@@ -355,13 +331,12 @@ const profileMenu = $('#profile-menu')
 function positionProfile() {
   const opener = document.querySelector('[data-do="profile"]')
   if (!profileMenu.open || !opener) return
-  const at = opener.getBoundingClientRect(),
-    above = at.top - profileMenu.offsetHeight - 8
+  const at = opener.getBoundingClientRect()
   profileMenu.style.left = Math.max(10, Math.min(at.left, innerWidth - profileMenu.offsetWidth - 10)) + 'px'
-  profileMenu.style.top =
-    Math.max(10, Math.min(innerHeight - profileMenu.offsetHeight - 10, above > 8 ? above : at.bottom + 8)) + 'px'
+  profileMenu.style.top = Math.max(10, Math.min(innerHeight - profileMenu.offsetHeight - 10, at.bottom - 6)) + 'px'
 }
 window.addEventListener('resize', positionProfile)
+window.addEventListener('popstate', () => profileMenu.close())
 document.addEventListener('click', (e) => {
   const dialog = $('#share')
   const outside = [dialog, profileMenu].find((box) => e.target === box)
@@ -382,15 +357,17 @@ document.addEventListener('click', (e) => {
     positionShare()
     return
   }
-  if (k === 'profile') {
-    if (mobile.matches) return go('profile')
-    profileMenu.innerHTML = profileRows()
-    profileMenu.showModal()
+  if (k === 'profile' || k === 'notices') {
+    if (k === 'notices') noticesOpening()
+    if (mobile.matches) return go(k)
+    noticesOpen = k === 'notices'
+    profileMenu.innerHTML = profileBox()
+    if (!profileMenu.open) profileMenu.showModal()
     positionProfile()
     return
   }
   if (dialog.open) dialog.close()
-  if (profileMenu.open && !['notifyAll', 'notifyRetry', 'theme'].includes(k)) profileMenu.close()
+  if (profileMenu.open && !staysInProfile.includes(k)) profileMenu.close()
   if (k === 'dismiss') return
   if (k === 'note') return $('#note' + i).focus()
   if (k === 'replyTo') {
@@ -416,7 +393,7 @@ document.addEventListener('click', (e) => {
   if (current.sub === 'share' && ['copy', 'store', 'todoLink'].includes(k)) return back()
   if (before === current && !['back', 'attach', 'assign'].includes(k)) refresh()
   if (profileMenu.open) {
-    profileMenu.innerHTML = profileRows()
+    profileMenu.innerHTML = profileBox()
     positionProfile()
   }
   if (['choose', 'repeat'].includes(k)) $('.recipe .faces')?.scrollIntoView({ block: 'nearest' })

@@ -4,8 +4,10 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use chrono::NaiveDate;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{Row, types::Json};
 use url::Url;
@@ -16,7 +18,8 @@ use super::check::record::{self, Evidence};
 use super::check::{Condition, Observation, Outcome, evaluate, parse_condition};
 pub use super::session::{Taker, taker};
 use super::{GoalId, GoalTitle, RunId, TaskId, TaskKind, lock, session};
-use crate::goals::run_result::RunResult;
+use crate::goals::run_result::{FileNames, RunResult};
+use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::one_line;
 
@@ -581,7 +584,7 @@ fn holds(
     passed: Option<&[String]>,
 ) -> Result<(), String> {
     match kind {
-        ProofKind::Test => test(evidence, passed),
+        ProofKind::Test => test(evidence, uploaded, passed),
         ProofKind::Source => source(evidence, uploaded),
         ProofKind::Picture => {
             let ext = Path::new(evidence).extension().and_then(|e| e.to_str());
@@ -638,20 +641,34 @@ fn read_at(evidence: &str) -> Option<(&str, &str)> {
 }
 
 fn web(address: &str) -> bool {
-    Url::parse(address)
+    // The mask can stand for a part of the address, and its own signs are none a host may hold.
+    static MASK: LazyLock<Regex> = LazyLock::new(|| Regex::new("«redacted[^»]*»").unwrap());
+    Url::parse(&MASK.replace_all(address, "masked"))
         .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
 }
 
-fn test(evidence: &str, passed: Option<&[String]>) -> Result<(), String> {
+fn test(evidence: &str, uploaded: &[Upload], passed: Option<&[String]>) -> Result<(), String> {
     match counts(evidence) {
         None => Err("does not read `passed <count>, failed <count>, by <command>`".into()),
         Some((0, _, _)) => Err("says no test passed".into()),
         Some((_, 0, by)) => {
             let matches = passed.is_some_and(|argv| {
                 if by.starts_with('[') {
-                    serde_json::from_str::<Vec<String>>(by).is_ok_and(|args| args == argv)
+                    serde_json::from_str::<Vec<String>>(by).is_ok_and(|args| {
+                        args.len() == argv.len()
+                            && args
+                                .iter()
+                                .zip(argv)
+                                .all(|(arg, own)| arg == own || *arg == redact::stored(own))
+                    })
                 } else {
+                    let own = argv.join(" ");
+                    let files = FileNames::new(uploaded.iter().map(|u| u.name.as_str()));
+                    let masked = files.mask(&own);
                     by.split_whitespace().eq(argv.iter().map(String::as_str))
+                        || (masked != own
+                            && !argv.iter().any(|arg| arg.contains(char::is_whitespace))
+                            && by.split_whitespace().eq(masked.split_whitespace()))
                 }
             });
             if matches {
@@ -852,6 +869,56 @@ mod tests {
         let lines: Vec<(&str, &str)> = lines.iter().map(|(n, e)| (n.as_str(), *e)).collect();
         assert_eq!(checked_missing(&lines), [""; 0]);
         assert_eq!(missing(&[], None, &[], None), [""; 0]);
+    }
+
+    #[test]
+    fn proof_holds_when_the_report_was_masked() {
+        let token = format!("ghp_{}", "a1B2c3".repeat(6));
+        let argv = ["check", "--as", token.as_str()].map(String::from);
+        let files = ["out/hf_transformers.md", "sk-learn-plot.png"].map(String::from);
+        let uploaded = files.clone().map(|name| Upload { name, bytes: 64 });
+        let stands = "result: done\nstands: It stands.\nnext: Read it.\n";
+        // The run uploaded only the first of these two files.
+        let two = ["check", "out/hf_transformers.md", "out/hf_tokenizers.md"].map(String::from);
+        let forms = [&argv, &two].map(|argv| {
+            [argv.join(" "), serde_json::to_string(argv).unwrap()].map(|by| (argv, by))
+        });
+        for (argv, by) in forms.into_iter().flatten() {
+            let report = format!(
+                "{stands}proof 1: passed 1, failed 0, by {by}\n\
+                 proof 2: read 2026-12-12, at https://sk-example.com/ out/hf_transformers.md\n\
+                 proof 3: sk-learn-plot.png\nproof 4: out/hf_transformers.md\n"
+            );
+            let text = crate::goals::run_result::masked(&report, &files);
+            assert!(
+                !text.contains("a1B2c3") && !text.contains("sk-example"),
+                "{text}"
+            );
+            let result = RunResult::parse(&text).unwrap();
+            let gaps = |argv: &[String]| {
+                let spec = serde_json::json!({"command": {"argv": argv, "timeout_secs": 60}});
+                let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+                let observed = Observation::Command {
+                    argv,
+                    exit_code: Some(0),
+                    stdout: "",
+                };
+                missing(
+                    &named(),
+                    Some(&result),
+                    &uploaded,
+                    Some((&condition, &observed)),
+                )
+            };
+            assert_eq!(gaps(argv), [""; 0], "{by}");
+            let other = ["check", "--as", "somebody"].map(String::from);
+            assert_eq!(gaps(&other).len(), 1, "another command: {by}");
+        }
+        let joined = ["sh", "-c", "make test"].map(String::from);
+        assert!(test("passed 1, failed 0, by sh -c make test", &[], Some(&joined)).is_err());
+        let joined = ["sh".to_owned(), "-c".to_owned(), format!("check {token}")];
+        let by = redact::stored(&joined.join(" "));
+        assert!(test(&format!("passed 1, failed 0, by {by}"), &[], Some(&joined)).is_err());
     }
 
     #[test]

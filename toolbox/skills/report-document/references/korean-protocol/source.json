@@ -1,0 +1,13 @@
+{
+  "repository": "https://github.com/project820/korean-protocol",
+  "tag": "v0.10.1",
+  "commit": "054f0aa269edff8c982433c3da1784737d1f7210",
+  "licence": "LICENSES/Korean-Protocol-MIT.txt",
+  "files": {
+    "protocol.md": {
+      "upstream": "skills/korean-protocol/SKILL.md",
+      "upstream_sha256": "49f7bb51ca1cbef5d7256b2a3dfff311cd945052c4339d59cc8795541a3b6495",
+      "sha256": "49f7bb51ca1cbef5d7256b2a3dfff311cd945052c4339d59cc8795541a3b6495"
+    }
+  }
+}

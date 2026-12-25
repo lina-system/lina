@@ -12,6 +12,7 @@ import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 import { getActiveProfile } from "@lina-agent-runtime/utils/dirs";
 import { wrapFetchForExtraCa } from "@lina-agent-runtime/utils";
 import type { OAuthCredential } from "../session/auth-storage";
+import { sanitizeDiagnosticText } from "./errors";
 import { buildWellKnownUrls } from "./oauth-discovery";
 
 /** Credential-id prefix for OMP-managed MCP OAuth credentials keyed by profile and server URL. */
@@ -796,15 +797,16 @@ export class MCPOAuthFlow extends OAuthCallbackFlow {
 				`OAuth provider requires client_id, and no dynamic-client-registration endpoint was advertised. ${manualHint}`,
 			);
 		}
+		const detail = failure.detail && sanitizeDiagnosticText(failure.detail);
 		const outcome =
 			failure.status > 0
-				? `HTTP ${failure.status}${failure.detail ? ` — ${failure.detail}` : ""}`
-				: failure.detail
-					? `network error — ${failure.detail}`
+				? `HTTP ${failure.status}${detail ? ` — ${detail}` : ""}`
+				: detail
+					? `network error — ${detail}`
 					: "network error";
 		return new MCPOAuthClientIdRequiredError(
 			`OAuth provider requires client_id, and dynamic client registration was rejected ` +
-				`(POST ${failure.endpoint} → ${outcome}). The server likely restricts registration to pre-approved clients. ${manualHint}`,
+				`(POST ${sanitizeDiagnosticText(failure.endpoint)} → ${outcome}). The server likely restricts registration to pre-approved clients. ${manualHint}`,
 		);
 	}
 }

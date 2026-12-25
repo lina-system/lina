@@ -64,7 +64,7 @@ core/src/forge/pulls/required.rs read goals.runs
 core/src/forge/pulls/required.rs read goals.tasks
 core/src/forge/pulls/required.rs write goals.forge_jobs 4
 core/src/application/intake/exchange.rs read goals.goals
-core/src/application/intake/store.rs read goals.goals 5
+core/src/application/intake/store.rs read goals.goals 4
 core/src/application/intake/store.rs read goals.runs
 core/src/application/intake/store.rs read goals.todos 5
 core/src/application/intake/store.rs read public.nodes
@@ -147,7 +147,7 @@ core/src/adapters/tools/rule.rs call memory.record_standing_rule
 core/src/adapters/tools/rule.rs call memory.rule_reason
 core/src/adapters/tools/rule.rs read memory.corrections
 core/src/adapters/tools/rule.rs read memory.standing_rules 3
-core/src/adapters/tools/rule.rs write memory.corrections 2
+core/src/adapters/tools/rule.rs write memory.corrections
 core/src/adapters/tools/run_note.rs read goals.runs
 core/src/adapters/tools/search.rs call memory.fold
 core/src/adapters/tools/search.rs call memory.search
@@ -250,3 +250,5 @@ storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite 
 storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite read memory.spans  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0447_withdrawn_grounds.sql:goals.note_withdrawn_ground read talk.turns  # permanent: finds the goal whose session received a forgotten source
+storage/postgres/migrations/0447_withdrawn_grounds.sql:memory.note_forgotten_grounds read talk.messages  # permanent: the forget ledger names a message by its uid

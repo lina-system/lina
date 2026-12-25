@@ -210,6 +210,13 @@ async fn delayed_result_delivers_once_after_new_message_without_goal_or_task_log
         .expect("turn 2 stream finished")
         .unwrap();
     assert!(stream.contains("event: run.completed"), "{stream}");
+    // Neither the conversation nor its background part may run programs in a code kernel (lina#2002).
+    let opens = stand_in.of("open");
+    assert!(opens.len() > 1, "{opens:?}");
+    assert!(
+        opens.iter().all(|o| o.get("code_kernel").is_none()),
+        "{opens:?}"
+    );
     let pushed = stand_in.of("background_result").into_iter().next().unwrap();
     assert_eq!(pushed["items"][0]["id"], job_id.to_string());
     assert_eq!(rec.delivery_turn_id, Some(turn2_id));

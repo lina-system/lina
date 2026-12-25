@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
 use lina_core::goals::contract::node_tools::{
-    BASE_URL, Brief, ENGINE, Kind, MODEL, Mode, SHELL, Tool,
+    BASE_URL, Brief, ENGINE, Kind, MODEL, Mode, SHELL, Tool, VERSION,
 };
 use lina_core::goals::contract::recovery::{Cause as Failure, classify};
 use lina_core::goals::contract::run_result::{Outcome, RunResult};
@@ -55,7 +55,7 @@ use crate::reclaim::{ResourcePhase, capture_process_identity};
 use crate::secrets::{self, Search};
 use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
 use crate::upkeep::AssignedGpu;
-use crate::{PAUSE, check};
+use crate::{PAUSE, check, upkeep};
 
 const GRACE: Duration = Duration::from_secs(5);
 const PIPE: usize = 64 * 1024;
@@ -1010,12 +1010,15 @@ impl RunDirs<'_> {
     }
 }
 
-async fn engine_probe_slot(
+/// A container of the run's image that starts `program` with `arg` in the run's `home`, before the run's own is made.
+async fn probe_slot(
     cfg: &ContainerConfig,
     node_root: &Path,
     owner: &Owner,
     program: &Path,
+    arg: &str,
     home: &Path,
+    extra: Vec<(String, String)>,
 ) -> io::Result<SlotContainer> {
     let (binary, mount) = slot::container_binary(program);
     let home = slot::absolute_mount_path(home);
@@ -1025,12 +1028,8 @@ async fn engine_probe_slot(
         readonly: false,
     }];
     mounts.extend(mount);
-    let natives = home.join("natives");
     let mut env = vec![("HOME".to_owned(), home.to_string_lossy().into_owned())];
-    env.extend(
-        lina_core::wire::pump::runtime_env(&home, &natives)
-            .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned())),
-    );
+    env.extend(extra);
     let spec = SlotSpec {
         reservation: None,
         name: slot::container_name(Uuid::new_v4()),
@@ -1043,7 +1042,7 @@ async fn engine_probe_slot(
         secret_env: vec![],
         gpu: None,
         user: Some(slot::current_uid_gid()),
-        command: vec![binary, "lina".into()],
+        command: vec![binary, arg.to_owned()],
     };
     let (root, cfg, owner) = (node_root.to_owned(), cfg.clone(), owner.clone());
     tokio::task::spawn_blocking(move || SlotContainer::create(&root, &cfg, &owner, &spec))
@@ -1114,23 +1113,82 @@ pub(crate) async fn pin_image(cfg: &mut ContainerConfig, pinned: Option<&str>) -
     Ok(())
 }
 
+/// Where a run's tool runs: on the machine itself, in a container of its own, or in a macOS account of its own.
+enum Space<'a> {
+    Machine,
+    Container(&'a mut ContainerConfig, &'a Path, &'a Owner),
+    Account(&'a MacAccountConfig, &'a Path, &'a Owner),
+}
+
+/// The version of a pinned tool as the run gets it (lina#2036): the program of the run's own space, in the environment
+/// and, on the machine or in a container, the home of the run. What the check unpacks there is used again by the run.
+async fn pinned_version(
+    tool: &Tool,
+    program: &Path,
+    temp: &Path,
+    space: &Space<'_>,
+    run: Uuid,
+) -> io::Result<String> {
+    let read = match space {
+        Space::Machine => upkeep::version(tool, program, Some(&agent_home(temp))).await,
+        Space::Container(cfg, root, owner) => {
+            let home = slot_home(temp);
+            upkeep::private_dir(&home)?;
+            let slot = probe_slot(cfg, root, owner, program, VERSION, &home, Vec::new()).await?;
+            let read = upkeep::read_version(slot.start_command()).await;
+            remove_slot(Some(&slot), None).await;
+            read
+        }
+        Space::Account(cfg, root, owner) => {
+            let workdir = slot::absolute_mount_path(temp);
+            let (root, cfg, owner) = (root.to_path_buf(), (*cfg).clone(), (*owner).clone());
+            let granted = workdir.clone();
+            let slot = tokio::task::spawn_blocking(move || {
+                let slot = MacAccountSlot::create(&root, &cfg, &owner)?;
+                slot.grant_dirs(&[&granted])?;
+                Ok::<_, crate::mac_slot::MacSlotError>(slot)
+            })
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
+            let program = slot::absolute_mount_path(program);
+            let mut command = slot.start_command(&AccountSpec {
+                env: mac_account_env(slot.home(), &workdir, None, None, run, &[]),
+                secret_env: Vec::new(),
+                command: vec![program.to_string_lossy().into_owned(), VERSION.to_owned()],
+                outbound_port: None,
+                workdir,
+            });
+            agent_env(&mut command, slot.home());
+            let read = upkeep::read_version(command).await;
+            remove_slot(None, Some(&slot)).await;
+            read
+        }
+    };
+    read.map_err(|failure| match failure {
+        Some(f) => io::Error::other(format!("{f:?}")),
+        None => io::Error::other("the program is not there"),
+    })
+}
+
 async fn observed(
     given: &Given,
     folder: &Folder,
     tool: &Tool,
     program: &Path,
     temp: &Path,
-    container: Option<(&mut ContainerConfig, &Path, &Owner)>,
+    mut space: Space<'_>,
 ) -> Result<lina_core::goals::contract::runtime::Runtime, SetUp> {
     use lina_core::goals::contract::runtime::{Runtime, setup};
     let mut probe = None;
-    // The tool in a container is the host's binary mounted in, unless it is one of the image's own; that one's version
-    // is the image's, which the node does not read, so the run records none (lina#1827).
-    let mounted = container.is_none() || slot::container_binary(program).1.is_some();
-    let image = if let Some((cfg, root, owner)) = container {
+    let image = if let Space::Container(cfg, root, owner) = &mut space {
         pin_image(cfg, given.pinned.as_ref().and_then(|p| p.image.as_deref())).await?;
         if tool.name == ENGINE {
-            probe = Some(engine_probe_slot(cfg, root, owner, program, temp).await?);
+            let home = slot::absolute_mount_path(temp);
+            let env = lina_core::wire::pump::runtime_env(&home, &home.join("natives"))
+                .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned()));
+            let env = env.into_iter().collect();
+            probe = Some(probe_slot(cfg, root, owner, program, "lina", temp, env).await?);
         }
         Some(cfg.image.clone())
     } else {
@@ -1146,21 +1204,31 @@ async fn observed(
     } else {
         (None, None)
     };
-    // A resumed run reports what its first start recorded, an unknown one included, so the core's exact comparison
-    // with that record holds (lina#1827).
-    let tool_version = match given.pinned.as_ref() {
-        Some(pin) => pin.tool_version.clone(),
-        None if tool.name != ENGINE && mounted => {
-            // What the check unpacks into the run's home is used again by the run.
-            let home = (tool.kind == Kind::Agent).then(|| match image {
-                Some(_) => slot_home(temp),
-                None => agent_home(temp),
-            });
-            crate::upkeep::version(tool, program, home.as_deref())
-                .await
-                .ok()
+    let tool_version = if tool.pin.is_some() {
+        // Read at every start, a resume included. The core refuses one that is unknown or not the pin (lina#2036).
+        match pinned_version(tool, program, temp, &space, given.run).await {
+            Ok(version) => Some(version),
+            Err(e) => {
+                note(
+                    &folder.log,
+                    format_args!("the version of {} could not be read: {e}", tool.name),
+                );
+                None
+            }
         }
-        None => None,
+    } else {
+        // The tool in a container is the host's binary mounted in, unless it is one of the image's own; that one's
+        // version is the image's, which the node does not read, so the run records none (lina#1827).
+        let mounted = image.is_none() || slot::container_binary(program).1.is_some();
+        match given.pinned.as_ref() {
+            // A resumed run reports what its first start recorded, an unknown one included, so the core's exact
+            // comparison with that record holds (lina#1827).
+            Some(first) => first.tool_version.clone(),
+            None if tool.name != ENGINE && mounted => {
+                upkeep::version(tool, program, None).await.ok()
+            }
+            None => None,
+        }
     };
     let checkout = if given.repo.is_some() {
         Some(
@@ -2123,9 +2191,11 @@ pub async fn drive(
             kind,
             binary,
             &run_temp.tmp,
-            pinned_container
-                .as_mut()
-                .map(|cfg| (cfg, node_root.as_path(), &owner)),
+            match (pinned_container.as_mut(), mac_account) {
+                (Some(cfg), _) => Space::Container(cfg, &node_root, &owner),
+                (None, Some(cfg)) => Space::Account(cfg, &node_root, &owner),
+                (None, None) => Space::Machine,
+            },
         )
         .await?;
         loop {
@@ -2676,7 +2746,7 @@ esac
             tool,
             binary,
             &home,
-            Some((&mut cfg, root, &owner)),
+            Space::Container(&mut cfg, root, &owner),
         )
         .await
         .unwrap();
@@ -2692,7 +2762,7 @@ esac
             tool,
             binary,
             &home,
-            Some((&mut cfg, root, &owner)),
+            Space::Container(&mut cfg, root, &owner),
         )
         .await
         .unwrap();
@@ -2826,7 +2896,8 @@ esac
         assert!(!taken);
     }
 
-    // lina#1827: a first start records the tool's version line; a resume reports the recorded one, unknown included.
+    // lina#1827: a first start records the tool's version line; a resume of a tool with no pin reports the recorded one,
+    // unknown included.
     #[tokio::test]
     async fn a_resume_reports_the_tool_version_its_first_start_recorded() {
         let temp = TempDir::new("tool_version_resume");
@@ -2843,13 +2914,13 @@ esac
         given.setup = Some(lina_core::goals::contract::runtime::setup(Some(SHELL), None, None, None, None));
         let folder = Folder::open(root, task).unwrap();
         let program = Path::new("/bin/sh");
-        let first = observed(&given, &folder, tool, program, root, None).await.unwrap();
+        let first = observed(&given, &folder, tool, program, root, Space::Machine).await.unwrap();
         assert_eq!(first.tool_version.as_deref(), Some("posix-sh"));
         given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
             tool_version: None,
             ..first
         });
-        let resumed = observed(&given, &folder, tool, program, root, None).await.unwrap();
+        let resumed = observed(&given, &folder, tool, program, root, Space::Machine).await.unwrap();
         assert_eq!(resumed.tool_version, None);
     }
 
@@ -2857,8 +2928,16 @@ esac
     #[tokio::test]
     async fn an_agents_version_check_uses_the_home_of_its_run() {
         let temp = TempDir::new("agent_check_home");
-        let root = temp.path();
-        script(root, "oci", "#!/bin/sh\necho sha256:retained\n");
+        let root = &fs::canonicalize(temp.path()).unwrap();
+        script(root, "oci", r#"#!/bin/sh
+cd "$(dirname "$0")"
+case "$*" in
+  *--help*) echo '  --label list   Set metadata labels';;
+  'image inspect '*) echo sha256:retained;;
+  'create '*) for a; do case "$a" in HOME=*) echo "${a#HOME=}" > home;; esac; done; echo slot;;
+  'start '*) cat home;;
+esac
+"#);
         script(root, "agent", "#!/bin/sh\necho \"$HOME\"\n");
         let mut cfg = ContainerConfig {
             image: "stable".into(),
@@ -2880,14 +2959,71 @@ esac
         let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
         let (run, program) = (root.join("run"), root.join("agent"));
         let tmp = run.join("tmp");
-        for (container, home) in [
-            (None, tmp.join("home")),
-            (Some((&mut cfg, root, &owner)), run.join("home")),
+        for (space, home) in [
+            (Space::Machine, tmp.join("home")),
+            (Space::Container(&mut cfg, root, &owner), run.join("home")),
         ] {
-            let seen = observed(&given, &folder, tool, &program, &tmp, container).await.unwrap();
+            let seen = observed(&given, &folder, tool, &program, &tmp, space).await.unwrap();
             assert_eq!(seen.tool_version.as_deref(), home.to_str());
             let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&home).unwrap().permissions());
             assert_eq!(mode & 0o777, 0o700, "{home:?}");
+        }
+    }
+
+    // lina#2036: a pinned tool is read where it runs, an image's own program in the image, at the start and again on a
+    // resume; one that cannot be read is unknown, never what an earlier start recorded.
+    #[tokio::test]
+    async fn a_pinned_tool_is_read_where_it_runs_at_every_start() {
+        let temp = TempDir::new("pinned_reads");
+        let root = temp.path();
+        script(root, "oci", r#"#!/bin/sh
+cd "$(dirname "$0")"
+case "$*" in
+  *--help*) echo '  --label list   Set metadata labels';;
+  'image inspect '*) echo sha256:retained;;
+  'create '*'sha256:retained lina-image-agent --version') touch created; echo slot;;
+  'start -a -i '*) test -f created && cat version;;
+  'rm '*) rm -f created;;
+  *) exit 1;;
+esac
+"#);
+        script(root, "agent", "#!/bin/sh\ncat \"$(dirname \"$0\")/version\"\n");
+        let mut cfg = ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(root.join("oci")),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let tool = lina_core::goals::contract::node_tools::TOOLS
+            .iter()
+            .find(|t| t.kind == Kind::Agent)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}),
+        )
+        .unwrap();
+        given.setup = Some(lina_core::goals::contract::runtime::setup(Some(tool.name), None, None, None, None));
+        let folder = Folder::open(root, task).unwrap();
+        let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
+        let tmp = root.join("run").join("tmp");
+        for in_image in [false, true] {
+            given.pinned = None;
+            for printed in [Some("agent 1"), Some("agent 2"), None] {
+                match printed {
+                    Some(line) => fs::write(root.join("version"), line).unwrap(),
+                    None => fs::remove_file(root.join("version")).unwrap(),
+                }
+                let (program, space) = if in_image {
+                    (PathBuf::from("/usr/local/bin/lina-image-agent"), Space::Container(&mut cfg, root, &owner))
+                } else {
+                    (root.join("agent"), Space::Machine)
+                };
+                let seen = observed(&given, &folder, tool, &program, &tmp, space).await.unwrap();
+                assert_eq!(seen.tool_version.as_deref(), printed, "in the image: {in_image}");
+                assert!(!root.join("created").exists());
+                given.pinned = Some(seen);
+            }
         }
     }
 

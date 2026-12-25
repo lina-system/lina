@@ -567,15 +567,18 @@ fn hash_str(text: &str) -> String {
     base16ct::lower::encode_string(&Sha256::digest(normalized.as_bytes()))
 }
 
+/// Masks `text` before it cuts, like [`clip_plain`] and [`clip_json_bytes`]: a secret cut in two no longer looks like
+/// one.
 fn clip_matching(
     text: &str,
     max_chars: usize,
     terms: &[String],
     fallback_excerpt: Option<&str>,
 ) -> String {
+    let text = redact::stored(text);
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max_chars {
-        return text.to_owned();
+        return text;
     }
     if max_chars <= 2 {
         return chars.into_iter().take(max_chars).collect();
@@ -628,8 +631,9 @@ fn clip_matching(
 }
 
 fn clip_plain(text: &str, max_chars: usize) -> String {
+    let text = redact::stored(text);
     if text.chars().count() <= max_chars {
-        text.to_owned()
+        text
     } else {
         let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
@@ -639,13 +643,14 @@ fn clip_plain(text: &str, max_chars: usize) -> String {
 
 /// Clips `text` to `max_bytes` of the JSON string it becomes, where quotes and control characters are escaped.
 fn clip_json_bytes(text: &str, max_bytes: usize) -> String {
+    let text = redact::stored(text);
     let width = |ch: char| match ch {
         '"' | '\\' | '\u{8}' | '\t' | '\n' | '\u{c}' | '\r' => 2,
         '\0'..='\u{1f}' => 6,
         _ => ch.len_utf8(),
     };
     if text.chars().map(width).sum::<usize>() <= max_bytes {
-        return text.to_owned();
+        return text;
     }
     let suffix = '…';
     let budget = max_bytes.saturating_sub(suffix.len_utf8());
@@ -1926,6 +1931,32 @@ mod tests {
             deps: Dependencies::default(),
             budget_omitted: false,
         }
+    }
+
+    #[test]
+    fn a_text_is_masked_before_it_is_shortened() {
+        let secret = format!("ghp_{}", "a1B2c3".repeat(6));
+        let (before, after) = (". ".repeat(200), " harbor".repeat(60));
+        let terms = ["harbor".to_owned()];
+        // Each cut falls inside the invented token.
+        let ends = format!("{before}{secret}");
+        let starts = format!("{before}{secret}{after}");
+        for (what, clipped) in [
+            ("plain", clip_plain(&ends, 412)),
+            ("from the start", clip_matching(&ends, 412, &[], None)),
+            ("around a term", clip_matching(&starts, 60, &terms, None)),
+            ("json", clip_json_bytes(&ends, 414)),
+        ] {
+            assert!(clipped.contains('…'), "{what}: {clipped}");
+            assert!(
+                !clipped.contains("a1B2") && !clipped.contains("B2c3"),
+                "{what}: {clipped}"
+            );
+        }
+        let plain = "The harbor opens at nine.";
+        assert_eq!(clip_plain(plain, 100), plain);
+        assert_eq!(clip_matching(plain, 100, &terms, None), plain);
+        assert_eq!(clip_json_bytes(plain, 100), plain);
     }
 
     #[test]

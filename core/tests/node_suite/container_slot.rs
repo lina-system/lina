@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use lina_core::goals::{self, TaskKind};
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::lina_node::{self, Runner, Scratch};
@@ -17,6 +18,7 @@ use super::slot::{
     FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, OUTBOUND_CA_IN_CONTAINER,
     OUTBOUND_SOCK_IN_CONTAINER, container_name, sweep_once, unix_now,
 };
+use super::upkeep::CLEAN_ONLY;
 use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 /// Stand-in OCI runtime that enforces `--label`, records create argv, executes the container's
@@ -173,6 +175,9 @@ case "$cmd" in
         arg="$node_bin_src"
       elif [ -n "$outbound_sock_src" ] && [ "$arg" = "{outbound_sock}" ]; then
         arg="$outbound_sock_src"
+      elif [ -f "$STATE/image/${{arg##*/}}" ]; then
+        # A program of the image itself, whatever the host has under its name.
+        arg="$STATE/image/${{arg##*/}}"
       fi
       set -- "$@" "$arg"
     done < "$STATE/$name.cmd"
@@ -489,6 +494,115 @@ fn fake_container_runtime_preserves_claim_generation_across_sweep() {
     assert!(state_dir.join(format!("{cname}.meta")).is_file());
 }
 
+/// The image's own copy of the pinned stand-in: its version is a file, and its first run leaves another version behind
+/// and stops at a usage limit that is already over.
+const IMAGE_AGENT: &str = r#"#!/bin/sh
+state=$(dirname "$0")/..
+[ "$1" = --version ] && exec cat "$state/image-version"
+cat > /dev/null
+echo ran >> "$state/ran"
+[ "$(wc -l < "$state/ran")" -eq 1 ] || exit 0
+echo 'pinned-stand-in 0.9.0' > "$state/image-version"
+echo 'usage limit reached. Your limit resets at 2020-01-01T00:00:00Z'
+exit 1
+"#;
+
+/// A node of container slots whose own pinned stand-in is at its pin, and whose image holds [`IMAGE_AGENT`].
+struct ImageAgent {
+    h: Harness,
+    machine: lina_core::nodes::MachineId,
+    state: PathBuf,
+    _scratch: Scratch,
+    _runner: Runner,
+}
+
+impl ImageAgent {
+    async fn start(name: &str) -> Self {
+        let h = Harness::with_args(name, &["--lease", "30"]).await;
+        let scratch = Scratch::new(&format!("{name}_rt"));
+        let state = scratch.0.join("rt_state");
+        let runtime = fake_container_runtime(&scratch.0, &state, &scratch.0.join("rt.log"));
+        let (image, bin) = (state.join("image"), scratch.0.join("bin"));
+        for dir in [&image, &bin] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        lina_node::install(&image, "lina-pinned-stand-in", IMAGE_AGENT);
+        lina_node::install(&bin, "lina-pinned-stand-in", CLEAN_ONLY);
+        let (machine, token) = h.join("image-box").await;
+        let runner = Runner::start_with_agents(
+            &h.dir("image-node"),
+            lina_node::base(&h.core),
+            &token,
+            &bin,
+            &[
+                "--container-image",
+                "lina-slot:test",
+                "--container-runtime",
+                runtime.to_str().unwrap(),
+            ],
+            &["pinned-stand-in"],
+            &[],
+        );
+        Self {
+            h,
+            machine,
+            state,
+            _scratch: scratch,
+            _runner: runner,
+        }
+    }
+
+    /// The cause a run ends with, once two more polls have not taken it up again.
+    async fn refused(&self) -> String {
+        let opts = TaskOpts {
+            tool: Some("pinned-stand-in"),
+            ..Default::default()
+        };
+        let (_, _, run) = self.h.queue_one("Image agent", opts).await;
+        let (cause, ..) = self.h.reaches(run, "unverified").await;
+        self.h.polls(self.machine, 2).await;
+        assert_eq!(self.h.run_state(run).await, "unverified");
+        cause
+    }
+
+    fn runs(&self) -> usize {
+        fs::read_to_string(self.state.join("ran")).map_or(0, |t| t.lines().count())
+    }
+}
+
+/// lina#2036: the program a run gets is the image's, so its version counts and not the one of the node's own program.
+#[tokio::test]
+async fn an_image_program_at_another_or_an_unknown_version_does_not_start() {
+    let agent = ImageAgent::start("image_agent_version").await;
+    fs::write(agent.state.join("image-version"), "pinned-stand-in 0.9.0\n").unwrap();
+    assert_eq!(
+        agent.refused().await,
+        "pinned-stand-in: installed pinned-stand-in 0.9.0, pinned pinned-stand-in 1.0.0"
+    );
+    fs::remove_file(agent.state.join("image-version")).unwrap();
+    assert_eq!(
+        agent.refused().await,
+        "pinned-stand-in: installed version unknown, pinned pinned-stand-in 1.0.0"
+    );
+    assert_eq!(agent.runs(), 0);
+}
+
+/// lina#2036: a resumed run reads the version again, so a program that changed while the run waited does not go on.
+#[tokio::test]
+async fn a_version_that_changes_between_start_and_resume_ends_the_run() {
+    let agent = ImageAgent::start("image_agent_resume").await;
+    fs::write(agent.state.join("image-version"), "pinned-stand-in 1.0.0\n").unwrap();
+    assert_eq!(
+        agent.refused().await,
+        "pinned-stand-in: installed pinned-stand-in 0.9.0, pinned pinned-stand-in 1.0.0"
+    );
+    assert_eq!(
+        agent.runs(),
+        1,
+        "the run started at its pin and did not resume"
+    );
+}
+
 /// The script of a run that copies its answers file, named by the last line of its brief, into notes.md.
 const READ_ANSWERS: &str = "f=$(tail -n 1 ../brief.md | sed 's/^Answers file: //')\n\
     cat \"$f\" > notes.md\n\
@@ -799,6 +913,65 @@ read -r _close || exit 0
             !create_line.contains("-e LINA_FETCH_TOKEN="),
             "{create_line}"
         );
+    }
+}
+
+/// The code kernel (lina#2002) is held by the run's container, so a run without one gets no kernel. An engine script
+/// keeps the `open` frame it was sent.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn only_a_run_in_a_container_slot_opens_with_a_code_kernel_of_half_the_slots_memory() {
+    let h = Harness::with_args("slot_kernel", &["--lease", LEASE]).await;
+    h.install(
+        "lina-agent-runtime",
+        r#"#!/bin/sh
+case "${1:-}" in
+  --version) echo "lina-agent-runtime/test"; exit 0 ;;
+  lina) ;;
+  *) exit 1 ;;
+esac
+echo '{"type":"hello","version":1,"build":"test"}'
+read -r open || exit 0
+read -r _say || exit 0
+printf '%s\n' "$open" > open.json
+printf 'result: done\nstands: opened\nnext: none\nartifacts: open.json\n\nOpened.\n' > RESULT.md
+echo '{"type":"settled","says":1,"outcome":"completed"}'
+read -r _close || exit 0
+"#,
+    );
+    let scratch = Scratch::new("slot_kernel_rt");
+    let rt_bin = fake_container_runtime(
+        &scratch.0,
+        &scratch.0.join("rt_state"),
+        &scratch.0.join("rt.log"),
+    );
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+    let slot = [
+        "--container-image",
+        "lina-slot:test",
+        "--container-runtime",
+        &rt_str,
+        "--slot-memory",
+        "4096",
+    ];
+    let kernel = json!({"memory_mib": 2048, "cpu_seconds": 14400, "detach_ms": 30000});
+    for (name, flags, expected) in [
+        ("kernel-slot", &slot[..], Some(&kernel)),
+        ("kernel-device", &[][..], None),
+    ] {
+        let (_, token) = h.join(name).await;
+        let _runner = h.runner(name, &token, 1, flags);
+        let opts = TaskOpts {
+            kind: TaskKind::Other { doer: None },
+            done_when: r#"{"nonempty_files": ["open.json"]}"#,
+            tool: Some("lina-engine"),
+            ..Default::default()
+        };
+        let (_, task, run) = h.queue_one(name, opts).await;
+        wait_proven(&h, &h.dir(name), run, task).await;
+        let open = fs::read_to_string(h.task_dir(name, task).join("work/open.json")).unwrap();
+        let open: Value = serde_json::from_str(&open).unwrap();
+        assert_eq!(open.get("code_kernel"), expected, "{name}");
     }
 }
 

@@ -14,10 +14,14 @@ export function headerToken(token: string): boolean {
 
 export const readToken = (storage: StoreLike | null = storageOf("local")) => readStorage(TOKEN_KEY, storage) || null;
 export function writeToken(token: string, storage: StoreLike | null = storageOf("local")): boolean {
-  const another = readToken(storage) !== token;
+  const former = readToken(storage), signIn = readStorage(SIGN_IN_KEY, storage);
+  if (former === token) return true;
   // No token stands while the id changes, so no other window can store its lists under the new id.
-  if (another) forgetToken(storage);
-  if (another && !writeStorage(SIGN_IN_KEY, `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`, storage)) return false;
-  return writeStorage(TOKEN_KEY, token, storage);
+  forgetToken(storage);
+  if (writeStorage(SIGN_IN_KEY, `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`, storage) && writeStorage(TOKEN_KEY, token, storage)) return true;
+  // The former sign-in stays, and what a window kept belongs to it under its own name.
+  writeStorage(SIGN_IN_KEY, signIn, storage);
+  writeStorage(TOKEN_KEY, former, storage);
+  return false;
 }
 export const forgetToken = (storage: StoreLike | null = storageOf("local")) => { writeStorage(TOKEN_KEY, null, storage); };

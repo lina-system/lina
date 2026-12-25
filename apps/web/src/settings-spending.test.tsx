@@ -246,13 +246,13 @@ test.each([true, false])("the keyboard reaches the fields and the save in order,
 });
 
 test("a limit in force does not hold the reload to a new build, and typed text does", async () => {
-  const view = await open();
+  const view = await open(), edits = new SettingsEdits(view.store, { note() {} }, () => {});
   expect(typed(view)).toEqual(["120", "600", "50"]);
   // This page has no database for drafts, so a reload that no text holds stops there and is reported.
   vi.spyOn(console, "error").mockImplementation(() => {});
-  expect(await reloadKeepingDrafts(view.store, null)).not.toBe("unsaved");
+  expect(await reloadKeepingDrafts(view.store, null, edits)).not.toBe("unsaved");
   enter(view, DAY, "200");
-  expect(await reloadKeepingDrafts(view.store, null)).toBe("unsaved");
+  expect(await reloadKeepingDrafts(view.store, null, edits)).toBe("unsaved");
 });
 
 test("a limit typed back to the old value while a save runs stays typed over the limit just saved", async () => {

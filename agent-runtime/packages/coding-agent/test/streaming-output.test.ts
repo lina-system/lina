@@ -21,7 +21,7 @@ import {
 	truncateTail,
 	truncateTailBytes,
 } from "@lina-agent-runtime/coding-agent/tools/streaming-output";
-import { removeWithRetries } from "@lina-agent-runtime/utils";
+import { removeWithRetries, sanitizeText } from "@lina-agent-runtime/utils";
 import { flush } from "./helpers/fake-clock";
 import { spillTo } from "./helpers/spill";
 
@@ -403,6 +403,68 @@ describe("OutputSink", () => {
 					expect(shown[0]).toStartWith("start ");
 					expect(shown[0]).toEndWith("\nerror: failed\n");
 					if (rest.startsWith("\n")) expect(shown[0]).toBe(shown[1]!);
+				}
+			}
+		});
+
+		test("behind a control sequence that is not finished, wherever the stream is cut", async () => {
+			for (const open of ["\x1b[31", "\x1b[", "\x1b]0;t", "\x1bPq", "\x1b_x", "\x1b(", "\x1b"]) {
+				for (const between of ["", "\n", "\n\n", "\r\n", " "]) {
+					const text = `start ${open}${between}${SECRET}\nend\n`;
+					for (let at = 0; at < text.length; at++) {
+						const chunks: string[] = [];
+						const sink = new OutputSink({ mask: mask(), onChunk: chunk => chunks.push(chunk) });
+						sink.push(text.slice(0, at));
+						sink.push(text.slice(at));
+						const { output } = await sink.dump();
+						expect(output).toContain("#");
+						expect(output).toEndWith("\nend\n");
+						expect(leaks(output + chunks.join(""))).toBe(false);
+					}
+				}
+			}
+		});
+
+		test("whole when line ends or colour codes part it, or when it is part of the mask or of another", async () => {
+			const lines = ["user=deploy-bot", "pw=x7k2", "host=db.internal.example"];
+			const value = lines.join("\n");
+			const values = [value, lines[0]!, lines[2]!];
+			for (const [secrets, text, shown] of [
+				[values, `${lines.join("\r\n")}\r\n`, "#\n"],
+				[values, `${lines.join("\x1b[0m\n")}\n`, "#\n"],
+				[["AKIA12345678", "AKIA12345678-SUFFIX99"], "AKIA12345678\x1b[0m-SUFFIX99\n", "#\n"],
+				[["\nabcdefgh"], "foo\r", "foo\n"],
+			] as const) {
+				for (let at = 0; at < text.length; at++) {
+					const sink = new OutputSink({ mask: new StreamMask(secrets, "#") });
+					sink.push(text.slice(0, at));
+					sink.push(text.slice(at));
+					expect((await sink.dump()).output).toBe(shown);
+				}
+			}
+			const { raw } = new StreamMask(["abcdefgh"], "#");
+			expect([raw.push("x abcd"), raw.pause(), raw.push("efgh y")]).toEqual(["x ", "\x18abcd", "\x18efgh y"]);
+			const sink = new OutputSink({ mask: new StreamMask(["secret"], "<redacted-secret>") });
+			sink.push("x secret y");
+			expect((await sink.dump()).output).toBe("x <redacted-secret> y");
+		});
+
+		test("and leaves control sequences without the secret as they are", async () => {
+			for (const open of ["\x1b[31", "\x1b[31m", "\x1b]0;t", "\x1b]0;t\x07", "\x1bPq", "\x1b(", "\x1b", "\x18"]) {
+				for (const between of ["", "\n", "\r\n"]) {
+					const text = `start ${open}${between}plain text\nend\n`;
+					for (let at = 0; at < text.length; at++) {
+						const [masked, bare] = await Promise.all(
+							[mask(), undefined].map(async stream => {
+								const sink = new OutputSink({ mask: stream });
+								sink.push(text.slice(0, at));
+								sink.push(text.slice(at));
+								return (await sink.dump()).output;
+							}),
+						);
+						expect(masked).toBe(bare!);
+						if (at === 0) expect(masked).toBe(sanitizeText(text.replaceAll("\r\n", "\n")));
+					}
 				}
 			}
 		});

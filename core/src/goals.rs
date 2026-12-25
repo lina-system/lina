@@ -68,6 +68,7 @@ pub mod lessons;
 pub mod node_tools;
 mod outward;
 mod plan;
+pub(crate) mod prepare;
 pub mod private_kits;
 pub mod progress;
 mod proposals;
@@ -303,7 +304,8 @@ pub use deadline::{
 };
 pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
-pub use end::admit as ends;
+pub use end::{Ended, admit as ends};
+pub(crate) use end::{ended_since, told_ending};
 pub use evidence::{TodosChecked, todos_check};
 pub use forge_issue::{IssueEdit, forge_issue, task_repo};
 pub use goal::{
@@ -327,7 +329,7 @@ pub use ledger::{
     NewOwnerRequest, OwnedRun, RequestOrigin, RequestStatus,
 };
 pub(crate) use outward::blocked_send;
-pub use outward::{OutwardAct, outward_begin, outward_begin_checked};
+pub use outward::{OutwardAct, outward_begin, outward_begin_checked, outward_withdrawn};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
 pub use proposals::open_pending as open_proposal_cards;
 pub use pull_request::{

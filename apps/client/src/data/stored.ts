@@ -4,7 +4,7 @@ import { APP_BUILD } from "../../../web/src/version";
 import { HttpSource } from "./http-source";
 import type { Source } from "./source";
 import { readStorage, writeStorage } from "./storage";
-import { readToken, SIGN_IN_KEY } from "./token";
+import { SIGN_IN_KEY } from "./token";
 
 export interface StoredRoute { readonly data: unknown; readonly receivedAt?: number; }
 export interface StoredSnapshot { readonly cursor: string; readonly owner: string | null; readonly routes: Readonly<Record<string, StoredRoute>>; }
@@ -16,8 +16,8 @@ export type StoredTalks = Readonly<Partial<Record<TalkAddress, StoredTalk>>>;
 export interface StoredCopy {
   load(): StoredSnapshot | null; save(snapshot: StoredSnapshot): void;
   loadTalks(): StoredTalks; saveTalks(talks: StoredTalks): void;
-  /** Drops the lists and the conversations, and changes the mark. */
-  clear(): void;
+  /** Drops the lists and the conversations, and changes the mark. It spares the copy of a sign-in that took this one's place, unless `whoever` is true. */
+  clear(whoever?: boolean): void;
   /** Shared by the tabs of this browser: an answer asked for under another mark is not kept. */
   mark(): string | null;
 }
@@ -46,9 +46,7 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
   const talksKey = storedTalksKey(options.origin ?? window.location.origin, workOnly);
   const clearTalks = () => { writeStorage(talksKey, null, store()); };
   const markKey = `${key}:mark`;
-  // A page whose token was replaced leaves alone what the next person's page keeps.
-  const replaced = () => !source.current && readToken(store()) !== null;
-  const clear = () => { if (replaced()) return; writeStorage(key, null, store()); clearTalks(); writeStorage(markKey, `${Date.now()}:${Math.random()}`, store()); };
+  const clear = (whoever = false) => { if (source.replaced && !whoever) return; writeStorage(key, null, store()); clearTalks(); writeStorage(markKey, `${Date.now()}:${Math.random()}`, store()); };
   // The copy belongs to the sign-in it was read under; nobody else is shown it (lina#2459).
   const signIn = () => readStorage(SIGN_IN_KEY, store());
   return {
@@ -62,6 +60,7 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       return { cursor: kept.cursor, owner: typeof kept.owner === "string" ? kept.owner : null, routes: kept.routes };
     },
     save(snapshot) {
+      // An answer to the former sign-in can still come after another one was stored (lina#1202).
       if (!source.current) return;
       const text = JSON.stringify({ format: STORED_FORMAT, app, mode, signIn: signIn(), ...snapshot } satisfies Kept);
       if (text.length <= STORED_MAX_CHARS) {

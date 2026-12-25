@@ -9,7 +9,7 @@
 .quick-add-form select, .quick-add-due { min-height: var(--touch-min); min-width: var(--touch-min); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .quick-add-form select, .quick-add-due input { appearance: none; border-radius: var(--r-ctl); }
 .quick-add-form select { max-width: 80px; padding: 0 24px 0 4px; background: var(--select-arrow); border: 0; text-overflow: ellipsis; cursor: pointer; }
-.quick-add-form select:has(option:first-child:checked) { width: var(--touch-min); }
+.quick-add-form select:has(option:first-child:checked) { field-sizing: content; }
 .quick-add-due { position: relative; display: grid; place-items: center; }
 .quick-add-due span { display: flex; align-items: center; padding: 4px 8px; white-space: nowrap; }
 .quick-add-due input { position: absolute; inset: 0; width: 100%; min-width: 0; height: 100%; opacity: 0; cursor: pointer; }

@@ -261,7 +261,7 @@ test("desktop keeps the goal list through agent switches; its own button folds i
   await expect(page).toHaveURL(origin + "#goal/1");
 });
 
-test("desktop rail holds five destinations; the Feed holds its timeline, Nodes and Scenarios open from the person's menu", async ({ page }) => {
+test("desktop rail holds five destinations; the Feed holds its timeline, Nodes and Scenarios open from Me", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#desk");
   const rail = page.locator("#goal-board .g-mini"), names = ["홈", "피드", "데스크", "검색", "설정"];
@@ -275,10 +275,13 @@ test("desktop rail holds five destinations; the Feed holds its timeline, Nodes a
   await expect(page).toHaveURL(origin + "#feed");
   await page.goto(origin + "#world");
   await expect(rail.locator("nav button.active")).toHaveAccessibleName("피드");
-  for (const [name, hash] of [["노드", "#nodes"], ["시나리오", "#scenario"]]) {
-    await rail.locator('[data-do="profile"]').click();
-    await page.locator("#profile-menu").getByRole("button", { name, exact: true }).click();
-    await expect(page).toHaveURL(origin + hash);
+  for (const [name, route] of [["노드", "nodes"], ["시나리오", "scenario"]]) {
+    await rail.locator('[data-do="go:me"]').click();
+    await expect(page).toHaveURL(origin + "#me");
+    const row = page.locator(`#app main [data-do="go:${route}"]`);
+    await expect(row).toContainText(name);
+    await row.click();
+    await expect(page).toHaveURL(`${origin}#${route}`);
   }
 });
 
@@ -381,9 +384,13 @@ test("phone Back climbs one level after sibling visits and nothing rises from th
   await expect(page).toHaveURL(origin + "#feed");
   await button(page, "뒤로").tap();
   await expect(page).toHaveURL(origin + "#menu");
+  await page.locator('#app [data-do="go:me"]').tap();
+  await expect(page).toHaveURL(origin + "#me");
   await page.locator('#app [data-do="profile"]').tap();
   await expect(page).toHaveURL(origin + "#profile");
   await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await button(page, "뒤로").tap();
+  await expect(page).toHaveURL(origin + "#me");
   await button(page, "뒤로").tap();
   await expect(page).toHaveURL(origin + "#menu");
   await button(page, "뒤로").tap();
@@ -553,12 +560,12 @@ test("holding Space previews a goal in a list unfolded beside the panel while th
   await expect(page).toHaveURL(origin + "#talk/0/state");
 });
 
-test("the profile opens the notice list, and Escape closes only the list", async ({ page }) => {
+test("Me opens the notice list in the profile menu, and Escape closes only the menu", async ({ page }) => {
   const phone = (page.viewportSize()?.width ?? 0) <= 900;
   const notices = page.getByRole("region", { name: "알림" });
   const open = async () => {
-    await button(page, "김서연 프로필").click();
-    await button(page, "알림").click();
+    if (!page.url().endsWith("#me")) await button(page, "김서연 프로필").click();
+    await page.locator(".me").getByRole("button", { name: /^알림/ }).click();
     await expect(notices.getByRole("listitem")).toHaveCount(3);
   };
   await page.goto(origin + (phone ? "#menu" : "#talk/0/state"));
@@ -566,8 +573,8 @@ test("the profile opens the notice list, and Escape closes only the list", async
   if (!phone) {
     await page.keyboard.press("Escape");
     await expect(notices).toHaveCount(0);
-    await expect(page).toHaveURL(origin + "#talk/0/state");
-    await expect(button(page, "김서연 프로필")).toBeFocused();
+    await expect(page).toHaveURL(origin + "#me");
+    await expect(page.locator(".me").getByRole("button", { name: /^알림/ })).toBeFocused();
     await page.reload();
     await open();
   }

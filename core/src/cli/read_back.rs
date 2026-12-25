@@ -207,6 +207,7 @@ async fn opened(
         browser: None,
         request_ids: false,
         async_jobs: false,
+        code_kernel: None,
         takes_over: false,
     };
     let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;

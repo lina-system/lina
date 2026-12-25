@@ -79,6 +79,13 @@ export interface BrowserSpec {
 	run: string;
 }
 
+/** The limits of the session's code kernels; a session that may not run programs has none and no `kernel` tool. */
+export interface CodeKernelSpec {
+	memory_mib: number;
+	cpu_seconds: number;
+	detach_ms: number;
+}
+
 export interface OpenFrame {
 	type: "open";
 	version: number;
@@ -106,6 +113,7 @@ export interface OpenFrame {
 	/** Each HTTP request to a model carries an id of its own, which its `usage` frame says. */
 	request_ids: boolean;
 	browser?: BrowserSpec;
+	code_kernel?: CodeKernelSpec;
 	/** The engine compacts the session itself; false leaves the session's length to the core. */
 	compaction: boolean;
 	/** Enable async jobs, shell auto-backgrounding, and core-owned detached subagent handoff. */
@@ -379,6 +387,18 @@ function parseBrowser(open: JsonObject): BrowserSpec | undefined {
 	};
 }
 
+function parseCodeKernel(open: JsonObject): CodeKernelSpec | undefined {
+	const kernel = opt(open, "code_kernel", isObject, "an object");
+	if (kernel === undefined) return undefined;
+	const count = (key: keyof CodeKernelSpec): number => {
+		const value = kernel[key];
+		if (!isNumber(value) || !Number.isInteger(value) || value < 1)
+			throw malformed("open", `in "code_kernel", "${key}" must be a whole number above 0`);
+		return value;
+	};
+	return { memory_mib: count("memory_mib"), cpu_seconds: count("cpu_seconds"), detach_ms: count("detach_ms") };
+}
+
 function parseSubagents(open: JsonObject, models: ModelSpec[]): SubagentLimits {
 	const limits = req(open, "subagents", isObject, "an object");
 	const count = (key: keyof SubagentLimits): number => {
@@ -525,6 +545,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		throw malformed("open", `"effort" is one of ${EFFORTS.join(", ")}`);
 	const round_limit = roundLimit(frame);
 	const browser = parseBrowser(frame);
+	const code_kernel = parseCodeKernel(frame);
 	const write = writeTarget(frame);
 	const subagent_prompt = opt(frame, "subagent_prompt", isString, "a string");
 	const takes_over = opt(frame, "takes_over", isBool, "a boolean");
@@ -556,6 +577,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		async_jobs: opt(frame, "async_jobs", isBool, "a boolean") ?? false,
 		...(round_limit !== undefined && { round_limit }),
 		...(browser && { browser }),
+		...(code_kernel && { code_kernel }),
 		...(write !== undefined && { write }),
 		...(subagent_prompt !== undefined && { subagent_prompt }),
 		...(takes_over !== undefined && { takes_over }),

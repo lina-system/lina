@@ -1,0 +1,68 @@
+{
+  "input": {
+    "said": [
+      {
+        "id": "W1",
+        "kind": "request",
+        "text": "Every spring supper we thank the ten volunteers who've given us the most time, and I write the cards. Get me the ten names so I can start. Not Ilse out loud though, she hates a fuss, hers goes in an envelope."
+      }
+    ],
+    "references": [{ "id": "F1", "what": "The thank-you page of a neighbouring garden club" }],
+    "attempt": {
+      "what": "Somebody picked ten names from memory.",
+      "failed": "Two people who came every week were left out."
+    },
+    "material": [
+      { "id": "M1", "what": "The sign-in sheet, with first visits and hours", "available": true },
+      { "id": "M2", "what": "The list of names from last year's supper", "available": false }
+    ]
+  },
+  "brief": {
+    "title": "Ten volunteers to thank at the spring supper",
+    "said": [
+      {
+        "id": "W1",
+        "kind": "request",
+        "text": "Every spring supper we thank the ten volunteers who've given us the most time, and I write the cards. Get me the ten names so I can start. Not Ilse out loud though, she hates a fuss, hers goes in an envelope."
+      }
+    ],
+    "attempt": {
+      "what": "Somebody picked ten names from memory.",
+      "failed": "Two people who came every week were left out."
+    },
+    "action": { "what": "Choose the volunteers to thank", "who": "The person who writes the cards", "when": "Every spring supper" },
+    "success": "Nobody at the supper wonders why a name is missing.",
+    "wants": "finished",
+    "opens": "production",
+    "required": [
+      { "id": "R1", "text": "There are ten names, those who gave the most time.", "from": { "id": "W1", "quote": "the ten volunteers who've given us the most time" } }
+    ],
+    "exceptions": [
+      { "id": "E1", "text": "If Ilse is among them, her card goes in an envelope and her name is not read out.", "from": { "id": "W1", "quote": "Not Ilse out loud though" } }
+    ],
+    "references": [{ "id": "F1", "what": "The thank-you page of a neighbouring garden club", "use": "Shows the tone. It ranks by years, which decides nothing here." }],
+    "techniques": [{ "id": "T1", "text": "Rank by years since the first visit, as the garden club does.", "by": "the garden club's page" }],
+    "open": [{ "id": "O1", "text": "The order of the ten names.", "settle": "The person writing the cards arranges them." }],
+    "unknown": [{ "id": "M2", "what": "The list of names from last year's supper", "why": "Nobody could find it, so how last year's ten were chosen is not known." }],
+    "checked": [
+      { "kind": "example", "what": "The garden club's page", "found": "It ranks by years." },
+      { "kind": "failure", "what": "People who joined early and rarely came", "found": "Ranking by years puts three of them above weekly helpers." },
+      { "kind": "earlier", "what": "The names picked from memory", "found": "Two weekly helpers were missed." }
+    ],
+    "terms": [],
+    "questions": [
+      {
+        "id": "Q1",
+        "about": "R1",
+        "kind": "ordinary",
+        "ask": "Does most time mean the most hours, or the most years since a first visit?",
+        "checked": "The sign-in sheet holds both, and they give different names. Last year's list is missing.",
+        "answers": [
+          { "answer": "most hours", "changes": "Three weekly helpers who joined last year are on the list." },
+          { "answer": "most years", "changes": "Three early members who rarely came are on the list instead." }
+        ],
+        "recommend": "most hours"
+      }
+    ]
+  }
+}

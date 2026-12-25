@@ -15,7 +15,7 @@
 .list-pane:has(> .settings-body, > .detail-frame > .settings-body) { padding: 0; }
 /* The shared page rule is as specific as one class, so these name the frame too. */
 .split .settings-body > .settings { --group-inset: 20px; container-type: inline-size; width: 100%; max-width: 1064px; margin-inline: 0; padding: 20px 24px 48px; }
-.split .settings-body > :is(.settings-index, [data-page="alerts"], [data-page="agents"], [data-page="accounts"], .settings-page:has(> .settings-columns.is-single)) { max-width: 568px; margin-inline: auto; }
+.split .settings-body > :is(.settings-index, [data-page="alerts"], [data-page="agents"], [data-page="language"], [data-page="accounts"], .settings-page:has(> .settings-columns.is-single)) { max-width: 568px; margin-inline: auto; }
 .split .settings-body > [data-page^="agent/"] { max-width: 768px; margin-inline: auto; }
 .settings-body .settings-group { margin-top: 16px; }
 .settings-body :is(.group-card:not(.is-cards), .settings-card, .settings-facts, .settings-form, .settings-missing, .settings-stats > div) { border: var(--line) solid var(--edge); }
@@ -86,6 +86,7 @@
 .settings-none { padding: 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); }
 
 .settings-columns { display: grid; grid-template-columns: minmax(0, 1fr); }
+.node-bar + .settings-columns { margin-top: 16px; }
 .settings-column { min-width: 0; }
 .settings-body > .settings > .settings-group:first-child, .settings-columns > .settings-column > :first-child { margin-top: 0; }
 .settings-column + .settings-column:not(:empty) { margin-top: 16px; }
@@ -215,7 +216,7 @@
 .settings-change-name { display: inline-flex; align-items: center; gap: var(--gap); min-width: 0; }
 .settings-body .settings-changes > li, .settings-ask .settings-changes > li { align-items: center; padding-block: 14px; }
 .settings-choice > .lines { flex: 1; }
-.settings-choice .settings-value { max-width: 100%; }
+:is(.settings-choice, .settings-quota) .settings-value { max-width: 100%; }
 .settings-radio { flex: none; width: 18px; height: 18px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-round); background: var(--bg); }
 [aria-checked="true"] > .settings-radio { border: 5px solid var(--accent-fill); }
 .settings .group-card.is-cards { display: grid; gap: 8px; padding: 0; border-radius: 0; background: none; box-shadow: none; }
