@@ -7,7 +7,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use lina_core::goals::{self, TaskKind};
-use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::lina_node::{self, Runner, Scratch};
@@ -921,6 +920,8 @@ read -r _close || exit 0
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn only_a_run_in_a_container_slot_opens_with_a_code_kernel_of_half_the_slots_memory() {
+    use serde_json::{Value, json};
+
     let h = Harness::with_args("slot_kernel", &["--lease", LEASE]).await;
     h.install(
         "lina-agent-runtime",
