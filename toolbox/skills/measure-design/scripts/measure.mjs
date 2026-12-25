@@ -66,19 +66,37 @@ export function gather() {
   // follows an element that stays put or sticks while the page scrolls.
   const at = (el, box, x, y) => {
     scrollTo({ top: y - innerHeight / 2, behavior: 'instant' });
-    const now = el.getBoundingClientRect();
-    return pierce(document, x + now.left - box.left, y + now.top - box.top);
+    const now = place(el);
+    return pierce(document, x + now.left - box.left, y + now.top - box.top).filter((hit) => !boxless(hit));
+  };
+  // The box of an element, or that of its text when it has none.
+  const place = (el) => {
+    if (!boxless(el)) return el.getBoundingClientRect();
+    const texts = [...el.childNodes].filter((n) => n.nodeType === 3 && n.data.trim()), range = document.createRange();
+    if (!texts.length) return new DOMRect();
+    range.setStart(texts[0], 0);
+    range.setEnd(texts.at(-1), texts.at(-1).length);
+    return range.getBoundingClientRect();
   };
   // The x at this share of the part of a box that is on the screen.
   const across = (box, share) => {
     const left = Math.max(box.left, 0), right = Math.min(box.right, innerWidth);
     return left + (right - left) * share;
   };
-  const solid = new Map();
-  // Whether nothing shows through an element for its own opacity or that of anything around it.
-  const full = (el) => {
-    if (!solid.has(el)) solid.set(el, getComputedStyle(el).opacity === '1' && (!(el.parentElement ?? el.getRootNode().host) || full(el.parentElement ?? el.getRootNode().host)));
-    return solid.get(el);
+  // An element with `display: contents` draws its text but no box, so the element around it stands for its place.
+  const boxless = (el) => getComputedStyle(el).display === 'contents';
+  const around = (el) => el.parentElement ?? el.getRootNode().host;
+  const holder = (el) => (el && boxless(el) ? holder(around(el)) : el);
+  const alphas = new Map();
+  // How much of an element shows after its own opacity and that of everything around it.
+  const alpha = (el) => {
+    if (!alphas.has(el)) alphas.set(el, (boxless(el) ? 1 : Number(getComputedStyle(el).opacity)) * (around(el) ? alpha(around(el)) : 1));
+    return alphas.get(el);
+  };
+  const fade = (color, by) => {
+    if (!color || by >= 1) return color;
+    const left = Math.round((color.length === 9 ? parseInt(color.slice(7), 16) : 255) * by);
+    return left ? color.slice(0, 7) + left.toString(16).padStart(2, '0') : null;
   };
   // The boxes a style adds with ::before and ::after. No point of the page leads to them, so their style tells the place.
   const added = (el) => ['::before', '::after'].map((name) => ({ style: getComputedStyle(el, name) })).filter(({ style }) => !['none', 'normal'].includes(style.content) && style.display !== 'none' && style.visibility === 'visible' && style.opacity > 0)
@@ -94,7 +112,7 @@ export function gather() {
   // The style of an added box laid over all of an element, which hides the element's own background.
   const over = (el) => added(el).findLast(({ style, covers }) => covers && !(style.zIndex < 0) && style.opacity === '1' && (hex(style.backgroundColor)?.length === 7 || style.backgroundImage !== 'none'))?.style;
   const shown = (el) => over(el) ?? getComputedStyle(el);
-  const opaque = (el) => hex(shown(el).backgroundColor)?.length === 7 && full(el);
+  const opaque = (el) => hex(shown(el).backgroundColor)?.length === 7 && alpha(el) === 1;
   const picture = (el) => el.matches(images) || shown(el).backgroundImage !== 'none';
   // What the first painted element shows: its colour, or null for an image, a gradient or a see-through colour.
   const painted = (stack) => {
@@ -130,8 +148,8 @@ export function gather() {
   };
   const drawn = [];
   for (const el of elements) {
-    const box = el.getBoundingClientRect();
-    const visible = el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const box = place(el), seat = holder(el);
+    const visible = seat?.checkVisibility({ opacityProperty: true }) && getComputedStyle(el).visibility === 'visible';
     if (visible && box.width >= 1 && box.height >= 1 && box.right > 0 && box.left < innerWidth) drawn.push([el, box]);
   }
   // What a control draws by itself while it has no value.
@@ -160,10 +178,10 @@ export function gather() {
     const line = own ? first : node && range.getClientRects()[0];
     const stack = line ? at(el, box, across(line, 0.5), line.top + line.height / 2) : [];
     // Text that is clipped away or lies under something else is not on the screen. A picture may be see-through, so it hides nothing.
-    const covered = !stack.includes(el) || stack.slice(0, stack.indexOf(el)).some((above) => !above.matches(images) && opaque(above));
+    const seat = stack.indexOf(holder(el)), covered = seat < 0 || stack.slice(0, seat).some((above) => !above.matches(images) && opaque(above));
     if (text && !covered && type.opacity > 0) {
       const n = [...text].length, size = parseFloat(type.fontSize);
-      const color = hex(type === style || type.opacity == 1 ? type.color : `color-mix(in srgb, ${type.color} ${type.opacity * 100}%, transparent)`);
+      const color = fade(hex(type.color), alpha(el) * (type === style ? 1 : type.opacity));
       chars += n;
       add('family', type.fontFamily.split(',')[0].replaceAll(/["']/g, '').trim(), n);
       add('size', type.fontSize, n);
@@ -171,8 +189,9 @@ export function gather() {
       if (type.lineHeight !== 'normal') add('line', String(Math.round((parseFloat(type.lineHeight) / size) * 100) / 100), n);
       if (type.letterSpacing !== 'normal') add('tracking', `${Math.round((parseFloat(type.letterSpacing) / size) * 1000) / 1000}em`, n);
       add('color', color, n);
-      out.push({ kind: 'pair', value: color, amount: n, at: example, on: painted(stack.slice(stack.indexOf(el))).color, large: size >= 24 || (size >= 18.66 && type.fontWeight >= 700) });
+      out.push({ kind: 'pair', value: color, amount: n, at: example, on: painted(stack.slice(seat)).color, large: size >= 24 || (size >= 18.66 && type.fontWeight >= 700) });
     }
+    if (boxless(el)) continue;
     // A picture or gradient on the same element hides its colour.
     const cover = over(el), surface = cover || style.backgroundImage !== 'none' ? null : hex(style.backgroundColor);
     const boxes = added(el).map((box) => ({ colour: box.style.backgroundImage === 'none' ? hex(box.style.backgroundColor) : null, size: box.size })).filter((box) => box.colour && box.size > 0);
@@ -207,9 +226,13 @@ export function gather() {
   };
 }
 
-/** Relative luminance contrast of two opaque colours, or null when either is unknown or see-through. */
+/** Contrast of a text colour, laid over its background when see-through, or null when the background is unknown or see-through. */
 export function contrast(a, b) {
-  if (a?.length !== 7 || b?.length !== 7) return null;
+  if (!a || b?.length !== 7) return null;
+  if (a.length === 9) {
+    const part = parseInt(a.slice(7), 16) / 255, at = (hex, i) => parseInt(hex.slice(i, i + 2), 16);
+    a = '#' + [1, 3, 5].map((i) => Math.round(at(a, i) * part + at(b, i) * (1 - part)).toString(16).padStart(2, '0')).join('');
+  }
   const light = (hex) => {
     const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;

@@ -19,9 +19,10 @@ test('one text colour on two backgrounds stays two pairs', () => {
   assert.deepEqual(pairs.map((p) => p.contrast), [21, 1.07, null]);
 });
 
-test('contrast follows the WCAG formula and says nothing about a see-through colour', () => {
+test('contrast follows the WCAG formula, as drawn for see-through text, and says nothing over a see-through background', () => {
   assert.equal(contrast('#767676', '#ffffff'), 4.54);
-  assert.equal(contrast('#00000080', '#ffffff'), null);
+  assert.equal(contrast('#0000001a', '#ffffff'), 1.26);
+  assert.equal(contrast('#000000', '#ffffff80'), null);
 });
 
 test('a page that hides its design is refused, never an empty design', () => {

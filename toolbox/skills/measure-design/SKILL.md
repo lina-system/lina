@@ -7,7 +7,7 @@ Take the design from what the page draws, never from memory of the brand or from
 
 ## Files
 
-- `measured.json`, written by the script: `kinds` lists each value with `amount`, the `views` it appeared in (`390-light`, `390-dark`, `1440-light`, `1440-dark`) and an `example` element. `amount` counts characters for text, square pixels for boxes and uses for `space`. `pair` lists text colours with the colour behind them and their contrast, or `null` over an image or a see-through colour. `surface` leaves out an element that also has a background picture or gradient.
+- `measured.json`, written by the script: `kinds` lists each value with `amount`, the `views` it appeared in (`390-light`, `390-dark`, `1440-light`, `1440-dark`) and an `example` element. `amount` counts characters for text, square pixels for boxes and uses for `space`. `pair` lists text colours with the colour behind them and their contrast as drawn, with the text's opacity, or `null` over an image or a see-through colour. `surface` leaves out an element that also has a background picture or gradient.
   `views` gives for each view its picture and `lost_fonts`, the font files that did not load.
 - `design.json`, written by you: `source`, the address measured; `values`, a list of `{name, kind, value, use}` with `value` exactly as measured; and `ours`, the sentences that say what your page does differently. `kind` is `family`, `size`, `weight`, `line`, `tracking`, `color`, `surface`, `border`, `radius`, `shadow` or `space`.
 
