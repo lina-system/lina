@@ -569,7 +569,7 @@ export function setHostCommandEnv(env: Record<string, string>, mask?: string): v
 function hostStreamMask(): StreamMask | undefined {
 	const { values, mask } = hostCommandValues;
 	if (values.length === 0) return undefined;
-	const lines = values.flatMap(value => (value.includes("\n") ? value.split("\n") : []));
+	const lines = values.flatMap(value => (/[\r\n]/.test(value) ? value.split(/\r\n?|\n/) : []));
 	const printed = [...values, ...lines.filter(line => line.length >= 8)];
 	const spelled = printed.flatMap(text => [text, JSON.stringify(text).slice(1, -1)]);
 	// Also as the sink cleans output: with plain line ends and without control characters.

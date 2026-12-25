@@ -972,6 +972,9 @@ export class TailBuffer {
 
 /** A control sequence that is not complete at the end of a line's text: an escape, CSI, OSC, or another string. */
 const OPEN_CONTROL = /\x1b(?:[ -/]*|\[[^@-~\x1b\n]*|\][^\x07\x1b\n]*\x1b?|[PX^_][^\x1b\n]*\x1b?)$/;
+/** A complete one at the start of a text. */
+const CONTROL =
+	/^\x1b(?:\[[^@-~\x1b\n]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)|[PX^_][^\x1b\n]*\x1b\\|[ -/]+[0-~]|[0-OQ-WYZ\\`-~])/;
 const OPEN_CONTROL_MAX_CHARS = 4096;
 
 /** Captures bounded inline output while optionally preserving a full artifact. */
@@ -1143,11 +1146,18 @@ export class OutputSink {
 
 	/**
 	 * Holds back a control sequence that the end of `chunk` cuts, up to the end of its line: stripped in two parts, its
-	 * second part would stay as text, also within a value that the mask then misses.
+	 * second part would stay as text, also within a value that the mask then misses. A held one goes once it is
+	 * complete, and alone when its line ends first: stripped together with the text behind it, it would take that along.
 	 */
 	#holdOpenControl(chunk: string): string {
-		const text = this.#openControl + chunk;
-		this.#openControl = "";
+		let text = chunk;
+		if (this.#openControl) {
+			const joined = this.#openControl + chunk;
+			const complete = CONTROL.exec(joined);
+			if (complete) text = joined.slice(complete[0].length);
+			else if (OPEN_CONTROL.exec(joined)?.index === 0) text = joined;
+			this.#openControl = "";
+		}
 		const line = text.lastIndexOf(NL) + 1;
 		if (text.indexOf("\x1b", line) === -1) return text;
 		const open = OPEN_CONTROL.exec(text.slice(line));

@@ -370,6 +370,24 @@ describe("OutputSink", () => {
 			expect((await sink.dump()).output).toBe(`]8;;${"u".repeat(5000)}# end`);
 		});
 
+		test("and keeps the output behind a control sequence that never ends, as without a mask", async () => {
+			for (const open of ["\x1b]0;building", "\x1bPq", "\x1b_x", "\x1b[1", "\x1b(", "\x1b"]) {
+				for (const rest of ["\nstep 1\nerror: failed\n", " on\nerror: failed\n", "\x1b[0m\nerror: failed\n"]) {
+					const shown = await Promise.all(
+						[mask(), undefined].map(async stream => {
+							const sink = new OutputSink({ mask: stream });
+							sink.push(`start ${open}`);
+							sink.push(rest);
+							return (await sink.dump()).output;
+						}),
+					);
+					expect(shown[0]).toStartWith("start ");
+					expect(shown[0]).toEndWith("\nerror: failed\n");
+					if (rest.startsWith("\n")) expect(shown[0]).toBe(shown[1]!);
+				}
+			}
+		});
+
 		test("and holds nothing of a text that is replaced", async () => {
 			const sink = new OutputSink({ mask: mask() });
 			sink.push("total Qz");
