@@ -23,7 +23,8 @@ import { LineMatcher } from "@lina-agent-runtime/natives";
 import { ToolError } from "../tools/tool-errors";
 import { sanitizeText, truncate } from "@lina-agent-runtime/utils";
 
-const MAX_LINE_CHARS = 4096;
+/** Characters read of one line. */
+export const MAX_LINE_CHARS = 4096;
 
 export interface JobTextSource {
 	read(cursor: number): { start: number; end: number; text: string; open: boolean };
@@ -53,7 +54,11 @@ class SourceLineReader {
 			}
 		}
 		const raw = (this.#partial + text).replace(/\r\n?/g, "\n").split("\n");
-		this.#partial = (raw.pop() ?? "").slice(0, MAX_LINE_CHARS * 2);
+		this.#partial = raw.pop() ?? "";
+		// Without its control characters, so that the cut stands far behind what a notice shows.
+		if (this.#partial.length > MAX_LINE_CHARS * 2) {
+			this.#partial = sanitizeText(this.#partial).slice(0, MAX_LINE_CHARS * 2);
+		}
 		if ((flush || !chunk.open) && this.#partial.length > 0) {
 			raw.push(this.#partial);
 			this.#partial = "";
@@ -112,6 +117,8 @@ export interface OutputNotifierOptions {
 	 * process without a deadline, which would otherwise report for as long as it runs.
 	 */
 	refill?: boolean;
+	/** Masks the lines of a batch before they are cut to the length a notice shows; one that cannot be shown is replaced. */
+	mask?: (lines: string[]) => Promise<string[]>;
 }
 
 /**
@@ -134,7 +141,12 @@ export class OutputNotifier {
 	#allowance = NOTIFY_BURST;
 	#refilledAt = Date.now();
 	readonly #refill: boolean;
+	readonly #mask: OutputNotifierOptions["mask"];
 	#stopped = false;
+	/** What waits for its mask goes out no more. */
+	#dropped = false;
+	/** Settles once every batch so far went out, so that they keep their order. */
+	#sent: Promise<void> = Promise.resolve();
 
 	constructor(
 		pattern: NotifyPattern,
@@ -146,6 +158,7 @@ export class OutputNotifier {
 		this.#reader = new SourceLineReader(source);
 		this.#emit = emit;
 		this.#refill = options.refill ?? true;
+		this.#mask = options.mask;
 	}
 
 	/** Match the complete lines that arrived since the last call; blank lines never count. */
@@ -174,12 +187,17 @@ export class OutputNotifier {
 		if (this.#stopped) return;
 		this.#collect(this.#reader.read(true).lines);
 		const batch: NotifyBatch = { lines: this.#lines, omitted: this.#omitted, stopped: false };
-		this.stop();
-		if (batch.lines.length > 0) this.#emit(batch);
+		this.#close();
+		if (batch.lines.length > 0) this.#send(batch);
 	}
 
 	/** End the notices: matches not sent yet are dropped and later output is ignored. */
 	stop(): void {
+		this.#dropped = true;
+		this.#close();
+	}
+
+	#close(): void {
 		this.#stopped = true;
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
@@ -192,7 +210,7 @@ export class OutputNotifier {
 		for (const index of this.#matcher.matchLines(lines.join("\n")).lines) {
 			const line = lines[index];
 			if (line.trim().length === 0) continue;
-			if (this.#lines.length < NOTIFY_MAX_LINES) this.#lines.push(truncate(line, NOTIFY_MAX_LINE_CHARS));
+			if (this.#lines.length < NOTIFY_MAX_LINES) this.#lines.push(line);
 			else this.#omitted += 1;
 		}
 	}
@@ -209,6 +227,14 @@ export class OutputNotifier {
 		this.#lines = [];
 		this.#omitted = 0;
 		this.#stopped = batch.stopped;
-		this.#emit(batch);
+		this.#send(batch);
+	}
+
+	#send(batch: NotifyBatch): void {
+		this.#sent = this.#sent.then(async () => {
+			const lines = (await this.#mask?.(batch.lines)) ?? batch.lines;
+			if (this.#dropped) return;
+			this.#emit({ ...batch, lines: lines.map(line => truncate(line, NOTIFY_MAX_LINE_CHARS)) });
+		});
 	}
 }

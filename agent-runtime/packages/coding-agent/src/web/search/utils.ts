@@ -1,3 +1,14 @@
+import { type MaskParts, maskedParts, NOT_SHOWN } from "../../tools/streaming-output";
+
+/** For a search without a session, whose text no host masks. */
+export const unmaskedParts: MaskParts = parts => maskedParts({}, parts);
+
+/** Each text masked whole, for a caller about to shorten it. */
+export async function maskedTexts(maskParts: MaskParts | undefined, texts: readonly string[]): Promise<string[]> {
+	const masked = await (maskParts ?? unmaskedParts)(texts.map(text => ({ text })));
+	return masked.map((part, index) => part?.text ?? (texts[index] === "" ? "" : NOT_SHOWN));
+}
+
 /** Calculate age in seconds from an ISO date string. Returns undefined on invalid input. */
 export function dateToAgeSeconds(dateStr: string | null | undefined): number | undefined {
 	if (!dateStr) return undefined;

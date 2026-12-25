@@ -824,9 +824,12 @@ export interface MaskedText {
 	changed: boolean;
 }
 
+/** A session as far as masking needs it. */
+export type MaskingSession = Pick<ToolSession, "getArtifactManager">;
+
 /** Each of `texts` as {@link maskedWhole} masks it alone; undefined when the host did not. */
 async function maskedEach(
-	session: ToolSession,
+	session: MaskingSession,
 	texts: readonly string[],
 	files?: readonly string[],
 ): Promise<readonly string[] | undefined> {
@@ -853,7 +856,7 @@ function commonEnd(a: string, b: string): number {
  * the masked text shares with the mask of the text up to it or from it on: a value across the place differs there.
  */
 export async function maskedParts(
-	session: ToolSession,
+	session: MaskingSession,
 	parts: readonly CutText[],
 	files?: readonly string[],
 ): Promise<Array<MaskedText | undefined>> {
@@ -895,6 +898,9 @@ export async function maskedParts(
 		};
 	});
 }
+
+/** {@link maskedParts} bound to a session, for code that does not know it. */
+export type MaskParts = (parts: readonly CutText[]) => Promise<Array<MaskedText | undefined>>;
 
 /** Where the last {@link MASK_MARGIN_BYTES} of `text` begin. */
 export function marginStart(text: string): number {

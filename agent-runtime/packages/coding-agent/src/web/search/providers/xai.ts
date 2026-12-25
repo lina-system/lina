@@ -15,7 +15,8 @@ import { formatQuery, parseSearchQuery, type QuerySyntax, type StructuredQuery }
 import { clampNumResults } from "../utils";
 import type { SearchParams } from "./base";
 import { SearchProvider } from "./base";
-import { classifyProviderHttpError, withHardTimeout } from "./utils";
+import type { CutText, MaskParts } from "../../../tools/streaming-output";
+import { citedSnippets, citedWindow, classifyProviderHttpError, withHardTimeout } from "./utils";
 
 /**
  * Reasoning effort for xAI search and X reads: both are latency-sensitive, so
@@ -305,78 +306,56 @@ async function callXAIResponses(
 	}
 }
 
+interface FoundSources {
+	sources: SearchSource[];
+	citations: SearchCitation[];
+	seenUrls: Set<string>;
+	/** Where the answer cites a source, to be masked before it is shortened to a snippet. */
+	cited: Array<{ source: SearchSource; citation: SearchCitation; window: CutText }>;
+}
+
 function addCitationSource(
-	sources: SearchSource[],
-	citations: SearchCitation[],
-	seenUrls: Set<string>,
+	found: FoundSources,
 	url: string,
 	title?: string | null,
 	citedText?: string | null,
+	window?: CutText,
 ): void {
+	const { sources, citations, seenUrls, cited } = found;
 	const trimmedUrl = url.trim();
 	if (!trimmedUrl || seenUrls.has(trimmedUrl)) return;
 	seenUrls.add(trimmedUrl);
 	const sourceTitle = title?.trim() || trimmedUrl;
 	const sourceSnippet = citedText?.trim() || undefined;
 
-	sources.push({
-		title: sourceTitle,
-		url: trimmedUrl,
-		snippet: sourceSnippet,
-	});
-	citations.push({
-		title: sourceTitle,
-		url: trimmedUrl,
-		citedText: sourceSnippet,
-	});
+	const source: SearchSource = { title: sourceTitle, url: trimmedUrl, snippet: sourceSnippet };
+	const citation: SearchCitation = { title: sourceTitle, url: trimmedUrl, citedText: sourceSnippet };
+	sources.push(source);
+	citations.push(citation);
+	if (window) cited.push({ source, citation, window });
 }
-function extractSnippetAround(
-	text: string | null | undefined,
-	start: number | null | undefined,
-	end: number | null | undefined,
-): string | undefined {
-	if (!text || typeof start !== "number" || typeof end !== "number") return undefined;
-	const before = Math.max(0, start - 100);
-	const after = Math.min(text.length, end + 100);
-	const snippet = text
-		.slice(before, after)
-		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-		.trim();
-	if (!snippet) return undefined;
-	return snippet.length > 300 ? `${snippet.slice(0, 297)}...` : snippet;
-}
-
 function collectAnnotationSources(
 	annotations: readonly XAIUrlCitationAnnotation[] | null | undefined,
-	sources: SearchSource[],
-	citations: SearchCitation[],
-	seenUrls: Set<string>,
+	found: FoundSources,
 	contentText?: string | null,
 ): void {
 	if (!Array.isArray(annotations)) return;
 	for (const annotation of annotations) {
 		if (!annotation || typeof annotation !== "object") continue;
 		if (annotation.type !== "url_citation" || typeof annotation.url !== "string") continue;
+		const citedText = annotation.cited_text ?? annotation.text;
 		addCitationSource(
-			sources,
-			citations,
-			seenUrls,
+			found,
 			annotation.url,
 			// Bare numbers are citation markers (`[[1]](url)`), not titles.
 			annotation.title && !/^\d+$/.test(annotation.title.trim()) ? annotation.title : undefined,
-			annotation.cited_text ??
-				annotation.text ??
-				extractSnippetAround(contentText, annotation.start_index, annotation.end_index),
+			citedText,
+			citedText == null ? citedWindow(contentText, annotation.start_index, annotation.end_index) : undefined,
 		);
 	}
 }
 
-function collectWebSearchSources(
-	item: XAIResponseOutputItem,
-	sources: SearchSource[],
-	citations: SearchCitation[],
-	seenUrls: Set<string>,
-): void {
+function collectWebSearchSources(item: XAIResponseOutputItem, found: FoundSources): void {
 	if (item.type !== "web_search_call") return;
 	for (const group of [item.action?.sources, item.sources, item.results]) {
 		if (!Array.isArray(group)) continue;
@@ -384,7 +363,7 @@ function collectWebSearchSources(
 			if (!source || typeof source !== "object") continue;
 			const url = source.url ?? source.source_website_url;
 			if (typeof url !== "string") continue;
-			addCitationSource(sources, citations, seenUrls, url, source.title ?? source.caption);
+			addCitationSource(found, url, source.title ?? source.caption);
 		}
 	}
 }
@@ -482,35 +461,40 @@ function applyResultCap(
 	};
 }
 
-function parseResponse(
+async function parseResponse(
 	response: XAIResponsesResponse,
 	resultCap: number,
 	authMode: "api_key" | "oauth",
-): SearchResponse {
-	const sources: SearchSource[] = [];
-	const citations: SearchCitation[] = [];
-	const seenUrls = new Set<string>();
+	maskParts: MaskParts | undefined,
+): Promise<SearchResponse> {
+	const found: FoundSources = { sources: [], citations: [], seenUrls: new Set(), cited: [] };
+	const { sources, citations, cited } = found;
 
-	collectAnnotationSources(response.annotations, sources, citations, seenUrls);
+	collectAnnotationSources(response.annotations, found);
 	const output = Array.isArray(response.output) ? response.output : [];
 	for (const item of output) {
 		if (!item || typeof item !== "object") continue;
-		collectAnnotationSources(item.annotations, sources, citations, seenUrls);
+		collectAnnotationSources(item.annotations, found);
 		const content = Array.isArray(item.content) ? item.content : [];
 		for (const part of content) {
 			if (!part || typeof part !== "object") continue;
-			collectAnnotationSources(part.annotations, sources, citations, seenUrls, part.output_text ?? part.text);
+			collectAnnotationSources(part.annotations, found, part.output_text ?? part.text);
 		}
 	}
 	for (const item of output) {
 		if (!item || typeof item !== "object") continue;
-		collectWebSearchSources(item, sources, citations, seenUrls);
+		collectWebSearchSources(item, found);
 	}
 	const topLevelCitations = Array.isArray(response.citations) ? response.citations : [];
 	for (const url of topLevelCitations) {
 		if (typeof url !== "string") continue;
-		addCitationSource(sources, citations, seenUrls, url);
+		addCitationSource(found, url);
 	}
+	const snippets = await citedSnippets(
+		maskParts,
+		cited.map(({ window }) => window),
+	);
+	for (const [index, { source, citation }] of cited.entries()) source.snippet = citation.citedText = snippets[index];
 	const limited = applyResultCap(sources, citations, resultCap);
 
 	return {
@@ -618,7 +602,7 @@ export function xaiModelChain(modelRegistry: ModelRegistry, settings: Settings):
 export async function searchXAI(params: SearchParams): Promise<SearchResponse> {
 	const resultCap = clampNumResults(params.numSearchResults ?? params.limit, DEFAULT_NUM_RESULTS, MAX_NUM_RESULTS);
 	const { response, authMode } = await requestXAIResponses(params, buildRequestBody(params));
-	const parsed = parseResponse(response, resultCap, authMode);
+	const parsed = await parseResponse(response, resultCap, authMode, params.maskParts);
 	if (!parsed.answer && parsed.sources.length === 0) {
 		throw new SearchProviderError("xai", "xAI web_search returned no answer or sources", 502);
 	}

@@ -139,6 +139,26 @@ it("masks the cells of a database before a table cuts them", async () => {
 	}
 });
 
+it("masks the column names of a database before a table cuts them, and keeps equal ones apart", async () => {
+	const file = path.join(dir, "columns.sqlite");
+	const db = new Database(file);
+	const names = [SECRET, `${"c".repeat(12)}${SECRET}`, `${"c".repeat(12)}${SECRET}${SECRET}`];
+	db.run(`CREATE TABLE t (id INTEGER PRIMARY KEY, ${names.map(name => `"${name}" TEXT`).join(", ")})`);
+	db.run("INSERT INTO t VALUES (1, 'first', 'second', 'third')");
+	db.close();
+	// Both long names become the same text.
+	const same = async (text: string) => text.replaceAll(new RegExp(`(${SECRET})+`, "g"), "#");
+	for (const selector of [":t", ":t:1", ":t?limit=1", "?q=SELECT * FROM t"]) {
+		const shown = await read(file, selector, same);
+		expect(leaks(shown)).toBe(false);
+		for (const value of ["first", "second", "third"]) expect(shown).toContain(value);
+		expect(await read(file, selector, async full => full)).toBe(await read(file, selector));
+	}
+	expect(await read(file, ":t:1", same)).toContain("cccccccccccc#: second\ncccccccccccc#: third");
+	const unmasked = await read(file, ":t:1", async () => undefined);
+	expect(leaks(unmasked)).toBe(false);
+});
+
 it("masks the table definition and the table names of a database before it cuts them", async () => {
 	const file = path.join(dir, "schema.sqlite");
 	const db = new Database(file);

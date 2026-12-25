@@ -10,7 +10,8 @@ import { DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS, SearchProviderError } from "../../.
 import { SEARCH_PROVIDER_LABELS, type SearchProviderId, type SearchSource } from "../types";
 import { decodeBody } from "../../response-body";
 import { formatQuery, type QuerySyntax, type StructuredQuery } from "../query";
-import { dateToAgeSeconds } from "../utils";
+import { type CutText, MASK_MARGIN_BYTES, type MaskParts, NOT_SHOWN } from "../../../tools/streaming-output";
+import { dateToAgeSeconds, unmaskedParts } from "../utils";
 
 /**
  * Search for an API credential by checking an env-derived key first,
@@ -194,6 +195,38 @@ export function normalizeSearchText(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const text = value.replace(/\s+/g, " ").trim();
 	return text.length > 0 ? text : undefined;
+}
+
+/** Characters shown on each side of a citation. */
+const CITED_CONTEXT_CHARS = 100;
+
+/** The part of an answer that a citation covers and `context` characters around it, with a margin on each side that is not shown. */
+export function citedWindow(
+	text: string | null | undefined,
+	start: number | null | undefined,
+	end: number | null | undefined,
+	context = CITED_CONTEXT_CHARS,
+): CutText | undefined {
+	if (!text || typeof start !== "number" || typeof end !== "number") return undefined;
+	const from = Math.max(0, start - context);
+	const to = Math.min(text.length, end + context);
+	if (to <= from) return undefined;
+	const margin = Math.max(0, from - MASK_MARGIN_BYTES);
+	return { text: text.slice(margin, to + MASK_MARGIN_BYTES), from: from - margin, to: to - margin };
+}
+
+/** The snippet each window gives: masked whole, without Markdown links, and at most 300 characters. */
+export async function citedSnippets(
+	maskParts: MaskParts | undefined,
+	windows: readonly CutText[],
+): Promise<Array<string | undefined>> {
+	const masked = await (maskParts ?? unmaskedParts)(windows);
+	return masked.map(part => {
+		if (!part) return NOT_SHOWN;
+		const snippet = part.text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+		if (!snippet) return undefined;
+		return snippet.length > 300 ? `${snippet.slice(0, 297)}...` : snippet;
+	});
 }
 
 /**

@@ -14,7 +14,8 @@ import { readMcpJsonRpcResponse } from "../../../mcp/json-rpc";
 import type { SearchResponse, SearchSource } from "../types";
 import { SearchProviderError } from "../../../web/search/types";
 import { formatQuery, parseSearchQuery, type StructuredQuery } from "../query";
-import { dateToAgeSeconds } from "../utils";
+import type { MaskParts } from "../../../tools/streaming-output";
+import { dateToAgeSeconds, maskedTexts } from "../utils";
 import type { SearchParams } from "./base";
 import { SearchProvider } from "./base";
 import { classifyProviderHttpError, withHardTimeout } from "./utils";
@@ -113,6 +114,7 @@ type ExaSearchType = "neural" | "fast" | "auto" | "deep";
 type ExaSearchParamType = ExaSearchType | "keyword";
 
 export interface ExaSearchParams {
+	maskParts?: MaskParts;
 	query: string;
 	num_results?: number;
 	type?: ExaSearchParamType;
@@ -416,15 +418,17 @@ export async function searchExa(params: ExaSearchParams): Promise<SearchResponse
 	const sources: SearchSource[] = [];
 
 	if (response.results) {
-		for (const result of response.results) {
+		// Masked whole, before the limit cuts them.
+		const texts = await maskedTexts(
+			params.maskParts,
+			response.results.map(result => result.summary || result.text || result.highlights?.join(" ") || ""),
+		);
+		for (const [index, result] of response.results.entries()) {
 			if (!result.url) continue;
 			sources.push({
 				title: result.title ?? result.url,
 				url: result.url,
-				snippet: (result.summary || result.text || result.highlights?.join(" ") || undefined)?.slice(
-					0,
-					MAX_EXA_SNIPPET_CHARS,
-				),
+				snippet: texts[index]!.slice(0, MAX_EXA_SNIPPET_CHARS) || undefined,
 				publishedDate: result.publishedDate ?? undefined,
 				ageSeconds: dateToAgeSeconds(result.publishedDate ?? undefined),
 				author: result.author ?? undefined,
@@ -480,6 +484,7 @@ export class ExaProvider extends SearchProvider {
 			authStorage: params.authStorage,
 			sessionId: params.sessionId,
 			fetch: params.fetch,
+			maskParts: params.maskParts,
 		});
 	}
 }
