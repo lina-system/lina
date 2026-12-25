@@ -308,3 +308,64 @@ async fn the_finish_names_the_submitted_pull_request_and_a_later_merge_leaves_it
     } };
     eq! { finish(&s, goal).await, submitted, "a merge after the end does not change what the goal delivered" };
 }
+
+#[tokio::test]
+async fn a_result_is_stored_masked_and_a_file_whose_name_looks_like_a_key_still_proves_it() {
+    let db = db_init("goal_finish_masked_result", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = machine(&s).await;
+    let goal = open_goal(&s, "alpha", "Compare the libraries", None).await;
+    let token = format!("ghp_{}", "a1B2c3".repeat(6));
+    // The second name begins like an access token and is an ordinary file name.
+    for (title, name, words, whole) in [
+        (
+            "read plainly",
+            "notes.md",
+            "Two libraries are compared.".to_owned(),
+            true,
+        ),
+        (
+            "read by name",
+            "hf_transformers.md",
+            format!("The page opened with {token} set."),
+            false,
+        ),
+    ] {
+        let spec = NewTask {
+            done_when: json!({"nonempty_files": [name]}).to_string(),
+            ..new_task(title, &[])
+        };
+        let task = plan(&s, goal, &[spec]).await[0];
+        let run = queue_with_brief(&s, task, None, title)
+            .await
+            .expect("a run");
+        let claimed =
+            sh! { &s, |tx| goals::run_claim(tx, m, &["codex".to_owned()], &[], LEASE).await }
+                .expect("a queued run");
+        let sha = lina_core::artifacts::sha256(b"Compared.");
+        ok! { sh! { &s, |tx| goals::artifact_add(tx, run, Some(claimed.claim), name, &sha, 9, false).await } };
+        let report = format!(
+            "result: done\nstands: {words}\nnext: Read it.\nartifacts: {name}\n\n{words}\n  Kept as written.  \n"
+        );
+        let end = End {
+            result: Some(&report),
+            ..END
+        };
+        ok! { sh! { &s, |tx| goals::run_end(tx, run, claimed.claim, end).await } };
+        let stored: String = q1! { &s, "SELECT result FROM goals.runs WHERE run_id = $1", run.0 };
+        assert!(!stored.contains("a1B2c3"), "{stored}");
+        assert!(
+            stored.contains(&format!("\nartifacts: {name}\n")),
+            "{stored}"
+        );
+        eq! { stored == report, whole, "{stored}" };
+
+        ex! { &s, "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1", run.0 };
+        goals::verify::one(&s, &std::env::temp_dir(), run, None)
+            .await
+            .unwrap();
+        let state: String =
+            q1! { &s, "SELECT concat(state, ' ', cause) FROM goals.runs WHERE run_id = $1", run.0 };
+        assert!(state.starts_with("proven"), "{name}: {state}");
+    }
+}
