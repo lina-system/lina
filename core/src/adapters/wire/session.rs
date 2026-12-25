@@ -555,8 +555,10 @@ mod tests {
         let mut s = started(CommandEnv::default());
         s.say("one", When::Now, None);
         s.frame(ask("a1"));
+        s.frame(ask("b1"));
         s.stop();
         assert!(matches!(&s.verdict("a1".into(), Verdict::Allow, None)[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "a1"));
+        assert!(matches!(&s.verdict_gated("b1".into(), Verdict::Allow, None, true)[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "b1"));
 
         // The session goes on: a turn said after the stop asks and is allowed as any other.
         s.frame(settled(1, Outcome::Stopped));
