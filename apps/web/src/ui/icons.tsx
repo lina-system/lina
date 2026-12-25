@@ -13,6 +13,7 @@ export const FeedIcon = () => <Icon><path d="M12 5v16" /><path d="M20.001 19A2 2
 export const FunnelIcon = () => <Icon><path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z" /></Icon>;
 export const GearIcon = () => <Icon><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /><circle cx="12" cy="12" r="3" /></Icon>;
 export const HomeIcon = () => <Icon><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" /><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></Icon>;
+export const TodosIcon = () => <Icon><path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8" /></Icon>;
 export const DoneIcon = () => <Icon><rect width="18" height="18" x="3" y="3" rx="2" /><path d="m16 9-5.5 5.5L8 12" /></Icon>;
 export const CalendarIcon = () => <Icon><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v4m10-4v4M3 10h18" /></Icon>;
 export const SlidersIcon = () => <Icon><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></Icon>;
@@ -21,6 +22,10 @@ export const BellIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5
 export const MenuIcon = () => <Icon size={22}><path d="M4.5 7h15M4.5 12h15M4.5 17h15" /></Icon>;
 export const DockIcon = () => <Icon><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /></Icon>;
 export const TargetIcon = () => <Icon><path d="M21 12a9 9 0 1 1-9-9M16 12a4 4 0 1 1-4-4M12 12l9-9m-4 0v4h4" /></Icon>;
+export const TrendIcon = () => <Icon size={16}><path d="M3 3v16a2 2 0 0 0 2 2h16m0-12-5 5-4-4-3 3" /></Icon>;
+export const HelpIcon = () => <Icon size={16}><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5M12 17h.01" /></Icon>;
+export const BookmarkIcon = () => <Icon size={17}><path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z" /></Icon>;
+export const PencilIcon = () => <Icon size={17}><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4" /></Icon>;
 export const MoreIcon = () => <Icon><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></Icon>;
 export const CloseIcon = () => <Icon><path d="M6 6l12 12M6 18 18 6" /></Icon>;
 export const LinkIcon = () => <Icon size={16}><path transform="rotate(-45 12 12)" d="M9.5 16.5H7a4.5 4.5 0 0 1 0-9h2.5M14.5 7.5H17a4.5 4.5 0 0 1 0 9h-2.5M8.5 12h7" /></Icon>;

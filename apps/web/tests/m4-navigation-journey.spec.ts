@@ -21,7 +21,7 @@ test("scrolling shrinks the phone glass bar and resizing keeps the same list and
   await settledAnimations(page);
   expect(await height()).toBeLessThan(rest);
   expect((await search.boundingBox())!.width).toBe(await height());
-  await expect(bar.locator("button > span:last-of-type")).toHaveText(["홈", "피드", "데스크", "나"]);
+  await expect(bar.locator("button > span:last-of-type")).toHaveText(["홈", "할 일", "데스크", "피드", "나"]);
   await page.screenshot({ path: info.outputPath("bar-shrunk.png") });
   await main.evaluate(node => { node.scrollTop -= 24; });
   await expect.poll(height).toBe(rest);
@@ -105,7 +105,7 @@ test("a pending request and a change of screen leave the original conversation i
   const request = page.locator('[data-testid=todo-row][data-id="T16"]');
   await request.locator(".row-button").tap();
   await expect(request.getByRole("link", { name: "quote.pdf" })).toHaveAttribute("href", "#/desk/inbox/quote.pdf");
-  await page.getByTestId("back").click();
+  await page.getByTestId("nav-home").click();
   await agent("Quenna").click();
   await expect(page.getByTestId("agent-talk-name")).toHaveText("Quenna");
   await page.getByTestId("talk-panel").tap();
@@ -215,7 +215,7 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
     const tabs = page.getByTestId(width < 600 ? "tab-bar" : "rail");
     await expect(tabs).toBeVisible();
     await expect(tabs.locator("button[aria-current=page]")).toHaveAttribute("data-testid", "nav-home");
-    if (width < 600) await expect(tabs.locator("button > span:last-of-type")).toHaveText(["홈", "피드", "데스크", "나"]);
+    if (width < 600) await expect(tabs.locator("button > span:last-of-type")).toHaveText(["홈", "할 일", "데스크", "피드", "나"]);
     else {
       await expect(page.getByTestId("sidebar")).toHaveCSS("width", "64px");
       await expect(page.getByTestId("chat-search").locator("svg")).toHaveCSS("width", "20px");
@@ -224,8 +224,8 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
       await expect(page.getByTestId("nav-home")).toHaveCSS("width", "42px");
     }
     await expect(page.getByTestId("goal-list")).toBeVisible();
-    if (width < 600) await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".home-todos small").innerText());
-    else await expect(page.getByTestId("home-count")).toHaveCount(0);
+    await expect(page.getByTestId("todos-dot")).toHaveCount(width < 600 ? 1 : 0);
+    if (width < 600) await expect(page.getByTestId("nav-todos")).toHaveAccessibleName("할 일 " + await page.locator(".home-todos small").innerText());
     await settledAnimations(page);
     await page.screenshot({ path: info.outputPath(`navigation-${theme}-${width}.png`) });
   }
@@ -281,4 +281,73 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
   await expect(search.getByRole("radio", { name: "대화" })).toBeChecked();
   await page.getByTestId("search-close").click();
   await expect(page).toHaveURL(/talk\/ag-2$/);
+});
+
+test("to-dos are a phone tab one step above Home, kept while another tab is open", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/talk", "&chats=demo&cards=demo&reports=demo&todos=prepared");
+  const tab = (id: string) => page.getByTestId("nav-" + id), depth = () => page.evaluate(() => history.state.i);
+  const current = (id: string) => expect(page.getByTestId("tab-bar").locator("[aria-current=page]")).toHaveAttribute("data-testid", "nav-" + id);
+  await tab("todos").click();
+  await expect(page).toHaveURL(/#\/todos$/);
+  await current("todos");
+  await expect(page.getByTestId("back")).toHaveCount(0);
+  expect(await depth()).toBe(1);
+  const request = page.locator('[data-testid=todo-row][data-id="T16"]');
+  await request.locator(".row-button").click();
+  await request.getByRole("link", { name: "quote.pdf" }).click();
+  await expect(page).toHaveURL(/#\/desk\/inbox\/quote\.pdf$/);
+  await current("todos");
+  await tab("feed").click();
+  await current("feed");
+  await tab("todos").click();
+  await expect(page).toHaveURL(/#\/desk\/inbox\/quote\.pdf$/);
+  await current("todos");
+  await tab("todos").click();
+  await expect(page).toHaveURL(/#\/todos$/);
+  await tab("feed").click();
+  await tab("home").click();
+  await expect(page).toHaveURL(/#\/talk$/);
+  await current("home");
+  expect(await depth()).toBe(0);
+  await tab("todos").click();
+  await current("todos");
+  await page.goBack();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await current("home");
+});
+
+for (const width of [320, 390]) test(width + ": every phone tab and the round button is a full touch target inside the window", async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 });
+  await gotoSynthetic(page, "#/talk", "&chats=demo&todos=prepared");
+  const targets = page.getByTestId("sidebar").locator("button");
+  await expect(targets).toHaveCount(6);
+  for (const box of await targets.evaluateAll(all => all.map(el => el.getBoundingClientRect().toJSON()))) {
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.right).toBeLessThanOrEqual(width);
+  }
+  // Text at its own size, then doubled as a phone's text size setting does.
+  for (const scale of [1, 2]) for (const label of await page.getByTestId("tab-bar").locator("button > span:last-of-type").all()) {
+    const { over, lines } = await label.evaluate((el, scale) => {
+      el.style.fontSize = parseFloat(getComputedStyle(el.parentElement!).fontSize) * scale + "px";
+      const box = el.getBoundingClientRect();
+      return { over: box.width - el.parentElement!.getBoundingClientRect().width, lines: Math.round(box.height / parseFloat(getComputedStyle(el).fontSize)) };
+    }, scale);
+    expect(over, scale + "x").toBeLessThanOrEqual(0);
+    expect(lines, scale + "x").toBe(1);
+  }
+  // Doubled text and its icon stay inside the tab, also in the bar a scrolled page shrinks.
+  for (const shrunk of [false, true]) {
+    await page.getByTestId("sidebar").evaluate((nav, on) => nav.toggleAttribute("data-shrunk", on), shrunk);
+    await settledAnimations(page);
+    const outside = await page.getByTestId("tab-bar").locator("button").evaluateAll(tabs => tabs.map(tab => {
+      const box = tab.getBoundingClientRect(), label = tab.querySelector(":scope > span:last-of-type")!.getBoundingClientRect(), icon = tab.firstElementChild!.getBoundingClientRect();
+      return Math.max(box.top - icon.top, label.bottom - box.bottom);
+    }));
+    expect(Math.max(...outside), shrunk ? "shrunk" : "at rest").toBeLessThanOrEqual(0.5);
+  }
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(page.getByTestId("nav-home")).toHaveCSS("outline-style", "solid");
+  await expect(page.getByTestId("nav-desk")).toHaveCSS("outline-style", "none");
 });

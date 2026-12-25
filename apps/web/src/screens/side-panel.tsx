@@ -1,4 +1,5 @@
 import type { ComponentChildren } from "preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { PageHeader } from "../ui/page-header";
 import { reportKey } from "../../../client/src/api/client";
 import { ReportView, type useSheetDrag } from "../report/viewer";
@@ -54,9 +55,32 @@ function Body({ agent, top }: { agent: string; top: SideItem }) {
   }
 }
 
+/** What closes hands the focus back to what opened it. Opened by its address, or its opener gone, `stand` takes it. */
+export function useReturnFocus(open: boolean, stand: string): void {
+  // Read while the screen before this render is still drawn.
+  const held = document.activeElement, opener = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (open) { opener.current = held; return; }
+    const from = opener.current;
+    opener.current = null;
+    if (!from || document.activeElement !== document.body) return;
+    const back = from !== document.body && from.isConnected ? from : document.querySelector(stand);
+    (back as HTMLElement | null)?.focus({ preventScroll: true });
+  }, [open]);
+}
+
 export function SidePanel({ agent, form, drag, handle }: { agent: string; form: "aside" | "sheet" | "page"; drag?: ReturnType<typeof useSheetDrag>; handle?: ComponentChildren }) {
   const { model, wide, page } = useApp(), side = useSideNav(), stack = side.stackOf(agent), top = stack[stack.length - 1], title = useTitle(top ?? { kind: "agent" });
   useDismiss(Boolean(top), () => side.close(agent), { preventDefault: true, skip: (e) => Boolean((e.target as Element | null)?.closest?.("input, textarea, select") || document.querySelector(".popover, [data-testid=report-lightbox], [data-testid=search-palette]")) });
+  const panel = useRef<HTMLElement>(null), held = document.activeElement, screen = top && screenOf(top);
+  useLayoutEffect(() => {
+    // A step inside the panel redraws what held the focus, and a page covers it: the head's first button takes it,
+    // unless the screen that closed gives it back to its own opener, which it does once this render is done.
+    queueMicrotask(() => {
+      const now = document.activeElement;
+      if (now?.closest("[inert]") || (now === document.body && held !== now)) panel.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    });
+  }, [screen, form]);
   if (!top) return null;
   const phone = !wide && form === "page", root = stack.length === 1;
   const content = (
@@ -72,8 +96,9 @@ export function SidePanel({ agent, form, drag, handle }: { agent: string; form: 
       </div></FromPanel>
     </>
   );
-  if (form === "aside") return <aside class="pane side-panel" aria-label={title || agentName(model, agent)} data-testid="side-panel" data-form="aside" data-frame="panel">{handle}{content}</aside>;
-  if (form === "page") return <section class="phone-page" inert={page === "search"} aria-label={title || agentName(model, agent)} data-testid="side-panel" data-form="page" data-frame="page">{content}</section>;
+  // One element for both forms, so a change of room keeps what is drawn, selected and focused.
+  const beside = form === "aside";
+  if (form !== "sheet") return <aside ref={panel} class={beside ? "pane side-panel" : "phone-page"} inert={!beside && page === "search"} aria-label={title || agentName(model, agent)} data-testid="side-panel" data-form={form} data-frame={beside ? "panel" : "page"}>{beside && handle}{content}</aside>;
   return (
     <section class="side-sheet" role="dialog" aria-label={title || W.panel} data-testid="side-panel" data-form="sheet" data-frame="sheet" data-height={drag?.height} style={drag && drag.offset > 0 ? { transform: `translateY(${drag.offset}px)`, transition: "none" } : undefined}>
       <div class="side-grab" {...(drag ? drag.bar : {})} data-testid="side-grab"><span aria-hidden="true" /></div>{content}

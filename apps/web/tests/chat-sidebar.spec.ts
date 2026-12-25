@@ -33,7 +33,7 @@ test.describe("the chat list", () => {
   test("rows in order: tasks, conversations by newest message, environment and owner", async ({ page }) => {
     await page.goto(`${LIST}#/talk`);
     await expect(page.locator(".goal-agent-name")).toHaveText(["Pesk", "Quenna", "Mirel"]);
-    expect(await page.locator(".destinations button").evaluateAll(buttons => buttons.map(b => b.getAttribute("data-testid")))).toEqual(["nav-home", "nav-feed", "nav-desk", ...(phoneViewport(page) ? [] : ["chat-search", "nav-preferences"]), "nav-settings"]);
+    expect(await page.locator(".destinations button").evaluateAll(buttons => buttons.map(b => b.getAttribute("data-testid")))).toEqual(phoneViewport(page) ? ["nav-home", "nav-todos", "nav-desk", "nav-feed", "nav-settings"] : ["nav-home", "nav-feed", "nav-desk", "chat-search", "nav-preferences", "nav-settings"]);
     await expect(page.getByTestId("home-todos").locator("small")).toHaveText(/^\d+$/);
     await expect(byId(page, "nav-feed").locator("small")).toHaveCount(0);
     for (const [i, name] of [[0, "Pesk"], [2, "Quenna"], [1, "Mirel"]] as const) expect(await navLink(page, i).getAttribute("aria-label")).toBe(`${name} 대화`);

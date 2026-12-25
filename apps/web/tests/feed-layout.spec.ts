@@ -113,14 +113,16 @@ test("pressing the next paragraph closes an empty memo and selects the paragraph
   await expect(page.locator(".feed-reader").getByRole("textbox")).toHaveCount(0);
 });
 
-test("compact phone tabs keep breathing room around the icon and Home count", async ({ page }) => {
+test("compact phone tabs keep breathing room around the icon and the to-dos dot", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await gotoSynthetic(page, "#/feed", fixture);
   await page.locator(".feed-scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
   await expect(page.getByTestId("sidebar")).toHaveAttribute("data-shrunk", "");
+  await settledAnimations(page);
   const feed = page.getByTestId("nav-feed");
-  const pill = (await feed.boundingBox())!, badge = (await page.getByTestId("home-count").boundingBox())!;
-  expect.soft(pill.x - badge.x - badge.width).toBeGreaterThanOrEqual(12);
+  const pill = (await feed.boundingBox())!, dot = (await page.getByTestId("todos-dot").boundingBox())!, todos = (await page.getByTestId("nav-todos").boundingBox())!;
+  expect.soft(todos.x + todos.width - dot.x - dot.width).toBeGreaterThanOrEqual(8);
+  expect.soft(dot.y - todos.y).toBeGreaterThanOrEqual(4);
   expect.soft((await feed.locator("svg").boundingBox())!.y - pill.y).toBeGreaterThanOrEqual(6);
 });
 
