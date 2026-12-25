@@ -19,6 +19,7 @@ import {
 	marginStart,
 	MASK_MARGIN_BYTES,
 	maskedParts,
+	maskedWhole,
 	NOT_SHOWN,
 	truncateHead,
 	truncateHeadBytes,
@@ -106,7 +107,7 @@ async function renderSelection(
 		case "schema": {
 			const { table, sampleLimit } = selector;
 			const sample = sqlite.queryRows(db, table, { limit: sampleLimit, offset: 0 });
-			const schema = sqlite.getTableSchema(db, table);
+			const schema = await maskedWhole(session, sqlite.getTableSchema(db, table), [dbPath]);
 			const output = sqlite.renderSchema(schema, {
 				columns: sample.columns,
 				rows: await maskedRows(session, sample.rows, dbPath),
@@ -196,7 +197,13 @@ export async function readSqlite(
 				.done();
 		}
 		const listLimit = applyListLimit(sqlite.listTables(db), { limit: 500 });
-		const output = prependSuffixResolutionNotice(sqlite.renderTableList(listLimit.items), suffixResolution);
+		const names = await maskedParts(
+			session,
+			listLimit.items.map(table => ({ text: table.name })),
+			[absolutePath],
+		);
+		const tables = listLimit.items.map((table, index) => ({ ...table, name: names[index]?.text ?? NOT_SHOWN }));
+		const output = prependSuffixResolutionNotice(sqlite.renderTableList(tables), suffixResolution);
 		return headTruncatedResult(details, output, absolutePath, { resultLimit: listLimit.meta.resultLimit?.reached });
 	} catch (error) {
 		if (error instanceof ToolError) throw error;

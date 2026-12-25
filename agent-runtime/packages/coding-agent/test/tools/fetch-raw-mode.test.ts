@@ -1,3 +1,4 @@
+import { each } from "../helpers/keep-text";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -235,8 +236,11 @@ describe("read URL beyond the inline preview (regression: tail past 500,000 char
 			`${"x".repeat(DEFAULT_MAX_BYTES - 9)}${secret}${"y".repeat(9000)}\nend\n`,
 			"text/html",
 		);
-		const manager = new ArtifactManager(path.join(testDir, "kept"), null, undefined, async text =>
-			text.replaceAll(secret, "#"),
+		const manager = new ArtifactManager(
+			path.join(testDir, "kept"),
+			null,
+			undefined,
+			each(async text => text.replaceAll(secret, "#")),
 		);
 		session.getArtifactManager = () => manager;
 		const { text } = await read("https://example.com/minified.html:raw");

@@ -824,17 +824,14 @@ export interface MaskedText {
 	changed: boolean;
 }
 
-/** Each of `texts` as {@link maskedWhole} masks it, in one request; undefined when the host did not. */
+/** Each of `texts` as {@link maskedWhole} masks it alone; undefined when the host did not. */
 async function maskedEach(
 	session: ToolSession,
 	texts: readonly string[],
 	files?: readonly string[],
-): Promise<string[] | undefined> {
-	const lines = (await maskedWhole(session, texts.join("\n"), files)).split("\n");
-	const counts = texts.map(text => text.split("\n").length);
-	if (lines.length !== counts.reduce((sum, count) => sum + count, 0)) return undefined;
-	const masked = counts.map(count => lines.splice(0, count).join("\n"));
-	return masked.length === 1 && masked[0] === NOT_SHOWN && texts[0] !== NOT_SHOWN ? undefined : masked;
+): Promise<readonly string[] | undefined> {
+	const artifacts = session.getArtifactManager?.();
+	return !artifacts || artifacts.streams ? texts : artifacts.keepEach(texts, files);
 }
 
 function commonStart(a: string, b: string): number {

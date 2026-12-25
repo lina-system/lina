@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { encodeArchive, readArchiveEntries } from "@lina-agent-runtime/utils/ar";
+import { keepMasked } from "../host-tools";
 import { call, coreLines, type EngineProcess, type Layout, makeLayout, modelSpec, say, textOf, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 
@@ -70,6 +71,23 @@ describe("a long command output", () => {
 		expect(await seenRaw()).toEqual([]);
 		expect(await holding(folderOf(layout), MASKED)).toEqual(["local/0.log"]);
 	}, 60_000);
+});
+
+test("many texts to mask go in several requests, each answered in its place, and one too large is not kept", async () => {
+	const requests: number[] = [];
+	const masks = { request: async (build: (id: string) => { texts: string[]; files?: string[] }) => {
+		const { texts, files } = build("m1");
+		expect(files).toEqual(["/work/data.sqlite"]);
+		requests.push(texts.reduce((sum, text) => sum + text.length, 0));
+		return { texts: texts.map(text => text.replaceAll(RAW, MASKED)) };
+	} };
+	const keep = keepMasked(masks as never, new Set());
+	const texts = Array.from({ length: 50 }, (_, n) => `${n} ${RAW} ${"x".repeat(1 << 20)}`);
+	expect(await keep(texts, ["/work/data.sqlite"])).toEqual(texts.map(text => text.replaceAll(RAW, MASKED)));
+	expect(requests).toHaveLength(3);
+	expect(Math.max(...requests)).toBeLessThanOrEqual(24 << 20);
+	expect(await keep(["a", "x".repeat((24 << 20) + 1)], ["/work/data.sqlite"])).toBeUndefined();
+	expect(requests).toHaveLength(3);
 });
 
 test("a short result of a background command reaches the model masked", async () => {

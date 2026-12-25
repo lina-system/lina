@@ -1,3 +1,4 @@
+import { each } from "../helpers/keep-text";
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -23,7 +24,7 @@ async function grep(
 	pattern: string,
 	keep?: (text: string, files?: readonly string[]) => Promise<string | undefined>,
 ) {
-	const manager = keep && new ArtifactManager(path.join(dir, "kept"), null, undefined, keep);
+	const manager = keep && new ArtifactManager(path.join(dir, "kept"), null, undefined, each(keep));
 	const tool = new GrepTool(
 		toolSession(dir, {
 			settings: Settings.isolated({ "grep.contextBefore": 1, "grep.contextAfter": 1 }),
@@ -131,4 +132,46 @@ it("names the searched file to the host that masks", async () => {
 	);
 	expect(shown).toContain(MARK);
 	expect(shown).not.toContain("kkkk");
+});
+
+/** As a host that knows a value by the name of its field, whose quoted value may run over the end of a line. */
+const byField = async (text: string) =>
+	text.replaceAll(/"(\w+)"\s*:\s*"(?:\\.|[^"\\])*"/g, (field, name) =>
+		/token/.test(name) ? `"${name}":"${MARK}"` : field,
+	);
+
+it("masks each line by itself where the cut of one ends within a quoted value", async () => {
+	const file = path.join(dir, "fields.jsonl");
+	const long = token(3, 1600);
+	await Bun.write(file, `{"id":1,"text":"${"word ".repeat(5000)}"}\n{"access_token":"${long}","scope":"mail"}\n`);
+	const shown = await grep(file, 'access_token|"id"', byField);
+	expect(shown).toContain('{"id":1,"text":"word');
+	expect(shown).toContain(`{"access_token":"${MARK}"`);
+	expect(tornTokens(shown)).toBeNull();
+
+	const many = Array.from({ length: 450 }, (_, n) => `{"token":"${token(n, 40)}"}`).join(",");
+	for (let pad = 0; pad < 52; pad++) {
+		await Bun.write(file, `[${" ".repeat(pad)}${many},{"note":"the needle"},${many}]\n`);
+		const inner = await grep(file, "needle", byField);
+		expect(inner).toContain("the needle");
+		expect(inner).not.toContain("not shown");
+		expect(tornTokens(inner)).toBeNull();
+	}
+});
+
+it("shows a line that begins with dots, or a file with a byte order mark, as without a host that masks", async () => {
+	const file = path.join(dir, "dots.txt");
+	for (const text of [
+		`... foo needle${"x".repeat(17_000)}`,
+		`...needle${"x".repeat(17_000)}`,
+		`...${"y".repeat(20_000)}needle${"x".repeat(17_000)}`,
+	]) {
+		await Bun.write(file, `${text}\n`);
+		expect(await grep(file, "needle", async full => full)).toBe(await grep(file, "needle"));
+	}
+	await Bun.write(
+		file,
+		`\uFEFF${"a;".repeat(20_000)}function a(){${"x".repeat(17_000)}return 1}${"z".repeat(20_000)}\n`,
+	);
+	expect(await grep(file, "function.*return", async full => full)).toBe(await grep(file, "function.*return"));
 });

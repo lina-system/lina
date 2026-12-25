@@ -1,3 +1,4 @@
+import { each } from "./helpers/keep-text";
 import type { AgentTool, AgentToolContext } from "@lina-agent-runtime/agent-core";
 import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import { wrapToolWithMetaNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta";
@@ -22,10 +23,15 @@ describe("a folder whose host keeps its text", () => {
 	it("writes what the host answers, and nothing before the answer", async () => {
 		using dir = TempDir.createSync("@omp-keep-");
 		const before: Array<Record<string, string>> = [];
-		const manager = new ArtifactManager(dir.path(), null, undefined, async text => {
-			before.push(await filesIn(dir.path()));
-			return text.replaceAll(RAW, MASKED);
-		});
+		const manager = new ArtifactManager(
+			dir.path(),
+			null,
+			undefined,
+			each(async text => {
+				before.push(await filesIn(dir.path()));
+				return text.replaceAll(RAW, MASKED);
+			}),
+		);
 		const id = await manager.save(`token ${RAW}`);
 		expect(before).toEqual([{}]);
 		expect(await filesIn(dir.path())).toEqual({ [`${id}.log`]: `token ${MASKED}` });
@@ -47,7 +53,7 @@ describe("a folder whose host keeps its text", () => {
 		using dir = TempDir.createSync("@omp-keep-");
 		const secret = "Qz7vKx2WmR9tLp4Yc8Hd";
 		const run = async (text: string, keep: (text: string) => Promise<string | undefined>) => {
-			const manager = new ArtifactManager(dir.path(), null, undefined, keep);
+			const manager = new ArtifactManager(dir.path(), null, undefined, each(keep));
 			const tool = {
 				name: "farm",
 				label: "farm",
@@ -82,7 +88,12 @@ describe("a folder whose host keeps its text", () => {
 
 	it("claims no file to stream into", async () => {
 		using dir = TempDir.createSync("@omp-keep-");
-		const manager = new ArtifactManager(dir.path(), null, undefined, async text => text);
+		const manager = new ArtifactManager(
+			dir.path(),
+			null,
+			undefined,
+			each(async text => text),
+		);
 		await expect(manager.allocatePath()).rejects.toThrow();
 		expect(await filesIn(dir.path())).toEqual({});
 	});

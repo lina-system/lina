@@ -1,3 +1,4 @@
+import { each } from "../helpers/keep-text";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -117,8 +118,11 @@ describe("JSON query in read tool", () => {
 			Array.from({ length: secret.length - 3 }, (_, at) => secret.slice(at, at + 4)).some(piece =>
 				shown.includes(piece),
 			);
-		const manager = new ArtifactManager(path.join(tempDir, "kept"), null, undefined, async full =>
-			full.replaceAll(secret, "#"),
+		const manager = new ArtifactManager(
+			path.join(tempDir, "kept"),
+			null,
+			undefined,
+			each(async full => full.replaceAll(secret, "#")),
 		);
 		const masking = { ...session, getArtifactManager: () => manager };
 		const tool = new ReadTool(masking);

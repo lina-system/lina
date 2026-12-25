@@ -289,22 +289,40 @@ export async function maskText(
 	masks: Replies<MaskedFrame>,
 	text: string,
 	wait: AbortSignal = AbortSignal.timeout(MASK_WAIT_MS),
-	files: readonly string[] = [],
 ): Promise<string> {
+	return (await maskTexts(masks, [text], [], wait))[0]!;
+}
+
+/** Each text as the core masks it alone; `files` are the files they come from. */
+async function maskTexts(
+	masks: Replies<MaskedFrame>,
+	texts: readonly string[],
+	files: readonly string[],
+	wait: AbortSignal,
+): Promise<string[]> {
 	const answer = await masks.request(
-		id => ({ type: "mask", id, texts: [text], ...(files.length > 0 && { files: [...files] }) }),
+		id => ({ type: "mask", id, texts: [...texts], ...(files.length > 0 && { files: [...files] }) }),
 		wait,
 	);
-	if (answer.texts.length !== 1) throw new Error("masked does not answer the text");
-	return answer.texts[0]!;
+	if (answer.texts.length !== texts.length) throw new Error("masked does not answer every text");
+	return answer.texts;
 }
 
 /** The session's way to keep text in its folder: masked by the core, or not kept when the core does not answer in time. */
 export function keepMasked(masks: Replies<MaskedFrame>, kept: Set<string>): KeepText {
-	return async (text, files) => {
-		if (Buffer.byteLength(text) > SAVED_MAX_BYTES) return undefined;
-		const masked = await maskText(masks, text, undefined, files);
-		kept.add(digest(masked));
+	return async (texts, files = []) => {
+		const sizes = texts.map(text => Buffer.byteLength(text));
+		if (sizes.some(size => size > SAVED_MAX_BYTES)) return undefined;
+		const wait = AbortSignal.timeout(MASK_WAIT_MS);
+		const masked: string[] = [];
+		// Many texts go in several requests, so that none is over the limit of one.
+		for (let from = 0; from < texts.length;) {
+			let to = from + 1;
+			for (let sum = sizes[from]!; to < texts.length && sum + sizes[to]! <= SAVED_MAX_BYTES; to++) sum += sizes[to]!;
+			masked.push(...(await maskTexts(masks, texts.slice(from, to), files, wait)));
+			from = to;
+		}
+		for (const text of masked) kept.add(digest(text));
 		return masked;
 	};
 }

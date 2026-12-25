@@ -655,21 +655,19 @@ function columnOffset(text: string, column: number): number {
 	return offset;
 }
 
-/** What `file` holds from the start of `match` on, with up to two margins before it; undefined when it cannot be read. */
-async function rereadBefore(file: string, match: GrepMatch): Promise<{ text: string; at: number } | undefined> {
+/** What `file` holds from the line of `match` on; undefined when it cannot be read. */
+async function reread(file: string, match: GrepMatch): Promise<string | undefined> {
 	try {
 		const source = Bun.file(file);
 		if (source.size > NATIVE_GREP_MAX_FILE_BYTES) return undefined;
-		const text = await source.text();
+		// The search counts a byte order mark as a character.
+		const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await source.bytes());
 		let line = 0;
 		for (let n = 1; n < match.lineNumber; n++) {
 			line = text.indexOf("\n", line) + 1;
 			if (line === 0) return undefined;
 		}
-		const rest = text.slice(line, line + text.length);
-		const at = columnOffset(rest, match.column!);
-		const from = Math.max(0, at - 2 * MASK_MARGIN_BYTES);
-		return { text: rest.slice(from, at + MASKED_LINE_BYTES), at: at - from };
+		return text.slice(line);
 	} catch {
 		return undefined;
 	}
@@ -694,13 +692,18 @@ async function maskWideLines(
 		.filter(entry => wide(entry.line));
 	if (found.length + context.length === 0) return;
 
+	const first = (text: string) => search(text, { ...query, maxCount: 1, maxColumns: DEFAULT_MAX_COLUMN }).matches[0];
 	/** The line to mask and `plain`, what the search shows of it when it holds nothing to mask. */
 	const prepare = async (match: GrepMatch): Promise<CutText & { plain: string }> => {
-		const cutStart = match.truncated === true && match.line.startsWith("...") && match.column! > 1;
 		const cutEnd = match.truncated === true && tornEnd(match.line);
+		let cutStart = match.truncated === true && match.line.startsWith("...") && match.column! > 1;
+		if (cutStart && first(match.line)?.column === match.column) {
+			// The dots may be the line's own.
+			cutStart = !(await reread(fileOf(match), match))?.startsWith("...");
+		}
 		const text = match.line.slice(cutStart ? 3 : 0, cutEnd ? -3 : undefined);
 		const to = cutEnd ? marginStart(text) : undefined;
-		const window = search(text, { ...query, maxCount: 1, maxColumns: DEFAULT_MAX_COLUMN }).matches[0];
+		const window = first(text);
 		if (!cutStart) {
 			match.column ??= window?.column;
 			const at = match.column === undefined ? 0 : columnOffset(text, match.column);
@@ -717,12 +720,14 @@ async function maskWideLines(
 		const from = truncateHeadBytes(text, MASK_MARGIN_BYTES).text.length;
 		if (at >= from) return { text, from, to, at, plain };
 		// A wide match leaves less than the margin before it.
-		const before = await rereadBefore(fileOf(match), match);
+		const source = await reread(fileOf(match), match);
 		const rest = text.slice(at);
-		if (before?.text.startsWith(rest.slice(0, MASKED_LINE_BYTES), before.at)) {
-			const start = Math.max(0, before.at - MASK_MARGIN_BYTES);
-			const line = before.text.slice(0, before.at) + rest;
-			return { text: line, from: start, to: cutEnd ? marginStart(line) : undefined, at: before.at, plain };
+		const column = source === undefined ? 0 : columnOffset(source, match.column!);
+		if (source?.startsWith(rest, column)) {
+			const line = source.slice(Math.max(0, column - 2 * MASK_MARGIN_BYTES), column) + rest;
+			const place = line.length - rest.length;
+			const start = Math.max(0, place - MASK_MARGIN_BYTES);
+			return { text: line, from: start, to: cutEnd ? marginStart(line) : undefined, at: place, plain };
 		}
 		return { text, from, to, at: from, plain: `...${head(text.slice(from), DEFAULT_MAX_COLUMN - 6)}...` };
 	};

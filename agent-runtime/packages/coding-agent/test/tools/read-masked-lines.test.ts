@@ -1,3 +1,4 @@
+import { each } from "../helpers/keep-text";
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -28,7 +29,7 @@ async function read(
 	selector: string,
 	keep?: (text: string, files?: readonly string[]) => Promise<string | undefined>,
 ) {
-	const manager = keep && new ArtifactManager(path.join(dir, "kept"), null, undefined, keep);
+	const manager = keep && new ArtifactManager(path.join(dir, "kept"), null, undefined, each(keep));
 	const session = toolSession(dir, manager && { getArtifactManager: () => manager });
 	const shown = resultText(await new ReadTool(session).execute("read", { path: `${file}${selector}` }));
 	// The host masks a whole result once more, after the tool.
@@ -133,6 +134,20 @@ it("masks the cells of a database before a table cuts them", async () => {
 	for (const selector of [":conn", ":conn:1", ":conn?limit=1", "?q=SELECT url FROM conn"]) {
 		const shown = await read(file, selector, byAddress);
 		expect(shown).toContain("//#@");
+		expect(leaks(shown)).toBe(false);
+		expect(await read(file, selector, async full => full)).toBe(await read(file, selector));
+	}
+});
+
+it("masks the table definition and the table names of a database before it cuts them", async () => {
+	const file = path.join(dir, "schema.sqlite");
+	const db = new Database(file);
+	db.run(`CREATE TABLE "${"n".repeat(105)}${SECRET}" (id INTEGER)`);
+	db.run(`CREATE TABLE s2 (id INTEGER, address TEXT DEFAULT '${"d".repeat(60)}${SECRET}', other TEXT)`);
+	db.close();
+	for (const selector of ["", ":s2"]) {
+		const shown = await read(file, selector, mask);
+		expect(shown).toContain("#");
 		expect(leaks(shown)).toBe(false);
 		expect(await read(file, selector, async full => full)).toBe(await read(file, selector));
 	}
