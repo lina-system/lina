@@ -8,7 +8,7 @@
 --     talk.empty_call(bigint, text), talk.calls_of(text[]), talk.shortest_copy(), talk.keeping_calls(uuid[]),
 --     talk.emptied_result(text, text, text[]), talk.calling_message(bigint), talk.kept_refs(text),
 --     talk.call_result(text), memory.messages_under_lines(bigint[]), memory.line_is_there(text),
---     memory.messages_of_rule(uuid), memory.move_forget_mark(),
+--     memory.messages_of_rule(uuid), memory.forgotten_rules_in(text), memory.move_forget_mark(),
 --     talk.keep_gone_source(), talk.keeping_tools(); DROP TABLE talk.due_calls, talk.gone_rule_messages, talk.gone_line_sources, talk.gone_lines. Arguments already emptied stay empty.
 
 -- The tools whose calls carry what they keep. KEEPING_TOOLS in core/src/talk/tool_calls.rs is the same list.
@@ -115,6 +115,13 @@ CREATE FUNCTION memory.messages_of_rule(rule uuid) RETURNS SETOF text
     SELECT r.source_uid FROM memory.standing_rules AS r WHERE r.rule_id = rule;
 $$;
 REVOKE ALL ON FUNCTION memory.messages_of_rule(uuid) FROM PUBLIC;
+
+CREATE FUNCTION memory.forgotten_rules_in(said text) RETURNS SETOF uuid
+    LANGUAGE sql STABLE ROWS 1 SET search_path = pg_catalog, pg_temp AS $$
+    SELECT DISTINCT r.rule_id FROM memory.standing_rules AS r
+    WHERE r.forgotten_at IS NOT NULL AND strpos(said, r.rule_id::text) > 0;
+$$;
+REVOKE ALL ON FUNCTION memory.forgotten_rules_in(text) FROM PUBLIC;
 
 -- The calls of these turns that carry the person's words, each with its result when it has one. A later call can have the
 -- same id, so the next result with that id counts only when this call is the one it answers. A rule call that only lists
@@ -927,8 +934,8 @@ BEGIN
         UNION
         -- A list read before the forget and stored after it.
         SELECT 'rule:' || r.rule_id
-        FROM talk.messages AS m JOIN memory.standing_rules AS r ON strpos(m.content, r.rule_id::text) > 0
-        WHERE m.turn_id = turn AND m.role = 'tool' AND m.tool_name = 'rule' AND r.forgotten_at IS NOT NULL
+        FROM talk.messages AS m CROSS JOIN LATERAL memory.forgotten_rules_in(m.content) AS r (rule_id)
+        WHERE m.turn_id = turn AND m.role = 'tool' AND m.tool_name = 'rule'
     );
     IF cardinality(gone) > 0 THEN
         PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[], p_gone_refs => gone);
