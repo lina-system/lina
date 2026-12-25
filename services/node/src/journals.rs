@@ -202,6 +202,7 @@ mod tests {
             let run = Uuid::new_v4().to_string();
             let runs = [run.clone(), format!("{run}.before-2")];
             let text = |run: &str| format!("{{\"line\":\"{run}\"}}\n");
+            let mut whole = runs.each_ref().map(|run| text(run));
             for run in &runs {
                 write(&old(node, task, run), text(run));
             }
@@ -220,8 +221,9 @@ mod tests {
                 }
                 "after a copy" => {
                     copy(&runs[0]);
-                    // The copy was whole, so what is written to the old file after it does not count.
-                    write(&old(node, task, &runs[0]), "{\"line\":\"later\"}\n");
+                    // The move is not finished, so an older node can have gone on with the run since.
+                    whole[0].push_str("{\"line\":\"later\"}\n");
+                    write(&old(node, task, &runs[0]), &whole[0]);
                 }
                 "between two journals" => moved(&runs[0]),
                 _ => runs.iter().for_each(|run| moved(run)),
@@ -230,7 +232,7 @@ mod tests {
             let kept = runs
                 .each_ref()
                 .map(|r| fs::read_to_string(new(node, task, r)).ok());
-            if kept != runs.each_ref().map(|r| Some(text(r))) {
+            if kept != whole.map(Some) {
                 wrong.push(format!("{cut}: the new place holds {kept:?}"));
                 continue;
             }
@@ -437,38 +439,76 @@ mod tests {
             io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
             return;
         }
-        let temp = TempDir::new("journals-held");
+        // A node from before the lock on the folder locks only the log.
+        for held in ["", crate::folder::LOG] {
+            let temp = TempDir::new("journals-held");
+            let (node, task, run) = (temp.path(), Uuid::new_v4(), Uuid::new_v4());
+            let text = "{\"line\":\"{}\"}\n\"completed\"\n";
+            write(&old(node, task, &run.to_string()), text);
+            let folder = node.join(format!("tasks/{task}"));
+            write(&folder.join(crate::folder::LOG), "");
+            let mut holder = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("journals::tests::a_held_task_stops_the_start_and_its_journal_is_moved_and_read_once_it_is_free")
+                .env(CHILD, folder.join(held))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut said = String::new();
+            BufReader::new(holder.stderr.take().unwrap())
+                .read_line(&mut said)
+                .unwrap();
+            assert_eq!(said, "held\n", "set-up: the task is not held");
+            let started = bring_within(node, Duration::ZERO).map_err(|e| e.to_string());
+            drop(holder.stdin.take());
+            assert!(holder.wait().unwrap().success());
+            assert!(
+                started
+                    .as_ref()
+                    .is_err_and(|e| e.contains(&task.to_string())),
+                "a task held by its {held:?} was passed over: {started:?}"
+            );
+            assert!(old(node, task, &run.to_string()).exists());
+            ready(node).unwrap();
+            let folder = Folder::open(node, task).unwrap();
+            let lines = Journal::completed_lines(&folder.journals().path().unwrap(), run);
+            assert_eq!(lines.unwrap(), ["{}"], "the journal is lost");
+        }
+    }
+
+    #[test]
+    fn a_name_the_node_never_makes_is_no_run_and_does_not_stop_the_start() {
+        let temp = TempDir::new("journals-names");
         let (node, task, run) = (temp.path(), Uuid::new_v4(), Uuid::new_v4());
-        let text = "{\"line\":\"{}\"}\n\"completed\"\n";
-        write(&old(node, task, &run.to_string()), text);
-        let mut holder = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "--nocapture"])
-            .arg("journals::tests::a_held_task_stops_the_start_and_its_journal_is_moved_and_read_once_it_is_free")
-            .env(CHILD, node.join(format!("tasks/{task}")))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut said = String::new();
-        BufReader::new(holder.stderr.take().unwrap())
-            .read_line(&mut said)
-            .unwrap();
-        assert_eq!(said, "held\n", "set-up: the task is not held");
-        let started = bring_within(node, Duration::ZERO).map_err(|e| e.to_string());
-        drop(holder.stdin.take());
-        assert!(holder.wait().unwrap().success());
+        let made = [run.to_string(), format!("{run}.before-12")];
+        // A file name holds 255 bytes, so the last two leave no room for the ending of a journal.
+        let others = [
+            format!("{run}.before-"),
+            format!("{run}.before-x"),
+            format!("{run}.before-+1"),
+            format!("{run}.before-01"),
+            run.simple().to_string(),
+            format!("{run}.before-{}", "x".repeat(211)),
+            format!("{run}.before-{}1", "0".repeat(210)),
+        ];
+        for name in made.iter().chain(&others) {
+            write(&old(node, task, name), "own");
+        }
+        let no_task = node.join(format!("tasks/{task}.before-1/{run}/session.jsonl"));
+        write(&no_task, "own");
+        let started = ready(node).map_err(|e| e.to_string());
         assert!(
-            started
-                .as_ref()
-                .is_err_and(|e| e.contains(&task.to_string())),
-            "a held task was passed over: {started:?}"
+            started.is_ok(),
+            "a name keeps the node from starting: {started:?}"
         );
-        assert!(old(node, task, &run.to_string()).exists());
-        ready(node).unwrap();
-        let folder = Folder::open(node, task).unwrap();
-        let lines = Journal::completed_lines(&folder.journals().path().unwrap(), run);
-        assert_eq!(lines.unwrap(), ["{}"], "the journal is lost");
+        assert!(made.iter().all(|name| new(node, task, name).exists()));
+        let moved: Vec<_> = others
+            .iter()
+            .filter(|name| !old(node, task, name).exists())
+            .collect();
+        assert!(moved.is_empty() && no_task.exists(), "moved: {moved:?}");
     }
 
     #[test]

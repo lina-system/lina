@@ -811,6 +811,22 @@ mod tests {
     }
 
     #[test]
+    fn a_live_run_keeps_its_journal_when_another_folder_stands_in_place_of_its_task() {
+        let temp = TempDir::new("disk-journals-swapped");
+        let (root, id) = (temp.path(), Uuid::new_v4());
+        let live = Folder::open(root, id).unwrap();
+        let journal = aged(root, &format!("journals/{id}/run.jsonl"), 100, 0);
+        fs::rename(&live.root, root.join("tasks/elsewhere")).unwrap();
+        task(root, &id.to_string(), 9);
+        sweep(root, 0, 0, true).unwrap();
+        assert!(journal.exists(), "the sweep removed the journal of a live run");
+        drop(live);
+        assert!(freed(journal.parent().unwrap()));
+        assert!(sweep(root, 0, 0, true).unwrap());
+        assert!(!journal.exists() && !root.join(format!("tasks/{id}")).exists(), "the task stays after the run");
+    }
+
+    #[test]
     fn concurrent_open_and_process_spawns_preserve_running_tasks() {
         let temp = TempDir::new("disk-start");
         let (root, id) = (temp.path(), Uuid::nil());
