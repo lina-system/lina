@@ -67,6 +67,8 @@ mod data_report;
 mod expand;
 #[path = "memory_suite/forget.rs"]
 mod forget;
+#[path = "support/git_host.rs"]
+mod git_host;
 #[path = "memory_suite/history.rs"]
 mod history;
 #[path = "memory_suite/impact.rs"]

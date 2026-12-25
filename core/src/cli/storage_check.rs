@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use lina_core::artifacts;
+use lina_core::forge::sign_in::{self, FORGE};
 use lina_core::forge::{self, ForgeError};
 use lina_core::goals::RunId;
 use lina_core::large_files::{Address, Bucket, LargeFiles, Object, Pointer};
@@ -59,9 +60,10 @@ fn bucket_of(name: &str) -> Bucket {
 }
 
 async fn git(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, ForgeError> {
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    sign_in::arguments(&mut command, args);
+    let mut child = command
         .current_dir(dir)
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -270,7 +272,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
         }
         Ok(())
     })?;
-    let forge = forge.ok_or(Error::Usage)?;
+    let forge = FORGE.address(forge.ok_or(Error::Usage)?)?;
     // Nothing in a store says whether it is a restored copy, whose result is not the store's own. So only the caller
     // can say that this one is not, and one that names the snapshot it came from is.
     if target.is_some() && snapshot.is_some() {
@@ -280,7 +282,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     let home = home()?;
     let files = large_files(lf_addr, None, region, &home)?;
 
-    let checked = check(&dsn, forge, &home, &files, snapshot).await;
+    let checked = check(&dsn, &forge, &home, &files, snapshot).await;
     if let Some(target) = target {
         let outcome = match &checked {
             Ok(()) => Outcome::Good,
