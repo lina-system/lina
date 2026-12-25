@@ -123,6 +123,8 @@ pub enum Purpose {
 	Negotiate,
 	/// An llms.txt candidate.
 	Llms,
+	/// A frame of the page's own site.
+	Frame,
 	/// A page-specific feed alternate.
 	Feed,
 	/// A document the page links to.
@@ -144,6 +146,7 @@ impl Purpose {
 			Self::Alternate => "alternate",
 			Self::Negotiate => "negotiate",
 			Self::Llms => "llms",
+			Self::Frame => "frame",
 			Self::Feed => "feed",
 			Self::LinkedDoc => "linked-doc",
 			Self::Site => "site",
@@ -308,6 +311,7 @@ struct Html {
 enum Probe {
 	Alternate(Url),
 	Negotiate(Url),
+	Frame(Url),
 	Feed(Url),
 	Llms(Url),
 	LinkedDoc(Url),
@@ -320,6 +324,7 @@ impl Probe {
 		match self {
 			Self::Alternate(url)
 			| Self::Negotiate(url)
+			| Self::Frame(url)
 			| Self::Feed(url)
 			| Self::Llms(url)
 			| Self::LinkedDoc(url)
@@ -331,6 +336,7 @@ impl Probe {
 		match self {
 			Self::Alternate(_) => Purpose::Alternate,
 			Self::Negotiate(_) => Purpose::Negotiate,
+			Self::Frame(_) => Purpose::Frame,
 			Self::Feed(_) => Purpose::Feed,
 			Self::Llms(_) => Purpose::Llms,
 			Self::LinkedDoc(_) => Purpose::LinkedDoc,
@@ -382,6 +388,8 @@ pub struct Reader {
 	probed:     bool,
 	/// The page was refetched with compression negotiated.
 	compressed: bool,
+	/// The frame with the most text so far, until the last frame is read.
+	frame:      Option<Page>,
 	/// Next remote backend to try.
 	remote:     usize,
 	notes:      Vec<String>,
@@ -416,6 +424,7 @@ impl Reader {
 			browsed: false,
 			probed: false,
 			compressed: false,
+			frame: None,
 			remote: 0,
 			notes: Vec::new(),
 			pending: Pending::Idle,
@@ -434,6 +443,7 @@ impl Reader {
 		self.browsed = false;
 		self.probed = false;
 		self.compressed = false;
+		self.frame = None;
 		self.remote = 0;
 		self.notes.clear();
 		self.pending = Pending::Idle;
@@ -914,8 +924,9 @@ impl Reader {
 				queue.push_back(Probe::Remote(html.url.clone()));
 			}
 			if renders_to_nothing(&html.rendered) {
-				// A page-scoped feed stands in only for a page that renders to
-				// nothing.
+				// A frame or a page-scoped feed stands in only for a page that
+				// renders to nothing.
+				queue.extend(facts.frames.iter().cloned().map(Probe::Frame));
 				queue.extend(
 					facts
 						.alternates
@@ -942,6 +953,11 @@ impl Reader {
 	}
 
 	fn next_probe(&mut self, html: Html, mut queue: VecDeque<Probe>) -> Step {
+		if !matches!(queue.front(), Some(Probe::Frame(_)))
+			&& let Some(page) = self.frame.take()
+		{
+			return done(page);
+		}
 		let Some(probe) = queue.pop_front() else {
 			return self.finish_html(html);
 		};
@@ -1000,6 +1016,17 @@ impl Reader {
 			let prefix = &response.body[..response.body.len().min(SNIFF_BYTES)];
 			if sniff::classify(content_type_opt, &doc_url, prefix) == Kind::Blob {
 				return blob(&doc_url, &mime, &response.headers);
+			}
+			return self.next_probe(html, queue);
+		}
+		if let Probe::Frame(_) = probe {
+			if let Some(page) = self.framed(&response, &url, content_type_opt, &html.url)
+				&& self
+					.frame
+					.as_ref()
+					.is_none_or(|best| page.content.len() > best.content.len())
+			{
+				self.frame = Some(page);
 			}
 			return self.next_probe(html, queue);
 		}
@@ -1071,6 +1098,42 @@ impl Reader {
 			truncated: response.truncated,
 			feed,
 		})
+	}
+
+	/// The rendering of a frame, or `None` when it holds nothing the page lacks.
+	fn framed(
+		&self,
+		response: &Response,
+		url: &str,
+		content_type: Option<&str>,
+		page: &Url,
+	) -> Option<Page> {
+		let url = Url::parse(url).ok()?;
+		let prefix = &response.body[..response.body.len().min(SNIFF_BYTES)];
+		let text = decode::decode(&response.body, content_type, true);
+		if sniff::classify(content_type, &url, prefix) != Kind::Html
+			|| url.host() != page.host()
+			|| wall::is_login_url(&url)
+			|| wall::http(response.status, &response.headers, &text).is_some()
+		{
+			return None;
+		}
+		let rendered = render::render(&text, Some(&url), &self.options.render);
+		if renders_to_nothing(&rendered) {
+			return None;
+		}
+		let note = format!("Read the page's content frame: {url}");
+		let html = Html {
+			url,
+			status: response.status,
+			content_type: content_type.unwrap_or("text/html").to_owned(),
+			truncated: response.truncated,
+			rendered,
+		};
+		match with_note(self.html_output(html), note) {
+			Output::Page(page) => Some(page),
+			_ => None,
+		}
 	}
 
 	/// Probes are exhausted: return the rendering, or send a JS shell to the
@@ -2130,6 +2193,119 @@ mod tests {
 		let run2 = pump(Options::default(), "https://x.test/app", serve(post), no_browser);
 		assert!(run2.page().content.contains("Revenue grew"));
 		assert!(!run2.purposes().contains(&Purpose::Feed));
+	}
+
+	#[test]
+	fn a_same_site_frame_stands_in_only_when_the_page_renders_to_nothing() {
+		let frame = r#"<iframe src="https://ads.test/slot"></iframe><iframe id="main" src="/view?post=7"></iframe>"#;
+		let serve = |page: String, framed: String| {
+			move |request: &Request| match (request.purpose, request.url.as_str()) {
+				(Purpose::Page, _) => html(&page),
+				(Purpose::Frame, "https://x.test/view?post=7") => html(&framed),
+				(Purpose::Frame, other) => panic!("fetched {other}"),
+				_ => not_found(),
+			}
+		};
+		let shell = SHELL.replace("<div", &format!("{frame}<div"));
+
+		let run1 = pump(
+			Options::default(),
+			"https://x.test/ada/7",
+			serve(shell.clone(), ARTICLE.to_owned()),
+			no_browser,
+		);
+		let page = run1.page();
+		assert!(page.content.contains("Revenue grew"));
+		assert_eq!(page.url, "https://x.test/view?post=7");
+		assert_eq!(page.verdict, "ok");
+		assert!(
+			page
+				.notes
+				.contains(&"Read the page's content frame: https://x.test/view?post=7".to_owned())
+		);
+
+		// A frame that leaves the site is not the page's own content.
+		let away = pump(
+			Options::default(),
+			"https://x.test/ada/7",
+			|request| match request.purpose {
+				Purpose::Page => html(&shell),
+				Purpose::Frame => Response { url: "https://ads.test/slot".to_owned(), ..html(ARTICLE) },
+				_ => not_found(),
+			},
+			no_browser,
+		);
+		assert_eq!(away.page().url, "https://x.test/ada/7");
+
+		// A frame that holds nothing, or a challenge, leaves the page's own
+		// verdict.
+		for framed in [SHELL, CHALLENGE] {
+			let run2 = pump(
+				Options::default(),
+				"https://x.test/ada/7",
+				serve(shell.clone(), framed.to_owned()),
+				no_browser,
+			);
+			assert_eq!(run2.page().url, "https://x.test/ada/7");
+			assert_eq!(run2.page().verdict, "js-shell");
+		}
+
+		let post = ARTICLE.replace("<main>", &format!("{frame}<main>"));
+		let run3 = pump(
+			Options::default(),
+			"https://x.test/ada/7",
+			serve(post, SHELL.to_owned()),
+			no_browser,
+		);
+		assert!(run3.page().content.contains("Revenue grew"));
+		assert!(!run3.purposes().contains(&Purpose::Frame));
+	}
+
+	#[test]
+	fn the_frame_with_the_most_text_is_the_page_whatever_its_order_or_declared_type() {
+		let menu =
+			format!("<html><body><p>{}</p></body></html>", "Notices and recent visitors. ".repeat(6));
+		let shell = SHELL.replace(
+			"<div",
+			r#"<iframe src="/menu"></iframe><iframe src="/post"></iframe><iframe src="/gone"></iframe><div"#,
+		);
+		let run = pump(
+			Options::default(),
+			"https://x.test/ada/7",
+			|request| match (request.purpose, request.url.as_str()) {
+				(Purpose::Page, _) => html(&shell),
+				(Purpose::Frame, "https://x.test/menu") => html(&menu),
+				(Purpose::Frame, "https://x.test/post") => response(200, "", ARTICLE),
+				_ => not_found(),
+			},
+			no_browser,
+		);
+		assert_eq!(run.page().url, "https://x.test/post");
+		assert!(run.page().content.contains("Revenue grew"));
+	}
+
+	#[test]
+	fn a_frame_kept_by_an_abandoned_read_never_answers_the_next_one() {
+		let shell =
+			SHELL.replace("<div", r#"<iframe src="/post"></iframe><iframe src="/menu"></iframe><div"#);
+		let mut reader = Reader::new(Options::default());
+		let mut step = reader.open("https://x.test/ada/7");
+		// Left while the second frame is still being fetched.
+		while let Step::Fetch(request) = step {
+			if request.url == "https://x.test/menu" {
+				break;
+			}
+			let mut answer = match request.purpose {
+				Purpose::Page => html(&shell),
+				Purpose::Frame => html(ARTICLE),
+				_ => not_found(),
+			};
+			answer.url.clone_from(&request.url);
+			step = reader.resolve(answer);
+		}
+		assert!(reader.frame.is_some());
+		reader.open("https://x.test/other");
+		assert!(reader.frame.is_none());
 	}
 
 	#[test]

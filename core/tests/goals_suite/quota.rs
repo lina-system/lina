@@ -752,3 +752,247 @@ async fn quotas_are_served_with_unknown_states_when_the_accounts_cannot_be_read(
         }
     }
 }
+
+async fn start_clocked_core(
+    db: &crate::support::Database,
+    magpie: &Magpie,
+    dir: std::path::PathBuf,
+    clock: std::sync::Arc<std::sync::atomic::AtomicI64>,
+) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
+    use std::sync::atomic::Ordering;
+
+    let owner = crate::server::owner_args(&dir);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let core = lina_core::serve::Core {
+        app: None,
+        cors: None,
+        engine: "unused".into(),
+        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
+        forge: None,
+        forge_sync: None,
+        goal_driver: false,
+        hold: Duration::from_secs(1800),
+        large_files: lina_core::large_files::LargeFiles::built_in(dir.join("large-files")),
+        lease: Duration::from_secs(90),
+        model: lina_core::model::Magpie::new(&magpie.base_url(), crate::server::KEY).unwrap(),
+        owner: lina_core::serve::Owner::new(
+            owner[1].clone(),
+            vec![owner[3].clone()],
+            owner[5].clone(),
+        )
+        .unwrap()
+        .with_local_proxy(owner[7].parse().unwrap()),
+        owner_store: lina_core::store::OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
+            .await
+            .unwrap(),
+        preview_life: Duration::from_secs(1800),
+        public_url: None,
+        screen_summaries: None,
+        secrets: None,
+        spool: None,
+        stall: lina_core::goals::STALL,
+        store: crate::store(db, 8).await,
+        ticket_life: Duration::from_secs(30),
+        token: TOKEN.into(),
+        tool_limit: Duration::from_secs(60),
+        home: dir,
+    };
+    let (passes, _) = tokio::sync::watch::channel(0);
+    let handle = tokio::spawn(lina_core::serve::serve_with_routine_clock(
+        listener,
+        core,
+        lina_core::channels::readers::Endpoints::default(),
+        move || {
+            let secs = clock.load(Ordering::SeqCst).max(0) as u64;
+            SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+        },
+        passes,
+    ));
+    (origin, handle)
+}
+
+async fn quota_at(origin: &str) -> Value {
+    let answer = lina_core::http_client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("{origin}/api/lina/quota"))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    answer.json().await.unwrap()
+}
+
+fn find_account<'a>(view: &'a Value, id: &str) -> &'a Value {
+    view["quota"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["accounts"].as_array().unwrap())
+        .find(|a| a["id"] == id)
+        .unwrap_or_else(|| panic!("account {id} missing in {view}"))
+}
+
+fn rfc3339(secs: i64) -> String {
+    DateTime::from_timestamp(secs, 0).unwrap().to_rfc3339()
+}
+
+#[tokio::test]
+async fn a_future_dated_reading_stays_unknown_when_its_date_arrives_and_after_restart() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let db = db_init("quota_future_restart", &[]);
+    let t0 = DateTime::<Utc>::from(SystemTime::now()).timestamp();
+    let clock = Arc::new(AtomicI64::new(t0));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("lina-quota-future-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let far = t0 + 3 * 24 * 3600;
+    let over = t0 + 20 * 60;
+    let slight = t0 + 5 * 60;
+    let magpie = Magpie::start(vec![]);
+    magpie.quotas(json!({"data": [
+        {"provider": "claude", "name": "Product", "kind": "subscription", "user": "far",
+            "pin": "claude/far", "readAt": rfc3339(far), "windows": [{"name": "7 days", "used": 40}]},
+        {"provider": "claude", "name": "Product", "kind": "subscription", "user": "over",
+            "pin": "claude/over", "readAt": rfc3339(over), "windows": [{"name": "7 days", "used": 30}]},
+        {"provider": "claude", "name": "Product", "kind": "subscription", "user": "slight",
+            "pin": "claude/slight", "readAt": rfc3339(slight), "windows": [{"name": "7 days", "used": 20}]},
+    ]}));
+    magpie.accounts(json!({"object": "list", "data": [
+        {"provider": "claude", "pin": "claude/far", "on": true},
+        {"provider": "claude", "pin": "claude/over", "on": true},
+        {"provider": "claude", "pin": "claude/slight", "on": true},
+    ]}));
+    let far_id = account_id("claude", "login:far");
+    let over_id = account_id("claude", "login:over");
+    let slight_id = account_id("claude", "login:slight");
+
+    let (origin1, core1) = start_clocked_core(&db, &magpie, dir.clone(), Arc::clone(&clock)).await;
+    let v0 = quota_at(&origin1).await;
+    assert_eq!(find_account(&v0, &far_id)["state"], "unknown");
+    assert_eq!(
+        find_account(&v0, &far_id)["windows"][0]["readAt"],
+        Value::Null
+    );
+    assert_eq!(find_account(&v0, &over_id)["state"], "unknown");
+    assert_eq!(
+        find_account(&v0, &over_id)["windows"][0]["readAt"],
+        Value::Null
+    );
+    assert_eq!(find_account(&v0, &slight_id)["state"], "ok");
+    assert_eq!(
+        find_account(&v0, &slight_id)["windows"][0]["readAt"],
+        Value::Null
+    );
+
+    // Move past the 20-minute reading without restarting: still unknown; 5-minute reading is ok.
+    clock.store(t0 + 25 * 60, Ordering::SeqCst);
+    let v1 = quota_at(&origin1).await;
+    assert_eq!(find_account(&v1, &over_id)["state"], "unknown");
+    assert_eq!(
+        find_account(&v1, &over_id)["windows"][0]["readAt"],
+        Value::Null
+    );
+    assert_eq!(find_account(&v1, &slight_id)["state"], "ok");
+    assert_eq!(
+        find_account(&v1, &slight_id)["windows"][0]["readAt"],
+        json!(slight as f64)
+    );
+
+    // Move past the 3-day reading without restarting: still unknown.
+    let later = far + 3600;
+    clock.store(later, Ordering::SeqCst);
+    let v2 = quota_at(&origin1).await;
+    assert_eq!(find_account(&v2, &far_id)["state"], "unknown");
+    assert_eq!(
+        find_account(&v2, &far_id)["windows"][0]["readAt"],
+        Value::Null
+    );
+
+    // Restart the core at the later time: the old future-dated reading must stay unknown.
+    core1.abort();
+    let (origin2, core2) = start_clocked_core(&db, &magpie, dir.clone(), Arc::clone(&clock)).await;
+    let v3 = quota_at(&origin2).await;
+    assert_eq!(find_account(&v3, &far_id)["state"], "unknown");
+    assert_eq!(
+        find_account(&v3, &far_id)["windows"][0]["readAt"],
+        Value::Null
+    );
+
+    // A new reading with a correct date makes the account ok again.
+    magpie.quotas(json!({"data": [
+        {"provider": "claude", "name": "Product", "kind": "subscription", "user": "far",
+            "pin": "claude/far", "readAt": rfc3339(later), "windows": [{"name": "7 days", "used": 45}]},
+    ]}));
+    let v4 = quota_at(&origin2).await;
+    assert_eq!(find_account(&v4, &far_id)["state"], "ok");
+    assert_eq!(
+        find_account(&v4, &far_id)["windows"][0]["readAt"],
+        json!(later as f64)
+    );
+
+    core2.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_future_dated_reading_seen_by_sampling_stays_unknown_after_restart() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let db = db_init("quota_future_sampling", &[]);
+    let o = owner(&db).await;
+    let t0 = DateTime::<Utc>::from(SystemTime::now()).timestamp();
+    let clock = Arc::new(AtomicI64::new(t0));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("lina-quota-sample-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let far = t0 + 3 * 24 * 3600;
+    let magpie = Magpie::start(vec![]);
+    magpie.quotas(json!({"data": [
+        {"provider": "claude", "name": "Product", "kind": "subscription", "user": "far",
+            "pin": "claude/far", "readAt": rfc3339(far), "windows": [{"name": "7 days", "used": 40}]},
+    ]}));
+    magpie.accounts(json!({"object": "list", "data": [
+        {"provider": "claude", "pin": "claude/far", "on": true},
+    ]}));
+    let far_id = account_id("claude", "login:far");
+
+    // Start core 1 and let only sampling_quota observe the future-dated reading (no GET /quota).
+    let (_origin1, core1) = start_clocked_core(&db, &magpie, dir.clone(), Arc::clone(&clock)).await;
+    sampled(&o, &far_id, 1).await;
+    core1.abort();
+
+    // Restart after the reading's timestamp arrives.
+    let later = far + 3600;
+    clock.store(later, Ordering::SeqCst);
+    let (origin2, core2) = start_clocked_core(&db, &magpie, dir.clone(), Arc::clone(&clock)).await;
+    let view = quota_at(&origin2).await;
+    assert_eq!(find_account(&view, &far_id)["state"], "unknown");
+    assert_eq!(
+        find_account(&view, &far_id)["windows"][0]["readAt"],
+        Value::Null
+    );
+
+    // A new reading with a correct date makes the account ok again.
+    magpie.quotas(json!({"data": [
+        {"provider": "claude", "name": "Product", "kind": "subscription", "user": "far",
+            "pin": "claude/far", "readAt": rfc3339(later), "windows": [{"name": "7 days", "used": 45}]},
+    ]}));
+    let view2 = quota_at(&origin2).await;
+    assert_eq!(find_account(&view2, &far_id)["state"], "ok");
+    assert_eq!(
+        find_account(&view2, &far_id)["windows"][0]["readAt"],
+        json!(later as f64)
+    );
+
+    core2.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
