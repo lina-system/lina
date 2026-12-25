@@ -265,8 +265,8 @@ If it is cut short, run it again; the install command refuses until it has finis
 **What you made LINA forget, told it not to keep, left out or revoked after the backup stays that way.** The script sets the store in place
 aside, puts the old one back and makes sure of this before the server can start. When the old release and the one in place
 both keep the [list of withdrawals](../core/storage.md#lina-core-storage-withdrawals), the old release applies it.
-An old release that does not know exclusions refuses a list that holds one, and the old store then stays closed. Releases
-up to `v0.1.0-alpha.2` cannot, so there the script compares the two stores and goes back only when nothing was forgotten or
+An old release that does not know exclusions refuses a list that holds one, and the old store then stays closed. Releasing
+the detail again does not open it. Releases up to `v0.1.0-alpha.2` cannot apply a list, so there the script compares the two stores and goes back only when nothing was forgotten or
 excluded and no room left out since, and the store in place still has every access that the old one gives. Tool servers of an agent,
 messengers, mail and calendars that the server reads, accept modes, spending allowances and spending limits count too: one
 that you took away, switched off or lowered since stops the way back, and so does a reader whose account or vault item you

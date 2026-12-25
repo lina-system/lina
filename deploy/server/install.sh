@@ -320,7 +320,7 @@ back_up() {
             engine_state "$engine_state" lock "$lock" unfinished "$unfinished" was_running "$was_running" unit "$unit_dir/lina-server.service"
         declare -f load_env
         cat <<'EOF'
-# What was written to the store after the backup is lost, but what was forgotten, left out or revoked since never comes
+# What was written to the store after the backup is lost, but what was forgotten, excluded, left out or revoked since never comes
 # back. If this cannot be made sure, the store in place stays and nothing has changed. With the argument "programs" this puts
 # back the programs alone, as install.sh does after an upgrade that was cut short while it replaced them.
 set -euo pipefail
@@ -429,7 +429,14 @@ close_unsaved() {
 }
 # Brings the list beside a backup up to the store in place. Before its migrations that store fits the older release only.
 bring_up_to_date() {
-    "$root/lina-core" storage withdrawals "$1" >/dev/null 2>&1 || "$folder/release/lina-core" storage withdrawals "$1"
+    local excluded
+    ! "$root/lina-core" storage withdrawals "$1" >/dev/null 2>&1 || return 0
+    "$folder/release/lina-core" storage withdrawals "$1" || return 1
+    # An older release can pass over what was excluded, so its list counts only if it has them or the store has none.
+    excluded=$(sql lina "SELECT to_regclass('memory.exclusions')") || return 1
+    [[ -n $excluded ]] || return 0
+    excluded=$(sql lina "SELECT count(*) FROM memory.exclusions") || return 1
+    [[ $excluded == 0 ]] || grep -q '^  "format": 2,$' "$1/withdrawals.json"
 }
 # The Brain repository is not put back, so it still has to drop what it had to before, and nothing that the backup lists.
 owed_by_brain() {
@@ -517,7 +524,7 @@ if [[ $phase != ready ]]; then
         now=compare
         if can_apply "$folder/release/lina-core" lina && { lists "$root/lina-core" || [[ ! -x $root/lina-core ]]; }; then
             now=list
-            bring_up_to_date "$folder" || refuse "the list of what was forgotten since the backup could not be brought up to date"
+            bring_up_to_date "$folder" || refuse "the list of what was forgotten or excluded since the backup could not be brought up to date"
         fi
         # The store in place goes, and with it all that the lists of the other backups lack.
         : >"$folder/.outdated"
@@ -537,7 +544,7 @@ if [[ $phase != ready ]]; then
         if ! "$folder/release/lina-core" storage reapply "$folder"; then
             # A release whose set-up never finished can have a store of before its migrations, which it cannot apply the list to.
             [[ $folder != "$worked" ]] ||
-                why="lina-server $installed could not apply the list of what was forgotten since the backup"
+                why="lina-server $installed could not apply the list of what was forgotten or excluded since the backup"
             phase=compare
         fi
     else
