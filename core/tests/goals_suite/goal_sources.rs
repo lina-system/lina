@@ -371,7 +371,7 @@ async fn moving_a_goal_keeps_a_revoked_source_private_and_the_original_report_re
     let saved = sc! { &d.s, "alpha", |tx| {
         let agent = AgentId::new("alpha");
         let report_id = goals::report_save(tx, &agent, conv, &report).await?;
-        point::report_message(tx, conv, &report_id, "Read the review.").await?;
+        point::report_message(tx, conv, Uuid::new_v4(), &report_id, "Read the review.").await?;
         Ok(report_id)
     }};
     let path = format!("/reports/{saved}?version=1");

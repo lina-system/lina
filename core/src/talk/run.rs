@@ -671,6 +671,7 @@ impl Label {
                 | "search"
                 | "open"
                 | "expand"
+                | "report_guide"
                 | "skills_list"
                 | "work_list"
         );
@@ -4785,6 +4786,7 @@ async fn completed(
                                 let message = point::report_message(
                                     tx,
                                     turn.conversation,
+                                    turn.id,
                                     &report_id,
                                     &report.line,
                                 )
@@ -4800,6 +4802,7 @@ async fn completed(
                                 let (message, pointer) = point::view_card(
                                     tx,
                                     turn.conversation,
+                                    turn.id,
                                     &card.view,
                                     &card.title,
                                     &card.line,

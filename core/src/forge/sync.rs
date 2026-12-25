@@ -10,7 +10,8 @@ use url::Url;
 
 use super::ci::Ci;
 use super::{
-    Branches, CommitError, ForgeError, GIT_LIMIT, Git, ScratchDir, cause, git, git_out, trim_lossy,
+    Branches, CommitError, ForgeError, GIT_LIMIT, Git, ScratchDir, cause, git, git_out, sign_in,
+    trim_lossy,
 };
 use crate::goals::forge_outside::{SyncRef, sync_ref_keep, sync_refs};
 use crate::store::{Store, StoreError};
@@ -363,7 +364,7 @@ impl OutsideSync {
         self.repos
             .iter()
             .filter_map(|repo| {
-                let address = self.url.replace("{repo}", repo);
+                let address = sign_in::bare(&self.url).replace("{repo}", repo);
                 let path = address
                     .strip_prefix("https://github.com/")
                     .or_else(|| address.strip_prefix("git@github.com:"))?;

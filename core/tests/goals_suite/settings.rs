@@ -35,14 +35,19 @@ fn schema(node: &Value) -> Value {
 fn conforms(op: &str, status: u16, body: &Value) {
     static C: OnceLock<Value> = OnceLock::new();
     let c = C.get_or_init(|| {
-        schema(
-            &serde_norway::from_str(include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../contracts/openapi/platform.yaml"
-            )))
-            .unwrap(),
-        )
+        contract(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../contracts/openapi/platform.yaml"
+        )))
     });
+    conforms_to(c, op, status, body);
+}
+
+pub(crate) fn contract(yaml: &str) -> Value {
+    schema(&serde_norway::from_str(yaml).unwrap())
+}
+
+pub(crate) fn conforms_to(c: &Value, op: &str, status: u16, body: &Value) {
     let (m, p) = op.split_once(' ').unwrap();
     let mut r = &c["paths"][p][m.to_lowercase()]["responses"][status.to_string()];
     if let Some(name) = r["$ref"].as_str() {
@@ -643,7 +648,7 @@ pub(crate) fn conforms_world(op: &str, status: u16, body: &Value) {
     }
 }
 
-fn conforms_goals(op: &str, status: u16, body: &Value) {
+pub(super) fn conforms_goals(op: &str, status: u16, body: &Value) {
     static C: OnceLock<Value> = OnceLock::new();
     let c = C.get_or_init(|| {
         schema(

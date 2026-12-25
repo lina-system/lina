@@ -197,6 +197,7 @@ export class HttpSource implements Source {
     } catch (error) { return { ok: false, status: error instanceof SyntaxError ? 200 : 0 }; }
   }
 
+  // Untagged: nothing keeps the last answer, so a 304 would leave the caller without a key.
   pushKey = () => this.get<PushKey>(PUSH_KEY_PATH, undefined, false);
   savePushSubscription = (body: PushSubscriptionRequest) => this.post<PushSubscriptionResult>(PUSH_SUBSCRIPTIONS_PATH, body);
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);

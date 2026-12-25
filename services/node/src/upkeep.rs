@@ -31,6 +31,9 @@ use crate::slot::SlotGpu;
 
 const UPDATE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const VERSION_LIMIT: Duration = Duration::from_secs(30);
+/// The longest `--version` output taken as a version. Provisional: far above any real one, far below the core's limit
+/// for a poll, which carries it.
+const VERSION_MAX: usize = 64 * 1024;
 const PROOF_LIMIT: Duration = Duration::from_secs(5 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(10);
 const TAIL_MAX: usize = 2000;
@@ -670,13 +673,9 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
 
 /// A pinned tool at any other version fails as a failed version check does, naming both (lina#1823).
 fn at_pin(tool: &Tool, ver: String) -> Result<String, Option<Failure>> {
-    match tool.pin {
-        Some(pin) if pin != ver => Err(Some(fail(
-            FailureKind::Version,
-            None,
-            format!("installed {ver}, pinned {pin}"),
-        ))),
-        _ => Ok(ver),
+    match tool.off_pin(Some(&ver)) {
+        Some(why) => Err(Some(fail(FailureKind::Version, None, why))),
+        None => Ok(ver),
     }
 }
 
@@ -686,8 +685,7 @@ fn private_home(job: &Job) -> Option<PathBuf> {
         .then(|| job.folder.join("home"))
 }
 
-async fn run_arg(mut cmd: Command, arg: &str, limit: Duration) -> Result<Output, Failure> {
-    cmd.arg(arg);
+async fn run_command(cmd: Command, limit: Duration) -> Result<Output, Failure> {
     match run_timed(cmd, limit, true).await {
         Ok(out) => Ok(out),
         Err(TimedErr::Io(e)) => Err(fail(FailureKind::NoStart, None, e.to_string())),
@@ -708,7 +706,9 @@ fn combined(out: &Output) -> String {
 }
 
 async fn update(name: &str, binary: &Path) {
-    match run_arg(Command::new(binary), UPDATE, UPDATE_LIMIT).await {
+    let mut cmd = Command::new(binary);
+    cmd.arg(UPDATE);
+    match run_command(cmd, UPDATE_LIMIT).await {
         Ok(out) if out.status.success() => {
             eprintln!("lina-node: {name} updated: {}", tail(combined(&out).trim()))
         }
@@ -727,25 +727,35 @@ pub(crate) async fn version(
     binary: &Path,
     home: Option<&Path>,
 ) -> Result<String, Option<Failure>> {
-    if tool.name == SHELL {
-        return shell_version(binary).await;
-    }
     if !binary.exists() {
         return Err(None);
     }
     let mut cmd = Command::new(binary);
+    if tool.name == SHELL {
+        cmd.args(["-c", "printf 'posix-sh\\n'"]);
+        return read_version(cmd).await;
+    }
     if let Some(home) = home {
-        // The program runs as this user, so no one else may put files into its home, whatever the node's umask.
-        fs::create_dir_all(home)
-            .and_then(|()| fs::set_permissions(home, fs::Permissions::from_mode(0o700)))
-            .map_err(|e| Some(fail(FailureKind::NoStart, None, e.to_string())))?;
+        private_dir(home).map_err(|e| Some(fail(FailureKind::NoStart, None, e.to_string())))?;
         if tool.kind == Kind::Agent {
             agent_env(&mut cmd, home);
         } else {
             isolate(&mut cmd, home);
         }
     }
-    let out = run_arg(cmd, VERSION, VERSION_LIMIT).await.map_err(Some)?;
+    cmd.arg(VERSION);
+    read_version(cmd).await
+}
+
+/// Makes the home of a program that runs as this user: no one else may put files into it, whatever the node's umask.
+pub(crate) fn private_dir(home: &Path) -> io::Result<()> {
+    fs::create_dir_all(home)?;
+    fs::set_permissions(home, fs::Permissions::from_mode(0o700))
+}
+
+/// The version line `cmd` prints.
+pub(crate) async fn read_version(cmd: Command) -> Result<String, Option<Failure>> {
+    let out = run_command(cmd, VERSION_LIMIT).await.map_err(Some)?;
     // 127 (Linux) or 126 (macOS bash exec) means a stale shim whose underlying binary is gone.
     if matches!(out.status.code(), Some(126 | 127)) {
         return Err(None);
@@ -758,32 +768,9 @@ pub(crate) async fn version(
             tail(msg.trim()),
         )));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-async fn shell_version(binary: &Path) -> Result<String, Option<Failure>> {
-    if !binary.exists() {
-        return Err(None);
-    }
-    let mut cmd = Command::new(binary);
-    cmd.args(["-c", "printf 'posix-sh\\n'"]);
-    let out = match run_timed(cmd, VERSION_LIMIT, true).await {
-        Ok(out) => out,
-        Err(TimedErr::Io(e)) => {
-            return Err(Some(fail(FailureKind::NoStart, None, e.to_string())));
-        }
-        Err(TimedErr::Timeout) => return Err(Some(fail(FailureKind::Timeout, None, ""))),
-    };
-    if matches!(out.status.code(), Some(126 | 127)) {
-        return Err(None);
-    }
-    if !out.status.success() {
-        let msg = combined(&out);
-        return Err(Some(fail(
-            FailureKind::Version,
-            out.status.code(),
-            tail(msg.trim()),
-        )));
+    if out.stdout.len() > VERSION_MAX {
+        let why = format!("printed {} bytes as its version", out.stdout.len());
+        return Err(Some(fail(FailureKind::Version, None, why)));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
@@ -1203,21 +1190,38 @@ mod tests {
         );
     }
 
+    // lina#2036: the core cannot take a poll that carries more, and the run would go back to the queue again and again.
+    #[tokio::test]
+    async fn an_output_too_long_for_a_version_is_no_version() {
+        let temp = TempDir::new("long_version");
+        for (bytes, taken) in [(VERSION_MAX, true), (VERSION_MAX + 1, false)] {
+            let body = format!("head -c {bytes} /dev/zero | tr '\\0' x\n");
+            let read = read_version(stand_in_cmd(temp.path(), "long", &body)).await;
+            match read {
+                Ok(line) => assert!(taken && line.len() == bytes, "{bytes}"),
+                Err(why) => assert!(
+                    !taken && why.is_some_and(|f| f.kind == FailureKind::Version),
+                    "{bytes}"
+                ),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn shell_version_and_proof_run_work_in_isolated_folder() {
         let temp = TempDir::new("shell_proof");
-        assert_eq!(
-            shell_version(Path::new("/bin/sh")).await,
-            Ok("posix-sh".to_owned())
-        );
-        assert_eq!(shell_version(&temp.path().join("missing-sh")).await, Err(None));
-        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
-            return;
-        }
         let tool = lina_core::goals::contract::node_tools::TOOLS
             .iter()
             .find(|t| t.name == SHELL)
             .expect("shell tool registered");
+        assert_eq!(
+            version(tool, Path::new("/bin/sh"), None).await,
+            Ok("posix-sh".to_owned())
+        );
+        assert_eq!(version(tool, &temp.path().join("missing-sh"), None).await, Err(None));
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
         let job = Job {
             tool,
             binary: PathBuf::from("/bin/sh"),

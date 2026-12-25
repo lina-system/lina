@@ -1,6 +1,7 @@
 // The app's service worker: only bundled font subsets are cached. The core's Web Push messages (lina#244,
-// contracts/openapi/platform.yaml PushMessage) show and close notifications. One notification per item: its tag is the
-// item's key, so a later message for the same item replaces it, and a `close` message takes it away.
+// contracts/openapi/platform.yaml PushMessage) show and close notifications. A push says nothing of its item (lina#2146):
+// the worker reads that from the core with the app's session. One notification per item: its tag is the push's id, so a
+// later message for the same item replaces it, and a `close` message takes it away.
 
 // Copies of PUSH_LINE and PUSH_RECOMMEND of each language's words; src/push-sw.test.tsx holds them equal.
 const WORDS = {
@@ -105,6 +106,41 @@ function notificationOf(message, language) {
   };
 }
 
+// The app keeps its session here for the worker (src/pwa.ts), which cannot read the page's localStorage.
+const SESSION_CACHE = "lina-session";
+// A network that never answers must not keep the browser waiting for the notification each push owes.
+const READ_LIMIT_MS = 10_000;
+
+// What the core answers at `path` over the app's session, or null when it cannot be read now: offline, signed out,
+// revoked, or, for a wake-up, no longer waiting.
+async function readCore(path) {
+  try {
+    const cache = await caches.open(SESSION_CACHE);
+    const kept = await cache.match(absolute("session"));
+    const token = kept ? await kept.text() : "";
+    const response = await fetch(new URL(`/api/lina/${path}`, self.registration.scope), {
+      headers: token ? { "X-Lina-Token": token } : {},
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: AbortSignal.timeout(READ_LIMIT_MS),
+    });
+    // The core refused the session this device holds, so the device was removed: it asks for no more pushes. The app may
+    // have kept a new session here since the read began, and that one was not refused.
+    if (response.status === 401 && token && (await (await cache.match(absolute("session")))?.text()) === token) {
+      await cache.delete(absolute("session"));
+      await (await self.registration.pushManager.getSubscription())?.unsubscribe();
+    }
+    return response.ok ? await response.json() : null;
+  } catch (error) {
+    console.warn("push: the core was not read", error.name);
+    return null;
+  }
+}
+
+// Reads run side by side, but notifications change in the order the pushes came, so a `close` never overtakes the
+// slower read of the `show` before it.
+let settled = Promise.resolve();
+
 async function onPush(data) {
   let message = null;
   try {
@@ -117,15 +153,29 @@ async function onPush(data) {
     console.error("push: not a PushMessage", message);
     return;
   }
+  const answer = message.wake ? readCore(`push/messages/${encodeURIComponent(message.tag)}`) : countAfter(message);
+  const turn = settled.then(() => apply(message, answer));
+  settled = turn.catch(() => {});
+  await turn;
+}
+
+// A close says nothing of the icon's number either, so the worker reads the core's count. A core from before lina#2146
+// sent the number in the push.
+function countAfter(message) {
+  return message.type === "close" && typeof message.badge !== "number" && "setAppBadge" in self.navigator ? readCore("outgoing/badge") : null;
+}
+
+async function apply(message, answer) {
   if (message.type === "show") {
-    const { title, options } = notificationOf(message, await keptLanguage());
-    await self.registration.showNotification(title, options);
+    const { title, options } = notificationOf((await answer) || message, await keptLanguage());
+    await self.registration.showNotification(title, { ...options, tag: message.tag });
   }
   // close: a tag with nothing open on this device (already dismissed, or never shown here) shows nothing.
   if (message.type === "close") for (const open of await self.registration.getNotifications({ tag: message.tag })) open.close();
-  // The icon's number while the app is closed (lina#177); zero takes it off. A core that sends no `badge` says nothing
-  // of the count, so the number stays until the app opens and reads it.
-  if (typeof message.badge === "number" && "setAppBadge" in self.navigator) await self.navigator.setAppBadge(message.badge).catch((error) => console.warn("push: the app badge was refused", error));
+  // The icon's number while the app is closed (lina#177); zero takes it off. When it is not known, the number stays
+  // until the app opens and reads it.
+  const said = await answer, badge = message.badge ?? said?.badge ?? said?.count;
+  if (typeof badge === "number" && "setAppBadge" in self.navigator) await self.navigator.setAppBadge(badge).catch((error) => console.warn("push: the app badge was refused", error));
 }
 
 // The app's open window goes to the address (focused, so the screen comes forward); with no window open, a new one

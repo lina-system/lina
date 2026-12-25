@@ -8,7 +8,7 @@ use crate::scheduler::{self, RoutineChange, RoutineId};
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk;
 
-pub(super) const MINUTES: u16 = 15;
+pub(crate) const MINUTES: u16 = 15;
 pub(super) const MAX_ROUTINES: i64 = 20;
 
 #[derive(Debug, thiserror::Error)]

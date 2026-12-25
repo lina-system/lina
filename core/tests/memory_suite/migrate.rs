@@ -2579,6 +2579,22 @@ async fn the_handoff_work_obligations_migration_preserves_rows_and_tracks_uncert
     assert_ne!(rev_after, rev_before);
 }
 
+/// lina#2146: a device already shows each stored push under its tag, so the tag stays the id that replaces or closes it.
+#[tokio::test]
+async fn the_push_wake_ids_migration_keeps_every_shown_push_under_its_tag_and_gives_new_ones_a_random_id()
+ {
+    let rows = "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth)
+            VALUES (repeat('a', 32), 'https://push.example/phone', decode(repeat('04', 65), 'hex'), decode(repeat('07', 16), 'hex'));
+        INSERT INTO public.pushes (subscription_id, tag, message) VALUES (repeat('a', 32), 'todo:1', '{\"title\": \"Venue\"}');";
+    let (_store, c) = migrated_from_below(&number_of("_push_wake_ids.sql"), rows, false).await;
+    batch! { c, "INSERT INTO public.pushes (subscription_id, tag) VALUES (repeat('a', 32), 'todo:2')" };
+    let kept: String =
+        q1! { c, "SELECT wake_id || ' ' || message FROM public.pushes WHERE tag = 'todo:1'" };
+    eq! { kept, "todo:1 {\"title\": \"Venue\"}" };
+    let new: String = q1! { c, "SELECT wake_id FROM public.pushes WHERE tag = 'todo:2'" };
+    ok! { Uuid::parse_str(&new).is_ok(), "{new}" };
+}
+
 #[tokio::test]
 async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rules() {
     let (store, c) = store_below(&number_of("_routine_promises.sql")).await;
@@ -2692,7 +2708,8 @@ async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only
         INSERT INTO goals.artifacts (run_id, name, sha256, bytes)
             VALUES ('{collected}', 'notes.md', decode(repeat('01', 32), 'hex'), 5);
     ") };
-    let saved = "SELECT to_jsonb(t) FROM goals.tasks t ORDER BY n";
+    // `prepares` comes with a later migration.
+    let saved = "SELECT to_jsonb(t) - 'prepares' FROM goals.tasks t ORDER BY n";
     let before: Vec<Value> = rows! { c, saved };
 
     store.migrate("lina");
@@ -3107,9 +3124,10 @@ async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
     let refs = c.query_one(points, &[]).await.unwrap();
     let refs: (i64, i64) = (refs.get(0), refs.get(1));
     // Without NOT NULL, which only PostgreSQL 18 keeps in pg_constraint: the migration adds a column that has it.
+    // Without constraint triggers: they move no row, and a later migration adds some to the messages.
     let rules = async |table: &str| -> Vec<String> {
         rows! { c, "SELECT contype::text || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-        WHERE conrelid = $1::text::regclass AND contype <> 'n' ORDER BY 1", table }
+        WHERE conrelid = $1::text::regclass AND contype NOT IN ('n', 't') ORDER BY 1", table }
     };
     let mut ruled = Vec::new();
     for (old, _) in CHANNEL_TABLES {
