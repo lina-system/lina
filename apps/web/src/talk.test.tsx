@@ -180,7 +180,7 @@ test.each([["a first visit", false], ["a kept copy", true]] as const)("after a r
     const result = await read(name, id);
     if (result.kind === "data") routes[id === undefined ? name : `${name}:${id}`] = { data: result.data, receivedAt: result.at };
   }
-  const stored: StoredCopy | undefined = copy ? { load: () => ({ cursor: "s.1", owner: null, routes }), save: () => {}, clear: () => {} } : undefined;
+  const stored: StoredCopy | undefined = copy ? { load: () => ({ cursor: "s.1", owner: null, routes }), save() {}, loadTalks: () => ({}), saveTalks() {}, mark: () => null, clear() {} } : undefined;
   let refused = true;
   vi.spyOn(source, "read").mockImplementation(async (name, id) => {
     if (refused) return { kind: "failed", offline: false, at: 0, denied: true };
