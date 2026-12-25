@@ -447,13 +447,16 @@ async fn run_tx(
     tx.execute(events::LOCK, &[]).await?;
     tx.execute(impact::LOCK_GRAPH, &[]).await?;
 
-    // Record each explicit child before deleting a parent can cascade through it.
+    // Record each explicit child before deleting a parent can cascade through it. Outside messages go before talk
+    // messages: a forgotten talk message takes the events lock, which intake takes only after the message's row. A line
+    // that a stored result quotes takes it too and still comes first, since a message can take its lines along.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
     plan.sort_by_key(|(_, target)| match target {
         TargetRef::Line(_) => 0,
         TargetRef::Span(_) => 1,
         TargetRef::Source(_) | TargetRef::Rule(_) | TargetRef::Style(_) => 2,
-        TargetRef::Message(_) | TargetRef::Page(_) | TargetRef::Channel(_) => 3,
+        TargetRef::Channel(_) => 3,
+        TargetRef::Message(_) | TargetRef::Page(_) => 4,
     });
     let mut removed = vec![false; refs.len()];
     for (index, target) in plan {
