@@ -212,7 +212,7 @@ button:disabled { cursor: default; }
 .row:is(.has-action, .has-control) > a[aria-current="page"] { background: none; }
 @media (forced-colors: active) { .row:not(.has-action, .has-control) > a[aria-current="page"]:not(:focus-visible), .row:is(.has-action, .has-control):has(> a[aria-current="page"]) { outline: 2px solid Highlight; outline-offset: -2px; } }
 .text-button.is-plain:not(:disabled) { color: var(--accent); font-weight: var(--w-regular); }
-.toast-slot { position: fixed; left: 0; right: 0; bottom: calc(24px + var(--safe-bottom)); z-index: 20; display: flex; justify-content: center; pointer-events: none; }
+.toast-slot { position: fixed; left: 0; right: 0; bottom: calc(24px + var(--safe-bottom)); z-index: 20; display: flex; justify-content: center; padding: 0 8px; pointer-events: none; }
 .stack ~ .toast-slot { bottom: calc(var(--phone-end) + 12px); }
 :has(.talk-controls) > .toast-slot:has(.update-offer) { bottom: calc(var(--chat-controls-height, 0px) + 44px + var(--safe-bottom)); }
 /* On a phone the offer and the lists it lies over read its lower edge from one place. */

@@ -70,6 +70,15 @@ test.describe("in English", () => {
     await expect(page.getByTestId("profile-close")).toHaveAccessibleName("Close Profile");
   });
 
+  test("the notice about a device that may not write keeps clear of a phone's edges", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() => sessionStorage.setItem("lina-app:entered", "1"));
+    await gotoSynthetic(page, "#/", "&settings=readonly");
+    const box = (await page.getByTestId("device-limits").boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(8);
+    expect(box.x + box.width).toBeLessThanOrEqual(382);
+  });
+
   test("a goal's tabs and an agent's name fit the narrowest wide window", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await gotoSynthetic(page, "#/goals/G5");
