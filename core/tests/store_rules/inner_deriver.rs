@@ -2915,6 +2915,121 @@ async fn an_answer_that_repeats_words_forgotten_meanwhile_is_dropped() {
     }
 }
 
+/// A detail excluded after the person told it still stands in the older message that a request carries. An answer that names
+/// it is dropped whole, whichever of its texts does. One that names nothing of it is stored.
+#[tokio::test]
+async fn an_answer_that_names_a_detail_excluded_since_the_message_is_dropped() {
+    const NAME: &str = "Dana Reed";
+    let (db, owner) = open_world("inner_deriver_excluded").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let t0 = ts("2026-12-22T09:00:00Z");
+    let config = AppraisalConfig::default();
+    let named_in = ["felt", "plain_unsaid", "held", "about", "expected"];
+    let cases = || named_in.into_iter().chain(["nothing"]);
+    for name in cases() {
+        seed_agent(&owner, name, "Calm helper.").await;
+        let agent = AgentId::new(name);
+        let conversation = seed_conv(&owner, name, "owner", "app").await;
+        let say = async |uid: &str, said: &str, at| {
+            let uid = format!("{name}-{uid}");
+            seed_turn_and_msg(
+                &owner,
+                name,
+                "owner",
+                conversation,
+                &uid,
+                "complete",
+                "owner",
+                said,
+                json!({}),
+                at,
+            )
+            .await
+            .0
+        };
+        let told = say("told", "My therapist is Dana Reed", t0 - TimeDelta::days(2)).await;
+        say("now", "Thanks for the reminder.", t0).await;
+        // The older message is no event any more, only context of the later one.
+        store
+            .scoped(&agent, async |tx| {
+                deriver_store::advance_cursor(tx, OWNER_PERSON_ID, "app", told).await
+            })
+            .await
+            .unwrap();
+    }
+    exec(
+        &owner,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'therapist')",
+    )
+    .await;
+    let before = q1::<String>(&owner, support::HOLDERS, &[&NAME]).await;
+    assert!(before.contains(&"talk.messages.content".to_owned()));
+
+    for name in cases() {
+        let agent = AgentId::new(name);
+        let mut answer = json!({
+            "kind": "thanks", "about": "the reminder", "expected": "a short nod", "felt": "warm",
+            "plain_unsaid": "I like to help.", "held": "a quiet joy"
+        });
+        let is_named = named_in.contains(&name);
+        if is_named {
+            answer[name] = json!(format!("glad about {NAME}"));
+        }
+        let magpie = Magpie::start(vec![Reply::Stream(
+            vec![answer.to_string()],
+            Some(usage(0.0002)),
+        )]);
+        let client = mock_world_client(&magpie, store.clone());
+        let scan = async || {
+            inner_deriver::enqueue_new_owner_messages(
+                &store,
+                &agent,
+                OWNER_PERSON_ID,
+                "app",
+                t0,
+                config,
+            )
+            .await
+            .unwrap()
+            .enqueued
+        };
+        let run = async || {
+            inner_deriver::run_once(&store, Some(&client), &agent, OWNER_PERSON_ID, t0, config)
+                .await
+                .unwrap()
+        };
+        assert_eq!(scan().await, 1, "{name}");
+        let outcome = run().await;
+        let asked = magpie.requests()[0].body.to_string();
+        assert!(asked.contains(NAME), "{name}: {asked}");
+        let is_dropped = matches!(outcome, StepOutcome::Withdrawn { .. });
+        assert_eq!(is_dropped, is_named, "{name}: {outcome:?}");
+        // Dropped or stored, the message is not asked about again.
+        assert_eq!(scan().await, 0, "{name}");
+        assert_eq!(run().await, StepOutcome::Idle, "{name}");
+    }
+    let after = q1::<String>(&owner, support::HOLDERS, &[&NAME]).await;
+    assert_eq!(after, before);
+    let notes = q2::<String, String>(
+        &owner,
+        "SELECT agent_id, felt || '|' || plain_unsaid || '|' || held FROM memory.inner_notes",
+        &[],
+    )
+    .await;
+    let kept = "warm|I like to help.|a quiet joy";
+    assert_eq!(notes, [("nothing".to_owned(), kept.to_owned())]);
+    let moods = q2::<String, Option<String>>(
+        &owner,
+        "SELECT agent_id, mood_about || '|' || mood_expected FROM world.bonds",
+        &[],
+    )
+    .await;
+    let kept = Some("the reminder|a short nod".to_owned());
+    assert_eq!(moods, [("nothing".to_owned(), kept)]);
+    let events = "SELECT count(*) FROM world.bond_events";
+    assert_eq!(count_of(&owner, events, &[]).await, 1);
+}
+
 /// The reason of a refusal goes to the server's log and to the job, where forgetting a message does not reach.
 #[tokio::test]
 async fn a_refused_answer_leaves_none_of_its_words_in_the_reason() {
