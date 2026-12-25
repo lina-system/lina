@@ -90,27 +90,17 @@ namespace Snowflake {
 		return value.length === 16 && PATTERN.test(value);
 	}
 
+	function bound(timelike: Date | number | Snowflake, seq: number): Snowflake {
+		if (typeof timelike === "string") return timelike;
+		return formatParts((typeof timelike === "number" ? timelike : timelike.getTime()) - EPOCH, seq);
+	}
+
 	// Returns the upper/lower boundaries for the given timestamp.
-	//
 	export function lowerbound(timelike: Date | number | Snowflake): Snowflake {
-		switch (typeof timelike) {
-			case "object": // Date
-				return formatParts(timelike.getTime() - EPOCH, 0);
-			case "number":
-				return formatParts(timelike - EPOCH, 0);
-			case "string": // Snowflake hex string
-				return timelike;
-		}
+		return bound(timelike, 0);
 	}
 	export function upperbound(timelike: Date | number | Snowflake): Snowflake {
-		switch (typeof timelike) {
-			case "object": // Date
-				return formatParts(timelike.getTime() - EPOCH, MAX_SEQ);
-			case "number":
-				return formatParts(timelike - EPOCH, MAX_SEQ);
-			case "string": // Snowflake hex string
-				return timelike;
-		}
+		return bound(timelike, MAX_SEQ);
 	}
 
 	// Returns the individual bits given the snowflake.

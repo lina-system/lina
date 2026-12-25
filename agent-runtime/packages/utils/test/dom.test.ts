@@ -12,6 +12,16 @@ function text(element: { textContent: string | null } | null): string | null {
 }
 
 describe("DOM scraper compatibility", () => {
+	test("keeps template contents out of document queries but in the serialized page", () => {
+		const html = '<div><template><a id="in" href="/x">in</a></template><a id="out">out</a></div>';
+		const { document } = parseHTML(html);
+		expect(document.querySelectorAll("a").map(link => link.id)).toEqual(["out"]);
+		expect(document.getElementById("in")).toBeNull();
+		expect(document.querySelector("template")?.innerHTML).toBe('<a id="in" href="/x">in</a>');
+		expect(document.documentElement?.outerHTML).toBe(html);
+		expect(document.documentElement?.textContent).toBe("inout");
+	});
+
 	test("matches linkedom golden extraction across real scraper pipelines", async () => {
 		const golden = await Bun.file(new URL("golden.json", fixtureDirectory)).json();
 		const searchDoc = parseHTML(await fixture("search-results.html")).document;

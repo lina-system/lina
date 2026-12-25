@@ -25,11 +25,7 @@ import type { ArchiveFormat, ArchiveIndexEntry, FormatReader, FormatReadOptions,
 import { readUnixAr, sniffUnixAr } from "./unix-ar";
 import { readZip, sniffZip } from "./zip";
 
-/**
- * Extensions recognized per format, lowercase, without the leading dot.
- * ZIP aliases cover the ZIP-container package families (JVM, Android, Python
- * wheels, browser/IDE extensions, NuGet, comics); `cbr` is RAR-under-alias.
- */
+/** Extensions recognized per format, lowercase, without the leading dot. */
 const FORMAT_EXTENSIONS: Record<ArchiveFormat, readonly string[]> = {
 	zip: ["zip", "jar", "war", "ear", "apk", "whl", "ipa", "xpi", "vsix", "nupkg", "cbz"],
 	tar: ["tar"],
@@ -57,41 +53,30 @@ const FORMAT_EXTENSIONS: Record<ArchiveFormat, readonly string[]> = {
 	lzma: ["lzma"],
 };
 
-/** Every recognized extension paired with its format, longest first. */
 const EXTENSION_TABLE: readonly (readonly [string, ArchiveFormat])[] = Object.entries(FORMAT_EXTENSIONS)
 	.flatMap(([format, extensions]) => extensions.map(ext => [ext, format as ArchiveFormat] as const))
 	.sort((left, right) => right[0].length - left[0].length);
 
-/**
- * Regex alternation of every recognized archive extension, longest first so
- * `.tar.gz` wins over `.gz`. Shared with `parseArchivePathCandidates` as its
- * split pattern so extension recognition and path splitting never drift.
- */
+/** Longest-first regex alternation shared with `parseArchivePathCandidates` so extension recognition never drifts. */
 export const ARCHIVE_EXTENSION_ALTERNATION = EXTENSION_TABLE.map(([ext]) => ext.replace(/\./g, "\\.")).join("|");
 
-/** Infer an archive format from a filesystem path's extension. */
 export function archiveFormatFromPath(filePath: string): ArchiveFormat | undefined {
 	const normalized = filePath.toLowerCase();
-	for (const [ext, format] of EXTENSION_TABLE) {
-		if (normalized.endsWith(`.${ext}`)) return format;
-	}
+	for (const [ext, format] of EXTENSION_TABLE) if (normalized.endsWith(`.${ext}`)) return format;
 	return undefined;
 }
 
-/** Strip the recognized archive extension for single-member pseudo-archives. */
 function stemMemberName(archivePath: string | undefined): string {
 	if (!archivePath) return "data";
 	const base = path.basename(archivePath.replace(/\\/g, "/"));
 	const lower = base.toLowerCase();
 	for (const [ext] of EXTENSION_TABLE) {
-		if (lower.length > ext.length + 1 && lower.endsWith(`.${ext}`)) {
+		if (lower.length > ext.length + 1 && lower.endsWith(`.${ext}`))
 			return base.slice(0, base.length - ext.length - 1);
-		}
 	}
 	return base || "data";
 }
 
-/** In-memory bytes as a `MemberSource` (single-member pseudo-archives). */
 class BufferMember implements MemberSource {
 	#bytes: Uint8Array;
 	constructor(bytes: Uint8Array) {
@@ -102,27 +87,19 @@ class BufferMember implements MemberSource {
 	}
 }
 
-/** Index decompressed bytes as tar when they are one, else as a single stem-named member. */
 async function readDecompressed(inner: Uint8Array, options: FormatReadOptions): Promise<ArchiveIndexEntry[]> {
 	assertInMemorySize(inner.byteLength, options.limits);
-	if (sniffTar(inner)) {
-		return readTarEntriesFromBuffer(inner, options);
-	}
-	const entry: ArchiveIndexEntry = {
-		path: stemMemberName(options.archivePath),
-		isDirectory: false,
-		size: inner.byteLength,
-		storage: { type: "member", source: new BufferMember(inner) },
-	};
-	return [entry];
+	if (sniffTar(inner)) return readTarEntriesFromBuffer(inner, options);
+	return [
+		{
+			path: stemMemberName(options.archivePath),
+			isDirectory: false,
+			size: inner.byteLength,
+			storage: { type: "member", source: new BufferMember(inner) },
+		},
+	];
 }
 
-/**
- * Reader for one compressed stream: decompress bounded, then index the inner
- * bytes as tar when they are one, else surface a single stem-named member.
- * Serves both `tar.<codec>` and bare `.<codec>` formats, so `foo.tgz` holding
- * a tar lists as a tree while `notes.txt.gz` lists as `notes.txt`.
- */
 function compressedReader(decompress: (bytes: Uint8Array, maxOutput: number) => Promise<Uint8Array>): FormatReader {
 	return async (source, options) => {
 		assertInMemorySize(source.size, options.limits);
@@ -130,13 +107,6 @@ function compressedReader(decompress: (bytes: Uint8Array, maxOutput: number) => 
 	};
 }
 
-/**
- * {@link compressedReader} for codecs that decompress as a stream. Output that
- * fits `maxInMemorySize` is indexed the same way; a tar that inflates past it
- * is indexed by a streaming header walk instead, its members decompressed
- * again when read, so memory stays bounded by the limits either way. Each pass
- * stops at `maxStreamSize`.
- */
 function streamedReader(
 	decompress: (source: ByteSource, maxOutput: number) => AsyncIterable<Uint8Array>,
 ): FormatReader {
@@ -149,11 +119,10 @@ function streamedReader(
 			size += chunk.byteLength;
 			if (size > maxInMemorySize) break;
 		}
-		// Copy out what is needed, then drop the chunks so they are not held alongside it.
+		// Copy out what is needed, then drop chunks so they are not retained alongside it.
 		const kept = Buffer.concat(chunks, size <= maxInMemorySize ? size : Math.min(size, 512));
 		chunks.length = 0;
 		if (size <= maxInMemorySize) return readDecompressed(kept, options);
-		// Past the limit only a tar has headers to walk; its first 512-byte block tells.
 		if (!sniffTar(kept)) {
 			throw new ArchiveError(
 				`Archive is too large to read in memory (decompressed > ${formatBytes(maxInMemorySize)} limit)`,
@@ -163,14 +132,20 @@ function streamedReader(
 	};
 }
 
+const gzipStream = streamedReader(gzipDecompressStream);
+const bzip2 = compressedReader(bzip2Decompress);
+const xz = compressedReader(xzDecompress);
+const zstdStream = streamedReader(zstdDecompressStream);
+const lzw = compressedReader(lzwDecompress);
+
 const READERS: Record<ArchiveFormat, FormatReader> = {
 	zip: readZip,
 	tar: readTar,
-	"tar.gz": streamedReader(gzipDecompressStream),
-	"tar.bz2": compressedReader(bzip2Decompress),
-	"tar.xz": compressedReader(xzDecompress),
-	"tar.zst": streamedReader(zstdDecompressStream),
-	"tar.Z": compressedReader(lzwDecompress),
+	"tar.gz": gzipStream,
+	"tar.bz2": bzip2,
+	"tar.xz": xz,
+	"tar.zst": zstdStream,
+	"tar.Z": lzw,
 	asar: readAsar,
 	rar: readRar,
 	"7z": readSevenZip,
@@ -182,26 +157,19 @@ const READERS: Record<ArchiveFormat, FormatReader> = {
 	deb: readDeb,
 	lzh: readLzh,
 	arj: readArj,
-	gz: streamedReader(gzipDecompressStream),
-	bz2: compressedReader(bzip2Decompress),
-	xz: compressedReader(xzDecompress),
-	zst: streamedReader(zstdDecompressStream),
-	Z: compressedReader(lzwDecompress),
+	gz: gzipStream,
+	bz2: bzip2,
+	xz,
+	zst: zstdStream,
+	Z: lzw,
 	lzma: compressedReader(lzmaAloneDecompress),
 };
 
-/** The format reader responsible for `format`. */
 export function formatReaderFor(format: ArchiveFormat): FormatReader {
 	return READERS[format];
 }
 
-/**
- * Content-sniff order. Magic-at-zero formats first, then structural probes,
- * then compression wrappers (reported as their `tar.*` variant — the reader
- * falls back to a single member when the inner stream is not tar), then
- * offset magics (tar at 257, ISO at 32769), and last the bounded ZIP-EOCD
- * tail scan for zips with prepended data.
- */
+// Magic-at-zero formats first, then structural probes, compression wrappers, offset magics (tar/ISO), then ZIP EOCD tail scan.
 const SNIFFERS: readonly (readonly [ArchiveFormat, (bytes: Uint8Array) => boolean])[] = [
 	["zip", sniffZip],
 	["rar", sniffRar],
@@ -223,25 +191,12 @@ const SNIFFERS: readonly (readonly [ArchiveFormat, (bytes: Uint8Array) => boolea
 	["tar", sniffTar],
 ];
 
-const ZIP_EOCD_SIGNATURE = 0x06054b50;
-const ZIP_EOCD_MIN_LENGTH = 22;
-const ZIP_EOCD_MAX_COMMENT_LENGTH = 0xffff;
-
-/**
- * Sniff an archive format from its bytes. Pass the full buffer when
- * available: most probes read the head, but tar needs offset 257, ISO offset
- * 32769, and the trailing ZIP central-directory scan needs the tail.
- */
 export function sniffArchiveFormat(bytes: Uint8Array): ArchiveFormat | undefined {
-	for (const [format, sniff] of SNIFFERS) {
-		if (sniff(bytes)) return format;
-	}
-	// ZIP with prepended data (self-extractors, some installers): bounded
-	// backward scan for the end-of-central-directory record.
-	const scanStart = bytes.byteLength - ZIP_EOCD_MIN_LENGTH;
-	const scanLimit = Math.max(0, bytes.byteLength - ZIP_EOCD_MIN_LENGTH - ZIP_EOCD_MAX_COMMENT_LENGTH);
-	for (let offset = scanStart; offset >= scanLimit; offset--) {
-		if (readUInt32LE(bytes, offset) === ZIP_EOCD_SIGNATURE) return "zip";
+	for (const [format, sniff] of SNIFFERS) if (sniff(bytes)) return format;
+	// ZIP with prepended SFX data: bounded backward scan for end-of-central-directory signature.
+	const limit = Math.max(0, bytes.byteLength - 22 - 0xffff);
+	for (let offset = bytes.byteLength - 22; offset >= limit; offset--) {
+		if (readUInt32LE(bytes, offset) === 0x06054b50) return "zip";
 	}
 	return undefined;
 }

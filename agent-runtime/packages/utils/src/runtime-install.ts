@@ -39,7 +39,7 @@ const RUNTIME_EXTENSIONS: readonly string[] = [".js", ".cjs", ".mjs", ".json", "
  * condition in declaration order. Returns `null` when nothing applies (e.g.
  * an `import`-only entry).
  */
-export function selectConditionalTarget(target: unknown): string | null {
+function selectConditionalTarget(target: unknown): string | null {
 	if (typeof target === "string") return target;
 	if (Array.isArray(target)) {
 		for (const entry of target) {
@@ -87,16 +87,18 @@ function resolveExportsEntry(
 		subpathMap = key === "." || key.startsWith("./");
 		break;
 	}
+	let selected: unknown;
 	if (subpathMap) {
 		const key = subpath ? `./${subpath}` : ".";
 		if (!(key in exports)) return null;
-		const target = selectConditionalTarget(exports[key]);
-		return target ? resolveFileTarget(pkgDir, target) : null;
+		selected = exports[key];
+	} else {
+		// A bare condition map only describes the package root, so a subpath
+		// request falls through to plain path joining at the call site.
+		if (subpath) return null;
+		selected = exports;
 	}
-	// A bare condition map only describes the package root, so a subpath
-	// request falls through to plain path joining at the call site.
-	if (subpath) return null;
-	const target = selectConditionalTarget(exports);
+	const target = selectConditionalTarget(selected);
 	return target ? resolveFileTarget(pkgDir, target) : null;
 }
 
@@ -214,7 +216,7 @@ function parentFilename(parent: unknown): string | null {
 	return typeof filename === "string" ? filename : null;
 }
 
-export interface RuntimeResolverOptions {
+interface RuntimeResolverOptions {
 	/** Absolute path to the runtime cache's `node_modules`. */
 	runtimeNodeModules: string;
 	/** Bare specifier → absolute file path overrides (e.g. `sharp` → no-op stub). */
@@ -411,7 +413,7 @@ export async function writeRuntimeManifest(runtimeDir: string, install: RuntimeI
 }
 
 /** Exit code of a {@link runAsBun} child, with combined diagnostic output on failure. */
-export interface BunRunResult {
+interface BunRunResult {
 	readonly exitCode: number;
 	readonly output: string;
 }

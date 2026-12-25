@@ -1,8 +1,8 @@
 import * as path from "node:path";
+import { isRecord } from "../type-guards";
 import { readUInt32LE, writeUInt32LE } from "./bytes";
 import { ArchiveError } from "./error";
 import { assertArchiveMemberSizeField, assertEntryCount, assertIndexSize } from "./limits";
-import { isRecord } from "../type-guards";
 import {
 	assertArchivePathBytes,
 	assertArchivePathString,
@@ -15,120 +15,15 @@ import type { ArchiveIndexEntry, FormatReader, FormatReadOptions, MemberSource }
 
 const ASAR_HEADER_DECODER = new TextDecoder("utf-8", { fatal: true });
 const ASAR_HEADER_ENCODER = new TextEncoder();
-const ASAR_PICKLE_PREFIX_SIZE = 8;
-const ASAR_INNER_PREFIX_SIZE = 8;
-const ASAR_JSON_OFFSET = ASAR_PICKLE_PREFIX_SIZE + ASAR_INNER_PREFIX_SIZE;
-const ASAR_FILE_MODE = 0o100000;
+const ASAR_PICKLE_PREFIX = 8;
+const ASAR_JSON_OFFSET = 16;
 const SHA256_HEX = /^[0-9a-f]{64}$/i;
 
-interface AsarIntegrity {
-	algorithm: "SHA256";
-	hash: string;
-}
-
-interface AsarWorkItem {
-	parentPath: string;
-	parentPathBytes: number;
-	name: string;
-	node: unknown;
-}
-
-interface AsarFileNode {
-	size: number;
-	offset: string;
-}
-
-interface AsarDirectoryNode {
-	files: Record<string, AsarNode>;
-}
-
-type AsarNode = AsarFileNode | AsarDirectoryNode;
-
-function invalidAsar(message: string): ArchiveError {
-	return new ArchiveError(`Invalid ASAR archive: ${message}`);
-}
-
-function describeError(error: unknown): string {
-	return error instanceof Error && error.message ? error.message : String(error);
-}
-
-function alignAsarPayload(size: number): number {
-	return size + ((4 - (size % 4)) % 4);
-}
-
-function parseIntegrity(value: unknown, entryPath: string, size: number): AsarIntegrity | undefined {
-	if (value === undefined) return undefined;
-	const label = formatArchivePathForError(entryPath);
-	if (!isRecord(value)) {
-		throw invalidAsar(`file '${label}' has an invalid integrity record`);
-	}
-	if (value.algorithm !== "SHA256") {
-		throw invalidAsar(`file '${label}' uses unsupported integrity algorithm '${String(value.algorithm)}'`);
-	}
-	if (typeof value.hash !== "string" || !SHA256_HEX.test(value.hash)) {
-		throw invalidAsar(`file '${label}' has an invalid integrity hash`);
-	}
-	if (typeof value.blockSize !== "number" || !Number.isSafeInteger(value.blockSize) || value.blockSize <= 0) {
-		throw invalidAsar(`file '${label}' has an invalid integrity block size`);
-	}
-	if (!Array.isArray(value.blocks)) {
-		throw invalidAsar(`file '${label}' has invalid integrity blocks`);
-	}
-	const expectedBlocks = Math.max(1, Math.ceil(size / value.blockSize));
-	if (value.blocks.length !== expectedBlocks) {
-		throw invalidAsar(`file '${label}' has an inconsistent integrity block count`);
-	}
-	for (const block of value.blocks) {
-		if (typeof block !== "string" || !SHA256_HEX.test(block)) {
-			throw invalidAsar(`file '${label}' has an invalid integrity block hash`);
-		}
-	}
-	return { algorithm: "SHA256", hash: value.hash.toLowerCase() };
-}
-
-function verifyIntegrity(bytes: Uint8Array, integrity: AsarIntegrity | undefined, memberPath: string): void {
-	if (!integrity) return;
-	const actual = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-	if (actual !== integrity.hash) {
-		throw new ArchiveError(
-			`ASAR member '${formatArchivePathForError(memberPath)}' failed SHA256 integrity verification`,
-		);
-	}
-}
-
-class PackedAsarMemberSource implements MemberSource {
-	readonly #source: ByteSource;
-	readonly #offset: number;
-	readonly #size: number;
-	readonly #integrity?: AsarIntegrity;
-
-	constructor(source: ByteSource, offset: number, size: number, integrity: AsarIntegrity | undefined) {
-		this.#source = source;
-		this.#offset = offset;
-		this.#size = size;
-		this.#integrity = integrity;
-	}
-
-	async read(size: number, memberPath: string): Promise<Uint8Array> {
-		if (size !== this.#size) {
-			throw new ArchiveError(`ASAR member '${formatArchivePathForError(memberPath)}' has an inconsistent size`);
-		}
-		let bytes: Uint8Array;
-		try {
-			bytes = await this.#source.read(this.#offset, this.#offset + this.#size);
-		} catch (error) {
-			if (error instanceof ArchiveError) throw error;
-			throw new ArchiveError(
-				`Failed to read ASAR member '${formatArchivePathForError(memberPath)}': ${describeError(error)}`,
-			);
-		}
-		if (bytes.byteLength !== this.#size) {
-			throw new ArchiveError(`ASAR member '${formatArchivePathForError(memberPath)}' is truncated`);
-		}
-		verifyIntegrity(bytes, this.#integrity, memberPath);
-		return bytes;
-	}
-}
+const invalidAsar = (message: string): ArchiveError => new ArchiveError(`Invalid ASAR archive: ${message}`);
+const describeError = (error: unknown): string =>
+	error instanceof Error && error.message ? error.message : String(error);
+const alignAsarPayload = (size: number): number => size + ((4 - (size % 4)) % 4);
+const isAbsoluteArchiveLink = (portable: string): boolean => portable.startsWith("/") || /^[A-Za-z]:\//.test(portable);
 
 let unpackedMembersEnabled = true;
 
@@ -140,163 +35,185 @@ export function setUnpackedAsarMembersEnabled(enabled: boolean): void {
 	unpackedMembersEnabled = enabled;
 }
 
-class UnpackedAsarMemberSource implements MemberSource {
-	readonly #filePath?: string;
-	readonly #size: number;
-	readonly #integrity?: AsarIntegrity;
+function parseIntegrity(value: unknown, entryPath: string, size: number): string | undefined {
+	if (value === undefined) return undefined;
+	const label = formatArchivePathForError(entryPath);
+	if (!isRecord(value)) throw invalidAsar(`file '${label}' has an invalid integrity record`);
+	if (value.algorithm !== "SHA256") {
+		throw invalidAsar(`file '${label}' uses unsupported integrity algorithm '${String(value.algorithm)}'`);
+	}
+	if (typeof value.hash !== "string" || !SHA256_HEX.test(value.hash)) {
+		throw invalidAsar(`file '${label}' has an invalid integrity hash`);
+	}
+	if (typeof value.blockSize !== "number" || !Number.isSafeInteger(value.blockSize) || value.blockSize <= 0) {
+		throw invalidAsar(`file '${label}' has an invalid integrity block size`);
+	}
+	if (!Array.isArray(value.blocks)) throw invalidAsar(`file '${label}' has invalid integrity blocks`);
+	if (value.blocks.length !== Math.max(1, Math.ceil(size / value.blockSize))) {
+		throw invalidAsar(`file '${label}' has an inconsistent integrity block count`);
+	}
+	for (const block of value.blocks) {
+		if (typeof block !== "string" || !SHA256_HEX.test(block)) {
+			throw invalidAsar(`file '${label}' has an invalid integrity block hash`);
+		}
+	}
+	return value.hash.toLowerCase();
+}
 
-	constructor(filePath: string | undefined, size: number, integrity: AsarIntegrity | undefined) {
-		this.#filePath = filePath;
+async function readAsarMember(
+	expectedSize: number,
+	expectedHash: string | undefined,
+	size: number,
+	memberPath: string,
+	load: (label: string) => Promise<Uint8Array>,
+): Promise<Uint8Array> {
+	const label = formatArchivePathForError(memberPath);
+	if (size !== expectedSize) throw new ArchiveError(`ASAR member '${label}' has an inconsistent size`);
+	const bytes = await load(label);
+	if (expectedHash && new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== expectedHash) {
+		throw new ArchiveError(`ASAR member '${label}' failed SHA256 integrity verification`);
+	}
+	return bytes;
+}
+
+class PackedAsarMemberSource implements MemberSource {
+	readonly #source: ByteSource;
+	readonly #offset: number;
+	readonly #size: number;
+	readonly #hash: string | undefined;
+
+	constructor(source: ByteSource, offset: number, size: number, hash: string | undefined) {
+		this.#source = source;
+		this.#offset = offset;
 		this.#size = size;
-		this.#integrity = integrity;
+		this.#hash = hash;
 	}
 
-	async read(size: number, memberPath: string): Promise<Uint8Array> {
-		const label = formatArchivePathForError(memberPath);
-		if (size !== this.#size) {
-			throw new ArchiveError(`ASAR member '${label}' has an inconsistent size`);
-		}
-		if (!unpackedMembersEnabled) {
-			throw new ArchiveError(
-				`Archive file '${label}' is kept beside the archive, which this call does not cover: read it by its own path, and change such an archive with a command`,
-			);
-		}
-		if (!this.#filePath) {
-			throw new ArchiveError(`Archive file '${label}' is unpacked and requires a filesystem-backed ASAR archive`);
-		}
-		const file = Bun.file(this.#filePath);
-		const stat = await file.stat().catch(() => {
-			throw new ArchiveError(`Unpacked ASAR file '${label}' was not found`);
+	read(size: number, memberPath: string): Promise<Uint8Array> {
+		return readAsarMember(this.#size, this.#hash, size, memberPath, async label => {
+			let bytes: Uint8Array;
+			try {
+				bytes = await this.#source.read(this.#offset, this.#offset + this.#size);
+			} catch (error) {
+				if (error instanceof ArchiveError) throw error;
+				throw new ArchiveError(`Failed to read ASAR member '${label}': ${describeError(error)}`);
+			}
+			if (bytes.byteLength !== this.#size) throw new ArchiveError(`ASAR member '${label}' is truncated`);
+			return bytes;
 		});
-		if (stat.isDirectory()) {
-			throw new ArchiveError(`Unpacked ASAR file '${label}' is a directory`);
-		}
-		if (stat.size !== this.#size) {
-			throw new ArchiveError(
-				`Unpacked ASAR file '${label}' size differs from its archive header (${stat.size} != ${this.#size} bytes)`,
-			);
-		}
-		let bytes: Uint8Array;
-		try {
-			bytes = await file.bytes();
-		} catch (error) {
-			throw new ArchiveError(`Failed to read unpacked ASAR file '${label}': ${describeError(error)}`);
-		}
-		if (bytes.byteLength !== this.#size) {
-			throw new ArchiveError(`Unpacked ASAR file '${label}' changed while being read`);
-		}
-		verifyIntegrity(bytes, this.#integrity, memberPath);
-		return bytes;
+	}
+}
+
+class UnpackedAsarMemberSource implements MemberSource {
+	readonly #filePath: string | undefined;
+	readonly #size: number;
+	readonly #hash: string | undefined;
+
+	constructor(filePath: string | undefined, size: number, hash: string | undefined) {
+		this.#filePath = filePath;
+		this.#size = size;
+		this.#hash = hash;
+	}
+
+	read(size: number, memberPath: string): Promise<Uint8Array> {
+		return readAsarMember(this.#size, this.#hash, size, memberPath, async label => {
+			if (!unpackedMembersEnabled) {
+				throw new ArchiveError(
+					`Archive file '${label}' is kept beside the archive, which this call does not cover: read it by its own path, and change such an archive with a command`,
+				);
+			}
+			if (!this.#filePath) {
+				throw new ArchiveError(`Archive file '${label}' is unpacked and requires a filesystem-backed ASAR archive`);
+			}
+			const file = Bun.file(this.#filePath);
+			const stat = await file.stat().catch(() => {
+				throw new ArchiveError(`Unpacked ASAR file '${label}' was not found`);
+			});
+			if (stat.isDirectory()) throw new ArchiveError(`Unpacked ASAR file '${label}' is a directory`);
+			if (stat.size !== this.#size) {
+				throw new ArchiveError(
+					`Unpacked ASAR file '${label}' size differs from its archive header (${stat.size} != ${this.#size} bytes)`,
+				);
+			}
+			let bytes: Uint8Array;
+			try {
+				bytes = await file.bytes();
+			} catch (error) {
+				throw new ArchiveError(`Failed to read unpacked ASAR file '${label}': ${describeError(error)}`);
+			}
+			if (bytes.byteLength !== this.#size) {
+				throw new ArchiveError(`Unpacked ASAR file '${label}' changed while being read`);
+			}
+			return bytes;
+		});
 	}
 }
 
 async function readAsarIndex(source: ByteSource, options: FormatReadOptions): Promise<ArchiveIndexEntry[]> {
-	if (!Number.isSafeInteger(source.size) || source.size < ASAR_JSON_OFFSET) {
-		throw invalidAsar("truncated header");
-	}
-
-	const sizePickle = await source.read(0, ASAR_PICKLE_PREFIX_SIZE);
-	if (sizePickle.byteLength !== ASAR_PICKLE_PREFIX_SIZE) {
-		throw invalidAsar("truncated size pickle");
-	}
-	if (readUInt32LE(sizePickle, 0) !== 4) {
-		throw invalidAsar("invalid size pickle");
-	}
+	if (!Number.isSafeInteger(source.size) || source.size < ASAR_JSON_OFFSET) throw invalidAsar("truncated header");
+	const sizePickle = await source.read(0, ASAR_PICKLE_PREFIX);
+	if (sizePickle.byteLength !== ASAR_PICKLE_PREFIX) throw invalidAsar("truncated size pickle");
+	if (readUInt32LE(sizePickle, 0) !== 4) throw invalidAsar("invalid size pickle");
 	const headerSize = readUInt32LE(sizePickle, 4);
-	if (headerSize < ASAR_INNER_PREFIX_SIZE) {
-		throw invalidAsar("header is too small");
-	}
+	if (headerSize < ASAR_PICKLE_PREFIX) throw invalidAsar("header is too small");
 	assertIndexSize(headerSize, options.limits, "ASAR header");
-	const dataOffset = ASAR_PICKLE_PREFIX_SIZE + headerSize;
+	const dataOffset = ASAR_PICKLE_PREFIX + headerSize;
 	if (!Number.isSafeInteger(dataOffset) || dataOffset > source.size) {
 		throw invalidAsar("header extends beyond archive boundary");
 	}
-
-	const headerPickle = await source.read(ASAR_PICKLE_PREFIX_SIZE, dataOffset);
-	if (headerPickle.byteLength !== headerSize) {
-		throw invalidAsar("truncated header pickle");
-	}
+	const headerPickle = await source.read(ASAR_PICKLE_PREFIX, dataOffset);
+	if (headerPickle.byteLength !== headerSize) throw invalidAsar("truncated header pickle");
 	const payloadSize = readUInt32LE(headerPickle, 0);
 	const jsonSize = readUInt32LE(headerPickle, 4);
 	if (payloadSize + 4 !== headerSize || payloadSize !== 4 + alignAsarPayload(jsonSize)) {
 		throw invalidAsar("inconsistent pickle lengths");
 	}
-	const jsonEnd = ASAR_INNER_PREFIX_SIZE + jsonSize;
-	for (let index = jsonEnd; index < headerPickle.byteLength; index++) {
-		if (headerPickle[index] !== 0) {
-			throw invalidAsar("non-zero pickle string padding");
-		}
-	}
-
-	let headerText: string;
-	try {
-		headerText = ASAR_HEADER_DECODER.decode(headerPickle.subarray(ASAR_INNER_PREFIX_SIZE, jsonEnd));
-	} catch {
-		throw invalidAsar("header is not valid UTF-8");
+	const jsonEnd = ASAR_PICKLE_PREFIX + jsonSize;
+	for (let i = jsonEnd; i < headerPickle.byteLength; i++) {
+		if (headerPickle[i] !== 0) throw invalidAsar("non-zero pickle string padding");
 	}
 	let header: unknown;
 	try {
-		header = JSON.parse(headerText);
-	} catch {
-		throw invalidAsar("header is not valid JSON");
+		header = JSON.parse(ASAR_HEADER_DECODER.decode(headerPickle.subarray(ASAR_PICKLE_PREFIX, jsonEnd)));
+	} catch (error) {
+		throw invalidAsar(error instanceof SyntaxError ? "header is not valid JSON" : "header is not valid UTF-8");
 	}
-	if (!isRecord(header) || !isRecord(header.files)) {
-		throw invalidAsar("root must contain a files object");
-	}
+	if (!isRecord(header) || !isRecord(header.files)) throw invalidAsar("root must contain a files object");
 
 	const entries: ArchiveIndexEntry[] = [];
-	const work: AsarWorkItem[] = [];
+	const work: { parentPath: string; parentPathBytes: number; name: string; node: unknown }[] = [];
 	let scheduled = 0;
-	const scheduleChildren = (files: Record<string, unknown>, parentPath: string, parentPathBytes: number): void => {
+	const schedule = (files: Record<string, unknown>, parentPath: string, parentPathBytes: number): void => {
 		for (const name in files) {
 			assertEntryCount(++scheduled, options.limits);
 			work.push({ parentPath, parentPathBytes, name, node: files[name] });
 		}
 	};
-	scheduleChildren(header.files, "", 0);
+	schedule(header.files, "", 0);
 
 	while (work.length > 0) {
-		const current = work.pop()!;
-		const nameBytes = Buffer.byteLength(current.name, "utf-8");
+		const { parentPath, parentPathBytes, name, node } = work.pop()!;
+		const nameBytes = Buffer.byteLength(name, "utf-8");
 		assertArchivePathBytes(nameBytes, "entry name", options.limits.maxPathBytes);
-		if (
-			current.name.length === 0 ||
-			current.name === "." ||
-			current.name === ".." ||
-			current.name.includes("/") ||
-			current.name.includes("\\") ||
-			current.name.includes("\0")
-		) {
-			throw invalidAsar(`invalid entry name '${formatArchivePathForError(current.name)}'`);
+		if (!name || name === "." || name === ".." || /[\\/\0]/.test(name)) {
+			throw invalidAsar(`invalid entry name '${formatArchivePathForError(name)}'`);
 		}
-		if (!isRecord(current.node)) {
-			throw invalidAsar(`entry '${formatArchivePathForError(current.name)}' must be an object`);
-		}
-		const entryPathBytes = current.parentPathBytes + (current.parentPath ? 1 : 0) + nameBytes;
+		if (!isRecord(node)) throw invalidAsar(`entry '${formatArchivePathForError(name)}' must be an object`);
+		const entryPathBytes = parentPathBytes + (parentPath ? 1 : 0) + nameBytes;
 		assertArchivePathBytes(entryPathBytes, "member path", options.limits.maxPathBytes);
-		const entryPath = current.parentPath ? `${current.parentPath}/${current.name}` : current.name;
-		const normalizedPath = normalizeArchiveEntryPath(entryPath);
-		if (normalizedPath !== entryPath) {
-			throw invalidAsar(`invalid entry path '${formatArchivePathForError(entryPath)}'`);
+		const entryPath = parentPath ? `${parentPath}/${name}` : name;
+		const label = formatArchivePathForError(entryPath);
+		if (normalizeArchiveEntryPath(entryPath) !== entryPath) throw invalidAsar(`invalid entry path '${label}'`);
+		if (node.unpacked !== undefined && typeof node.unpacked !== "boolean") {
+			throw invalidAsar(`entry '${label}' has a non-boolean unpacked flag`);
 		}
-		const entryLabel = formatArchivePathForError(entryPath);
-		if (current.node.unpacked !== undefined && typeof current.node.unpacked !== "boolean") {
-			throw invalidAsar(`entry '${entryLabel}' has a non-boolean unpacked flag`);
-		}
-
-		if ("link" in current.node) {
-			if (typeof current.node.link !== "string" || current.node.link.length === 0) {
-				throw invalidAsar(`entry '${entryLabel}' has an invalid link target`);
-			}
-			assertArchivePathString(current.node.link, "link target", options.limits.maxPathBytes);
-			const portableTarget = current.node.link.replace(/\\/g, "/");
-			const targetPath =
-				portableTarget.startsWith("/") || /^[A-Za-z]:\//.test(portableTarget)
-					? undefined
-					: normalizeArchiveLookupPath(portableTarget);
-			if (targetPath === undefined) {
-				throw invalidAsar(`entry '${entryLabel}' links outside the archive`);
-			}
+		if ("link" in node) {
+			if (typeof node.link !== "string" || !node.link)
+				throw invalidAsar(`entry '${label}' has an invalid link target`);
+			assertArchivePathString(node.link, "link target", options.limits.maxPathBytes);
+			const portable = node.link.replace(/\\/g, "/");
+			const targetPath = isAbsoluteArchiveLink(portable) ? undefined : normalizeArchiveLookupPath(portable);
+			if (targetPath === undefined) throw invalidAsar(`entry '${label}' links outside the archive`);
 			entries.push({
 				path: entryPath,
 				isDirectory: false,
@@ -305,31 +222,23 @@ async function readAsarIndex(source: ByteSource, options: FormatReadOptions): Pr
 			});
 			continue;
 		}
-
-		if ("files" in current.node) {
-			if (!isRecord(current.node.files)) {
-				throw invalidAsar(`directory '${entryLabel}' must contain a files object`);
-			}
+		if ("files" in node) {
+			if (!isRecord(node.files)) throw invalidAsar(`directory '${label}' must contain a files object`);
 			entries.push({ path: entryPath, isDirectory: true, size: 0 });
-			scheduleChildren(current.node.files, entryPath, entryPathBytes);
+			schedule(node.files, entryPath, entryPathBytes);
 			continue;
 		}
-
-		const size = current.node.size;
+		const size = node.size;
 		if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
-			throw invalidAsar(`file '${entryLabel}' has an invalid size`);
+			throw invalidAsar(`file '${label}' has an invalid size`);
 		}
 		assertArchiveMemberSizeField(size, entryPath);
-		if (current.node.executable !== undefined && typeof current.node.executable !== "boolean") {
-			throw invalidAsar(`file '${entryLabel}' has a non-boolean executable flag`);
+		if (node.executable !== undefined && typeof node.executable !== "boolean") {
+			throw invalidAsar(`file '${label}' has a non-boolean executable flag`);
 		}
-		const mode =
-			typeof current.node.executable === "boolean"
-				? ASAR_FILE_MODE | (current.node.executable ? 0o755 : 0o644)
-				: undefined;
-		const integrity = parseIntegrity(current.node.integrity, entryPath, size);
-
-		if (current.node.unpacked === true) {
+		const mode = typeof node.executable === "boolean" ? 0o100000 | (node.executable ? 0o755 : 0o644) : undefined;
+		const hash = parseIntegrity(node.integrity, entryPath, size);
+		if (node.unpacked === true) {
 			const filePath = options.archivePath
 				? path.join(`${options.archivePath}.unpacked`, ...entryPath.split("/"))
 				: undefined;
@@ -338,34 +247,29 @@ async function readAsarIndex(source: ByteSource, options: FormatReadOptions): Pr
 				isDirectory: false,
 				size,
 				mode,
-				storage: { type: "member", source: new UnpackedAsarMemberSource(filePath, size, integrity) },
+				storage: { type: "member", source: new UnpackedAsarMemberSource(filePath, size, hash) },
 			});
 			continue;
 		}
-
-		if (typeof current.node.offset !== "string" || !/^\d+$/.test(current.node.offset)) {
-			throw invalidAsar(`file '${entryLabel}' has an invalid offset`);
+		if (typeof node.offset !== "string" || !/^\d+$/.test(node.offset)) {
+			throw invalidAsar(`file '${label}' has an invalid offset`);
 		}
-		const relativeOffset = Number(current.node.offset);
+		const relativeOffset = Number(node.offset);
 		const memberOffset = dataOffset + relativeOffset;
-		const memberEnd = memberOffset + size;
 		if (
 			!Number.isSafeInteger(relativeOffset) ||
 			!Number.isSafeInteger(memberOffset) ||
-			!Number.isSafeInteger(memberEnd) ||
-			memberEnd > source.size
+			!Number.isSafeInteger(memberOffset + size) ||
+			memberOffset + size > source.size
 		) {
-			throw invalidAsar(`file '${entryLabel}' extends beyond archive boundary`);
+			throw invalidAsar(`file '${label}' extends beyond archive boundary`);
 		}
 		entries.push({
 			path: entryPath,
 			isDirectory: false,
 			size,
 			mode,
-			storage: {
-				type: "member",
-				source: new PackedAsarMemberSource(source, memberOffset, size, integrity),
-			},
+			storage: { type: "member", source: new PackedAsarMemberSource(source, memberOffset, size, hash) },
 		});
 	}
 	return entries;
@@ -384,13 +288,12 @@ export const readAsar: FormatReader = async (source, options) => {
 /** Whether bytes begin with a structurally plausible Electron ASAR Pickle header. */
 export function sniffAsar(bytes: Uint8Array): boolean {
 	if (bytes.byteLength < ASAR_JSON_OFFSET + 1) return false;
-	const outerPayload = readUInt32LE(bytes, 0);
 	const headerSize = readUInt32LE(bytes, 4);
 	const innerPayload = readUInt32LE(bytes, 8);
 	const jsonSize = readUInt32LE(bytes, 12);
 	return (
-		outerPayload === 4 &&
-		headerSize >= ASAR_INNER_PREFIX_SIZE &&
+		readUInt32LE(bytes, 0) === 4 &&
+		headerSize >= ASAR_PICKLE_PREFIX &&
 		headerSize === innerPayload + 4 &&
 		innerPayload === 4 + alignAsarPayload(jsonSize) &&
 		jsonSize > 0 &&
@@ -398,25 +301,10 @@ export function sniffAsar(bytes: Uint8Array): boolean {
 	);
 }
 
-function writerPath(rawPath: string): string {
-	const portable = rawPath.replace(/\\/g, "/");
-	const normalized = normalizeArchiveEntryPath(portable);
-	if (
-		normalized === undefined ||
-		portable.startsWith("/") ||
-		/^[A-Za-z]:\//.test(portable) ||
-		portable.includes("\0") ||
-		portable.split("/").some(part => !part || part === "." || part === "..")
-	) {
-		throw new ArchiveError(`Invalid ASAR member path '${formatArchivePathForError(rawPath)}'`);
-	}
-	return normalized;
-}
-
 /** Encode file members in Electron's Pickle-framed ASAR layout. */
 export async function encodeAsar(members: Iterable<readonly [string, Uint8Array]>): Promise<Uint8Array> {
 	try {
-		const root: AsarDirectoryNode = { files: Object.create(null) as Record<string, AsarNode> };
+		const root: { files: Record<string, unknown> } = { files: Object.create(null) as Record<string, unknown> };
 		const payloads: Uint8Array[] = [];
 		let payloadSize = 0;
 		for (const member of members) {
@@ -428,26 +316,34 @@ export async function encodeAsar(members: Iterable<readonly [string, Uint8Array]
 			) {
 				throw new ArchiveError("ASAR members must be [path, Uint8Array] pairs");
 			}
-			const memberPath = writerPath(member[0]);
+			const portable = member[0].replace(/\\/g, "/");
+			const memberPath = normalizeArchiveEntryPath(portable);
+			if (
+				memberPath === undefined ||
+				isAbsoluteArchiveLink(portable) ||
+				portable.includes("\0") ||
+				portable.split("/").some(part => !part || part === "." || part === "..")
+			) {
+				throw new ArchiveError(`Invalid ASAR member path '${formatArchivePathForError(member[0])}'`);
+			}
 			const parts = memberPath.split("/");
 			let directory = root;
-			for (let index = 0; index < parts.length - 1; index++) {
-				const part = parts[index]!;
+			for (let i = 0; i < parts.length - 1; i++) {
+				const part = parts[i]!;
 				const existing = directory.files[part];
-				if (existing && !("files" in existing)) {
+				if (existing && !isRecord((existing as { files?: unknown }).files)) {
 					throw new ArchiveError(
-						`ASAR member path '${memberPath}' crosses file '${parts.slice(0, index + 1).join("/")}'`,
+						`ASAR member path '${memberPath}' crosses file '${parts.slice(0, i + 1).join("/")}'`,
 					);
 				}
-				if (!existing) {
-					directory.files[part] = { files: Object.create(null) as Record<string, AsarNode> };
-				}
-				directory = directory.files[part] as AsarDirectoryNode;
+				directory = (directory.files[part] ??= {
+					files: Object.create(null) as Record<string, unknown>,
+				}) as {
+					files: Record<string, unknown>;
+				};
 			}
 			const name = parts.at(-1)!;
-			if (directory.files[name]) {
-				throw new ArchiveError(`Duplicate or conflicting ASAR member path '${memberPath}'`);
-			}
+			if (directory.files[name]) throw new ArchiveError(`Duplicate or conflicting ASAR member path '${memberPath}'`);
 			if (!Number.isSafeInteger(member[1].byteLength) || !Number.isSafeInteger(payloadSize + member[1].byteLength)) {
 				throw new ArchiveError("ASAR payload is too large to encode safely");
 			}
@@ -455,19 +351,15 @@ export async function encodeAsar(members: Iterable<readonly [string, Uint8Array]
 			payloads.push(member[1]);
 			payloadSize += member[1].byteLength;
 		}
-
 		const jsonBytes = ASAR_HEADER_ENCODER.encode(JSON.stringify(root));
-		const paddedJsonSize = alignAsarPayload(jsonBytes.byteLength);
-		const innerPayloadSize = 4 + paddedJsonSize;
+		const innerPayloadSize = 4 + alignAsarPayload(jsonBytes.byteLength);
 		const headerSize = 4 + innerPayloadSize;
 		if (jsonBytes.byteLength > 0xffffffff || headerSize > 0xffffffff) {
 			throw new ArchiveError("ASAR header is too large to encode");
 		}
-		const dataOffset = ASAR_PICKLE_PREFIX_SIZE + headerSize;
+		const dataOffset = ASAR_PICKLE_PREFIX + headerSize;
 		const archiveSize = dataOffset + payloadSize;
-		if (!Number.isSafeInteger(archiveSize)) {
-			throw new ArchiveError("ASAR archive is too large to encode safely");
-		}
+		if (!Number.isSafeInteger(archiveSize)) throw new ArchiveError("ASAR archive is too large to encode safely");
 		let output: Uint8Array;
 		try {
 			output = new Uint8Array(archiveSize);

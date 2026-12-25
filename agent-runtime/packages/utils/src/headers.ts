@@ -7,7 +7,7 @@ export type BrowserName = "chrome" | "firefox" | "safari";
 export type OperatingSystem = "windows" | "macos" | "linux";
 
 /** Constructor and per-call constraints for header generation. */
-export interface HeaderGeneratorOptions {
+interface HeaderGeneratorOptions {
 	/** Browser families eligible for a draw. */
 	browsers: BrowserName[];
 	/** Browser selection query; the supported `last 3 versions` query uses the curated versions. */
@@ -73,17 +73,17 @@ function formatLocales(locales: readonly string[]): string {
 		.join(",");
 }
 
+const OS_INFO: Readonly<Record<OperatingSystem, { ua: string; ch: string }>> = {
+	windows: { ua: "Windows NT 10.0; Win64; x64", ch: '"Windows"' },
+	macos: { ua: "Macintosh; Intel Mac OS X 10_15_7", ch: '"macOS"' },
+	linux: { ua: "X11; Linux x86_64", ch: '"Linux"' },
+};
+
 function makeUserAgent(browser: BrowserName, operatingSystem: OperatingSystem, version: number): string {
 	if (browser === "safari") {
 		return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${version.toFixed(1)} Safari/605.1.15`;
 	}
-
-	const platform =
-		operatingSystem === "windows"
-			? "Windows NT 10.0; Win64; x64"
-			: operatingSystem === "macos"
-				? "Macintosh; Intel Mac OS X 10_15_7"
-				: "X11; Linux x86_64";
+	const platform = OS_INFO[operatingSystem].ua;
 	if (browser === "firefox") {
 		return `Mozilla/5.0 (${platform}; rv:${version}.0) Gecko/20100101 Firefox/${version}.0`;
 	}
@@ -154,12 +154,7 @@ export class HeaderGenerator {
 			headers["sec-ch-ua"] =
 				`"Google Chrome";v="${profile.version}", "Chromium";v="${profile.version}", "Not_A Brand";v="24"`;
 			headers["sec-ch-ua-mobile"] = "?0";
-			headers["sec-ch-ua-platform"] =
-				profile.operatingSystem === "windows"
-					? '"Windows"'
-					: profile.operatingSystem === "macos"
-						? '"macOS"'
-						: '"Linux"';
+			headers["sec-ch-ua-platform"] = OS_INFO[profile.operatingSystem].ch;
 		}
 
 		return { ...headers, ...overrides };

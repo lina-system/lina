@@ -61,20 +61,18 @@ function lowerBound(values: readonly number[], target: number): number {
 	return low;
 }
 
-/** Closing-delimiter offsets by the depth before each, every list ascending. */
-class ClosersByDepth {
+/** Ascending offsets grouped by integer key (bracket/emphasis depth or backtick run width). */
+class OffsetsByKey {
 	readonly #offsets = new Map<number, number[]>();
 
-	/** Records a closer at `offset`, which lies past every closer recorded before it. */
-	add(depth: number, offset: number): void {
-		let offsets = this.#offsets.get(depth);
-		if (!offsets) this.#offsets.set(depth, (offsets = []));
+	add(key: number, offset: number): void {
+		let offsets = this.#offsets.get(key);
+		if (!offsets) this.#offsets.set(key, (offsets = []));
 		offsets.push(offset);
 	}
 
-	/** The first closer at `depth` at or after `from`, or -1. */
-	first(depth: number, from: number): number {
-		const offsets = this.#offsets.get(depth);
+	first(key: number, from: number): number {
+		const offsets = this.#offsets.get(key);
 		if (!offsets) return -1;
 		const at = lowerBound(offsets, from);
 		return at === offsets.length ? -1 : offsets[at]!;
@@ -132,10 +130,8 @@ class SpaceOrAngle {
  * neither.
  */
 class BracketDepths {
-	// The depth before each offset.
 	readonly #depth: Int32Array;
-	readonly #closers = new ClosersByDepth();
-	// Every unescaped closing bracket outside `skipped`, ascending.
+	readonly #closers = new OffsetsByKey();
 	readonly #all: number[] = [];
 
 	constructor(src: string, open: number, close: number, skipped?: Spans) {
@@ -194,10 +190,9 @@ class EmphasisDelimiters {
 	readonly #src: string;
 	readonly #marker: string;
 	readonly #width: number;
-	// Delimiter offsets, ascending, and the depth before each.
 	readonly #at: number[] = [];
 	readonly #depth: number[] = [];
-	readonly #closers = new ClosersByDepth();
+	readonly #closers = new OffsetsByKey();
 
 	constructor(src: string, marker: string, width: number, skipped: Spans) {
 		this.#src = src;
@@ -255,12 +250,10 @@ class EmphasisDelimiters {
  * before that closing backtick is content and still closes the span.
  */
 class CodeRuns {
-	// Per run, in order: where it starts and ends; the starts are the binary search `endOf` and `startsStringAt` need.
 	readonly #starts: number[] = [];
 	readonly #ends: number[] = [];
-	// Run starts by width, each list ascending: a closer must have the opener's exact width, so finding one is a
-	// binary search in the list for that width and no scan of the runs between.
-	readonly #byWidth = new Map<number, number[]>();
+	// Grouped by width so finding an exact-width closer is a binary search with no scan of runs between.
+	readonly #byWidth = new OffsetsByKey();
 
 	constructor(src: string) {
 		for (let at = src.indexOf("`"); at !== -1;) {
@@ -268,37 +261,22 @@ class CodeRuns {
 			while (src.charCodeAt(end) === 0x60 /* ` */) end++;
 			this.#starts.push(at);
 			this.#ends.push(end);
-			const width = end - at;
-			const starts = this.#byWidth.get(width);
-			if (starts === undefined) this.#byWidth.set(width, [at]);
-			else starts.push(at);
+			this.#byWidth.add(end - at, at);
 			at = src.indexOf("`", end);
 		}
 	}
 
-	/** Where the run of backticks holding the backtick at `at` ends. */
 	endOf(at: number): number {
 		return this.#ends[lowerBound(this.#starts, at + 1) - 1]!;
 	}
 
-	/**
-	 * Whether a backtick string starts at `at` for a scan that walked to `at`: a string is a whole run, so it starts at
-	 * the run's first backtick and nowhere else. A retry deeper inside a run is not a string, which keeps a run whose
-	 * opener found no closer from opening a narrower span one backtick later. A position a tokenizer's raw resumed at,
-	 * or the suffix an escape token left behind, is not a walked position — `codeOpenerWidth` admits those on its own,
-	 * because it is told the scan resumed there rather than inferring it from the source text.
-	 */
+	// Only a run's first backtick starts a walked string, so a run with no closer is not retried narrower.
 	startsStringAt(at: number): boolean {
-		const run = lowerBound(this.#starts, at + 1) - 1;
-		return this.#starts[run] === at;
+		return this.#starts[lowerBound(this.#starts, at + 1) - 1] === at;
 	}
 
-	/** Where the closer of a code span opened by `width` backticks that end at `from` starts, or -1. */
 	closerAfter(from: number, width: number): number {
-		const starts = this.#byWidth.get(width);
-		if (starts === undefined) return -1;
-		const run = lowerBound(starts, from);
-		return run < starts.length ? starts[run]! : -1;
+		return this.#byWidth.first(width, from);
 	}
 }
 

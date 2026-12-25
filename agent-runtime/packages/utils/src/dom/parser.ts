@@ -1,186 +1,52 @@
-import { Document, type DocumentFragment, Element, Text } from "./core";
+import { Document, type DocumentFragment, Element, Text, VOID_ELEMENTS } from "./core";
 
 /** Closing-tag patterns for raw-text elements, reused across parses (callers reset `lastIndex`). */
 const RAW_TEXT_CLOSE: Record<string, RegExp> = { script: /<\/script\s*>/gi, style: /<\/style\s*>/gi };
 /** Closing-tag patterns for HTML RCDATA elements: text up to the close tag, entities decoded, no tags. */
 const RCDATA_CLOSE: Record<string, RegExp> = { textarea: /<\/textarea\s*>/gi, title: /<\/title\s*>/gi };
-const DOCTYPE_PATTERN = /<!doctype\b/iy;
 const TAG_NAME_PATTERN = /[^\s/>]+/y;
 const ATTRIBUTE_NAME_PATTERN = /[^\s=/>]+/y;
 const UNQUOTED_VALUE_PATTERN = /[^\s>]+/y;
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
-const VOID_ELEMENTS: Record<string, true> = {
-	area: true,
-	base: true,
-	br: true,
-	col: true,
-	embed: true,
-	hr: true,
-	img: true,
-	input: true,
-	link: true,
-	meta: true,
-	param: true,
-	source: true,
-	track: true,
-	wbr: true,
-};
-const CLOSE_ON_OPEN: Record<string, readonly string[]> = {
-	li: ["li"],
-	dt: ["dt", "dd"],
-	dd: ["dt", "dd"],
-	tr: ["tr"],
-	th: ["th", "td"],
-	td: ["th", "td"],
-	option: ["option"],
-	thead: ["thead", "tbody", "tfoot"],
-	tbody: ["thead", "tbody", "tfoot"],
-	tfoot: ["thead", "tbody", "tfoot"],
-};
-const P_CLOSERS: Record<string, true> = {
-	address: true,
-	article: true,
-	aside: true,
-	blockquote: true,
-	div: true,
-	dl: true,
-	fieldset: true,
-	footer: true,
-	form: true,
-	h1: true,
-	h2: true,
-	h3: true,
-	h4: true,
-	h5: true,
-	h6: true,
-	header: true,
-	hr: true,
-	menu: true,
-	nav: true,
-	ol: true,
-	p: true,
-	pre: true,
-	section: true,
-	table: true,
-	ul: true,
-};
+const CLOSE_ON_OPEN: Record<string, readonly string[]> = Object.assign(
+	Object.create(null) as Record<string, readonly string[]>,
+	{
+		li: ["li"],
+		dt: ["dt", "dd"],
+		dd: ["dt", "dd"],
+		tr: ["tr"],
+		th: ["th", "td"],
+		td: ["th", "td"],
+		option: ["option"],
+		thead: ["thead", "tbody", "tfoot"],
+		tbody: ["thead", "tbody", "tfoot"],
+		tfoot: ["thead", "tbody", "tfoot"],
+	},
+);
+const P_CLOSERS = new Set(
+	"address article aside blockquote div dl fieldset footer form h1 h2 h3 h4 h5 h6 header hr menu nav ol p pre section table ul".split(
+		" ",
+	),
+);
 
-const NAMED_ENTITIES: Record<string, string> = {
-	AElig: "Æ",
-	Aacute: "Á",
-	Acirc: "Â",
-	Agrave: "À",
-	Aring: "Å",
-	Atilde: "Ã",
-	Auml: "Ä",
-	Ccedil: "Ç",
-	ETH: "Ð",
-	Eacute: "É",
-	Ecirc: "Ê",
-	Egrave: "È",
-	Euml: "Ë",
-	Iacute: "Í",
-	Icirc: "Î",
-	Igrave: "Ì",
-	Iuml: "Ï",
-	Ntilde: "Ñ",
-	Oacute: "Ó",
-	Ocirc: "Ô",
-	Ograve: "Ò",
-	Oslash: "Ø",
-	Otilde: "Õ",
-	Ouml: "Ö",
-	THORN: "Þ",
-	Uacute: "Ú",
-	Ucirc: "Û",
-	Ugrave: "Ù",
-	Uuml: "Ü",
-	Yacute: "Ý",
-	aacute: "á",
-	acirc: "â",
-	aelig: "æ",
-	agrave: "à",
-	aring: "å",
-	atilde: "ã",
-	auml: "ä",
-	amp: "&",
-	apos: "'",
-	bull: "•",
-	brvbar: "¦",
-	ccedil: "ç",
-	cedil: "¸",
-	cent: "¢",
-	copy: "©",
-	deg: "°",
-	curren: "¤",
-	divide: "÷",
-	emsp: " ",
-	ensp: " ",
-	euro: "€",
-	eacute: "é",
-	ecirc: "ê",
-	egrave: "è",
-	eth: "ð",
-	euml: "ë",
-	frac12: "½",
-	frac14: "¼",
-	frac34: "¾",
-	gt: ">",
-	iacute: "í",
-	icirc: "î",
-	iexcl: "¡",
-	igrave: "ì",
-	iquest: "¿",
-	iuml: "ï",
-	hellip: "…",
-	laquo: "«",
-	ldquo: "“",
-	lsquo: "‘",
-	lt: "<",
-	mdash: "—",
-	macr: "¯",
-	micro: "µ",
-	middot: "·",
-	nbsp: " ",
-	ndash: "–",
-	ntilde: "ñ",
-	oacute: "ó",
-	ocirc: "ô",
-	ograve: "ò",
-	ordf: "ª",
-	ordm: "º",
-	oslash: "ø",
-	otilde: "õ",
-	ouml: "ö",
-	para: "¶",
-	pound: "£",
-	plusmn: "±",
-	quot: '"',
-	raquo: "»",
-	rdquo: "”",
-	reg: "®",
-	rsquo: "’",
-	sect: "§",
-	shy: "­",
-	szlig: "ß",
-	thorn: "þ",
-	sup1: "¹",
-	sup2: "²",
-	sup3: "³",
-	thinsp: " ",
-	times: "×",
-	trade: "™",
-	uacute: "ú",
-	ucirc: "û",
-	ugrave: "ù",
-	uml: "¨",
-	uuml: "ü",
-	yacute: "ý",
-	yuml: "ÿ",
-	yen: "¥",
-};
+const NAMED_ENTITIES: Record<string, string> = (() => {
+	const table = (
+		"AElig Æ Aacute Á Acirc Â Agrave À Aring Å Atilde Ã Auml Ä Ccedil Ç ETH Ð Eacute É Ecirc Ê Egrave È Euml Ë " +
+		"Iacute Í Icirc Î Igrave Ì Iuml Ï Ntilde Ñ Oacute Ó Ocirc Ô Ograve Ò Oslash Ø Otilde Õ Ouml Ö THORN Þ " +
+		"Uacute Ú Ucirc Û Ugrave Ù Uuml Ü Yacute Ý aacute á acirc â aelig æ agrave à aring å atilde ã auml ä amp & " +
+		"apos ' bull • brvbar ¦ ccedil ç cedil ¸ cent ¢ copy © deg ° curren ¤ divide ÷ emsp \u2003 ensp \u2002 " +
+		"euro € eacute é ecirc ê egrave è eth ð euml ë frac12 ½ frac14 ¼ frac34 ¾ gt > iacute í icirc î iexcl ¡ " +
+		"igrave ì iquest ¿ iuml ï hellip … laquo « ldquo \u201c lsquo \u2018 lt < mdash — macr ¯ micro µ " +
+		"middot · nbsp \u00a0 ndash – ntilde ñ oacute ó ocirc ô ograve ò ordf ª ordm º oslash ø otilde õ ouml ö " +
+		'para ¶ pound £ plusmn ± quot " raquo » rdquo \u201d reg ® rsquo \u2019 sect § shy \u00ad szlig ß thorn þ ' +
+		"sup1 ¹ sup2 ² sup3 ³ thinsp \u2009 times × trade ™ uacute ú ucirc û ugrave ù uml ¨ uuml ü yacute ý yuml ÿ yen ¥"
+	).split(" ");
+	const map: Record<string, string> = {};
+	for (let i = 0; i < table.length; i += 2) map[table[i]!] = table[i + 1]!;
+	return map;
+})();
 
 const ENTITY_PATTERN = /&(#(?:x[0-9a-f]+|\d+)|[a-z][a-z0-9]+);/gi;
 
@@ -218,11 +84,15 @@ function findTagEnd(html: string, start: number): number {
 	return html.length - 1;
 }
 
+function skipWs(source: string, index: number): number {
+	while (/\s/.test(source[index] ?? "")) index++;
+	return index;
+}
+
 function parseStartTag(
 	source: string,
 ): { name: string; attributes: Array<[string, string]>; selfClosing: boolean } | null {
-	let index = 0;
-	while (/\s/.test(source[index] ?? "")) index++;
+	let index = skipWs(source, 0);
 	TAG_NAME_PATTERN.lastIndex = index;
 	const nameMatch = TAG_NAME_PATTERN.exec(source);
 	if (!nameMatch) return null;
@@ -231,7 +101,7 @@ function parseStartTag(
 	const attributes: Array<[string, string]> = [];
 	let selfClosing = false;
 	while (index < source.length) {
-		while (/\s/.test(source[index] ?? "")) index++;
+		index = skipWs(source, index);
 		if (source[index] === "/") {
 			selfClosing = true;
 			break;
@@ -240,27 +110,18 @@ function parseStartTag(
 		const attributeMatch = ATTRIBUTE_NAME_PATTERN.exec(source);
 		if (!attributeMatch) break;
 		const attributeName = attributeMatch[0];
-		index += attributeMatch[0].length;
-		while (/\s/.test(source[index] ?? "")) index++;
+		index = skipWs(source, index + attributeName.length);
 		let value = "";
 		if (source[index] === "=") {
-			index++;
-			while (/\s/.test(source[index] ?? "")) index++;
+			index = skipWs(source, index + 1);
 			const quote = source[index];
 			if (quote === '"' || quote === "'") {
-				index++;
-				const end = source.indexOf(quote, index);
-				if (end < 0) {
-					value = source.slice(index);
-					index = source.length;
-				} else {
-					value = source.slice(index, end);
-					index = end + 1;
-				}
+				const end = source.indexOf(quote, index + 1);
+				value = source.slice(index + 1, end < 0 ? source.length : end);
+				index = end < 0 ? source.length : end + 1;
 			} else {
 				UNQUOTED_VALUE_PATTERN.lastIndex = index;
-				const valueMatch = UNQUOTED_VALUE_PATTERN.exec(source);
-				value = valueMatch?.[0] ?? "";
+				value = UNQUOTED_VALUE_PATTERN.exec(source)?.[0] ?? "";
 				index += value.length;
 			}
 		}
@@ -274,7 +135,7 @@ function parseStartTag(
 function closeOptionalElements(stack: Element[], incoming: string): void {
 	const current = stack[stack.length - 1];
 	if (!current) return;
-	if (current.localName === "p" && P_CLOSERS[incoming]) {
+	if (current.localName === "p" && P_CLOSERS.has(incoming)) {
 		stack.pop();
 		return;
 	}
@@ -301,11 +162,6 @@ export function parseInto(html: string, document: Document, root: Document | Doc
 			const end = next < 0 ? html.length : next;
 			parent.appendChild(new Text(decodeEntities(html.slice(index, end)), document, xmlLike));
 			index = end;
-			continue;
-		}
-		if (html[index + 1] === "!" && isDoctypeAt(html, index)) {
-			const end = html.indexOf(">", index + 2);
-			index = end < 0 ? html.length : end + 1;
 			continue;
 		}
 		if (html.startsWith("<![CDATA[", index)) {
@@ -378,7 +234,7 @@ export function parseInto(html: string, document: Document, root: Document | Doc
 		// keeps its text instead of being treated as an HTML void element.
 		const isVoid = xmlLike
 			? parsed.selfClosing
-			: VOID_ELEMENTS[parsed.name] || (namespace === SVG_NAMESPACE && parsed.selfClosing);
+			: VOID_ELEMENTS.has(parsed.name) || (namespace === SVG_NAMESPACE && parsed.selfClosing);
 		if (!isVoid) {
 			stack.push(element);
 			parent = element;
@@ -392,11 +248,6 @@ function readUntilClose(html: string, index: number, closePattern: RegExp): [tex
 	const match = closePattern.exec(html);
 	if (!match) return [html.slice(index), html.length];
 	return [html.slice(index, match.index), closePattern.lastIndex];
-}
-
-function isDoctypeAt(html: string, index: number): boolean {
-	DOCTYPE_PATTERN.lastIndex = index;
-	return DOCTYPE_PATTERN.test(html);
 }
 
 /** Parse markup into a document fragment. `_contextTag` is accepted for compatibility and ignored. */

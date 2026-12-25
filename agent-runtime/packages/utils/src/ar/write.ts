@@ -6,23 +6,12 @@ import { encodeTar } from "./tar";
 import type { ArchiveFormat, ArchiveMemberContent, WritableArchiveFormat } from "./types";
 import { encodeZip } from "./zip";
 
-const WRITABLE_FORMATS: Record<WritableArchiveFormat, true> = {
-	zip: true,
-	tar: true,
-	"tar.gz": true,
-	"tar.zst": true,
-	asar: true,
-};
+const WRITABLE_FORMATS = new Set<string>(["zip", "tar", "tar.gz", "tar.zst", "asar"]);
 
-/** Whether `format` can be serialized by {@link writeArchive} (rest are read-only). */
 export function isWritableArchiveFormat(format: ArchiveFormat): format is WritableArchiveFormat {
-	return format in WRITABLE_FORMATS;
+	return WRITABLE_FORMATS.has(format);
 }
 
-/**
- * Serialize `entries` into an archive of `format` in memory. String members
- * are encoded as UTF-8; member names are normalized to forward slashes.
- */
 export async function encodeArchive(
 	format: WritableArchiveFormat,
 	entries: Iterable<readonly [string, ArchiveMemberContent]>,
@@ -45,7 +34,6 @@ export async function encodeArchive(
 	}
 }
 
-/** {@link encodeArchive}, written to `destPath` (parent directories auto-created). */
 export async function writeArchive(
 	destPath: string,
 	format: WritableArchiveFormat,

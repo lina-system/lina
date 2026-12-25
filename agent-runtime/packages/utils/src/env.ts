@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { parseEnv } from "node:util";
 import { getAgentDir, getConfigRootDir, getProjectDir, refreshDirsFromEnv } from "./dirs";
 import { homeDir, launchProjectDir } from "./dotenv-pin";
-import { isBunTestRuntime } from "./test-runtime";
 
 export * from "./test-runtime";
 export * from "./worker-host";
@@ -15,7 +14,7 @@ const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * `Bun.env` — those should be referenceable as `$NAME` from POSIX shells,
  * so we reject anything outside `[A-Za-z_][A-Za-z0-9_]*`.
  */
-export function isValidEnvName(name: string): boolean {
+function isValidEnvName(name: string): boolean {
 	return ENV_NAME_RE.test(name);
 }
 
@@ -27,15 +26,15 @@ export function isValidEnvName(name: string): boolean {
  * — those MUST survive the scrub so downstream resolvers (Git Bash discovery
  * in `procmgr.ts`, etc.) can still read them.
  */
-export function isSafeEnvName(name: string): boolean {
+function isSafeEnvName(name: string): boolean {
 	return name.length > 0 && !name.includes("=") && !name.includes("\0");
 }
 
-export function isSafeEnvValue(value: string): boolean {
+function isSafeEnvValue(value: string): boolean {
 	return !value.includes("\0");
 }
 
-export function isMacosMallocStackLoggingEnvName(name: string): boolean {
+function isMacosMallocStackLoggingEnvName(name: string): boolean {
 	return name === "MallocStackLogging" || name === "MallocStackLoggingNoCompact";
 }
 
@@ -152,111 +151,56 @@ function expandDotenvValues(values: Record<string, string>, env: Record<string, 
 	return expanded;
 }
 
-function filterChildShellEnvInternal(
+/** Filters process env for child shells without launch-cwd dotenv values. */
+export function filterChildShellEnv(
 	env: Record<string, string | undefined>,
-	cwd: string,
-	onDotenvValue?: (value: string) => void,
+	cwd: string = getProjectDir(),
 ): Record<string, string> {
 	const runtimeLaunchEnvValues = env === Bun.env || env === process.env ? launchEnvValues : undefined;
 	const result = filterProcessEnv(env);
 	const projectEnv = parseEnvFile(path.join(cwd, ".env"));
 	const launchNodeEnv = runtimeLaunchEnvValues ? runtimeLaunchEnvValues.get("NODE_ENV") : env.NODE_ENV;
 	const nodeEnvName = `.env.${launchNodeEnv || "development"}`;
-	const modeEnv = parseEnvFile(path.join(cwd, nodeEnvName));
 	const localEnv = parseEnvFile(path.join(cwd, ".env.local"));
-	const modeLocalEnv = parseEnvFile(path.join(cwd, `${nodeEnvName}.local`));
-	const launchEnv = { ...projectEnv, ...modeEnv, ...localEnv, ...modeLocalEnv };
-	const expandedLaunchEnv = {
-		...expandDotenvValues(projectEnv, result),
-		...expandDotenvValues(modeEnv, result),
-		...expandDotenvValues(localEnv, result),
-		...expandDotenvValues(modeLocalEnv, result),
-	};
-	let fallbackLaunchEnv: Record<string, string> | undefined;
-	let expandedFallbackLaunchEnv: Record<string, string> | undefined;
-	if (!runtimeLaunchEnvValues && nodeEnvName !== ".env.development") {
-		const fallbackModeEnv = parseEnvFile(path.join(cwd, ".env.development"));
-		const fallbackModeLocalEnv = parseEnvFile(path.join(cwd, ".env.development.local"));
-		const candidate = { ...projectEnv, ...fallbackModeEnv, ...localEnv, ...fallbackModeLocalEnv };
-		const expandedCandidate = {
+	const loadSet = (name: string) => {
+		const mode = parseEnvFile(path.join(cwd, name));
+		const modeLocal = parseEnvFile(path.join(cwd, `${name}.local`));
+		const raw = { ...projectEnv, ...mode, ...localEnv, ...modeLocal };
+		const expanded = {
 			...expandDotenvValues(projectEnv, result),
-			...expandDotenvValues(fallbackModeEnv, result),
+			...expandDotenvValues(mode, result),
 			...expandDotenvValues(localEnv, result),
-			...expandDotenvValues(fallbackModeLocalEnv, result),
+			...expandDotenvValues(modeLocal, result),
 		};
-		if (candidate.NODE_ENV === env.NODE_ENV || expandedCandidate.NODE_ENV === env.NODE_ENV) {
-			// Without a launch snapshot, NODE_ENV may itself have come from dotenv.
-			// Bun chose the default mode before loading it, so retain both candidates.
-			fallbackLaunchEnv = candidate;
-			expandedFallbackLaunchEnv = expandedCandidate;
+		return { raw, expanded };
+	};
+	const primary = loadSet(nodeEnvName);
+	let fallback: { raw: Record<string, string>; expanded: Record<string, string> } | undefined;
+	if (!runtimeLaunchEnvValues && nodeEnvName !== ".env.development") {
+		const candidate = loadSet(".env.development");
+		if (candidate.raw.NODE_ENV === env.NODE_ENV || candidate.expanded.NODE_ENV === env.NODE_ENV) {
+			fallback = candidate;
 		}
 	}
-	const allLaunchEnv = fallbackLaunchEnv ? { ...launchEnv, ...fallbackLaunchEnv } : launchEnv;
-	if (onDotenvValue) {
-		// Every value the project's dotenv files define is dotenv-sourced, whether
-		// or not this process loaded it (a `--cwd` launch never did).
-		for (const key in allLaunchEnv) onDotenvValue(allLaunchEnv[key]!);
-		for (const key in expandedLaunchEnv) onDotenvValue(expandedLaunchEnv[key]!);
-	}
+	const allLaunchEnv = fallback ? { ...primary.raw, ...fallback.raw } : primary.raw;
+	const matchesDotenv = (key: string, val: string | undefined) =>
+		val === primary.raw[key] ||
+		val === primary.expanded[key] ||
+		val === fallback?.raw[key] ||
+		val === fallback?.expanded[key];
 	for (const key in allLaunchEnv) {
 		const launchValue = runtimeLaunchEnvValues?.get(key);
 		if (launchValue !== undefined) {
-			// Launcher-owned name: it keeps the launcher's own value. Bun overwrites
-			// an empty launcher value with the dotenv one, so restore the launcher
-			// value whenever what survived is exactly what the dotenv file defines.
-			if (
-				result[key] !== launchValue &&
-				(result[key] === launchEnv[key] ||
-					result[key] === expandedLaunchEnv[key] ||
-					result[key] === fallbackLaunchEnv?.[key] ||
-					result[key] === expandedFallbackLaunchEnv?.[key])
-			) {
-				result[key] = launchValue;
-			}
+			if (result[key] !== launchValue && matchesDotenv(key, result[key])) result[key] = launchValue;
 			continue;
 		}
-		if (runtimeLaunchEnvValues || projectEnvNamesLoadedByOmp.has(key)) {
-			// Strong provenance: the launch environment is known and this name is
-			// absent from it, or OMP itself injected the value — either way it came
-			// from a project dotenv file, not the parent shell.
-			const value = result[key];
-			if (value !== undefined) onDotenvValue?.(value);
-			delete result[key];
-		} else if (
-			result[key] === launchEnv[key] ||
-			result[key] === expandedLaunchEnv[key] ||
-			result[key] === fallbackLaunchEnv?.[key] ||
-			result[key] === expandedFallbackLaunchEnv?.[key]
-		) {
-			// No launch-env snapshot (dotenv autoloaded without procfs): best-effort
-			// value match against the Bun-parsed dotenv.
-			const value = result[key];
-			if (value !== undefined) onDotenvValue?.(value);
+		if (runtimeLaunchEnvValues || projectEnvNamesLoadedByOmp.has(key) || matchesDotenv(key, result[key])) {
 			delete result[key];
 		}
 	}
-	// Last, after dotenv merging: no source (inherited, launcher, or dotenv) may
-	// pin the child shell to the agent's own repository.
+	// Strip last so no source can pin the child shell to the agent's repository.
 	stripGitRepoLocationEnv(result);
 	return result;
-}
-
-/** Filters process env for child shells without launch-cwd dotenv values. */
-export function filterChildShellEnv(
-	env: Record<string, string | undefined>,
-	cwd: string = getProjectDir(),
-): Record<string, string> {
-	return filterChildShellEnvInternal(env, cwd);
-}
-
-/** Return every value defined by `cwd`'s dotenv files, plus environment values that came from them. */
-export function getDotenvEnvValues(
-	cwd: string = getProjectDir(),
-	env: Record<string, string | undefined> = process.env,
-): string[] {
-	const values = new Set<string>();
-	filterChildShellEnvInternal(env, cwd, value => values.add(value));
-	return [...values];
 }
 
 /**
@@ -462,45 +406,6 @@ export function $envExact(name: string, env: Record<string, string | undefined> 
 		if (key === name) return value;
 	}
 	return undefined;
-}
-
-/**
- * Parses a positive decimal integer from `$env[name]`.
- * Empty, invalid, NaN, zero, or negative values return `defaultValue`.
- */
-export function $envpos(name: string, defaultValue: number): number {
-	const raw = $env[name];
-	if (!raw) return defaultValue;
-	const parsed = Number.parseInt(raw, 10);
-	if (Number.isNaN(parsed) || parsed <= 0) return defaultValue;
-	return parsed;
-}
-
-let terminalHeadless = isBunTestRuntime();
-
-/**
- * True when real-terminal side effects must be suppressed: stdout escape/frame
- * writes, stdin raw-mode + resume, CSI/OSC capability probes, SIGWINCH, window
- * title changes, and emergency restore. Defaults to {@link isBunTestRuntime} so
- * `bun test` launched inside a real TTY never paints the TUI, leaks probe
- * queries, or hijacks the developer's stdin; production runtimes stay
- * interactive.
- *
- * Terminal-contract tests that must exercise the real I/O path opt out with
- * `setTerminalHeadless(false)` and restore it afterwards.
- */
-export function isTerminalHeadless(): boolean {
-	return terminalHeadless;
-}
-
-/**
- * Override the {@link isTerminalHeadless} default and return the previous value
- * so callers can restore exact prior state (`const prev = setTerminalHeadless(false); … setTerminalHeadless(prev);`).
- */
-export function setTerminalHeadless(headless: boolean): boolean {
-	const previous = terminalHeadless;
-	terminalHeadless = headless;
-	return previous;
 }
 
 let interactiveHost = false;

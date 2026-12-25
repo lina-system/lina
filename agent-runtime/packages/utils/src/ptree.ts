@@ -149,7 +149,7 @@ export class TimeoutError extends AbortError {
 // ── Wait / Exec types ────────────────────────────────────────────────────────
 
 /** Options for waiting for process exit and capturing output. */
-export interface WaitOptions {
+interface WaitOptions {
 	allowNonZero?: boolean;
 	allowAbort?: boolean;
 	/** `full` requires upfront capture; `exec` enables it, while direct `spawn` callers pass `stderr: "full"`. */
@@ -183,7 +183,7 @@ export class ChildProcess<In extends InMask = InMask> {
 	#exitReasonPending?: Exception;
 	#stderrDone: Promise<void>;
 	#exited: Promise<number>;
-	#openPipeReaders = 1;
+	#openPipeReaders = 0;
 	// Set at the command deadline or on abort; otherwise commands keep complete
 	// EOF-based capture. Active pipe readers are cancelled at cutoff so their
 	// pending read() settles as done and partial output is kept.
@@ -232,28 +232,19 @@ export class ChildProcess<In extends InMask = InMask> {
 		const { promise, resolve, reject } = Promise.withResolvers<number>();
 		this.#exited = promise;
 
-		this.#stderrDone = (async () => {
-			const reader = stderrStream.getReader();
-			this.#pipeReaders.add(reader);
-			try {
-				for (;;) {
-					if (this.#cutoff) {
-						await reader.cancel().catch(() => {});
-						break;
-					}
-					const r = await reader.read();
-					if (r.done) break;
-					this.#stderrChunks?.push(r.value);
-					this.#stderrTail += dec.decode(r.value, { stream: true });
-					trim();
-				}
-			} catch {}
-			this.#pipeReaders.delete(reader);
-			this.#openPipeReaders--;
-			this.#stderrTail += dec.decode();
-			trim();
-			this.#syncAbortListeners();
-		})();
+		this.#stderrDone = this.#withPipeReader(
+			stderrStream,
+			chunk => {
+				this.#stderrChunks?.push(chunk);
+				this.#stderrTail += dec.decode(chunk, { stream: true });
+				trim();
+			},
+			false,
+			() => {
+				this.#stderrTail += dec.decode();
+				trim();
+			},
+		);
 
 		proc.exited
 			.catch(() => null)
@@ -526,16 +517,16 @@ export class ChildProcess<In extends InMask = InMask> {
 		return text;
 	}
 
-	/**
-	 * Read a pipe fully, stopping early only at an explicit command deadline or abort.
-	 */
-	async #readStream(stream: ReadableStream<Uint8Array>): Promise<string> {
+	async #withPipeReader<T>(
+		stream: ReadableStream<Uint8Array>,
+		onChunk: (chunk: Uint8Array) => void,
+		release: boolean,
+		onDone: () => T,
+	): Promise<T> {
 		const reader = stream.getReader();
 		this.#openPipeReaders++;
 		this.#pipeReaders.add(reader);
 		this.#syncAbortListeners();
-		const dec = new TextDecoder();
-		let out = "";
 		try {
 			for (;;) {
 				if (this.#cutoff) {
@@ -544,51 +535,52 @@ export class ChildProcess<In extends InMask = InMask> {
 				}
 				const r = await reader.read();
 				if (r.done) break;
-				out += dec.decode(r.value, { stream: true });
-			}
-		} catch {
-			// A cancelled or failed read keeps whatever was already collected.
-		}
-		const tail = dec.decode();
-		this.#pipeReaders.delete(reader);
-		this.#openPipeReaders--;
-		this.#syncAbortListeners();
-		return out + tail;
-	}
-
-	async #readBytes(): Promise<Uint8Array<ArrayBuffer>> {
-		const reader = this.proc.stdout.getReader();
-		this.#openPipeReaders++;
-		this.#pipeReaders.add(reader);
-		this.#syncAbortListeners();
-		const chunks: Uint8Array[] = [];
-		let length = 0;
-		try {
-			for (;;) {
-				if (this.#cutoff) {
-					await reader.cancel().catch(() => {});
-					break;
-				}
-				const r = await reader.read();
-				if (r.done) break;
-				chunks.push(r.value);
-				length += r.value.byteLength;
+				onChunk(r.value);
 			}
 		} catch {
 			// A cancelled or failed read keeps whatever was already collected.
 		} finally {
 			this.#pipeReaders.delete(reader);
 			this.#openPipeReaders--;
-			reader.releaseLock();
+			if (release) reader.releaseLock();
 			this.#syncAbortListeners();
 		}
-		const bytes = new Uint8Array(length);
-		let offset = 0;
-		for (const chunk of chunks) {
-			bytes.set(chunk, offset);
-			offset += chunk.byteLength;
-		}
-		return bytes;
+		return onDone();
+	}
+
+	#readStream(stream: ReadableStream<Uint8Array>): Promise<string> {
+		const dec = new TextDecoder();
+		let out = "";
+		return this.#withPipeReader(
+			stream,
+			chunk => {
+				out += dec.decode(chunk, { stream: true });
+			},
+			false,
+			() => out + dec.decode(),
+		);
+	}
+
+	#readBytes(): Promise<Uint8Array<ArrayBuffer>> {
+		const chunks: Uint8Array[] = [];
+		let length = 0;
+		return this.#withPipeReader(
+			this.proc.stdout,
+			chunk => {
+				chunks.push(chunk);
+				length += chunk.byteLength;
+			},
+			true,
+			() => {
+				const bytes = new Uint8Array(length);
+				let offset = 0;
+				for (const chunk of chunks) {
+					bytes.set(chunk, offset);
+					offset += chunk.byteLength;
+				}
+				return bytes;
+			},
+		);
 	}
 
 	async #readOutputBytes(waitForCleanExit = false): Promise<Uint8Array<ArrayBuffer>> {

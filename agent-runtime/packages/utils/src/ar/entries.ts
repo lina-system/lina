@@ -3,31 +3,19 @@ import { type ArchiveLimits, assertEntryCount } from "./limits";
 import type { ArchiveIndexEntry } from "./types";
 
 /**
- * Insert `entry` into the index map with archive append/update semantics:
- * files replace directories of the same path, directories never shadow files,
- * and same-kind duplicates keep the later record while earlier metadata fills
- * gaps (matching system tar extraction). Returns the retained entry, or
- * `undefined` when the incoming entry was dropped.
+ * Archive append/update semantics matching system tar: files replace directories, directories never shadow files,
+ * and same-kind duplicates keep the later record while earlier metadata fills gaps.
  */
 export function upsertArchiveEntry(
 	map: Map<string, ArchiveIndexEntry>,
 	entry: ArchiveIndexEntry,
 ): ArchiveIndexEntry | undefined {
 	const existing = map.get(entry.path);
-	if (!existing) {
+	if (!existing || (existing.isDirectory && !entry.isDirectory)) {
 		map.set(entry.path, entry);
 		return entry;
 	}
-
-	if (existing.isDirectory && !entry.isDirectory) {
-		map.set(entry.path, entry);
-		return entry;
-	}
-
-	if (!existing.isDirectory && entry.isDirectory) {
-		return undefined;
-	}
-
+	if (!existing.isDirectory && entry.isDirectory) return undefined;
 	const merged = {
 		...entry,
 		mtimeMs: entry.mtimeMs ?? existing.mtimeMs,
@@ -38,34 +26,21 @@ export function upsertArchiveEntry(
 	return merged;
 }
 
-/**
- * Synthesize directory entries for every ancestor of every indexed path, so
- * containers that omit directory records (ZIP, cpio, most tars) still list
- * correctly. Enforces `limits.maxEntries` as the map grows.
- */
+/** Synthesize missing ancestor directory entries while enforcing `limits.maxEntries`. */
 export function ensureParentDirectories(map: Map<string, ArchiveIndexEntry>, limits: ArchiveLimits): void {
 	assertEntryCount(map.size, limits);
 	for (const entry of Array.from(map.values())) {
 		const parts = entry.path.split("/");
-		const stop = parts.length - 1;
-		for (let index = 1; index <= stop; index++) {
+		for (let index = 1; index < parts.length; index++) {
 			const dirPath = parts.slice(0, index).join("/");
 			if (!dirPath || map.has(dirPath)) continue;
-			map.set(dirPath, {
-				path: dirPath,
-				isDirectory: true,
-				size: 0,
-			});
+			map.set(dirPath, { path: dirPath, isDirectory: true, size: 0 });
 			assertEntryCount(map.size, limits);
 		}
 	}
 }
 
-/**
- * Rewrite `archivePath` through symlink aliases until it no longer crosses
- * one. Bounded: an exact revisit and an alias chain that keeps growing the
- * path (e.g. `a -> a/b`) both throw a catchable cyclic-symlink error.
- */
+/** Rewrite `archivePath` through symlink aliases up to `maxLinkDepth`, rejecting cycles. */
 export function resolveArchiveLinkPath(
 	entries: ReadonlyMap<string, ArchiveIndexEntry>,
 	archivePath: string,
@@ -88,8 +63,7 @@ export function resolveArchiveLinkPath(
 			break;
 		}
 		if (replacement === undefined) return resolvedPath;
-		// The bound counts performed rewrites, so a chain of exactly
-		// maxLinkDepth aliases still resolves; only needing one more trips it.
+		// Counts performed rewrites so a chain of exactly `maxLinkDepth` still resolves.
 		if (++rewrites > maxLinkDepth) break;
 		resolvedPath = replacement;
 	}

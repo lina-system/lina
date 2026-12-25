@@ -3,54 +3,40 @@ import * as path from "node:path";
 import { ZipPackage } from "../ar";
 import { attribute, childElements, descendants, firstChild, localName, parseXml, type XmlElement } from "./xml";
 
-/** A mammoth-compatible diagnostic emitted while converting a document. */
 export interface DocxMessage {
 	readonly type: "warning" | "error";
 	readonly message: string;
 }
 
-/** The HTML and diagnostics produced by a DOCX conversion. */
 export interface DocxResult {
 	readonly value: string;
 	readonly messages: DocxMessage[];
 }
 
-/** An in-memory or filesystem DOCX input. */
 export type DocxInput =
 	| { readonly buffer: Uint8Array; readonly path?: never }
 	| { readonly path: string; readonly buffer?: never };
 
-/** An image exposed to a custom image converter. */
 export interface DocxImage {
 	readonly contentType: string;
 	readonly altText: string;
-	/** Read the image payload using mammoth's used encoding surface. */
 	read(encoding: "base64"): Promise<string>;
-	/** Read the raw image bytes without a base64 round trip. */
 	readBytes(): Promise<Uint8Array>;
 }
 
-/** HTML attributes returned by a custom image converter. */
 export type ImageAttributes = Readonly<Record<string, string>>;
-
-/** A callback that maps an embedded DOCX image to HTML attributes. */
 export type ImageAttributeConverter = (image: DocxImage) => ImageAttributes | Promise<ImageAttributes>;
-
-/** An image converter created by `images.imgElement`. */
 export interface ImageConverter {
 	readonly convert: ImageAttributeConverter;
 }
 
-/** Options supported by the behavior-compatible DOCX converter. */
 export interface ConvertToHtmlOptions {
 	readonly convertImage?: ImageConverter;
 	readonly styleMap?: string | readonly string[];
 	readonly includeDefaultStyleMap?: boolean;
 }
 
-/** Mammoth-shaped helpers for configuring embedded image conversion. */
 export const images = {
-	/** Wrap an image-to-attributes callback for `convertToHtml`. */
 	imgElement(convert: ImageAttributeConverter): ImageConverter {
 		return { convert };
 	},
@@ -58,7 +44,6 @@ export const images = {
 
 interface Relationship {
 	readonly target: string;
-	readonly type: string;
 	readonly external: boolean;
 }
 
@@ -97,28 +82,7 @@ interface ParagraphBlock {
 	readonly list?: { readonly level: number; readonly ordered: boolean };
 }
 
-interface RawTableCell {
-	readonly html: string;
-	readonly columnSpan: number;
-	readonly merge: "restart" | "continue" | undefined;
-}
-
-interface TableCell {
-	readonly html: string;
-	readonly columnSpan: number;
-	rowSpan: number;
-}
-
-interface HtmlBlock {
-	readonly kind: "html";
-	readonly html: string;
-}
-
-type Block = ParagraphBlock | HtmlBlock;
-
-interface NumberingLevel {
-	readonly ordered: boolean;
-}
+type Block = ParagraphBlock | { readonly kind: "html"; readonly html: string };
 
 interface ConversionContext {
 	/** Lazily inflated DOCX members, capped on total inflated bytes. */
@@ -126,36 +90,21 @@ interface ConversionContext {
 	readonly relationships: ReadonlyMap<string, Relationship>;
 	readonly contentTypes: ReadonlyMap<string, string>;
 	readonly styles: ReadonlyMap<string, Style>;
-	readonly numbering: ReadonlyMap<string, ReadonlyMap<number, NumberingLevel>>;
+	readonly numbering: ReadonlyMap<string, ReadonlyMap<number, boolean>>;
 	readonly messages: DocxMessage[];
 	readonly warnedStyles: Set<string>;
 	readonly customStyles: readonly CustomStyle[];
 	readonly includeDefaultStyleMap: boolean;
 	readonly convertImage: ImageConverter;
 	readonly footnotes: ReadonlyMap<string, XmlElement>;
-	readonly usedFootnotes: Array<{ readonly id: string; readonly ordinal: number }>;
+	readonly usedFootnotes: string[];
 	readonly footnoteOrdinals: Map<string, number>;
 }
 
-const IMAGE_CONTENT_TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
-	bmp: "image/bmp",
-	gif: "image/gif",
-	jpeg: "image/jpeg",
-	jpg: "image/jpeg",
-	png: "image/png",
-	svg: "image/svg+xml",
-	tif: "image/tiff",
-	tiff: "image/tiff",
-	webp: "image/webp",
-};
+const escapeText = (value: string): string =>
+	value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-function escapeText(value: string): string {
-	return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
-function escapeAttribute(value: string): string {
-	return escapeText(value).replaceAll('"', "&quot;");
-}
+const escapeAttr = (value: string): string => escapeText(value).replaceAll('"', "&quot;");
 
 function enabled(property: XmlElement | undefined): boolean | undefined {
 	if (!property) return undefined;
@@ -184,104 +133,91 @@ function mergeFormatting(base: Formatting, override: Formatting): Formatting {
 }
 
 function parseNumberingReference(properties: XmlElement | undefined): NumberingReference | undefined {
-	const numberProperties = firstChild(properties, "numPr");
-	const id = attribute(firstChild(numberProperties, "numId"), "w:val");
+	const numPr = firstChild(properties, "numPr");
+	const id = attribute(firstChild(numPr, "numId"), "w:val");
 	if (!id || id === "0") return undefined;
-	const rawLevel = attribute(firstChild(numberProperties, "ilvl"), "w:val");
-	return { id, level: rawLevel ? Number.parseInt(rawLevel, 10) || 0 : 0 };
+	return { id, level: Number.parseInt(attribute(firstChild(numPr, "ilvl"), "w:val") ?? "0", 10) || 0 };
+}
+
+function parseXmlRoot(xml: string | undefined, childName?: string): XmlElement[] {
+	return xml ? childElements(parseXml(xml), childName) : [];
 }
 
 function parseStyles(xml: string | undefined): Map<string, Style> {
 	const styles = new Map<string, Style>();
-	if (!xml) return styles;
-	const root = parseXml(xml);
-	for (const element of childElements(root, "style")) {
+	for (const element of parseXmlRoot(xml, "style")) {
 		const id = attribute(element, "w:styleId");
-		const rawType = attribute(element, "w:type");
-		if (!id || (rawType !== "paragraph" && rawType !== "character")) continue;
+		const type = attribute(element, "w:type");
+		if (!id || (type !== "paragraph" && type !== "character")) continue;
+		const defAttr = attribute(element, "w:default");
 		styles.set(id, {
 			id,
-			type: rawType,
+			type,
 			name: attribute(firstChild(element, "name"), "w:val") ?? id,
 			basedOn: attribute(firstChild(element, "basedOn"), "w:val"),
 			formatting: formattingFromProperties(firstChild(element, "rPr")),
 			numbering: parseNumberingReference(firstChild(element, "pPr")),
-			isDefault: attribute(element, "w:default") === "1" || attribute(element, "w:default") === "true",
+			isDefault: defAttr === "1" || defAttr === "true",
 		});
 	}
 	return styles;
 }
 
-function resolveStyleFormatting(
-	style: Style | undefined,
-	styles: ReadonlyMap<string, Style>,
-	visited = new Set<string>(),
-): Formatting {
-	if (!style || visited.has(style.id)) return {};
-	visited.add(style.id);
-	const base = style.basedOn ? resolveStyleFormatting(styles.get(style.basedOn), styles, visited) : {};
-	return mergeFormatting(base, style.formatting);
-}
-
-function resolveStyleNumbering(
-	style: Style | undefined,
-	styles: ReadonlyMap<string, Style>,
-	visited = new Set<string>(),
-): NumberingReference | undefined {
-	if (!style || visited.has(style.id)) return undefined;
-	visited.add(style.id);
-	return (
-		style.numbering ?? (style.basedOn ? resolveStyleNumbering(styles.get(style.basedOn), styles, visited) : undefined)
-	);
+function walkStyleChain(style: Style | undefined, styles: ReadonlyMap<string, Style>): Style[] {
+	const chain: Style[] = [];
+	const visited = new Set<string>();
+	for (
+		let current = style;
+		current && !visited.has(current.id);
+		current = current.basedOn ? styles.get(current.basedOn) : undefined
+	) {
+		visited.add(current.id);
+		chain.push(current);
+	}
+	return chain;
 }
 
 function parseRelationships(xml: string | undefined): Map<string, Relationship> {
 	const relationships = new Map<string, Relationship>();
-	if (!xml) return relationships;
-	const root = parseXml(xml);
-	for (const element of childElements(root, "Relationship")) {
+	for (const element of parseXmlRoot(xml, "Relationship")) {
 		const id = attribute(element, "Id");
 		const target = attribute(element, "Target");
-		if (!id || !target) continue;
-		relationships.set(id, {
-			target,
-			type: attribute(element, "Type") ?? "",
-			external: attribute(element, "TargetMode") === "External",
-		});
+		if (id && target) relationships.set(id, { target, external: attribute(element, "TargetMode") === "External" });
 	}
 	return relationships;
 }
 
 function parseContentTypes(xml: string | undefined): Map<string, string> {
 	const types = new Map<string, string>();
-	if (!xml) return types;
-	const root = parseXml(xml);
-	for (const element of childElements(root)) {
-		if (localName(element.name) === "Default") {
-			const extension = attribute(element, "Extension")?.toLowerCase();
-			const contentType = attribute(element, "ContentType");
-			if (extension && contentType) types.set(`.${extension}`, contentType);
-		} else if (localName(element.name) === "Override") {
+	for (const element of parseXmlRoot(xml)) {
+		const contentType = attribute(element, "ContentType");
+		if (!contentType) continue;
+		const name = localName(element.name);
+		if (name === "Default") {
+			const ext = attribute(element, "Extension")?.toLowerCase();
+			if (ext) types.set(`.${ext}`, contentType);
+		} else if (name === "Override") {
 			const part = attribute(element, "PartName");
-			const contentType = attribute(element, "ContentType");
-			if (part && contentType) types.set(part.startsWith("/") ? part.slice(1) : part, contentType);
+			if (part) types.set(part.startsWith("/") ? part.slice(1) : part, contentType);
 		}
 	}
 	return types;
 }
 
-function parseNumbering(xml: string | undefined): Map<string, ReadonlyMap<number, NumberingLevel>> {
-	const result = new Map<string, ReadonlyMap<number, NumberingLevel>>();
+function parseNumbering(xml: string | undefined): Map<string, ReadonlyMap<number, boolean>> {
+	const result = new Map<string, ReadonlyMap<number, boolean>>();
 	if (!xml) return result;
 	const root = parseXml(xml);
-	const abstractLevels = new Map<string, Map<number, NumberingLevel>>();
+	const abstractLevels = new Map<string, Map<number, boolean>>();
 	for (const abstract of childElements(root, "abstractNum")) {
 		const id = attribute(abstract, "w:abstractNumId");
 		if (!id) continue;
-		const levels = new Map<number, NumberingLevel>();
+		const levels = new Map<number, boolean>();
 		for (const level of childElements(abstract, "lvl")) {
-			const index = Number.parseInt(attribute(level, "w:ilvl") ?? "0", 10) || 0;
-			levels.set(index, { ordered: attribute(firstChild(level, "numFmt"), "w:val") !== "bullet" });
+			levels.set(
+				Number.parseInt(attribute(level, "w:ilvl") ?? "0", 10) || 0,
+				attribute(firstChild(level, "numFmt"), "w:val") !== "bullet",
+			);
 		}
 		abstractLevels.set(id, levels);
 	}
@@ -295,8 +231,7 @@ function parseNumbering(xml: string | undefined): Map<string, ReadonlyMap<number
 
 function parseFootnotes(xml: string | undefined): Map<string, XmlElement> {
 	const notes = new Map<string, XmlElement>();
-	if (!xml) return notes;
-	for (const element of childElements(parseXml(xml), "footnote")) {
+	for (const element of parseXmlRoot(xml, "footnote")) {
 		const id = attribute(element, "w:id");
 		if (id && !id.startsWith("-")) notes.set(id, element);
 	}
@@ -308,23 +243,34 @@ function parseCustomStyles(styleMap: string | readonly string[] | undefined): Cu
 	const mappings: CustomStyle[] = [];
 	for (const line of lines) {
 		const match = /^\s*(p|r)\s*\[style-name\s*=\s*['"]([^'"]+)['"]\]\s*=>\s*([\w-]+)/i.exec(line);
-		if (!match) continue;
-		mappings.push({
-			kind: match[1].toLowerCase() === "p" ? "paragraph" : "character",
-			styleName: match[2],
-			tag: match[3],
-		});
+		if (match)
+			mappings.push({
+				kind: match[1].toLowerCase() === "p" ? "paragraph" : "character",
+				styleName: match[2],
+				tag: match[3],
+			});
 	}
 	return mappings;
 }
+
+const IMAGE_MIME: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
+	bmp: "image/bmp",
+	gif: "image/gif",
+	jpeg: "image/jpeg",
+	jpg: "image/jpeg",
+	png: "image/png",
+	svg: "image/svg+xml",
+	tif: "image/tiff",
+	tiff: "image/tiff",
+	webp: "image/webp",
+});
 
 function styleMapping(
 	context: ConversionContext,
 	style: Style | undefined,
 	kind: "paragraph" | "character",
 ): CustomStyle | undefined {
-	if (!style) return undefined;
-	return context.customStyles.find(mapping => mapping.kind === kind && mapping.styleName === style.name);
+	return style ? context.customStyles.find(m => m.kind === kind && m.styleName === style.name) : undefined;
 }
 
 function warnUnrecognisedStyle(
@@ -336,8 +282,10 @@ function warnUnrecognisedStyle(
 	const key = `${kind}:${styleId}`;
 	if (context.warnedStyles.has(key)) return;
 	context.warnedStyles.add(key);
-	const name = style?.name ?? styleId;
-	context.messages.push({ type: "warning", message: `Unrecognised ${kind} style: '${name}' (Style ID: ${styleId})` });
+	context.messages.push({
+		type: "warning",
+		message: `Unrecognised ${kind} style: '${style?.name ?? styleId}' (Style ID: ${styleId})`,
+	});
 }
 
 function paragraphTag(context: ConversionContext, styleId: string | undefined): string {
@@ -349,72 +297,59 @@ function paragraphTag(context: ConversionContext, styleId: string | undefined): 
 		? /^(?:heading\s*|heading)([1-6])$/i.exec(style?.name ?? styleId)
 		: null;
 	if (heading) return `h${heading[1]}`;
-	if (!style?.isDefault && (style?.name.toLowerCase() ?? styleId.toLowerCase()) !== "normal") {
+	if (!style?.isDefault && (style?.name ?? styleId).toLowerCase() !== "normal") {
 		warnUnrecognisedStyle(context, styleId, style, "paragraph");
 	}
 	return "p";
-}
-
-function relationshipPath(target: string): string {
-	if (target.startsWith("/")) return target.slice(1);
-	return path.posix.normalize(path.posix.join("word", target));
 }
 
 function renderFormatting(value: string, formatting: Formatting): string {
 	let html = value;
 	if (formatting.strike) html = `<s>${html}</s>`;
 	if (formatting.vertical === "subscript") html = `<sub>${html}</sub>`;
-	if (formatting.vertical === "superscript") html = `<sup>${html}</sup>`;
+	else if (formatting.vertical === "superscript") html = `<sup>${html}</sup>`;
 	if (formatting.italic) html = `<em>${html}</em>`;
-	if (formatting.bold) html = `<strong>${html}</strong>`;
-	return html;
+	return formatting.bold ? `<strong>${html}</strong>` : html;
 }
 
 async function renderImage(element: XmlElement, context: ConversionContext): Promise<string> {
-	const blip = descendants(element, "blip")[0];
-	const relationshipId = attribute(blip, "r:embed");
-	const relationship = relationshipId ? context.relationships.get(relationshipId) : undefined;
+	const relationship = context.relationships.get(attribute(descendants(element, "blip")[0], "r:embed") ?? "");
 	if (!relationship || relationship.external) return "";
-	const memberPath = relationshipPath(relationship.target);
+	const memberPath = relationship.target.startsWith("/")
+		? relationship.target.slice(1)
+		: path.posix.normalize(path.posix.join("word", relationship.target));
 	const docx = context.package;
 	if (!docx.members.has(memberPath)) {
 		context.messages.push({ type: "warning", message: `Could not find image ${memberPath}` });
 		return "";
 	}
-	const documentProperties = descendants(element, "docPr")[0];
-	const altText = attribute(documentProperties, "descr") ?? attribute(documentProperties, "title") ?? "";
+	const docPr = descendants(element, "docPr")[0];
 	const extension = path.posix.extname(memberPath).toLowerCase();
-	const contentType =
-		context.contentTypes.get(memberPath) ??
-		context.contentTypes.get(extension) ??
-		IMAGE_CONTENT_TYPE_BY_EXTENSION[extension.slice(1)] ??
-		"application/octet-stream";
+	const readBytes = async (): Promise<Uint8Array> => {
+		const bytes = await docx.readBytes(memberPath);
+		if (!bytes) throw new Error(`Could not find image ${memberPath}`);
+		return bytes;
+	};
 	const image: DocxImage = {
-		contentType,
-		altText,
+		contentType:
+			context.contentTypes.get(memberPath) ??
+			context.contentTypes.get(extension) ??
+			IMAGE_MIME[extension.slice(1)] ??
+			"application/octet-stream",
+		altText: attribute(docPr, "descr") ?? attribute(docPr, "title") ?? "",
 		async read(encoding: "base64"): Promise<string> {
 			if (encoding !== "base64") throw new Error(`Unsupported image encoding: ${encoding}`);
-			const bytes = await readImageMember(docx, memberPath);
+			const bytes = await readBytes();
 			return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 		},
-		readBytes(): Promise<Uint8Array> {
-			return readImageMember(docx, memberPath);
-		},
+		readBytes,
 	};
-	const converted = await context.convertImage.convert(image);
-	const attributes = Object.entries(converted)
+	const attrs = Object.entries(await context.convertImage.convert(image))
 		.filter((entry): entry is [string, string] => typeof entry[1] === "string")
 		.sort(([left], [right]) => left.localeCompare(right))
-		.map(([name, value]) => `${name}="${escapeAttribute(value)}"`)
+		.map(([name, value]) => `${name}="${escapeAttr(value)}"`)
 		.join(" ");
-	return attributes ? `<img ${attributes} />` : "<img />";
-}
-
-/** Bytes of an image member already known to exist. */
-async function readImageMember(docx: ZipPackage, memberPath: string): Promise<Uint8Array> {
-	const bytes = await docx.readBytes(memberPath);
-	if (!bytes) throw new Error(`Could not find image ${memberPath}`);
-	return bytes;
+	return attrs ? `<img ${attrs} />` : "<img />";
 }
 
 function renderFootnoteReference(element: XmlElement, context: ConversionContext): string {
@@ -424,9 +359,10 @@ function renderFootnoteReference(element: XmlElement, context: ConversionContext
 	if (ordinal === undefined) {
 		ordinal = context.usedFootnotes.length + 1;
 		context.footnoteOrdinals.set(id, ordinal);
-		context.usedFootnotes.push({ id, ordinal });
+		context.usedFootnotes.push(id);
 	}
-	return `<sup><a href="#footnote-${escapeAttribute(id)}" id="footnote-ref-${escapeAttribute(id)}">[${ordinal}]</a></sup>`;
+	const safe = escapeAttr(id);
+	return `<sup><a href="#footnote-${safe}" id="footnote-ref-${safe}">[${ordinal}]</a></sup>`;
 }
 
 async function renderInlineChildren(element: XmlElement, context: ConversionContext): Promise<string> {
@@ -445,7 +381,7 @@ async function renderInlineChildren(element: XmlElement, context: ConversionCont
 				: anchor
 					? `#${anchor}`
 					: undefined;
-			html += target ? `<a href="${escapeAttribute(target)}">${contents}</a>` : contents;
+			html += target ? `<a href="${escapeAttr(target)}">${contents}</a>` : contents;
 		} else if (name !== "del") {
 			html += await renderInlineChildren(child, context);
 		}
@@ -458,10 +394,11 @@ async function renderRun(run: XmlElement, context: ConversionContext): Promise<s
 	const styleId = attribute(firstChild(properties, "rStyle"), "w:val");
 	const style = styleId ? context.styles.get(styleId) : undefined;
 	const custom = styleMapping(context, style, "character");
-	let formatting = mergeFormatting(
-		resolveStyleFormatting(style, context.styles),
-		formattingFromProperties(properties),
+	const baseFmt = walkStyleChain(style, context.styles).reduceRight<Formatting>(
+		(acc, item) => mergeFormatting(acc, item.formatting),
+		{},
 	);
+	let formatting = mergeFormatting(baseFmt, formattingFromProperties(properties));
 	if (styleId && !custom) {
 		if (context.includeDefaultStyleMap && (style?.name ?? styleId).toLowerCase() === "strong") {
 			formatting = { ...formatting, bold: true };
@@ -474,23 +411,16 @@ async function renderRun(run: XmlElement, context: ConversionContext): Promise<s
 		const name = localName(child.name);
 		if (name === "t" || name === "instrText") {
 			for (const node of child.children) if (node.kind === "text") value += escapeText(node.value);
-		} else if (name === "tab") {
-			value += "\t";
-		} else if (name === "br") {
+		} else if (name === "tab") value += "\t";
+		else if (name === "br") {
 			if (attribute(child, "w:type") !== "page") value += "<br />";
-		} else if (name === "noBreakHyphen") {
-			value += "‑";
-		} else if (name === "softHyphen") {
-			value += "­";
-		} else if (name === "drawing" || name === "pict") {
-			value += await renderImage(child, context);
-		} else if (name === "footnoteReference") {
-			value += renderFootnoteReference(child, context);
-		}
+		} else if (name === "noBreakHyphen") value += "‑";
+		else if (name === "softHyphen") value += "­";
+		else if (name === "drawing" || name === "pict") value += await renderImage(child, context);
+		else if (name === "footnoteReference") value += renderFootnoteReference(child, context);
 	}
-	let html = renderFormatting(value, formatting);
-	if (custom) html = `<${custom.tag}>${html}</${custom.tag}>`;
-	return html;
+	const html = renderFormatting(value, formatting);
+	return custom ? `<${custom.tag}>${html}</${custom.tag}>` : html;
 }
 
 async function parseParagraph(element: XmlElement, context: ConversionContext): Promise<ParagraphBlock | undefined> {
@@ -498,21 +428,12 @@ async function parseParagraph(element: XmlElement, context: ConversionContext): 
 	const styleId = attribute(firstChild(properties, "pStyle"), "w:val");
 	const style = styleId ? context.styles.get(styleId) : undefined;
 	const tag = paragraphTag(context, styleId);
-	const directNumbering = parseNumberingReference(properties);
-	const numberingReference = directNumbering ?? resolveStyleNumbering(style, context.styles);
+	const numRef =
+		parseNumberingReference(properties) ?? walkStyleChain(style, context.styles).find(s => s.numbering)?.numbering;
 	const html = await renderInlineChildren(element, context);
-	if (!html && !numberingReference) return undefined;
-	const numberingLevel = numberingReference
-		? context.numbering.get(numberingReference.id)?.get(numberingReference.level)
-		: undefined;
-	return {
-		kind: "paragraph",
-		html,
-		tag,
-		list: numberingReference
-			? { level: numberingReference.level, ordered: numberingLevel?.ordered ?? true }
-			: undefined,
-	};
+	if (!html && !numRef) return undefined;
+	const ordered = numRef ? (context.numbering.get(numRef.id)?.get(numRef.level) ?? true) : true;
+	return { kind: "paragraph", html, tag, list: numRef ? { level: numRef.level, ordered } : undefined };
 }
 
 function renderList(
@@ -527,8 +448,7 @@ function renderList(
 	while (index < items.length) {
 		const item = items[index];
 		const list = item.list;
-		if (!list || list.level < level || (list.level === level && list.ordered !== ordered)) break;
-		if (list.level > level) break;
+		if (!list || list.level !== level || list.ordered !== ordered) break;
 		html += `<li>${item.html}`;
 		index++;
 		while (index < items.length && (items[index].list?.level ?? -1) > level) {
@@ -538,8 +458,7 @@ function renderList(
 		}
 		html += "</li>";
 	}
-	html += `</${tag}>`;
-	return { html, next: index };
+	return { html: `${html}</${tag}>`, next: index };
 }
 
 function renderBlocks(blocks: readonly Block[]): string {
@@ -572,44 +491,36 @@ function renderBlocks(blocks: readonly Block[]): string {
 	return html;
 }
 
-async function parseTableCell(element: XmlElement, context: ConversionContext): Promise<RawTableCell> {
-	const properties = firstChild(element, "tcPr");
-	const span = Number.parseInt(attribute(firstChild(properties, "gridSpan"), "w:val") ?? "1", 10) || 1;
-	const verticalMerge = firstChild(properties, "vMerge");
-	const mergeValue = attribute(verticalMerge, "w:val");
-	const merge = verticalMerge ? (mergeValue === "restart" ? "restart" : "continue") : undefined;
-	const blocks = await parseBlocks(childElements(element), context);
-	return { html: renderBlocks(blocks), columnSpan: span, merge };
-}
-
 async function renderTable(element: XmlElement, context: ConversionContext): Promise<string> {
-	const rows: TableCell[][] = [];
-	let active = new Map<number, TableCell>();
+	type Cell = { html: string; columnSpan: number; rowSpan: number };
+	const rows: Cell[][] = [];
+	let active = new Map<number, Cell>();
 	for (const rowElement of childElements(element, "tr")) {
-		const row: TableCell[] = [];
-		const nextActive = new Map<number, TableCell>();
+		const row: Cell[] = [];
+		const nextActive = new Map<number, Cell>();
 		let column = 0;
-		const extended = new Set<TableCell>();
+		const extended = new Set<Cell>();
 		for (const cellElement of childElements(rowElement, "tc")) {
-			const raw = await parseTableCell(cellElement, context);
-			if (raw.merge === "continue") {
-				const origin = active.get(column);
-				if (origin) {
-					if (!extended.has(origin)) {
-						origin.rowSpan++;
-						extended.add(origin);
-					}
-					for (let offset = 0; offset < raw.columnSpan; offset++) nextActive.set(column + offset, origin);
-					column += raw.columnSpan;
-					continue;
+			const properties = firstChild(cellElement, "tcPr");
+			const columnSpan = Number.parseInt(attribute(firstChild(properties, "gridSpan"), "w:val") ?? "1", 10) || 1;
+			const vMerge = firstChild(properties, "vMerge");
+			const merge = vMerge ? (attribute(vMerge, "w:val") === "restart" ? "restart" : "continue") : undefined;
+			const cellHtml = renderBlocks(await parseBlocks(childElements(cellElement), context));
+			const origin = merge === "continue" ? active.get(column) : undefined;
+			if (origin) {
+				if (!extended.has(origin)) {
+					origin.rowSpan++;
+					extended.add(origin);
+				}
+				for (let offset = 0; offset < columnSpan; offset++) nextActive.set(column + offset, origin);
+			} else {
+				const cell: Cell = { html: cellHtml, columnSpan, rowSpan: 1 };
+				row.push(cell);
+				if (merge === "restart") {
+					for (let offset = 0; offset < columnSpan; offset++) nextActive.set(column + offset, cell);
 				}
 			}
-			const cell: TableCell = { html: raw.html, columnSpan: raw.columnSpan, rowSpan: 1 };
-			row.push(cell);
-			if (raw.merge === "restart") {
-				for (let offset = 0; offset < raw.columnSpan; offset++) nextActive.set(column + offset, cell);
-			}
-			column += raw.columnSpan;
+			column += columnSpan;
 		}
 		rows.push(row);
 		active = nextActive;
@@ -618,9 +529,9 @@ async function renderTable(element: XmlElement, context: ConversionContext): Pro
 	for (const row of rows) {
 		html += "<tr>";
 		for (const cell of row) {
-			const columnSpan = cell.columnSpan > 1 ? ` colspan="${cell.columnSpan}"` : "";
-			const rowSpan = cell.rowSpan > 1 ? ` rowspan="${cell.rowSpan}"` : "";
-			html += `<td${columnSpan}${rowSpan}>${cell.html}</td>`;
+			const col = cell.columnSpan > 1 ? ` colspan="${cell.columnSpan}"` : "";
+			const span = cell.rowSpan > 1 ? ` rowspan="${cell.rowSpan}"` : "";
+			html += `<td${col}${span}>${cell.html}</td>`;
 		}
 		html += "</tr>";
 	}
@@ -646,24 +557,17 @@ async function parseBlocks(elements: readonly XmlElement[], context: ConversionC
 async function renderFootnotes(context: ConversionContext): Promise<string> {
 	if (context.usedFootnotes.length === 0) return "";
 	let html = "<ol>";
-	for (const note of context.usedFootnotes) {
-		const element = context.footnotes.get(note.id);
+	for (const id of context.usedFootnotes) {
+		const element = context.footnotes.get(id);
 		if (!element) continue;
 		let contents = renderBlocks(await parseBlocks(childElements(element), context));
-		const backlink = `<a href="#footnote-ref-${escapeAttribute(note.id)}">↑</a>`;
-		const lastParagraph = contents.lastIndexOf("</p>");
-		if (lastParagraph === -1) contents += backlink;
-		else contents = `${contents.slice(0, lastParagraph)} ${backlink}${contents.slice(lastParagraph)}`;
-		html += `<li id="footnote-${escapeAttribute(note.id)}">${contents}</li>`;
+		const safe = escapeAttr(id);
+		const backlink = `<a href="#footnote-ref-${safe}">↑</a>`;
+		const lastP = contents.lastIndexOf("</p>");
+		contents = lastP === -1 ? contents + backlink : `${contents.slice(0, lastP)} ${backlink}${contents.slice(lastP)}`;
+		html += `<li id="footnote-${safe}">${contents}</li>`;
 	}
 	return `${html}</ol>`;
-}
-
-function defaultImageConverter(): ImageConverter {
-	return images.imgElement(async image => ({
-		alt: image.altText,
-		src: `data:${image.contentType};base64,${await image.read("base64")}`,
-	}));
 }
 
 /** Convert a DOCX buffer or path to mammoth-compatible HTML. */
@@ -672,6 +576,10 @@ export async function convertToHtml(input: DocxInput, options: ConvertToHtmlOpti
 	const docx = await ZipPackage.open(bytes);
 	const documentXml = await docx.readText("word/document.xml");
 	if (!documentXml) throw new Error("Invalid DOCX: missing word/document.xml");
+	const defaultImage = images.imgElement(async image => ({
+		alt: image.altText,
+		src: `data:${image.contentType};base64,${await image.read("base64")}`,
+	}));
 	const context: ConversionContext = {
 		package: docx,
 		relationships: parseRelationships(await docx.readText("word/_rels/document.xml.rels")),
@@ -682,13 +590,12 @@ export async function convertToHtml(input: DocxInput, options: ConvertToHtmlOpti
 		warnedStyles: new Set(),
 		customStyles: parseCustomStyles(options.styleMap),
 		includeDefaultStyleMap: options.includeDefaultStyleMap !== false,
-		convertImage: options.convertImage ?? defaultImageConverter(),
+		convertImage: options.convertImage ?? defaultImage,
 		footnotes: parseFootnotes(await docx.readText("word/footnotes.xml")),
 		usedFootnotes: [],
 		footnoteOrdinals: new Map(),
 	};
-	const document = parseXml(documentXml);
-	const body = firstChild(document, "body");
+	const body = firstChild(parseXml(documentXml), "body");
 	if (!body) throw new Error("Invalid DOCX: missing document body");
 	const value = renderBlocks(await parseBlocks(childElements(body), context)) + (await renderFootnotes(context));
 	return { value, messages: context.messages };

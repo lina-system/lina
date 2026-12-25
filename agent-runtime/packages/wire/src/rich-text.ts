@@ -52,14 +52,6 @@ export type RichTextNode = { readonly type: "md"; readonly data: string } | Rich
 export type RichTextPart = string | RichTextNode;
 export type RichText = RichTextPart | readonly RichText[];
 
-export function isRichTextNode(part: RichTextPart): part is RichTextNode {
-	return typeof part !== "string";
-}
-
-export function isRichTextAtom(part: RichTextPart): part is RichTextAtom {
-	return isRichTextNode(part) && part.type !== "md";
-}
-
 function isList(input: RichText): input is readonly RichText[] {
 	return Array.isArray(input);
 }

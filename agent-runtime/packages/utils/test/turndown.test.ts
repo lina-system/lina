@@ -132,6 +132,14 @@ describe("TurndownService golden compatibility", () => {
 		expect(service.turndown(html)).toBe("### Title\n\n---\n\n+   one\n\n*e* __s__\n\n~~~js\nx\n~~~\n\n{blank}");
 	});
 
+	it("reads a column's alignment from the style when its align attribute names none", () => {
+		const service = new TurndownService();
+		service.use(gfm);
+		const cell = (attributes: string) => `<th ${attributes}>A</th>`;
+		const html = `<table><tr>${cell('align="" style="text-align: right"')}${cell('align="justify" style="text-align: center"')}${cell('align="left" style="text-align: right"')}</tr></table>`;
+		expect(service.turndown(html)).toBe("| A | A | A |\n| --: | :-: | :-- |");
+	});
+
 	it("accepts a standards-shaped node", () => {
 		const text: TurndownNode = {
 			nodeType: 3,
