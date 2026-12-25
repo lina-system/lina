@@ -83,7 +83,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Core talk (browser smoke)** | On app, API schema, talk route, mock gateway, `storage/postgres/compose.yaml` or `scripts/mock-core.sh` edits, reload during a turn and attach a picture and file. | Replaced by the full suite |
 | **Core talk (browser)** | Skip | Run every script, including mid-reply reload and lost-answer recovery. Both jobs start a real core per script and fail on skipped tests. Both budget 8 min until smoke timings are available. |
 | **App glasses lens (simulator)** | Lens sources, shared words, talk text, models, data, fixtures, API and schema inputs, build configuration, version and browser setup (see `_GLASSES_PATHS` and `_GLASSES_FILES`) | Full simulator |
-| **Rust tests (Linux arm64)** | [Selected queue paths](#macos-jobs-run-in-the-merge-queue) and repair PRs | Full Clippy and tests |
+| **Rust tests (Linux arm64)** | [Selected queue paths](#macos-jobs-run-in-the-merge-queue) and repair PRs: all four partitions must pass, and one of them runs Clippy | The same |
 | **Linux binaries (x64)** and **Linux binaries (arm64)** | Skip | Upload both native builds for seven days |
 | **Browser task suite** | `tests/browser/` (including its fixture target) or `scripts/ci/browser-apt.sh` | Manual only |
 
