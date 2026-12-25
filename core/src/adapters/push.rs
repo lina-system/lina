@@ -1,4 +1,6 @@
 //! Web push subscriptions and owed push messages. Takes no lock and appends no event because the sender compares whole states.
+//! What a message says stays in the core (lina#2146): the push services carry only [`Owed::wake_up`], and the device
+//! reads the message with [`push_message`] over its own session.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -62,19 +64,32 @@ const EXPIRE: &str = "DELETE FROM public.push_subscriptions WHERE expires_at <= 
 /// addresses does not ring every open wait once more. Nor is it when it holds the message as an `earlier` core wrote it.
 const OWED: &str = "WITH wanted AS (
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::boolean[]) AS w(tag, message, earlier, released))
-    SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, w.tag, w.message, false AS close
+    SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, w.tag, w.message, false AS close, p.wake_id
     FROM public.push_subscriptions s CROSS JOIN wanted w
-    LEFT JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
+    JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
     WHERE w.released
       AND (p.message IS NULL
            OR (p.message::jsonb - 'badge' - 'navigate') NOT IN (
                w.message::jsonb - 'badge' - 'navigate', w.earlier::jsonb - 'badge' - 'navigate'))
     UNION ALL
     SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, p.tag,
-           json_build_object('v', 1, 'type', 'close', 'tag', p.tag, 'badge', $5::bigint)::text, true
+           json_build_object('v', 1, 'type', 'close', 'tag', p.tag)::text, true, p.wake_id
     FROM public.pushes p JOIN public.push_subscriptions s USING (subscription_id)
     WHERE NOT EXISTS (SELECT FROM wanted w WHERE w.tag = p.tag)
     ORDER BY subscription_id, tag";
+/// Gives each push about to be sent its `wake_id` first, because a device may read it before its push service answers
+/// the core. The row has no message until then.
+const RESERVE: &str = "INSERT INTO public.pushes (subscription_id, tag)
+    SELECT s.subscription_id, w.tag
+    FROM public.push_subscriptions s CROSS JOIN unnest($1::text[], $2::boolean[]) AS w(tag, released)
+    WHERE w.released
+    ON CONFLICT DO NOTHING";
+/// A push no service accepted leaves nothing on the device to close.
+const UNSENT: &str =
+    "DELETE FROM public.pushes WHERE message IS NULL AND NOT (tag = ANY ($1::text[]))";
+const WOKEN: &str =
+    "SELECT p.tag FROM public.pushes p JOIN public.push_subscriptions s USING (subscription_id)
+    WHERE p.wake_id = $1 AND s.pairing_id IS NOT DISTINCT FROM $2 LIMIT 1";
 const SHOWN: &str = "INSERT INTO public.pushes (subscription_id, tag, message) VALUES ($1, $2, $3)
     ON CONFLICT (subscription_id, tag) DO UPDATE SET message = EXCLUDED.message";
 const CLOSED: &str = "DELETE FROM public.pushes WHERE subscription_id = $1 AND tag = $2";
@@ -94,6 +109,21 @@ pub struct Owed {
     pub tag: String,
     pub message: String,
     pub close: bool,
+    /// Names this push to the device: random, so it tells a push service nothing of the item.
+    pub wake: String,
+}
+
+impl Owed {
+    /// All that leaves the core. A worker installed before lina#2146 drops any `v` but 1, so the wake-up keeps the
+    /// shape that worker shows, with one fixed `kind`, and `wake` carries the version of the wake-up itself.
+    pub fn wake_up(&self) -> String {
+        if self.close {
+            json!({"v": 1, "type": "close", "tag": self.wake})
+        } else {
+            json!({"v": 1, "type": "show", "kind": "ask", "tag": self.wake, "wake": 2})
+        }
+        .to_string()
+    }
 }
 
 fn cut(text: &str) -> String {
@@ -111,7 +141,6 @@ struct Wanted {
     messages: Vec<String>,
     earlier: Vec<String>,
     released: Vec<bool>,
-    badge: i64,
 }
 
 impl Wanted {
@@ -131,10 +160,8 @@ impl Wanted {
 /// An approval's title is its words (lina#323), which the device shows as written (`worded`). An item with no text of its
 /// own names its agent.
 async fn wanted(tx: &Transaction<'_>) -> Result<Wanted, StoreError> {
-    let mut wanted = Wanted {
-        badge: outgoing::open_now_badge_count(tx).await?,
-        ..Wanted::default()
-    };
+    let mut wanted = Wanted::default();
+    let badge = outgoing::open_now_badge_count(tx).await?;
     let mut digests: BTreeMap<String, Vec<(OutgoingRow, String)>> = BTreeMap::new();
     for pg_row in &tx.query(OUTGOING_RELEASED, &[]).await? {
         let row = outgoing::row_from_pg(pg_row);
@@ -152,7 +179,7 @@ async fn wanted(tx: &Transaction<'_>) -> Result<Wanted, StoreError> {
                 row: Box::new(row),
                 interruption,
             },
-            wanted.badge,
+            badge,
         );
         let approval: Option<Json<Value>> = pg_row.get(19);
         if let Some(words) = approval.and_then(|Json(a)| words::of_approval(&a)) {
@@ -175,10 +202,10 @@ async fn wanted(tx: &Transaction<'_>) -> Result<Wanted, StoreError> {
         if released {
             rows.retain(|(row, _)| row.state == State::Sent);
         }
-        let message = digest_message(&tag, &rows, wanted.badge);
+        let message = digest_message(&tag, &rows, badge);
         // An earlier core listed what it sent at one time by id.
         rows.sort_by_key(|(row, _)| (row.sent_at, row.id.0));
-        let earlier = digest_message(&tag, &rows, wanted.badge);
+        let earlier = digest_message(&tag, &rows, badge);
         wanted.add(&message, &earlier, released);
     }
     Ok(wanted)
@@ -238,11 +265,14 @@ pub async fn push_remove_pairing(
 
 pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
     tx.execute(EXPIRE, &[]).await?;
-    owed_now(tx).await
+    let wanted = wanted(tx).await?;
+    tx.execute(UNSENT, &[&wanted.tags]).await?;
+    tx.execute(RESERVE, &[&wanted.tags, &wanted.released])
+        .await?;
+    owed_among(tx, &wanted).await
 }
 
-async fn owed_now(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
-    let wanted = wanted(tx).await?;
+async fn owed_among(tx: &Transaction<'_>, wanted: &Wanted) -> Result<Vec<Owed>, StoreError> {
     Ok(tx
         .query(
             OWED,
@@ -251,7 +281,6 @@ async fn owed_now(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
                 &wanted.messages,
                 &wanted.earlier,
                 &wanted.released,
-                &wanted.badge,
             ],
         )
         .await?
@@ -267,6 +296,7 @@ async fn owed_now(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
             tag: row.get(5),
             message: row.get(6),
             close: row.get(7),
+            wake: row.get(8),
         })
         .collect())
 }
@@ -281,13 +311,36 @@ pub async fn push_still_owed(
     if !outgoing::read_notifications_enabled(tx).await? {
         return Ok(None);
     }
-    Ok(owed_now(tx)
+    Ok(owed_among(tx, &wanted(tx).await?)
         .await?
         .into_iter()
         .find(|now| {
             !now.close && now.subscription.id == listed.subscription.id && now.tag == listed.tag
         })
         .map(|now| now.message))
+}
+
+/// What the push named `wake` says now, for the pairing whose device it was sent to. None once its item no longer
+/// waits, or when the push went to another pairing's device.
+pub async fn push_message(
+    tx: &Transaction<'_>,
+    wake: &str,
+    pairing: Option<PairingId>,
+) -> Result<Option<String>, StoreError> {
+    // PostgreSQL refuses a NUL in a text value, so no push has one in its name.
+    if wake.contains('\0') {
+        return Ok(None);
+    }
+    let Some(row) = tx.query_opt(WOKEN, &[&wake, &pairing.map(|p| p.0)]).await? else {
+        return Ok(None);
+    };
+    let tag: String = row.get(0);
+    let wanted = wanted(tx).await?;
+    Ok(wanted
+        .tags
+        .iter()
+        .zip(wanted.messages)
+        .find_map(|(t, message)| (*t == tag).then_some(message)))
 }
 
 pub async fn push_shown(

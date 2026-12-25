@@ -16,6 +16,7 @@ import { sideToUpdate } from "../../client/src/model/core-version";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, Outgoing, type OpenRequest, type PushHost } from "./push";
+import { shareSession } from "./pwa";
 import { ReportView, useInspectorWidth } from "./report/viewer";
 import { activeTab, back, baseOf, claimPaths, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
@@ -479,6 +480,13 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);
   }, [kept]);
+  // The worker's copy is the sign-in stored now, which may be another window's. A refused one is taken back, and shared
+  // again once the core takes it, the same token entered again included.
+  useEffect(() => {
+    if (!(store.source instanceof HttpSource)) return;
+    const stored = readToken();
+    void shareSession(store.denied && stored === kept ? null : stored);
+  }, [store, kept, store.denied]);
   useLayoutEffect(() => {
     if (!entry) return startLive(store);
     clearPreviews(store.source);
@@ -491,7 +499,8 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     return () => window.removeEventListener("beforeunload", warn);
   }, [store]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
-  useEffect(() => { if (entry && readToken() === null) push.signedOut(); else if (!entry && push.state === "unknown") void push.start(); }, [entry, kept, push]);
+  // The entered token may belong to another pairing, and the core answers a push only to the one its device is saved under.
+  useEffect(() => { if (entry && readToken() === null) push.signedOut(); else if (!entry && push.state !== "loading") void push.start(); }, [entry, kept, push]);
   const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]);
   useEffect(() => { if (entry) outgoing.clear(); else void outgoing.update(); }, [outgoing, entry, store.version, store.outgoingChanges]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
