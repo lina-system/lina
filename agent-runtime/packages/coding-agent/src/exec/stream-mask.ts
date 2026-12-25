@@ -32,6 +32,12 @@ export class StreamMask {
 		return whole.masked;
 	}
 
+	/** Where a cut of the masked `text` at `at` ends: behind the mask, when it would fall within one. */
+	cutEnd(text: string, at: number): number {
+		const start = at > 0 ? text.lastIndexOf(this.#mask, at - 1) : -1;
+		return start < 0 ? at : Math.max(at, start + this.#mask.length);
+	}
+
 	/** Forgets the held end, because the text it belongs to is replaced. */
 	drop(): void {
 		this.#held = "";

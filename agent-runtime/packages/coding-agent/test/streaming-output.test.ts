@@ -314,6 +314,25 @@ describe("OutputSink", () => {
 			}
 		});
 
+		test("and shows the whole mask where the width of a line falls into it", async () => {
+			const MASK = "«redacted-secret»";
+			for (let before = 0; before <= 40; before++) {
+				const { sink, artifact } = await spillingSink("whole", {
+					mask: new StreamMask([SECRET], MASK),
+					maxColumns: 32,
+				});
+				const line = `${"x".repeat(before)}${SECRET}`;
+				sink.push(`${line}\nend\n`);
+				const { output, columnTruncatedLines } = await sink.dump();
+				const [shown] = output.split("\n");
+				if (before + Buffer.byteLength(MASK) <= 32) expect(shown).toBe(`${"x".repeat(before)}${MASK}`);
+				// From 28 on, not even the mask's first character, two bytes long, fits before the ellipsis.
+				else if (before < 28) expect(shown).toBe(`${"x".repeat(before)}${MASK}…`);
+				else expect(shown).toBe(`${"x".repeat(Math.min(before, 29))}…`);
+				if (columnTruncatedLines) expect(await artifact()).toBe(`${"x".repeat(before)}${MASK}\nend\n`);
+			}
+		});
+
 		test("at the kept beginning and end, and at the cap of the saved file", async () => {
 			for (let shift = 0; shift < 24; shift++) {
 				let saved = "";
