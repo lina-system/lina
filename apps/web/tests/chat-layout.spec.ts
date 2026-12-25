@@ -996,36 +996,63 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
     });
   }
 
-  test("1280: report cards that arrive under a goal's thread leave the latest answer in view", async ({ page }) => {
-    await page.setViewportSize(SIZES[1].viewport);
-    const now = Math.floor(Date.now() / 1000), talk = longTalk("ag-1", now);
-    const reports = Array.from({ length: 6 }, (_, i): CoreReportSummary => ({ id: `rep_${i}`, agent: "ag-1", item_id: "G1", private: false, title: `보고서 ${i + 1}`, summary: "변경 목록", version: 1, createdAt: now, updatedAt: now }));
-    let release = () => {};
-    const held = new Promise<void>((done) => { release = done; });
-    await serveCore(page, {
-      routes: [...LIST_ROUTES, ["item", "G1"]],
-      onApi: async (route, url) => {
-        if (url.pathname === "/api/lina/reports") { await held; await route.fulfill({ json: { reports } }); return true; }
-        if (url.pathname !== talkPath("G1")) return false;
-        await route.fulfill({ json: { ...talk, session_id: "conv-G1" } });
-        return true;
-      },
+  for (const size of [SIZES[2], SIZES[1]]) {
+    test(`${size.name}: report cards that arrive under a goal's thread leave the latest answer in view`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      const now = Math.floor(Date.now() / 1000), talk = longTalk("ag-1", now);
+      const reports = Array.from({ length: 6 }, (_, i): CoreReportSummary => ({ id: `rep_${i}`, agent: "ag-1", item_id: "G1", private: false, title: `보고서 ${i + 1}`, summary: "변경 목록", version: 1, createdAt: now, updatedAt: now }));
+      let release = () => {};
+      const held = new Promise<void>((done) => { release = done; });
+      await serveCore(page, {
+        routes: [...LIST_ROUTES, ["item", "G1"]],
+        onApi: async (route, url) => {
+          if (url.pathname === "/api/lina/reports") { await held; await route.fulfill({ json: { reports } }); return true; }
+          if (url.pathname !== talkPath("G1")) return false;
+          await route.fulfill({ json: { ...talk, session_id: "conv-G1" } });
+          return true;
+        },
+      });
+      await page.goto("/app/#/threads/ag-1/G1");
+      const thread = page.getByTestId("goal-thread"), scroller = page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns");
+      await expect(thread.getByTestId("talk-reply")).toHaveCount(talk.messages.length / 2);
+      await settledAnimations(page);
+      const top = () => scroller.evaluate(async (el) => {
+        for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done));
+        return el.scrollTop;
+      });
+      const before = await top();
+      expect(before).toBeGreaterThan(2000);
+      release();
+      await expect(thread.getByTestId("goal-outputs").getByRole("listitem")).toHaveCount(reports.length);
+      await settledAnimations(page);
+      expect(await top()).toBeCloseTo(before, 0);
+      await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
     });
-    await page.goto("/app/#/threads/ag-1/G1");
-    const thread = page.getByTestId("goal-thread"), scroller = thread.locator(".agent-talk-turns");
-    await expect(thread.getByTestId("talk-reply")).toHaveCount(talk.messages.length / 2);
-    await settledAnimations(page);
-    const top = () => scroller.evaluate(async (el) => {
+  }
+
+  test("390: a phone chat at its end stays there when its waiting line or composer grows", async ({ page }) => {
+    await page.setViewportSize(SIZES[2].viewport);
+    await openLayout(page, false);
+    const scroller = page.locator(".phone-main");
+    const fromEnd = () => scroller.evaluate(async (el) => {
       for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done));
-      return el.scrollTop;
+      return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);
     });
-    const before = await top();
-    expect(before).toBeGreaterThan(2000);
-    release();
-    await expect(thread.getByTestId("goal-outputs").getByRole("listitem")).toHaveCount(reports.length);
+    const waiting = page.getByTestId("talk-waiting"), field = page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" });
+    await expect(waiting).toBeVisible();
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    const waitHeightBefore = (await waiting.boundingBox())!.height;
+    await waiting.getByRole("button").first().click();
+    await expect.poll(async () => (await waiting.boundingBox())!.height).toBeGreaterThan(waitHeightBefore);
     await settledAnimations(page);
-    expect(await top()).toBeCloseTo(before, 0);
-    await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
+    expect(await fromEnd()).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+    const formHeightBefore = (await page.locator(".agent-talk-form").boundingBox())!.height;
+    await field.fill(["첫째 줄", "둘째 줄", "셋째 줄", "넷째 줄", "다섯째 줄"].join("\n"));
+    await expect.poll(async () => (await page.locator(".agent-talk-form").boundingBox())!.height).toBeGreaterThan(formHeightBefore);
+    await settledAnimations(page);
+    expect(await fromEnd()).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("talk-jump")).toHaveCount(0);
   });
 });
 
