@@ -134,6 +134,14 @@ def test_required_check_requires_every_partition(name: str, worker: str) -> None
         assert check.returncode == (0 if result == "success" else 1)
 
 
+@pytest.mark.parametrize("worker", ["rust_shard", "rust_arm64_shard"])
+def test_one_partition_runs_clippy(worker: str) -> None:
+    job = _JOBS[worker]
+    [clippy] = [step for step in job["steps"] if "cargo clippy" in step.get("run", "")]
+    parts = range(len(job["strategy"]["matrix"]["partition"]))
+    assert sum(gha.condition(clippy.get("if", "true"), {"strategy": {"job-index": i}}) for i in parts) == 1
+
+
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
 def test_without_a_macos_build_no_part_starts_and_the_required_check_still_judges_them(result: str) -> None:
     started = _started("[]", build_result=result)
