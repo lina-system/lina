@@ -1048,3 +1048,36 @@ fn a_signed_in_browser_shows_the_page_it_is_on_and_each_page_it_visited() {
     assert_eq!(kinds(&lines), ["step", "source"]);
     assert!(!wire(&lines).contains(SECRET_A), "{}", wire(&lines));
 }
+
+#[test]
+fn a_secret_in_the_address_of_a_web_read_or_a_failed_one_is_found() {
+    let base = Instant::now();
+    let held = format!("https://news.example/feed?key={SECRET_A}");
+    let read = |facts: Value| {
+        let mut frame = json!({"tool": "read", "call": "c1", "source": "https://news.example/old"});
+        let given = facts.as_object().unwrap().clone();
+        frame.as_object_mut().unwrap().extend(given);
+        frame
+    };
+    for (frame, found) in [
+        (
+            json!({"type": "read", "kind": "web_page", "text": "News", "final_url": held}),
+            true,
+        ),
+        (
+            json!({"type": "read_failed", "code": "not_found", "source": held}),
+            true,
+        ),
+        (
+            json!({"type": "read_failed", "code": "not_found", "final_url": held}),
+            true,
+        ),
+        (json!({"type": "read_failed", "code": "not_found"}), false),
+    ] {
+        let mut r = reducer();
+        for event in events(&mut engine(), &[read(frame.clone())]) {
+            r.event(&event, at(base, 0));
+        }
+        assert_eq!(r.leaked(), found.then_some("vault/a"), "{frame}");
+    }
+}

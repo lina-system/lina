@@ -246,6 +246,38 @@ async fn the_app_role_cannot_change_a_source_or_write_a_span_and_another_agent_c
 }
 
 #[tokio::test]
+async fn source_entries_follow_their_source_agent_and_holder() {
+    let w = world("sources_entries").await;
+    let src = keep_a(&w).await;
+    let entry = |who: &str| {
+        format!(
+            "INSERT INTO memory.source_entries (source_id, n, agent_id, entry_key, revision, title, start_char, end_char) VALUES ({src}, 0, '{who}', 'urn:1', repeat('0', 64), 'Menu', 0, 5)"
+        )
+    };
+    assert_refused(&w.b, &entry("a"), SqlState::INSUFFICIENT_PRIVILEGE).await;
+    assert_refused(&w.b, &entry("b"), SqlState::FOREIGN_KEY_VIOLATION).await;
+    run(&w.a, &entry("a"), &[]).await;
+    run(&w.a, "INSERT INTO memory.source_reads (agent_id, turn_id, message_id, call_id, address, outcome, source_id) VALUES ('a', $1::text::uuid, $2, 'c', 'https://example.com/menu', 'read', $3)", &[&w.a_turn, &w.a_msg, &src]).await;
+    refused! { &w.a, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "UPDATE memory.source_entries SET title = 'other'"; "DELETE FROM memory.source_entries";
+        "UPDATE memory.source_reads SET outcome = 'empty'"; "DELETE FROM memory.source_reads";
+    }
+    let seen = async |c: &Client| {
+        let entries = count_of(c, "SELECT count(*) FROM memory.source_entries", &[]).await;
+        let reads = count_of(c, "SELECT count(*) FROM memory.source_reads", &[]).await;
+        (entries, reads)
+    };
+    assert_eq!((seen(&w.a).await, seen(&w.b).await), ((1, 1), (0, 0)));
+    let person: i64 = one(&w.o, "INSERT INTO memory.people (name, owner) VALUES ('Second Person', false) RETURNING person_id", &[]).await;
+    let as_holder = "SELECT set_config('lina.holder', $1, false)";
+    let _: String = one(&w.a, as_holder, &[&format!("roster:{person}")]).await;
+    assert_eq!(seen(&w.a).await, (0, 0));
+    let _: String = one(&w.a, as_holder, &[&""]).await;
+    run(&w.a, "DELETE FROM memory.sources", &[]).await;
+    assert_eq!(seen(&w.o).await, (0, 0));
+}
+
+#[tokio::test]
 async fn a_source_has_its_body_unless_it_is_above_the_limit_and_goes_with_its_message() {
     let w = world("sources_held").await;
     let (held, reference) = (keep_a(&w).await, keep_ref(&w).await);

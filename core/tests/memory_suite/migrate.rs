@@ -2988,6 +2988,90 @@ async fn the_world_switch_migration_keeps_world_rows_closes_open_work_and_refuse
     VALUES (gen_random_uuid(), 'alpha', 'notice', 'answer', 'now', 'Work')" };
 }
 
+#[tokio::test]
+async fn the_source_entries_migration_keeps_existing_sources_and_their_passages() {
+    let (store, c) = store_below(&number_of("_source_entries.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-0000-0000-000000000c85', 'alpha', 'app', 'Prompt');
+    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES ('00000000-0000-0000-0000-000000000d85', 'alpha', '00000000-0000-0000-0000-000000000c85', 'complete', 'test-model', 'medium');
+    INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id)
+        VALUES ('m85', 'agent', 'alpha', 'tool', 'result', 'x85', '00000000-0000-0000-0000-000000000d85');
+    INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body, published_on)
+        SELECT 'alpha', turn_id, message_id, kind, origin, encode(sha256(convert_to(coalesce(body, origin), 'UTF8')), 'hex'),
+            coalesce(octet_length(body), 8388609), body, published_on
+        FROM talk.messages, (VALUES
+            ('web_page', 'https://example.test/feed', E'# News\\n\\n## Out\\n*2026-06-01*\\n\\nIt is out.', NULL),
+            ('file', 'filing.txt', 'Filing date: 2024-02-29', '2024-02-29'::date),
+            ('file', 'large.bin', NULL, NULL)) AS read (kind, origin, body, published_on);
+    INSERT INTO memory.spans (source_id, agent_id, start_char, end_char, sha256)
+        SELECT source_id, 'alpha', 0, 6, encode(sha256('Filing'), 'hex') FROM memory.sources WHERE origin = 'filing.txt';" };
+    let sources =
+        "SELECT jsonb_agg(to_jsonb(s) - 'final_url' ORDER BY source_id) FROM memory.sources AS s";
+    let before: Value = q1! { c, sources };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, sources };
+    eq! { after, before };
+    eq! { cnt!(c, "memory.sources WHERE final_url IS NULL"), 3 };
+    let passages: Vec<(String, String)> = rows! { c,
+        "SELECT r.state, r.text FROM memory.spans, memory.read_span(span_id) AS r" => |r| (r.get(0), r.get(1))
+    };
+    eq! { passages, vec![("ok".to_owned(), "Filing".to_owned())] };
+    // Nothing is made up for a feed read before entries were kept.
+    eq! { (cnt!(c, "memory.source_entries"), cnt!(c, "memory.source_reads")), (0, 0) };
+    let forced: Vec<bool> = rows! { c, "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class
+    WHERE oid IN ('memory.source_entries'::regclass, 'memory.source_reads'::regclass)" };
+    eq! { forced, vec![true, true] };
+}
+
+#[tokio::test]
+async fn the_feed_entry_items_migration_keeps_every_contribution_and_its_repeat_key() {
+    let (store, c) = store_below(&number_of("_feed_entry_items.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-0000-0000-000000000c86', 'alpha', 'app', 'Prompt');
+    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES ('00000000-0000-0000-0000-000000000d86', 'alpha', '00000000-0000-0000-0000-000000000c86', 'complete', 'test-model', 'medium');
+    INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id, tool_name)
+        VALUES ('m86', 'agent', 'alpha', 'tool', 'result', 'x86', '00000000-0000-0000-0000-000000000d86', 'read');
+    INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body, published_on)
+        SELECT 'alpha', turn_id, message_id, 'web_page', 'https://example.com/news', encode(sha256(convert_to(body, 'UTF8')), 'hex'),
+            octet_length(body), body, '2027-01-10'
+        FROM talk.messages, (VALUES (E'Harbor Festival opens soon.\nWinter Gala is cancelled.')) AS page (body);" };
+    let propose = "SELECT outcome, contribution_id FROM memory.sources AS s, LATERAL memory.feed_contribute(s.turn_id, s.source_id,
+        'https://example.com/news', $1, NULL, $2, $2, 'announced', NULL, 'It is news.', 'You asked.')";
+    let items = [
+        ("Harbor Festival opens soon.", "Harbor Festival"),
+        ("Winter Gala is cancelled.", "Winter Gala"),
+    ];
+    batch! { c, "SELECT set_config('lina.agent_id', 'alpha', false)" };
+    let mut ids = Vec::new();
+    for (passage, event) in items {
+        let row = c.query_one(propose, &[&passage, &event]).await.unwrap();
+        eq! { row.get::<_, &str>(0), "added" };
+        ids.push(row.get::<_, i64>(1));
+    }
+    batch! { c, "UPDATE memory.feed_contributions SET withdrawn_at = now(), withdrawn_by = 'person' WHERE event = 'Winter Gala'" };
+    let rows = "SELECT jsonb_agg(to_jsonb(f) - 'entry' ORDER BY contribution_id) FROM memory.feed_contributions AS f";
+    let before: Value = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, rows };
+    eq! { after, before };
+    eq! { cnt!(c, "memory.feed_contributions WHERE entry IS NULL"), 2 };
+    for ((passage, event), (outcome, id)) in items
+        .into_iter()
+        .zip(["repeated", "withdrawn"].into_iter().zip(ids))
+    {
+        let row = c.query_one(propose, &[&passage, &event]).await.unwrap();
+        eq! { (row.get::<_, &str>(0), row.get::<_, i64>(1)), (outcome, id) };
+    }
+}
+
 /// The tables of `channels` with the rows that point at them, by the name each table has before the move from `memory`.
 const CHANNEL_TABLES: [(&str, &str); 5] = [
     ("memory.channel_accounts", "channels.accounts"),

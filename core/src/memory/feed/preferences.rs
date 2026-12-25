@@ -313,7 +313,7 @@ fn trim_address(name: &str) -> &str {
 
 /// *name* as the store compares it, apart from case. None when it names nothing. An address, with or without its scheme,
 /// is where it leads. A name in words keeps its words and never starts with a slash, as an address does here.
-fn compared(kind: Target, name: &str) -> Option<String> {
+pub(super) fn compared(kind: Target, name: &str) -> Option<String> {
     if kind == Target::Item {
         return Some(name.to_owned());
     }
@@ -706,7 +706,8 @@ impl FeedbackChange {
             Target::Item => "this item".to_owned(),
             Target::Topic | Target::Source => format!("the {} \"{target}\"", target_kind.as_str()),
         };
-        // The feed's list names addresses. A topic or a source named in words is only kept from being checked.
+        // The feed's list names addresses. A topic or a source named in words is kept from being checked, and from being
+        // proposed under that name.
         let pages = match target_kind {
             Target::Source => pages(target),
             Target::Item | Target::Topic => None,
