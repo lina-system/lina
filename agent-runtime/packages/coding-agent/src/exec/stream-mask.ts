@@ -13,6 +13,7 @@ export class StreamMask {
 	/** Characters of the held end that {@link pause} has given out. */
 	#told = 0;
 	#masked = false;
+	#raw: StreamMask | undefined;
 
 	constructor(values: Iterable<string>, mask: string) {
 		// The longest first: a value can start another.
@@ -22,7 +23,16 @@ export class StreamMask {
 
 	/** Whether the text so far held a value, or ends in what looks like the start of one. */
 	get masked(): boolean {
-		return this.#masked || this.#held.length >= SURE_CHARS;
+		return this.#masked || this.#held.length >= SURE_CHARS || this.#raw?.masked === true;
+	}
+
+	/**
+	 * Masks the same values in the stream before control characters are stripped: an unfinished control sequence takes text
+	 * behind it along, also the start of a value. The mask begins with a CAN character, which ends such a sequence.
+	 */
+	get raw(): StreamMask {
+		this.#raw ??= new StreamMask(this.#values, `\x18${this.#mask}`);
+		return this.#raw;
 	}
 
 	/** Whether a whole text holds a value, or ends in what looks like the start of one. */
@@ -42,6 +52,7 @@ export class StreamMask {
 	drop(): void {
 		this.#held = "";
 		this.#told = 0;
+		this.#raw?.drop();
 	}
 
 	push(piece: string): string {

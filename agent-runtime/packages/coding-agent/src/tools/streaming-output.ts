@@ -1068,10 +1068,10 @@ export class TailBuffer {
 // =============================================================================
 
 /** A control sequence that is not complete at the end of a line's text: an escape, CSI, OSC, or another string. */
-const OPEN_CONTROL = /\x1b(?:[ -/]*|\[[^@-~\x1b\n]*|\][^\x07\x1b\n]*\x1b?|[PX^_][^\x1b\n]*\x1b?)$/;
+const OPEN_CONTROL = /\x1b(?:[ -/]*|\[[^@-~\x18\x1b\n]*|\][^\x07\x18\x1b\n]*\x1b?|[PX^_][^\x18\x1b\n]*\x1b?)$/;
 /** A complete one at the start of a text. */
 const CONTROL =
-	/^\x1b(?:\[[^@-~\x1b\n]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)|[PX^_][^\x1b\n]*\x1b\\|[ -/]+[0-~]|[0-OQ-WYZ\\`-~])/;
+	/^\x1b(?:\[[^@-~\x18\x1b\n]*[@-~]|\][^\x07\x18\x1b\n]*(?:\x07|\x1b\\)|[PX^_][^\x18\x1b\n]*\x1b\\|[ -/]+[0-~]|[0-OQ-WYZ\\`-~])/;
 const OPEN_CONTROL_MAX_CHARS = 4096;
 
 /** Captures bounded inline output while optionally preserving a full artifact. */
@@ -1230,7 +1230,7 @@ export class OutputSink {
 	 */
 	push(chunk: string, options?: { inline?: string; emitInline?: boolean }): void {
 		if (this.#finalized) return;
-		this.#ingest(this.#holdOpenControl(chunk), options);
+		this.#ingest(this.#holdOpenControl(this.#mask?.raw.push(chunk) ?? chunk), options);
 	}
 
 	/** Strips, masks and stores text that ends outside a control sequence. */
@@ -1860,6 +1860,8 @@ export class OutputSink {
 	}
 
 	async dump(notice?: string): Promise<OutputSummary> {
+		const rest = this.#mask?.raw.pause();
+		if (rest && !this.#finalized) this.#ingest(this.#holdOpenControl(rest));
 		if (this.#openControl && !this.#finalized) {
 			const open = this.#openControl;
 			this.#openControl = "";

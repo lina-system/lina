@@ -1107,7 +1107,9 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 		const mask = options?.mask;
 		const rewrite = winner.result.minimized;
 		// The clean-up can drop text after an open control string that the rewrite keeps, so that text counts as well.
-		const texts = rewrite ? [sanitizeText(rewrite.originalText), rewrite.originalText.replace(CSI, "")] : [];
+		const texts = rewrite
+			? [rewrite.originalText, sanitizeText(rewrite.originalText), rewrite.originalText.replace(CSI, "")]
+			: [];
 		const secret = mask?.masked || texts.some(text => mask?.finds(text));
 		const minimized = secret ? undefined : rewrite;
 		let minimizedMeta: MinimizedMeta | undefined;
