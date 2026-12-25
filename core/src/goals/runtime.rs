@@ -294,13 +294,36 @@ pub(crate) async fn accept(
         start.observed.kit.as_deref(),
     );
     let observation = json!(&start.observed);
-    let engine = row.get::<_, Option<&str>>(4) == Some("lina-engine");
+    let tool: Option<&str> = row.get(4);
+    let engine = tool == Some("lina-engine");
     if !start
         .observed
         .compatible(&offer, engine, row.get::<_, Option<&str>>(6).is_some())
         || current != start.observed.setup
-        || expected.is_some_and(|v| v != observation)
     {
+        release(tx, start.run, start.claim, machine).await?;
+        return Ok(None);
+    }
+    // Ended, not released: the queue would hand the run to the same program again (lina#2036).
+    if !row.get::<_, bool>("start_accepted")
+        && let Some(why) = tool.and_then(|t| {
+            let first = expected.as_ref().and_then(|e| e["tool_version"].as_str());
+            super::node_tools::off_pin(t, first, start.observed.tool_version.as_deref())
+        })
+    {
+        super::run_unstarted(tx, RunId(start.run), super::Claim(start.claim), &why).await?;
+        return Ok(None);
+    }
+    // A first start whose version was not recorded cannot differ in it: releasing the run would only offer it again.
+    let differs = expected.is_some_and(|mut first| {
+        if first.get("tool_version").is_none()
+            && let Some(version) = observation.get("tool_version")
+        {
+            first["tool_version"] = version.clone();
+        }
+        first != observation
+    });
+    if differs {
         release(tx, start.run, start.claim, machine).await?;
         return Ok(None);
     }

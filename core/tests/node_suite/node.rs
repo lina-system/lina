@@ -2918,6 +2918,81 @@ async fn runtime652_start_once_and_protect() {
     eprintln!("RESTART652 replay_after_restart=true two_refs=true release_after_last=true");
 }
 
+/// lina#2036: a run keeps the version of its first start, so a core whose pin moved since still resumes it, at that
+/// version only.
+#[tokio::test]
+async fn a_waiting_run_resumes_at_its_own_version_after_the_pin_moved() {
+    let h = Harness::with_args("pin_moved", &["--lease", "90"]).await;
+    let opts = TaskOpts {
+        tool: Some("pinned-stand-in"),
+        ..Default::default()
+    };
+    let (_, _, id) = h.queue_one("agent", opts).await;
+    let (_, token) = h.join("agent-box").await;
+    let node = h.scripted(&token);
+    let post = async |body: Value| {
+        node.client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let start_at = async |version: &str| {
+        let poll = json!({"build":lina_core::VERSION,"room":1,"tools":["pinned-stand-in"],"claims":[],"facts":super::facts()});
+        let p = post(poll).await["prepare"].take();
+        assert_eq!(p["run"], json!(id.0));
+        post(json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"kit":p["kit"],"setup":p["setup"],"tool_version":version}}})).await["run"].take()
+    };
+    let first = start_at("pinned-stand-in 1.0.0").await;
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    // As if the first start had recorded no version: the run resumes at the pin and is not queued again without end.
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET started_runtime=started_runtime - 'tool_version' WHERE run_id=$1";
+        assert_eq!(tx.execute(sql, &[&id.0]).await?, 1);
+        Ok(())
+    })
+    .await;
+    let unrecorded = start_at("pinned-stand-in 1.0.0").await;
+    assert_eq!(
+        unrecorded["run"],
+        json!(id.0),
+        "the run without a record resumes"
+    );
+    assert_eq!(
+        ends_at_a_limit(&node, &unrecorded).await,
+        StatusCode::NO_CONTENT
+    );
+    // As if the run had started before the pin moved to the version of this build.
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET started_runtime=started_runtime || jsonb_build_object('tool_version','pinned-stand-in 0.9.0') WHERE run_id=$1";
+        assert_eq!(tx.execute(sql, &[&id.0]).await?, 1);
+        Ok(())
+    })
+    .await;
+    let resumed = start_at("pinned-stand-in 0.9.0").await;
+    assert_eq!(resumed["run"], json!(id.0), "the run resumes");
+    assert_eq!(
+        ends_at_a_limit(&node, &resumed).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(start_at("pinned-stand-in 1.0.0").await.is_null());
+    let (state, cause, ..) = super::run_info(&h.store, id).await;
+    assert_eq!(
+        (state.as_str(), cause.as_str()),
+        (
+            "unverified",
+            "pinned-stand-in: installed pinned-stand-in 1.0.0, pinned pinned-stand-in 0.9.0"
+        )
+    );
+}
+
 #[tokio::test]
 async fn runtime652_upgrade_keeps_the_committed_pair_and_drops_revoked_access() {
     use lina_core::goals::runtime::ProtectedVersions;
