@@ -136,11 +136,21 @@ pub(crate) async fn held(tx: &Transaction<'_>, entry: &Forgotten) -> Result<bool
     Ok(tx.query_one(HELD, &[&entry.row]).await?.get(0))
 }
 
+/// The Brain repository of a store that is put back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brain {
+    /// It came back with the store, so it has to drop what was forgotten since.
+    PutBack,
+    /// It stayed as it was and has dropped that already. A page of the same name can have been written since.
+    Kept,
+}
+
 /// Erases again what `entries` name and the store's own ledger lacks, on the store owner's connection. Answers how
 /// many it applied. Anything it cannot erase is an error, so the caller's transaction leaves nothing half applied.
 pub(crate) async fn replay(
     tx: &Transaction<'_>,
     entries: &[Forgotten],
+    brain: Brain,
 ) -> Result<usize, ForgetError> {
     let mut work = RepoWork::default();
     let mut applied = 0;
@@ -160,7 +170,9 @@ pub(crate) async fn replay(
         applied += 1;
     }
     scope(tx, &AgentId::new("")).await?;
-    enqueue_purges(tx, work).await?;
+    if brain == Brain::PutBack {
+        enqueue_purges(tx, work).await?;
+    }
     Ok(applied)
 }
 

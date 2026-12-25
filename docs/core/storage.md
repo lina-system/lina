@@ -270,7 +270,7 @@ Only one backup runs in a folder at a time: the command locks the folder, and a 
 
 Only the user who runs the command can open the day's folder, also when others can open `<folder>`: a dump holds the whole store without its row security. This needs a disk with Unix permissions. Use a folder that only you can write, because an account that can write there can read or replace a backup while it is made, and run commands as you. Backups made before lina#2602 keep the permissions they had. Close them with `chmod -R go-rwx <folder>/20??-??-??*`, which also follows a link with such a name.
 
-After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. The same 30 days end `files/` and `manifest.json`. This cleanup runs when the command runs.
+After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. The same 30 days end `files/` and `manifest.json`. This cleanup runs when the command runs. It sees only its own folder: the install command removes the [backups it took before upgrades](../operations/install.md#upgrade) when it runs.
 
 ## `lina-core storage schedule`
 
@@ -293,6 +293,16 @@ is not. Run it before you give up a store that still answers and has no schedule
 
 A backup by a newer `lina-core` of a store that is not migrated yet does not update the list. In a folder without a list,
 a restore refuses that set until you migrate the store and run this command, or accept that the list is missing (below).
+
+## `lina-core storage reapply`
+
+`lina-core storage reapply <folder>` applies `withdrawals.json` to the database `LINA_STORE_OWNER_DSN` names, all of it or
+nothing. It is for a dump that was put back in the place of the store it came from, with the files and repositories left as
+they were: the [restore script of an upgrade](../operations/install.md#upgrade) calls it before it starts the server. The
+Brain repository keeps what was written since, also a page with the name of a forgotten one. Before it applies the list, it
+closes the connections you had approved that were not saved yet at the backup, so the server does not make them. The command
+refuses a missing or unreadable list, another installation's list, and a store whose migrations are not this
+`lina-core`'s.
 
 ## `lina-core storage restore`
 
