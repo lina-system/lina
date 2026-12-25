@@ -11,7 +11,7 @@ applies to `core/`, `apps/` and `agent-runtime/`. Open the matching skill for yo
 - [Review documentation changes offline](docs/development/docs-viewer.md)
 - PostgreSQL migrations and upgrades: `.agents/skills/store-migration/SKILL.md`
 - OpenAPI schemas and generated app client types: `.agents/skills/api-contract/SKILL.md`
-- Web app browser verification: `apps/.agents/skills/verify-lina-app/SKILL.md`
+- Screens: [DESIGN.md](DESIGN.md), then `design-lina-ui` and `verify-lina-app` under `apps/.agents/skills/`
 - Audit before a release tag: `.agents/skills/release-upgrade-safety/SKILL.md`
 
 **Never give up on the right solution.**
@@ -48,6 +48,7 @@ The world engine (Cradle) has no folder yet. Identity access is in `core/src/wor
 | Change a prompt all agents share | `agents/prompts/base/`; worker roles are in `agents/prompts/workers/` |
 | Change ranking, recall budgets or ontology rules | `cognition-engine/src/`; the database side is `core/src/memory/` |
 | Change a playbook, kit, skill or scenario | `toolbox/` |
+| Change how a screen looks or behaves | [DESIGN.md](DESIGN.md), [UX laws](docs/design/ux-laws.md) |
 | Change a colour, size or font | `docs/design/tokens.json` |
 | Change which module may depend on which | `contracts/module-graph.json` |
 | Find why a CI job ran or failed | [ci.md](docs/development/ci.md), `scripts/ci/classify_changes.py` |

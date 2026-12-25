@@ -17,6 +17,7 @@ scripts/  code generation, design and personal-data checks, version
 
 | Task | Path |
 | --- | --- |
+| Design or judge a screen | [DESIGN.md](../DESIGN.md), then `apps/.agents/skills/design-lina-ui/SKILL.md` |
 | Change a colour, size or font | `docs/design/tokens.json`, then `npm run tokens` |
 | Add a token to the web stylesheet | `ROLES` in `apps/scripts/design-tokens.mjs` |
 | Generate types from another schema file | `SCHEMAS` in `apps/scripts/generate-client.mjs` |

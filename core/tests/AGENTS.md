@@ -12,7 +12,7 @@ Integration tests of `lina-core`. Each Rust file directly in this folder is one 
 | `fixtures/` | Test data, the stand-in engine and the stand-in MCP server |
 | `goals_suite/` | Goals, settings, devices and routes, without the real engine |
 | `goal_suite/` | Goal sessions on the real engine |
-| `memory_suite/` | Memory, channels, migrations, backup and restore |
+| `memory_suite/` | Memory, outside messengers, migrations, backup and restore |
 | `node_suite/` | Nodes, slots, kits and large files |
 | `store_rules/` | What migrations leave: row security, grants, constraints and triggers |
 | `engine_local/` | Turns and the engine protocol on the stand-in engine |

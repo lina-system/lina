@@ -44,7 +44,7 @@ Each folder in `src/` holds the parts of the file or export with the same name.
 - **A new import at the top of `src/logger.ts`.** Beyond `node:fs` and its own log file writer it imports only types, and loads the rest on use. `test/logger-runtime-closure.test.ts` fails if an outside logging library comes back.
 - **`delete process.env[name]` to hide a variable from children.** The native shell still sees it. Use `unsetEnv` from `src/unset-env.ts`, and pass `env: Bun.env` to `Bun.spawn`.
 - **Building a path under `~/.omp` by hand.** `src/dirs.ts` knows the profile, the XDG folders and the agent folder set at start.
-- **Removing `LINA_ENGINE_HOME` or renaming `.omp`, `OMP_*` or `PI_*` here.** Launchers from before the rename still set the first, and the others stay on purpose ([names that stay](../../../docs/development/modules.md#compatibility-and-history)).
+- **Removing the earlier name of `LINA_AGENT_RUNTIME_HOME`, or renaming `.omp`, `OMP_*` or `PI_*` here.** Launchers from before the rename still set the earlier name, and the others stay on purpose ([names that stay](../../../docs/development/modules.md#compatibility-and-history)).
 - **Spelling a `local://<N>.log` address yourself.** Only `src/spill-url.ts` builds and reads it.
 
 ## Commands
