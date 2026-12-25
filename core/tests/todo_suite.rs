@@ -4338,14 +4338,21 @@ async fn an_item_named_only_in_a_fetched_page_is_no_ground() {
 #[tokio::test]
 async fn an_item_named_in_a_cards_question_is_a_ground_only_after_the_persons_yes() {
     const ASKED: &str = "May I sign in with the mail account?";
-    for (name, answer, want) in [
-        ("grounds_card_no", "No", (false, json!(secrets::REFUSED))),
-        ("grounds_card_yes", "Yes", (true, json!(secrets::ALLOWED))),
+    const PLAIN: &str = "Order two chairs.";
+    const NAMED: &str = "Order two chairs with the mail account.";
+    let no_yes = (false, json!(secrets::NO_YES));
+    for (name, first, answer, reopen, want) in [
+        ("grounds_card_no", PLAIN, "No", false, no_yes.clone()),
         (
-            "grounds_card_other",
-            "Later",
-            (false, json!(secrets::NO_WORDS)),
+            "grounds_card_yes",
+            PLAIN,
+            "Yes",
+            false,
+            (true, json!(secrets::ALLOWED)),
         ),
+        // The words before the question no longer allow it, also when the person takes the answer back.
+        ("grounds_card_other", NAMED, "Later", false, no_yes.clone()),
+        ("grounds_card_reopened", NAMED, "No", true, no_yes),
     ] {
         let ask = json!({"question": ASKED, "choices": ["Yes", "No", "Later"], "recommend": "No", "reason": "The shop asks for it."});
         let replies = vec![
@@ -4354,22 +4361,28 @@ async fn an_item_named_in_a_cards_question_is_a_ground_only_after_the_persons_ye
             ("app", text("Noted.")),
         ];
         let p = Planned::start(name, replies).await;
-        p.says(
-            "agents/alpha",
-            json!([{"type": "text", "text": "Order two chairs."}]),
+        p.says("agents/alpha", json!([{"type": "text", "text": first}]))
+            .await;
+        let card = todo_by_what(&p.s, ASKED).await;
+        let url = format!("{}/api/lina/goals/items/{card}", p.core);
+        let r = authed_req(
+            Method::POST,
+            format!("{url}/answer"),
+            Some(&json!({"option": answer})),
         )
         .await;
-        let card = todo_by_what(&p.s, ASKED).await;
-        let url = format!("{}/api/lina/goals/items/{card}/answer", p.core);
-        let r = authed_req(Method::POST, url, Some(&json!({"option": answer}))).await;
         assert_eq!(r.status(), StatusCode::OK);
-        let q = "SELECT message_id FROM talk.messages WHERE native ->> 'answers' = $1";
-        let message: i64 = scoped(&p.s, async |tx| {
-            Ok(tx.query_one(q, &[&card.to_string()]).await?.get(0))
-        })
-        .await;
-        decided_on(&p.s, p.goal, "The person answered.", message).await;
-        assert_eq!(p.verdict().await, want, "{answer}");
+        let q = "SELECT message_id FROM talk.messages WHERE speaker = 'owner' ORDER BY message_id";
+        let said = scoped(&p.s, async |tx| Ok(tx.query(q, &[]).await?)).await;
+        assert_eq!(said.len(), 2);
+        for message in said {
+            decided_on(&p.s, p.goal, "The person decided.", message.get(0)).await;
+        }
+        if reopen {
+            let r = authed_req(Method::POST, format!("{url}/reopen"), None).await;
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        assert_eq!(p.verdict().await, want, "{name}");
     }
 }
 

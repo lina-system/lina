@@ -1014,7 +1014,7 @@ pub(crate) const MESSAGE_TEXT: &str = "SELECT message_id, content FROM talk.mess
 
 /// Pick the newest revision before filtering forgotten messages so an old revision cannot return.
 pub(crate) const OWNER_MESSAGES: &str = "SELECT DISTINCT ON (split_part(uid, '#', 1))
-        message_id, uid, ts, observed_at, content, forgotten_at
+        message_id, uid, ts, observed_at, content, forgotten_at, native, turn_id
     FROM talk.messages
     WHERE agent_id = public.lina_current_agent() AND speaker = 'owner' AND grade = 'owner'
         AND holder = public.lina_current_person()

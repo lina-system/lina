@@ -7,7 +7,7 @@ use crate::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
 use crate::{db_init, open_conv, owner};
 use lina_core::memory::forget::{self, Scope, TargetRef};
-use lina_core::memory::{Person, Refiner};
+use lina_core::memory::{Person, Promote, Refiner};
 use lina_core::store::{AgentId, Store};
 use serde_json::json;
 use tokio_postgres::Client;
@@ -392,6 +392,65 @@ async fn the_person_refiner_reads_no_file_and_no_cards_question_as_the_persons_w
         sc!(&s, "a", |tx| person.next(tx).await).is_none(),
         "the file alone is not read again and again"
     );
+}
+
+/// An outside line is confirmed by what the person says, not by a file they sent or a question they were asked.
+#[tokio::test]
+async fn the_promote_refiner_reads_no_file_and_no_cards_question_as_the_persons_words() {
+    let db = db_init("promote_typed_words", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    batch!(o, include_str!("../fixtures/channels/confirmation.sql"));
+    let title: String = sc!(&s, "a", |tx| {
+        let page: String = tx
+            .query_one("SELECT memory.page_of('person:owner', false)", &[])
+            .await?
+            .get(0);
+        let add = "SELECT channels.add_line($1, NULL, current_date, $2, $3)";
+        tx.execute(add, &[&page, &"Nine AM sailing", &1_i64])
+            .await?;
+        let title = "SELECT title FROM memory.pages WHERE slug = $1";
+        Ok(tx.query_one(title, &[&page]).await?.get(0))
+    });
+    let conv = open_conv(&o, "a", "app").await;
+    let first = "[LINA app] 2026-12-20 12:00 UTC";
+    let filed = format!("{title} sails at nine, says the file.");
+    let typed = format!("{title} sails at nine, I say.");
+    let asked = format!("Does {title} sail at nine?");
+    let block = format!(
+        "<external-data>\nNote.\n[1] source: a.txt | date: 2026-12-20 | from: a file\n> {filed}\n</external-data>"
+    );
+    let file = json!({"type": "file", "name": "a.txt", "media_type": "text/plain"});
+    for (uid, words) in [("p-file", "Look at this."), ("p-typed", typed.as_str())] {
+        let native =
+            json!({"input": {"client": "web", "parts": [{"type": "text", "text": words}, file]}});
+        let content = format!("{first}\n\n{words}\n\n{block}");
+        insert_turn(&o, conv, "user", "owner", uid, &content, Some(native)).await;
+    }
+    let card: Uuid = q1!(
+        o,
+        "INSERT INTO goals.todos (todo_id, keeper, what, why, state, answer, ended_by, opened_by, state_at)
+         VALUES (gen_random_uuid(), 'a', $1, 'x', 'done', 'No', 'person', 'agent', now() - interval '1 minute') RETURNING todo_id",
+        asked
+    );
+    let answer = format!("My answer to \"{asked}\": No");
+    let native = json!({"answers": card, "input": {"client": "web", "parts": [{"type": "text", "text": answer}]}});
+    let content = format!("{first}\n\n{answer}");
+    insert_turn(&o, conv, "user", "owner", "p-card", &content, Some(native)).await;
+
+    let job = Promote::default();
+    let batch = sc!(&s, "a", |tx| job.next(tx).await).expect("batch");
+    let mock = Magpie::start(vec![Reply::Stream(
+        vec![json!({"confirm": []}).to_string()],
+        None,
+    )]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    job.refine(&gateway, &AgentId::new("a"), &batch).await;
+    let sent = mock.requests()[0].body["messages"][1]["content"].to_string();
+    assert!(sent.contains(&typed), "{sent}");
+    for outside in [filed, asked, "Look at this.".to_owned()] {
+        assert!(!sent.contains(&outside), "{sent}");
+    }
 }
 
 async fn owner_says(o: &Client, conv: Uuid, uid: &str, words: &str) {

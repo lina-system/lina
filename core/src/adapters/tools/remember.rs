@@ -144,13 +144,19 @@ async fn remember(
     let mut replies: Vec<String> = source.said.asked.into_iter().collect();
     replies.extend(crate::talk::records::prev_reply(tx, source.message_id).await?);
     outside.push(source.said.attached);
-    for said in source.earlier {
-        replies.extend(said.asked);
-        outside.push(said.attached);
-    }
-    if let Some(reason) =
-        admission::ground(text, &source.said.words, &refs(&outside), &refs(&replies))
-    {
+    outside.extend(source.earlier.iter().map(|said| said.attached.clone()));
+    let earlier: Vec<(&str, &str)> = source
+        .earlier
+        .iter()
+        .map(|said| (&*said.words, said.asked.as_deref().unwrap_or_default()))
+        .collect();
+    if let Some(reason) = admission::ground(
+        text,
+        &source.said.words,
+        &refs(&outside),
+        &refs(&replies),
+        &earlier,
+    ) {
         return Ok(reason);
     }
     tx.batch_execute("SAVEPOINT candidate").await?;

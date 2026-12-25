@@ -86,11 +86,20 @@ pub(crate) async fn read(tx: &Transaction<'_>, rows: &[Row]) -> Result<Vec<Said>
         .collect())
 }
 
-/// Splits a message's text into what the person typed and what the core put after it.
+/// Splits a message's text into what the person typed and what the core put after it: the quoted text, the names of
+/// files it could not read as text, and the references it did not read.
 fn split<'a>(content: &'a str, typed: Option<&'a str>) -> (&'a str, &'a str) {
     match typed {
         Some(typed) => (typed, content.strip_prefix(typed).unwrap_or(content)),
-        None => content.split_at(quoted::first_block(content).unwrap_or(content.len())),
+        None => {
+            let lists = [
+                "\n\n--- Attached files ---\n",
+                "\n\n--- References not expanded ---\n",
+            ];
+            let ends = lists.iter().filter_map(|list| content.find(list));
+            let end = ends.chain(quoted::first_block(content)).min();
+            content.split_at(end.unwrap_or(content.len()))
+        }
     }
 }
 
@@ -116,6 +125,8 @@ mod tests {
             );
         }
         assert_eq!(split("Have a look.", None), ("Have a look.", ""));
+        let named = "Have a look.\n\n--- Attached files ---\n- mail.pdf (application/pdf, 3 bytes)";
+        assert_eq!(split(named, None).0, "Have a look.");
         // A file alone: nothing was typed.
         assert_eq!(split(&content[14..], Some("")).0, "");
         assert_eq!(split(&content[14..], None).0, "");

@@ -471,7 +471,7 @@ const HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id
 
 const SAID: &str = "the person said something about this goal";
 const HELD_WAKE: &str = "a task waits before it runs: no words of the person on this goal name a vault item it uses, \
-    their latest words that name it say not to use it, or the item was archived or deleted since, and its decision says which. Ask the person; once they name the item, record \
+    their latest words that name it say not to use it, their answer to a card about it is no clear yes, or the item was archived or deleted since, and its decision says which. Ask the person; once they name the item, record \
     it with plan decided by person, and the task starts by itself";
 const STALLED_WAKE: &str = "a run of this goal, or a part of one, stopped writing activity";
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";

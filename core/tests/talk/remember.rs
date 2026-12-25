@@ -1048,3 +1048,28 @@ async fn remember_refuses_what_only_a_fetched_page_states() {
     let result = res(sent.last().unwrap(), "call_page");
     assert_eq!(result["reason"], "forwarded", "{result}");
 }
+
+/// The person states the fact, then sends a file that holds it too while the turn still runs.
+#[tokio::test]
+async fn remember_keeps_what_the_person_said_before_they_sent_the_file_in_the_same_turn() {
+    let (release, gate) = mpsc::channel();
+    let r = rs! {
+        Reply::Gated(vec!["One ".into(), "moment.".into()], gate),
+        rcall!("call_both", remember {"text": FILED}), says("Noted.")
+    };
+    let (_db, m, core) = start_alpha("talk_remember_two_messages", r);
+    let mut first = send(&core, "alpha", "I collect walnut spoons in Tromso.").await;
+    let mut body = String::new();
+    read(&mut first, &mut body, Some("event: assistant.delta")).await;
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, FILED);
+    let list = json!({"parts": [
+        {"type": "text", "text": "Here is my list."},
+        {"type": "file", "name": "list.txt", "media_type": "text/plain", "data": data},
+    ]});
+    let second = frames(&whole(talk(&core, "alpha", list).await).await);
+    assert_eq!(second[0].data["delivery"], "steered");
+    release.send(()).unwrap();
+    read(&mut first, &mut body, None).await;
+    let result = res(m.requests().last().unwrap(), "call_both");
+    assert!(result.get("kept").is_some(), "{result}");
+}
