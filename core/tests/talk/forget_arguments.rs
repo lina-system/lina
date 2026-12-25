@@ -660,6 +660,78 @@ async fn forgetting_a_message_empties_its_rule_calls_and_keeps_the_rule() {
     emptied(&m.requests().pop().unwrap(), "call_other");
 }
 
+/// The message the rule was said in is forgotten first, so only the list still holds its words.
+#[tokio::test]
+async fn forgetting_a_rule_takes_an_earlier_list_out_and_the_others_can_be_listed_again() {
+    const OTHER: &str = "Never use red ink.";
+    let (db, _, core) = start_alpha(
+        "talk_forget_args_rule_list",
+        rs! {
+            rcall!("call_rule", rule {"action": "add", "text": RULE}), says("Saved."),
+            rcall!("call_other", rule {"action": "add", "text": OTHER}), says("Saved."),
+        },
+    );
+    say_ok(&core, RULE).await;
+    say_ok(&core, OTHER).await;
+    drop(core);
+    let said: String = db_one(&db, "SELECT 'msg:' || uid FROM talk.messages WHERE speaker = 'owner' AND strpos(content, 'Cedar') > 0").await;
+    let rule: String = db_one(&db, &format!("SELECT rule_id::text FROM memory.standing_rules WHERE statement = '{RULE}'")).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_forget", forget {"refs": [&said]}), says("Gone."),
+            rcall!("call_list", rule {"action": "list"}), says("Listed."),
+            rcall!("call_drop", forget {"refs": [format!("rule:{rule}")]}), says("Gone."),
+            rcall!("call_again", rule {"action": "list"}), says("Listed."),
+        },
+    );
+    say_ok(&core, &format!("Forget {said}.")).await;
+    say_ok(&core, "Which rules hold?").await;
+    has! { &pair(&m.requests().pop().unwrap(), "call_list").1; RULE, OTHER };
+
+    say_ok(&core, &format!("Forget rule:{rule}.")).await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_list");
+    lacks! { sys(&next); RULE };
+    gone_from_calls(&db, &next, RULE).await;
+
+    say_ok(&core, "Which rules hold now?").await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_list");
+    let again = pair(&next, "call_again").1;
+    has! { &again; OTHER };
+    lacks! { &again; RULE };
+    gone_from_calls(&db, &next, RULE).await;
+}
+
+/// The list was read before the rule was forgotten in another conversation, and is stored after it.
+#[tokio::test]
+async fn a_list_stored_after_its_rule_was_forgotten_does_not_reach_the_next_request() {
+    let (db, m, core) = start_alpha(
+        "talk_forget_args_rule_list_late",
+        rs! {
+            rcall!("call_rule", rule {"action": "add", "text": RULE}), says("Saved."),
+            rcall!("call_keep", rule {"action": "list"}), says("Listed."),
+        },
+    );
+    say_ok(&core, RULE).await;
+    let own = owner(&db).await;
+    own.batch_execute(HOLD_RESULT).await.unwrap();
+    let forget = async {
+        until("the list to wait", || async {
+            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+        })
+        .await;
+        forget_as(&owner(&db).await, "alpha", RULE_ITSELF, RULE).await;
+        own.batch_execute("SELECT pg_advisory_unlock(380)")
+            .await
+            .unwrap();
+    };
+    let (frames, ()) = tokio::join!(say(&core, "Which rules hold?"), forget);
+    done(&frames);
+    emptied(&m.requests().pop().unwrap(), "call_keep");
+}
+
 #[tokio::test]
 async fn forgetting_a_message_takes_the_terms_out_of_a_rule_result() {
     let r = rs! {

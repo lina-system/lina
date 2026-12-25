@@ -443,6 +443,12 @@ BEGIN
         gone_sums := gone_sums || ARRAY(
             SELECT 'sum:' || id FROM unnest(memory.withdraw_summaries_returning(found_turn.turn_id)) AS id);
     END LOOP;
+    -- A list result shows each rule under its bare id, and other rules beside it. It goes whole: the agent can list again.
+    call_results := call_results || ARRAY(
+        SELECT m.message_id FROM talk.messages AS m
+        WHERE m.role = 'tool' AND m.tool_name = 'rule' AND m.forgotten_at IS NULL AND EXISTS (
+            SELECT 1 FROM unnest(gone_refs) AS ref
+            WHERE starts_with(ref, 'rule:') AND strpos(m.content, substr(ref, 6)) > 0));
     needles := needles || gone_refs || gone_sums;
 
     LOOP
@@ -918,6 +924,11 @@ BEGIN
         WHERE m.turn_id = turn AND m.role = 'user' AND m.speaker = 'owner'
         UNION
         SELECT 'turn:' || d.turn_id FROM talk.due_calls AS d WHERE d.turn_id = turn
+        UNION
+        -- A list read before the forget and stored after it.
+        SELECT 'rule:' || r.rule_id
+        FROM talk.messages AS m JOIN memory.standing_rules AS r ON strpos(m.content, r.rule_id::text) > 0
+        WHERE m.turn_id = turn AND m.role = 'tool' AND m.tool_name = 'rule' AND r.forgotten_at IS NOT NULL
     );
     IF cardinality(gone) > 0 THEN
         PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[], p_gone_refs => gone);
