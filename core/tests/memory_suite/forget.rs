@@ -3869,3 +3869,40 @@ async fn forget_empties_both_calls_of_a_turn_that_share_an_id() {
     );
     assert_eq!(left, ["{}", "{}"]);
 }
+
+/// The refusal without a message of the person's quotes nothing and says that no line was written. Every other result of
+/// a remember call goes whole, since it can repeat an argument or a line.
+#[tokio::test]
+async fn forget_leaves_a_remember_result_only_its_refusal_without_a_message() {
+    let db = db_init("forget_refusal", &["a"]);
+    let c = owner(&db).await;
+    const NO_MESSAGE: &str = "This turn holds no message of the person's to keep a line from.";
+    const GONE: &str = "This item was forgotten.";
+    let left = async |tool: &str, result: &str| -> String {
+        q1!(c, "SELECT talk.emptied_result($1, $2, '{}')", tool, result)
+    };
+    let refusal =
+        serde_json::json!({"error": NO_MESSAGE, "similar": {"text": "Keeps bees."}}).to_string();
+    let once = left("remember", &format!("{refusal}\nKeeps bees.")).await;
+    let doc: serde_json::Value = serde_json::from_str(&once).unwrap();
+    assert_eq!(doc, serde_json::json!({"error": NO_MESSAGE, "words": GONE}));
+    assert_eq!(left("remember", &once).await, once);
+    for (tool, result) in [
+        (
+            "remember",
+            serde_json::json!({"error": "the core serves no agent 'bees'"}),
+        ),
+        (
+            "remember",
+            serde_json::json!({"error": format!("{NO_MESSAGE} Keeps bees.")}),
+        ),
+        ("remember", serde_json::json!({"kept": "line:1"})),
+        ("rule", serde_json::json!({"error": NO_MESSAGE})),
+    ] {
+        assert_eq!(
+            left(tool, &result.to_string()).await,
+            GONE,
+            "{tool} {result}"
+        );
+    }
+}
