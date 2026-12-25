@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import json
+import os
+import select
 import shlex
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 
@@ -231,3 +234,77 @@ def test_the_macos_archive_holds_the_whole_workspace() -> None:
 def test_an_archive_is_tested_only_by_partition_and_with_its_own_selection(monkeypatch, partition, extra) -> None:
     with pytest.raises(SystemExit):
         _calls(monkeypatch, "--from-archive", "a.tar.zst", *extra, partition=partition)
+
+
+def _standin(tmp_path: Path, body: str) -> Path:
+    binary = tmp_path / "fake_test"
+    binary.write_text(f"#!/bin/sh\n{body}\n")
+    binary.chmod(0o755)
+    return binary
+
+
+def _main_standin(monkeypatch, tmp_path: Path, binary: Path, *args: str) -> int:
+    monkeypatch.setattr(cargo_test_parallel, "build", lambda _selection: [("pkg fake", str(binary), str(tmp_path))])
+    monkeypatch.setattr(sys, "argv", ["cargo_test_parallel.py", "--jobs", "1", *args, "--test", "standin"])
+    monkeypatch.delenv("TEST_PARTITION", raising=False)
+    codes: list[int] = []
+    thread = threading.Thread(target=lambda: codes.append(cargo_test_parallel.main()), daemon=True)
+    thread.start()
+    thread.join(20)
+    assert codes, "the script still waits for the binary"
+    return codes[0]
+
+
+def test_a_hung_binary_is_named_with_its_output_so_far_and_the_script_exits_1(tmp_path: Path, monkeypatch, capsys) -> None:
+    binary = _standin(tmp_path, "printf 'running 1 test\\n'\nprintf 'test hangs ... \\n'\nprintf 'partial-output\\n'\nexec sleep 60")
+    code = _main_standin(monkeypatch, tmp_path, binary, "--limit", "2")
+    printed = capsys.readouterr().out
+    assert code == 1
+    assert "pkg fake" in printed
+    assert "--limit 2" in printed
+    assert "partial-output" in printed
+    assert "hangs" in printed
+
+
+def test_a_child_started_by_a_hung_binary_is_gone_afterwards(tmp_path: Path, monkeypatch) -> None:
+    fifo = tmp_path / "child"
+    os.mkfifo(fifo)
+    binary = _standin(tmp_path, f"(echo up; exec sleep 60) > {shlex.quote(str(fifo))} &\nwait")
+    # Only the child holds the write end, so the pipe ends when the child does.
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        assert _main_standin(monkeypatch, tmp_path, binary, "--limit", "2") == 1
+        seen = b""
+        while select.select([reader], [], [], 10)[0]:
+            chunk = os.read(reader, 64)
+            if not chunk:
+                break
+            seen += chunk
+        else:
+            pytest.fail("the child is still running")
+        assert seen == b"up\n"
+    finally:
+        os.close(reader)
+
+
+def test_the_unfinished_tests_are_named_whether_libtest_runs_one_or_several_at_a_time() -> None:
+    output = (b"running 4 tests\ntest quick ... ok\ntest slow has been running for over 60 seconds\n"
+              b"test stuck has been running for over 60 seconds\ntest slow ... ok\ntest alone ... ")
+    assert cargo_test_parallel.unfinished(output) == ["alone", "stuck"]
+
+
+def test_a_binary_within_the_limit_passes_as_before(tmp_path: Path, monkeypatch) -> None:
+    binary = _standin(
+        tmp_path,
+        "printf 'test alpha ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\\n'",
+    )
+    assert _main_standin(monkeypatch, tmp_path, binary, "--limit", "5") == 0
+
+
+def test_a_hung_binary_whose_child_holds_the_pipe_does_not_block_the_script(tmp_path: Path, monkeypatch, capsys) -> None:
+    binary = _standin(tmp_path, "printf 'partial-output\\n'\nsleep 60 &\nwait")
+    code = _main_standin(monkeypatch, tmp_path, binary, "--limit", "2")
+    printed = capsys.readouterr().out
+    assert code == 1
+    assert "pkg fake" in printed
+    assert "partial-output" in printed

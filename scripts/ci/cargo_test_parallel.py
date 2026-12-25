@@ -1,6 +1,6 @@
 """Run the Rust tests with several test binaries at a time.
 
-Usage: cargo_test_parallel.py --jobs N <cargo test selection, such as --workspace or --package NAME>
+Usage: cargo_test_parallel.py --jobs N [--limit SECONDS] <cargo test selection, such as --workspace or --package NAME>
        cargo_test_parallel.py --jobs 1 --engine-only
        cargo_test_parallel.py --jobs N --write-archive FILE <selection>   (doc tests, then a build other machines can test)
        TEST_PARTITION=hash:1/2 cargo_test_parallel.py --jobs N --from-archive FILE   (in a checkout of the same commit)
@@ -12,6 +12,8 @@ import argparse
 import json
 import os
 import re
+import selectors
+import signal
 import subprocess
 import sys
 import time
@@ -24,6 +26,10 @@ ALONE = (("lina-core forge", "the_listing_of_2000_files_and_200_commits_takes_at
 Run = tuple[str, str, str, list[str]]
 Binary = tuple[str, str, str]
 _IGNORED = re.compile(rb"^test result: .*; (\d+) ignored;", re.MULTILINE)
+_LIBTEST_LINE = re.compile(rb"^test (.+?) \.\.\.(?: (.*))?$", re.MULTILINE)
+_LIBTEST_DONE = re.compile(rb"^(?:ok|FAILED|ignored\b)")
+# With several threads libtest names a test before its result only in this line.
+_LIBTEST_SLOW = re.compile(rb"^test (.+?) has been running for over \d+ seconds$", re.MULTILINE)
 
 def binaries(messages: Iterable[str]) -> list[Binary]:
     out = []
@@ -49,14 +55,114 @@ def schedule(built: list[Binary]) -> tuple[list[Run], list[Run]]:
     parallel.sort(key=lambda run: run[0] not in ("lina-core goal_suite", "lina-core voice"))
     return parallel, after
 
-def _run(binary: Run) -> tuple[str, int, float, bytes]:
+def unfinished(output: bytes) -> list[str]:
+    done: set[bytes] = set()
+    started: list[bytes] = []
+    for match in _LIBTEST_LINE.finditer(output):
+        name, rest = match[1], match[2] or b""
+        if name not in started:
+            started.append(name)
+        if _LIBTEST_DONE.match(rest):
+            done.add(name)
+    slow = [match[1] for match in _LIBTEST_SLOW.finditer(output)]
+    return [name.decode() for name in dict.fromkeys(started + slow) if name not in done]
+
+
+def _read_fd(fd: int, bucket: bytearray) -> bool:
+    try:
+        chunk = os.read(fd, 65536)
+    except BlockingIOError:
+        return True
+    if chunk:
+        bucket.extend(chunk)
+        return True
+    return False
+
+
+def _drain(fd: int, bucket: bytearray) -> None:
+    # Non-blocking: keep bytes already in the pipe and return if a writer still holds it open.
+    while True:
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            return
+        if not chunk:
+            return
+        bucket.extend(chunk)
+
+
+def _pump(proc: subprocess.Popen[bytes], limit: float) -> tuple[bytearray, bytearray, bool]:
+    stdout_buf, stderr_buf = bytearray(), bytearray()
+    buckets = {proc.stdout.fileno(): stdout_buf, proc.stderr.fileno(): stderr_buf}
+    selector = selectors.DefaultSelector()
+    for fd in buckets:
+        os.set_blocking(fd, False)
+        selector.register(fd, selectors.EVENT_READ)
+    deadline = time.monotonic() + limit
+    timed_out = False
+    try:
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            events = selector.select(remaining)
+            if not events:
+                timed_out = True
+                break
+            for key, _mask in events:
+                if not _read_fd(key.fd, buckets[key.fd]):
+                    selector.unregister(key.fd)
+    finally:
+        selector.close()
+    return stdout_buf, stderr_buf, timed_out
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        proc.kill()
+
+
+def _run(binary: Run, limit: float | None = None) -> tuple[str, int, float, bytes]:
     label, executable, folder, extra = binary
     start = time.monotonic()
+    env = {**os.environ, "CARGO_MANIFEST_DIR": folder}
     # Bytes, never decoded: the macOS job runs with no locale.
     # Keep stderr separate so child logs cannot split libtest's `test ... ok` lines.
-    done = subprocess.run([executable, *extra], check=False, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          env={**os.environ, "CARGO_MANIFEST_DIR": folder})
-    return label, finished(done.returncode, done.stdout, extra), time.monotonic() - start, done.stdout + done.stderr
+    if limit is None:
+        done = subprocess.run([executable, *extra], check=False, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=env)
+        return label, finished(done.returncode, done.stdout, extra), time.monotonic() - start, done.stdout + done.stderr
+    proc = subprocess.Popen([executable, *extra], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env=env, start_new_session=True)
+    stdout_buf, stderr_buf, timed_out = _pump(proc, limit)
+    if not timed_out:
+        remaining = limit - (time.monotonic() - start)
+        try:
+            proc.wait(timeout=max(remaining, 0))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+    if timed_out:
+        _kill_group(proc)
+        proc.wait()
+        _drain(proc.stdout.fileno(), stdout_buf)
+        _drain(proc.stderr.fileno(), stderr_buf)
+        proc.stdout.close()
+        proc.stderr.close()
+        output = bytes(stdout_buf) + bytes(stderr_buf)
+        names = unfinished(bytes(stdout_buf))
+        report = f"::error::{label} ran longer than --limit {limit:g}s\n".encode() + output
+        if names:
+            if not report.endswith(b"\n"):
+                report += b"\n"
+            report += f"::error::{label} tests started without a result: {', '.join(names)}\n".encode()
+        return label, 1, time.monotonic() - start, report
+    proc.stdout.close()
+    proc.stderr.close()
+    stdout, stderr = bytes(stdout_buf), bytes(stderr_buf)
+    return label, finished(proc.returncode, stdout, extra), time.monotonic() - start, stdout + stderr
 
 def finished(code: int, output: bytes, extra: list[str]) -> int:
     if code == 0 and extra[:1] == ["--exact"]:
@@ -182,6 +288,7 @@ def partitioned(source: list[str], partition: str) -> tuple[list[Run], list[Run]
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--jobs", type=int, required=True)
+    parser.add_argument("--limit", type=float, metavar="SECONDS")
     archive = parser.add_mutually_exclusive_group()
     archive.add_argument("--write-archive", metavar="FILE")
     archive.add_argument("--from-archive", metavar="FILE")
@@ -212,9 +319,10 @@ def main() -> int:
             Path("target/tmp").mkdir(parents=True, exist_ok=True)
     else:
         parallel, after = (engine_only(), []) if engine_batch else schedule(build(selection))
+    runner = _run if args.limit is None else lambda binary: _run(binary, args.limit)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        failed = _report(pool.map(_run, parallel))
-    failed.extend(_report(map(_run, after)))
+        failed = _report(pool.map(runner, parallel))
+    failed.extend(_report(map(runner, after)))
     for label in failed:
         print(f"::error::Rust tests failed: {label}")
     return 1 if failed else 0

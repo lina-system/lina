@@ -43,4 +43,4 @@ runs:
       shell: bash
       env:
         LINA_REQUIRE_NETNS: "1"
-      run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace --features lina-node/test-tools
+      run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --limit 480 --workspace --features lina-node/test-tools
