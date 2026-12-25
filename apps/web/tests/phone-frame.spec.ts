@@ -841,3 +841,40 @@ test("the phone Me tab keeps its unread and presence dots off the letter in ligh
     }
   }
 });
+
+test("a device's agent form stays inside a 160 px high window with every agent and close reachable", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await gotoSynthetic(page, `#/settings/device/${encodeURIComponent("모래톱")}`);
+  await page.getByTestId("node-keeper-edit").click();
+  const sheet = page.getByTestId("node-action-sheet");
+  await expect(sheet).toHaveAttribute("data-step", "keeper");
+  await page.setViewportSize({ width: 1280, height: 160 });
+  const box = (await sheet.boundingBox())!;
+  expect([box.y >= 0, box.y + box.height <= 160], JSON.stringify(box)).toEqual([true, true]);
+  const radios = await sheet.getByRole("radio").all();
+  expect(radios.length).toBeGreaterThanOrEqual(2);
+  for (const radio of radios) {
+    await radio.scrollIntoViewIfNeeded();
+    await expect(radio).toBeInViewport();
+    const hit = await radio.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return top === el || el.contains(top);
+    });
+    expect(hit, `radio covered: ${await radio.textContent()}`).toBe(true);
+  }
+  const close = page.getByTestId("node-close");
+  await expect(close).toBeInViewport();
+  const closeHit = await close.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return top === el || el.contains(top);
+  });
+  expect(closeHit, "close button covered").toBe(true);
+  const next = sheet.locator('[role="radio"][aria-checked="false"]').first();
+  const nextName = (await next.textContent())!.trim();
+  await next.scrollIntoViewIfNeeded();
+  await next.click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByTestId("node-keeper")).toContainText(nextName);
+});
