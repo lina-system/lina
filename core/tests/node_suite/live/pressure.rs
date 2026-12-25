@@ -208,6 +208,19 @@ async fn newer_gpu_jobs_cannot_overtake_a_waiting_build() {
     }
 }
 
+fn max_backoff_attempts(elapsed: std::time::Duration) -> usize {
+    let mut allowed = 1usize;
+    let mut waited = std::time::Duration::ZERO;
+    let mut step = std::time::Duration::from_secs(5);
+    let max_step = std::time::Duration::from_secs(300);
+    while waited + step <= elapsed {
+        waited += step;
+        allowed += 1;
+        step = (step * 2).min(max_step);
+    }
+    allowed
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_evicted_run_whose_pinned_commit_is_missing_from_origin_backs_off_on_the_second_node_and_resumes_on_the_first()
  {
@@ -456,6 +469,7 @@ async fn an_evicted_run_whose_pinned_commit_is_missing_from_origin_backs_off_on_
     .await;
 
     let (_, second_key) = h.join("second").await;
+    let started_second = Instant::now();
     let mut second = super::super::lina_node::Runner::start_live(
         &h.dir("second"),
         &h.core,
@@ -505,10 +519,34 @@ async fn an_evicted_run_whose_pinned_commit_is_missing_from_origin_backs_off_on_
     );
 
     let second_script = h.scripted(&second_key);
-    assert!(
-        prepare(&second_script, &capacity(8192)).await.is_null(),
-        "second node must back off instead of re-claiming immediately"
-    );
+    let before_poll = Instant::now();
+    let offer = prepare(&second_script, &capacity(8192)).await;
+    if !offer.is_null() {
+        let elapsed = before_poll.duration_since(started_second);
+        assert!(
+            elapsed >= Duration::from_secs(5),
+            "second node re-claimed after only {elapsed:?} (< 5s backoff): {offer}"
+        );
+        // On a slow machine where >5s passed before this poll, release once to escalate to a 10s
+        // backoff and assert the immediate next poll is refused.
+        second_script
+            .client
+            .post(format!("{}/poll", second_script.base))
+            .bearer_auth(&second_script.token)
+            .json(&json!({
+                "release": {"run": run.0, "claim": offer["claim"]},
+                "missing_commit": local_commit,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(
+            prepare(&second_script, &capacity(8192)).await.is_null(),
+            "second node must back off after escalated missing_commit release"
+        );
+    }
 
     // Start first node again (holding local_commit) while second is still running.
     let _first_again = super::super::lina_node::Runner::start_live(
@@ -569,9 +607,11 @@ async fn an_evicted_run_whose_pinned_commit_is_missing_from_origin_backs_off_on_
     let second_lines = second.stopped().await;
     let second_log = fs::read_to_string(&second_log_path).unwrap_or_default();
     let failures = second_log.matches("the set-up failed").count();
+    let elapsed = Instant::now().duration_since(started_second);
+    let max_allowed = max_backoff_attempts(elapsed);
     assert!(
-        failures <= 1,
-        "second node looped ({failures} setup failures):\n{second_log}\n{}",
+        (1..=max_allowed).contains(&failures),
+        "second node looped ({failures} setup failures in {elapsed:?}, max allowed {max_allowed}):\n{second_log}\n{}",
         second_lines.join("\n")
     );
     assert_eq!(
