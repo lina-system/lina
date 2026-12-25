@@ -6,8 +6,8 @@ import { forgetToken, SIGN_IN_KEY, TOKEN_KEY, writeToken } from "../../client/sr
 import { W } from "../../client/src/words";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
-import { navigate } from "./router";
-import { makeTodo, openApp, openGate, setWide, settle, signedIn, typeText } from "./test/helpers";
+import { href, navigate } from "./router";
+import { makeTodo, openApp, openLink, openGate, setWide, settle, signedIn, typeText } from "./test/helpers";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -137,7 +137,7 @@ test("a goal's draft is gone after signing out, also for the same token", async 
   expect((await goalField()).value).toBe("goal draft of the first account");
   await act(async () => navigate({ name: "setting", page: "devices" }));
   fireEvent.click(await screen.findByTestId("forget-device"));
-  await act(async () => navigate(thread));
+  await openLink(href(thread));
   await enter("token-a");
   expect((await goalField()).value).toBe("");
 });
@@ -162,7 +162,7 @@ test("a draft is gone after signing out, also for the same token", async () => {
   const { restart } = await openWithDraft();
   await act(async () => navigate({ name: "setting", page: "devices" }));
   fireEvent.click(await screen.findByTestId("forget-device"));
-  await act(async () => navigate({ name: "talk", id: "ag-1" }));
+  await openLink("#/talk/ag-1");
   await enter("token-a");
   await screen.findByTestId("agent-talk");
   expect(field().value).toBe("");

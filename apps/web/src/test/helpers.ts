@@ -52,6 +52,16 @@ export async function openFakeApp(hash = "#/talk/ag-1", source: Source = new Syn
   return Object.assign(view, { store, source });
 }
 
+/** An address that comes from outside the app, as a link does: it opens on the token screen too. */
+export async function openLink(hash: string): Promise<void> {
+  if (window.location.hash === hash) return;
+  await act(async () => {
+    const heard = new Promise((done) => window.addEventListener("hashchange", done, { once: true }));
+    window.location.hash = hash;
+    await heard;
+  });
+}
+
 export async function settle(ticks = 20): Promise<void> {
   for (let i = 0; i < ticks; i += 1) await Promise.resolve();
 }

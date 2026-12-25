@@ -10,11 +10,12 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { clearKeptDrafts, reloadKeepingDrafts, restoreDrafts, type KeptDrafts } from "./kept-drafts";
 import { PairEntry } from "./pair-entry";
 import { bindPairLink, setPairCode } from "./pair-link";
-import { navigate } from "./router";
+import { browserPushHost, type OpenRequest } from "./push";
+import { href, navigate, relatedHref } from "./router";
 import { DeskVersions } from "./screens/desk-versions";
 import { keptGoalDrafts } from "./screens/goal-thread";
 import { keptChats } from "./screens/talk";
-import { openApp, openGate, setWide, settle } from "./test/helpers";
+import { openApp, openGate, openLink, setWide, settle } from "./test/helpers";
 import { TokenEntry } from "./token-entry";
 import { Ctx, type AppContext } from "./ui/parts";
 import { SettingsEdits } from "./ui/settings-edits";
@@ -509,7 +510,7 @@ describe("the addresses a window visited belong to one sign-in", () => {
   test("an address opened on the token screen belongs to the one who then signs in, also after the app starts again", async () => {
     await visit();
     await elsewhere(null);
-    await act(async () => { const heard = new Promise((done) => window.addEventListener("hashchange", done, { once: true })); window.location.hash = "#/desk?file=linked"; await heard; });
+    await openLink("#/desk?file=linked");
     await enter("token-b");
     await waitFor(() => expect(restart).toHaveBeenCalledOnce());
     await reload();
@@ -529,6 +530,75 @@ describe("the addresses a window visited belong to one sign-in", () => {
     await reload();
     await act(async () => { const heard = new Promise((done) => window.addEventListener("popstate", done, { once: true })); window.history.back(); await heard; });
     expect([window.location.hash.includes("linked"), paths().includes("linked")]).toEqual([false, false]);
+  });
+
+  describe("after a sign-out the app moves nowhere by itself", () => {
+    const at = (hash: string) => { writeToken("token-a"); window.history.replaceState(null, "", `/app/${hash}`); };
+    const device = href({ name: "setting", page: "device/솔방울" });
+    /** A device's page with a change that is answered only when the gate opens. */
+    async function changing(wide: boolean, method: "updateNode" | "removeNode") {
+      const core = new SyntheticSource(), gate = openGate(), real = core[method].bind(core) as (...args: unknown[]) => Promise<unknown>;
+      const write = vi.spyOn(core, method).mockImplementation((async (...args: unknown[]) => { await gate.promise; return real(...args); }) as never);
+      setWide(wide);
+      at(device);
+      render(<App store={new Store(signedIn(core))} restart={restart} />);
+      const answer = () => act(async () => { gate.open(); await write.mock.results[0].value; await settle(); });
+      return { write, answer };
+    }
+
+    test("not when the window narrows with a goal open", async () => {
+      let wide = true;
+      const heard = new Set<() => void>();
+      vi.stubGlobal("matchMedia", (media: string) => ({ get matches() { return wide; }, media, addEventListener: (_: string, listener: () => void) => heard.add(listener), removeEventListener: (_: string, listener: () => void) => heard.delete(listener) }));
+      at(relatedHref("G1"));
+      await start();
+      expect(paths()).toContain("G1");
+      await elsewhere(null);
+      expect(window.location.hash).toBe("#/talk");
+      await act(async () => { wide = false; for (const listener of [...heard]) listener(); });
+      expect(window.location.hash).toBe("#/talk");
+      expect(paths()).not.toContain("G1");
+    });
+
+    test.each([["rename", "updateNode", "former", "node-save"], ["remove", "removeNode", "솔방울", "node-confirm"]] as const)("not when a device's %s is answered late", async (kind, method, text, confirm) => {
+      const { write, answer } = await changing(true, method);
+      fireEvent.click(await screen.findByTestId(`node-${kind}`));
+      fireEvent.input(within(screen.getByTestId("node-action-sheet")).getByLabelText(W.nodeName), { target: { value: text } });
+      fireEvent.click(screen.getByTestId(confirm));
+      await waitFor(() => expect(write).toHaveBeenCalledOnce());
+      await elsewhere(null);
+      await answer();
+      expect(window.location.hash).toBe("#/talk");
+      expect(JSON.parse(paths()).paths).toEqual({ home: ["#/talk"] });
+    });
+
+    test("not off a link that the person opened, when a form closes late on a phone", async () => {
+      const { write, answer } = await changing(false, "updateNode"), stepBack = vi.spyOn(window.history, "back");
+      fireEvent.click(await screen.findByTestId("node-keeper-edit"));
+      const choices = within(await screen.findByTestId("node-action-sheet")).getAllByRole("radio");
+      fireEvent.click(choices.find((choice) => choice.getAttribute("aria-checked") !== "true")!);
+      await waitFor(() => expect(write).toHaveBeenCalledOnce());
+      await elsewhere(null);
+      await openLink("#/desk?file=linked");
+      await answer();
+      expect(stepBack).not.toHaveBeenCalled();
+      expect(window.location.hash).toBe("#/desk?file=linked");
+      stepBack.mockRestore();
+    });
+
+    test("a notification that the person opens still opens, and the app moves again once someone signed in", async () => {
+      let open!: (request: OpenRequest) => void;
+      at("#/desk?file=former");
+      render(<App store={new Store(signedIn(new SyntheticSource()))} restart={restart} pushHost={{ ...browserPushHost(), onOpen: (listener) => { open = listener; return () => {}; } }} />);
+      await act(settle);
+      await elsewhere(null);
+      await act(async () => open({ kind: "reply", target: "ag-2", hash: "#/talk/ag-2", tag: "reply:ag-2:1" }));
+      expect(window.location.hash).toBe("#/talk/ag-2");
+      await enter("token-a");
+      await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
+      await act(async () => navigate("#/desk"));
+      expect(window.location.hash).toBe("#/desk");
+    });
   });
 
   test("a QR opened while the page is still starting leaves its code in no address", async () => {
