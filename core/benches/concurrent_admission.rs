@@ -41,7 +41,6 @@ const GROUP: usize = 10;
 const RECALL_RECORDS: usize = 6;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const WAIT_LIMIT: Duration = Duration::from_secs(90);
-const BACKGROUND_CONNECTIONS: usize = 14;
 const MESSAGE_ADMISSION: usize = 1;
 const MOCK_PROMPT_TOKENS: u64 = 100;
 const MOCK_COMPLETION_TOKENS: u64 = 20;
@@ -139,7 +138,7 @@ impl Options {
     }
 
     fn store_pool(&self) -> usize {
-        self.engine_limit + BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION
+        self.engine_limit + lina_core::serve::BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION
     }
 }
 

@@ -89,6 +89,58 @@ pub use receipt::goal_receipt;
 
 pub const DEFAULT_ENGINE_LIMIT: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
 
+macro_rules! store_loops {
+    ($($variant:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        enum StoreLoop {
+            $($variant,)+
+        }
+
+        impl StoreLoop {
+            const ALL: &'static [Self] = &[$(Self::$variant,)+];
+        }
+    };
+}
+
+// Single list read by both the loop spawner in `serve_with_routine_clock` and `background_connections`.
+// Every loop that `serve` can start and that uses the store belongs here.
+store_loops!(
+    PushNotices,
+    PushDispatch,
+    BackgroundWakes,
+    GoalDriver,
+    DeskCommits,
+    ForgeCopy,
+    DeskIndexing,
+    PreviewSweep,
+    QuotaSamples,
+    NodeRequests,
+    DeviceSignIns,
+    InnerLife,
+    Refining,
+    SelfRefining,
+    ChannelReaders,
+    DailyRemoval,
+    GoalActivity,
+    Routines,
+);
+
+/// Store connections reserved for the background loops [`serve`] can start, aside from the outside
+/// Forge copy (`--forge-sync`), which adds one more when enabled.
+pub const BACKGROUND_CONNECTIONS: usize = background_connections(false);
+
+pub const fn background_connections(forge_sync: bool) -> usize {
+    let mut count = 0;
+    let mut i = 0;
+    while i < StoreLoop::ALL.len() {
+        if forge_sync || !matches!(StoreLoop::ALL[i], StoreLoop::ForgeCopy) {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
 const VERSION: u32 = 1;
 pub(crate) type AppState = State<Arc<App>>;
 pub(crate) type Res<T = Response> = Result<T, Refusal>;
@@ -511,117 +563,180 @@ pub async fn serve_with_routine_clock(
             talk::push_quiet(&app, &mut waiting, turn);
         }
     }
-    if let Some(vapid) = vapid {
-        panics::spawn("push notices", push::sender(Arc::clone(&app), vapid));
-    }
-    panics::spawn("push dispatch", push::dispatcher(Arc::clone(&app)));
-    panics::spawn("background wakes", talk::background_wakes(Arc::clone(&app)));
-    if goal_driver {
-        panics::spawn("goal driver", talk::goals(Arc::clone(&app)));
-    } else {
-        eprintln!("lina-core: the goal driver is off; no goal is driven");
-    }
-    if app.services.forge.is_some() {
-        panics::spawn("Desk commits", desk::committing(Arc::clone(&app)));
-        if let Some(sync) = forge_sync {
-            panics::spawn("Forge copy", desk::copying(Arc::clone(&app), sync));
-        }
-        panics::spawn("Desk indexing", desk::indexing(Arc::clone(&app)));
-    }
-    panics::spawn("preview sweep", preview::sweeping(Arc::clone(&app)));
-    panics::spawn("quota samples", magpie::sampling_quota(Arc::clone(&app)));
-    panics::spawn("node requests", node::requests_settling(Arc::clone(&app)));
-    panics::spawn(
-        "device sign-ins",
-        devices::expire_sign_ins(Arc::clone(&app)),
-    );
-    let feeling = Arc::clone(&app);
-    panics::spawn("inner life", async move {
-        crate::application::inner_life::run(&feeling.services).await
-    });
-    let refining = Arc::clone(&app);
-    panics::spawn("refining", async move {
-        refine::run(
-            &refining.services,
-            &refining.night,
-            crate::world::read::served,
-        )
-        .await
-    });
-    let knowing = Arc::clone(&app);
-    panics::spawn("self refining", async move {
-        crate::application::self_refiner::run(&knowing.services, &knowing.self_night).await;
-    });
-    let reading = Arc::clone(&app);
-    panics::spawn("channel readers", async move {
-        let mut interval = tokio::time::interval(crate::channels::readers::PASS_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let state_path = reading.services.home.join("channel-readers-state.json");
-        let mut state = crate::channels::readers::ReaderState::load(&state_path);
-        let mut imported = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
-        loop {
-            interval.tick().await;
-            let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
-            let before = state.clone();
-            let reports = crate::channels::readers::run_once(
-                &reading.services.store,
-                &reading.owner_store,
-                reading.services.secrets.as_deref(),
-                &endpoints,
-                &mut state,
-                now,
-            )
-            .await;
-            if let Some(account) = reports.iter().find_map(|r| r.refused_mail) {
-                *reading.mail_recovery.lock().await =
-                    Some(mail_recovery::Hold::new(now, account, &endpoints.mail));
-            }
-            if state != before
-                && let Err(error) = state.save(&state_path)
-            {
-                eprintln!("lina-core: saving channel reader state failed: {error}");
-            }
-            if reports
-                .iter()
-                .any(|r| r.channel == "mail" && !r.skipped_held && r.error_code.is_none())
-                && let Err(error) = mail_period::recover(&reading).await
-            {
-                crate::store::report(&error);
-            }
-            if reports.iter().any(|r| r.written > 0) {
-                reading.services.refine.notify_one();
-            }
-            if let Some(program) = &screen_summaries {
-                let now = SystemTime::now().into();
-                let pass = crate::capture::outside::import(
-                    &reading.services.store,
-                    program,
-                    crate::capture::outside::LIMIT,
-                    crate::channels::readers::NODE,
-                    imported,
-                    now,
-                )
-                .await;
-                match pass {
-                    Ok(_) => imported = now,
-                    Err(error) => {
-                        eprintln!("lina-core: importing screen summaries failed: {error}")
-                    }
+    let mut vapid = vapid;
+    let mut forge_sync = forge_sync;
+    let mut endpoints = Some(endpoints);
+    let mut screen_summaries = Some(screen_summaries);
+    let mut reader_passes = Some(reader_passes);
+    for &loop_kind in StoreLoop::ALL {
+        match loop_kind {
+            StoreLoop::PushNotices => {
+                if let Some(vapid) = vapid.take() {
+                    panics::spawn("push notices", push::sender(Arc::clone(&app), vapid));
                 }
             }
-            reader_passes.send_modify(|passes| *passes += 1);
+            StoreLoop::PushDispatch => {
+                panics::spawn("push dispatch", push::dispatcher(Arc::clone(&app)));
+            }
+            StoreLoop::BackgroundWakes => {
+                panics::spawn("background wakes", talk::background_wakes(Arc::clone(&app)));
+            }
+            StoreLoop::GoalDriver => {
+                if goal_driver {
+                    panics::spawn("goal driver", talk::goals(Arc::clone(&app)));
+                } else {
+                    eprintln!("lina-core: the goal driver is off; no goal is driven");
+                }
+            }
+            StoreLoop::DeskCommits => {
+                if app.services.forge.is_some() {
+                    panics::spawn("Desk commits", desk::committing(Arc::clone(&app)));
+                }
+            }
+            StoreLoop::ForgeCopy => {
+                if app.services.forge.is_some()
+                    && let Some(sync) = forge_sync.take()
+                {
+                    panics::spawn("Forge copy", desk::copying(Arc::clone(&app), sync));
+                }
+            }
+            StoreLoop::DeskIndexing => {
+                if app.services.forge.is_some() {
+                    panics::spawn("Desk indexing", desk::indexing(Arc::clone(&app)));
+                }
+            }
+            StoreLoop::PreviewSweep => {
+                panics::spawn("preview sweep", preview::sweeping(Arc::clone(&app)));
+            }
+            StoreLoop::QuotaSamples => {
+                panics::spawn("quota samples", magpie::sampling_quota(Arc::clone(&app)));
+            }
+            StoreLoop::NodeRequests => {
+                panics::spawn("node requests", node::requests_settling(Arc::clone(&app)));
+            }
+            StoreLoop::DeviceSignIns => {
+                panics::spawn(
+                    "device sign-ins",
+                    devices::expire_sign_ins(Arc::clone(&app)),
+                );
+            }
+            StoreLoop::InnerLife => {
+                let feeling = Arc::clone(&app);
+                panics::spawn("inner life", async move {
+                    crate::application::inner_life::run(&feeling.services).await
+                });
+            }
+            StoreLoop::Refining => {
+                let refining = Arc::clone(&app);
+                panics::spawn("refining", async move {
+                    refine::run(
+                        &refining.services,
+                        &refining.night,
+                        crate::world::read::served,
+                    )
+                    .await
+                });
+            }
+            StoreLoop::SelfRefining => {
+                let knowing = Arc::clone(&app);
+                panics::spawn("self refining", async move {
+                    crate::application::self_refiner::run(&knowing.services, &knowing.self_night)
+                        .await;
+                });
+            }
+            StoreLoop::ChannelReaders => {
+                let reading = Arc::clone(&app);
+                let endpoints = endpoints.take().expect("spawned once");
+                let screen_summaries = screen_summaries.take().expect("spawned once");
+                let reader_passes = reader_passes.take().expect("spawned once");
+                panics::spawn("channel readers", async move {
+                    let mut interval =
+                        tokio::time::interval(crate::channels::readers::PASS_INTERVAL);
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    let state_path = reading.services.home.join("channel-readers-state.json");
+                    let mut state = crate::channels::readers::ReaderState::load(&state_path);
+                    let mut imported = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+                    loop {
+                        interval.tick().await;
+                        let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+                        let before = state.clone();
+                        let reports = crate::channels::readers::run_once(
+                            &reading.services.store,
+                            &reading.owner_store,
+                            reading.services.secrets.as_deref(),
+                            &endpoints,
+                            &mut state,
+                            now,
+                        )
+                        .await;
+                        if let Some(account) = reports.iter().find_map(|r| r.refused_mail) {
+                            *reading.mail_recovery.lock().await =
+                                Some(mail_recovery::Hold::new(now, account, &endpoints.mail));
+                        }
+                        if state != before
+                            && let Err(error) = state.save(&state_path)
+                        {
+                            eprintln!("lina-core: saving channel reader state failed: {error}");
+                        }
+                        if reports.iter().any(|r| {
+                            r.channel == "mail" && !r.skipped_held && r.error_code.is_none()
+                        }) && let Err(error) = mail_period::recover(&reading).await
+                        {
+                            crate::store::report(&error);
+                        }
+                        if reports.iter().any(|r| r.written > 0) {
+                            reading.services.refine.notify_one();
+                        }
+                        if let Some(program) = &screen_summaries {
+                            let now = SystemTime::now().into();
+                            let pass = crate::capture::outside::import(
+                                &reading.services.store,
+                                program,
+                                crate::capture::outside::LIMIT,
+                                crate::channels::readers::NODE,
+                                imported,
+                                now,
+                            )
+                            .await;
+                            match pass {
+                                Ok(_) => imported = now,
+                                Err(error) => {
+                                    eprintln!(
+                                        "lina-core: importing screen summaries failed: {error}"
+                                    )
+                                }
+                            }
+                        }
+                        reader_passes.send_modify(|passes| *passes += 1);
+                    }
+                });
+            }
+            StoreLoop::DailyRemoval => {
+                let removing = Arc::clone(&app);
+                panics::spawn("daily removal", async move {
+                    let s = &removing.services;
+                    removal::daily(&s.store, &s.home, s.forge.as_deref(), &removing.large_files)
+                        .await;
+                });
+            }
+            StoreLoop::GoalActivity => {
+                panics::spawn(
+                    "goal activity",
+                    crate::goals::activity::notifications(
+                        app.services.store.clone(),
+                        app.activity.clone(),
+                    ),
+                );
+            }
+            StoreLoop::Routines => {
+                let clock = Arc::clone(&clock);
+                panics::spawn(
+                    "routines",
+                    talk::routines(Arc::clone(&app), move || clock()),
+                );
+            }
         }
-    });
-    let removing = Arc::clone(&app);
-    panics::spawn("daily removal", async move {
-        let s = &removing.services;
-        removal::daily(&s.store, &s.home, s.forge.as_deref(), &removing.large_files).await;
-    });
-    panics::spawn(
-        "goal activity",
-        crate::goals::activity::notifications(app.services.store.clone(), app.activity.clone()),
-    );
-    panics::spawn("routines", talk::routines(app, move || clock()));
+    }
     // The gate checks the direct peer, so each request carries the address it came from.
     axum::serve(
         listener,
@@ -895,5 +1010,14 @@ mod tests {
         );
         assert_eq!(tickets.redeem(Some(&t2)).await, None);
         assert_eq!(tickets.redeem(Some(&t_app)).await, Some(Caller::App));
+    }
+
+    #[test]
+    fn store_loop_counts_every_unique_loop() {
+        let unique: HashSet<_> = StoreLoop::ALL.iter().copied().collect();
+        assert_eq!(unique.len(), StoreLoop::ALL.len());
+        assert_eq!(BACKGROUND_CONNECTIONS, 17);
+        assert_eq!(background_connections(false), 17);
+        assert_eq!(background_connections(true), 18);
     }
 }
