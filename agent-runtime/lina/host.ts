@@ -339,7 +339,7 @@ export class Engine {
 						{ budget: cfgTaskMaxRuntimeMs.get(settings) },
 					)
 				: undefined;
-		const browserTools = open.browser ? [createBrowserTool(open.browser)] : [];
+		const browserTools = open.browser ? [createBrowserTool(open.browser, keepMasked(masks, kept))] : [];
 		const hostedSubagents: HostedSubagents = {
 			modelForSize(size) {
 				const choice = size && open.subagents.models?.[size];

@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { ArtifactManager } from "@lina-agent-runtime/coding-agent/session/artifacts";
 import { materializeReadUrlToFile } from "@lina-agent-runtime/coding-agent/tools/fetch";
 import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
 import { DEFAULT_MAX_BYTES } from "@lina-agent-runtime/coding-agent/tools/streaming-output";
@@ -226,6 +227,22 @@ describe("read URL beyond the inline preview (regression: tail past 500,000 char
 		const tail = (await read("https://example.com/big.diff:-2")).text;
 		expect(tail).toContain("+line-12000");
 		expect(tail).toContain(marker);
+	});
+
+	it("masks a first line over the byte budget before it shows the head", async () => {
+		const secret = "Qz7vKx2WmR9tLp4Yc8Hd";
+		const { session, read } = stubbed(
+			`${"x".repeat(DEFAULT_MAX_BYTES - 9)}${secret}${"y".repeat(9000)}\nend\n`,
+			"text/html",
+		);
+		const manager = new ArtifactManager(path.join(testDir, "kept"), null, undefined, async text =>
+			text.replaceAll(secret, "#"),
+		);
+		session.getArtifactManager = () => manager;
+		const { text } = await read("https://example.com/minified.html:raw");
+		expect(text).toStartWith("xxx");
+		expect(text).toContain("x#y");
+		expect(text).not.toContain(secret.slice(0, 5));
 	});
 
 	it("shows the head of a first line over the byte budget instead of an empty body", async () => {

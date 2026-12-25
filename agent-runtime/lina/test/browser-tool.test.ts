@@ -101,6 +101,19 @@ test("any other status is reported as a host failure", async () => {
 	expect(lastToolResult()).toContain("browser host failed with status 502");
 }, 90_000);
 
+test("a host failure is masked before its text is cut", async () => {
+	const secret = "Qz7vKx2WmR9tLp4Yc8Hd";
+	answer = () => new Response(`${"x".repeat(490)}${secret} end`, { status: 502 });
+	const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
+	engine.masks = texts => texts.map(text => text.replaceAll(secret, "#"));
+	engine.send(openFrame(h.recorder, { browser }));
+	h.recorder.script(call("browser", { action: "tabs" }), { text: "Done." });
+	engine.send(say("Look at the page."));
+	await engine.driveTurn();
+	expect(lastToolResult()).toContain("xxx# end");
+	expect(lastToolResult()).not.toContain(secret.slice(0, 5));
+}, 90_000);
+
 test("a body that is not the host's JSON is a host failure, whatever the status", async () => {
 	for (const status of [200, 422]) {
 		answer = () => new Response("<html>proxy error</html>", { status });

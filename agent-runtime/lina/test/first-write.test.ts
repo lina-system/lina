@@ -72,6 +72,17 @@ describe("a long command output", () => {
 	}, 60_000);
 });
 
+test("a short result of a background command reaches the model masked", async () => {
+	const engine = await h.open(await makeLayout(), { async_jobs: true });
+	maskRaw(engine);
+	h.recorder.script(call("bash", { command: "printf 'token RAW-%s\\n' VALUE", async: true }), { text: "Done." }, { text: "Done." });
+	engine.send(say("Run it."));
+	await engine.driveTurn();
+	const sent = JSON.stringify(h.recorder.chatBodies);
+	expect(sent).toContain(`token ${MASKED}`);
+	expect(sent).not.toContain(RAW);
+}, 60_000);
+
 describe("a long command output whose mask does not come in time", () => {
 	test.each([
 		["never comes", (engine: EngineProcess) => { engine.masks = texts => (texts.some(t => t.length > 100_000) ? undefined : texts.map(t => t.replaceAll(RAW, MASKED))); }],
