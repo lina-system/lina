@@ -9,12 +9,14 @@ export interface Meta {
 	examples?: unknown[];
 	[key: string]: unknown;
 }
+
 export interface StringOpts extends Meta {
 	minLength?: number;
 	maxLength?: number;
 	pattern?: string;
 	format?: string;
 }
+
 export interface NumberOpts extends Meta {
 	minimum?: number;
 	maximum?: number;
@@ -22,21 +24,23 @@ export interface NumberOpts extends Meta {
 	exclusiveMaximum?: number;
 	multipleOf?: number;
 }
+
 export interface ArrayOpts extends Meta {
 	minItems?: number;
 	maxItems?: number;
 	uniqueItems?: boolean;
 }
+
 export interface ObjectOpts extends Meta {
 	additionalProperties?: boolean | AnySchema;
 }
-
 const OPTIONAL_INNER = Symbol("omptype.typebox.optionalInner");
 const OBJECT_INFO = Symbol("omptype.typebox.objectInfo");
 
 export interface TypeBoxValidationFailure {
 	message: string;
 }
+
 export type TypeBoxSafeParseResult<T> =
 	| { success: true; data: T }
 	| { success: false; error: TypeBoxValidationFailure };
@@ -65,9 +69,14 @@ export interface AnySchema extends EmbeddableSchema {
 	toJsonSchema(options?: ToJsonSchemaOptions): Record<string, unknown>;
 }
 
-/** Every schema this facade returns: the TypeBox `TSchema` analog, plus legacy compat members. */
+/**
+ * Every schema this facade returns: the TypeBox `TSchema` analog. Erased like
+ * {@link AnySchema}, plus the legacy compat members builder results carry.
+ */
 export interface TSchema extends AnySchema {
+	/** TypeBox compatibility validator used by legacy extension loaders. */
 	__validator(data: unknown): unknown;
+	/** Zod-style compatibility parser used by legacy extensions. */
 	safeParse(input: unknown): TypeBoxSafeParseResult<unknown>;
 }
 
@@ -100,14 +109,12 @@ export type TNullable<E extends AnySchema> = TTyped<Static<E> | null>;
 export type TReadonly<E extends AnySchema> = TTyped<Readonly<Static<E>>>;
 export type TUnsafe<T = unknown> = TTyped<T>;
 
-type UnionToIntersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void
-	? I
-	: never;
 type OptionalKeys<P extends Record<string, AnySchema>> = {
 	[K in keyof P]-?: P[K] extends { readonly [OPTIONAL_INNER]: AnySchema } ? K : never;
 }[keyof P];
+type RequiredKeys<P extends Record<string, AnySchema>> = Exclude<keyof P, OptionalKeys<P>>;
 type ObjectStatic<P extends Record<string, AnySchema>> = {
-	[K in Exclude<keyof P, OptionalKeys<P>>]: Static<P[K]>;
+	[K in RequiredKeys<P>]: Static<P[K]>;
 } & {
 	[K in OptionalKeys<P>]?: Exclude<Static<P[K]>, undefined>;
 };
@@ -115,11 +122,6 @@ export type TObject<P extends Record<string, AnySchema> = Record<string, AnySche
 type RequiredProps<P extends Record<string, AnySchema>> = {
 	[K in keyof P]: P[K] extends TOptional<infer E> ? E : P[K];
 };
-
-interface ObjectInfo {
-	props: Record<string, AnySchema>;
-	additionalProperties?: boolean | AnySchema;
-}
 
 interface RuntimeType<T> extends OmpType<T> {
 	[OPTIONAL_INNER]?: AnySchema;
@@ -140,32 +142,46 @@ interface RuntimeType<T> extends OmpType<T> {
 }
 type CompatRuntime<T> = RuntimeType<T> & LegacyTypeBoxCompat<T>;
 
-const asRuntime = <T>(schema: AnySchema): RuntimeType<T> => schema as unknown as RuntimeType<T>;
-const asSchema = <T>(schema: AnySchema): TTyped<T> => schema as unknown as TTyped<T>;
+type ObjectInfo = {
+	props: Record<string, AnySchema>;
+	additionalProperties?: boolean | AnySchema;
+};
+
+function asRuntime<T>(schema: AnySchema): RuntimeType<T> {
+	return schema as unknown as RuntimeType<T>;
+}
+
+function asSchema<T>(schema: AnySchema): TTyped<T> {
+	return schema as unknown as TTyped<T>;
+}
+
+function validationFailure(message: string): TypeBoxValidationFailure {
+	return { message };
+}
 
 function withLegacyCompat<T>(schema: OmpType<T>): CompatRuntime<T> {
-	const compat = schema as unknown as CompatRuntime<T>;
-	if (!Object.hasOwn(compat, "__validator")) {
-		Object.defineProperties(compat, {
-			__validator: {
-				value: (data: unknown): T | TypeBoxValidationFailure => {
-					const r = schema(data);
-					return r instanceof type.errors ? { message: r.summary } : r;
-				},
-				configurable: true,
+	const compatSchema = schema as unknown as CompatRuntime<T>;
+	if (!Object.hasOwn(compatSchema, "__validator")) {
+		Object.defineProperty(compatSchema, "__validator", {
+			value: (data: unknown): T | TypeBoxValidationFailure => {
+				const result = schema(data);
+				return result instanceof type.errors ? validationFailure(result.summary) : result;
 			},
-			safeParse: {
-				value: (input: unknown): TypeBoxSafeParseResult<T> => {
-					const r = schema(input);
-					return r instanceof type.errors
-						? { success: false, error: { message: r.summary } }
-						: { success: true, data: r };
-				},
-				configurable: true,
-			},
+			configurable: true,
 		});
 	}
-	return compat;
+	if (!Object.hasOwn(compatSchema, "safeParse")) {
+		Object.defineProperty(compatSchema, "safeParse", {
+			value: (input: unknown): TypeBoxSafeParseResult<T> => {
+				const result = schema(input);
+				return result instanceof type.errors
+					? { success: false, error: validationFailure(result.summary) }
+					: { success: true, data: result };
+			},
+			configurable: true,
+		});
+	}
+	return compatSchema;
 }
 
 function applyMeta<T>(schema: RuntimeType<T>, opts?: Meta): CompatRuntime<T> {
@@ -186,19 +202,6 @@ function checkFiniteOption(name: string, value: number | undefined): void {
 	if (value !== undefined && !Number.isFinite(value)) throw new OmpTypeError(`${name} must be finite`);
 }
 
-const FORMAT_PATTERNS: Readonly<Record<string, (value: string) => boolean>> = Object.assign(
-	Object.create(null) as Record<string, (value: string) => boolean>,
-	{
-		url: (v: string) => URL.canParse(v),
-		uri: (v: string) => URL.canParse(v),
-		email: (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
-		uuid: (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v),
-		"date-time": (v: string) =>
-			/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(v) && !Number.isNaN(Date.parse(v)),
-		date: (v: string) => /^\d{4}-\d\d-\d\d$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)),
-	},
-);
-
 function tString(opts?: StringOpts): TString {
 	checkFiniteOption("minLength", opts?.minLength);
 	checkFiniteOption("maxLength", opts?.maxLength);
@@ -215,8 +218,9 @@ function tString(opts?: StringOpts): TString {
 		schema = schema.narrow((value, ctx) => regex.test(value) || ctx.mustBe(`a string matching ${opts.pattern}`));
 	}
 	if (opts?.format !== undefined && opts.format !== "url" && opts.format !== "uri") {
-		const valid = FORMAT_PATTERNS[opts.format] ?? (() => true);
-		schema = schema.narrow((value, ctx) => valid(value) || ctx.mustBe(`a string in ${opts.format} format`));
+		const format = opts.format;
+		const valid = formatPredicate(format);
+		schema = schema.narrow((value, ctx) => valid(value) || ctx.mustBe(`a string in ${format} format`));
 	}
 	const result = applyMeta(schema, opts);
 	const keywords: Record<string, unknown> = {};
@@ -225,42 +229,69 @@ function tString(opts?: StringOpts): TString {
 	return opts?.pattern !== undefined || opts?.format !== undefined ? withJsonSchemaKeywords(result, keywords) : result;
 }
 
-function tightestBound(
-	inc: number | undefined,
-	exc: number | undefined,
-	pickMax: boolean,
-): { value: number; exclusive: boolean } | undefined {
-	let bound = inc === undefined ? undefined : { value: inc, exclusive: false };
-	if (exc !== undefined && (!bound || (pickMax ? exc >= bound.value : exc <= bound.value)))
-		bound = { value: exc, exclusive: true };
-	return bound;
+function formatPredicate(format: string): (value: string) => boolean {
+	switch (format) {
+		case "url":
+		case "uri":
+			return value => {
+				try {
+					new URL(value);
+					return true;
+				} catch {
+					return false;
+				}
+			};
+		case "email":
+			return value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+		case "uuid":
+			return value => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+		case "date-time":
+			return value =>
+				/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) &&
+				!Number.isNaN(Date.parse(value));
+		case "date":
+			return value => /^\d{4}-\d\d-\d\d$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+		default:
+			return () => true;
+	}
 }
 
 function tNumber(opts?: NumberOpts, integer = false): TNumber {
-	for (const key of ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"] as const)
+	for (const key of ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"] as const) {
 		checkFiniteOption(key, opts?.[key]);
+	}
 	if (opts?.multipleOf !== undefined && opts.multipleOf <= 0)
 		throw new OmpTypeError("multipleOf must be greater than zero");
-	const lower = tightestBound(opts?.minimum, opts?.exclusiveMinimum, true);
-	const upper = tightestBound(opts?.maximum, opts?.exclusiveMaximum, false);
+	let lower: { value: number; exclusive: boolean } | undefined;
+	if (opts?.minimum !== undefined) lower = { value: opts.minimum, exclusive: false };
+	if (opts?.exclusiveMinimum !== undefined && (!lower || opts.exclusiveMinimum >= lower.value)) {
+		lower = { value: opts.exclusiveMinimum, exclusive: true };
+	}
+	let upper: { value: number; exclusive: boolean } | undefined;
+	if (opts?.maximum !== undefined) upper = { value: opts.maximum, exclusive: false };
+	if (opts?.exclusiveMaximum !== undefined && (!upper || opts.exclusiveMaximum <= upper.value)) {
+		upper = { value: opts.exclusiveMaximum, exclusive: true };
+	}
+	const keyword = integer ? "number.integer" : "number";
 	if (
 		lower &&
 		upper &&
 		(lower.value > upper.value || (lower.value === upper.value && (lower.exclusive || upper.exclusive)))
-	)
+	) {
 		throw new OmpTypeError("numeric range is unsatisfiable");
+	}
 	// Fluent bounds write min/max straight into the IR, so decimal and
 	// exponent-form bounds share one path that renders the same structured
 	// errors; the DSL's decimal-only literals cannot spell the exponent form.
-	let schema = asRuntime<number>(type.raw(integer ? "number.integer" : "number"));
+	let schema = asRuntime<number>(type.raw(keyword));
 	if (lower) schema = lower.exclusive ? schema.moreThan(lower.value) : schema.atLeast(lower.value);
 	if (upper) schema = upper.exclusive ? schema.lessThan(upper.value) : schema.atMost(upper.value);
 	if (opts?.multipleOf !== undefined) {
 		const divisor = opts.multipleOf;
 		schema = schema.narrow((value, ctx) => {
-			const q = value / divisor;
+			const quotient = value / divisor;
 			return (
-				Math.abs(q - Math.round(q)) <= Number.EPSILON * Math.max(1, Math.abs(q)) ||
+				Math.abs(quotient - Math.round(quotient)) <= Number.EPSILON * Math.max(1, Math.abs(quotient)) ||
 				ctx.mustBe(`a multiple of ${divisor}`)
 			);
 		});
@@ -269,11 +300,16 @@ function tNumber(opts?: NumberOpts, integer = false): TNumber {
 	return opts?.multipleOf !== undefined ? withJsonSchemaKeywords(result, { multipleOf: opts.multipleOf }) : result;
 }
 
-const tNever = (opts?: Meta): TNever =>
-	applyMeta(
-		asRuntime<unknown>(type.raw("unknown")).narrow((_v, ctx): _v is never => ctx.mustBe("never")),
+function tLiteral<const V extends string | number | boolean | null>(value: V, opts?: Meta): TLiteral<V> {
+	return applyMeta(asRuntime<V>(type.enumerated(value)), opts);
+}
+
+function tNever(opts?: Meta): TNever {
+	return applyMeta(
+		asRuntime<unknown>(type.raw("unknown")).narrow((_value, ctx): _value is never => ctx.mustBe("never")),
 		opts,
 	);
+}
 
 function tUnion<const E extends readonly AnySchema[]>(schemas: E, opts?: Meta): TUnion<E> {
 	if (schemas.length === 0) return asSchema<Static<E[number]>>(tNever(opts));
@@ -286,14 +322,18 @@ function tIntersect<const E extends readonly AnySchema[]>(
 	schemas: E,
 	opts?: Meta,
 ): TTyped<UnionToIntersection<Static<E[number]>>> {
-	if (schemas.length === 0)
+	if (schemas.length === 0) {
 		return applyMeta(asRuntime<UnionToIntersection<Static<E[number]>>>(type.raw("unknown")), opts);
-	const validateAll = () =>
-		asRuntime<unknown>(type.raw("unknown")).narrow(
-			(value, ctx): value is UnionToIntersection<Static<E[number]>> =>
-				schemas.every(s => !(s(value) instanceof type.errors)) ||
-				ctx.mustBe("a value satisfying every intersection member"),
-		);
+	}
+	const validateAll = (): RuntimeType<UnionToIntersection<Static<E[number]>>> => {
+		const base = asRuntime<unknown>(type.raw("unknown"));
+		return base.narrow((value, ctx): value is UnionToIntersection<Static<E[number]>> => {
+			for (const schema of schemas) {
+				if (schema(value) instanceof type.errors) return ctx.mustBe("a value satisfying every intersection member");
+			}
+			return true;
+		});
+	};
 	if (schemas.some(schema => schema.hasSteps)) return applyMeta(validateAll(), opts);
 	let result = asRuntime<unknown>(schemas[0]);
 	try {
@@ -304,20 +344,49 @@ function tIntersect<const E extends readonly AnySchema[]>(
 	}
 	return asSchema<UnionToIntersection<Static<E[number]>>>(applyMeta(result, opts));
 }
+type UnionToIntersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void
+	? I
+	: never;
+
+function enumValues(values: Record<string, string | number> | readonly (string | number)[]): (string | number)[] {
+	if (Array.isArray(values)) return [...values];
+	const result: (string | number)[] = [];
+	const record = values as Record<string, string | number>;
+	for (const key in record) {
+		const value = record[key];
+		if (!(/^\d+$/.test(key) && typeof value === "string") && !result.includes(value)) result.push(value);
+	}
+	return result;
+}
 
 function tEnum<const E extends Record<string, string | number> | readonly (string | number)[]>(
 	values: E,
 	opts?: Meta,
 ): TTyped<E extends readonly (infer V)[] ? V : E[keyof E]> {
-	const vals: (string | number)[] = Array.isArray(values) ? [...values] : [];
-	if (!Array.isArray(values)) {
-		const record = values as Record<string, string | number>;
-		for (const key in record) {
-			const value = record[key];
-			if (!(/^\d+$/.test(key) && typeof value === "string") && !vals.includes(value)) vals.push(value);
-		}
+	return applyMeta(
+		asRuntime<E extends readonly (infer V)[] ? V : E[keyof E]>(type.enumerated(...enumValues(values))),
+		opts,
+	);
+}
+
+function tArray<E extends AnySchema>(item: E, opts?: ArrayOpts): TArray<E> {
+	checkFiniteOption("minItems", opts?.minItems);
+	checkFiniteOption("maxItems", opts?.maxItems);
+	let schema = asRuntime<Static<E>>(item).array();
+	if (opts?.minItems !== undefined) schema = schema.atLeastLength(opts.minItems);
+	if (opts?.maxItems !== undefined) schema = schema.atMostLength(opts.maxItems);
+	if (opts?.uniqueItems) {
+		schema = schema.narrow((values, ctx) => {
+			for (let i = 0; i < values.length; i++) {
+				for (let j = i + 1; j < values.length; j++) {
+					if (jsonEqual(values[i], values[j])) return ctx.mustBe("an array with unique items");
+				}
+			}
+			return true;
+		});
 	}
-	return applyMeta(asRuntime<E extends readonly (infer V)[] ? V : E[keyof E]>(type.enumerated(...vals)), opts);
+	const result = applyMeta(schema, opts);
+	return opts?.uniqueItems ? withJsonSchemaKeywords(result, { uniqueItems: true }) : result;
 }
 
 function jsonEqual(left: unknown, right: unknown): boolean {
@@ -330,37 +399,17 @@ function jsonEqual(left: unknown, right: unknown): boolean {
 	}
 }
 
-function tArray<E extends AnySchema>(item: E, opts?: ArrayOpts): TArray<E> {
-	checkFiniteOption("minItems", opts?.minItems);
-	checkFiniteOption("maxItems", opts?.maxItems);
-	let schema = asRuntime<Static<E>>(item).array();
-	if (opts?.minItems !== undefined) schema = schema.atLeastLength(opts.minItems);
-	if (opts?.maxItems !== undefined) schema = schema.atMostLength(opts.maxItems);
-	if (opts?.uniqueItems) {
-		schema = schema.narrow((values, ctx) => {
-			for (let i = 0; i < values.length; i++)
-				for (let j = i + 1; j < values.length; j++)
-					if (jsonEqual(values[i], values[j])) return ctx.mustBe("an array with unique items");
-			return true;
-		});
-	}
-	const result = applyMeta(schema, opts);
-	return opts?.uniqueItems ? withJsonSchemaKeywords(result, { uniqueItems: true }) : result;
-}
-
 function tTuple<const E extends readonly AnySchema[]>(items: E, opts?: Meta): TTuple<E> {
-	return applyMeta(
-		asRuntime<unknown>(type.raw("unknown")).narrow(
-			(value, ctx): value is { -readonly [K in keyof E]: Static<E[K]> } => {
-				if (!Array.isArray(value) || value.length !== items.length)
-					return ctx.mustBe(`a tuple of length ${items.length}`);
-				for (let i = 0; i < items.length; i++)
-					if (items[i](value[i]) instanceof type.errors) return ctx.mustBe(`a valid item at index ${i}`);
-				return true;
-			},
-		),
-		opts,
+	const schema = asRuntime<unknown>(type.raw("unknown")).narrow(
+		(value, ctx): value is { -readonly [K in keyof E]: Static<E[K]> } => {
+			if (!Array.isArray(value) || value.length !== items.length)
+				return ctx.mustBe(`a tuple of length ${items.length}`);
+			for (let i = 0; i < items.length; i++)
+				if (items[i](value[i]) instanceof type.errors) return ctx.mustBe(`a valid item at index ${i}`);
+			return true;
+		},
 	);
+	return applyMeta(schema, opts);
 }
 
 function tObject<const P extends Record<string, AnySchema>>(properties: P, opts?: ObjectOpts): TObject<P> {
@@ -372,7 +421,8 @@ function tObject<const P extends Record<string, AnySchema>>(properties: P, opts?
 		// A defaulted `Type.Optional(...)` maps to a plain defaulted key:
 		// omptype (like ArkType) rejects `key?` with a default, and a default
 		// already makes the key omittable on input.
-		def[inner !== undefined && !asRuntime<unknown>(inner).hasDefault ? `${key}?` : key] = inner ?? schema;
+		const optionalKey = inner !== undefined && !asRuntime<unknown>(inner).hasDefault;
+		def[optionalKey ? `${key}?` : key] = inner ?? schema;
 		props[key] = schema;
 	}
 	if (opts?.additionalProperties === false) def["+"] = "reject";
@@ -393,9 +443,16 @@ function tRecord<K extends AnySchema, V extends AnySchema>(key: K, value: V, opt
 }
 
 function tOptional<E extends AnySchema>(schema: E, opts?: Meta): TOptional<E> {
-	const marker = applyMeta(asRuntime<Static<E>>(schema).or(asRuntime<undefined>(type.raw("undefined"))), opts);
+	const marker = applyMeta(
+		asRuntime<Static<E>>(schema).or(asRuntime<undefined>(type.raw("undefined"))),
+		opts,
+	) as RuntimeType<Static<E> | undefined>;
 	marker[OPTIONAL_INNER] = schema;
 	return marker as unknown as TOptional<E>;
+}
+
+function tNullable<E extends AnySchema>(schema: E, opts?: Meta): TTyped<Static<E> | null> {
+	return applyMeta(asRuntime<Static<E>>(schema).or(asRuntime<null>(type.raw("null"))), opts);
 }
 
 function requireObject(schema: AnySchema, operation: string): ObjectInfo {
@@ -404,13 +461,61 @@ function requireObject(schema: AnySchema, operation: string): ObjectInfo {
 	return info;
 }
 
-function mapObjectProps<T>(
-	schema: AnySchema,
-	operation: string,
-	build: (props: Record<string, AnySchema>) => Record<string, AnySchema>,
-): TTyped<T> {
-	const info = requireObject(schema, operation);
-	return asSchema<T>(tObject(build(info.props), { additionalProperties: info.additionalProperties }));
+function tPartial<P extends Record<string, AnySchema>>(schema: TObject<P>): TTyped<Partial<ObjectStatic<P>>> {
+	const info = requireObject(schema, "Partial");
+	const props: Record<string, AnySchema> = {};
+	for (const key in info.props)
+		props[key] = asRuntime<unknown>(info.props[key])[OPTIONAL_INNER] ? info.props[key] : tOptional(info.props[key]);
+	return asSchema<Partial<ObjectStatic<P>>>(tObject(props, { additionalProperties: info.additionalProperties }));
+}
+
+function tRequired<P extends Record<string, AnySchema>>(schema: TObject<P>): TObject<RequiredProps<P>> {
+	const info = requireObject(schema, "Required");
+	const props: Record<string, AnySchema> = {};
+	for (const key in info.props) {
+		props[key] = asRuntime<unknown>(info.props[key])[OPTIONAL_INNER] ?? info.props[key];
+	}
+	return asSchema<ObjectStatic<RequiredProps<P>>>(tObject(props, { additionalProperties: info.additionalProperties }));
+}
+
+function tPick<P extends Record<string, AnySchema>, const K extends readonly (keyof P)[]>(
+	schema: TObject<P>,
+	keys: K,
+): TObject<Pick<P, K[number]>> {
+	const info = requireObject(schema, "Pick");
+	const props: Record<string, AnySchema> = {};
+	for (const key of keys) if (typeof key === "string" && info.props[key]) props[key] = info.props[key];
+	return asSchema<ObjectStatic<Pick<P, K[number]>>>(
+		tObject(props, { additionalProperties: info.additionalProperties }),
+	);
+}
+
+function tOmit<P extends Record<string, AnySchema>, const K extends readonly (keyof P)[]>(
+	schema: TObject<P>,
+	keys: K,
+): TObject<Omit<P, K[number]>> {
+	const info = requireObject(schema, "Omit");
+	const omitted = new Set<PropertyKey>(keys);
+	const props: Record<string, AnySchema> = {};
+	for (const key in info.props) if (!omitted.has(key)) props[key] = info.props[key];
+	return asSchema<ObjectStatic<Omit<P, K[number]>>>(
+		tObject(props, { additionalProperties: info.additionalProperties }),
+	);
+}
+
+function tComposite<const E extends readonly TObject<Record<string, AnySchema>>[]>(
+	schemas: E,
+	opts?: ObjectOpts,
+): TTyped<UnionToIntersection<Static<E[number]>>> {
+	const props: Record<string, AnySchema> = {};
+	for (const schema of schemas) Object.assign(props, requireObject(schema, "Composite").props);
+	return asSchema<UnionToIntersection<Static<E[number]>>>(tObject(props, opts));
+}
+
+function tUnsafe<T = unknown>(_jsonSchema: Record<string, unknown> = {}): TUnsafe<T> {
+	// Raw JSON Schema is accepted for source compatibility but is not retained or validated:
+	// omptype cannot honestly implement that contract without importing a second validator.
+	return withLegacyCompat(type.unknown as OmpType<T>);
 }
 
 export const Type = {
@@ -422,8 +527,7 @@ export const Type = {
 	Any: (opts?: Meta) => applyMeta(asRuntime<unknown>(type.raw("unknown")), opts),
 	Unknown: (opts?: Meta) => applyMeta(asRuntime<unknown>(type.raw("unknown")), opts),
 	Never: tNever,
-	Literal: <const V extends string | number | boolean | null>(value: V, opts?: Meta): TLiteral<V> =>
-		applyMeta(asRuntime<V>(type.enumerated(value)), opts),
+	Literal: tLiteral,
 	Union: tUnion,
 	Intersect: tIntersect,
 	Enum: tEnum,
@@ -432,49 +536,15 @@ export const Type = {
 	Object: tObject,
 	Record: tRecord,
 	Optional: tOptional,
-	Nullable: <E extends AnySchema>(schema: E, opts?: Meta): TTyped<Static<E> | null> =>
-		applyMeta(asRuntime<Static<E>>(schema).or(asRuntime<null>(type.raw("null"))), opts),
+	Nullable: tNullable,
 	Readonly: <E extends AnySchema>(schema: E): TReadonly<E> =>
 		asSchema<Readonly<Static<E>>>(withLegacyCompat(asRuntime<Readonly<Static<E>>>(schema))),
-	Partial: <P extends Record<string, AnySchema>>(schema: TObject<P>): TTyped<Partial<ObjectStatic<P>>> =>
-		mapObjectProps(schema, "Partial", props =>
-			Object.fromEntries(
-				Object.entries(props).map(([k, v]) => [k, asRuntime<unknown>(v)[OPTIONAL_INNER] ? v : tOptional(v)]),
-			),
-		),
-	Required: <P extends Record<string, AnySchema>>(schema: TObject<P>): TObject<RequiredProps<P>> =>
-		mapObjectProps(schema, "Required", props =>
-			Object.fromEntries(Object.entries(props).map(([k, v]) => [k, asRuntime<unknown>(v)[OPTIONAL_INNER] ?? v])),
-		),
-	Pick: <P extends Record<string, AnySchema>, const K extends readonly (keyof P)[]>(
-		schema: TObject<P>,
-		keys: K,
-	): TObject<Pick<P, K[number]>> =>
-		mapObjectProps(schema, "Pick", props => {
-			const out: Record<string, AnySchema> = {};
-			for (const k of keys) if (typeof k === "string" && props[k]) out[k] = props[k];
-			return out;
-		}),
-	Omit: <P extends Record<string, AnySchema>, const K extends readonly (keyof P)[]>(
-		schema: TObject<P>,
-		keys: K,
-	): TObject<Omit<P, K[number]>> =>
-		mapObjectProps(schema, "Omit", props => {
-			const omitted = new Set<PropertyKey>(keys);
-			return Object.fromEntries(Object.entries(props).filter(([k]) => !omitted.has(k)));
-		}),
-	Composite: <const E extends readonly TObject<Record<string, AnySchema>>[]>(
-		schemas: E,
-		opts?: ObjectOpts,
-	): TTyped<UnionToIntersection<Static<E[number]>>> => {
-		const props: Record<string, AnySchema> = {};
-		for (const schema of schemas) Object.assign(props, requireObject(schema, "Composite").props);
-		return asSchema<UnionToIntersection<Static<E[number]>>>(tObject(props, opts));
-	},
-	Unsafe: <T = unknown>(_jsonSchema: Record<string, unknown> = {}): TUnsafe<T> =>
-		// Raw JSON Schema is accepted for source compatibility but is not retained or validated:
-		// omptype cannot honestly implement that contract without importing a second validator.
-		withLegacyCompat(asRuntime<T>(type.unknown)),
+	Partial: tPartial,
+	Required: tRequired,
+	Pick: tPick,
+	Omit: tOmit,
+	Composite: tComposite,
+	Unsafe: tUnsafe,
 } as const;
 
 export type TypeBuilder = typeof Type;

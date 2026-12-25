@@ -45,9 +45,19 @@ interface SelectorList {
 	complexes: ComplexSelector[];
 }
 
-const SUPPORTED_PSEUDOS = new Set(
-	"not is where first-child last-child only-child empty root nth-child first-of-type last-of-type".split(" "),
-);
+const SUPPORTED_PSEUDOS: Record<string, true> = {
+	not: true,
+	is: true,
+	where: true,
+	"first-child": true,
+	"last-child": true,
+	"only-child": true,
+	empty: true,
+	root: true,
+	"nth-child": true,
+	"first-of-type": true,
+	"last-of-type": true,
+};
 const ATTRIBUTE_PATTERN =
 	/^\s*([^\s~|^$*!=]+)\s*(?:(\^=|\$=|\*=|~=|\|=|=)\s*(?:(["'])(.*?)\3|([^\s]+))\s*([isIS])?)?\s*$/;
 const IDENTIFIER_CHARACTER = /[a-zA-Z0-9_-]/;
@@ -87,11 +97,6 @@ function splitComplex(selector: string): { simples: string[]; combinators: strin
 	let brackets = 0;
 	let parentheses = 0;
 	let quote = "";
-	const emit = (): void => {
-		const trimmed = current.trim();
-		if (trimmed) simples.push(trimmed);
-		current = "";
-	};
 	for (let index = 0; index < selector.length; index++) {
 		const character = selector[index];
 		if (quote) {
@@ -113,7 +118,8 @@ function splitComplex(selector: string): { simples: string[]; combinators: strin
 			continue;
 		}
 		if (character === ">" || character === "+" || character === "~") {
-			emit();
+			if (current.trim()) simples.push(current.trim());
+			current = "";
 			combinators.push(character);
 			while (/\s/.test(selector[index + 1] ?? "")) index++;
 			continue;
@@ -122,14 +128,15 @@ function splitComplex(selector: string): { simples: string[]; combinators: strin
 			while (/\s/.test(selector[index + 1] ?? "")) index++;
 			const next = selector[index + 1];
 			if (current.trim()) {
-				emit();
+				simples.push(current.trim());
+				current = "";
 				if (next !== ">" && next !== "+" && next !== "~" && next !== undefined) combinators.push(" ");
 			}
 			continue;
 		}
 		current += character;
 	}
-	emit();
+	if (current.trim()) simples.push(current.trim());
 	while (combinators.length >= simples.length) combinators.pop();
 	return { simples, combinators };
 }
@@ -185,7 +192,7 @@ function compileNth(expression: string): NthTest {
 }
 
 function compilePseudo(name: string, argument: string | undefined): PseudoTest | null {
-	if (!SUPPORTED_PSEUDOS.has(name)) return null;
+	if (!SUPPORTED_PSEUDOS[name]) return null;
 	if (name === "not" || name === "is" || name === "where") {
 		return argument === undefined ? null : { name, list: compileSelector(argument), nth: null };
 	}
@@ -283,15 +290,34 @@ function compileSelector(selector: string): SelectorList {
 	return list;
 }
 
+function isWhitespace(code: number): boolean {
+	return (
+		code === 0x20 ||
+		(code >= 0x09 && code <= 0x0d) ||
+		code === 0xa0 ||
+		code === 0x1680 ||
+		(code >= 0x2000 && code <= 0x200a) ||
+		code === 0x2028 ||
+		code === 0x2029 ||
+		code === 0x202f ||
+		code === 0x205f ||
+		code === 0x3000 ||
+		code === 0xfeff
+	);
+}
+
+/** Whether a whitespace-separated class string contains a token, without splitting it. */
 export function hasClassToken(className: string, token: string): boolean {
-	if (!token || /\s/.test(token)) return false;
-	for (let from = 0; ;) {
+	if (!token) return false;
+	for (let index = 0; index < token.length; index++) if (isWhitespace(token.charCodeAt(index))) return false;
+	let from = 0;
+	while (true) {
 		const found = className.indexOf(token, from);
 		if (found < 0) return false;
 		const end = found + token.length;
 		if (
-			(found === 0 || /\s/.test(className[found - 1]!)) &&
-			(end === className.length || /\s/.test(className[end]!))
+			(found === 0 || isWhitespace(className.charCodeAt(found - 1))) &&
+			(end === className.length || isWhitespace(className.charCodeAt(end)))
 		) {
 			return true;
 		}
@@ -339,13 +365,25 @@ function elementIndex(element: Element): number {
 function matchNth(element: Element, test: NthTest): boolean {
 	if (test.kind === "invalid") return false;
 	const index = elementIndex(element);
-	if (test.kind === "odd") return index % 2 === 1;
-	if (test.kind === "even") return index % 2 === 0;
-	if (test.kind === "index") return index === test.index;
-	if (test.kind !== "formula") return false;
-	if (test.coefficient === 0) return index === test.offset;
-	const step = (index - test.offset) / test.coefficient;
-	return step >= 0 && Number.isInteger(step);
+	switch (test.kind) {
+		case "odd":
+			return index % 2 === 1;
+		case "even":
+			return index % 2 === 0;
+		case "index":
+			return index === test.index;
+		case "formula":
+			return test.coefficient === 0
+				? index === test.offset
+				: (index - test.offset) / test.coefficient >= 0 &&
+						Number.isInteger((index - test.offset) / test.coefficient);
+	}
+}
+
+function hasSingleElementChild(parent: Element): boolean {
+	let count = 0;
+	for (const child of parent.childNodes) if (child instanceof Element && ++count > 1) return false;
+	return count === 1;
 }
 
 function matchPseudo(element: Element, pseudo: PseudoTest): boolean {
@@ -361,10 +399,7 @@ function matchPseudo(element: Element, pseudo: PseudoTest): boolean {
 			return element.parentElement?.lastElementChild === element;
 		case "only-child": {
 			const parent = element.parentElement;
-			if (!parent) return false;
-			let count = 0;
-			for (const child of parent.childNodes) if (child instanceof Element && ++count > 1) return false;
-			return count === 1;
+			return parent !== null && hasSingleElementChild(parent);
 		}
 		case "empty":
 			return (
@@ -375,10 +410,14 @@ function matchPseudo(element: Element, pseudo: PseudoTest): boolean {
 			return element.ownerDocument?.documentElement === element;
 		case "nth-child":
 			return matchNth(element, pseudo.nth as NthTest);
-		case "first-of-type":
+		case "first-of-type": {
+			for (let sibling = element.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+				if (sibling.tagName === element.tagName) return false;
+			}
+			return true;
+		}
 		case "last-of-type": {
-			const next = pseudo.name === "first-of-type" ? "previousElementSibling" : "nextElementSibling";
-			for (let sibling = element[next]; sibling; sibling = sibling[next]) {
+			for (let sibling = element.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
 				if (sibling.tagName === element.tagName) return false;
 			}
 			return true;
@@ -433,14 +472,20 @@ function matchesList(element: Element, list: SelectorList): boolean {
 	return false;
 }
 
-function walkMatches(nodes: Node[], list: SelectorList, out: Element[] | null): Element | null {
-	for (const node of nodes) {
-		if (node instanceof Element && matchesList(node, list)) {
-			if (!out) return node;
-			out.push(node);
-		}
+function collectMatches(nodes: Node[], list: SelectorList, result: Element[]): void {
+	for (let index = 0; index < nodes.length; index++) {
+		const node = nodes[index];
+		if (node instanceof Element && matchesList(node, list)) result.push(node);
+		if (node.hasChildNodes()) collectMatches(node.childNodes, list, result);
+	}
+}
+
+function findMatch(nodes: Node[], list: SelectorList): Element | null {
+	for (let index = 0; index < nodes.length; index++) {
+		const node = nodes[index];
+		if (node instanceof Element && matchesList(node, list)) return node;
 		if (node.hasChildNodes()) {
-			const found = walkMatches(node.childNodes, list, out);
+			const found = findMatch(node.childNodes, list);
 			if (found) return found;
 		}
 	}
@@ -468,11 +513,11 @@ export function querySelectorAllFrom(
 	_includeRoot: boolean,
 ): Element[] {
 	const result: Element[] = [];
-	if (root.hasChildNodes()) walkMatches(root.childNodes, compileSelector(selector), result);
+	if (root.hasChildNodes()) collectMatches(root.childNodes, compileSelector(selector), result);
 	return result;
 }
 
 /** First descendant of a node in document order matching a selector, stopping at the first match. */
 export function querySelectorFrom(root: Document | DocumentFragment | Element, selector: string): Element | null {
-	return root.hasChildNodes() ? walkMatches(root.childNodes, compileSelector(selector), null) : null;
+	return root.hasChildNodes() ? findMatch(root.childNodes, compileSelector(selector)) : null;
 }

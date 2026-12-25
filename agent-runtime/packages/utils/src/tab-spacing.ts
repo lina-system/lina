@@ -20,7 +20,7 @@ const NAME_MAX_BYTES = 255;
 
 const EDITORCONFIG_NAME = ".editorconfig";
 
-const editorConfigCache = new Map<string, ParsedEditorConfig>();
+const editorConfigCache = new Map<string, ParsedEditorConfig | null>();
 const editorConfigChainCache = new Map<string, ChainEntry[]>();
 
 interface EditorConfigSection {
@@ -56,15 +56,20 @@ function clampTabWidth(value: number): number {
 }
 
 function parsePositiveInteger(raw: string | undefined): number | undefined {
-	if (!raw || !/^\d+$/.test(raw)) return undefined;
+	if (raw === undefined) return undefined;
+	if (!/^\d+$/.test(raw)) return undefined;
 	const parsed = Number.parseInt(raw, 10);
-	return parsed === 0 ? undefined : clampTabWidth(parsed);
+	if (parsed === 0) return undefined;
+	return clampTabWidth(parsed);
 }
 
 function fixUnclosedBraces(pattern: string): string {
 	const opens = [...pattern].filter(c => c === "{").length;
 	const closes = [...pattern].filter(c => c === "}").length;
-	return opens > closes ? pattern + "}".repeat(opens - closes) : pattern;
+	if (opens > closes) {
+		return pattern + "}".repeat(opens - closes);
+	}
+	return pattern;
 }
 
 /** Match `crates/natives/src/glob_util.rs` `build_glob_pattern`. */
@@ -86,11 +91,20 @@ function globMatches(pattern: string, relativePath: string): boolean {
 
 function matchesEditorConfigPattern(pattern: string, relativePath: string): boolean {
 	const normalized = pattern.replace(/^\/+/, "");
-	if (!normalized) return false;
+	if (!normalized) {
+		return false;
+	}
+
 	const candidates = normalized.includes("/")
 		? [buildGlobPattern(normalized, false)]
 		: [buildGlobPattern(normalized, false), buildGlobPattern(normalized, true)];
-	return candidates.some(p => globMatches(p, relativePath));
+
+	for (const p of candidates) {
+		if (globMatches(p, relativePath)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 function parseEditorConfigFile(content: string): ParsedEditorConfig {
@@ -135,7 +149,9 @@ function parseEditorConfigFile(content: string): ParsedEditorConfig {
 function parseCachedEditorConfig(configPath: string): ParsedEditorConfig | undefined {
 	const key = path.resolve(configPath);
 	const hit = editorConfigCache.get(key);
-	if (hit !== undefined) return hit;
+	if (hit !== undefined) {
+		return hit ?? undefined;
+	}
 
 	let content: string;
 	try {
@@ -154,32 +170,49 @@ function parseCachedEditorConfig(configPath: string): ParsedEditorConfig | undef
 }
 
 function resolveFilePath(projectDir: string, file: string): string {
-	return path.normalize(path.isAbsolute(file) ? path.resolve(file) : path.resolve(projectDir, file));
+	if (path.isAbsolute(file)) {
+		return path.normalize(path.resolve(file));
+	}
+	return path.normalize(path.resolve(projectDir, file));
 }
 
 /** Like `pathdiff::diff_paths` + forward slashes (see `indent.rs`). */
 function relativePathUnified(baseDir: string, absoluteFile: string): string {
-	const rel = path.relative(path.resolve(baseDir), path.resolve(absoluteFile));
-	return rel.startsWith("..") || path.isAbsolute(rel) ? "." : rel.replace(/\\/g, "/");
+	const base = path.resolve(baseDir);
+	const file = path.resolve(absoluteFile);
+	const rel = path.relative(base, file);
+	if (rel.startsWith("..") || path.isAbsolute(rel)) {
+		return ".";
+	}
+	return rel.replace(/\\/g, "/");
 }
 
 function collectEditorConfigChain(startDir: string): ChainEntry[] {
 	const key = path.resolve(startDir);
 	const cached = editorConfigChainCache.get(key);
-	if (cached !== undefined) return cached;
+	if (cached !== undefined) {
+		return cached;
+	}
 
 	const chain: ChainEntry[] = [];
 	let cursor = key;
 	for (;;) {
-		const parsed = parseCachedEditorConfig(path.join(cursor, EDITORCONFIG_NAME));
+		const configPath = path.join(cursor, EDITORCONFIG_NAME);
+		const parsed = parseCachedEditorConfig(configPath);
 		if (parsed !== undefined) {
 			chain.push({ dir: cursor, parsed });
-			if (parsed.root) break;
+			if (parsed.root) {
+				break;
+			}
 		}
+
 		const parent = path.dirname(cursor);
-		if (parent === cursor) break;
+		if (parent === cursor) {
+			break;
+		}
 		cursor = parent;
 	}
+
 	chain.reverse();
 	editorConfigChainCache.set(key, chain);
 	return chain;
@@ -231,7 +264,12 @@ function resolveEditorConfigMatch(absoluteFile: string): EditorConfigMatch | und
 }
 
 function hasOverlongPathComponent(filePath: string): boolean {
-	return filePath.split(/[\\/]/).some(part => part.length > 0 && Buffer.byteLength(part) > NAME_MAX_BYTES);
+	for (const part of filePath.split(/[\\/]/)) {
+		if (part.length > 0 && Buffer.byteLength(part) > NAME_MAX_BYTES) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /**
@@ -241,7 +279,7 @@ function hasOverlongPathComponent(filePath: string): boolean {
  * can layer their own fallbacks (content sniffing, project defaults) underneath. Returned values
  * are clamped to {@link MIN_TAB_WIDTH}..{@link MAX_TAB_WIDTH}.
  */
-interface EditorConfigFormatting {
+export interface EditorConfigFormatting {
 	/** Effective indent width in columns, from `indent_size` or `tab_width`. */
 	tabSize?: number;
 	/** `true` for `indent_style = space`, `false` for `indent_style = tab` (or `indent_size = tab`). */

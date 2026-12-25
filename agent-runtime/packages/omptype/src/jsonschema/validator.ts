@@ -4,9 +4,13 @@
  * schema proves hot. Where code generation is forbidden (strict CSP) the
  * interpreter keeps serving every call.
  */
+import { generate } from "./codegen";
 import { type Issue, Sink, validate } from "./interpret";
 import { type FormatCheck, type Plan, Planner } from "./plan";
 import { Registry } from "./resolve";
+
+/** Calls interpreted before the JIT generates code; generation costs about as much as a hundred interpreted checks. */
+const JIT_THRESHOLD = 64;
 
 /** Options shared by the validator engine and `fromJsonSchema`. */
 export interface ValidatorOptions {
@@ -38,14 +42,21 @@ export class Validator {
 	constructor(
 		schema: unknown,
 		options: ValidatorOptions = {},
-		_onCompile?: (check: (value: unknown) => value is unknown) => void,
+		onCompile?: (check: (value: unknown) => value is unknown) => void,
 	) {
 		const registry = new Registry(options.draft ?? "2020-12", options.schemas);
 		const planner = new Planner(registry, options.formats);
 		const root = planner.root(schema);
 		this.hasDefaults = planner.sawDefaults;
 		this.#root = root;
-		this.check = value => validate(root, value);
+		let calls = 0;
+		let impl = (value: unknown): value is unknown => {
+			if (++calls < JIT_THRESHOLD) return validate(root, value);
+			impl = generate(root) ?? ((input: unknown): input is unknown => validate(root, input));
+			onCompile?.(impl);
+			return impl(value);
+		};
+		this.check = value => impl(value);
 	}
 
 	/** Every issue that makes `value` invalid (empty when it is valid). */

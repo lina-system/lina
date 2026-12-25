@@ -36,22 +36,16 @@ export function formatDuration(ms: number): string {
  * Values below 1,000 print as-is unless `maxFractionDigits` caps their decimals.
  * Examples: "999", "1K", "1.5K", "25K", "1M", "1.5M", "25M", "1.5B"
  */
-const NUM_UNITS: readonly (readonly [number, number, string])[] = [
-	[10_000, 1_000, "K"],
-	[1_000_000, 1_000, "K"],
-	[10_000_000, 1_000_000, "M"],
-	[1_000_000_000, 1_000_000, "M"],
-	[10_000_000_000, 1_000_000_000, "B"],
-];
-
 export function formatNumber(n: number, maxFractionDigits?: number): string {
 	if (n < 1_000) {
 		if (maxFractionDigits === undefined || Number.isInteger(n)) return n.toString();
 		return Number(n.toFixed(maxFractionDigits)).toString();
 	}
-	for (const [limit, div, suffix] of NUM_UNITS) {
-		if (n < limit) return `${limit === div * 10 ? trim1(n / div) : Math.round(n / div)}${suffix}`;
-	}
+	if (n < 10_000) return `${trim1(n / 1_000)}K`;
+	if (n < 1_000_000) return `${Math.round(n / 1_000)}K`;
+	if (n < 10_000_000) return `${trim1(n / 1_000_000)}M`;
+	if (n < 1_000_000_000) return `${Math.round(n / 1_000_000)}M`;
+	if (n < 10_000_000_000) return `${trim1(n / 1_000_000_000)}B`;
 	return `${Math.round(n / 1_000_000_000)}B`;
 }
 
@@ -109,22 +103,38 @@ export function formatCount(label: string, count: number): string {
 /**
  * Format age from seconds to human-readable string.
  */
-const AGE_UNITS: readonly (readonly [number, string])[] = [
-	[365 * 86_400, "y"],
-	[30 * 86_400, "mo"],
-	[7 * 86_400, "w"],
-	[86_400, "d"],
-	[3_600, "h"],
-	[60, "m"],
-];
-
 export function formatAge(ageSeconds: number | null | undefined): string {
 	if (!ageSeconds) return "";
-	for (const [secs, unit] of AGE_UNITS) {
-		const count = Math.floor(ageSeconds / secs);
-		if (count > 0) return `${count}${unit} ago`;
-	}
+	const mins = Math.floor(ageSeconds / 60);
+	const hours = Math.floor(mins / 60);
+	const days = Math.floor(hours / 24);
+	const weeks = Math.floor(days / 7);
+	const months = Math.floor(days / 30);
+	const years = Math.floor(days / 365);
+
+	if (years > 0) return `${years}y ago`;
+	if (months > 0) return `${months}mo ago`;
+	if (weeks > 0) return `${weeks}w ago`;
+	if (days > 0) return `${days}d ago`;
+	if (hours > 0) return `${hours}h ago`;
+	if (mins > 0) return `${mins}m ago`;
 	return "just now";
+}
+
+/**
+ * Compact suffix-free age of a span of at least a minute (`5m`, `3h`, `2d`, `1w`, `4mo`, `1y`),
+ * shared by dense UI columns that print ages without "ago".
+ */
+export function formatCompactAge(seconds: number): string {
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return `${hours}h`;
+	const days = Math.floor(hours / 24);
+	if (days < 7) return `${days}d`;
+	if (days < 30) return `${Math.floor(days / 7)}w`;
+	if (days < 365) return `${Math.floor(days / 30)}mo`;
+	return `${Math.floor(days / 365)}y`;
 }
 
 /**
@@ -164,4 +174,16 @@ export function romanNumeral(oneBasedIndex: number): string {
 		}
 	}
 	return out;
+}
+
+/**
+ * Format a ratio as a percentage.
+ */
+export function formatPercent(ratio: number): string {
+	return `${(ratio * 100).toFixed(1)}%`;
+}
+
+/** Round premium-request counters without losing legitimate fractional requests. */
+export function normalizePremiumRequests(value: number): number {
+	return Math.round((value + Number.EPSILON) * 100) / 100;
 }
