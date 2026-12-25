@@ -555,7 +555,7 @@ async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_
         claim: claim.to_owned(),
         ..hold.clone()
     };
-    for (who, hold) in [
+    let others = [
         ("another node", with(&other_token, &hold.claim)),
         ("another run's claim", with(&other_token, &other.hold.claim)),
         (
@@ -567,7 +567,8 @@ async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_
             with(&token, &Uuid::new_v4().to_string()),
         ),
         ("no claim", with(&token, "")),
-    ] {
+    ];
+    for (who, hold) in &others {
         assert_eq!(hold.statuses().await, STALE, "{who}");
     }
     let unknown = with("no-such-token", &hold.claim).statuses().await;
@@ -579,7 +580,11 @@ async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_
             .await;
     };
     lease("- interval '1 second'").await;
-    assert_eq!(hold.statuses().await, STALE, "an expired lease");
+    let served = [StatusCode::OK; 4];
+    assert_eq!(hold.statuses().await, served, "an expired lease");
+    for (who, hold) in &others {
+        assert_eq!(hold.statuses().await, STALE, "{who}, an expired lease");
+    }
     lease("+ interval '1 hour'").await;
 
     // A push that began under the claim and whose last bytes come after the run ended.
@@ -609,6 +614,86 @@ async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_
     );
     assert_eq!(refs(&area.bare()), before);
     assert_eq!(hold.statuses().await, STALE, "an ended run");
+}
+
+/// A lease that ran out does not lose a run: its claim stands until the run ends or is given to a node again.
+#[tokio::test]
+async fn a_run_past_its_lease_clones_and_pushes_its_own_branch_until_another_run_takes_its_place() {
+    let area = Area::new("area_lapsed").await;
+    let h = &area.h;
+    let (_, token) = h.join("box").await;
+    let (task, run) = area.queue(AREA, SCRIPT).await;
+    let taken = Taken::of(&area, &token).await;
+    let hold = &taken.hold;
+    let lease = async |run: Uuid, sql: &str| {
+        let sql = format!("UPDATE goals.runs SET lease_until = now() {sql} WHERE run_id = $1");
+        let set = h.shared(async |tx| Ok(tx.execute(&sql, &[&run]).await?));
+        assert_eq!(set.await, 1);
+    };
+    let (over, live) = ("- interval '1 second'", "+ interval '1 hour'");
+
+    // A node clones before it starts the run.
+    lease(run.0, over).await;
+    let dir = h.dir("client");
+    fs::create_dir_all(&dir).unwrap();
+    let (cloned, said) = hold.git(&dir, &["clone", "-q", &hold.url, "clone"]);
+    assert!(cloned, "{said}");
+    let clone = dir.join("clone");
+    let commit = |name: &str| {
+        git(&clone, &["commit", "-q", "--allow-empty", "-m", name]);
+        git(&clone, &["rev-parse", "HEAD"])
+    };
+    let first = commit("First");
+    let branch = format!("lina/{}", task.0);
+    let own = format!("HEAD:refs/heads/{branch}");
+    let before = refs(&area.bare());
+    let (pushed, said) = hold.git(&clone, &["push", "origin", &own]);
+    assert!(!pushed && said.contains("409"), "not started: {said}");
+
+    lease(run.0, live).await;
+    taken.start().await;
+    lease(run.0, over).await;
+    let (pushed, said) = hold.git(&clone, &["push", "origin", "HEAD:refs/heads/main"]);
+    assert!(!pushed && said.contains("403"), "{said}");
+    assert_eq!(refs(&area.bare()), before);
+    let (pushed, said) = hold.git(&clone, &["push", "origin", &own]);
+    assert!(pushed, "{said}");
+    assert_eq!(tip(&area.bare(), &branch), Some(first.clone()));
+
+    // Another run takes its place while a push of it still comes in.
+    let late = commit("Late");
+    let push = Slow::begin(hold, moving(&first, &late, &branch)).await;
+    eventually("the push never began", async || {
+        (area.staged() == 1).then_some(())
+    })
+    .await;
+    let replaced = h.shared(async |tx| goals::run_cancel_silent(tx, run, Duration::ZERO).await);
+    assert!(replaced.await);
+    let (_, other_token) = h.join("other").await;
+    let next = Taken::of(&area, &other_token).await;
+    assert_eq!(next.prepare["task"], json!(task.0));
+    next.start().await;
+    let before = refs(&area.bare());
+    let Slow { send, answer } = push;
+    // The core may have refused the push already, and then takes no more of it.
+    let _ = send.send(pack(&clone, &late)).await;
+    drop(send);
+    assert_eq!(
+        answer.await.unwrap().unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(refs(&area.bare()), before);
+    assert_eq!(hold.statuses().await, STALE, "a run that was replaced");
+
+    // The run in its place holds the branch, also past its lease, until it is stopped.
+    let run = next.prepare["run"].as_str().unwrap().parse().unwrap();
+    lease(run, over).await;
+    let (pushed, said) = next.hold.git(&clone, &["push", &next.hold.url, &own]);
+    assert!(pushed, "{said}");
+    assert_eq!(tip(&area.bare(), &branch), Some(late));
+    let stopped = h.shared(async |tx| goals::run_cancel(tx, RunId(run)).await);
+    assert!(stopped.await);
+    assert_eq!(next.hold.statuses().await, STALE, "a stopped run");
 }
 
 /// A started run, a clone of its repository with two commits of its own, and the run's branch.
