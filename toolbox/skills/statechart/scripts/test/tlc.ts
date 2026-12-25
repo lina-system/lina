@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,13 +30,141 @@ function properties(cfg: string) {
   return names;
 }
 
-const DEFAULT_TLC_TIMEOUT_MS = 120_000;
-const tlcTimeoutMs = () => {
+export const DEFAULT_TLC_TIMEOUT_MS = 120_000;
+export const tlcTimeoutMs = () => {
   const raw = Number(process.env.STATECHART_TEST_TLC_TIMEOUT_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TLC_TIMEOUT_MS;
 };
-const timeoutError = (testName: string, phase: string, limitMs: number, output: string) =>
+export const timeoutError = (testName: string, phase: string, limitMs: number, output: string) =>
   `${testName}: ${phase} timed out after ${limitMs} ms.${output.trim() ? `\nTLC output so far:\n${output.trim()}` : ""}`;
+const TIMEOUT_TEXT = /timed out after \d+ ms/;
+export const statechartEnv = (
+  extra: NodeJS.ProcessEnv = {},
+  timeoutMs = tlcTimeoutMs(),
+): NodeJS.ProcessEnv => ({
+  ...process.env,
+  STATECHART_TLC_TIMEOUT_MS: String(timeoutMs),
+  ...extra,
+});
+export function childTestEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const { NODE_TEST_CONTEXT: _ctx, ...rest } = process.env;
+  return { ...rest, ...extra };
+}
+export function checkTimeout(
+  r: { error?: Error | undefined; stdout?: string | null; stderr?: string | null },
+  testName: string,
+  phase: string,
+  timeoutMs = tlcTimeoutMs(),
+): void {
+  const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+  if ((r.error && "code" in r.error && r.error.code === "ETIMEDOUT") || TIMEOUT_TEXT.test(out))
+    assert.fail(timeoutError(testName, phase, timeoutMs, out));
+}
+export async function withTlcTimeout<T>(
+  testName: string,
+  phase: string,
+  fn: () => Promise<T>,
+  timeoutMs = tlcTimeoutMs(),
+): Promise<T> {
+  const saved = process.env.STATECHART_TLC_TIMEOUT_MS;
+  process.env.STATECHART_TLC_TIMEOUT_MS = String(timeoutMs);
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof Error && TIMEOUT_TEXT.test(error.message) && !error.message.startsWith(`${testName}:`))
+      assert.fail(timeoutError(testName, phase, timeoutMs, error.message));
+    throw error;
+  } finally {
+    if (saved === undefined) delete process.env.STATECHART_TLC_TIMEOUT_MS;
+    else process.env.STATECHART_TLC_TIMEOUT_MS = saved;
+  }
+}
+export function spawnBounded(
+  command: string,
+  args: string[],
+  {
+    cwd,
+    env = process.env,
+    testName,
+    phase,
+    timeoutMs = tlcTimeoutMs(),
+    limitMs = timeoutMs,
+    signal,
+  }: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    testName: string;
+    phase: string;
+    timeoutMs?: number;
+    limitMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    let settleTimer: NodeJS.Timeout | undefined;
+    const stopChild = () => {
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => child.kill("SIGKILL"), 500);
+      killTimer.unref?.();
+    };
+    const clear = () => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      if (settleTimer) clearTimeout(settleTimer);
+      signal?.removeEventListener("abort", stopChild);
+    };
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clear();
+      fn();
+    };
+    if (signal) {
+      if (signal.aborted) stopChild();
+      else signal.addEventListener("abort", stopChild, { once: true });
+    }
+    const combined = () => `${Buffer.concat(stdout).toString()}${Buffer.concat(stderr).toString()}`;
+    const timer = setTimeout(() => {
+      const partial = combined();
+      stopChild();
+      settleTimer = setTimeout(
+        () =>
+          finish(() =>
+            reject(
+              new assert.AssertionError({ message: timeoutError(testName, phase, limitMs, combined() || partial) }),
+            ),
+          ),
+        1_000,
+      );
+      settleTimer.unref?.();
+      finish(() =>
+        reject(new assert.AssertionError({ message: timeoutError(testName, phase, limitMs, partial) })),
+      );
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on("data", (b: Buffer) => stdout.push(b));
+    child.stderr.on("data", (b: Buffer) => stderr.push(b));
+    child.on("error", (error) => finish(() => reject(error)));
+    child.on("close", (status) =>
+      finish(() => {
+        const outText = Buffer.concat(stdout).toString();
+        const errText = Buffer.concat(stderr).toString();
+        if (TIMEOUT_TEXT.test(`${outText}${errText}`))
+          reject(
+            new assert.AssertionError({
+              message: timeoutError(testName, phase, limitMs, `${outText}${errText}`),
+            }),
+          );
+        else resolve({ status, stdout: outText, stderr: errText });
+      }),
+    );
+  });
+}
 
 function tlc(dir: string, module: string, cfg: string, testName: string, timeoutMs: number) {
   const run = `alone-${fs.readdirSync(dir).length}`;
@@ -60,9 +188,8 @@ function tlc(dir: string, module: string, cfg: string, testName: string, timeout
     ],
     { cwd: dir, encoding: "utf8", timeout: timeoutMs },
   );
+  checkTimeout(r, testName, `plain TLC run (${module})`, timeoutMs);
   const out = (r.stdout ?? "") + (r.stderr ?? "");
-  if (r.error && "code" in r.error && r.error.code === "ETIMEDOUT")
-    assert.fail(timeoutError(testName, `plain TLC run (${module})`, timeoutMs, out));
   const temporal = properties(cfg);
   const broke =
     out.match(/^Error: (?:Invariant|Action property|Property) (\S+) is violated/m)?.[1] ??
@@ -116,15 +243,10 @@ export function agrees(
       {
         encoding: "utf8",
         timeout: timeoutMs * 4,
-        env: { ...process.env, STATECHART_TLC_TIMEOUT_MS: String(timeoutMs) },
+        env: statechartEnv({}, timeoutMs),
       },
     );
-    const cliOut = `${cli.stdout ?? ""}${cli.stderr ?? ""}`;
-    if (
-      (cli.error && "code" in cli.error && cli.error.code === "ETIMEDOUT") ||
-      /timed out after \d+ ms/.test(cliOut)
-    )
-      assert.fail(timeoutError(testName, `statechart (${module})`, timeoutMs, cliOut));
+    checkTimeout(cli, testName, `statechart (${module})`, timeoutMs);
     const plain = tlc(dir, module, cfg, testName, timeoutMs);
     const report = fs.existsSync(out) ? fs.readFileSync(path.join(out, "report.md"), "utf8") : "";
     const shown = `${cli.stderr}${report}`;

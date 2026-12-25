@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { check, PINNED_FLAGS } from "../run.ts";
+import { checkTimeout, childTestEnv, statechartEnv, tlcTimeoutMs, withTlcTimeout } from "./tlc.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const corpus = path.join(here, "corpus");
@@ -13,7 +14,8 @@ const skip = !process.env.TLA2TOOLS && "set TLA2TOOLS to the path of tla2tools.j
 const read = (file: string) => fs.readFileSync(file, "utf8");
 
 for (const name of fs.readdirSync(corpus)) {
-  test(`${name} gives the committed chart and report when TLC runs`, { skip }, () => {
+  test(`${name} gives the committed chart and report when TLC runs`, { skip }, (t) => {
+    const timeoutMs = tlcTimeoutMs();
     const dir = path.join(corpus, name);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-corpus-"));
     const tlc = path.join(tmp, "tlc");
@@ -31,14 +33,19 @@ for (const name of fs.readdirSync(corpus)) {
       ],
       {
         encoding: "utf8",
-        env: {
-          ...process.env,
-          JAVA: path.join(here, "java.ts"),
-          STATECHART_JAVA: process.env.JAVA ?? "java",
-          STATECHART_RECORD: tlc,
-        },
+        timeout: timeoutMs * 10,
+        env: statechartEnv(
+          {
+            JAVA: path.join(here, "java.ts"),
+            STATECHART_JAVA: process.env.JAVA ?? "java",
+            STATECHART_RECORD: tlc,
+            STATECHART_JAVA_TIMEOUT_MS: String(timeoutMs),
+          },
+          timeoutMs * 2,
+        ),
       },
     );
+    checkTimeout(r, t.name, `statechart (${name})`, timeoutMs);
     assert.equal(r.stderr, "");
     if (process.env.STATECHART_UPDATE) {
       for (const f of fs.readdirSync(dir))
@@ -56,7 +63,8 @@ for (const name of fs.readdirSync(corpus)) {
   });
 }
 
-test("a spec in a folder whose name is not ASCII checks under the POSIX locale", { skip }, () => {
+test("a spec in a folder whose name is not ASCII checks under the POSIX locale", { skip }, (t) => {
+  const timeoutMs = tlcTimeoutMs();
   const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "statechart-corpus-")), "spec-é");
   fs.cpSync(path.join(corpus, "Login"), dir, { recursive: true });
   const out = path.join(dir, "out");
@@ -70,14 +78,20 @@ test("a spec in a folder whose name is not ASCII checks under the POSIX locale",
       "--out",
       out,
     ],
-    { encoding: "utf8", env: { ...process.env, LC_ALL: "POSIX", LC_CTYPE: "", LANG: "" } },
+    {
+      encoding: "utf8",
+      timeout: timeoutMs * 4,
+      env: statechartEnv({ LC_ALL: "POSIX", LC_CTYPE: "", LANG: "" }, timeoutMs),
+    },
   );
+  checkTimeout(r, t.name, "statechart (Login)", timeoutMs);
   assert.equal(r.stderr, "");
   assert.equal(r.status, 0);
   assert.equal(read(path.join(out, "chart.mmd")), read(path.join(corpus, "Login", "chart.mmd")));
 });
 
-test("an invariant named NoDeadlock and a deadlock break as two rules", { skip }, () => {
+test("an invariant named NoDeadlock and a deadlock break as two rules", { skip }, (t) => {
+  const timeoutMs = tlcTimeoutMs();
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "statechart-corpus-")), "out");
   const r = spawnSync(
     process.execPath,
@@ -87,8 +101,9 @@ test("an invariant named NoDeadlock and a deadlock break as two rules", { skip }
       "--out",
       out,
     ],
-    { encoding: "utf8" },
+    { encoding: "utf8", timeout: timeoutMs * 4, env: statechartEnv({}, timeoutMs) },
   );
+  checkTimeout(r, t.name, "statechart (UserNoDeadlock)", timeoutMs);
   assert.equal(r.stderr, "");
   assert.equal(r.status, 1);
   const report = read(path.join(out, "report.md"));
@@ -116,7 +131,8 @@ const broken = () =>
     "INIT Init\nNEXT Next\n",
   );
 
-const plainTlc = (base: string) => {
+const plainTlc = (base: string, testName: string) => {
+  const timeoutMs = tlcTimeoutMs();
   const name = path.basename(base);
   const r = spawnSync(
     process.env.JAVA ?? "java",
@@ -129,12 +145,14 @@ const plainTlc = (base: string) => {
       `${name}.cfg`,
       `${name}.tla`,
     ],
-    { cwd: path.dirname(base), encoding: "utf8" },
+    { cwd: path.dirname(base), encoding: "utf8", timeout: timeoutMs },
   );
+  checkTimeout(r, testName, `plain TLC run (${name})`, timeoutMs);
+  const stdout = r.stdout ?? "";
   return {
     exit: r.status === 0 ? 0 : [11, 12, 13].includes(r.status ?? -1) ? 1 : 2,
-    rule: r.stdout.match(/^Error: Invariant (\w+) is violated\.$/m)?.[1],
-    path: [...r.stdout.matchAll(/^State \d+: <(\w+) line/gm)].map((m) => m[1]),
+    rule: stdout.match(/^Error: Invariant (\w+) is violated\.$/m)?.[1],
+    path: [...stdout.matchAll(/^State \d+: <(\w+) line/gm)].map((m) => m[1]),
   };
 };
 
@@ -196,16 +214,18 @@ for (const [input, name, tla] of [
     counter("Pre", ["Notes before the header: VARIABLES fake"], ["VARIABLE x"]),
   ],
 ] as const) {
-  test(`a spec with ${input} gives plain TLC's exit and path`, { skip }, () => {
+  test(`a spec with ${input} gives plain TLC's exit and path`, { skip }, (t) => {
+    const timeoutMs = tlcTimeoutMs();
     const base = writeSpec(name, [...tla], "SPECIFICATION Spec\nINVARIANT Low\n");
-    const tlc = plainTlc(base);
+    const tlc = plainTlc(base, t.name);
     assert.equal(tlc.rule, "Low");
     const out = path.join(path.dirname(base), "out");
     const r = spawnSync(
       process.execPath,
       [path.join(here, "../statechart.ts"), `${base}.tla`, "--out", out],
-      { encoding: "utf8" },
+      { encoding: "utf8", timeout: timeoutMs * 4, env: statechartEnv({}, timeoutMs) },
     );
+    checkTimeout(r, t.name, `statechart (${name})`, timeoutMs);
     assert.equal(r.stderr, "");
     assert.equal(r.status, tlc.exit);
     const steps = read(path.join(out, "report.md")).match(
@@ -222,7 +242,8 @@ for (const [input, name, tla] of [
   });
 }
 
-test("a property that breaks on a loop draws the loop and reports it", { skip }, () => {
+test("a property that breaks on a loop draws the loop and reports it", { skip }, (t) => {
+  const timeoutMs = tlcTimeoutMs();
   const base = writeSpec(
     "Cycle",
     [
@@ -241,8 +262,9 @@ test("a property that breaks on a loop draws the loop and reports it", { skip },
   const r = spawnSync(
     process.execPath,
     [path.join(here, "../statechart.ts"), `${base}.tla`, "--out", out],
-    { encoding: "utf8" },
+    { encoding: "utf8", timeout: timeoutMs * 4, env: statechartEnv({}, timeoutMs) },
   );
+  checkTimeout(r, t.name, "statechart (Cycle)", timeoutMs);
   assert.equal(r.stderr, "");
   assert.equal(r.status, 1);
   assert.match(
@@ -255,7 +277,8 @@ test("a property that breaks on a loop draws the loop and reports it", { skip },
 test(
   "a property's loop comes from the whole state graph when TLC explores for over 3 seconds",
   { skip },
-  () => {
+  (t) => {
+    const timeoutMs = tlcTimeoutMs();
     const base = writeSpec(
       "SlowLoop",
       [
@@ -280,8 +303,9 @@ test(
     const r = spawnSync(
       process.execPath,
       [path.join(here, "../statechart.ts"), `${base}.tla`, "--out", out],
-      { encoding: "utf8" },
+      { encoding: "utf8", timeout: timeoutMs * 4, env: statechartEnv({}, timeoutMs) },
     );
+    checkTimeout(r, t.name, "statechart (SlowLoop)", timeoutMs);
     assert.equal(r.stderr, "");
     assert.equal(r.status, 1);
     assert.match(
@@ -341,7 +365,8 @@ for (const [width, height, config, status, drawn, chart, header] of [
   test(
     `TLC keeps the chart within its budget of 500 states on a ${width} by ${height} grid with ${config}`,
     { skip },
-    () => {
+    (t) => {
+      const timeoutMs = tlcTimeoutMs();
       const base = writeSpec(
         "Wide",
         [
@@ -367,14 +392,19 @@ for (const [width, height, config, status, drawn, chart, header] of [
         [path.join(here, "../statechart.ts"), `${base}.tla`, "--out", out],
         {
           encoding: "utf8",
-          env: {
-            ...process.env,
-            JAVA: path.join(here, "java.ts"),
-            STATECHART_JAVA: process.env.JAVA ?? "java",
-            STATECHART_RECORD: tlc,
-          },
+          timeout: timeoutMs * 6,
+          env: statechartEnv(
+            {
+              JAVA: path.join(here, "java.ts"),
+              STATECHART_JAVA: process.env.JAVA ?? "java",
+              STATECHART_RECORD: tlc,
+              STATECHART_JAVA_TIMEOUT_MS: String(timeoutMs),
+            },
+            timeoutMs * 2,
+          ),
         },
       );
+      checkTimeout(r, t.name, "statechart (Wide)", timeoutMs);
       assert.equal(r.stderr, "");
       assert.equal(r.status, status);
       assert.equal(fs.existsSync(path.join(tlc, "ChartRun.out")), drawn);
@@ -410,28 +440,37 @@ for (const [what, tla, where] of [
   test(
     `a spec with ${what} gets SANY's line and column, not a Java stack trace`,
     { skip },
-    async () => {
+    async (t) => {
       const base = writeSpec("Broken", [...tla], "INIT Init\nNEXT Next\n");
-      await assert.rejects(check(`${base}.tla`, `${base}.cfg`), (error: Error) => {
-        assert.match(error.message, /^SANY could not read .*Broken\.tla \(exit 1\):\n/);
-        assert.match(error.message, where);
-        assert.doesNotMatch(error.message, /^\s+at tla2sany\./m);
-        return true;
-      });
+      await withTlcTimeout(t.name, "SANY (Broken)", () =>
+        assert.rejects(check(`${base}.tla`, `${base}.cfg`), (error: Error) => {
+          if (/timed out after \d+ ms/.test(error.message)) throw error;
+          assert.match(error.message, /^SANY could not read .*Broken\.tla \(exit 1\):\n/);
+          assert.match(error.message, where);
+          assert.doesNotMatch(error.message, /^\s+at tla2sany\./m);
+          return true;
+        }),
+      );
     },
   );
 
 test(
   "check() leaves no statechart- folder in the temp dir when it returns and when it throws",
   { skip },
-  async () => {
+  async (t) => {
     const base = broken();
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-corpus-"));
     const saved = process.env.TMPDIR;
     process.env.TMPDIR = tmp;
     try {
-      await check(`${login}.tla`, `${login}.cfg`);
-      await assert.rejects(check(`${base}.tla`, `${base}.cfg`), /SANY could not read/);
+      await withTlcTimeout(t.name, "statechart (Login)", () => check(`${login}.tla`, `${login}.cfg`));
+      await withTlcTimeout(t.name, "SANY (Broken)", () =>
+        assert.rejects(check(`${base}.tla`, `${base}.cfg`), (error: Error) => {
+          if (/timed out after \d+ ms/.test(error.message)) throw error;
+          assert.match(error.message, /SANY could not read/);
+          return true;
+        }),
+      );
     } finally {
       if (saved === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = saved;
@@ -439,3 +478,60 @@ test(
     assert.deepEqual(fs.readdirSync(tmp), []);
   },
 );
+
+const runSelfWithFakeJava = (pattern: string) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-corpus-hang-"));
+  try {
+    const fakeJava = path.join(dir, "fake-java.mjs");
+    fs.writeFileSync(
+      fakeJava,
+      `#!/usr/bin/env node
+process.stdout.write("TLC progress: 42 states found\\n");
+process.stderr.write("hung-step-stderr\\n");
+setInterval(() => {}, 10_000);\n`,
+    );
+    fs.chmodSync(fakeJava, 0o755);
+    const jar = path.join(dir, "fake.jar");
+    fs.writeFileSync(jar, "");
+    return spawnSync(
+      process.execPath,
+      [
+        "--disable-warning=ExperimentalWarning",
+        "--test",
+        `--test-name-pattern=${pattern}`,
+        fileURLToPath(import.meta.url),
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: childTestEnv({
+          JAVA: fakeJava,
+          TLA2TOOLS: jar,
+          STATECHART_TEST_TLC_TIMEOUT_MS: "400",
+        }),
+      },
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test("a hung TLC run inside corpus.test.ts fails with the test name and TLC output so far", () => {
+  const r = runSelfWithFakeJava("^Login gives the committed chart");
+  assert.notEqual(r.status, 0);
+  const combined = `${r.stdout}${r.stderr}`;
+  assert.match(combined, /Login gives the committed chart and report when TLC runs/);
+  assert.match(combined, /timed out after 400 ms/);
+  assert.match(combined, /TLC progress: 42 states found/);
+  assert.match(combined, /hung-step-stderr/);
+});
+
+test("a hung SANY run inside check() fails with the test name and output so far", () => {
+  const r = runSelfWithFakeJava("^a spec with an unknown name");
+  assert.notEqual(r.status, 0);
+  const combined = `${r.stdout}${r.stderr}`;
+  assert.match(combined, /a spec with an unknown name gets SANY's line and column/);
+  assert.match(combined, /timed out after 400 ms/);
+  assert.match(combined, /TLC progress: 42 states found/);
+  assert.match(combined, /hung-step-stderr/);
+});

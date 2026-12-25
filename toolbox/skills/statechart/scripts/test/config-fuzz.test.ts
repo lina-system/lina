@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { configText } from "../backends.ts";
 import { readConfig } from "../frontends.ts";
 import { type Checks, readChecks } from "../frontends.ts";
+import { checkTimeout, childTestEnv, tlcTimeoutMs } from "./tlc.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const skip = !process.env.TLA2TOOLS && "set TLA2TOOLS to the path of tla2tools.jar to run TLC";
@@ -155,12 +156,14 @@ function generate(random: () => number) {
   return { text: `${text}\n`, mutated: mutations > 0 };
 }
 
-function readInTlc(files: string[], jar: string) {
+function readInTlc(files: string[], jar: string, testName: string) {
+  const timeoutMs = tlcTimeoutMs();
   const r = spawnSync(
     process.env.JAVA || "java",
     ["-cp", jar, path.join(here, "ConfigOracle.java")],
-    { input: `${files.join("\n")}\n`, encoding: "utf8", maxBuffer: 1 << 30 },
+    { input: `${files.join("\n")}\n`, encoding: "utf8", maxBuffer: 1 << 30, timeout: timeoutMs },
   );
+  checkTimeout(r, testName, "ConfigOracle", timeoutMs);
   assert.equal(r.status, 0, r.error?.message ?? r.stderr);
   const lines = r.stdout.split("\n");
   const readings = new Map<string, Reading>();
@@ -227,7 +230,7 @@ test(
       }
       cases.push({ i, text, mutated, skill, file, written });
     }
-    const tlc = readInTlc(files, String(process.env.TLA2TOOLS));
+    const tlc = readInTlc(files, String(process.env.TLA2TOOLS), t.name);
     for (const { i, text, mutated, skill, file, written } of cases) {
       const want = tlc.get(file);
       assert.ok(want, `TLC printed nothing for config ${i}`);
@@ -261,3 +264,46 @@ test(
     }
   },
 );
+
+test("a hung ConfigOracle run inside config-fuzz.test.ts fails with the test name and output so far", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-fuzz-hang-"));
+  try {
+    const fakeJava = path.join(dir, "fake-java.mjs");
+    fs.writeFileSync(
+      fakeJava,
+      `#!/usr/bin/env node
+process.stdout.write("TLC progress: 42 states found\\n");
+process.stderr.write("hung-step-stderr\\n");
+setInterval(() => {}, 10_000);\n`,
+    );
+    fs.chmodSync(fakeJava, 0o755);
+    const jar = path.join(dir, "fake.jar");
+    fs.writeFileSync(jar, "");
+    const r = spawnSync(
+      process.execPath,
+      [
+        "--disable-warning=ExperimentalWarning",
+        "--test",
+        "--test-name-pattern=configs from seed",
+        fileURLToPath(import.meta.url),
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: childTestEnv({
+          JAVA: fakeJava,
+          TLA2TOOLS: jar,
+          STATECHART_TEST_TLC_TIMEOUT_MS: "400",
+        }),
+      },
+    );
+    assert.notEqual(r.status, 0);
+    const combined = `${r.stdout}${r.stderr}`;
+    assert.match(combined, /configs from seed/);
+    assert.match(combined, /timed out after 400 ms/);
+    assert.match(combined, /TLC progress: 42 states found/);
+    assert.match(combined, /hung-step-stderr/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
