@@ -315,7 +315,7 @@ impl Kept {
                 .c
                 .owner
                 .query(
-                    "SELECT wait_event, query NOT LIKE '%/* dispatch */%' AND (wait_event <> 'advisory' OR EXISTS (
+                    "SELECT wait_event, query NOT LIKE '%/* dispatch */%' AND query NOT LIKE '%/* activity */%' AND (wait_event <> 'advisory' OR EXISTS (
                          SELECT FROM pg_locks l WHERE l.pid = a.pid AND l.locktype = 'relation')), query
                      FROM pg_stat_activity a
                      WHERE datname = current_database() AND wait_event_type = 'Lock' ORDER BY wait_event",
