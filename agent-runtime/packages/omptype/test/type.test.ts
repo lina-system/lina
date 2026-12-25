@@ -156,6 +156,16 @@ describe("methods", () => {
 		expect(s.allows({ b: 2 })).toBe(false);
 	});
 
+	it("holds a constraint added to a schema that was already in use", () => {
+		const base = type("string.trim");
+		for (let i = 0; i < 200; i++) base.allows("x");
+		const narrowed = base.and("'a'");
+		for (let i = 0; i < 200; i++) narrowed("b");
+		expect(narrowed.allows("b")).toBe(false);
+		expect(narrowed("b")).toBeInstanceOf(OmpErrors);
+		expect(narrowed("a")).toBe("a");
+	});
+
 	it("type.enumerated builds literal unions from runtime arrays", () => {
 		const s = type.enumerated("py", "js");
 		expect(s("py")).toBe("py");

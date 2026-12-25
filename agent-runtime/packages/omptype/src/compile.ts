@@ -959,10 +959,12 @@ function prefixErrors(errs: OmpErrors, parts: PropertyKey[]): OmpErrors {
 	return errs;
 }
 
-const kWalk = Symbol("omptype.boundWalk");
+/** Keyed by node, not stored on it: a node is copied with a spread when a constraint is added, and the copy must not inherit this walk. */
+const boundWalks = new WeakMap<IR, (value: unknown, path?: PropertyKey[]) => unknown>();
 function boundWalk(node: IR): (value: unknown, path?: PropertyKey[]) => unknown {
-	const tagged = node as IR & { [kWalk]?: (value: unknown, path?: PropertyKey[]) => unknown };
-	return (tagged[kWalk] ??= (value: unknown, path?: PropertyKey[]) => walk(node, value, path, true));
+	let bound = boundWalks.get(node);
+	if (!bound) boundWalks.set(node, (bound = (value, path) => walk(node, value, path, true)));
+	return bound;
 }
 
 let jitBlocked = false;
