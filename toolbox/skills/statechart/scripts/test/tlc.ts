@@ -30,12 +30,12 @@ function properties(cfg: string) {
   return names;
 }
 
-export const DEFAULT_TLC_TIMEOUT_MS = 120_000;
+const DEFAULT_TLC_TIMEOUT_MS = 120_000;
 export const tlcTimeoutMs = () => {
   const raw = Number(process.env.STATECHART_TEST_TLC_TIMEOUT_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TLC_TIMEOUT_MS;
 };
-export const timeoutError = (testName: string, phase: string, limitMs: number, output: string) =>
+const timeoutError = (testName: string, phase: string, limitMs: number, output: string) =>
   `${testName}: ${phase} timed out after ${limitMs} ms.${output.trim() ? `\nTLC output so far:\n${output.trim()}` : ""}`;
 const TIMEOUT_TEXT = /timed out after \d+ ms/;
 export const statechartEnv = (
@@ -105,64 +105,74 @@ export function spawnBounded(
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let settled = false;
+    let timedOut = false;
+    let stopping = false;
     let killTimer: NodeJS.Timeout | undefined;
     let settleTimer: NodeJS.Timeout | undefined;
-    const stopChild = () => {
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 500);
-      killTimer.unref?.();
-    };
-    const clear = () => {
-      clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      if (settleTimer) clearTimeout(settleTimer);
-      signal?.removeEventListener("abort", stopChild);
-    };
+    const output = () => ({
+      stdout: Buffer.concat(stdout).toString(),
+      stderr: Buffer.concat(stderr).toString(),
+    });
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
-      clear();
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      clearTimeout(settleTimer);
+      signal?.removeEventListener("abort", onAbort);
       fn();
     };
-    if (signal) {
-      if (signal.aborted) stopChild();
-      else signal.addEventListener("abort", stopChild, { once: true });
-    }
-    const combined = () => `${Buffer.concat(stdout).toString()}${Buffer.concat(stderr).toString()}`;
-    const timer = setTimeout(() => {
-      const partial = combined();
-      stopChild();
-      settleTimer = setTimeout(
-        () =>
-          finish(() =>
-            reject(
-              new assert.AssertionError({ message: timeoutError(testName, phase, limitMs, combined() || partial) }),
-            ),
-          ),
-        1_000,
-      );
-      settleTimer.unref?.();
+    const rejectTimeout = () => {
+      const { stdout: o, stderr: e } = output();
       finish(() =>
-        reject(new assert.AssertionError({ message: timeoutError(testName, phase, limitMs, partial) })),
+        reject(new assert.AssertionError({ message: timeoutError(testName, phase, limitMs, `${o}${e}`) })),
       );
+    };
+    const stopChild = (settle: () => void) => {
+      if (stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        settleTimer = setTimeout(settle, 1_000);
+        settleTimer.unref?.();
+      }, 500);
+      killTimer.unref?.();
+    };
+    const onAbort = () =>
+      stopChild(() => {
+        const { stdout: o, stderr: e } = output();
+        finish(() => resolve({ status: null, stdout: o, stderr: e }));
+      });
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopChild(rejectTimeout);
     }, timeoutMs);
     timer.unref?.();
     child.stdout.on("data", (b: Buffer) => stdout.push(b));
     child.stderr.on("data", (b: Buffer) => stderr.push(b));
     child.on("error", (error) => finish(() => reject(error)));
-    child.on("close", (status) =>
+    child.on("close", (status) => {
+      if (timedOut) {
+        rejectTimeout();
+        return;
+      }
+      const { stdout: o, stderr: e } = output();
       finish(() => {
-        const outText = Buffer.concat(stdout).toString();
-        const errText = Buffer.concat(stderr).toString();
-        if (TIMEOUT_TEXT.test(`${outText}${errText}`))
+        if (!signal?.aborted && TIMEOUT_TEXT.test(`${o}${e}`))
           reject(
             new assert.AssertionError({
-              message: timeoutError(testName, phase, limitMs, `${outText}${errText}`),
+              message: timeoutError(testName, phase, limitMs, `${o}${e}`),
             }),
           );
-        else resolve({ status, stdout: outText, stderr: errText });
-      }),
-    );
+        else resolve({ status, stdout: o, stderr: e });
+      });
+    });
   });
 }
 

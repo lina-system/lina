@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { agrees, skip } from "./tlc.ts";
+import { agrees, skip, spawnBounded } from "./tlc.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -333,4 +333,43 @@ setInterval(() => {}, 10_000);`,
   assert.match(combined, /plain TLC run \(Login\) timed out after 400 ms/);
   assert.match(combined, /Plain TLC progress: 7 states found/);
   assert.match(combined, /hung-plain-stderr/);
+});
+
+test("spawnBounded kills a child that ignores SIGTERM before rejecting on timeout", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-sigkill-"));
+  const pidFile = path.join(dir, "child.pid");
+  const script = `import fs from "node:fs";
+process.on("SIGTERM", () => process.stdout.write("saw-sigterm\\n"));
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+process.stdout.write("ready\\n");
+setInterval(() => {}, 10_000);`;
+  const escapedName = t.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  try {
+    await assert.rejects(
+      spawnBounded(process.execPath, ["--input-type=module", "-e", script], {
+        testName: t.name,
+        phase: "ignore-sigterm",
+        timeoutMs: 300,
+      }),
+      (error: Error) => {
+        assert.match(error.message, new RegExp(escapedName));
+        assert.match(error.message, /ignore-sigterm timed out after 300 ms/);
+        assert.match(error.message, /ready/);
+        assert.match(error.message, /saw-sigterm/);
+        return true;
+      },
+    );
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
