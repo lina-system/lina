@@ -7,7 +7,13 @@ import { buildInMemoryTextResult } from "../src/tools/read-format";
 import { cfgToolsArtifactSpillThreshold } from "../src/tools/settings";
 
 const spillContext = (settings: Settings, saveArtifact: (text: string) => Promise<string>) =>
-	({ settings, sessionManager: { saveArtifact } }) as AgentToolContext;
+	({
+		settings,
+		sessionManager: {
+			saveArtifact,
+			getArtifactManager: () => ({ streams: true, keep: async (text: string) => text }),
+		},
+	}) as AgentToolContext;
 
 function reader(threshold: number) {
 	const settings = Settings.isolated({ "edit.mode": "hashline", "read.summarize.enabled": false });

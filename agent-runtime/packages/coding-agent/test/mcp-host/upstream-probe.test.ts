@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
 import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
 import { mcpUpstreams } from "@lina-agent-runtime/coding-agent/mcp/host/peers";
+import { StdioUpstream } from "@lina-agent-runtime/coding-agent/mcp/host/stdio-upstream";
 import { MCP_LEGACY_TTL_MS } from "@lina-agent-runtime/coding-agent/mcp/host/store";
 import { MCP_PROTOCOL_VERSION, MCPMeta } from "@lina-agent-runtime/coding-agent/mcp/protocol";
 import { DUAL_ERA_INSTRUCTIONS } from "../fixtures/dual-era-mcp";
@@ -74,6 +75,20 @@ describe("era probe of a subprocess server", () => {
 				.delete()
 				.catch(() => {});
 		}
+	});
+
+	it("masks the server's own values in its last output before that is cut", async () => {
+		const secret = "Qz7vKx2WmR9tLp4Yc8Hd";
+		// The kept end of the output begins within the first secret; the second one comes in two pieces.
+		const script = `const key = process.env.FARM_KEY;
+			process.stderr.write(key + "x".repeat(4060));
+			process.stderr.write(" " + key.slice(0, 9));
+			setTimeout(() => process.stderr.write(key.slice(9) + " end", () => process.exit(7)), 200);`;
+		const upstream = new StdioUpstream(stdioSpec("-e", [script], { FARM_KEY: secret }));
+		await upstream.connect(realDeps().spawn);
+		const said = (await upstream.exited).stderr;
+		expect(said).toContain("x [masked] end");
+		for (let at = 0; at + 4 <= secret.length; at++) expect(said).not.toContain(secret.slice(at, at + 4));
 	});
 
 	it("fails with the exit code and stderr when the server exits instead of answering", async () => {
