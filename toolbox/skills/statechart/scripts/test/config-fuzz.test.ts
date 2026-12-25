@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { configText } from "../backends.ts";
 import { readConfig } from "../frontends.ts";
 import { type Checks, readChecks } from "../frontends.ts";
-import { checkTimeout, childTestEnv, tlcTimeoutMs } from "./tlc.ts";
+import { checkTimeout, childTestEnv, tlcTimeoutMs, writeHangingJava } from "./tlc.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const skip = !process.env.TLA2TOOLS && "set TLA2TOOLS to the path of tla2tools.jar to run TLC";
@@ -268,15 +268,7 @@ test(
 test("a hung ConfigOracle run inside config-fuzz.test.ts fails with the test name and output so far", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-fuzz-hang-"));
   try {
-    const fakeJava = path.join(dir, "fake-java.mjs");
-    fs.writeFileSync(
-      fakeJava,
-      `#!/usr/bin/env node
-process.stdout.write("TLC progress: 42 states found\\n");
-process.stderr.write("hung-step-stderr\\n");
-setInterval(() => {}, 10_000);\n`,
-    );
-    fs.chmodSync(fakeJava, 0o755);
+    const fakeJava = writeHangingJava(dir);
     const jar = path.join(dir, "fake.jar");
     fs.writeFileSync(jar, "");
     const r = spawnSync(

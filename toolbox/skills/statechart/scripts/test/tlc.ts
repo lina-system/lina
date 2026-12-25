@@ -176,6 +176,21 @@ export function spawnBounded(
   });
 }
 
+export function writeHangingJava(
+  dir: string,
+  stdout = "TLC progress: 42 states found\n",
+  stderr = "hung-step-stderr\n",
+): string {
+  const file = path.join(dir, "fake-java.sh");
+  const sh = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+  fs.writeFileSync(
+    file,
+    `#!/bin/sh\nprintf '%s' ${sh(stdout)}\nprintf '%s' ${sh(stderr)} >&2\nexec sleep 60\n`,
+  );
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
 function tlc(dir: string, module: string, cfg: string, testName: string, timeoutMs: number) {
   const run = `alone-${fs.readdirSync(dir).length}`;
   const file = path.join(dir, `${run}.cfg`);
@@ -239,8 +254,10 @@ export function agrees(
   files: { [name: string]: string[] },
   cfg: string,
   testName = module,
+  plainTimeoutMs?: number,
 ): Verdict {
   const timeoutMs = tlcTimeoutMs();
+  const plainLimit = plainTimeoutMs ?? timeoutMs;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-plain-"));
   try {
     for (const [name, lines] of Object.entries(files))
@@ -257,7 +274,7 @@ export function agrees(
       },
     );
     checkTimeout(cli, testName, `statechart (${module})`, timeoutMs);
-    const plain = tlc(dir, module, cfg, testName, timeoutMs);
+    const plain = tlc(dir, module, cfg, testName, plainLimit);
     const report = fs.existsSync(out) ? fs.readFileSync(path.join(out, "report.md"), "utf8") : "";
     const shown = `${cli.stderr}${report}`;
     assert.equal(
@@ -301,11 +318,11 @@ export function agrees(
     const chart = fs.existsSync(chartFile) ? fs.readFileSync(chartFile, "utf8") : "";
     if (plain.broke) assert.equal(breaks.get(plain.broke), plain.steps, shown);
     for (const rule of holds) {
-      const r = tlc(dir, module, alone(cfg, rule), testName, timeoutMs);
+      const r = tlc(dir, module, alone(cfg, rule), testName, plainLimit);
       assert.equal(r.status, 0, `${rule} holds in the report, but TLC says:\n${r.out}`);
     }
     for (const [rule, steps] of breaks) {
-      const r = tlc(dir, module, alone(cfg, rule), testName, timeoutMs);
+      const r = tlc(dir, module, alone(cfg, rule), testName, plainLimit);
       assert.equal(r.broke, rule, `${rule} breaks in the report, but TLC says:\n${r.out}`);
       if (!bounded.has(rule)) assert.equal(steps, r.steps, rule);
     }

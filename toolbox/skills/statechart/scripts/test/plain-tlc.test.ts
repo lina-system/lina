@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { agrees, skip, spawnBounded } from "./tlc.ts";
+import { agrees, skip, spawnBounded, writeHangingJava } from "./tlc.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -270,28 +270,36 @@ test(
   },
 );
 
-const runAgreesWithFakeJava = (fakeJavaSource: string, testName: string, module = "Login") => {
+const runAgreesWithFakeJava = (
+  makeFakeJava: (dir: string) => string,
+  testName: string,
+  limits: { timeoutMs?: number; plainTimeoutMs?: number },
+  module = "Login",
+) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-hang-"));
   try {
-    const fakeJava = path.join(dir, "fake-java.mjs");
-    fs.writeFileSync(fakeJava, `#!/usr/bin/env node\n${fakeJavaSource}\n`);
-    fs.chmodSync(fakeJava, 0o755);
+    const fakeJava = makeFakeJava(dir);
     const corpusDir = path.join(here, "corpus", "Login");
     const files = { Login: fs.readFileSync(path.join(corpusDir, "Login.tla"), "utf8").trimEnd().split("\n") };
     const cfg = fs.readFileSync(path.join(corpusDir, "Login.cfg"), "utf8");
     const tlcUrl = pathToFileURL(path.join(here, "tlc.ts")).href;
-    const driver = `import { agrees } from ${JSON.stringify(tlcUrl)};
-agrees(${JSON.stringify(module)}, ${JSON.stringify(files)}, ${JSON.stringify(cfg)}, ${JSON.stringify(testName)});`;
+    const agreesCall =
+      limits.plainTimeoutMs === undefined
+        ? `agrees(${JSON.stringify(module)}, ${JSON.stringify(files)}, ${JSON.stringify(cfg)}, ${JSON.stringify(testName)})`
+        : `agrees(${JSON.stringify(module)}, ${JSON.stringify(files)}, ${JSON.stringify(cfg)}, ${JSON.stringify(testName)}, ${JSON.stringify(limits.plainTimeoutMs)})`;
+    const driver = `import { agrees } from ${JSON.stringify(tlcUrl)};\n${agreesCall};`;
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      JAVA: fakeJava,
+      TLA2TOOLS: path.join(dir, "fake.jar"),
+      STATECHART_REPLAY: corpusDir,
+    };
+    if (limits.timeoutMs !== undefined) env.STATECHART_TEST_TLC_TIMEOUT_MS = String(limits.timeoutMs);
+    else delete env.STATECHART_TEST_TLC_TIMEOUT_MS;
     return spawnSync(process.execPath, ["--input-type=module", "-e", driver], {
       encoding: "utf8",
       timeout: 15_000,
-      env: {
-        ...process.env,
-        JAVA: fakeJava,
-        TLA2TOOLS: path.join(dir, "fake.jar"),
-        STATECHART_TEST_TLC_TIMEOUT_MS: "400",
-        STATECHART_REPLAY: corpusDir,
-      },
+      env,
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -299,12 +307,7 @@ agrees(${JSON.stringify(module)}, ${JSON.stringify(files)}, ${JSON.stringify(cfg
 };
 
 test("a hung TLC run inside statechart fails with the test name and TLC output so far", (t) => {
-  const r = runAgreesWithFakeJava(
-    `process.stdout.write("TLC progress: 42 states found\\n");
-process.stderr.write("hung-step-stderr\\n");
-setInterval(() => {}, 10_000);`,
-    t.name,
-  );
+  const r = runAgreesWithFakeJava((dir) => writeHangingJava(dir), t.name, { timeoutMs: 400 });
   assert.notEqual(r.status, 0);
   const combined = `${r.stdout}${r.stderr}`;
   assert.match(combined, new RegExp(t.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
@@ -315,17 +318,31 @@ setInterval(() => {}, 10_000);`,
 
 test("a hung plain TLC comparison run fails with the test name and TLC output so far", (t) => {
   const replayJava = path.join(here, "java.ts");
+  const sh = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
   const r = runAgreesWithFakeJava(
-    `import { spawnSync } from "node:child_process";
-const args = process.argv.slice(2);
-if (args.includes("tla2sany.xml.XMLExporter") || args.includes("-tool")) {
-  const out = spawnSync(process.execPath, [${JSON.stringify(replayJava)}, ...args], { stdio: "inherit" });
-  process.exit(out.status ?? 1);
-}
-process.stdout.write("Plain TLC progress: 7 states found\\n");
-process.stderr.write("hung-plain-stderr\\n");
-setInterval(() => {}, 10_000);`,
+    (dir) => {
+      const hanging = writeHangingJava(
+        dir,
+        "Plain TLC progress: 7 states found\n",
+        "hung-plain-stderr\n",
+      );
+      const wrapper = path.join(dir, "fake-java-plain.sh");
+      fs.writeFileSync(
+        wrapper,
+        `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    tla2sany.xml.XMLExporter|-tool) exec ${sh(process.execPath)} ${sh(replayJava)} "$@" ;;
+  esac
+done
+exec ${sh(hanging)}
+`,
+      );
+      fs.chmodSync(wrapper, 0o755);
+      return wrapper;
+    },
     t.name,
+    { plainTimeoutMs: 400 },
   );
   assert.notEqual(r.status, 0);
   const combined = `${r.stdout}${r.stderr}`;

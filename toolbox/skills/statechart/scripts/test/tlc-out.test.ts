@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { plainText } from "../backends.ts";
 import { readMessages } from "../frontends.ts";
-import { childTestEnv, spawnBounded, statechartEnv, tlcTimeoutMs } from "./tlc.ts";
+import { childTestEnv, spawnBounded, statechartEnv, tlcTimeoutMs, writeHangingJava } from "./tlc.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const corpus = path.join(here, "corpus");
@@ -99,15 +99,7 @@ test(
 test("a hung TLC run inside tlc-out.test.ts fails with the test name and TLC output so far", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-tlc-out-hang-"));
   try {
-    const fakeJava = path.join(dir, "fake-java.mjs");
-    fs.writeFileSync(
-      fakeJava,
-      `#!/usr/bin/env node
-process.stdout.write("TLC progress: 42 states found\\n");
-process.stderr.write("hung-step-stderr\\n");
-setInterval(() => {}, 10_000);\n`,
-    );
-    fs.chmodSync(fakeJava, 0o755);
+    const fakeJava = writeHangingJava(dir);
     const jar = path.join(dir, "fake.jar");
     fs.writeFileSync(jar, "");
     const r = spawnSync(
