@@ -1,4 +1,7 @@
-//! The person's read of what their agents proposed for the information feed (`crate::memory::feed`).
+//! The person's read of what their agents proposed for the information feed (`crate::memory::feed`), and their choices
+//! for it.
+
+mod preferences;
 
 use std::sync::Arc;
 
@@ -14,7 +17,9 @@ const DEFAULT_LIMIT: u16 = 50;
 const MAX_LIMIT: u16 = 200;
 
 pub(super) fn routes() -> Router<Arc<App>> {
-    Router::new().route("/feed/contributions", get(contributions))
+    Router::new()
+        .route("/feed/contributions", get(contributions))
+        .merge(preferences::routes())
 }
 
 fn invalid_page() -> Refusal {

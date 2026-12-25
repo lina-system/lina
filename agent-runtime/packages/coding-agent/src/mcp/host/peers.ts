@@ -100,9 +100,9 @@ function connectUpstream(upstream: Upstream, deps: McpPeerDeps, signal: AbortSig
 /**
  * `error`, which failed work a request had to wait for, as the failure of that
  * request. It was never sent, so whatever is worth a new connection is worth
- * sending it again.
+ * sending it again. `detail` is added to what it says.
  */
-function unsentError(error: MCPTransportError, message = error.message): MCPTransportError {
+function unsentError(error: MCPTransportError, detail = ""): MCPTransportError {
 	const sessionLost = reportsLostSession(error);
 	const unavailable =
 		error.failure === "http_status" &&
@@ -112,7 +112,8 @@ function unsentError(error: MCPTransportError, message = error.message): MCPTran
 		transport: error.transport,
 		stage: "connect",
 		failure: error.failure,
-		message,
+		message: error.message + detail,
+		answer: error.answer + detail,
 		retryable: error.retryable || error.failure === "connect" || sessionLost || unavailable,
 		code: error.code,
 		data: error.data,
@@ -130,7 +131,7 @@ function startError(error: unknown, upstream: Upstream): MCPTransportError {
 		stage: "connect",
 	});
 	const stderr = upstream instanceof StdioUpstream ? upstream.stderrTail().trim() : "";
-	return unsentError(normalized, stderr.length === 0 ? normalized.message : `${normalized.message}\n${stderr}`);
+	return unsentError(normalized, stderr.length === 0 ? "" : `\n${stderr}`);
 }
 
 /** The `server/discover` answer a handshake-era server would give, built from its `initialize` result. */

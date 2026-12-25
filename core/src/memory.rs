@@ -7,6 +7,7 @@ pub(crate) mod corrections;
 pub mod expand;
 pub mod feed;
 pub mod forget;
+pub mod habits;
 pub mod impact;
 pub mod inner;
 pub mod inner_deriver;
@@ -36,6 +37,7 @@ pub use refine::{
     promote::Promote,
     summary::Summary,
 };
+pub mod rhythm;
 pub mod routine_outputs;
 pub(crate) mod source_times;
 pub(crate) mod sources;

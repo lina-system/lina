@@ -1,0 +1,24 @@
+{
+  "statements": [
+    { "id": "KA", "text": "The recording ends up with less silence in total.", "about": "R1" },
+    { "id": "PL", "text": "Any silence above half a second becomes half a second.", "about": "T1" },
+    { "id": "ZU", "text": "The silence ahead of what Teo says about his brother has the same length as in the recording.", "about": "E1" },
+    { "id": "MO", "text": "Where the buttons and pictures sit.", "about": "O1" },
+    { "id": "TI", "text": "The silences are as short as the ones on Harbour Hour.", "about": null },
+    { "id": "RE", "text": "What Teo says, and how he says each phrase, is the same as in the recording.", "about": "R3" },
+    { "id": "VA", "text": "How strongly the silences are cut down.", "about": "O2" },
+    { "id": "SO", "text": "Harbour Hour, a radio show.", "about": "F1" },
+    { "id": "GI", "text": "Where Teo waited longer in one place than in another, he still does.", "about": "R2" },
+    { "id": "NE", "text": "Every silence loses the same percentage.", "about": "T2" },
+    { "id": "BU", "text": "The episode that Orsolya already shortened herself.", "about": "M2" },
+    { "id": "LO", "text": "Orsolya can compare a short piece in its old and new form by listening.", "about": "R4" },
+    { "id": "DA", "text": "The shortened interview is sent to listeners.", "about": null }
+  ],
+  "examples": [
+    { "id": "X1", "screen": "Two players, one above the other.", "gaps": [169, 676, 254, 507, 2600, 197, 902, 395] },
+    { "id": "X2", "screen": "Two players, one above the other.", "gaps": [300, 500, 450, 500, 2600, 350, 500, 500] },
+    { "id": "X3", "screen": "One player with a switch between old and new, and a drawing of the sound that fills the screen.", "gaps": [250, 800, 350, 600, 2600, 300, 1100, 450] },
+    { "id": "X4", "screen": "One player with a switch between old and new, and a drawing of the sound that fills the screen.", "gaps": [240, 960, 360, 720, 2500, 280, 1280, 560] },
+    { "id": "X5", "screen": "No drawing. Two large buttons, Old and New, side by side.", "gaps": [240, 960, 360, 720, 2600, 280, 1280, 560] }
+  ]
+}

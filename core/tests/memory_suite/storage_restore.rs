@@ -13,6 +13,7 @@ use lina_core::backup::{self, Disk};
 use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
 use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::memory::habits;
 use lina_core::memory::impact::{self, Input};
 use lina_core::memory::milestones::MilestoneId;
 use lina_core::memory::ontology::Consumer;
@@ -1249,7 +1250,8 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     VALUES ('owner', 'work', 'https://shop.example', 'Shop', $1, 10)", ids[2].0 };
     ex! { r.c, "UPDATE world.agents SET mcp_servers = '{parcels}' WHERE agent_id = 'alpha'" };
     // All three are silent and told when the backup is made.
-    ex! { r.c, "UPDATE public.nodes SET seen_at = now() - interval '1 day', seen_current = true" };
+    ex! { r.c, "UPDATE public.nodes SET seen_at = now() - interval '1 day', seen_current = true,
+    contact_at = now() - interval '1 day', last_live = '{}'" };
     let silence = std::time::Duration::from_secs(60);
     sh! { &s, |tx| nodes::nodes_record_quiet(tx, SystemTime::now(), silence).await };
     let alerting = "SELECT n.name FROM public.outgoing AS o JOIN public.nodes AS n ON strpos(o.once_key, n.node_id::text) > 0
@@ -1327,6 +1329,9 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     ok! { generation > 15, "the node has closed generation {generation}" };
     let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
     eq! { runs, ["cancelled", "queued"] };
+    // Its last report belonged to the token it lost.
+    let reported: Vec<String> = rows! { c, "SELECT name FROM public.nodes WHERE contact_at IS NOT NULL OR last_live IS NOT NULL ORDER BY name" };
+    eq! { reported, ["same"] };
     // A node that is shut out can never report again, so its alert ends with its access.
     let told: Vec<String> = rows! { c, alerting };
     eq! { told, ["same"] };
@@ -1462,6 +1467,50 @@ async fn forgetting_again_withdraws_the_milestones_and_feed_items_that_rested_on
 
     cli_ok(&r.restore());
     eq! { resting(&r.restored().await).await, [0, 0, 0, 1], "restored" };
+}
+
+/// The list beside the sets holds no ended habit, so one the person objected to after the backup applies again until the
+/// next objection (docs/core/storage.md). One that ended before it stays ended.
+#[tokio::test]
+async fn a_habit_ended_after_the_backup_applies_again_until_the_next_objection() {
+    let r = Rig::new("restore_habits").await;
+    let s = store(&r.db, 2).await;
+    let correct = async |uid: &str, said: &str| -> Uuid {
+        let by = Some("person:owner");
+        insert_turn_msg(&r.c, r.conversation, "alpha", "complete", uid, by, said).await;
+        // A habit is only kept from the owner's own words in the conversation of the correction.
+        let native = serde_json::json!({"input": {"parts": [{"type": "text", "text": said}]}});
+        ex! { r.c, "UPDATE talk.messages SET conversation_id = $2, native = $3 WHERE uid = $1", uid, r.conversation.to_string(), native };
+        sc! { &s, "alpha", |tx| Ok(tx.query_one("INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+        VALUES (gen_random_uuid(), 'alpha', $1, $2, $3, 'work', '{\"reach\": {\"kind\": \"general\"}}') RETURNING correction_id",
+        &[&r.conversation, &uid, &said]).await?.get(0)) }
+    };
+    let habit = async |name: &str, said: &str| -> Uuid {
+        let first = correct(&format!("alpha:{name}-1"), said).await;
+        let second = correct(&format!("alpha:{name}-2"), said).await;
+        sc! { &s, "alpha", |tx| Ok(tx.query_one("SELECT habit FROM memory.keep_habit($1, $2)", &[&second, &first]).await?.get(0)) }
+    };
+    let active = async |s: &Store| -> Vec<Uuid> {
+        let found = sc! { s, "alpha", |tx| habits::active(tx).await };
+        found.iter().map(|habit| habit.id).collect()
+    };
+    let end = async |s: &Store, habit: Uuid| -> bool {
+        sc! { s, "alpha", |tx| habits::end(tx, habit, "alpha:enough").await }
+    };
+    let before = habit("total", "Put the total first.").await;
+    let after = habit("title", "Leave the title out.").await;
+    ok! { end(&s, before).await };
+    eq! { active(&s).await, [after] };
+    cli_ok(&r.backup());
+
+    ok! { end(&s, after).await };
+    ok! { active(&s).await.is_empty() };
+    cli_ok(&r.storage(&["storage", "withdrawals", r.backups().to_str().unwrap()]));
+    cli_ok(&r.restore());
+    let restored = Store::connect(&r.target.app_dsn("lina"), 2).await.unwrap();
+    eq! { active(&restored).await, [after] };
+    ok! { end(&restored, after).await };
+    ok! { active(&restored).await.is_empty() };
 }
 
 /// The forget of a message takes its words out of what the agent feels and likes, and the forget of a fixed rule ends
@@ -1826,7 +1875,13 @@ async fn a_tool_server_the_person_put_back_later_survives_an_older_list_of_remov
     eq! { listed, ["again"] };
 }
 
-/// Approves an allowance for `service`, or the limits for all goals when there is none.
+/// Saves the limits for all goals in the settings.
+async fn set_limits(c: &Client, [day, month]: [i64; 2]) {
+    let limits = serde_json::json!({"day": day, "month": month, "margin_percent": 50});
+    set_settings(c, &serde_json::json!({ "spending": limits })).await;
+}
+
+/// Approves an allowance for `service`, or on a card the limits for all goals when there is none.
 async fn approve_spending(c: &Client, service: Option<&str>, amount: i64, caps: Option<[i64; 2]>) {
     let (day, month) = (caps.map(|c| c[0]), caps.map(|c| c[1]));
     ex! { c, "WITH asked AS (INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state, ended_by, answer)
@@ -1836,11 +1891,13 @@ async fn approve_spending(c: &Client, service: Option<&str>, amount: i64, caps: 
                 $1, $2, $3, $4, CASE WHEN $1 IS NULL THEN 50 END, true, clock_timestamp() FROM asked", service, amount, day, month };
 }
 
-/// The allowances and limits in force: the newest approved one of each.
+/// The limits saved in the newest settings and the newest approved allowance of each service.
 async fn spending(c: &Client) -> Vec<String> {
-    rows! { c, "SELECT concat_ws(' ', coalesce(service, 'caps'), amount, day_cap, month_cap, margin) FROM (
-        SELECT DISTINCT ON (kind, service) * FROM goals.spend_cards WHERE approved AND kind IN ('standing', 'caps')
-        ORDER BY kind, service, answered_at DESC) AS newest ORDER BY 1" }
+    rows! { c, "SELECT concat_ws(' ', 'caps', s->>'day', s->>'month', s->>'margin_percent') FROM (
+            SELECT settings->'spending' AS s FROM public.settings ORDER BY rev DESC LIMIT 1) AS newest
+        UNION ALL SELECT concat_ws(' ', service, amount) FROM (
+            SELECT DISTINCT ON (service) * FROM goals.spend_cards WHERE approved AND kind = 'standing'
+            ORDER BY service, answered_at DESC) AS newest ORDER BY 1" }
 }
 
 #[tokio::test]
@@ -1848,18 +1905,18 @@ async fn spending_lowered_after_the_backup_is_lowered_in_the_restored_store_and_
     let r = Rig::new("restore_spending").await;
     approve_spending(&r.c, Some("images"), 10, None).await;
     approve_spending(&r.c, Some("voice"), 5, None).await;
-    approve_spending(&r.c, None, 0, Some([100, 600])).await;
+    set_limits(&r.c, [100, 600]).await;
     cli_ok(&r.backup());
     approve_spending(&r.c, Some("images"), 3, None).await;
     approve_spending(&r.c, Some("voice"), 9, None).await;
     approve_spending(&r.c, Some("rental"), 7, None).await;
-    approve_spending(&r.c, None, 0, Some([40, 900])).await;
+    set_limits(&r.c, [40, 900]).await;
     let folder = r.backups();
     cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
 
     cli_ok(&r.restore());
     let c = r.restored().await;
-    eq! { spending(&c).await, ["caps 0 40 600 50", "images 3", "voice 5"] };
+    eq! { spending(&c).await, ["caps 40 600 50", "images 3", "voice 5"] };
 }
 
 #[tokio::test]
@@ -1874,8 +1931,8 @@ async fn first_spending_limits_set_after_the_backup_hold_and_an_older_allowance_
     let older = read_json(&list)["spending"].clone();
     approve_spending(&r.c, Some("images"), 8, None).await;
     cli_ok(&r.backup());
-    // The month is above the default, which holds in a store without a card.
-    approve_spending(&r.c, None, 0, Some([20_000_000, 900_000_000])).await;
+    // The month is above the default, which holds in a store that saved no limits.
+    set_limits(&r.c, [20_000_000, 900_000_000]).await;
     write();
     // As if the list had last seen the allowance before the person raised it, and the backup after that.
     let mut json = read_json(&list);
@@ -1887,7 +1944,120 @@ async fn first_spending_limits_set_after_the_backup_hold_and_an_older_allowance_
 
     cli_ok(&r.restore());
     let c = r.restored().await;
-    eq! { spending(&c).await, ["caps 0 20000000 600000000 50", "images 8"] };
+    eq! { spending(&c).await, ["caps 20000000 600000000 50", "images 8"] };
+}
+
+#[tokio::test]
+async fn limits_put_back_to_the_defaults_after_the_backup_do_not_rise_again_in_the_restored_store()
+{
+    let r = Rig::new("restore_default_limits").await;
+    set_limits(&r.c, [900_000_000, 900_000_000]).await;
+    cli_ok(&r.backup());
+    ex! { r.c, "INSERT INTO public.settings (rev, at, by, base, settings)
+    SELECT rev + 1, clock_timestamp(), by, rev, settings - 'spending' FROM public.settings ORDER BY rev DESC LIMIT 1" };
+    // A later change of another setting does not make the limits newer or older.
+    set_settings(&r.c, &serde_json::json!({"todos": {"ceiling": 4}})).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    eq! { spending(&r.restored().await).await, ["caps 120000000 600000000 50"] };
+}
+
+#[tokio::test]
+async fn limits_raised_before_the_backup_survive_an_older_list() {
+    let r = Rig::new("restore_raised_limits").await;
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let list = folder.join("withdrawals.json");
+    set_limits(&r.c, [40, 600]).await;
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let older = read_json(&list)["spending"].clone();
+    set_limits(&r.c, [100, 900]).await;
+    cli_ok(&r.backup());
+    let mut json = read_json(&list);
+    json["spending"] = older;
+    fs::write(&list, json.to_string()).unwrap();
+
+    cli_ok(&r.restore());
+    eq! { spending(&r.restored().await).await, ["caps 100 900 50"] };
+}
+
+#[tokio::test]
+async fn limits_lowered_after_a_backup_without_settings_stay_low_when_the_restore_writes_a_switch()
+{
+    let r = Rig::new("restore_limits_and_switch").await;
+    cli_ok(&r.backup());
+    let observe = serde_json::json!({"intake": {"accept_mode": {"agent": "observe"}}});
+    set_settings(&r.c, &observe).await;
+    set_limits(&r.c, [40, 600]).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    eq! { spending(&r.restored().await).await, ["caps 40 600 50"] };
+}
+
+#[tokio::test]
+async fn limits_the_list_knows_stay_in_it_when_a_store_without_any_changes_another_setting() {
+    let r = Rig::new("restore_limits_by_hand").await;
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let write = || cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    set_limits(&r.c, [40, 600]).await;
+    write();
+    // A store restored by hand from before the first settings.
+    ex! { r.c, "DELETE FROM public.settings" };
+    set_settings(&r.c, &serde_json::json!({"todos": {"ceiling": 4}})).await;
+    write();
+    let list = read_json(&folder.join("withdrawals.json"));
+    eq! { list["spending"][0]["day_cap"], 40, "{list}" };
+}
+
+#[tokio::test]
+async fn a_list_with_an_impossible_limit_stops_the_restore() {
+    let r = Rig::new("restore_impossible_limit").await;
+    cli_ok(&r.backup());
+    set_limits(&r.c, [40, 600]).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let list = folder.join("withdrawals.json");
+    let mut json = read_json(&list);
+    json["spending"][0]["day_cap"] = (-5).into();
+    fs::write(&list, json.to_string()).unwrap();
+
+    let said = cli_err(&r.restore());
+    ok! { said.contains("invalid spending limits") && !r.opened().await, "{said}" };
+}
+
+#[tokio::test]
+async fn limits_lowered_after_a_backup_that_kept_them_on_a_card_stay_low_when_the_restore_migrates_it()
+ {
+    let r = Rig::new("restore_card_limits").await;
+    let (old, c) = store_below(&number_of("_spending_limits.sql")).await;
+    move_ledger(&c).await;
+    let of_old = |mut command: Command| {
+        command
+            .env("LINA_STORE_OWNER_DSN", old.owner_dsn("lina"))
+            .env("LINA_STORE_DSN", old.app_dsn("lina"));
+        cli_ok(&command.output().unwrap())
+    };
+    ex! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model') ON CONFLICT DO NOTHING" };
+    approve_spending(&c, None, 0, Some([100, 600])).await;
+    of_old(r.backup_command());
+    old.migrate("lina");
+    set_limits(&c, [40, 900]).await;
+    let folder = r.backups();
+    of_old(r.command(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    let carried: i64 = q1!(
+        c,
+        "SELECT count(*) FROM public.settings WHERE by->>'device' = 'migrate' AND settings #>> '{spending,day}' = '100'"
+    );
+    eq! { carried, 1, "the restore's migration carried the limits of the card over" };
+    eq! { spending(&c).await, ["caps 40 600 50"] };
 }
 
 /// Writes a revision with these top-level settings over the newest ones.

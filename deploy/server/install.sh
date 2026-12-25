@@ -393,11 +393,17 @@ in_force() {
         $passkeys" | LC_ALL=C sort
 }
 # How far agents may spend and start work by themselves, each with its amount last. Without a row the defaults of lina-core hold.
+# The limits are in the settings once a revision ever had them, and an older store has them on an approved card.
 limits() {
     sql "$1" "WITH cards AS (
             SELECT DISTINCT ON (service) * FROM goals.spend_cards
             WHERE approved AND kind IN ('standing', 'caps') ORDER BY service, answered_at DESC, todo_id DESC
-        ), caps AS (SELECT * FROM (SELECT 1) AS one LEFT JOIN cards ON service IS NULL AND kind = 'caps'),
+        ), saved AS (SELECT (SELECT settings->'spending' FROM public.settings ORDER BY rev DESC LIMIT 1) AS spending,
+            EXISTS (SELECT FROM public.settings WHERE settings ? 'spending') AS ever
+        ), caps AS (SELECT CASE WHEN ever THEN (spending->>'day')::bigint ELSE day_cap END AS day_cap,
+            CASE WHEN ever THEN (spending->>'month')::bigint ELSE month_cap END AS month_cap,
+            CASE WHEN ever THEN (spending->>'margin_percent')::bigint ELSE margin END AS margin
+            FROM saved LEFT JOIN cards ON service IS NULL AND kind = 'caps'),
         modes AS (SELECT (SELECT settings->'intake'->'accept_mode' FROM public.settings ORDER BY rev DESC LIMIT 1) AS mode)
         SELECT 'spending allowance', service, amount FROM cards WHERE service IS NOT NULL
         UNION ALL SELECT 'spending limit', 'day', coalesce(day_cap, 120000000) FROM caps
@@ -578,7 +584,7 @@ fi
 rm "$folder/.going-back" "$folder/.outdated"
 trap - EXIT
 echo "restored: lina-server $installed with the store of $backup"
-echo "Settings are those of that backup: what you changed since is not in this store. Look again at routines, goals, World, each agent's self refiner, capture sources, rules for outside messages, notices, nodes with --os-only and the passkey check: one you switched off, stopped or restricted is as it was"
+echo "Settings are those of that backup: what you changed since is not in this store. Look again at routines, goals, World, each agent's self refiner, habits you ended, capture sources, rules for outside messages, notices, nodes with --os-only and the passkey check: one you switched off, stopped or restricted is as it was"
 EOF
     } >"$restore"
     echo "backup: taken before the upgrade from $installed, in $backup"

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use lina_core::goals::{self, NewTodo, OpenedBy};
 use lina_core::outgoing;
-use lina_core::settings;
+use lina_core::settings::{self, SettingsEdit, SettingsWrite, settings_revision, settings_write};
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -877,7 +877,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .partition(|(table, _)| stays.contains_key(table));
     ok! {
         made.get("world.engine_state") == Some(&1)
-            && made.get("world.bond_kinds") == Some(&17)
+            && made.get("world.bond_kinds") == Some(&19)
             && made.get("public.machine_roster") == Some(&1)
             && made.get("public.installation") == Some(&1)
             && made.iter().all(|(table, &rows)| {
@@ -2014,7 +2014,7 @@ async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_ta
     eq! { agents_after, agents_before };
 
     let kinds_count: i64 = q1! { c, "SELECT count(*) FROM world.bond_kinds" };
-    eq! { kinds_count, 17 };
+    eq! { kinds_count, 19 };
 
     let rls_tables: Vec<(String, bool)> = rows! { c, "SELECT n.nspname || '.' || c.relname, c.relrowsecurity
         FROM pg_class AS c
@@ -2061,6 +2061,22 @@ async fn the_live_mood_migrations_keep_existing_display_rules_and_bonds() {
 }
 
 #[tokio::test]
+async fn the_note_facts_migration_keeps_existing_inner_notes_and_gives_them_neither_fact() {
+    let (store, c) = store_below(&number_of("_memory_inner_note_facts.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO memory.inner_notes (agent_id, source_kind, source_timer_key, felt, plain_unsaid, held)
+        VALUES ('alpha', 'timer', 'earlier', 'a little left out', 'I wanted to come along', 'the trip');" };
+    let before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(n)) FROM memory.inner_notes AS n" };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(n) - 'heavy_news' - 'reluctance') FROM memory.inner_notes AS n" };
+    eq! { after, before };
+    let facts: Vec<bool> = rows! { c, "SELECT heavy_news OR reluctance FROM memory.inner_notes" };
+    eq! { facts, [false] };
+}
+
+#[tokio::test]
 async fn the_unanswered_first_message_migration_keeps_readings_and_events_and_lets_nobody_mind_it()
 {
     let (store, c) = store_below(&number_of("_world_unanswered_first_message.sql")).await;
@@ -2073,7 +2089,8 @@ async fn the_unanswered_first_message_migration_keeps_readings_and_events_and_le
         VALUES ('alpha', 'no_answer', 'none', 'record_fact', 'question', '2026-12-01', '2026-12-01T10:00:00Z');" };
     let rows = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(a) - 'minds_unanswered_first' - 'moods_start_stronger' - 'self_refiner' - 'feeling_rule' - 'feeling_rule_reveal') FROM world.agents AS a),
         (SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b), (SELECT jsonb_agg(to_jsonb(e) - 'strength_raised') FROM world.bond_events AS e),
-        (SELECT jsonb_agg(to_jsonb(k) - 'recovery_pace_days' ORDER BY kind) FROM world.bond_kinds AS k WHERE kind <> 'first_message_unanswered'))";
+        (SELECT jsonb_agg(to_jsonb(k) - 'recovery_pace_days' ORDER BY kind) FROM world.bond_kinds AS k
+         WHERE kind NOT IN ('first_message_unanswered', 'misreading_cleared', 'absence_after_first_message')))";
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
@@ -2117,6 +2134,67 @@ async fn the_kept_bonds_migration_keeps_every_row_and_lets_an_old_event_outlive_
         .map(|r| (r.get(0), r.get(1)))
         .unwrap();
     eq! { held, ("hurt".to_owned(), "by accident".to_owned()) };
+}
+
+#[tokio::test]
+async fn the_kept_notes_migration_keeps_every_row_and_lets_an_old_note_outlive_its_message() {
+    let (store, c) = store_below(&number_of("_memory_inner_notes_outlive_their_source.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+        VALUES ('m85', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'You ruined the whole plan.', 'x85', now());
+    INSERT INTO memory.inner_notes (agent_id, person_id, holder, source_kind, source_message_id, source_revision, felt, plain_unsaid, held, state, withdrawn_at)
+        SELECT 'alpha', 'owner', 'owner', 'message', m.message_id, 'r', k.felt, k.unsaid, k.held, k.state, k.at
+        FROM talk.messages AS m, (VALUES
+            ('', '', '', 'withdrawn', now()),
+            ('ruined the whole plan', 'I tried my best', 'you ruined the whole plan by accident', 'held', NULL)
+        ) AS k (felt, unsaid, held, state, at);
+    INSERT INTO memory.inner_notes (agent_id, person_id, holder, source_kind, source_timer_key, felt, plain_unsaid, held, state, let_go,
+        released_at, admitted_at, admitted_turn_id, admission_claim_token, admission_claim_turn_id, admission_claimed_at)
+        SELECT 'alpha', 'owner', 'owner', 'timer', k.key, 'ruined the whole plan', 'I tried my best', 'you ruined the whole plan by accident',
+            k.state, k.state = 'released', k.released, k.admitted, k.reply, k.claim, k.claim, k.claimed
+        FROM (VALUES
+            ('let-go', 'released', now(), NULL::timestamptz, NULL::uuid, NULL::uuid, NULL::timestamptz),
+            ('said', 'admitted', NULL, now(), gen_random_uuid(), NULL, NULL),
+            ('claimed', 'held', NULL, NULL, NULL, gen_random_uuid(), now())
+        ) AS k (key, state, released, admitted, reply, claim, claimed);" };
+    // Admitted, held, held and claimed, released, withdrawn.
+    let notes = "SELECT jsonb_agg(to_jsonb(n) - 'heavy_news' - 'reluctance' ORDER BY state, source_kind) FROM memory.inner_notes AS n";
+    let before: Value = q1! { c, notes };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, notes };
+    eq! { after, before };
+    batch! { c, "DELETE FROM talk.messages WHERE uid = 'm85'" };
+    let mut expected = before;
+    for note in &mut expected.as_array_mut().unwrap()[..4] {
+        note["felt"] = "".into();
+        note["held"] = "by accident".into();
+        note["revision"] = 2.into();
+    }
+    let gone: Value = q1! { c, notes };
+    eq! { gone, expected };
+}
+
+#[tokio::test]
+async fn the_misreading_migration_adds_two_kinds_and_moves_no_recorded_state() {
+    let (store, c) = store_below(&number_of("_world_misreading_and_counted_silence.sql")).await;
+    batch! { c, "SELECT world.set_enabled(true, '2000-01-01T00:00:00Z');
+    INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO world.bonds (agent_id, person_id, affection_step, mood_name, mood_strength, mood_about)
+        VALUES ('alpha', 'owner', 'warm', 'hurt', 'mild', 'sharp remark');
+    INSERT INTO world.bond_events (agent_id, kind, direction, source_origin, episode_key, observed_on, occurred_at)
+        VALUES ('alpha', 'long_absence', 'down', 'record_fact', 'absence:1', '2026-12-01', '2026-12-01T10:00:00Z');" };
+    let rows = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b),
+        (SELECT jsonb_agg(to_jsonb(e)) FROM world.bond_events AS e),
+        (SELECT jsonb_agg(to_jsonb(k) ORDER BY kind) FROM world.bond_kinds AS k
+         WHERE kind NOT IN ('misreading_cleared', 'absence_after_first_message')))";
+    let before: Value = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, rows };
+    eq! { after, before };
 }
 
 #[tokio::test]
@@ -2579,6 +2657,22 @@ async fn the_handoff_work_obligations_migration_preserves_rows_and_tracks_uncert
     assert_ne!(rev_after, rev_before);
 }
 
+/// lina#2146: a device already shows each stored push under its tag, so the tag stays the id that replaces or closes it.
+#[tokio::test]
+async fn the_push_wake_ids_migration_keeps_every_shown_push_under_its_tag_and_gives_new_ones_a_random_id()
+ {
+    let rows = "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth)
+            VALUES (repeat('a', 32), 'https://push.example/phone', decode(repeat('04', 65), 'hex'), decode(repeat('07', 16), 'hex'));
+        INSERT INTO public.pushes (subscription_id, tag, message) VALUES (repeat('a', 32), 'todo:1', '{\"title\": \"Venue\"}');";
+    let (_store, c) = migrated_from_below(&number_of("_push_wake_ids.sql"), rows, false).await;
+    batch! { c, "INSERT INTO public.pushes (subscription_id, tag) VALUES (repeat('a', 32), 'todo:2')" };
+    let kept: String =
+        q1! { c, "SELECT wake_id || ' ' || message FROM public.pushes WHERE tag = 'todo:1'" };
+    eq! { kept, "todo:1 {\"title\": \"Venue\"}" };
+    let new: String = q1! { c, "SELECT wake_id FROM public.pushes WHERE tag = 'todo:2'" };
+    ok! { Uuid::parse_str(&new).is_ok(), "{new}" };
+}
+
 #[tokio::test]
 async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rules() {
     let (store, c) = store_below(&number_of("_routine_promises.sql")).await;
@@ -2692,7 +2786,8 @@ async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only
         INSERT INTO goals.artifacts (run_id, name, sha256, bytes)
             VALUES ('{collected}', 'notes.md', decode(repeat('01', 32), 'hex'), 5);
     ") };
-    let saved = "SELECT to_jsonb(t) FROM goals.tasks t ORDER BY n";
+    // `prepares` comes with a later migration.
+    let saved = "SELECT to_jsonb(t) - 'prepares' FROM goals.tasks t ORDER BY n";
     let before: Vec<Value> = rows! { c, saved };
 
     store.migrate("lina");
@@ -2750,8 +2845,8 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
     store.migrate("lina");
 
     let msg_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
-    let notes_after: Value =
-        q1! { c, "SELECT jsonb_agg(to_jsonb(n)) FROM memory.inner_notes AS n" };
+    // A later migration adds these two columns; `the_note_facts_migration_keeps_existing_inner_notes_and_gives_them_neither_fact` checks them.
+    let notes_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(n) - 'heavy_news' - 'reluctance') FROM memory.inner_notes AS n" };
     eq! { msg_after, msg_before };
     eq! { notes_after, notes_before };
     let flags: Vec<(String, bool, bool)> = rows! { c,
@@ -2988,6 +3083,82 @@ async fn the_world_switch_migration_keeps_world_rows_closes_open_work_and_refuse
     VALUES (gen_random_uuid(), 'alpha', 'notice', 'answer', 'now', 'Work')" };
 }
 
+/// A migrated store and its settings revisions. `cards` are caps cards of one goal, oldest answer first:
+/// `(n, day_cap, month_cap, margin, approved)`.
+async fn migrated_with_caps_cards(
+    cards: &str,
+) -> (support::Unmigrated, Vec<(i32, i32, Value, Value)>) {
+    let (store, c) = store_below(&number_of("_spending_limits.sql")).await;
+    batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO public.settings (rev, by, base, settings) VALUES
+        (1, '{{\"kind\": \"app\", \"principal\": \"owner\", \"device\": \"phone\"}}', 0, '{{\"todos\": {{\"ceiling\": 3}}}}');
+    WITH cards AS (
+        SELECT gen_random_uuid() AS todo_id, card.* FROM (VALUES {cards}) AS card(n, day_cap, month_cap, margin, approved)
+    ), todos AS (
+        INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, opened_by, state, answer, ended_by, state_at)
+        SELECT todo_id, 'alpha', '00000000-0000-0000-0000-0000000000a1', 'Limits ' || n, '', 'agent', 'done',
+            CASE WHEN approved THEN 'approve' ELSE 'reject' END, 'person', now() FROM cards
+        RETURNING todo_id
+    )
+    INSERT INTO goals.spend_cards (todo_id, goal_id, kind, day_cap, month_cap, margin, approved, answered_at)
+    SELECT todo_id, '00000000-0000-0000-0000-0000000000a1', 'caps', day_cap, month_cap, margin, approved,
+        now() + n * interval '1 minute' FROM cards JOIN todos USING (todo_id)") };
+    store.migrate("lina");
+    let revisions = rows! { c, "SELECT rev, base, settings, changes FROM public.settings ORDER BY rev"
+    => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+    (store, revisions)
+}
+
+#[tokio::test]
+async fn the_spending_limits_migration_keeps_the_newest_approved_caps_and_every_other_setting() {
+    let first = (1, 0, json!({"todos": {"ceiling": 3}}), json!([]));
+    eq! {
+        migrated_with_caps_cards("(1, 10, 20, 5, true), (2, 3000000, 40000000, 0, true), (3, 900, 900, 900, false)").await.1,
+        [
+            first.clone(),
+            (
+                2,
+                1,
+                json!({"todos": {"ceiling": 3}, "spending": {"day": 3_000_000, "month": 40_000_000, "margin_percent": 0}}),
+                json!([
+                    {"path": "spending.day", "from": null, "to": 3_000_000},
+                    {"path": "spending.month", "from": null, "to": 40_000_000},
+                    {"path": "spending.margin_percent", "from": null, "to": 0},
+                ]),
+            ),
+        ]
+    };
+    eq! { migrated_with_caps_cards("(1, 900, 900, 900, false)").await.1, [first] };
+}
+
+#[tokio::test]
+async fn an_undo_after_the_upgrade_never_drops_the_spending_limits_it_carried_over() {
+    let (db, _) = migrated_with_caps_cards("(1, 3000000, 40000000, 0, true)").await;
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
+    let edit = async |edit: SettingsEdit<'_>| {
+        let by = json!({"kind": "app", "principal": "owner", "device": "phone"});
+        sh! { &s, |tx| {
+            let etag = settings_revision(tx, None).await?.unwrap().etag();
+            settings_write(tx, &etag, edit, &by, false).await
+        } }
+    };
+    let newest = async || {
+        let newest = sh! { &s, |tx| settings_revision(tx, None).await }.unwrap();
+        (newest.rev, newest.settings)
+    };
+    let carried = json!({"todos": {"ceiling": 3}, "spending": {"day": 3_000_000, "month": 40_000_000, "margin_percent": 0}});
+    ok! { matches!(edit(SettingsEdit::Rollback).await, SettingsWrite::Invalid(_)) };
+    eq! { newest().await, (2, carried.clone()) };
+    let change = json!({"todos": {"ceiling": 4}});
+    ok! { matches!(edit(SettingsEdit::Patch(&change)).await, SettingsWrite::Written { .. }) };
+    ok! { matches!(edit(SettingsEdit::Rollback).await, SettingsWrite::Written { .. }) };
+    eq! { newest().await, (4, carried) };
+}
+
 /// The tables of `channels` with the rows that point at them, by the name each table has before the move from `memory`.
 const CHANNEL_TABLES: [(&str, &str); 5] = [
     ("memory.channel_accounts", "channels.accounts"),
@@ -3031,9 +3202,10 @@ async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
     let refs = c.query_one(points, &[]).await.unwrap();
     let refs: (i64, i64) = (refs.get(0), refs.get(1));
     // Without NOT NULL, which only PostgreSQL 18 keeps in pg_constraint: the migration adds a column that has it.
+    // Without constraint triggers: they move no row, and a later migration adds some to the messages.
     let rules = async |table: &str| -> Vec<String> {
         rows! { c, "SELECT contype::text || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-        WHERE conrelid = $1::text::regclass AND contype <> 'n' ORDER BY 1", table }
+        WHERE conrelid = $1::text::regclass AND contype NOT IN ('n', 't') ORDER BY 1", table }
     };
     let mut ruled = Vec::new();
     for (old, _) in CHANNEL_TABLES {

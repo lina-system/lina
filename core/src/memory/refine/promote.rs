@@ -199,8 +199,8 @@ impl Refiner for Promote {
         let Some(confirms) = confirms else {
             return Ok(());
         };
-        // A forget locks a channel message and then the pages it confirmed. The role that runs a promotion may not lock
-        // channel messages, so it takes the lock a forget takes first.
+        // A forget and a left-out room lock a channel message and then the pages it confirmed, so this takes the lock they
+        // take first.
         tx.execute(crate::memory::forget::LOCK, &[]).await?;
         // A forget locks the message and then the page of each line it confirmed. Take them in the same order.
         let messages: Vec<i64> = confirms

@@ -1,8 +1,9 @@
 //! Conversation records for memory. The projections join refinement state in the caller's
 //! statement so the records and the cursor come from the same snapshot.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use chrono::{DateTime, Utc};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
@@ -106,6 +107,25 @@ pub(crate) async fn live_revisions(
         )
         .await?;
     Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+}
+
+/// Which of `message_ids` are still there, held so that none is forgotten before this transaction ends.
+pub(crate) async fn lock_live(
+    tx: &Transaction<'_>,
+    message_ids: &[i64],
+) -> Result<HashSet<i64>, StoreError> {
+    if message_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let rows = tx
+        .query(
+            "SELECT message_id FROM talk.messages
+             WHERE message_id = ANY($1) AND forgotten_at IS NULL
+             ORDER BY message_id FOR SHARE",
+            &[&message_ids],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 /// Completed app-conversation message candidate for background inner appraisal (`lina#568`).
@@ -247,6 +267,144 @@ pub(crate) async fn live_message_for_appraisal(
         )
         .await?;
     Ok(row.map(row_to_appraisal_candidate))
+}
+
+/// The agent's own stored messages of `turn_id`, oldest first.
+pub(crate) async fn replies_of(
+    tx: &Transaction<'_>,
+    turn_id: Uuid,
+) -> Result<Vec<LabelledMessage>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT message_id, message_id::text || ':' || xmin::text, turn_id, content
+             FROM talk.messages
+             WHERE turn_id = $1 AND role = 'assistant' AND forgotten_at IS NULL
+               AND agent_id = public.lina_current_agent() AND holder = public.lina_current_person()
+               AND btrim(coalesce(content, '')) <> ''
+             ORDER BY message_id",
+            &[&turn_id],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| LabelledMessage {
+            message_id: row.get(0),
+            revision: row.get(1),
+            turn_id: row.get(2),
+            speaker: "agent".to_owned(),
+            content: row.get(3),
+        })
+        .collect())
+}
+
+/// The person's latest message to the calling agent in conversation, before `before` when it is given.
+pub(crate) async fn last_owner_message(
+    tx: &Transaction<'_>,
+    before: Option<i64>,
+) -> Result<Option<(i64, DateTime<Utc>)>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT m.message_id, coalesce(m.ts, m.observed_at)
+             FROM talk.messages AS m
+             JOIN talk.turns AS t ON t.turn_id = m.turn_id
+             JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+             WHERE c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'
+               AND m.agent_id = public.lina_current_agent() AND m.holder = public.lina_current_person()
+               AND NOT talk.routine_turn(t.turn_id)
+               AND m.message_id < coalesce($1, 9223372036854775807)
+             ORDER BY m.message_id DESC LIMIT 1",
+            &[&before],
+        )
+        .await?;
+    Ok(row.map(|row| (row.get(0), row.get::<_, std::time::SystemTime>(1).into())))
+}
+
+/// The last message the calling agent holds from before `since`, or 0.
+pub(crate) async fn last_message_before(
+    tx: &Transaction<'_>,
+    since: DateTime<Utc>,
+) -> Result<i64, StoreError> {
+    let since: std::time::SystemTime = since.into();
+    let row = tx
+        .query_opt(
+            "SELECT message_id FROM talk.messages
+             WHERE agent_id = public.lina_current_agent() AND holder = public.lina_current_person()
+               AND coalesce(ts, observed_at) < $1
+             ORDER BY message_id DESC LIMIT 1",
+            &[&since],
+        )
+        .await?;
+    Ok(row.map_or(0, |row| row.get(0)))
+}
+
+/// When the agent first wrote of its own accord after the person's message `last_from_person`, outside work. The turn
+/// says so itself, by the `chance` mark on its opening message; a report or a routine carries none. A turn that began
+/// before the person wrote is no first message after it.
+pub(crate) async fn first_message_after(
+    tx: &Transaction<'_>,
+    last_from_person: i64,
+) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT coalesce(m.ts, m.observed_at)
+             FROM talk.messages AS m
+             JOIN talk.turns AS t ON t.turn_id = m.turn_id
+             JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+             WHERE c.kind = 'app' AND t.state = 'complete' AND NOT talk.routine_turn(t.turn_id)
+               AND m.role = 'assistant' AND btrim(coalesce(m.content, '')) <> '' AND m.forgotten_at IS NULL
+               AND m.agent_id = public.lina_current_agent() AND m.holder = public.lina_current_person()
+               AND m.message_id > $1
+               AND EXISTS (
+                   SELECT FROM talk.messages AS o
+                   WHERE o.turn_id = m.turn_id AND o.role = 'user' AND o.speaker = 'gateway' AND o.message_id > $1
+                     AND o.native ? 'chance')
+             ORDER BY m.message_id LIMIT 1",
+            &[&last_from_person],
+        )
+        .await?;
+    Ok(row.map(|row| row.get::<_, std::time::SystemTime>(0).into()))
+}
+
+/// The agent's question that ends its conversation with the person and has no answer yet. The question comes from a
+/// finished turn that may be appraised. A chance to speak that the agent let pass does not end it. Any later message of
+/// the person answers it, whatever its own turn is.
+pub(crate) async fn open_question(
+    tx: &Transaction<'_>,
+) -> Result<Option<(i64, String, DateTime<Utc>)>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT message_id, revision, at, role, content FROM (
+                 SELECT m.message_id, m.message_id::text || ':' || m.xmin::text AS revision,
+                        coalesce(m.ts, m.observed_at) AS at, m.role, btrim(coalesce(m.content, '')) AS content
+                 FROM talk.messages AS m
+                 JOIN talk.turns AS t ON t.turn_id = m.turn_id
+                 JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+                 WHERE c.kind = 'app' AND t.state = 'complete' AND m.forgotten_at IS NULL
+                   AND m.role IN ('user', 'assistant') AND NOT talk.routine_turn(t.turn_id)
+                   AND NOT (m.speaker = 'gateway' AND coalesce(m.native, '{}'::jsonb) ? 'chance')
+                   AND m.agent_id = public.lina_current_agent() AND m.holder = public.lina_current_person()
+                   AND NOT EXISTS (
+                       SELECT FROM talk.messages AS s
+                       WHERE s.turn_id = m.turn_id AND s.speaker = 'owner'
+                         AND coalesce(s.native, '{}'::jsonb) ?| array['ref', 'answers', 'kind', 'digest', 'card',
+                             'routine', 'judgement', 'judgment', 'clean_turn', 'urgent', 'money', 'irreversible'])
+                 ORDER BY m.message_id DESC LIMIT 1) AS last
+             WHERE role = 'assistant' AND (content LIKE '%?' OR content LIKE '%？')",
+            &[],
+        )
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let question: i64 = row.get(0);
+    if last_owner_message(tx, None)
+        .await?
+        .is_some_and(|(message, _)| message > question)
+    {
+        return Ok(None);
+    }
+    let asked_at = row.get::<_, std::time::SystemTime>(2).into();
+    Ok(Some((question, row.get(1), asked_at)))
 }
 
 fn row_to_appraisal_candidate(row: Row) -> AppraisalCandidate {

@@ -1337,6 +1337,138 @@ async fn forget_history_treats_brackets_as_literal_filename_bytes() {
 }
 
 #[tokio::test]
+async fn forget_history_replaces_each_message_that_can_name_the_path_and_keeps_the_others() {
+    let root = tmp_dir("forget_messages");
+    let forge = repository(&root);
+    let work = root.join("work");
+    git_cfg(&root, &[], &["clone", "--quiet", "brain.git", "work"]);
+    let commit = |files: &[(&str, Option<&str>)], message: &[u8]| {
+        for (path, text) in files {
+            match text {
+                Some(text) => {
+                    let path = work.join(path);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, text).unwrap();
+                }
+                None => std::fs::remove_file(work.join(path)).unwrap(),
+            }
+        }
+        std::fs::write(root.join("message"), message).unwrap();
+        git_cfg(&work, &[], &["add", "--all"]);
+        let latin = "i18n.commitEncoding=ISO-8859-1";
+        let args = ["-c", latin, "commit", "--quiet", "--cleanup=verbatim", "-F"];
+        git_cfg(&work, &[], &[&args[..], &["../message"]].concat());
+        git_cfg(&work, &[], &["rev-parse", "HEAD"])
+    };
+    // Neither UTF-8 nor tidy, as a message made by hand can be.
+    let odd = b"Caf\xe9  opens\n\n\n";
+    let first = commit(&[("keep.md", Some("one"))], odd);
+    let mixed = [("keep.md", Some("two")), ("yak.md", Some("a yak"))];
+    let saved = commit(&mixed, b"Save yak.md\n");
+    git_cfg(&work, &[], &["tag", "-a", "named", "-m", "has yak.md"]);
+    let outer = ["tag", "-a", "outer", "-m", "yak.md again", "named"];
+    git_cfg(&work, &[], &outer);
+    commit(&[("yak.md", None)], b"Drop yak.md\n");
+    git_cfg(&work, &[], &["checkout", "--quiet", "-b", "side", &first]);
+    // A folder of the same name is not the page.
+    let folder = [
+        ("side.md", Some("side")),
+        ("yak.md/inner.md", Some("inner")),
+    ];
+    commit(&folder, b"Save side.md\n");
+    git_cfg(&work, &[], &["checkout", "--quiet", "main"]);
+    let merge = ["merge", "--quiet", "-m", "Merge side", "side"];
+    git_cfg(&work, &[], &merge);
+    commit(&[("keep.md", Some("three"))], odd);
+    git_cfg(&work, &[], &["tag", "-a", "plain", "-m", "a good day"]);
+    let latin = [
+        "tag",
+        "-a",
+        "latin",
+        "--cleanup=verbatim",
+        "-F",
+        "../message",
+    ];
+    git_cfg(&work, &[], &latin);
+    // Only the second one ends in what git takes for a signature.
+    let certificate = b"The door\n-----BEGIN CERTIFICATE-----\nabc\n".as_slice();
+    let signed = b"The gate\n-----BEGIN SSH SIGNATURE-----\nabc\n".as_slice();
+    for (name, message) in [("certificate", certificate), ("signed", signed)] {
+        std::fs::write(root.join("message"), message).unwrap();
+        let tag = ["tag", "-a", name, "--cleanup=verbatim", "-F", "../message"];
+        git_cfg(&work, &[], &tag);
+    }
+    for all in ["--all", "--tags"] {
+        git_cfg(&work, &[], &["push", "--quiet", "origin", all]);
+    }
+
+    let bare = root.join("brain.git");
+    let raw = |rev: &str| {
+        let out = std::process::Command::new("git")
+            .current_dir(&bare)
+            .args(["cat-file", "-p", rev])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{rev}");
+        let body = out.stdout.windows(2).position(|pair| pair == b"\n\n");
+        out.stdout[body.unwrap() + 2..].to_vec()
+    };
+    let dates = || git_cfg(&bare, &[], &["log", "--all", "--format=%an %ae %ad %cd"]);
+    let was = dates();
+    // A tag that ends with its header, and a replacement that hides the page.
+    let header = "type commit\ntag bare\ntagger Owner <owner@example.invalid> 1 +0000\n";
+    std::fs::write(root.join("message"), format!("object {saved}\n{header}")).unwrap();
+    let store = [
+        "hash-object",
+        "-t",
+        "tag",
+        "-w",
+        "--literally",
+        "../message",
+    ];
+    let tag = git_cfg(&bare, &[], &store);
+    git_cfg(&bare, &[], &["update-ref", "refs/tags/bare", &tag]);
+    git_cfg(&bare, &[], &["replace", &saved, &first]);
+    let purge = [lina_core::forge::Purge::Path("yak.md")];
+    let head = forge.purge_path(BRAIN, &purge).await.unwrap();
+    let removed = b"Message removed with a forgotten file\n";
+    for (rev, message) in [
+        ("main", &odd[..]),
+        ("main~1", b"Merge side\n"),
+        ("main~2", removed),
+        ("main~3", removed),
+        ("main~4", odd),
+        ("side", b"Save side.md\n"),
+        ("named", removed),
+        ("outer", removed),
+        ("plain", b"a good day\n"),
+        ("latin", odd),
+        ("certificate", certificate),
+        ("signed", b"The gate\n"),
+    ] {
+        eq!(raw(rev), message, "{rev}");
+    }
+    eq!(git_cfg(&bare, &[], &["rev-parse", "main~4"]), first);
+    eq!(git_cfg(&bare, &[], &["show", "main~3:keep.md"]), "two");
+    eq!(
+        git_cfg(&bare, &[], &["show", "side:yak.md/inner.md"]),
+        "inner"
+    );
+    let named = git_cfg(&bare, &[], &["rev-parse", "named"]);
+    let outer = git_cfg(&bare, &[], &["cat-file", "tag", "outer"]);
+    ok!(outer.starts_with(&format!("object {named}\n")), "{outer}");
+    let at = |rev: &str| git_cfg(&bare, &[], &["rev-parse", rev]);
+    eq!(at("outer^{commit}"), at("main~3"));
+    let ended = git_cfg(&bare, &[], &["cat-file", "tag", "bare"]);
+    eq!(
+        ended,
+        format!("object {}\n{}", at("main~3"), header.trim_end())
+    );
+    eq!(dates(), was);
+    eq!(forge.purge_path(BRAIN, &purge).await.unwrap(), head);
+}
+
+#[tokio::test]
 async fn forget_history_retries_from_a_concurrent_writers_tip_without_partial_updates() {
     use std::os::unix::fs::PermissionsExt;
     use std::{env, fs, process::Command};
@@ -3401,6 +3533,152 @@ async fn pending_summary(name: &str, depth: i32) {
         ),
         1
     );
+}
+
+/// Storing a changed outside message holds its row and takes the events lock when it commits, for the replies linked to a
+/// to-do (lina#1595). So whoever deletes outside messages waits for their rows without the events or the graph lock.
+async fn leaves_its_locks_free_while_it_waits(gate: &Client) {
+    for lock in ["public.events", "memory.graph"] {
+        let free: bool = q1!(
+            gate,
+            "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+            lock
+        );
+        assert!(free, "{lock} is held by one that waits for a message");
+    }
+}
+
+#[tokio::test]
+async fn a_forget_of_a_channel_message_waits_for_the_one_that_stores_it_before_the_events_lock() {
+    let db = db_init("forget_chan_lock_order", &["a"]);
+    let c = owner(&db).await;
+    let gate = owner(&db).await;
+    let s = store(&db, 1).await;
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:chan-order",
+        Some("person:owner"),
+        "Forget chan:3",
+    )
+    .await;
+    batch!(
+        gate,
+        "BEGIN; UPDATE channels.messages SET text = text || ' at the pier' WHERE message_id = 3"
+    );
+    let (agent, targets) = (AgentId::new("a"), [TargetRef::Channel(3)]);
+    let forget = forget::run(&s, None, &agent, turn, &targets, Scope::Item);
+    let (forgotten, ()) = tokio::join!(forget, async {
+        waiting(&c, 1).await;
+        leaves_its_locks_free_while_it_waits(&gate).await;
+        batch!(gate, "COMMIT");
+    });
+    forgotten.unwrap();
+    eq!(cnt!(c, "channels.messages WHERE message_id = 3"), 0);
+}
+
+#[tokio::test]
+async fn leaving_a_room_out_waits_for_its_messages_before_the_events_and_graph_locks() {
+    let db = db_init("leave_out_lock_order", &["a"]);
+    let c = owner(&db).await;
+    let gate = owner(&db).await;
+    let mut leaver = owner(&db).await;
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let at = c
+        .query_one(
+            "SELECT own.channel, own.key, r.key, r.room_id FROM channels.messages AS m
+             JOIN channels.rooms AS r USING (room_id) JOIN channels.accounts AS own USING (account_id)
+             WHERE m.message_id = 3",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (channel, account, room): (&str, &str, &str) = (at.get(0), at.get(1), at.get(2));
+    batch!(
+        gate,
+        "BEGIN; UPDATE channels.messages SET text = text || ' at the pier' WHERE message_id = 3"
+    );
+    let leave = intake::leave_out(&mut leaver, channel, account, room);
+    let (left, ()) = tokio::join!(leave, async {
+        waiting(&c, 1).await;
+        leaves_its_locks_free_while_it_waits(&gate).await;
+        batch!(gate, "COMMIT");
+    });
+    left.unwrap();
+    let id: i64 = at.get(3);
+    eq!(cnt!(c, "channels.messages WHERE room_id = $1", id), 0);
+}
+
+/// A message that goes can take a line along, which asks for the forget lock. A forget holds that lock first.
+#[tokio::test]
+async fn leaving_a_room_out_waits_for_a_forget_before_the_intake_lock() {
+    let db = db_init("leave_out_forget_lock", &["a"]);
+    let c = owner(&db).await;
+    let gate = owner(&db).await;
+    let mut leaver = owner(&db).await;
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let at = c
+        .query_one(
+            "SELECT own.channel, own.key, r.key FROM channels.messages AS m
+             JOIN channels.rooms AS r USING (room_id) JOIN channels.accounts AS own USING (account_id)
+             WHERE m.message_id = 3",
+            &[],
+        )
+        .await
+        .unwrap();
+    batch!(
+        gate,
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))"
+    );
+    let leave = intake::leave_out(&mut leaver, at.get(0), at.get(1), at.get(2));
+    let (left, ()) = tokio::join!(leave, async {
+        waiting(&c, 1).await;
+        let free: bool = q1!(gate, "SELECT pg_try_advisory_xact_lock(4210019)");
+        assert!(
+            free,
+            "the intake lock is held by one that waits for a forget"
+        );
+        batch!(gate, "COMMIT");
+    });
+    left.unwrap();
+    eq!(cnt!(c, "channels.messages WHERE message_id = 3"), 0);
+}
+
+/// A batch stores its messages in the order they came and a forget locks them by id, so the two never overlap.
+#[tokio::test]
+async fn a_forget_of_a_channel_message_waits_for_a_batch_before_the_first_message() {
+    let db = db_init("forget_chan_batch", &["a"]);
+    let c = owner(&db).await;
+    let gate = owner(&db).await;
+    let s = store(&db, 1).await;
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:chan-batch",
+        Some("person:owner"),
+        "Forget chan:3",
+    )
+    .await;
+    batch!(gate, "BEGIN; SELECT pg_advisory_xact_lock(4210019)");
+    let (agent, targets) = (AgentId::new("a"), [TargetRef::Channel(3)]);
+    let forget = forget::run(&s, None, &agent, turn, &targets, Scope::Item);
+    let (forgotten, ()) = tokio::join!(forget, async {
+        waiting(&c, 1).await;
+        batch!(
+            gate,
+            "SELECT FROM channels.messages WHERE message_id = 3 FOR UPDATE NOWAIT; COMMIT"
+        );
+    });
+    forgotten.unwrap();
+    eq!(cnt!(c, "channels.messages WHERE message_id = 3"), 0);
 }
 
 /// The nightly promotion confirms a line by a channel message that is forgotten meanwhile.

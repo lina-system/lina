@@ -14,6 +14,7 @@ import { sideToUpdate } from "../../client/src/model/core-version";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, Outgoing, type OpenRequest, type PushHost } from "./push";
+import { shareSession } from "./pwa";
 import { ReportView, useInspectorWidth } from "./report/viewer";
 import { activeTab, back, baseOf, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
@@ -407,7 +408,13 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     });
     return () => onStackMotion(null);
   }, [wide]);
-  const initial = firstChat({ agents: store.get("agents")?.agents ?? [] }, store.get("settings")?.lina_agent);
+  // The start page opens a chat once the settings have said which. That chat stays open, whatever they say later: a field
+  // taken away while the person types loses the focus and the words. An address that names only a card opens that card's
+  // chat, so none is drawn before it is found. Settings that a refused token could not read say nothing.
+  const opened = useRef<string | null>(null), agents = store.get("agents")?.agents ?? [];
+  if (nav.route.name !== "threads" && (nav.route.name !== "talks" || nav.route.card)) opened.current = null;
+  else if (!agents.some((each) => each.id === opened.current)) opened.current = store.denied || store.status("settings") === "pending" ? null : firstChat({ agents }, store.get("settings")?.lina_agent);
+  const initial = opened.current;
   const route: Route = !WORK_ONLY && roomy && (nav.route.name === "threads" || nav.route.name === "talks") && initial ? { name: "talk", id: initial } : nav.route;
   const shown = route.name === "talk" ? route.id : nav.route.name === "todos" && nav.route.panel?.kind === "chat" ? nav.route.panel.agent : null;
   const shownAt = (shown ? store.get("agents")?.agents.find((e) => e.id === shown)?.last_message_at : undefined) ?? null;
@@ -447,6 +454,13 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);
   }, [kept]);
+  // The worker's copy is the sign-in stored now, which may be another window's. A refused one is taken back, and shared
+  // again once the core takes it, the same token entered again included.
+  useEffect(() => {
+    if (!(store.source instanceof HttpSource)) return;
+    const stored = readToken();
+    void shareSession(store.denied && stored === kept ? null : stored);
+  }, [store, kept, store.denied]);
   useLayoutEffect(() => {
     if (!entry) return startLive(store);
     clearPreviews(store.source);
@@ -459,7 +473,8 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     return () => window.removeEventListener("beforeunload", warn);
   }, [store]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
-  useEffect(() => { if (entry && readToken() === null) push.signedOut(); else if (!entry && push.state === "unknown") void push.start(); }, [entry, kept, push]);
+  // The entered token may belong to another pairing, and the core answers a push only to the one its device is saved under.
+  useEffect(() => { if (entry && readToken() === null) push.signedOut(); else if (!entry && push.state !== "loading") void push.start(); }, [entry, kept, push]);
   const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]);
   useEffect(() => { if (entry) outgoing.clear(); else void outgoing.update(); }, [outgoing, entry, store.version, store.outgoingChanges]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;

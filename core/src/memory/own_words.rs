@@ -30,7 +30,16 @@ pub(crate) fn check_sentences(owner_text: &str, candidate: &str) -> Result<(), &
     Err(REFUSE_SENTENCES)
 }
 
-fn strip_quoted_lines(text: &str) -> String {
+/// The whole sentences the person wrote in `text`, without the lines they quoted.
+pub(crate) fn sentences(text: &str) -> Vec<String> {
+    let own = strip_quoted_lines(text);
+    sentence_spans(&own)
+        .into_iter()
+        .map(|(start, end)| own[start..end].to_owned())
+        .collect()
+}
+
+pub(crate) fn strip_quoted_lines(text: &str) -> String {
     text.split('\n')
         .filter(|line| !line.trim_start().starts_with('>'))
         .collect::<Vec<_>>()

@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, oneshot};
 use uuid::Uuid;
 
 use super::withdrawals;
+use crate::forge::sign_in;
 use crate::goals::cards::{self, Backup};
 use crate::permissions::withdrawn::signed_out;
 use crate::settings::{self, BackupPlan};
@@ -474,10 +475,13 @@ impl Launch {
         let mut command = Command::new(&self.program);
         command.args(["storage", "backup"]).arg(&plan.target).args([
             "--forge",
-            forge,
+            &sign_in::bare(forge),
             "--keep",
             &plan.keep_days.to_string(),
         ]);
+        if let Some(sign_in) = sign_in::of(forge) {
+            command.env(sign_in::FORGE.variable, sign_in);
+        }
         if let Some(container) = &self.store_container {
             command.args(["--store-container", container]);
         }

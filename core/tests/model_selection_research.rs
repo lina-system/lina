@@ -405,6 +405,7 @@ fn role_matrix_separates_retrieval_from_generation_and_checks_production_tables(
     let world_models = WorldModels {
         cheap: "synth-cheap".into(),
         strong: "synth-strong".into(),
+        cheap_effort: None,
     };
     let mut strong_steps = Vec::new();
     for step in WorldStep::ALL {

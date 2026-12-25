@@ -9,6 +9,7 @@ use std::{env, fs, io};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use lina_core::backup::{BY_CORE, LOST, REPLACED, days, sync};
+use lina_core::forge::sign_in::{self, FORGE};
 use lina_core::forge::{self, ForgeError};
 use lina_core::large_files::Address;
 use lina_core::storage_results::{self, Operation, Outcome};
@@ -72,8 +73,9 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
         }
         Ok(())
     })?;
+    let forge = FORGE.address(url.ok_or(Error::Usage)?)?;
     let source = Source {
-        forge: url.ok_or(Error::Usage)?,
+        forge: &forge,
         config: owner_config()?,
         container,
         large_files,
@@ -460,8 +462,8 @@ async fn bundle(
     fs::create_dir_all(into.join(CLONES))?;
     let url = url.replace("{repo}", repo);
     let mut c = private_git();
-    c.args(["clone", "--quiet", "--mirror", "--", &url])
-        .arg(&clone);
+    sign_in::arguments(&mut c, &["clone", "--quiet", "--mirror", "--", &url]);
+    c.arg(&clone);
     if let Err(stderr) = finish(&mut c).await {
         let err = ForgeError::Git("clone".to_owned(), stderr.clone());
         if forge::repository_absent(&err) && (repo == forge::BRAIN || !required) {

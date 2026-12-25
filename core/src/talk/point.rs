@@ -74,24 +74,28 @@ async fn card_of(
     insert(tx, &agent, conv, "", &ptr, asked_in, label).await
 }
 
-/// Posts the pointing message that links a saved report into `conversation`.
+/// Posts the pointing message that links a report saved in turn `asked_in` into `conversation`.
 pub async fn report_message(
     tx: &Transaction<'_>,
     conversation: Uuid,
+    asked_in: Uuid,
     report_id: &str,
     line: &str,
 ) -> Result<String, StoreError> {
     let agent = lock_and_agent(tx, conversation).await?;
     let ptr = Pointer::to(PointerKind::Report, report_id.to_owned());
-    Ok(insert(tx, &agent, conversation, line, &ptr, None, None)
-        .await?
-        .expect("only a card meets messages_one_card"))
+    Ok(
+        insert(tx, &agent, conversation, line, &ptr, Some(asked_in), None)
+            .await?
+            .expect("only a card meets messages_one_card"),
+    )
 }
 
-/// A message that points at a view (lina#26), with the agent's line on what the view is for.
+/// A message of turn `asked_in` that points at a view (lina#26), with the agent's line on what the view is for.
 pub async fn view_card(
     tx: &Transaction<'_>,
     conversation: Uuid,
+    asked_in: Uuid,
     view: &str,
     title: &str,
     line: &str,
@@ -102,7 +106,7 @@ pub async fn view_card(
         id: view.to_owned(),
         title: Some(title.to_owned()),
     };
-    let message = insert(tx, &agent, conversation, line, &ptr, None, None)
+    let message = insert(tx, &agent, conversation, line, &ptr, Some(asked_in), None)
         .await?
         .expect("only a card of an item meets messages_one_card");
     Ok((message, ptr))

@@ -178,8 +178,15 @@ async fn goal_open_keeps_expected_on_item_and_first_digest_under_direction() {
 
     assert_eq!(item(&core, id).await["goal"]["expected"], EXPECTED);
     assert_eq!(stored(&s, id).await, (Some(EXPECTED.into()), Vec::new()));
-    // Open emits one goal event and linking the ledger request emits one more; expected adds none.
-    assert_eq!(goal_events(&s, GoalId(id)).await, 2);
+    // Opening writes one goal event and each wake one more; expected adds none. The core may wake the goal again at any
+    // time after its first turn, so both are read in one statement.
+    let sql = "SELECT (SELECT count(*) FROM public.events
+                       WHERE source = 'goals' AND kind = 'goal' AND id = goal_id::text), wakes::bigint
+               FROM goals.goals WHERE goal_id = $1";
+    let row = shared(&s, async |tx| Ok(tx.query_one(sql, &[&id]).await?)).await;
+    let (events, wakes): (i64, i64) = (row.get(0), row.get(1));
+    assert!(wakes >= 1);
+    assert_eq!(events, 1 + wakes);
 
     let first = digest(&m, 0);
     let lines: Vec<&str> = first.lines().collect();

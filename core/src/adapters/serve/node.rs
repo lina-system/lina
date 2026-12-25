@@ -865,6 +865,12 @@ async fn give(
                 None,
             )
         };
+    // A write its kit declares passes the node's gate without a question to the core, so a preparation gets none.
+    let writes = if goals::prepare::only_prepares(tx, claimed.goal).await? {
+        Some(Vec::new())
+    } else {
+        writes
+    };
     let given = Given {
         browser,
         original_input: goals::resume::hash(claimed.brief.as_bytes()),
@@ -1649,7 +1655,9 @@ async fn poll(
                 machine,
                 &poll.tools,
                 &poll.facts,
-                poll.live.is_none(),
+                poll.live
+                    .as_ref()
+                    .map(|live| serde_json::to_value(live).expect("a live report is JSON")),
                 limit.is_none(),
                 !reports.has_report(machine) || reports.changes(machine, limited),
             )

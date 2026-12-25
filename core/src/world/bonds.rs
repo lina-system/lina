@@ -401,6 +401,7 @@ pub enum EventKind {
     NoAnswer,
     FirstMessageUnanswered,
     LongAbsence,
+    AbsenceAfterFirstMessage,
     WorkDoneTogether,
     // Message readings (#568 inner deriver).
     Thanks,
@@ -412,6 +413,7 @@ pub enum EventKind {
     Acknowledgement,
     MakingUp,
     FairPoint,
+    MisreadingCleared,
     BareApology,
     TopicStop,
 }
@@ -453,8 +455,8 @@ pub struct KindSpec {
     pub sets_acknowledged: bool,
 }
 
-/// Canonical closed-list table of all 17 admissible event kinds (mirrors `world.bond_kinds`).
-pub const KINDS: [KindSpec; 17] = [
+/// Canonical closed-list table of all 19 admissible event kinds (mirrors `world.bond_kinds`).
+pub const KINDS: [KindSpec; 19] = [
     KindSpec {
         kind: EventKind::AdvicePassedOver,
         name: "advice_passed_over",
@@ -518,6 +520,19 @@ pub const KINDS: [KindSpec; 17] = [
         habituation_window_days: 7,
         is_easing: false,
         counts_for_affection: true,
+        sets_acknowledged: false,
+    },
+    KindSpec {
+        kind: EventKind::AbsenceAfterFirstMessage,
+        name: "absence_after_first_message",
+        definition: "The long-absence threshold passed in a silence that holds a message the agent sent first; recorded as an observed fact only.",
+        source_origin: SourceOrigin::RecordFact,
+        direction: Direction::None,
+        initial_mood: Some(MoodName::Lonely),
+        initial_strength: Some(MoodStrength::Mild),
+        habituation_window_days: 7,
+        is_easing: false,
+        counts_for_affection: false,
         sets_acknowledged: false,
     },
     KindSpec {
@@ -642,6 +657,19 @@ pub const KINDS: [KindSpec; 17] = [
         name: "fair_point",
         definition: "Either side explicitly granted a valid part of the other's point during a disagreement.",
         source_origin: SourceOrigin::DeriverReading,
+        direction: Direction::Ease,
+        initial_mood: None,
+        initial_strength: None,
+        habituation_window_days: 2,
+        is_easing: true,
+        counts_for_affection: false,
+        sets_acknowledged: false,
+    },
+    KindSpec {
+        kind: EventKind::MisreadingCleared,
+        name: "misreading_cleared",
+        definition: "The person said that one earlier message was read wrongly; recorded once for that message.",
+        source_origin: SourceOrigin::RecordFact,
         direction: Direction::Ease,
         initial_mood: None,
         initial_strength: None,
@@ -793,7 +821,7 @@ impl BondEventInput {
             person_id: state.person_id.clone(),
             ..Self::record_fact(
                 kind,
-                format!("silence_after:{last_from_person}"),
+                silence_key(last_from_person),
                 observed_on,
                 occurred_at,
             )
@@ -1096,9 +1124,34 @@ pub async fn has_shared_history(
                  WHERE agent_id = $1
                    AND person_id = $2
                    AND state = 'active'
-                   AND kind NOT IN ('bare_apology', 'topic_stop', 'no_answer', 'first_message_unanswered')
+                   AND kind NOT IN ('bare_apology', 'topic_stop', 'no_answer', 'first_message_unanswered', 'absence_after_first_message')
              )",
             &[&agent.as_str(), &person],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
+/// The key of a silence that holds a message the agent sent first: the person's last message before it.
+pub fn silence_key(last_from_person: i64) -> String {
+    format!("silence_after:{last_from_person}")
+}
+
+/// Whether the event `episode_key` of this kind is stored for `(agent, person)`.
+pub async fn is_recorded(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    person: &str,
+    kind: EventKind,
+    episode_key: &str,
+) -> Result<bool, StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1 FROM world.bond_events
+                 WHERE agent_id = $1 AND person_id = $2 AND kind = $3 AND episode_key = $4 AND state = 'active'
+             )",
+            &[&agent.as_str(), &person, &kind.as_str(), &episode_key],
         )
         .await?;
     Ok(row.get(0))
@@ -1195,6 +1248,67 @@ pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<Apply
         mood_acknowledged: row.get(5),
         revision: row.get(6),
     })
+}
+
+/// The kinds whose evidence is the suggestion or request itself, so the same one brought up again is no new evidence.
+pub const REQUEST_KINDS: [EventKind; 3] = [
+    EventKind::RepeatedDislike,
+    EventKind::AttendingToLiking,
+    EventKind::MakingUp,
+];
+
+/// The messages behind the latest events of [`REQUEST_KINDS`] between `agent` and `person`.
+pub async fn request_messages(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    person: &str,
+    limit: usize,
+) -> Result<Vec<i64>, StoreError> {
+    let kinds = REQUEST_KINDS.map(EventKind::as_str);
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = tx
+        .query(
+            "SELECT message_id FROM world.bond_events
+             WHERE agent_id = $1 AND person_id = $2 AND kind = ANY($3) AND state = 'active'
+                 AND message_id IS NOT NULL
+             ORDER BY occurred_at DESC, entry_id DESC LIMIT $4",
+            &[&agent.as_str(), &person, &&kinds[..], &limit],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// The first event of `kind` that still counts and rests on one of `messages` or is one of `entries`. Amends made before
+/// the cause of the cross mood held now were for something else, so they are not taken.
+pub async fn first_event_of(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    person: &str,
+    kind: EventKind,
+    messages: &[i64],
+    entries: &[Uuid],
+) -> Result<Option<Uuid>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT entry_id FROM world.bond_events
+             WHERE agent_id = $1 AND person_id = $2 AND kind = $3 AND state = 'active'
+                 AND (message_id = ANY($4) OR entry_id = ANY($5))
+                 AND ($3 <> 'making_up' OR occurred_at >= coalesce(
+                     (SELECT cause.occurred_at FROM world.bonds AS b
+                      JOIN world.bond_events AS cause ON cause.entry_id = b.mood_entry_id
+                      WHERE b.agent_id = $1 AND b.person_id = $2
+                          AND b.mood_name IN ('annoyed', 'hurt', 'lonely')), occurred_at))
+             ORDER BY occurred_at, entry_id LIMIT 1",
+            &[
+                &agent.as_str(),
+                &person,
+                &kind.as_str(),
+                &messages,
+                &entries,
+            ],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
 }
 
 /// Reads the calling agent's own stored persona text for appraisal context (never another agent).
@@ -1483,7 +1597,7 @@ mod tests {
 
     #[test]
     fn kind_definitions_cover_every_admissible_kind_and_exclude_inadmissible_sources() {
-        assert_eq!(KINDS.len(), 17);
+        assert_eq!(KINDS.len(), 19);
         let rendered = render_kind_definitions();
         for spec in &KINDS {
             assert_eq!(EventKind::parse(spec.name), Some(spec.kind));
