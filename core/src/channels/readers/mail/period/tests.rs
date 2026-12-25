@@ -28,7 +28,7 @@ async fn a_cancelled_read_resumes_from_the_last_confirmed_place() {
                         stalled.notify_one();
                         std::future::pending::<()>().await;
                     }
-                    json!({"id": id, "labelIds": ["INBOX"], "internalDate": "2000", "payload": {"headers": []}})
+                    json!({"id": id, "threadId": id, "labelIds": ["INBOX"], "internalDate": "2000", "payload": {"headers": []}})
                 }
             })
         }
