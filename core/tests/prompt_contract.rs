@@ -681,11 +681,15 @@ impl StandIn {
     }
 
     fn sent(&self) -> Vec<Value> {
-        let raw = fs::read_to_string(format!("{}.sent", self.record.display())).unwrap_or_default();
+        let path = format!("{}.sent", self.record.display());
+        let raw = fs::read_to_string(&path).unwrap_or_default();
         let whole = raw.rfind('\n').map_or("", |end| &raw[..end]);
         whole
             .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
+            .map(|l| {
+                serde_json::from_str(l)
+                    .unwrap_or_else(|err| panic!("unreadable line in {path}: {err}: {l}"))
+            })
             .collect()
     }
 
@@ -2530,4 +2534,31 @@ async fn limit_final_turn_is_mechanical_while_end_report_keeps_keeper_voice_and_
         "end report say missing finish report"
     );
     let _ = (goal, core, EndedBy::Core);
+}
+
+#[test]
+fn stand_in_sent_fails_on_unreadable_whole_line() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("stand-in-bad-line-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let record = dir.join("record");
+    let sent_path = dir.join("record.sent");
+    fs::write(&sent_path, "{\"type\":\"open\"}\nnot-json\n").unwrap();
+    let stand_in = StandIn {
+        home: dir.clone(),
+        script: dir.join("engine"),
+        record,
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stand_in.sent()));
+    let _ = fs::remove_dir_all(&dir);
+    let err = result.expect_err("StandIn::sent must fail on an unreadable whole line");
+    let msg = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        msg.contains("record.sent") && msg.contains("not-json"),
+        "panic message must name the record file and offending line: {msg}"
+    );
 }

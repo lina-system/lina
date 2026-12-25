@@ -831,9 +831,10 @@ async fn relative_node_folder_resolves_absolute_temp_dir_for_child() {
     let release_rel = scratch.0.join("release-rel");
     let brief = format!(
         r#"case "$TMPDIR" in /*) ;; *) echo "relative TMPDIR: $TMPDIR" >&2; exit 1 ;; esac
-printf '%s\n' "$TMPDIR" > "{seen}"
 test -f "$TMPDIR/../owner.json"
 printf 'ok\n' > "$TMPDIR/rel-check.txt"
+printf '%s\n' "$TMPDIR" > "{seen}.tmp"
+mv "{seen}.tmp" "{seen}"
 until [ -e "{release}" ]; do sleep 0.05; done
 printf 'checked\n' > notes.md
 printf 'result: done\nstands: relative node folder resolved.\nnext: none.\nartifacts: notes.md\n\nDone.\n' > RESULT.md

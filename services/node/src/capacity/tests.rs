@@ -174,7 +174,8 @@ fn idle_workspaces_make_room_for_the_next_claim_and_pending_growth() {
         path
     };
     let idle = make_task(Uuid::new_v4(), 40);
-    assert!(volume.disk(&[]).unwrap().1 >= 16 * 1024);
+    // Keep the managed-budget check independent of how much free space TMPDIR happens to have.
+    assert!(volume.disk_with(&[], || Ok(disk::bytes(100))).unwrap().1 >= 16 * 1024);
     assert!(!idle.exists());
 
     let mut running = charge();
@@ -183,7 +184,7 @@ fn idle_workspaces_make_room_for_the_next_claim_and_pending_growth() {
     let cache = make_task(Uuid::new_v4(), 33);
     // Exactly 16 GiB remains before accounting for the outstanding 3 GiB.
     let held = [running];
-    assert!(volume.disk(&held).unwrap().1 >= 16 * 1024);
+    assert!(volume.disk_with(&held, || Ok(disk::bytes(100))).unwrap().1 >= 16 * 1024);
     assert!(!cache.exists());
     assert!(active.join("output").exists());
 }

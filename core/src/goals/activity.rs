@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{Claim, Kind, RunId, event, exec, exists, lock, query_col, query_opt_col};
+use super::{Claim, Kind, RunId, event, exec, exists, query_col, query_opt_col};
 pub mod privacy;
 use crate::store::{self, Store, StoreError, Transaction};
 
@@ -445,8 +445,12 @@ pub(crate) async fn notifications(store: Store, changed: std::sync::Arc<tokio::s
     }
 }
 
+/// The events lock, tagged so that `pg_stat_activity` tells the run activity notifier from the core's other writers.
+const LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0)) /* activity */";
+
 async fn notify(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    lock(tx).await?;
+    exec(tx, LOCK, &[]).await?;
     for row in tx.query(PENDING, &[]).await? {
         event(tx, Kind::Run, row.get(0)).await?;
     }

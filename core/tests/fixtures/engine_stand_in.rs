@@ -133,7 +133,10 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 .append(true)
                 .open(sent)
                 .unwrap();
-            writeln!(file, "{line}").unwrap();
+            let mut buf = Vec::with_capacity(line.len() + 1);
+            buf.extend_from_slice(line.as_bytes());
+            buf.push(b'\n');
+            file.write_all(&buf).unwrap();
         }
     };
     keep(&open);

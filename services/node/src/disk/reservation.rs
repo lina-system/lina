@@ -186,11 +186,28 @@ impl<'a> Budget<'a> {
         Ok((left > incoming && free >= incoming).then(|| free.min(left - 1)))
     }
 
-    pub fn workspace(&self, bytes: u64) -> io::Result<u64> {
-        Ok(self.available(bytes, false, true)?.unwrap_or_default())
+    pub fn workspace_with(
+        &self,
+        bytes: u64,
+        volume_free: impl Fn() -> io::Result<u64>,
+    ) -> io::Result<u64> {
+        Ok(self
+            .available_with(bytes, false, true, volume_free)?
+            .unwrap_or_default())
     }
 
     fn available(&self, incoming: u64, download: bool, partials: bool) -> io::Result<Option<u64>> {
+        let tasks = self.folder.join("tasks");
+        self.available_with(incoming, download, partials, || super::free(&tasks))
+    }
+
+    fn available_with(
+        &self,
+        incoming: u64,
+        download: bool,
+        partials: bool,
+        volume_free: impl Fn() -> io::Result<u64>,
+    ) -> io::Result<Option<u64>> {
         let tasks = self.folder.join("tasks");
         let files = self.folder.join("files");
         let shared = !download
@@ -198,7 +215,6 @@ impl<'a> Budget<'a> {
                 == present(fs::metadata(&files))?
                     .unwrap_or(fs::metadata(self.folder)?)
                     .dev();
-        let volume_free = || super::free(&tasks);
         let pending = self.pending();
         let target = pending.saturating_add(incoming);
         let protected = self

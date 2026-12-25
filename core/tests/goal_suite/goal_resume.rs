@@ -271,7 +271,7 @@ async fn a_stop_that_commits_before_a_waiting_tap_keeps_the_goal_stopped() {
     let lock = "SELECT pg_advisory_lock(hashtextextended('public.events', 0))";
     let unlock = "SELECT pg_advisory_unlock(hashtextextended('public.events', 0))";
     let blocked = "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
-        AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%'))";
+        AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%' OR query LIKE '%/* activity */%'))";
     owner.execute(lock, &[]).await.unwrap();
     let stop = async {
         until("the tap did not wait for the writer", async || {

@@ -84,6 +84,21 @@ async fn count_of(client: &Client, sql: &str) -> i64 {
     client.query_one(sql, &[]).await.unwrap().get(0)
 }
 
+async fn wait_for_requests(magpie: &Magpie, expected: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while magpie.requests().len() < expected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "timed out waiting for mock gateway to receive {expected} request(s); got {}",
+            magpie.requests().len()
+        )
+    });
+}
+
 async fn table_counts(owner: &Client, tables: &[&str]) -> BTreeMap<String, i64> {
     let mut out = BTreeMap::new();
     for table in tables {
@@ -677,7 +692,7 @@ async fn disabled_mid_flight_and_restart_skip_replay_and_loop_respects_switch() 
             })
             .await
     });
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_requests(&magpie, 1).await;
     let otx = oc.transaction().await.unwrap();
     friendships::set_enabled(&otx, false, Some("2026-12-01T09:05:00Z"))
         .await
@@ -709,7 +724,7 @@ async fn disabled_mid_flight_and_restart_skip_replay_and_loop_respects_switch() 
             })
             .await
     });
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_requests(&magpie, 2).await;
     let otx = oc.transaction().await.unwrap();
     friendships::set_enabled(&otx, false, Some("2026-12-02T09:05:00Z"))
         .await
@@ -789,6 +804,7 @@ async fn disabled_mid_flight_and_restart_skip_replay_and_loop_respects_switch() 
 struct BounceSchedule {
     owner_store: OwnerStore,
     done: Arc<tokio::sync::Notify>,
+    after_cycle: Arc<tokio::sync::Notify>,
     sent: AtomicBool,
     plan: CyclePlan,
 }
@@ -796,6 +812,7 @@ struct BounceSchedule {
 impl ScheduleSource for BounceSchedule {
     async fn next_cycle(&mut self, _now: DateTime<Utc>, _state: &EngineState) -> Option<CyclePlan> {
         if self.sent.swap(true, Ordering::SeqCst) {
+            self.after_cycle.notify_one();
             return None;
         }
         let mut oc = self.owner_store.client().await.unwrap();
@@ -885,7 +902,7 @@ async fn run_cycle_pins_generation_across_steps_and_pending_schedule_stops_promp
             })
             .await
     });
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_requests(&magpie, 1).await;
     let otx = oc.transaction().await.unwrap();
     friendships::set_enabled(&otx, false, Some("2026-12-01T09:05:00Z"))
         .await
@@ -913,11 +930,13 @@ async fn run_cycle_pins_generation_across_steps_and_pending_schedule_stops_promp
     // Bouncing World OFF -> ON between generation capture and step dispatch skips the cycle
     // before any model request is sent (even when the step timestamp is after resumed_at).
     let bounce_done = Arc::new(tokio::sync::Notify::new());
+    let bounce_after_cycle = Arc::new(tokio::sync::Notify::new());
     let (bounce_stop_tx, bounce_stop_rx) = watch::channel(false);
     let bounce_runner = Arc::clone(&runner);
     let bounce_schedule = BounceSchedule {
         owner_store,
         done: Arc::clone(&bounce_done),
+        after_cycle: Arc::clone(&bounce_after_cycle),
         sent: AtomicBool::new(false),
         plan: CyclePlan {
             exchanges: Vec::new(),
@@ -936,7 +955,9 @@ async fn run_cycle_pins_generation_across_steps_and_pending_schedule_stops_promp
     tokio::time::timeout(Duration::from_secs(2), bounce_done.notified())
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    tokio::time::timeout(Duration::from_secs(5), bounce_after_cycle.notified())
+        .await
+        .unwrap();
     bounce_stop_tx.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(2), bounce_handle)
         .await
@@ -1105,7 +1126,7 @@ async fn friendship_or_observation_changed_mid_flight_cancels_commit_and_what_wa
             })
             .await
     });
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_requests(&magpie, 3).await;
     assert!(
         magpie.requests()[2].body["messages"][1]["content"]
             .as_str()
@@ -1209,7 +1230,7 @@ async fn friendship_or_observation_changed_mid_flight_cancels_commit_and_what_wa
             })
             .await
     });
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_requests(&magpie, 6).await;
     let wtx = oc.transaction().await.unwrap();
     let walk = NewEvent {
         kind: EventKind::Event,
