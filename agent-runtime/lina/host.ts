@@ -1,6 +1,6 @@
 /** One session driven by wire frames (docs/core/engine.md). */
 import * as path from "node:path";
-import { ThinkingLevel } from "@lina-agent-runtime/agent-core";
+import { type AgentToolResult, ThinkingLevel } from "@lina-agent-runtime/agent-core";
 import {
 	type Api,
 	type AssistantMessage,
@@ -44,6 +44,7 @@ import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { createBrowserTool } from "../packages/coding-agent/src/tools/browser";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
+import type { BackgroundDelivery } from "../packages/coding-agent/src/tools/registry";
 import { setUnpackedAsarMembersEnabled } from "../packages/utils/src/ar/asar";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
@@ -79,6 +80,8 @@ import {
 	createToolLimitExtension,
 	createTurnBudgetExtension,
 	keepMasked,
+	maskText,
+	NOT_MASKED,
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
@@ -123,7 +126,8 @@ const requestBy = (options: StreamOptions, lead: string | undefined): "run" | "s
 			: "subagent";
 
 type UsageMarks = { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true };
-type CoreBackgroundEntry = BackgroundItem & { deliveredAt?: number };
+/** `own`: the session's own work brought it, not a `background_result` frame. */
+type CoreBackgroundEntry = BackgroundItem & { deliveredAt?: number; own?: BackgroundDelivery };
 const CORE_BACKGROUND_MESSAGE_TYPE = "core-background-result";
 /** How long the next model request waits for the core to persist and revalidate a gated tool result. */
 const RESULT_GATE_WAIT_MS = 60_000;
@@ -214,6 +218,12 @@ export class Engine {
 			// Shell auto-backgrounding stays off until shell jobs have durable ownership beyond the turn's engine process.
 			"bash.autoBackground.enabled": false,
 			"bash.remindBackground": false,
+			"kernel.enabled": open.code_kernel !== undefined,
+			...(open.code_kernel && {
+				"kernel.memoryMb": open.code_kernel.memory_mib,
+				"kernel.cpuSeconds": open.code_kernel.cpu_seconds,
+				"kernel.detachAfterMs": open.code_kernel.detach_ms,
+			}),
 			"bash.reapOrphans": open.takes_over !== true,
 			"compaction.enabled": open.compaction,
 			// One method, whose every request `#summarized` reports, and no summary made ahead of time, so a held turn has none in flight.
@@ -339,7 +349,9 @@ export class Engine {
 						{ budget: cfgTaskMaxRuntimeMs.get(settings) },
 					)
 				: undefined;
-		const browserTools = open.browser ? [createBrowserTool(open.browser)] : [];
+		const browserTools = open.browser
+			? [createBrowserTool(open.browser, async text => (await keepMasked(masks, kept)([text]))?.[0])]
+			: [];
 		const hostedSubagents: HostedSubagents = {
 			modelForSize(size) {
 				const choice = size && open.subagents.models?.[size];
@@ -385,6 +397,7 @@ export class Engine {
 				onCommandStarted: open.worker_commands
 					? (call, until) => sendFrame({ type: "command_started", call, until })
 					: undefined,
+				deliverBackground: result => engine.#deliverOwn(result, boundToolResult),
 				cwd,
 				agentDir,
 				settings,
@@ -434,9 +447,10 @@ export class Engine {
 		);
 		session.yieldQueue?.register<CoreBackgroundEntry>(CORE_BACKGROUND_MESSAGE_TYPE, {
 			skipIdleFlush: true,
-			isStale: entry => engine.#deliveredBackgroundIds.has(entry.id),
+			isStale: entry => engine.#deliveredBackgroundIds.has(entry.id) || entry.own?.isStale() === true,
 			build: entries => {
 				if (entries.length === 0) return null;
+				entries.sort((a, b) => (a.own?.order ?? 0) - (b.own?.order ?? 0));
 				const deliveredAt = Date.now();
 				for (const entry of entries) entry.deliveredAt = deliveredAt;
 				const content = prompt
@@ -731,28 +745,46 @@ export class Engine {
 	}
 
 	#enqueueBackground(items: readonly BackgroundItem[]): void {
-		if (this.#turn.phase !== "running" || !this.#session.yieldQueue) return;
+		if (this.#turn.phase !== "running") return;
 		for (const item of items) {
 			if (this.#deliveredBackgroundIds.has(item.id) || this.#queuedBackgroundIds.has(item.id)) continue;
-			const entry: CoreBackgroundEntry = { ...item };
-			this.#queuedBackgroundIds.add(entry.id);
-			void this.#session.yieldQueue
-				.enqueueWithReceipt<CoreBackgroundEntry>(CORE_BACKGROUND_MESSAGE_TYPE, entry)
-				.then(
-					() => {
-						this.#queuedBackgroundIds.delete(entry.id);
-						this.#deliveredBackgroundIds.add(entry.id);
-						this.#send({
-							type: "background_delivered",
-							ids: [entry.id],
-							delivered_at: entry.deliveredAt ?? Date.now(),
-						});
-					},
-					() => {
-						this.#queuedBackgroundIds.delete(entry.id);
-					},
-				);
+			this.#queueBackground({ ...item }).catch(() => {});
 		}
+	}
+
+	/** Settles once the entry is in a model request; rejects when the turn ended first or another way brought it. */
+	async #queueBackground(entry: CoreBackgroundEntry): Promise<void> {
+		this.#queuedBackgroundIds.add(entry.id);
+		try {
+			await this.#session.yieldQueue.enqueueWithReceipt<CoreBackgroundEntry>(CORE_BACKGROUND_MESSAGE_TYPE, entry);
+		} finally {
+			this.#queuedBackgroundIds.delete(entry.id);
+		}
+		this.#deliveredBackgroundIds.add(entry.id);
+		this.#send({
+			type: "background_delivered",
+			ids: [entry.id],
+			delivered_at: entry.deliveredAt ?? Date.now(),
+		});
+	}
+
+	/**
+	 * A result of the session's own background work (a detached kernel cell) reaches the model the way the core's do.
+	 * No tool result carries it, so it is masked and bounded here as a tool result is.
+	 */
+	async #deliverOwn(own: BackgroundDelivery, bound: (result: AgentToolResult<unknown>) => AgentToolResult<unknown>) {
+		const text = await maskText(this.#masks, own.text).catch(() => NOT_MASKED);
+		const { content } = bound({ content: [{ type: "text", text }] });
+		if (this.#turn.phase !== "running") throw new Error("the turn ended");
+		await this.#queueBackground({
+			id: own.id,
+			label: own.label,
+			status: own.status,
+			text: content.flatMap(part => (part.type === "text" ? [part.text] : [])).join("\n"),
+			observed_at: own.observedAt,
+			queued_at: Date.now(),
+			own,
+		});
 	}
 
 	#onEvent(event: AgentSessionEvent): void {

@@ -195,130 +195,6 @@ aside {
 .brand svg {
   color: var(--accent);
 }
-/* The profile menu, opened from the owner's button: the notification switch and the scheme are set here and nowhere else.
-   A phone opens the same rows as a pushed page. */
-#profile-menu {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  padding: 7px;
-  width: min(308px, calc(100vw - 20px));
-  max-height: calc(100dvh - 20px);
-  overflow: auto;
-  border: 1px solid var(--separator);
-  border-radius: var(--r-menu);
-  background: var(--raised);
-  color: var(--label);
-  box-shadow: var(--shadow-float);
-}
-#profile-menu::backdrop {
-  background: transparent;
-}
-:is(#profile-menu, .menuPage) :is(button, .pm-mode) {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 11px;
-  min-height: 44px;
-  padding: 0 12px;
-  border-radius: var(--r-block);
-  box-shadow: none;
-  background: none;
-  color: var(--label);
-  font-size: 14px;
-  font-weight: 540;
-  white-space: nowrap;
-}
-:is(#profile-menu, .menuPage) > button {
-  width: 100%;
-}
-:is(#profile-menu, .menuPage) button:hover {
-  background: var(--hover);
-}
-:is(#profile-menu, .menuPage) .pm-top {
-  display: flex;
-  align-items: center;
-  margin-bottom: 5px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--separator);
-}
-:is(#profile-menu, .menuPage) .pm-top button:first-child {
-  flex: 1;
-  min-height: 58px;
-}
-:is(#profile-menu, .menuPage) .pm-top .face {
-  width: 33px;
-  height: 33px;
-}
-:is(#profile-menu, .menuPage) strong {
-  font-size: 15px;
-  font-weight: 660;
-}
-:is(#profile-menu, .menuPage) .icon {
-  width: 18px;
-  height: 18px;
-  flex: none;
-  color: var(--label-2);
-}
-:is(#profile-menu, .menuPage) :is(.pm-top button:first-child, button[data-do^='go'], [data-do='notifyAll']) > :last-child {
-  margin-left: auto;
-}
-:is(#profile-menu, .menuPage) [data-do='notifyAll']:disabled {
-  opacity: 0.5;
-}
-/* Why the setting was not read or saved, under its row, so a long reason moves neither the name nor the switch. */
-.pm-why {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 0 12px 6px;
-}
-.pm-why > small {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--error-text);
-}
-:is(#profile-menu, .menuPage) .pm-why > button {
-  padding: 0 8px;
-  color: var(--accent);
-}
-#profile-menu .pm-mode {
-  padding: 3px 10px 3px 12px;
-}
-#profile-menu .pm-mode > div {
-  display: flex;
-  gap: 2px;
-  margin-left: auto;
-  padding: 2px;
-  border-radius: var(--r-block);
-  background: var(--bg-2);
-  box-shadow: 0 0 0 1px var(--separator);
-}
-#profile-menu .pm-mode button {
-  min-height: 32px;
-  padding: 0 11px;
-  border-radius: var(--r-ctl);
-  color: var(--label-2);
-  font-size: 13px;
-}
-#profile-menu .pm-mode button[aria-pressed='true'] {
-  background: var(--raised);
-  color: var(--accent);
-  font-weight: 650;
-  box-shadow: var(--shadow-raise);
-}
-[data-do='profile'] {
-  position: relative;
-}
-@media (max-width: 900px) {
-  #profile-menu::backdrop {
-    background: var(--scrim);
-  }
-  #profile-menu .pm-mode button {
-    min-height: 44px;
-  }
-}
 /* Settings and nodes: the menu beside one changing page, each under its own header. A phone shows the page alone. */
 .workspace.set-workspace {
   display: grid;
@@ -384,6 +260,10 @@ aside {
   color: var(--flat-ink);
   font-size: var(--t-meta);
   font-weight: 600;
+}
+.set-pill.is-failed {
+  background: color-mix(in srgb, var(--red) 12%, var(--card-raised));
+  color: var(--red-text);
 }
 #settingSearch + #settingIndex {
   margin-top: 16px;
@@ -454,6 +334,7 @@ aside {
 .set-columns > div {
   min-width: 0;
 }
+.set-group + .set-columns,
 .set-columns > div + div {
   margin-top: 16px;
 }
@@ -706,6 +587,12 @@ button.set-row:hover {
   gap: 14px 12px;
   padding-block: 12px !important;
 }
+.set-form.set-spending {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+.set-spending > .set-save {
+  grid-column: 1 / -1;
+}
 :is(.set-form, .set-card) label {
   display: grid;
   gap: 6px;
@@ -909,6 +796,93 @@ button.set-row:hover {
 }
 .set-dialog-actions button {
   min-height: var(--control);
+}
+.pair-sheet {
+  display: grid;
+  gap: 12px;
+  padding-block: 12px;
+  color: var(--label-2);
+}
+/* A camera reads dark squares on a light ground, so the code keeps both in the dark scheme. */
+.pair-qr {
+  width: min(100%, 260px);
+  justify-self: center;
+  border-radius: var(--r-block);
+  background: #fff;
+  fill: none;
+  stroke: #000;
+  shape-rendering: crispEdges;
+}
+.pair-code {
+  text-align: center;
+}
+.pair-code b {
+  color: var(--label);
+  font-size: var(--t-title);
+  letter-spacing: 0.08em;
+  user-select: all;
+}
+.set-save.is-danger {
+  background: var(--error-text);
+  color: var(--bg);
+}
+.pair-enter {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 420px);
+  margin: 0 auto;
+  padding: 24px 16px;
+}
+.pair-enter h1 {
+  font-size: var(--t-title);
+}
+.pair-enter ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pair-enter li {
+  display: flex;
+  align-items: center;
+  min-height: var(--touch-min);
+  border-bottom: var(--border);
+}
+.pair-enter .is-alert {
+  color: var(--error-text);
+}
+.device-limits {
+  position: fixed;
+  right: 0;
+  bottom: 96px;
+  left: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin-inline: auto;
+  padding: 10px 16px;
+  border-radius: var(--r-box);
+  background: var(--toast-bg);
+  color: var(--on-toast);
+  box-shadow: var(--shadow-float);
+}
+.device-limits button {
+  flex: none;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  color: var(--toast-action);
+  font-weight: 600;
+}
+.pair-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pair-acts button {
+  min-height: var(--touch-min);
 }
 .set-missing {
   display: grid;
@@ -4348,3 +4322,12 @@ main:has(> .fileDetail > .deskSide) {
 .toolRow .row {
   flex: 1;
 }
+.connection-banner { --tone: var(--info-text); --rim: 18%; display: flex; align-items: center; gap: 12px; max-width: 560px; min-height: 56px; margin-bottom: 12px; padding: 10px 12px 10px 16px; border: 1px solid color-mix(in srgb, var(--tone) var(--rim), transparent); border-radius: 12px; background: var(--info-soft); }
+.connection-banner.is-offline { --tone: var(--warn-text); --rim: 22%; background: var(--warn-soft); }
+.connection-banner > .icon { width: 18px; height: 18px; color: var(--tone); stroke-width: 2; }
+.connection-banner:not(.is-offline) > .icon { animation: connection-turn 1.1s linear infinite; }
+.connection-banner > span { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.connection-banner b { font-size: var(--t-label); line-height: var(--lh-sub); font-weight: 600; color: var(--tone); }
+.connection-banner small { font-size: var(--t-meta); line-height: var(--lh-meta); color: var(--label-2); font-variant-numeric: tabular-nums; }
+@keyframes connection-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .connection-banner > .icon { animation: none !important; } }

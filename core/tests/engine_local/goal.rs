@@ -16,7 +16,7 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 23] = [
+const GOAL_TOOLS: [&str; 24] = [
     "agent_skill",
     "area_page",
     "ask",
@@ -31,6 +31,7 @@ const GOAL_TOOLS: [&str; 23] = [
     "plan",
     "recorded_failure",
     "report",
+    "report_guide",
     "rule",
     "run_note",
     "search",
@@ -155,6 +156,7 @@ fn arguments(tool: &str) -> Value {
         "report" => {
             json!({"title": "Vendors", "summary": "None yet", "body": "No vendor yet.", "line": "No vendor yet"})
         }
+        "report_guide" => json!({}),
         "rule" => json!({"action": "list"}),
         "run_note" => json!({"task": 1, "words": "Look at the notes first."}),
         "search" => json!({"query": "vendors"}),
@@ -240,10 +242,13 @@ async fn a_woken_goal_runs_on_a_new_engine_session_each_time_and_keeps_rows_with
     let mut offered = f.stand_in.tools();
     offered.sort();
     assert_eq!(offered, GOAL_TOOLS);
-    // A goal turn's length is the core's too: its `open` leaves the engine's compaction off.
+    // A goal turn's length is the core's too: its `open` leaves the engine's compaction off. It runs no program, so it
+    // has no code kernel either (lina#2002).
     let opens = f.stand_in.of("open");
     assert!(
-        opens.iter().all(|o| o.get("compaction").is_none()),
+        opens
+            .iter()
+            .all(|o| o.get("compaction").is_none() && o.get("code_kernel").is_none()),
         "{opens:?}"
     );
     assert_eq!(f.rows(turns[0].0, "assistant").await, ["One.\n\nTwo."]);

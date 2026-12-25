@@ -7,15 +7,18 @@ import { nextSeen, readSeen, writeSeen } from "./data/seen";
 import { nowSeconds } from "../../client/src/data/source";
 import { useClock, useStore, type Store, type Want } from "../../client/src/data/store";
 import { forgetToken, readToken } from "../../client/src/data/token";
-import { clearKeptDrafts } from "./kept-drafts";
+import { clearKeptDrafts, reloadKeepingDrafts } from "./kept-drafts";
 import { WORK_ONLY } from "./mode";
+import { PairEntry } from "./pair-entry";
+import { currentPairCode, usePairCode } from "./pair-link";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
 import { sideToUpdate } from "../../client/src/model/core-version";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, Outgoing, type OpenRequest, type PushHost } from "./push";
+import { shareSession } from "./pwa";
 import { ReportView, useInspectorWidth } from "./report/viewer";
-import { activeTab, back, baseOf, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
+import { activeTab, back, baseOf, claimPaths, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
 import { AppSidebar, SearchButton, SearchLayer, Sidebar } from "./screens/chat-list";
 import { GoalList, GoalStrip, GoalNavigation, useGoalNavigation, useGoals } from "./screens/goal-list";
@@ -41,7 +44,7 @@ import { AgentTalk, claimKeptWords, clearPreviews, clearTalkDrafts, TalkHead, Ta
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
 import { slideMotion } from "./stack-motion";
-import { TokenEntry } from "./token-entry";
+import { DeviceLimits, TokenEntry } from "./token-entry";
 import { APP_VERSION } from "./version";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { BackIcon, WarningIcon } from "./ui/icons";
@@ -50,6 +53,7 @@ import { InstallLabel } from "./ui/install-label";
 import { Ctx, OutgoingCtx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
 import { PushCtx, usePushFor } from "./ui/push-row";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
+import { ConnectionStatus } from "./ui/connection-banner";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
 import { UpdateOffer } from "./ui/update-offer";
 import { FEED_WORD, REPORT_WORD, SEP, W, VIEW_WORD, WORK_GROUP } from "../../client/src/words";
@@ -100,7 +104,7 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "thread") {
     // The goals linked to this one stand at its thread's end, and the lists may not hold a finished one.
     const item = store.get("item", route.id), linked = item?.kind === "goal" ? [item.goal.follows, ...item.goal.followed_by] : [];
-    return [...itemWants(route.id, store), ...linked.flatMap((id) => (id ? [["item", id] as const] : []))];
+    return [...itemWants(route.id, store), ["automations", route.agent], ...linked.flatMap((id) => (id ? [["item", id] as const] : []))];
   }
   if (route.name === "todos" && route.panel?.kind === "detail") return itemWants(route.panel.id, store);
   if (WORK_ONLY) return [];
@@ -116,7 +120,8 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];
   if (route.name === "nodes") return [["settings"], ["devices"]];
   if (route.name === "settings" || route.name === "setting") {
-    const want: Want = [["settings"], ["settingsModels"], ["quota"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
+    const paired: Want = route.name === "setting" && route.page === "devices" ? [["pairings"]] : [];
+    const want: Want = [["settings"], ["settingsModels"], ["quota"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent], ...paired];
     return route.name === "setting" && route.page === "history" ? [...want, ["settingsHistory", SETTINGS_HISTORY.all]] : want;
   }
   return [];
@@ -212,11 +217,22 @@ function openFirstRow(): boolean {
   return true;
 }
 
+/** For a screen that came back without the button that had the focus. A field that takes the focus by itself keeps it. */
+function focusHeading(): void {
+  if (document.activeElement !== document.body) return;
+  const free = (tag: string) => [...document.querySelectorAll<HTMLElement>(tag)].find((each) => !each.closest("[inert]")), heading = free("h1") ?? free("h2");
+  if (!heading) return;
+  heading.tabIndex = -1;
+  // The next screen may reuse the element, and a click on a heading is not meant to focus it.
+  heading.addEventListener("blur", () => heading.removeAttribute("tabindex"), { once: true });
+  heading.focus({ preventScroll: true });
+}
+
 export function Toast() {
   const actions = useActions(), toast = actions.toast;
   return (
     <div class="toast-slot" aria-live="polite">
-      {toast ? <div class="toast" role="status" data-testid="toast" key={toast.id}><span>{toast.text}</span>{toast.onUndo ? <button type="button" class="toast-undo" onClick={() => actions.undoToast()}>{W.undo}</button> : null}</div> : null}
+      {toast ? <div class="toast" role="status" data-testid="toast" key={toast.id}><span>{toast.text}</span>{toast.onUndo ? <button type="button" class="toast-undo" onClick={() => actions.undoToast()}>{W.undo}</button> : null}</div> : <DeviceLimits />}
       <UpdateOffer covered={toast !== null} />
     </div>
   );
@@ -407,7 +423,13 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     });
     return () => onStackMotion(null);
   }, [wide]);
-  const initial = firstChat({ agents: store.get("agents")?.agents ?? [] }, store.get("settings")?.lina_agent);
+  // The start page opens a chat once the settings have said which. That chat stays open, whatever they say later: a field
+  // taken away while the person types loses the focus and the words. An address that names only a card opens that card's
+  // chat, so none is drawn before it is found. Settings that a refused token could not read say nothing.
+  const opened = useRef<string | null>(null), agents = store.get("agents")?.agents ?? [];
+  if (nav.route.name !== "threads" && (nav.route.name !== "talks" || nav.route.card)) opened.current = null;
+  else if (!agents.some((each) => each.id === opened.current)) opened.current = store.denied || store.status("settings") === "pending" ? null : firstChat({ agents }, store.get("settings")?.lina_agent);
+  const initial = opened.current;
   const route: Route = !WORK_ONLY && roomy && (nav.route.name === "threads" || nav.route.name === "talks") && initial ? { name: "talk", id: initial } : nav.route;
   const shown = route.name === "talk" ? route.id : nav.route.name === "todos" && nav.route.panel?.kind === "chat" ? nav.route.panel.agent : null;
   const shownAt = (shown ? store.get("agents")?.agents.find((e) => e.id === shown)?.last_message_at : undefined) ?? null;
@@ -419,7 +441,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const model = useMemo(() => buildModel({ ...store.input(), pending: actions.pending(), seen: shown && shownAt !== null ? new Map(seen).set(shown, shownAt) : seen }, now), [version, minute, actions.version, seen, shown, shownAt]);
   const latest = useRef(model);
   latest.current = model;
-  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true }));
+  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true, opened: true }));
   const [kept, setKept] = useState<string | null>(() => {
     if (!(store.source instanceof HttpSource)) return null;
     const token = readToken();
@@ -427,26 +449,44 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     claimKeptWords();
     return token;
   }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  const [pairCode, dropPairCode] = usePairCode(), pairing = useRef(false), pairedBefore = useRef<string | null>(null);
+  useEffect(() => { if (pairing.current && pairCode === null) focusHeading(); pairing.current = pairCode !== null; }, [pairCode]);
   const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); clearFileEdits(store.source); actions.forget(); settingsEdits.forget(); };
-  const signIn = (token: string) => {
-    if (!samePerson(token, kept)) { clearDrafts(); host.badge?.(0); }
+  /** False when the app starts again for this token. */
+  const signIn = (token: string): boolean => {
+    if (!samePerson(token, kept)) { clearDrafts(); store.dropCopy(); host.badge?.(0); }
     // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
     if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
       setKept(null);
-      return restart();
+      forgetPaths();
+      restart();
+      return false;
     }
     claimKeptWords();
+    claimPaths();
     setKept(token);
+    return true;
   };
   // Another window signed in or out: for anyone else this one asks for the token again, and its drafts are cleared.
   useEffect(() => {
     const changed = () => {
       const token = readToken();
-      if (token === null || !samePerson(token, kept)) setKept(null);
+      if (token !== null && samePerson(token, kept)) return claimPaths();
+      if (kept !== null) forgetPaths();
+      setKept(null);
+      // What this window was refused before says nothing about the sign-in stored now, not even under the same token.
+      if (token !== null) store.credentialTaken();
     };
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);
   }, [kept]);
+  // The worker's copy is the sign-in stored now, which may be another window's. A refused one is taken back, and shared
+  // again once the core takes it, the same token entered again included.
+  useEffect(() => {
+    if (!(store.source instanceof HttpSource)) return;
+    const stored = readToken();
+    void shareSession(store.denied && stored === kept ? null : stored);
+  }, [store, kept, store.denied]);
   useLayoutEffect(() => {
     if (!entry) return startLive(store);
     clearPreviews(store.source);
@@ -459,7 +499,8 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     return () => window.removeEventListener("beforeunload", warn);
   }, [store]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
-  useEffect(() => { if (entry && readToken() === null) push.signedOut(); else if (!entry && push.state === "unknown") void push.start(); }, [entry, kept, push]);
+  // The entered token may belong to another pairing, and the core answers a push only to the one its device is saved under.
+  useEffect(() => { if (entry && readToken() === null) push.signedOut(); else if (!entry && push.state !== "loading") void push.start(); }, [entry, kept, push]);
   const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]);
   useEffect(() => { if (entry) outgoing.clear(); else void outgoing.update(); }, [outgoing, entry, store.version, store.outgoingChanges]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
@@ -482,12 +523,26 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
   const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); forgetPins(); forgetToolPins(); forgetPaths(); setKept(null); void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error)); } : null;
   const page = pageOf(nav.hash);
-  const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
+  const context: AppContext = { model, store, now, wide, selected, label, forgetDevice, reload: () => reloadKeepingDrafts(store, store.source instanceof HttpSource ? kept : readToken(), settingsEdits),
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
-  if (entry) return <TokenEntry store={store} onKept={signIn} />;
+  // Another window may sign in at any time, and nothing redraws this one then. A refusal of its former token says nothing about that.
+  const connected = () => (store.source instanceof HttpSource && (!store.denied || store.source.replaced) ? readToken() : null);
+  // A QR opened while the one before it was still signing in stays, and leaving it goes on with that sign-in.
+  const paired = (token: string) => {
+    const now = currentPairCode();
+    if (now !== null && now !== pairCode) pairedBefore.current = token;
+    else if (signIn(token)) dropPairCode();
+  };
+  const leavePairing = () => {
+    const token = pairedBefore.current;
+    pairedBefore.current = null;
+    if (token === null || token !== readToken() || signIn(token)) dropPairCode();
+  };
+  if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={connected} onKept={paired} onLeave={leavePairing} />;
+  if (entry) return <TokenEntry store={store} onKept={paired} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><OutgoingCtx.Provider value={outgoing}><GoalNavigation.Provider value={goals}>
       {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
-    </GoalNavigation.Provider></OutgoingCtx.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
+    </GoalNavigation.Provider></OutgoingCtx.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /><ConnectionStatus /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
   );
 }

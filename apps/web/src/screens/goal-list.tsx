@@ -135,7 +135,7 @@ export function GoalStrip({ route }: { route: Route }) {
       {sidebarAgents(model).map(({ id, name }) => {
         const count = goals.get(id)?.length ?? 0, here = (route.name === "talk" && route.id === id) || (route.name === "thread" && route.agent === id);
         return <a key={id} class="strip-cell" href={href({ name: "talk", id, side: side.stackOf(id).at(-1) })} onClick={e => linkClick(e, "home")} title={name}
-          aria-label={[`${name} ${W.talk}`, count ? `${W.goal} ${count}` : ""].filter(Boolean).join(SEP)} aria-current={here ? "page" : undefined}>
+          aria-label={[`${name} ${W.talk}`, count ? W.goalCount(count) : ""].filter(Boolean).join(SEP)} aria-current={here ? "page" : undefined}>
           <AgentMark id={id} />{count > 0 && <small>{count}</small>}
         </a>;
       })}

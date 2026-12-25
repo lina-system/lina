@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::manifest::{amount, is_id};
@@ -11,12 +11,34 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 pub const DEFAULT_BUDGET: i64 = 50_000_000;
 
-#[derive(Clone, Copy, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Caps {
     pub day: i64,
     pub month: i64,
     pub margin_percent: i32,
+}
+
+impl Caps {
+    /// The largest whole number a JSON client reads exactly.
+    pub(crate) const MOST_AMOUNT: i64 = 9_007_199_254_740_991;
+
+    /// The limits in force under a settings object. An unreadable entry is an error, never the defaults: those could
+    /// be higher than what the person set.
+    pub(crate) fn from_settings(settings: &Value) -> Result<Self, StoreError> {
+        settings.get("spending").map_or_else(
+            || Ok(Self::default()),
+            |saved| {
+                serde_json::from_value(saved.clone())
+                    .map_err(|e| StoreError::InvalidSpending(e.to_string()))
+            },
+        )
+    }
+
+    pub(super) fn can_be_saved(&self) -> bool {
+        let amounts = 0..=Self::MOST_AMOUNT;
+        amounts.contains(&self.day) && amounts.contains(&self.month) && self.margin_percent >= 0
+    }
 }
 
 impl Default for Caps {
@@ -115,7 +137,7 @@ pub async fn propose(
             ),
             floor::SPEND_STANDING,
         ),
-        Proposal::Caps(c) if c.day >= 0 && c.month >= 0 && c.margin_percent >= 0 => (
+        Proposal::Caps(c) if c.can_be_saved() => (
             "caps",
             None,
             0,
@@ -268,12 +290,32 @@ pub(super) async fn review(
     Ok(todo)
 }
 
-pub(crate) async fn answered(tx: &Transaction<'_>, todo: TodoId) -> Result<(), StoreError> {
+/// `by` is the owner device that answered. Approved caps become the settings' spending limits, attributed to it. When
+/// the settings refuse them, their faults come back and the caller rolls the answer back.
+pub(crate) async fn answered(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    by: &Value,
+) -> Result<Result<(), Vec<(String, String)>>, StoreError> {
     let row = tx.query_one("UPDATE goals.spend_cards c SET approved = t.answer = 'approve', answered_at = clock_timestamp()
         FROM goals.todos t WHERE c.todo_id = $1 AND t.todo_id = c.todo_id AND c.approved IS NULL
-        AND t.ended_by = 'person' AND t.answer IN ('approve','reject') RETURNING c.goal_id, c.approved AND c.kind = 'review'", &[&todo.0]).await?;
-    if row.get(1) {
-        goals::goal_resume(tx, GoalId(row.get(0))).await?;
+        AND t.ended_by = 'person' AND t.answer IN ('approve','reject') RETURNING c.goal_id, c.kind, c.approved, c.day_cap, c.month_cap, c.margin", &[&todo.0]).await?;
+    if !row.get::<_, bool>(2) {
+        return Ok(Ok(()));
     }
-    Ok(())
+    match row.get(1) {
+        "review" => {
+            goals::goal_resume(tx, GoalId(row.get(0))).await?;
+        }
+        "caps" => {
+            let caps = Caps {
+                day: row.get(3),
+                month: row.get(4),
+                margin_percent: row.get(5),
+            };
+            return crate::settings::write_spending(tx, &caps, by).await;
+        }
+        _ => {}
+    }
+    Ok(Ok(()))
 }

@@ -1,11 +1,11 @@
 import { createContext } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import type { Settings, SettingsPatch, SettingsView, SettingsWritten, SettingsChange } from "../../../client/src/api/client";
+import { SETTINGS_HISTORY, type Settings, type SettingsChange, type SettingsPatch, type SettingsView, type SettingsWritten } from "../../../client/src/api/client";
 import { SETTINGS_REVISED } from "../../../client/src/data/live";
 import type { WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
 import { diffFields, diffSettings, mergePatch } from "../../../client/src/model/settings";
-import { W } from "../../../client/src/words";
+import { SEP, W } from "../../../client/src/words";
 import type { Actions } from "./actions";
 import { needContext } from "./parts";
 
@@ -16,7 +16,7 @@ export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false 
 
 /** A change that builds on the saved value is worked out again whenever that value is read again. */
 type Change = SettingsPatch | ((saved: Settings) => SettingsPatch);
-interface Edit { readonly id: number; readonly key: string; readonly patch: Change; readonly held?: boolean; }
+interface Edit { readonly id: number; readonly key: string; readonly patch: Change; readonly held?: boolean; readonly form?: boolean; }
 const patchOn = (saved: Settings, patch: Change) => (typeof patch === "function" ? patch(saved) : patch);
 const withEdits = (saved: Settings, edits: readonly Edit[]) => edits.reduce((s, { patch }) => mergePatch(s, patchOn(s, patch)), saved);
 
@@ -49,8 +49,8 @@ export class SettingsEdits {
 
   get view(): SettingsView | undefined { return this.store.get("settings"); }
   get writable() { return this.view?.writable === true; }
-  get busy() { return this.edits.length > 0; }
-  get rollingBack() { return this.rolling; }
+  /** A change that lost to another window leaves `edits` before it is offered, so a turn counts until it ends. An undo is a turn too. */
+  get busy() { return this.edits.length > 0 || this.pending > 0; }
 
   get held(): HeldEdits | null {
     const saved = this.view?.settings;
@@ -61,13 +61,15 @@ export class SettingsEdits {
     if (this.store.status("settings") === "ok") this.lost = null;
     return null;
   }
+  /** A lost choice that equals the old copy on screen: no banner offers it until the settings are read again. */
+  get hidden() { return this.held === null && this.lost !== null; }
   saveHeld(): void {
     if (!this.writable) return;
     const edits = this.lost?.edits ?? [];
     this.dropHeld();
-    for (const { key, patch } of edits) this.change(key, patch, true);
+    for (const { key, patch } of edits) this.change(key, patch, { held: true });
   }
-  dropHeld(): void { this.lost = null; this.notify(); }
+  dropHeld(): void { for (const { key } of this.lost?.edits ?? []) this.errors.delete(key); this.lost = null; this.notify(); }
 
   settings(): Settings { return withEdits(this.view?.settings ?? {}, this.edits); }
   /** A change made elsewhere is a newer state, so an older refusal says nothing about it. */
@@ -78,9 +80,10 @@ export class SettingsEdits {
   saving(key: string) { return this.edits.some((e) => e.key === key); }
   dismiss(key: string): void { this.errors.delete(key); this.notify(); }
 
-  change(key: string, patch: Change, held = false): void {
+  /** A `form` keeps its own text, so a change of it that loses to another save is told there and not offered beside the saved value. */
+  change(key: string, patch: Change, { held = false, form = false } = {}): void {
     if (!this.writable) return;
-    const edit: Edit = { id: this.nextId++, key, patch, held };
+    const edit: Edit = { id: this.nextId++, key, patch, held, form };
     if (this.lost) { const edits = this.lost.edits.filter((each) => each.key !== key); this.lost = edits.length ? { ...this.lost, edits } : null; }
     this.edits.push(edit); this.errors.delete(key); this.notify();
     void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patchOn(this.view?.settings ?? {}, patch), rev), { refresh: false }), () => {
@@ -91,10 +94,10 @@ export class SettingsEdits {
 
   rollback(): Promise<void> {
     if (!this.writable || this.rolling) return Promise.resolve();
-    this.rolling = true; this.errors.delete(ROLLBACK_KEY); this.notify();
-    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => { this.basisSettings = this.view?.settings ?? {}; }).then(() => {
-      this.rolling = false; this.notify();
-    });
+    this.rolling = true; this.errors.delete(ROLLBACK_KEY);
+    const turn = this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => { this.basisSettings = this.view?.settings ?? {}; });
+    this.notify();
+    return turn.then(() => { this.rolling = false; });
   }
 
   private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void): Promise<void> {
@@ -106,8 +109,7 @@ export class SettingsEdits {
         const revision = this.basis;
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
         else await this.settle(key, revision, await send(revision), sent);
-        this.notify();
-      } finally { this.pending -= 1; }
+      } finally { this.pending -= 1; this.notify(); }
     };
     return (this.sending = this.sending.then(run, run));
   }
@@ -120,31 +122,51 @@ export class SettingsEdits {
     }
     else if (result.status === 412) await this.stale();
     else {
-      const text = settingsError(result), asked = patchesOn(this.basisSettings, this.edits);
-      this.errors.set(key, { text, path: result.status === 422 ? result.detail?.split(":")[0] : undefined, revisions: new Set([revision]) }); await this.refused();
-      // A newer state already hides the reason, so it is said once instead, unless that state holds every choice: the save may have landed.
-      // A rollback has no choice to compare, so only one without an answer may have landed.
-      const now = this.view?.settings ?? {}, landed = diffSettings(now, asked.reduce<Settings>((s, patch) => mergePatch(s, patch), now)).length === 0;
-      if (!(landed && (key !== ROLLBACK_KEY || result.status === 0)) && this.view && this.view.revision.id !== revision) this.actions.note(text);
+      const asked = this.edits, patches = patchesOn(this.basisSettings, asked), revisions = new Set([revision]);
+      let text = settingsError(result);
+      const behind = asked.map((e) => e.key).filter((each) => each !== key);
+      for (const each of behind) this.errors.set(each, { text: W.writeFailed, revisions });
+      this.errors.set(key, { text, path: result.status === 422 ? result.detail?.split(":")[0] : undefined, revisions });
+      if (!(await this.refused())) return;
+      // The state read since then shows whether the choices are saved, and the history whether a rollback landed.
+      const now = this.view?.settings ?? {}, holds = (sent: readonly SettingsPatch[]) => diffSettings(now, sent.reduce<Settings>((s, patch) => mergePatch(s, patch), now)).length === 0, held = holds(patches);
+      for (const each of behind) if (holds(patches.filter((_, at) => asked[at].key === each))) this.errors.delete(each);
+      if (key === ROLLBACK_KEY && (result.status === 0 || result.status === 504)) {
+        const landed = this.rolledBack(revision);
+        if (landed) { for (const each of [key, ...behind]) this.errors.delete(each); if (!held) this.actions.note(text); return; }
+        if (landed === null) this.errors.set(key, { text: text = held ? W.rollbackUnknown : [W.rollbackUnknown, text].join(SEP), revisions });
+      }
+      // A newer state already hides the reason, so it is said once instead, unless that state holds every choice.
+      if (!(held && key !== ROLLBACK_KEY) && this.view && this.view.revision.id !== revision) this.actions.note(text);
     }
   }
 
-  /** Kept choices were already offered once, so the ones this refusal leaves unsaved are offered again. */
-  private async refused(): Promise<void> {
+  /** Whether the write that followed `revision` was a rollback; null when what was read does not say. */
+  private rolledBack(revision: string): boolean | null {
+    const next = this.store.get("settingsHistory", SETTINGS_HISTORY.all)?.revisions.find(({ base }) => base === revision);
+    if (next) return Boolean(next.rollback_of);
+    return this.store.status("settings") === "ok" && this.view?.revision.id === revision ? false : null;
+  }
+
+  /** Kept choices were already offered once, so the ones this refusal leaves unsaved are offered again. False as in `dropQueued`. */
+  private async refused(): Promise<boolean> {
     const kept = this.edits.filter((edit, at) => edit.held && !this.edits.slice(at + 1).some((later) => later.key === edit.key)), before = this.basisSettings;
-    if (!(await this.dropQueued())) return;
+    if (!(await this.dropQueued())) return false;
     // Nor is a kept choice offered in place of a newer one for the same field, made while it was sent or while the settings were read again.
     const edits = kept.filter(({ key }) => !this.edits.some((each) => each.key === key));
     if (edits.length) this.lost = { edits, before };
+    return true;
   }
 
   /** False when `forget` ran during the read: what was lost then belongs to the person who left. */
   private async dropQueued(): Promise<boolean> { const generation = this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); return generation === this.generation; }
   private async stale(): Promise<void> {
     // The profile menu shows no kept change, so its switch goes back to the saved value, and the note says why.
-    const kept = this.edits.filter(({ key }) => key !== NOTIFICATIONS_KEY);
+    const kept = this.edits.filter(({ key, form }) => !form && key !== NOTIFICATIONS_KEY), forms = this.edits.filter(({ form }) => form);
     const before = this.basisSettings;
     if (!(await this.dropQueued())) return;
+    const read = this.view?.revision.id;
+    if (read) for (const { key } of forms) this.errors.set(key, { text: W.settingsStale, revisions: new Set([read]) });
     // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
     // A newer choice for the same field, made during that read, takes the place of the lost one. What was offered
     // before is taken from now, so a change discarded during the read stays discarded.

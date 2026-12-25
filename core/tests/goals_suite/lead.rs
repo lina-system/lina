@@ -354,6 +354,12 @@ async fn words_that_answer_follow_a_thread_or_name_an_agent_pass_the_new_lead_by
 #[tokio::test]
 async fn one_assignment_changes_at_a_time_and_to_dos_keep_who_asked_and_who_prepares() {
     let team = Team::new("lead_one_at_a_time", &["alpha", "beta", "gamma", "delta"]).await;
+    // More to-dos than a day prepares by default.
+    let (by, day) = (
+        json!({"kind": "cli", "principal": "owner", "device": "local"}),
+        json!({"intake": {"daily_preparations": 20}}),
+    );
+    ex! { &team.s, "INSERT INTO public.settings (rev, by, base, settings) VALUES (1, $1, 0, $2)", by, day };
     let goal = open_goal(&team.s, "delta", "Repaint the hall", None).await;
     asked(&team.s, "delta", Some(goal), "Which paint do we buy?").await;
 

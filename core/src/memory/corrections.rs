@@ -1,6 +1,7 @@
 //! What a person corrected about how an agent read or did something, one row of `memory.corrections` each. The row
 //! policy of the table keeps every agent to its own rows.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -34,6 +35,32 @@ const AREA: &str = "INSERT INTO memory.corrections (correction_id, agent_id, con
     VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'work', $4)
     ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
     DO UPDATE SET detail = memory.corrections.detail || excluded.detail";
+
+// A second call for the same message changes what it says of the reach and keeps the rest. Once the correction is a
+// source of a habit, a call can only narrow the habit: it can name a recipient that no source names differently, and say
+// that a correction of unknown reach depends on the recipient while no source is general. The last column says whether
+// something other than what this call told was kept.
+const WORK: &str = "INSERT INTO memory.corrections AS c (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
+    VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'work', jsonb_build_object('reach', $4::jsonb), $5)
+    ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
+    DO UPDATE SET detail = c.detail || jsonb_build_object('reach', CASE
+        WHEN NOT EXISTS (SELECT FROM memory.habit_sources AS s WHERE s.correction_id = c.correction_id)
+        THEN coalesce(c.detail -> 'reach', '{}') || (excluded.detail -> 'reach')
+        ELSE (SELECT CASE WHEN bool_or(memory.name_key(source.detail #>> '{reach,recipient}')
+                                       <> memory.name_key(excluded.detail #>> '{reach,recipient}'))
+                     THEN '{}' ELSE jsonb_strip_nulls(jsonb_build_object('recipient', excluded.detail #> '{reach,recipient}')) END
+                  || (c.detail -> 'reach')
+                  || CASE WHEN excluded.detail #>> '{reach,kind}' = 'recipient'
+                              AND coalesce(c.detail #>> '{reach,kind}', 'unknown') = 'unknown'
+                              AND NOT bool_or(source.detail #>> '{reach,kind}' IS NOT DISTINCT FROM 'general')
+                     THEN jsonb_build_object('kind', 'recipient') ELSE '{}' END
+              FROM memory.habit_sources AS s JOIN memory.habit_sources AS other USING (habit_id)
+                  JOIN memory.corrections AS source ON source.correction_id = other.correction_id
+              WHERE s.correction_id = c.correction_id) END)
+    RETURNING c.correction_id,
+        coalesce(($4::jsonb ->> 'kind') <> coalesce(c.detail #>> '{reach,kind}', 'unknown'), false)
+        OR ($4::jsonb ? 'recipient' AND memory.name_key($4::jsonb ->> 'recipient')
+            IS DISTINCT FROM memory.name_key(c.detail #>> '{reach,recipient}'))";
 
 const STYLE: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
     VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'style', $4, $5)
@@ -85,6 +112,48 @@ pub(crate) async fn add_area(
     tx.execute(AREA, &[&conversation, &message, &said, &Json(detail)])
         .await?;
     Ok(())
+}
+
+/// How far the agent says a work correction reaches.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ReachKind {
+    /// It is about how the person works, whoever the work is for.
+    General,
+    /// It depends on the recipient of the work.
+    Recipient,
+    /// The agent cannot tell. A correction that says nothing counts the same.
+    Unknown,
+}
+
+/// `detail.reach` of a work correction, as far as it is known. `memory.correction_reach` reads it back.
+#[derive(Debug, Serialize)]
+pub(crate) struct Reach {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ReachKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Uuid>,
+}
+
+/// Records a correction of how the agent just worked. Returns its id, and whether an earlier reach or recipient stands
+/// instead of the one told because a habit rests on it.
+pub(crate) async fn add_work(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    message: &str,
+    said: &str,
+    reason: &str,
+    reach: &Reach,
+) -> Result<(Uuid, bool), StoreError> {
+    let row = tx
+        .query_one(
+            WORK,
+            &[&conversation, &message, &said, &Json(reach), &reason],
+        )
+        .await?;
+    Ok((row.get(0), row.get(1)))
 }
 
 /// Records a correction of how the agent talked under `about = 'style'` and returns its id.

@@ -5,8 +5,8 @@ skills:
   listed: all
   # Given only when the task names them.
   on_request: [arena, swarm, interrogate]
-  # Meant for a machine's human user: never given to a run, even when named.
-  never: [which-skill, automate-me, ketchup-video, recall, reflect]
+  # Meant for a machine's human user, or for the core's own report tools: never given to a run, even when named.
+  never: [which-skill, automate-me, ketchup-video, recall, reflect, report-document]
 tools: [lina-engine]
 machine: {}
 # The node, not the run, pushes the branch to the task's repository after the run; the run sends nowhere.

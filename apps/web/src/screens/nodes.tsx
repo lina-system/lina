@@ -1,10 +1,11 @@
 import type { ComponentChildren } from "preact";
 import { createPortal } from "preact/compat";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { NodeInvite, RecordNode } from "../../../client/src/api/client";
 import type { Source, WriteResult } from "../../../client/src/data/source";
+import type { Store } from "../../../client/src/data/store";
 import { KoreanInput } from "../korean-input";
-import { capOf, connectionWord, devicesOf, failureWords, hasReport, joinCommand, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
+import { capOf, connectionWord, devicesOf, failureWords, gib, hasReport, joinCommand, lacksSpace, nodeMeasure, reportOf, reportsNow, type DeviceRow } from "../../../client/src/model/settings";
 import { back, currentPath, href, navigate, openPage } from "../router";
 import { span } from "../../../client/src/time";
 import { ErrorLine, useApp, useDismiss } from "../ui/parts";
@@ -13,7 +14,7 @@ import { useSettingsEdits } from "../ui/settings-edits";
 import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
 import { CODE_WORD, SEP, W } from "../../../client/src/words";
 import { LaptopIcon } from "../ui/icons";
-import { ChoiceRow, Group, pageHref, Pill, SettingRow } from "./settings-parts";
+import { ChoiceRow, Group, pageHref, Pill, type PillState, SettingRow } from "./settings-parts";
 import { ToolSignIn } from "./settings/machine-tools";
 import { Columns, DialogHead, ReadOnly, Stats } from "./settings/parts";
 import { HeaderEnd, SettingsShell } from "./settings/shell";
@@ -29,9 +30,9 @@ export function joinStep(invite: NodeInvite | null, nodes: readonly RecordNode[]
   return node ? { kind: "joined", node } : { kind: "invited", invite };
 }
 
-type FormAction = { word: string; disabled: boolean; run: () => void; testid: string; danger?: boolean };
+export type FormAction = { word: string; disabled: boolean; run: () => void; testid: string; danger?: boolean };
 type NodeFormProps = { title: string; testid: string; step: string; onClose: () => void; busy?: boolean; error?: string; action?: FormAction; children: ComponentChildren };
-function NodeForm({ title, testid, step, onClose, busy, error, action, children }: NodeFormProps) {
+export function NodeForm({ title, testid, step, onClose, busy, error, action, children }: NodeFormProps) {
   const { wide } = useApp();
   useDismiss(wide, onClose);
   const send = (look: string) => action && <button type="button" class={look} disabled={action.disabled} onClick={action.run} data-testid={action.testid}>{action.word}</button>;
@@ -82,16 +83,40 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
   );
 }
 
-export const roomState = (live: NonNullable<RecordNode["live"]>) => live.disk_mib === 0 ? W.nodeDisk : W.nodePressure[live.pressure];
-export const roomParts = (live: NonNullable<RecordNode["live"]>) => [W.memoryGb(Number((live.avail_memory_mib / 1024).toFixed(1))), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)];
+type Live = NonNullable<RecordNode["live"]>;
+/** Running tasks hold space until they end, so a shortage beside them is a wait and no fault of the disk. */
+export const shortage = (live: Live) => (live.pressure === "drain" ? W.nodePressure.drain : live.disk_mib && live.build_runs ? W.nodePressure.backpressure : W.nodeDisk);
+export function roomPill(live: Live): PillState {
+  if (lacksSpace(live)) return { text: shortage(live), tone: "waiting" };
+  if (live.pressure !== "ok") return { text: W.nodePressure[live.pressure], tone: "waiting" };
+  return { text: W.nodePressure.ok, tone: "done" };
+}
+const NODES_REFRESH_MS = 60_000;
+/** A node's ordinary reports, and its silence, send no event. */
+export function useFreshNodes(store: Store) {
+  useEffect(() => {
+    let reading = false;
+    const read = () => {
+      if (reading || document.visibilityState === "hidden") return;
+      reading = true;
+      void store.invalidate([["devices"]]).finally(() => { reading = false; });
+    };
+    const catchUp = () => { const at = store.receivedAt("devices"); if (at !== undefined && Date.now() - at * 1000 >= NODES_REFRESH_MS) read(); };
+    catchUp();
+    const timer = setInterval(read, NODES_REFRESH_MS);
+    document.addEventListener("visibilitychange", catchUp);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", catchUp); };
+  }, [store]);
+}
+export const roomParts = (live: Live) => [...(live.disk_mib === undefined ? [`${S.freeSpace} ${S.notMeasured}`] : []), W.memoryGb(gib(live.avail_memory_mib)), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)];
 
 export const nodeCap = (row: DeviceRow, live: RecordNode["live"]) => live?.cap ?? capOf(row);
 
 function stateOf(row: DeviceRow, live: RecordNode["live"]): string[] {
   const off = row.device.off ? [`${W.nodeAssigned} ${W.switchOff}`] : [];
   if (!row.connected || !live) return [...off, connectionWord(row), ...failureWords(row)].filter(Boolean);
-  const room = roomState(live), free = room === W.nodePressure.ok;
-  return [...off, off.length && free ? W.connected : room, ...failureWords(row), ...roomParts(live)];
+  const room = roomPill(live);
+  return [...off, off.length && room.tone === "done" ? W.connected : room.text, ...failureWords(row), ...roomParts(live)];
 }
 
 function NodeRow({ name, sub, control }: { name: string; sub: string | readonly string[]; control?: ComponentChildren }) {
@@ -108,13 +133,14 @@ export const NodesScreen = () => <SettingsShell page="nodes"><NodesPage /></Sett
 
 function NodesPage() {
   const { store, wide, page } = useApp(), edits = useSettingsEdits(), [joining, setJoining] = useState(false), devices = store.get("devices");
+  useFreshNodes(store);
   if (!devices) return <div class="list settings nodes"><p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p></div>;
   const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !hasReport(n));
-  const liveOf = (name: string) => devices.nodes.find((node) => node.name === name)?.live;
+  const nodeOf = (row: DeviceRow) => devices.nodes.find((node) => node.name === row.name), liveOf = (row: DeviceRow) => reportOf(row, nodeOf(row));
   const join = (look: string) => <button type="button" class={look} disabled={edits.view?.writable === false} onClick={() => wide ? setJoining(true) : openPage("join")} data-testid="node-join">{W.nodeJoin}</button>;
   const list = (
     <Group title={S.health}>
-      {rows.map((row) => <WorkNode key={row.name} row={row} live={liveOf(row.name)} />)}
+      {rows.map((row) => <WorkNode key={row.name} row={row} live={reportsNow(row, nodeOf(row)) ? liveOf(row) : undefined} />)}
       {waiting.map((node) => <NodeRow key={node.name} name={node.name} sub={W.nodeWaiting} />)}
     </Group>
   );
@@ -126,7 +152,7 @@ function NodesPage() {
           {wide ? null : <div class="node-bar">{join("text-button")}</div>}
           {wide ? <Columns slim main={list} aside={<Stats testid="nodes-summary" rows={[
             { name: S.running, value: rows.reduce((sum, row) => sum + row.running, 0), unit: S.unit.work },
-            { name: S.limit, value: rows.reduce((sum, row) => sum + nodeCap(row, liveOf(row.name)), 0), unit: S.unit.work },
+            { name: S.limit, value: rows.reduce((sum, row) => sum + nodeCap(row, liveOf(row)), 0), unit: S.unit.work },
             { name: S.offlineNodes, value: rows.filter((row) => row.connected === false).length, unit: S.unit.node },
           ]} />} /> : list}
         </>
@@ -200,8 +226,8 @@ export function NodeActions({ node, locked }: { node: RecordNode; locked: boolea
   return (
     <>
       <Group title={W.nodes}>
-        <SettingRow title={W.nodeName} sub={node.name} testid="node-name" control={act("rename", W.edit, `${W.nodeName} ${W.edit}`, "node-rename")} />
-        <SettingRow title={W.nodeKeeper} sub={keeper} testid="node-keeper" control={act("keeper", W.edit, `${W.nodeKeeper} ${W.edit}`, "node-keeper-edit")} />
+        <SettingRow title={W.nodeName} sub={node.name} testid="node-name" control={act("rename", W.edit, W.act(W.nodeName, W.edit), "node-rename")} />
+        <SettingRow title={W.nodeKeeper} sub={keeper} testid="node-keeper" control={act("keeper", W.edit, W.act(W.nodeKeeper, W.edit), "node-keeper-edit")} />
         <SettingRow title={W.nodeToken} control={act("renew", W.renew, W.nodeRenew, "node-renew")} />
         <SettingRow title={W.nodes} control={act("remove", W.takeOut, W.nodeRemove, "node-remove")} />
       </Group>

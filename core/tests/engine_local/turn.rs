@@ -24,6 +24,8 @@ mod approval_check;
 mod feed;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
+#[path = "turn/forget_page.rs"]
+mod forget_page;
 #[path = "turn/forgotten_reads.rs"]
 mod forgotten_reads;
 #[path = "turn/kept_approval.rs"]
@@ -442,9 +444,10 @@ async fn compaction_waits_for_a_forget_before_it_locks_the_conversation() {
     assert!(scalar::<bool>(&owner, compacted, &[&id]).await);
 }
 
-/// A conversation's compaction is the core's (lina#110): its `open` leaves the engine's own off, as it did before.
+/// A conversation's compaction is the core's (lina#110): its `open` leaves the engine's own off, as it did before. Its
+/// commands are judged one by one, so it gets no code kernel (lina#2002).
 #[tokio::test]
-async fn a_conversation_leaves_compaction_to_the_core() {
+async fn a_conversation_leaves_compaction_to_the_core_and_has_no_code_kernel() {
     let c = TurnCtx::new("compaction-off").await;
     c.post(&format!(
         "send:{}",
@@ -454,7 +457,9 @@ async fn a_conversation_leaves_compaction_to_the_core() {
     let opens = c.of("open");
     assert!(!opens.is_empty());
     assert!(
-        opens.iter().all(|o| o.get("compaction").is_none()),
+        opens
+            .iter()
+            .all(|o| o.get("compaction").is_none() && o.get("code_kernel").is_none()),
         "{opens:?}"
     );
 }
@@ -519,6 +524,7 @@ fn arguments(tool: &str) -> Value {
         "report" => {
             json!({"title": "Notes", "summary": "Short", "body": "The notes are short.", "line": "Short notes"})
         }
+        "report_guide" => json!({}),
         "routine_set" => json!({"name": "daily-notes"}),
         "search" => json!({"query": "notes"}),
         "secrets" => json!({"action": "list"}),

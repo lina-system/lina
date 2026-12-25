@@ -97,9 +97,11 @@ sql -c "select purpose,started_at,usage from public.model_calls order by call_id
 sql -c "select state,state_why from goals.goals; select n,title,kind,brief,done_when,state from goals.tasks; select run_id,state,cause,verified_by,head,pull_request from goals.runs" >"$out/result"
 sql -c "select run_id,seq,kind,data,at from goals.run_activity order by run_id,seq" >"$out/activity"
 sql -c "select json_build_object('run',run_id,'memo',result,'head',head) from goals.runs order by run_id" >"$out/memos.jsonl"
-for journal in "$LINA_HOME"/node/tasks/*/*/session.jsonl; do
+journals=0
+for journal in "$LINA_HOME"/node/journals/*/*.jsonl; do
   [[ -f $journal ]] || continue
-  run=$(basename "$(dirname "$journal")")
+  journals=$((journals + 1))
+  run=$(basename "$journal" .jsonl)
   jq -cs --arg run "$run" '
     reduce .[] as $entry ([];
       if $entry == "completed" or $entry.usage or $entry.recorded then .
@@ -110,6 +112,7 @@ for journal in "$LINA_HOME"/node/tasks/*/*/session.jsonl; do
     | {run:$run, id, name, path:.arguments.path, skill:.arguments.skill}
   ' "$journal" >>"$out/tools.jsonl"
 done
+if ((journals == 0)); then echo "The node kept no run journal, so tools.jsonl is missing" >&2; fi
 request "$api/goals/items?final=true" >"$out/finished.json"
 for repo in "$forge"/*.git; do
   git --git-dir="$repo" for-each-ref --format='%(refname) %(objectname)' >"$out/$(basename "$repo").refs"
@@ -118,5 +121,5 @@ for repo in "$forge"/*.git; do
   fi
 done
 # A finished goal still needs independent checks and blind grading.
-[[ $current = done* && $current != *'open|'* && $current != *'stopped|'* &&
+[[ $journals -gt 0 && $current = done* && $current != *'open|'* && $current != *'stopped|'* &&
    ( $current = *'|accepted'* || $current = *'|proven'* ) ]]

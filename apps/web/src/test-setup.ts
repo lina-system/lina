@@ -5,6 +5,9 @@ afterEach(() => {
   cleanup();
 });
 
+// The word tables follow the browser's language, and the tests read the Korean ones on every machine.
+Object.defineProperty(navigator, "language", { value: "ko-KR", configurable: true });
+
 // jsdom lacks the native modal methods the share sheet and the profile menu open with.
 if (typeof HTMLDialogElement !== "undefined") {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };

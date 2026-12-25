@@ -5,6 +5,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::crypto::domain::Domain;
 use crate::memory::sources::{WebExcerpt, web_excerpts};
 use crate::store::{AgentId, Store, StoreError};
 
@@ -34,6 +35,8 @@ fn preview(agent: &AgentId, page: WebExcerpt) -> Option<Preview> {
     let title = excerpt.lines().next()?.chars().take(80).collect();
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(PROCESS_PREVIEW_KEY.as_bytes())
         .expect("valid HMAC key");
+    mac.update(Domain::SourcePreview.as_bytes());
+    mac.update(&[0]);
     for field in [agent.as_str(), &sha256, &origin, &excerpt] {
         mac.update(field.as_bytes());
         mac.update(&[0]);
@@ -96,4 +99,33 @@ pub(crate) async fn resolve(
                 }))
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reference_made_for_another_purpose_is_not_the_one_a_page_has() {
+        let page = || WebExcerpt {
+            id: 7,
+            origin: "https://example.com/a".to_owned(),
+            sha256: "ab".to_owned(),
+            excerpt: "Alpha".to_owned(),
+        };
+        let given = preview(&AgentId::new("muse"), page()).unwrap().reference;
+        for (prefix, same) in [
+            ("lina.source-preview.v1\0", true),
+            ("lina.mcp-bearer.v1\0", false),
+            ("", false),
+        ] {
+            let mut mac =
+                Hmac::<sha2::Sha256>::new_from_slice(PROCESS_PREVIEW_KEY.as_bytes()).unwrap();
+            mac.update(prefix.as_bytes());
+            mac.update(b"muse\0ab\0https://example.com/a\0Alpha\0");
+            mac.update(&7_i64.to_be_bytes());
+            let made = format!("7.{}", URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()));
+            assert_eq!(made == given, same, "{prefix:?}");
+        }
+    }
 }

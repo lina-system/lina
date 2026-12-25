@@ -422,6 +422,25 @@ describe("mcp oauth flow", () => {
 		expect(authorizationProbes).toBe(1);
 	});
 
+	it("masks a secret in the network error of a failed registration", async () => {
+		const flow = new MCPOAuthFlow(
+			{
+				authorizationUrl: "https://provider.example/authorize",
+				tokenUrl: "https://provider.example/token",
+				registrationUrl: "https://provider.example/register",
+				fetch: async input => {
+					if (String(input) === "https://provider.example/register")
+						throw new Error("reset at /register?token=s3cret-b");
+					return new Response("Missing required parameter: client_id", { status: 400 });
+				},
+			},
+			{},
+		);
+		await expect(flow.generateAuthUrl("state", "http://127.0.0.1:53190/callback")).rejects.toThrow(
+			"network error — reset at /register?token=[redacted]",
+		);
+	});
+
 	it("names the missing-DCR case when no registration endpoint is advertised", async () => {
 		const flow = new MCPOAuthFlow(
 			{

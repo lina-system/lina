@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { LANGUAGE } from "../../client/src/language";
 
 /** `saved` is the saved value the field opens with, when what it holds is not all new text.
  *  `refusedWhy` names the element that says why nothing can be typed; the field keeps its place in the tab order.
@@ -33,7 +34,7 @@ export function KoreanInput({ label, placeholder, value, saved, onValue, inline 
   return (
     <label class={inline ? "note is-inline" : "note"}>
       {inline ? <span class="visually-hidden">{label}</span> : label}
-      <Tag placeholder={placeholder ?? (inline ? label : undefined)} ref={ref as never} type={multiline ? undefined : "text"} rows={multiline ? 1 : undefined} lang="ko" name="lina-note" inputMode="text"
+      <Tag placeholder={placeholder ?? (inline ? label : undefined)} ref={ref as never} type={multiline ? undefined : "text"} rows={multiline ? 1 : undefined} lang={LANGUAGE} name="lina-note" inputMode="text"
         enterKeyHint={onEnter ? "send" : "done"} autoCapitalize="none" autoCorrect="on" spellcheck autoComplete="off" disabled={disabled} readOnly={refusedWhy !== undefined} aria-disabled={refusedWhy === undefined ? undefined : true} aria-describedby={refusedWhy} defaultValue={value} data-saved={saved}
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={(e: CompositionEvent) => { composing.current = false; commit(e.currentTarget as Field); }}

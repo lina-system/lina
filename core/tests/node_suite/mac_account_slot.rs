@@ -294,13 +294,11 @@ async fn mac_account_slot_reclaims_detached_process_and_home_on_exit_and_stop() 
     .await;
 }
 
-/// lina#2037: the program that launches an account slot hands on its own environment, so it holds no variable of the
-/// machine user when the run is an external agent's.
-#[tokio::test]
-async fn an_agent_in_an_account_slot_sees_no_variable_of_the_machine_user() {
+/// How a run of the pinned stand-in `script` ends on a node of account slots.
+async fn agent_in_an_account_slot(name: &str, script: &str) -> (String, Option<i32>) {
     // The helper's `kill` reads every process of the host, so a busy one gets more time than the short LEASE.
-    let h = Harness::with_args("mac_slot_agent", &["--lease", "30"]).await;
-    let scratch = Scratch::new("mac_slot_agent_helper");
+    let h = Harness::with_args(name, &["--lease", "30"]).await;
+    let scratch = Scratch::new(&format!("{name}_helper"));
     let homes_dir = scratch.0.join("homes");
     fs::create_dir_all(&homes_dir).unwrap();
     let helper = fake_mac_helper(
@@ -311,7 +309,7 @@ async fn an_agent_in_an_account_slot_sees_no_variable_of_the_machine_user() {
     let (_, token) = h.join("mac-agent-box").await;
     let bin = scratch.0.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    lina_node::install(&bin, "lina-pinned-stand-in", CLEAN_ONLY);
+    lina_node::install(&bin, "lina-pinned-stand-in", script);
     let _runner = Runner::start_with_agents(
         &h.dir("mac-agent-node"),
         lina_node::base(&h.core),
@@ -337,8 +335,34 @@ async fn an_agent_in_an_account_slot_sees_no_variable_of_the_machine_user() {
             },
         )
         .await;
-    let (_, exit_code, ..) = h.reaches(run, "unverified").await;
+    let (cause, exit_code, ..) = h.reaches(run, "unverified").await;
+    (cause, exit_code)
+}
+
+/// lina#2037: the program that launches an account slot hands on its own environment, so it holds no variable of the
+/// machine user when the run is an external agent's.
+#[tokio::test]
+async fn an_agent_in_an_account_slot_sees_no_variable_of_the_machine_user() {
+    let (_, exit_code) = agent_in_an_account_slot("mac_slot_agent", CLEAN_ONLY).await;
     assert_eq!(exit_code, Some(0));
+}
+
+/// lina#2036: a program that is another version for the run's account does not start there.
+#[tokio::test]
+async fn an_agent_at_another_version_in_its_account_does_not_start() {
+    let script = CLEAN_ONLY.replacen(
+        '\n',
+        "\ncase \"$1$LINA_MAC_SLOT_ACCOUNT\" in --version?*) echo 'pinned-stand-in 0.9.0'; exit 0;; esac\n",
+        1,
+    );
+    assert_eq!(
+        agent_in_an_account_slot("mac_slot_agent_version", &script).await,
+        (
+            "pinned-stand-in: installed pinned-stand-in 0.9.0, pinned pinned-stand-in 1.0.0"
+                .to_owned(),
+            None
+        )
+    );
 }
 
 #[tokio::test]

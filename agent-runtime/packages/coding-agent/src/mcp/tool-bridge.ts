@@ -639,7 +639,7 @@ function getMcpAuthChallenge(result: MCPToolCallResult): MCPAuthChallenge | unde
  */
 function getStepUpChallenge(error: unknown): MCPAuthChallenge | undefined {
 	if (!(error instanceof MCPTransportError) || error.failure !== "http_status") return undefined;
-	const challenge = error.message.match(/\[WWW-Authenticate: (.*?)(?:; Mcp-Auth-Server: [^\]]*)?\]$/)?.[1];
+	const challenge = error.answer.match(/\[WWW-Authenticate: (.*?)(?:; Mcp-Auth-Server: [^\]]*)?\]$/)?.[1];
 	if (challenge === undefined || insufficientScopeOf([challenge]) === undefined) return undefined;
 	return { wwwAuthenticate: [challenge] };
 }

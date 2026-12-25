@@ -21,6 +21,7 @@ use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
 use crate::application::display_rule::{self, Reading};
+use crate::application::inner_layer::{LiveInner, StoredInner};
 use crate::application::inner_life::Refusals;
 use crate::goals;
 use crate::memory::briefing;
@@ -30,7 +31,7 @@ use crate::permissions::secrets::Vault;
 use crate::services::{AppTools, Services};
 use crate::store::{self, AgentId, CoreLock, Store, StoreError};
 use crate::talk::before;
-use crate::talk::bond_guard::{BondReplyBoundary, EmptyInner};
+use crate::talk::bond_guard::BondReplyBoundary;
 use crate::talk::frames::Frame;
 use crate::talk::input::{self, Input};
 use crate::talk::lines::{self, Conversation};
@@ -837,7 +838,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         presend: Arc::new(BondReplyBoundary::new(
             store.clone(),
             Arc::new(model.clone()),
-            Arc::new(EmptyInner),
+            Arc::new(StoredInner(store.clone())),
             context::system_clock(),
         )),
         model,
@@ -850,7 +851,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         steers: Steers::default(),
         summary_claims: crate::memory::refine::summary::Claims::default(),
         tool_limit: run.tool_limit,
-        world_state: Arc::new(context::Live::new(store.clone(), context::system_clock())),
+        world_state: Arc::new(LiveInner::new(store.clone(), context::system_clock())),
         store,
     };
     let mut record = Record {

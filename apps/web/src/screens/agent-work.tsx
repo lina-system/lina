@@ -6,7 +6,7 @@ import type { Store } from "../../../client/src/data/store";
 import { itemLine, itemWords } from "../../../client/src/model";
 import { plainSchedule } from "../../../client/src/model/schedule";
 import type { SideItem } from "../side";
-import { clock, dateClock } from "../../../client/src/time";
+import { clock, dateClock, dateLabel } from "../../../client/src/time";
 import { CardMark, useCards } from "../ui/card";
 import { ActivityIcon, NoteIcon, SlidersIcon } from "../ui/icons";
 import { AgentMark, agentName, Disclosure, itemTime, useApp } from "../ui/parts";
@@ -20,7 +20,7 @@ const toggleOf = (automation: Automation) => automation.state === "on" ? "pause"
 function plainWhen({ kind, when, measure, direction, threshold, unit }: Automation): string | null {
   if (kind === "routine") return plainSchedule(when);
   // A routine that checks a condition is a monitor too: its condition is a sentence and has no parts.
-  if (kind === "monitor") return direction ? `${measure} ${threshold} ${unit} ${AUTOMATION.direction[direction]}` : when;
+  if (kind === "monitor") return direction ? AUTOMATION.direction[direction](measure!, `${threshold} ${unit}`) : when;
   const due = Date.parse(when.split(" ")[0]) / 1000;
   return Number.isNaN(due) ? null : dateClock(due);
 }
@@ -196,7 +196,7 @@ const FIRE_MARK = { failed: "cross", quiet: "check", reported: "check", skipped_
 
 function DayClock({ at }: { at: number }) {
   const time = clock(at);
-  return <span><span class="routine-day">{dateClock(at).replace(time, `(${AUTOMATION.dayNames[new Date(at * 1000).getDay()]})`)}</span> {time}</span>;
+  return <span><span class="routine-day">{`${dateLabel(at)} (${AUTOMATION.dayNames[new Date(at * 1000).getDay()]})`}</span> {time}</span>;
 }
 
 function RoutineRow({ agent, automation }: { agent: string; automation: Automation }) {

@@ -48,6 +48,47 @@ pub fn masked(text: &str) -> String {
     once(redact::stored(&mask_credentials_and_numbers(text)))
 }
 
+/// The end of what a program printed, at most `most` bytes: the whole of `text` is masked first. `cut` says that its
+/// beginning is already missing. Its first line is then incomplete and is left out, or its first word when it has no
+/// other line. A key block without its beginning or its end is masked too. A last line with test totals stays as printed.
+pub fn masked_end(text: &str, cut: bool, most: usize) -> String {
+    let last = text.trim_end().rfind('\n').unwrap_or(0);
+    let (mut body, mut totals) = (text, "");
+    if test_totals(text[last..].trim_start_matches('\n')).is_some() {
+        (body, totals) = text.split_at(last);
+    }
+    if cut {
+        body = match body.split_once('\n') {
+            Some((_, rest)) if !rest.is_empty() => rest,
+            _ => body
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, rest)| rest),
+        };
+    }
+    // A key block may have begun before a cut, or never close.
+    let mut open = cut.then_some(0);
+    if !cut {
+        for marker in redact::KEY_MARKER.captures_iter(body.as_bytes()) {
+            open = match &marker[1] {
+                b"END" => None,
+                _ => open.or(marker.get(0).map(|m| m.start())),
+            };
+        }
+    }
+    let (closed, open) = body.split_at(open.unwrap_or(body.len()));
+    let mut out = masked(&format!("{closed}{}", redact::cut_key_blocks(open)));
+    out.push_str(totals);
+    out.split_off(out.ceil_char_boundary(out.len().saturating_sub(most)))
+}
+
+/// The passed and failed tests in a line `LINA_TEST_COUNTS <passed> <failed>`.
+pub(crate) fn test_totals(line: &str) -> Option<(u64, u64)> {
+    let mut words = line.strip_prefix("LINA_TEST_COUNTS ")?.split_whitespace();
+    let passed = words.next()?.parse::<u64>().ok()?;
+    let failed = words.next()?.parse::<u64>().ok()?;
+    words.next().is_none().then_some((passed, failed))
+}
+
 fn mask_credentials_and_numbers(text: &str) -> String {
     let secret = redact::SECRET;
     let keep_mask = |caps: &Captures| format!("{}{secret}", &caps[1]);

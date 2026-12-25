@@ -361,6 +361,44 @@ async fn report_pictures_are_saved_together_from_the_working_folder() {
 }
 
 #[tokio::test]
+async fn a_report_over_the_phone_read_is_refused_unsaved_until_its_detail_is_folded() {
+    let db = alpha_db("report_length");
+    let make = |id: &str, body: String| {
+        call1(
+            id,
+            "report",
+            json!({"title":"Plan", "summary":"Steps", "line":"Read it.", "body":body}),
+        )
+    };
+    let (shown, detail) = ("가".repeat(8_000), "나".repeat(4_000));
+    let folded = format!("{shown}\n\n```lina:fold 부록\n{detail}\n```");
+    let (model, core) = run(
+        &db,
+        vec![
+            call1("guide", "report_guide", json!({})),
+            make("long", format!("{shown}{detail}")),
+            make("folded", folded.clone()),
+            says("Saved."),
+        ],
+    );
+    say_ok(&core, "Write the plan.").await;
+    let guide = res_in(&model.requests(), "guide");
+    let guide = guide["guide"].as_str().unwrap();
+    assert!(guide.contains("8,000") && guide.contains("\n# Korean Protocol\n"));
+    let refused = res_in(&model.requests(), "long");
+    let refused = refused["error"].as_str().unwrap();
+    assert!(
+        refused.contains("12000") && refused.contains("lina:fold"),
+        "{refused}"
+    );
+    let listed = get_json(&core, "/reports").await;
+    let reports = listed["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 1);
+    let path = format!("/reports/{}", vs(&reports[0], "id"));
+    assert_eq!(get_json(&core, &path).await["body"], folded);
+}
+
+#[tokio::test]
 async fn report_picture_limits_are_inclusive_and_rejections_leave_no_report_or_pointer() {
     let db = alpha_db("report_limits");
     let folder = workdir(&db, "report_limits");

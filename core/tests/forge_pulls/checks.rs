@@ -56,6 +56,46 @@ async fn pending_push_is_visible_and_takeover_discards_its_pack() {
 }
 
 #[tokio::test]
+async fn a_check_log_is_masked_before_it_is_stored_and_keeps_its_counts() {
+    let mut c = Ctx::setup("masked_log").await;
+    let tip = c.push_branch(
+        "origin/main",
+        "main",
+        "forge-checks.json",
+        r#"{"checks":[{"name":"tests","platform":"linux-x64","command":"true"}]}"#,
+    );
+    let (run, _) = c.worker_push(&tip, "change", "new").await;
+    let link = c.seen(run).await.pull_request.unwrap();
+    let token = format!("ghp_{}", "aB3d".repeat(9));
+    // A node of an older version sends the last 16384 bytes as they were printed.
+    let whole = format!("remote: {token}\ntest a ... FAILED\nLINA_TEST_COUNTS 1 1\n");
+    let end = "\nLINA_TEST_COUNTS 1 1\n";
+    let key = format!("{}\n-----END PRIVATE KEY-----", "Qk9s".repeat(16));
+    let start = format!("{}\n{key}\n", &token[20..]);
+    let cut = format!(
+        "{start}{}{end}",
+        "x".repeat(16384 - start.len() - end.len())
+    );
+    assert_eq!(cut.len(), 16384);
+    for log in [&whole, &cut] {
+        let job = c.slot(c.machine).await.unwrap();
+        c.finish(job.claim, Some(false), log).await;
+    }
+    let pr = c.pull_request(&link).await;
+    let check = pr.checks.iter().find(|c| c.name == "tests").unwrap();
+    let detail = check.detail.as_deref().unwrap();
+    assert!(!detail.contains(&token[token.len() - 8..]), "{detail}");
+    assert!(!detail.contains("Qk9s"), "{detail}");
+    assert!(detail.contains("test a ... FAILED") && detail.contains("xxx"));
+    assert_eq!(
+        detail.matches("passed 1, failed 1\n").count(),
+        2,
+        "{detail}"
+    );
+    assert_eq!(detail.matches(end).count(), 2, "{detail}");
+}
+
+#[tokio::test]
 async fn cancelled_ticket_releases_the_candidate_pack_and_claim() {
     let mut c = Ctx::setup("cancel_pack").await;
     let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);

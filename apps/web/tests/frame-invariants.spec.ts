@@ -14,7 +14,7 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       await expect(group).toHaveCSS("box-shadow", "none");
     }
     for (const [route, selector] of [
-      ["todos", ".todo-section > .rows.group-card, .todo-agent"], ["me", ".me-controls, .me-screen .rows"],
+      ["todos", ".todo-section > .rows.group-card, .todo-agent"], ["me", ".me-screen .group-card"],
       ["settings", ".settings-index .rows"], ["settings/agents", ".settings-body .is-titled, .settings-page .rows:not(.settings-body .is-titled > .rows)"],
       ["nodes", ".nodes .rows"], ["scenarios", ".scenario-catalog .empty"],
       ["talk/ag-1/me", ".agent-work .rows"],
@@ -74,7 +74,7 @@ for (const width of [390, 768, 1440]) {
     test.skip(info.project.name !== (width === 390 ? "phone" : "wide"));
     await page.setViewportSize({ width, height: 900 });
     for (const [route, selectors] of [
-      ["me", [".person-face > .one-line", ".me-controls .profile-row > span:first-of-type", ".me-screen .row .title"]],
+      ["me", [".me-column:first-child .settings-head span"]],
       ["settings", [".settings-head span", ".settings-index .row .title", ".settings-index .row .lines > .sub"]],
       ["scenarios", [".scenario-catalog .empty"]],
       ["desk", [".desk > .desk-recent .section-head", ".desk > :not(.desk-recent) .section-head", ".desk-columns button:first-child", ".desk-tree > li > .desk-row .icon", ".desk-tree > .desk-file-row .desk-name"]],
@@ -88,12 +88,12 @@ for (const width of [390, 768, 1440]) {
       const layered = ["me", "settings", "scenarios"].includes(route);
       // Beside the settings menu the index is a 568px column with 24px at its sides, a 20px inset and a 32px mark, 14px before the words.
       const beside = route === "settings" && width >= 900;
-      const columnInset = beside ? (pane.width - 568) / 2 : layered ? Math.max(0, (pane.width - 850) / 2)
+      const columnInset = beside ? (pane.width - 568) / 2 : layered ? Math.max(0, (pane.width - (route === "me" ? 1092 : 850)) / 2)
         : route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
       for (const selector of selectors) {
         // A window's Desk is drawn 20 px in; its table sets labels at 32 px and rows at 40 px.
         const inset = route !== "desk" || width < 900 ? 16 : selector.includes(".desk-recent .") ? 20 : selector.includes(".desk-tree") ? 40 : 32;
-        const edge = pane.x + columnInset + (beside ? 24 + 20 + (selector === ".settings-head span" ? 0 : 1 + 32 + 14) : inset + (layered ? 16 : 0));
+        const edge = pane.x + columnInset + (beside ? 24 + 20 + (selector === ".settings-head span" ? 0 : 1 + 32 + 14) : inset + (layered && !(route === "me" && selector === ".settings-head span") ? (route === "me" && width >= 900 ? 20 : 16) : 0));
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
         if (route === "scenarios") {
@@ -179,6 +179,7 @@ test("a goal's detail beside its thread keeps 320 px", async ({ page }) => {
   for (const width of [900, 1024, 1043, 1121]) {
     await page.setViewportSize({ width, height: 900 });
     await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo");
+    await page.getByTestId("thread-menu").click();
     await page.getByTestId("thread-detail").click();
     const detail = page.getByTestId("detail-pane");
     await expect(detail).toBeVisible();
@@ -266,10 +267,10 @@ test("quick-add shares both edges with the task groups at 390", async ({ page })
   }
 });
 
-test("Me groups the profile row with its controls", async ({ page }) => {
+test("Me keeps the owner's card in one column with its quick settings", async ({ page }) => {
   await gotoSynthetic(page, "#/me");
   await expect(page.getByTestId("person")).toBeVisible();
-  expect(await page.getByTestId("person").evaluate(el => el.closest(".me-controls.group-card") !== null)).toBe(true);
+  expect(await page.getByTestId("person").evaluate(el => el.matches(".group-card") && el.closest(".me-column")!.querySelector("[data-testid=me-bell]") !== null)).toBe(true);
 });
 
 test("a current timeline has no new-post prompt", async ({ page }) => {

@@ -11,10 +11,10 @@ use lina_core::goals::contract::handoff;
 use lina_core::goals::contract::progress;
 use lina_core::goals::contract::recovery::{Cause as Kind, classify};
 use lina_core::goals::contract::run_result::RunResult;
-use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict, When};
+use lina_core::wire::frame::{Call, CodeKernel, CommandEnv, Open, Outcome, Verdict, When};
 use lina_core::wire::pump::{Report as Frame, WORKER_PATH, runtime_env};
 use lina_core::wire::session::{End, Event};
-use lina_core::wire::worker::{Journal, Start, Worker};
+use lina_core::wire::worker::{Folders, Journal, Start, Worker};
 use reqwest::StatusCode;
 use rustix::process::Pid;
 use serde_json::Value;
@@ -44,6 +44,18 @@ fn verdict(server: Option<&str>) -> Verdict {
         Some(_) => Verdict::Block {
             reason: "This server is not in the worker package.".into(),
         },
+    }
+}
+
+/// The limits of a run's code kernels, for a slot of this much memory. A kernel gets half of it, so one kernel that
+/// asks for too much fails on its own before the slot's limit ends the whole run; two full ones can still reach that
+/// limit. Processor time bounds a program that keeps running unseen; a cell's own time limit ends the usual long one
+/// (docs/core/engine.md#code-kernel). Bun does not start under a limit much below 512 MiB.
+fn code_kernel(slot_mib: u64) -> CodeKernel {
+    CodeKernel {
+        memory_mib: (slot_mib / 2).max(512),
+        cpu_seconds: 4 * 60 * 60,
+        detach_ms: 30_000,
     }
 }
 
@@ -138,8 +150,8 @@ async fn record(core: &Core, held: Held, journal: &mut Journal) -> Result<(), Fa
 }
 
 /// Reports the usage that an earlier claim of the run left unacknowledged in its journal.
-pub(super) async fn recover_usage(core: &Core, root: &Path, held: Held) -> io::Result<()> {
-    let mut journal = Journal::recover_usage(root, held.run)?;
+pub(super) async fn recover_usage(core: &Core, folder: &Folder, held: Held) -> io::Result<()> {
+    let mut journal = Journal::recover_usage(&folder.journals().path()?, held.run)?;
     record(core, held, &mut journal)
         .await
         .map_err(io::Error::other)
@@ -178,7 +190,7 @@ impl Session {
             if !prepared.continued {
                 return Err(io::Error::other("the previous work folder is missing"));
             }
-            recover_usage(core, &folder.root, held).await?;
+            recover_usage(core, folder, held).await?;
             Start::Resume
         } else {
             Start::First(&prepared.brief)
@@ -229,6 +241,10 @@ impl Session {
             browser: dirs.browser.as_ref().map(|host| host.address.clone()),
             request_ids: true,
             async_jobs: false,
+            code_kernel: dirs.container.map(|container| {
+                let reserved = given.reservation.map(|size| size.limit_mib);
+                code_kernel(reserved.unwrap_or(container.memory_mib))
+            }),
             takes_over: false,
             models: config.models,
             model: config.model,
@@ -373,7 +389,10 @@ impl Session {
                 &slot.runtime().binary,
                 slot.start_args(),
                 build,
-                &task_root,
+                Folders {
+                    task: &task_root,
+                    journals: &folder.journals().path()?,
+                },
                 open,
                 start,
             )?;
@@ -467,7 +486,10 @@ impl Session {
                 &launch_bin,
                 launch_args,
                 build,
-                &folder.root,
+                Folders {
+                    task: &folder.root,
+                    journals: &folder.journals().path()?,
+                },
                 open,
                 start,
             )?;
@@ -508,7 +530,10 @@ impl Session {
             }
             let worker = Worker::start_with_outbound(
                 program,
-                &folder.root,
+                Folders {
+                    task: &folder.root,
+                    journals: &folder.journals().path()?,
+                },
                 open,
                 start,
                 variables,
@@ -962,6 +987,12 @@ mod tests {
             (report.cause, report.limit_until, report.exit_code),
             (Cause::Exit, None, Some(1))
         );
+    }
+
+    #[test]
+    fn a_kernel_gets_half_of_its_slot_and_never_less_than_it_needs_to_start() {
+        let memory = |slot| code_kernel(slot).memory_mib;
+        assert_eq!((memory(8192), memory(4096), memory(512)), (4096, 2048, 512));
     }
 
     #[test]

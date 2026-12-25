@@ -14,7 +14,16 @@ import {
 	type SuffixMatchCache,
 } from "./read-path-resolution";
 import * as sqlite from "./sqlite-reader";
-import { DEFAULT_MAX_LINES, truncateHead } from "./streaming-output";
+import {
+	DEFAULT_MAX_LINES,
+	marginStart,
+	MASK_MARGIN_BYTES,
+	maskedParts,
+	maskedWhole,
+	NOT_SHOWN,
+	truncateHead,
+	truncateHeadBytes,
+} from "./streaming-output";
 import { ToolError, throwIfAborted } from "./tool-errors";
 import { toolResult } from "./tool-result";
 
@@ -70,18 +79,39 @@ export async function resolveSqliteReadPath(
 	return null;
 }
 
+/** `rows` with every text cell as the host masks it whole: a table shows only the start of a cell. */
+async function maskedRows(
+	session: ToolSession,
+	rows: Record<string, unknown>[],
+	dbPath: string,
+): Promise<Record<string, unknown>[]> {
+	const cells = rows.flatMap(row => Object.values(row).filter(value => typeof value === "string"));
+	const parts = cells.map(cell => {
+		const text = truncateHeadBytes(cell, 2 * MASK_MARGIN_BYTES).text;
+		return { text, to: text.length < cell.length ? marginStart(text) : undefined };
+	});
+	const masked = await maskedParts(session, parts, [dbPath]);
+	let next = 0;
+	const shown = (value: unknown) => (typeof value === "string" ? (masked[next++]?.text ?? NOT_SHOWN) : value);
+	return rows.map(row => Object.fromEntries(Object.entries(row).map(([column, value]) => [column, shown(value)])));
+}
+
 /** Renders every selector but the table listing, which is truncated and limit-flagged separately. */
-function renderSelection(
+async function renderSelection(
+	session: ToolSession,
 	db: Database,
 	selector: Exclude<sqlite.SqliteSelector, { kind: "list" }>,
 	dbPath: string,
-): string {
+): Promise<string> {
 	switch (selector.kind) {
 		case "schema": {
 			const { table, sampleLimit } = selector;
 			const sample = sqlite.queryRows(db, table, { limit: sampleLimit, offset: 0 });
-			const schema = sqlite.getTableSchema(db, table);
-			const output = sqlite.renderSchema(schema, { columns: sample.columns, rows: sample.rows });
+			const schema = await maskedWhole(session, sqlite.getTableSchema(db, table), [dbPath]);
+			const output = sqlite.renderSchema(schema, {
+				columns: sample.columns,
+				rows: await maskedRows(session, sample.rows, dbPath),
+			});
 			const remaining = sqlite.formatRemainingRows(sample.totalCount, sample.rows.length);
 			if (remaining === null) return output;
 			return `${output}\n[${remaining}; append :${table}?limit=20&offset=${sample.rows.length} to the database path to continue]`;
@@ -91,17 +121,26 @@ function renderSelection(
 			const lookup = sqlite.resolveTableRowLookup(db, table);
 			const row =
 				lookup.kind === "pk" ? sqlite.getRowByKey(db, table, lookup, key) : sqlite.getRowByRowId(db, table, key);
-			return row ? sqlite.renderRow(row) : `No row found in table '${table}' for key '${key}'.`;
+			if (row) return sqlite.renderRow((await maskedRows(session, [row], dbPath))[0]!);
+			return `No row found in table '${table}' for key '${key}'.`;
 		}
 		case "query": {
 			const { table, offset, limit, where, order } = selector;
 			const { columns, rows, totalCount } = sqlite.queryRows(db, table, selector);
-			return sqlite.renderTable(columns, rows, { totalCount, offset, limit, table, dbPath, where, order });
+			return sqlite.renderTable(columns, await maskedRows(session, rows, dbPath), {
+				totalCount,
+				offset,
+				limit,
+				table,
+				dbPath,
+				where,
+				order,
+			});
 		}
 		case "raw": {
 			const { sql, page } = selector;
 			const result = sqlite.executeReadQuery(db, sql, page);
-			const output = sqlite.renderTable(result.columns, result.rows, {
+			const output = sqlite.renderTable(result.columns, await maskedRows(session, result.rows, dbPath), {
 				totalCount: { kind: "exact", rows: result.rows.length },
 				offset: 0,
 				limit: result.rows.length || DEFAULT_MAX_LINES,
@@ -137,6 +176,7 @@ export function headTruncatedResult(
 }
 
 export async function readSqlite(
+	session: ToolSession,
 	resolvedSqlitePath: ResolvedSqliteReadPath,
 	signal?: AbortSignal,
 ): Promise<AgentToolResult<ReadToolDetails>> {
@@ -150,14 +190,20 @@ export async function readSqlite(
 		db = await sqlite.openSqliteReadConnection(absolutePath);
 		throwIfAborted(signal);
 		if (selector.kind !== "list") {
-			const output = renderSelection(db, selector, absolutePath);
+			const output = await renderSelection(session, db, selector, absolutePath);
 			return toolResult<ReadToolDetails>(details)
 				.text(prependSuffixResolutionNotice(output, suffixResolution))
 				.sourcePath(absolutePath)
 				.done();
 		}
 		const listLimit = applyListLimit(sqlite.listTables(db), { limit: 500 });
-		const output = prependSuffixResolutionNotice(sqlite.renderTableList(listLimit.items), suffixResolution);
+		const names = await maskedParts(
+			session,
+			listLimit.items.map(table => ({ text: table.name })),
+			[absolutePath],
+		);
+		const tables = listLimit.items.map((table, index) => ({ ...table, name: names[index]?.text ?? NOT_SHOWN }));
+		const output = prependSuffixResolutionNotice(sqlite.renderTableList(tables), suffixResolution);
 		return headTruncatedResult(details, output, absolutePath, { resultLimit: listLimit.meta.resultLimit?.reached });
 	} catch (error) {
 		if (error instanceof ToolError) throw error;

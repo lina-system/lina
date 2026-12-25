@@ -7,6 +7,67 @@ use std::sync::{
 };
 
 #[tokio::test]
+async fn a_cancelled_read_resumes_from_the_last_confirmed_place() {
+    let lists = Arc::new(AtomicUsize::new(0));
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let stall = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let routes = Router::new().fallback(get({
+        let (lists, stalled, stall) = (lists.clone(), stalled.clone(), stall.clone());
+        move |uri: Uri| async move {
+            Json(match uri.path().rsplit('/').next().unwrap() {
+                "profile" => json!({"emailAddress": "alpha@example.test"}),
+                "messages" if uri.query().unwrap_or("").contains("labelIds=SENT") => {
+                    json!({"resultSizeEstimate": 0})
+                }
+                "messages" => {
+                    lists.fetch_add(1, Ordering::SeqCst);
+                    json!({"messages": (0..60).map(|n| json!({"id": n.to_string()})).collect::<Vec<_>>()})
+                }
+                id => {
+                    if stall.load(Ordering::SeqCst) {
+                        stalled.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    json!({"id": id, "threadId": id, "labelIds": ["INBOX"], "internalDate": "2000", "payload": {"headers": []}})
+                }
+            })
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let token = Secret::from("fixture".to_owned());
+    let progress = Progress::default();
+    let read = || async {
+        Mailbox::open(&root, &token)
+            .await
+            .unwrap()
+            .count(
+                DateTime::from_timestamp(1, 0).unwrap(),
+                DateTime::from_timestamp(3, 0).unwrap(),
+                &HashSet::new(),
+                &progress,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(read().await, Count::Pending);
+    stall.store(true, Ordering::SeqCst);
+    tokio::select! {
+        _ = read() => panic!("the read finished behind the stall"),
+        () = stalled.notified() => {}
+    }
+    stall.store(false, Ordering::SeqCst);
+    let mut count = read().await;
+    while count == Count::Pending {
+        count = read().await;
+    }
+    assert_eq!(count, Count::Complete(60));
+    assert_eq!(lists.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn only_complete_mail_ranges_count() {
     let profiles = Arc::new(AtomicUsize::new(0));
     let routes=Router::new().fallback(get(move |uri:Uri| {

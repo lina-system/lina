@@ -20,6 +20,7 @@ import { useOpen } from "../ui/side-nav";
 import { DETAIL_WORD, ROUND9_WORD, SEP, STATE_WORD, W, WORK_GROUP } from "../../../client/src/words";
 import { GoalScreen } from "./details";
 import { AgentTalk, TalkHead } from "./talk";
+import { ConnectionBanner } from "../ui/connection-banner";
 import "./todo-list.css";
 
 export const openChat = (agent: string, card?: string) => openTodoPanel(card ? { kind: "chat", agent, card } : { kind: "chat", agent });
@@ -70,6 +71,7 @@ export function TodoListScreen() {
   return (
     <div class="list todos">
       <section data-testid="screen-todos" aria-label={WORK_GROUP.todo}>
+      <ConnectionBanner />
       <ul class="rows" aria-label={W.quickAdd}><li class="row quick-add-row" data-testid="todo-quick-add"><QuickAddForm /></li></ul>
       <div class="todo-head">
         <h2>{W.groupBy}</h2>

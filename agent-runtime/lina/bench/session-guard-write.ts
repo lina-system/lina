@@ -201,7 +201,7 @@ function createGuardAndManager(
 		localDir,
 		sessionFolder,
 		undefined,
-		async text => text,
+		async texts => [...texts],
 		fn => guard.withWrite(fn),
 	);
 	return { guard, artifacts };

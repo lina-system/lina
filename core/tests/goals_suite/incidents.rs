@@ -95,8 +95,8 @@ impl World {
     }
 }
 
-fn close(alert: &Alert, badge: i64) -> Value {
-    json!({"v": 1, "type": "close", "tag": format!("notice:{}", alert.notice), "badge": badge})
+fn close(alert: &Alert) -> Value {
+    json!({"v": 1, "type": "close", "tag": format!("notice:{}", alert.notice)})
 }
 
 /// Each source has two subjects, 0 and 1, that work after [`Source::set_up`].
@@ -281,7 +281,8 @@ async fn a_recovery_closes_its_own_incident_alone_and_the_next_failure_is_a_new_
         let open: Vec<bool> = alerts.iter().map(|a| a.open).collect();
         eq!(open, [false, true], "{source:?}");
         ok!(alerts[0].read && !alerts[1].read, "{source:?}");
-        eq!(pushed(&w.s).await, [close(&alerts[0], 1)], "{source:?}");
+        eq!(pushed(&w.s).await, [close(&alerts[0])], "{source:?}");
+        eq!(icon(&w.s).await, 1, "{source:?}");
 
         let w = w.restarted().await;
         source.still_fails(&w, 1).await;
@@ -306,7 +307,7 @@ async fn an_alert_the_person_has_seen_ends_and_is_not_repeated_while_the_failure
         sh!(&w.s, |tx| {
             talk::notices_read_through(tx, NoticeId(seen.notice)).await
         });
-        eq!(pushed(&w.s).await, [close(&seen, 0)], "{source:?}");
+        eq!(pushed(&w.s).await, [close(&seen)], "{source:?}");
         eq!(icon(&w.s).await, 0, "{source:?}");
 
         let w = w.restarted().await;
@@ -377,7 +378,8 @@ async fn a_good_pass_reported_late_neither_ends_a_refusal_nor_makes_the_next_one
 
     // A good pass from after the refusal does end it.
     source.recovers(&w, 0).await;
-    eq!(pushed(&w.s).await, [close(&w.alerts().await[0], 0)]);
+    eq!(pushed(&w.s).await, [close(&w.alerts().await[0])]);
+    eq!(icon(&w.s).await, 0);
     source.fails(&w, 0).await;
     eq!(w.sent().await, 1);
     let open: Vec<bool> = w.alerts().await.iter().map(|a| a.open).collect();

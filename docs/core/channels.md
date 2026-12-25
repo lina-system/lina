@@ -38,6 +38,8 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 - **Daily allowance:** the import adds no more messages than today's 2,000 extraction calls have left beside the earlier messages already waiting. A message in a room the owner never wrote in costs no call and does not count, so such messages have no daily limit. If the import then finds a message the owner wrote in that room, all its earlier messages wait at once and the import pauses until the refiner has worked them down. The refiner checks the 2,000 before each call, so the day stays within them. It takes earlier messages newest first, and only when no newer input waits.
 - **Forgetting:** a forgotten message, a left-out room and a forgotten page do not return through the import. Forgetting an imported message removes the channel's copy and what was drawn from it. The collector's original in `talk.messages` stays until those messages move to `channels` (lina#1912).
 
+A stored message can also answer a request that intake filed as a to-do. The core then links it to that to-do in the same transaction ([goals.md](goals.md#questions-nobody-answers)).
+
 ## Refused sign-ins
 
 When an account refuses the sign-in (`sign_in_refused`, `signed_out`) and the channel had a good pass on that node before, its notice also gets one [`risk` alert](goals.md#outgoing-notifications-and-pacing), written with it. The first failed pass after the account last worked names the failure (`failing_since` in `channels.passes`): lifting the hold and being refused again adds a notice and no second alert, also when a good pass from before the failure is reported late. The alert closes at the next good pass after the failure. Lifting the hold alone does not close it.

@@ -345,6 +345,8 @@ const HostErrorData = type({
 	"code?": "string | number",
 	"data?": "string",
 	"traceId?": "string",
+	/** {@link MCPTransportError.answer}, when masking changed the message. */
+	"answer?": "string",
 	"exit?": { "code?": "number", "signal?": "number", stderr: "string" },
 	/** The server's own error, when only the host knows that a redirect came before it. */
 	"rpc?": { code: "number", message: "string", "data?": "unknown" },
@@ -371,6 +373,7 @@ export function encodeHostError(error: MCPTransportError, exit?: McpUpstreamExit
 		code: error.code,
 		data: error.data,
 		traceId: error.traceId,
+		answer: error.answer === error.message ? undefined : error.answer,
 		exit,
 		rpc,
 	};
@@ -387,6 +390,7 @@ export function decodeHostError(error: JsonRpcError): MCPTransportError | undefi
 		stage: data.stage,
 		failure: data.failure,
 		message: error.message,
+		answer: data.answer,
 		retryable: data.retryable,
 		code: data.code,
 		data: data.data,

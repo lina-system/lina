@@ -61,6 +61,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "recorded_failure",
     "remember",
     "report",
+    "report_guide",
     "request_parts",
     "routine_no_update",
     "routine_report_failure",
@@ -91,6 +92,7 @@ const ALLOWED_GOAL_TOOLS: &[&str] = &[
     "plan",
     "recorded_failure",
     "report",
+    "report_guide",
     "rule",
     "run_note",
     "search",
@@ -775,6 +777,8 @@ fn facts() -> Facts {
         os_only: false,
         beside_server: false,
         browser: false,
+        grants: Default::default(),
+        allocation: None,
     }
 }
 
