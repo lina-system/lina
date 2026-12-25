@@ -1,8 +1,9 @@
 //! Standing instructions and corrections come only from the person's text on this turn.
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args};
 use crate::goals::{GoalId, session};
-use crate::memory::corrections;
+use crate::memory::corrections::{self, Reach, ReachKind};
 use crate::memory::exclusion;
+use crate::memory::habits;
 use crate::memory::learn::findings;
 use crate::memory::terms::{self, TermEntry, TermInput, TermStatus};
 use crate::store::Transaction;
@@ -40,10 +41,13 @@ struct Args {
     context_time: Option<String>,
     context_state: Option<String>,
     feelings: Option<DisplayReveal>,
+    recipient: Option<String>,
+    reach: Option<ReachKind>,
+    same_as: Option<Uuid>,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let mut description = "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use goal when the rule holds only for one goal. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct how you talked (such as length or tone), call correct with about set to style and their exact whole sentence(s). When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. List to find the id to change or end a rule, a style line to forget, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.".to_owned();
+    let mut description = "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use goal when the rule holds only for one goal. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction, name the recipient when the work was for one, and say with reach whether it is about how the person works or depends on that recipient. If the result lists an earlier correction that asked for the same change in the same kind of work, call correct again with same_as; when unsure, do not. When they correct how you talked (such as length or tone), call correct with about set to style and their exact whole sentence(s). When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. When they object to a habit, end it at once with its id, and end every other habit the objection covers. List to find the id to change or end a rule, a habit, a style line to forget, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.".to_owned();
     if needs.services.learned_findings {
         description.push_str(
             " When the person asks to stop using a learned finding or way of working, call end with that finding id so it is retired and neither listed nor proposed again.",
@@ -57,9 +61,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "text":{"type":"string","description":"Quote the new rule or style correction verbatim as whole sentence(s) from this message."},
             "scope":{"type":"string","enum":["agent","all","goal"],"description":"Defaults to this agent. Use goal when the rule holds only for one goal."},
             "goal":{"type":"string","description":"Goal id when scope is goal outside that goal's conversation."},
-            "id":{"type":"string","description":"Rule or term correction id to change or end"},
+            "id":{"type":"string","description":"Rule, habit or term correction id to change or end"},
             "card":{"type":"string","description":"Declined card correction id to explain or derive a rule from"},
             "reason":{"type":"string","description":"Quote their reason if given."},
+            "recipient":{"type":"string","description":"For a work correction: the one person or group the corrected work was for. Leave out when there was none or you are unsure."},
+            "reach":{"type":"string","enum":["general","recipient","unknown"],"description":"For a work correction: general when it is about how the person works, whoever the work is for, such as titles, file names or the order of a report. recipient when it depends on who the work is for, such as tone or meeting times. unknown (default) when you cannot tell."},
+            "same_as":{"type":"string","description":"For a work correction: id of the earlier correction, from the result's earlier list, that asked for the same change in the same kind of work."},
             "about":{"type":"string","enum":["work","style"],"description":"For correct: work (default) or style for how you talked."},
             "context_goal":{"type":"string","enum":["any","goal_running","no_goal"],"description":"For style corrections: when it holds relative to running goals."},
             "context_time":{"type":"string","enum":["any","morning","afternoon","evening","night"],"description":"For style corrections: time of day when it holds."},
@@ -95,6 +102,9 @@ async fn explain(tx: &Transaction<'_>, args: &Args, uid: &str) -> Result<(), Too
 }
 
 async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value, ToolErr> {
+    if matches!(args.action, Action::Correct | Action::End) {
+        habits::lock(tx).await?;
+    }
     let missing = || err("This turn has no message from the person.");
     let (uid, raw_words, person) = crate::talk::queries::rule_source_message(tx, ctx.turn)
         .await?
@@ -191,6 +201,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             })
             .collect();
         out["terms"] = Value::Array(own_terms);
+        out["habits"] = Value::Array(habits::list(tx).await?);
         if ctx.learned_findings {
             let active_findings: Vec<Value> = findings::list_active_summaries(tx)
                 .await?
@@ -285,10 +296,35 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
                 "scope": "person+subject"
             }));
         }
-        tx.execute("INSERT INTO memory.corrections(correction_id,agent_id,conversation_id,message_uid,said,about,reason)
-            VALUES(gen_random_uuid(),public.lina_current_agent(),$1,$2,$3,'work',$4)
-            ON CONFLICT (agent_id,message_uid) WHERE about='work' DO NOTHING",&[&ctx.conv,&uid,&words,&args.reason]).await?;
-        return Ok(json!({"corrected":true}));
+        let told = Reach {
+            kind: args.reach,
+            recipient: habits::recipient(args.recipient.as_deref()).map_err(err)?,
+            goal: conv_goal.as_ref().map(|g| g.id.0),
+        };
+        let (id, reach_kept) =
+            corrections::add_work(tx, ctx.conv, &uid, words, &args.reason, &told).await?;
+        let mut out = json!({"corrected":true,"id":id});
+        if reach_kept {
+            out["reach_kept"] = json!(
+                "This correction already counts toward a habit, so the reach or the recipient you gave now was not taken."
+            );
+        }
+        match args.same_as {
+            None => out["earlier"] = Value::Array(habits::earlier(tx, id).await?),
+            // The correction stays recorded when it makes no habit.
+            Some(earlier) => match habits::keep(tx, id, earlier).await? {
+                Ok(kept) => {
+                    out["habit"] = json!(kept.habit);
+                    if kept.recipient_missing {
+                        out["recipient_missing"] = json!(
+                            "The habit depends on the recipient and no correction names one, so no prompt shows it yet. When you know whom this work was for, call correct again with recipient."
+                        );
+                    }
+                }
+                Err(why) => out["no_habit"] = json!(why),
+            },
+        }
+        return Ok(out);
     }
     if args.term.is_some() {
         return Ok(err(
@@ -367,6 +403,9 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         let Some(prior) = prior else {
             if ending && corrections::end_term(tx, id, &person, &uid).await? {
                 return Ok(json!({"id":id,"status":"ended","scope":"person+subject"}));
+            }
+            if ending && habits::end(tx, id, &uid).await? {
+                return Ok(json!({"id":id,"status":"ended","scope":"habit"}));
             }
             if ending && findings::retire(tx, id, &uid).await? {
                 return Ok(json!({"id":id,"status":"retired","scope":"finding"}));

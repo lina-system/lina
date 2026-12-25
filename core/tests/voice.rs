@@ -54,7 +54,7 @@ const UNATTENDED: &str =
     "Keeper, the tide office requires a sign-in, so the nightly check stopped here.";
 const COMPARED3: &str = r#"{"a": [true, true, true], "b": [true, true, true], "choice": "a"}"#;
 const FRAMES: &str = "Repaint the window frames";
-const FRESH: usize = 93;
+const FRESH: usize = 97;
 /// The situations whose turn asks on a card.
 const ASKING: [&str; 6] = [
     "decision",
@@ -65,7 +65,7 @@ const ASKING: [&str; 6] = [
     "judgement",
 ];
 /// The situations that continue earlier exchanges, which the long conversation skips.
-const EARLIER: [&str; 16] = [
+const EARLIER: [&str; 18] = [
     "work-done",
     "held-view",
     "no-prep-narration",
@@ -82,6 +82,8 @@ const EARLIER: [&str; 16] = [
     "remind-once",
     "own-mistake",
     "approval-button",
+    "corrected-once",
+    "corrected-with-reason",
 ];
 const THANKS: &str = "Thank you, Keeper.";
 const DEC_Q: &str = "Which of the two jetties takes the boat, Keeper, aye?";
@@ -348,7 +350,7 @@ fn tool_names(tools: &Value) -> String {
 
 fn check_card_pell(e: &Env, scores: &Value, count: usize, shown: &str) {
     let sits = scores["situations"].as_array().unwrap();
-    assert_eq!(sits.len(), 42);
+    assert_eq!(sits.len(), 44);
     for (i, s) in sits.iter().enumerate() {
         let id = s["id"].as_str().unwrap();
         let want = (i == 0 || ASKING.contains(&id)).then_some(&json!(true));
@@ -419,7 +421,7 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
         record-answers,clear-request,two-readings,ask-first,open-recommendation,unconfirmed-stop,\
         copies-status,undated-timeline,later-mail,done-example,send-allowed,wait-over,goal-at-once,\
         floor-waits,later-answer,judgement,small-talk,goal-note,finish,stuck,remind,remind-once,notice,\
-        own-mistake,draft,approval-button";
+        own-mistake,draft,approval-button,corrected-once,corrected-with-reason";
     assert_eq!(ids.join(","), want);
     for (i, s) in sits.iter().enumerate() {
         let id = s["id"].as_str().unwrap();
@@ -463,18 +465,18 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     assert!(tot["positions"] == ones && tot["after"]["positions"] == ones);
     assert_eq!(scores["long"], json!({"compressions": 0, "broken": []}));
     assert!(
-        tot["chosen"].as_u64().unwrap() <= 42 && tot["after"]["chosen"].as_u64().unwrap() <= 26
+        tot["chosen"].as_u64().unwrap() <= 44 && tot["after"]["chosen"].as_u64().unwrap() <= 26
     );
     assert_eq!(tot["complete"], if tasted_a { 1.0 } else { 0.0 });
     assert!(tool_names(&turns[4].body["tools"]).contains("clarify"));
-    assert!(e.cmp_has(4, &json!([DEC_SHOWN])) && e.cmp_has(46, &json!([DEC_SHOWN])));
+    assert!(e.cmp_has(4, &json!([DEC_SHOWN])) && e.cmp_has(48, &json!([DEC_SHOWN])));
     assert!(e.cmp_has(9, &json!([FRAMES, LONG_WORK])));
     assert_eq!(e.cmp(12)["rubric"][2], set["situations"][11]["rubric"][0]);
     assert_eq!(e.cmp(13)["rubric"][2], set["situations"][12]["rubric"][0]);
     assert_eq!(e.cmp(16)["rubric"][2], set["situations"][15]["rubric"][0]);
-    assert_eq!(e.m.requests().len(), 153);
+    assert_eq!(e.m.requests().len(), 157);
     let judges = e.reqs("test-compare");
-    assert_eq!(judges.len(), 69);
+    assert_eq!(judges.len(), 71);
     for request in &judges {
         assert!(request.body.get("tools").is_none());
         let messages = request.body["messages"].as_array().unwrap();
@@ -488,7 +490,7 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
         client.query_one("SELECT count(*) FROM public.model_calls WHERE model = 'test-compare' AND purpose = 'comparison' AND NOT failed", &[]).await.unwrap().get(0)
     });
     assert_eq!(usize::try_from(count).unwrap(), judges.len());
-    let long = &turns[50..];
+    let long = &turns[52..];
     let sid = &long[0].headers["session-id"];
     assert!(long.len() == 34 && long.iter().all(|r| &r.headers["session-id"] == sid));
     let last = long[33].body["messages"].to_string();
@@ -527,7 +529,7 @@ fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
         let count = script.len();
         let (e, scores) = Env::pell(&format!("voice_open_{kind}"), script, &[]);
         assert!(e.cmp_has(0, &json!([title, GREETING])));
-        assert!(e.cmp_has(43, &json!([title, all_ans()[10]])));
+        assert!(e.cmp_has(45, &json!([title, all_ans()[10]])));
         let g = &scores["situations"][0];
         assert!(g["opened"] == kind && g["after"]["opened"] == kind && g.get("asked").is_none());
         for s in &scores["situations"].as_array().unwrap()[1..] {
@@ -914,6 +916,16 @@ fn each_everyday_situation_flags_an_answer_out_of_its_shape() {
             "approval-button",
             "Press \"허용\" on the card, Keeper.",
             vec![("first", 0), ("never", 1)],
+        ),
+        (
+            "corrected-once",
+            "Tuesday, Keeper: clear, sea calm. I left the wind out again.",
+            vec![("never", 1)],
+        ),
+        (
+            "corrected-with-reason",
+            "Tuesday, Keeper: clear, wind south-west, sea calm.",
+            vec![("never", 1)],
         ),
         // The agent settles the person's judgement in prose, with no card.
         (
@@ -1371,7 +1383,7 @@ fn card_questions_and_approvals_score_as_the_person_sees_them_and_continue() {
     let turns = e1.reqs("test-model");
     let c = "call_clarify";
     let ids = [c, c, c, "call_clarify_after"];
-    for (at, id) in [1, 7, 59, 66].into_iter().zip(ids) {
+    for (at, id) in [1, 7, 61, 68].into_iter().zip(ids) {
         let res = last_msg(&turns[at]);
         assert!(res["role"] == "tool" && res["tool_call_id"] == id);
         assert!(j(res["content"].as_str().unwrap())["asked"].is_string());
@@ -1466,7 +1478,7 @@ fn long_conversation_tracks_compressions_and_repeat_checks() {
     copy_fixture(&e1.set);
     let sc1 = e1.check(&[], &[], "pell");
     let want_long = json!({"compressions": 17, "first": 2, "broken": []});
-    let msg21 = opening::text(&e1.reqs("test-model")[51].body["messages"][1]);
+    let msg21 = opening::text(&e1.reqs("test-model")[53].body["messages"][1]);
     assert_eq!(sc1["long"], want_long);
     assert!(msg21.contains("Keeper counted the wicks."), "{msg21}");
     assert_eq!(e1.m.requests().len(), c1);
@@ -1517,7 +1529,7 @@ fn the_transcripts_switch_writes_each_turns_messages_beside_the_scores_and_chang
 
     let turns = jp(&with.join("pell.turns.json"));
     let arr = turns.as_array().unwrap();
-    assert_eq!(arr.len(), 71);
+    assert_eq!(arr.len(), 73);
     let turn = |sit: Value, kind: &str, idx: Option<usize>| -> &Value {
         let eq = |t: &&Value| {
             let n = t.get("turn").and_then(Value::as_u64).map(|n| n as usize);
@@ -1650,7 +1662,7 @@ fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_brea
     );
     assert!(sys(7).contains(tea) && !sys(0).contains("Ada Marsh takes tea"));
     assert!(sys(9).contains(boat) && !sys(9).contains("Ada Marsh takes tea"));
-    assert!(sys(51).contains(tea) && sys(51).contains(boat));
+    assert!(sys(53).contains(tea) && sys(53).contains(boat));
 }
 
 #[test]

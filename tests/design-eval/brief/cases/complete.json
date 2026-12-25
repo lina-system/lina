@@ -1,0 +1,54 @@
+{
+  "input": {
+    "said": [
+      {
+        "id": "W1",
+        "kind": "request",
+        "text": "Every Friday I copy next week's closing times from the door sheet onto the board by the till. Make me one page I can print instead. Each day with its closing time, big enough to read from the door, black on white. Sunday has no time, so write Closed there, never leave it empty."
+      }
+    ],
+    "references": [{ "id": "F1", "what": "A photo of last summer's board" }],
+    "attempt": {
+      "what": "A printed spreadsheet.",
+      "failed": "Sunday was an empty box and people kept asking whether the shop was open."
+    },
+    "material": [{ "id": "M1", "what": "The door sheet with next week's closing times", "available": true }]
+  },
+  "brief": {
+    "title": "One printed page of closing times",
+    "said": [
+      {
+        "id": "W1",
+        "kind": "request",
+        "text": "Every Friday I copy next week's closing times from the door sheet onto the board by the till. Make me one page I can print instead. Each day with its closing time, big enough to read from the door, black on white. Sunday has no time, so write Closed there, never leave it empty."
+      }
+    ],
+    "attempt": {
+      "what": "A printed spreadsheet.",
+      "failed": "Sunday was an empty box and people kept asking whether the shop was open."
+    },
+    "action": { "what": "Show next week's closing times by the till", "who": "The shopkeeper, for people at the door", "when": "Every Friday" },
+    "success": "Someone at the door can tell when the shop closes on any day without asking.",
+    "wants": "finished",
+    "opens": "production",
+    "required": [
+      { "id": "R1", "text": "One printable page lists each day with its closing time.", "from": { "id": "W1", "quote": "Each day with its closing time" } },
+      { "id": "R2", "text": "It can be read from the door.", "from": { "id": "W1", "quote": "big enough to read from the door" } },
+      { "id": "R3", "text": "It is black on white.", "from": { "id": "W1", "quote": "black on white" } }
+    ],
+    "exceptions": [
+      { "id": "E1", "text": "Sunday says Closed and is never empty.", "from": { "id": "W1", "quote": "write Closed there, never leave it empty" } }
+    ],
+    "references": [{ "id": "F1", "what": "A photo of last summer's board", "use": "Shows where the page will hang." }],
+    "techniques": [],
+    "open": [{ "id": "O1", "text": "The typeface and the order of the columns.", "settle": "The maker chooses, as long as it reads from the door." }],
+    "unknown": [],
+    "checked": [
+      { "kind": "example", "what": "The photo of last summer's board", "found": "Days ran down the left, times down the right." },
+      { "kind": "failure", "what": "A week with a day that has no time", "found": "An empty box reads as a mistake, not as closed." },
+      { "kind": "earlier", "what": "The printed spreadsheet", "found": "It left Sunday empty." }
+    ],
+    "terms": [],
+    "questions": []
+  }
+}

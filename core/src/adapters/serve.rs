@@ -381,7 +381,9 @@ pub async fn serve_with_routine_clock(
             presend: Arc::new(crate::talk::bond_guard::BondReplyBoundary::new(
                 core.store.clone(),
                 Arc::new(model.clone()),
-                Arc::new(crate::talk::bond_guard::EmptyInner),
+                Arc::new(crate::application::inner_layer::StoredInner(
+                    core.store.clone(),
+                )),
                 Arc::clone(&world_clock),
             )),
             model,
@@ -391,7 +393,7 @@ pub async fn serve_with_routine_clock(
             secrets: core.secrets,
             shells: Shells::default(),
             steers: Steers::default(),
-            world_state: Arc::new(crate::world::context::Live::new(
+            world_state: Arc::new(crate::application::inner_layer::LiveInner::new(
                 core.store.clone(),
                 world_clock,
             )),

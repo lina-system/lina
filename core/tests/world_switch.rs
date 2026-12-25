@@ -19,6 +19,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use lina_core::application::inner_deriver::{
     self, AppraisalConfig, DeriverError, ScanOutcome, StepOutcome,
 };
+use lina_core::application::inner_layer::StoredInner;
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::inner::{InnerSource, OWNER_PERSON_ID};
 use lina_core::memory::inner_deriver::{
@@ -29,7 +30,7 @@ use lina_core::model::Magpie as Gateway;
 use lina_core::model::world::{WorldCallError, WorldClient, WorldRequest};
 use lina_core::outgoing::{self, Kind, NewOutgoing, OutgoingError, Purpose};
 use lina_core::store::{AgentId, OwnerStore, Store};
-use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
+use lina_core::talk::bond_guard::BondReplyBoundary;
 use lina_core::talk::presend::{self, Boundary, CheckOutcome, DraftReply, NeedsCheck, TurnContext};
 use lina_core::talk::{self, TestServices, Turn};
 use lina_core::world::bonds::{BondEventInput, EventKind};
@@ -82,6 +83,7 @@ impl Provider for Offering {
                 mood: Some(PRIVATE[0].to_owned()),
                 held_lines: vec![PRIVATE[1].to_owned()],
                 inner_text: Some(PRIVATE[2].to_owned()),
+                inner_uses: Vec::new(),
                 sources: Vec::new(),
                 bond: None,
             }),
@@ -403,7 +405,7 @@ async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach
         let boundary = Arc::new(BondReplyBoundary::new(
             store.clone(),
             Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
-            Arc::new(EmptyInner),
+            Arc::new(StoredInner(store.clone())),
             system_clock(),
         ));
         let services = services(&store, &format!("words-{case}"), boundary);
@@ -538,7 +540,7 @@ async fn a_reply_that_follows_dropped_words_is_written_again() {
     let boundary = Arc::new(BondReplyBoundary::new(
         store.clone(),
         Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
-        Arc::new(EmptyInner),
+        Arc::new(StoredInner(store.clone())),
         system_clock(),
     ));
     let home = Engine::home("unpaused");
@@ -907,6 +909,7 @@ impl World {
             WorldModels {
                 cheap: "cheap-world".into(),
                 strong: "strong-world".into(),
+                cheap_effort: None,
             },
             self.store.clone(),
         )

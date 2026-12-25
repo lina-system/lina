@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use crate::memory::{impact::LOCK_GRAPH, trust};
+use crate::memory::{habits, impact::LOCK_GRAPH, trust};
 use crate::permissions::floor::FLOOR;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::one_line;
@@ -126,6 +126,7 @@ pub struct RuleReceipt {
 pub struct Briefing {
     rules: String,
     rule_receipts: Vec<RuleReceipt>,
+    habits: String,
     style: String,
     person: String,
     relationship: String,
@@ -141,6 +142,7 @@ impl Briefing {
     pub fn sections(&self) -> Vec<&str> {
         let parts = [
             &self.rules,
+            &self.habits,
             &self.style,
             &self.person,
             &self.relationship,
@@ -176,6 +178,7 @@ pub async fn render_with(
 ) -> Result<Briefing, StoreError> {
     let (rules, rule_receipts) = rules_with_receipts(tx, timezone).await?;
     Ok(Briefing {
+        habits: habits::section(tx, None, &rule_receipts).await?,
         rules,
         rule_receipts,
         style: String::new(),
@@ -194,6 +197,7 @@ pub async fn render_for_goal(
     let (rules, rule_receipts) = rules_with_receipts_for_goal(tx, timezone, goal).await?;
     let caps = CardCaps::DEFAULT;
     Ok(Briefing {
+        habits: habits::section(tx, Some(goal), &rule_receipts).await?,
         rules,
         rule_receipts,
         style: String::new(),
@@ -241,7 +245,7 @@ fn goal_rule_line(statement: &str, date: &str) -> String {
 }
 
 pub(crate) fn rule_fits(statement: &str) -> bool {
-    listed(&[goal_rule_line(statement, "YYYY-MM-DD")]).1 == 1
+    listed_rules(&[goal_rule_line(statement, "YYYY-MM-DD")]).1 == 1
 }
 
 #[derive(Clone, Debug)]
@@ -338,7 +342,7 @@ pub async fn rules_with_receipts(
 ) -> Result<(String, Vec<RuleReceipt>), StoreError> {
     let items = query_rules(tx, timezone, &["active"]).await?;
     let lines: Vec<String> = items.iter().map(|(line, _)| line.clone()).collect();
-    let (text, kept) = listed(&lines);
+    let (text, kept) = listed_rules(&lines);
     Ok((text, items.into_iter().take(kept).map(|(_, r)| r).collect()))
 }
 
@@ -349,7 +353,7 @@ pub async fn rules_with_receipts_for_goal(
 ) -> Result<(String, Vec<RuleReceipt>), StoreError> {
     let items = settle_rules(query_rules_for_goal(tx, timezone, goal, &["active"]).await?);
     let lines: Vec<String> = items.iter().map(|entry| entry.rendered.clone()).collect();
-    let (text, kept) = listed(&lines);
+    let (text, kept) = listed_rules(&lines);
     Ok((
         text,
         items.into_iter().take(kept).map(|e| e.receipt).collect(),
@@ -552,6 +556,15 @@ async fn fresh_inner(
             }
         }
     }
+    if let Some(section) = prompt_section(stored, habits::HEADING) {
+        let (_, rules) = match goal {
+            Some(goal) => rules_with_receipts_for_goal(tx, timezone, goal).await?,
+            None => rules_with_receipts(tx, timezone).await?,
+        };
+        if !habits::section_is_fresh(tx, goal, &rules, section).await? {
+            return Ok(false);
+        }
+    }
     if let Some(section) = prompt_section(stored, crate::memory::style::HEADING)
         && !crate::memory::style::section_is_fresh(tx, "owner", section).await?
     {
@@ -575,7 +588,7 @@ fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
         }
         if matches!(
             first,
-            RULES_HEADING | PERSON_HEADING | RELATIONSHIP_HEADING | SELF_HEADING
+            RULES_HEADING | habits::HEADING | PERSON_HEADING | RELATIONSHIP_HEADING | SELF_HEADING
         ) || first == crate::memory::style::HEADING
         {
             if start.is_some() {
@@ -599,17 +612,22 @@ pub fn holds_rules(stored: &str, rules: &str) -> bool {
     stored.contains(&pat) == want
 }
 
-fn listed(lines: &[String]) -> (String, usize) {
+fn listed_rules(lines: &[String]) -> (String, usize) {
+    listed(RULES_HEADING, lines, RULES_CAP, "fixed rule")
+}
+
+/// The first `lines` that fit in `cap` characters below `head`, and how many. A last line counts the others, each a `what`.
+pub(crate) fn listed(head: &str, lines: &[String], cap: usize, what: &str) -> (String, usize) {
     if lines.is_empty() {
         return (String::new(), 0);
     }
-    let all = format!("{RULES_HEADING}\n{}", lines.join("\n"));
-    if all.chars().count() <= RULES_CAP {
+    let all = format!("{head}\n{}", lines.join("\n"));
+    if all.chars().count() <= cap {
         return (all, lines.len());
     }
     // Reserve space for the longest possible count line.
-    let room = RULES_CAP - left_out(lines.len()).chars().count() - 1;
-    let mut section = RULES_HEADING.to_owned();
+    let room = cap - left_out(lines.len(), what).chars().count() - 1;
+    let mut section = head.to_owned();
     let (mut size, mut kept) = (section.chars().count(), 0);
     for line in lines {
         size += 1 + line.chars().count();
@@ -620,14 +638,17 @@ fn listed(lines: &[String]) -> (String, usize) {
         section.push_str(line);
         kept += 1;
     }
-    (format!("{section}\n{}", left_out(lines.len() - kept)), kept)
+    (
+        format!("{section}\n{}", left_out(lines.len() - kept, what)),
+        kept,
+    )
 }
 
-fn left_out(count: usize) -> String {
+fn left_out(count: usize, what: &str) -> String {
     if count == 1 {
-        "1 more fixed rule does not fit here and is not shown.".to_owned()
+        format!("1 more {what} does not fit here and is not shown.")
     } else {
-        format!("{count} more fixed rules do not fit here and are not shown.")
+        format!("{count} more {what}s do not fit here and are not shown.")
     }
 }
 
@@ -1489,6 +1510,11 @@ fn contradicts_protected(broad: &str, narrow: &str) -> bool {
         && matches_protected_target(&b, &n)
 }
 
+/// Whether a fixed rule stands against `words`, which are of lower standing whatever they reach.
+pub(crate) fn rule_beats(rule: &str, words: &str) -> bool {
+    rules_contradict(rule, words) || (is_protected(rule) && contradicts_protected(rule, words))
+}
+
 /// Removes synthetic shared `person:owner` lines seeded by an offline voice check run.
 pub async fn drop_voice_person_lines(
     owner: &tokio_postgres::Client,
@@ -1758,6 +1784,7 @@ mod tests {
         let b = Briefing {
             rules: format!("{RULES_HEADING}\n- Short answers. (2026-12-01)"),
             rule_receipts: Vec::new(),
+            habits: String::new(),
             style: String::new(),
             person: format!("{PERSON_HEADING}\n\n- Prefers tea. (2026-12-01, line:1)"),
             relationship: format!(

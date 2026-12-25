@@ -464,6 +464,7 @@ fn six_scopes_share_one_run_contract_and_exercise_cognition_and_world_fixtures()
     let models = WorldModels {
         cheap: "cheap-m".into(),
         strong: "strong-m".into(),
+        cheap_effort: None,
     };
     assert!(models.resolve(WorldStep::InnerJudgment).tier_is_cheap());
     let resolved_owner = models.resolve(WorldStep::OwnerText);
@@ -487,6 +488,7 @@ fn six_scopes_share_one_run_contract_and_exercise_cognition_and_world_fixtures()
             mood: Some("calm".into()),
             held_lines: vec!["Kept the draft private.".into()],
             inner_text: Some("Unready to announce.".into()),
+            inner_uses: Vec::new(),
             sources: vec![SourceRef {
                 message_id: 1,
                 revision: "1:1".into(),

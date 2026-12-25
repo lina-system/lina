@@ -1314,6 +1314,7 @@ dependencies = [
  "lina-storage",
  "num-bigint 0.5.1",
  "p256",
+ "percent-encoding",
  "pulldown-cmark",
  "regex",
  "reqwest",

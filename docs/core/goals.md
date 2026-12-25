@@ -137,7 +137,7 @@ A task passes its repository address on: it stands in the brief, in the Git sett
 - **Allowed:** `git@host:owner/name.git`, `ssh://git@host/owner/name.git` (its user is only a name), a plain `https://` URL, and a plain path, also one with `?` or `#` in a folder's name.
 - **A new task:** `plan` refuses the whole call and says why.
 - **A task saved before:** the core offers its run to no node, and a node refuses it as well, before it makes a checkout or gets the brief. The run ends `unverified`, its `line` tells the person why in one sentence, and it is not offered again. The run of a [hand-back](#a-runs-branch-on-the-persons-mac) is `cancelled` with the same reason, and the branch stays the person's. Plan the task again with a plain address (`replaces`). Files that earlier runs left on a node, such as an old checkout or one in `kept-work/`, may still hold the sign-in until the node removes them, and the saved task in the core's store keeps it. So change that password or token.
-- **The Forge:** when the address given as `--forge` holds a sign-in itself, code tasks on its repositories are refused too. Give a plain address and sign the core in to Git.
+- **The Forge:** a code task names a repository of the Forge by the plain address too. The core's own sign-in ([storage.md](storage.md#sign-in-to-a-git-host)) is no part of it, and no task gets it.
 
 No refusal repeats any part of the address. The rule sees only a URL: a sign-in written into a path or an address without `://` is not found. Git takes `user:token@host/path` for an SSH address, so it cannot sign in that way, but the text still stands in the brief.
 

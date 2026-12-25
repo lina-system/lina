@@ -2,8 +2,9 @@
 //! so the keeper reports it in its own words without exposing the hidden goal conversation.
 
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -13,6 +14,57 @@ use crate::goals::drive::{Cursor, shared_or};
 use crate::goals::session::{bullets, run_facts, section, section_bullets};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Opener, Said, Turn};
+
+/// A top-level goal of an agent that ended.
+pub struct Ended {
+    pub id: Uuid,
+    /// Whether it reached its result, not only stopped.
+    pub done: bool,
+    pub at: DateTime<Utc>,
+}
+
+/// The goals of `agent` that ended from `since` on, oldest first.
+pub(crate) async fn ended_since(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    since: DateTime<Utc>,
+) -> Result<Vec<Ended>, StoreError> {
+    let since: SystemTime = since.into();
+    let rows = tx
+        .query(
+            "SELECT goal_id, state = 'done', state_at FROM goals.goals
+             WHERE agent = $1 AND state IN ('done', 'stopped') AND task_id IS NULL AND state_at >= $2
+             ORDER BY state_at, goal_id",
+            &[&agent.as_str(), &since],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| Ended {
+            id: row.get(0),
+            done: row.get(1),
+            at: row.get::<_, SystemTime>(2).into(),
+        })
+        .collect())
+}
+
+/// How `goal` ended at `at` and its title, in plain words. `None` when it is gone, open again or ended anew since.
+pub(crate) async fn told_ending(
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    at: DateTime<Utc>,
+) -> Result<Option<String>, StoreError> {
+    let at: SystemTime = at.into();
+    let row = tx
+        .query_opt(
+            "SELECT CASE state WHEN 'done' THEN 'A goal ended, completed: '
+                 ELSE 'A goal ended, stopped before it was completed: ' END || title
+             FROM goals.goals WHERE goal_id = $1 AND state IN ('done', 'stopped') AND state_at = $2",
+            &[&goal, &at],
+        )
+        .await?;
+    Ok(row.map(|row| row.get(0)))
+}
 
 /// `$desk` is the parameter that says the core commits to a forge. With one, an end is not told while the commit pass
 /// still owes the Desk a file of the goal (lina#581), and an end held past its day is told within a day of the commit
