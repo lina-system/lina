@@ -860,7 +860,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "POST /settings/route" => with("/settings/route", json!({"labels": ["docs"], "size": "S"})), with("/settings/route", json!({"labels": "docs"}));
         "platform" "GET /scenarios" => to("/scenarios");
         "platform" "GET /scenarios/{id}" => to("/scenarios/compare-contract-revisions"), to("/scenarios/never-offered");
-        "platform" "POST /intake" => with("/intake", json!({"request_key": "contract-intake-1", "agent": "alpha", "source": "owner", "text": "idea: check quarterly notes"})), with("/intake", json!({"request_key": "", "agent": "alpha", "source": "owner", "text": ""}));
+        "platform" "POST /intake" => with("/intake", json!({"request_key": "contract-intake-1", "agent": "alpha", "source": "owner", "text": "idea: check quarterly notes", "outside": null})), with("/intake", json!({"request_key": "", "agent": "alpha", "source": "owner", "text": ""}));
         "platform" "GET /intake/decisions" => to("/intake/decisions?limit=10"), to("/intake/decisions?limit=0");
         "platform" "GET /outgoing/released" => to("/outgoing/released?limit=10"), to("/outgoing/released?limit=0");
         "platform" "GET /outgoing/badge" => to("/outgoing/badge");

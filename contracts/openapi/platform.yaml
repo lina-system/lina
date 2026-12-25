@@ -1211,7 +1211,7 @@ components:
         source: {type: string, enum: [owner, agent, outside]}
         sender: {type: string}
         text: {type: string}
-        outside: {$ref: '#/components/schemas/IntakeOutsideNotice', nullable: true}
+        outside: {nullable: true, oneOf: [{$ref: '#/components/schemas/IntakeOutsideNotice'}, {enum: [null]}]}
         reply_to: {type: string, format: uuid, nullable: true}
         thread_key: {type: string, nullable: true}
         is_bot: {type: boolean}

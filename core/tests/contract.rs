@@ -1119,3 +1119,18 @@ async fn a_deadline_bound_task_matches_the_openapi_contract() {
         .expect("task follow-up in automations");
     check!(task_fu; "target_kind" => "task", "state" => "waiting");
 }
+
+#[test]
+fn an_intake_request_takes_null_for_the_notice_of_an_outside_message() {
+    let mut schema = json!({"$ref": "#/components/schemas/IntakeRequest"});
+    schema["components"] = contract("platform")["components"].clone();
+    let schema = jsonschema::draft7::new(&schema).unwrap();
+    let accepts = |outside: Value| {
+        schema.is_valid(&json!({"request_key": "r", "source": "owner", "outside": outside}))
+    };
+    assert!(accepts(Value::Null));
+    assert!(accepts(
+        json!({"who": "kim", "when": "2026-01-01T00:00:00Z", "what": "hello", "source_id": "m1"})
+    ));
+    assert!(!accepts(json!({"who": "kim"})));
+}
