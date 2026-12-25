@@ -603,7 +603,7 @@ async fn a_backup_gives_git_the_address_of_the_forge_without_its_sign_in() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backup_that_was_cut_off_leaves_no_sign_in_in_its_folder() {
-    let h = Hosted::setup("storage_backup_left").await;
+    let h = Hosted::setup("storage_backup_unfinished").await;
     let (host, guard) = guarded(&h.forge).await;
     // The area comes first, so its clone is there when the inbox fails.
     fs::remove_dir_all(h.forge.join("inbox.git")).unwrap();
