@@ -975,7 +975,9 @@ test("Escape closes the goal thread's menu and leaves the related work open unde
   await page.keyboard.press("Enter");
   const panel = list(page).getByTestId("goal-solo"), menu = page.getByTestId("thread-menu");
   await expect(panel).toBeVisible();
-  await menu.click();
+  // By keyboard: WebKit gives a clicked button no focus.
+  await menu.focus();
+  await page.keyboard.press("Enter");
   await expect(page.getByTestId("thread-detail")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("thread-detail")).toHaveCount(0);
@@ -1208,7 +1210,7 @@ test("an unfinished goal name does not outlast this device's token", async ({ pa
   await page.evaluate(() => { location.hash = "#/settings/devices"; });
   await page.getByTestId("forget-device").click();
   await entry.locator("input").fill("another-token");
-  await entry.getByRole("button").click();
+  await entry.getByRole("button", { name: "들어가기", exact: true }).click();
   await expect(entry).toHaveCount(0);
   await page.evaluate(() => { location.hash = "#/talk/ag-1"; });
   await expect(goal(page, "G2")).toBeVisible();
