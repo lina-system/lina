@@ -9,6 +9,8 @@ use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::StreamExt as _;
+use lina_core::outgoing;
+use lina_core::permissions::PairingId;
 use p256::SecretKey;
 use p256::elliptic_curve::Generate as _;
 use p256::elliptic_curve::sec1::ToSec1Point as _;
@@ -713,6 +715,51 @@ async fn removing_a_pairing_ends_its_talk_reply_stream_while_the_turn_still_fini
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// lina#2146: only the pairing whose device a push went to reads what it says, and no longer once it is removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_is_read_only_over_the_session_of_the_pairing_it_was_sent_to() {
+    let db = db_init("pairing_push_read", &["alpha"]);
+    let s = store(&db, 1).await;
+    let magpie = Magpie::start(Vec::new());
+    let owned = owner_args(&tmp_dir("pairing_push_read"));
+    let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let core = Core::launch(&db, &magpie, &[], &args);
+    let (phone_id, phone) = pair_device(&core, "phone").await;
+    let (_, laptop) = pair_device(&core, "laptop").await;
+    open_todo(&s, "alpha", urgent("Pick the venue"))
+        .await
+        .unwrap();
+    // Released here, so the new device is given the push without waiting for the core's dispatcher.
+    sh! { &s, |tx| outgoing::dispatch_due(tx, outgoing::now_utc(), "UTC").await };
+    let pairing = Some(PairingId(Uuid::parse_str(&phone_id).unwrap()));
+    let endpoint = "https://push.example/phone";
+    sh! { &s, |tx| lina_core::push::push_subscribe(tx, endpoint, &[4; 65], &[7; 16], None, pairing).await };
+    let wake: String = q1! { &s, "SELECT wake_id FROM public.pushes" };
+    let read = async |tok: Option<&str>, wake: &str| {
+        let path = format!("/push/messages/{wake}");
+        let r = api_req(Method::GET, &core, &path, tok, None)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json::<Value>().await.unwrap())
+    };
+    let (status, said) = read(Some(&phone), &wake).await;
+    eq! { (status, &said["title"]), (200, &json!("Pick the venue")) };
+    for (tok, wake, refused) in [
+        (Some(laptop.as_str()), wake.as_str(), 404),
+        (Some(TOKEN), &wake, 404),
+        (Some(&phone), "not-a-push", 404),
+        (Some(&phone), "a%00b", 404),
+        (None, &wake, 401),
+    ] {
+        eq! { read(tok, wake).await.0, refused };
+    }
+    eq! { remove_pairing(&core, &phone_id).await.0, 200 };
+    eq! { read(Some(&phone), &wake).await.0, 401 };
+    let left: i64 = q1! { &s, "SELECT count(*) FROM public.push_subscriptions" };
+    eq! { left, 0 };
 }
 
 #[tokio::test(flavor = "multi_thread")]
