@@ -242,12 +242,24 @@ function fastAsciiSet(source: string, flags: string): UnitSet | undefined {
 			const ctrl = ESCAPE_CODES[e];
 			return ctrl !== undefined ? { code: ctrl } : isAsciiAlnum(e) ? null : { code: e };
 		};
+		const addClass = ([build, inverted]: readonly [() => UnitSet, boolean]): void => {
+			const src = build();
+			for (let i = 0; i < SET_WORDS; i++) set[i]! |= inverted ? ~src[i]! : src[i]!;
+		};
 		while (pos < end) {
 			const first = readAtom();
 			if (!first) return undefined;
 			if (first.cls) {
-				const src = first.cls[0]();
-				for (let i = 0; i < SET_WORDS; i++) set[i]! |= first.cls[1] ? ~src[i]! : src[i]!;
+				addClass(first.cls);
+				// `\d-x` is no range: it is the class, `-` and `x`, and `x` cannot start a range of its own.
+				if (pos + 1 < end && source.charCodeAt(pos) === 0x2d) {
+					pos++;
+					const last = readAtom();
+					if (!last) return undefined;
+					setAsciiUnit(set, 0x2d, false);
+					if (last.cls) addClass(last.cls);
+					else setAsciiUnit(set, last.code!, ignoreCase);
+				}
 				continue;
 			}
 			if (pos + 1 < end && source.charCodeAt(pos) === 0x2d) {

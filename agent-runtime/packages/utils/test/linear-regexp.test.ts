@@ -521,6 +521,17 @@ describe("LinearRegExp covers the RegExp surface", () => {
 		expect(linear.exec("abc")).toEqual(new RegExp(source).exec("abc"));
 	});
 
+	it("reads a dash after a class escape as itself, never as the start of a range", () => {
+		const text = Array.from({ length: 128 }, (_, unit) => String.fromCharCode(unit)).join("");
+		for (const set of ["[\\d--/]", "[\\w-.]", "[^\\s--a]", "[\\d-\\s-z]", "[\\W-a-z]", "[\\d-]"]) {
+			// The nested repeat keeps the pattern off the native engine.
+			const source = `(?:${set}+)+`;
+			for (const flags of ["g", "gi"]) {
+				expect(text.match(new LinearRegExp(source, flags))).toEqual(text.match(new RegExp(source, flags)));
+			}
+		}
+	});
+
 	it("coerces lastIndex and the input, and feeds replace, split, match, matchAll and search, like RegExp", () => {
 		for (const lastIndex of [-1, 1.7, "2", null, undefined, Number.NaN, Infinity, 2 ** 40, { valueOf: () => 2 }]) {
 			const results = [RegExp, LinearRegExp].map(Kind => {
