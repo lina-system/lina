@@ -4,7 +4,7 @@ import { backoffMs } from "../../client/src/data/live";
 import type { ReadResult, Source } from "../../client/src/data/source";
 import { firstChat } from "../../client/src/model";
 import { optionAnswer } from "../../client/src/model/card";
-import { W } from "../../client/src/words";
+import { PUSH_LINE, W } from "../../client/src/words";
 import { conversationOf, cut, optionLabel, ROW_HEIGHT, rowsOf, windowText, type Conversation, type Question } from "./conversation";
 
 export interface LensBridge {
@@ -13,31 +13,45 @@ export interface LensBridge {
   onEvenHubEvent(callback: (event: EvenHubEvent) => void): () => void;
 }
 export interface Page { readonly text: string; readonly options: readonly string[] | null; }
-export interface View { readonly conversation: Conversation | null; readonly status: string | null; readonly end: number | null; readonly options: boolean; }
+export interface View { readonly conversation: Conversation | null; readonly status: string | null; readonly end: number | null; readonly options: boolean; /** The option drawn on the list's first row; -1 until its question's options were first shown. */ readonly first?: number; }
 
 const WIDTH = 576, HEIGHT = 288, TEXT_HEIGHT = 144, ROWS = Math.floor(HEIGHT / ROW_HEIGHT), QUESTION_ROWS = Math.floor(TEXT_HEIGHT / ROW_HEIGHT);
+
+/** How long options that a press opened take no answer: that press may have been meant to read on, and so may the next one. */
+const PAUSE_MS = 1000;
+
+const turned = <T,>(list: readonly T[], first = 0): readonly T[] => [...list.slice(first), ...list.slice(0, first)];
 
 export function pageOf(view: View, me: string): Page {
   const { conversation, status } = view;
   if (!conversation) return { text: status ?? W.loading, options: null };
-  const head = status ? `${status}\n\n` : "", room = (rows: number) => rows - (head ? rowsOf(head) - 1 : 0);
   const { lines, question } = conversation;
-  if (question && view.options) return { text: head + cut(question.title, room(QUESTION_ROWS)), options: question.labels.map(optionLabel) };
+  const above = [status, question?.waits && !view.options ? PUSH_LINE.ask : null].filter(Boolean).join("\n");
+  const head = above ? `${above}\n\n` : "", room = (rows: number) => rows - (head ? rowsOf(head) - 1 : 0);
+  if (question && view.options) return { text: head + cut(question.title, room(QUESTION_ROWS)), options: turned(question.labels, view.first).map(optionLabel) };
   if (!lines.length) return { text: status || W.empty, options: null };
   return { text: head + windowText(lines, Math.min(view.end ?? Infinity, lines.length - 1), room(ROWS), me), options: null };
 }
 
-function containers(page: Page): Pick<CreateStartUpPageContainer, "containerTotalNum" | "textObject" | "listObject"> {
+export function containers(page: Page): Pick<CreateStartUpPageContainer, "containerTotalNum" | "textObject" | "listObject"> {
   const text = new TextContainerProperty({ xPosition: 0, yPosition: 0, width: WIDTH, height: page.options ? TEXT_HEIGHT : HEIGHT, containerID: 1, containerName: "talk", content: page.text, isEventCapture: page.options ? 0 : 1 });
   if (!page.options) return { containerTotalNum: 1, textObject: [text] };
   const list = new ListContainerProperty({ xPosition: 0, yPosition: TEXT_HEIGHT, width: WIDTH, height: HEIGHT - TEXT_HEIGHT, containerID: 2, containerName: "options", itemContainer: new ListItemContainerProperty({ itemCount: page.options.length, itemName: [...page.options], isItemSelectBorderEn: 1 }), isEventCapture: 1 });
   return { containerTotalNum: 2, textObject: [text], listObject: [list] };
 }
 
+/** The raw payload's field, which the host names `eventType` or `Event_Type`. */
+export function field(raw: Record<string, unknown>, name: string): unknown {
+  return Object.entries(raw).find(([key]) => key.replaceAll("_", "").toLowerCase() === name.toLowerCase())?.[1];
+}
+
 function touchOf(event: EvenHubEvent): { type: OsEventTypeList; index: number } | null {
   const hit = event.listEvent ?? event.textEvent ?? event.sysEvent;
   if (!hit) return null;
-  return { type: OsEventTypeList.fromJson(hit.eventType) ?? OsEventTypeList.CLICK_EVENT, index: event.listEvent?.currentSelectItemIndex ?? 0 };
+  const type = OsEventTypeList.fromJson(hit.eventType);
+  // The SDK gives no type for a plain press and for a gesture it does not know: only the raw event tells them apart.
+  if (type === undefined && field(event.jsonData ?? {}, "eventType") != null) return null;
+  return { type: type ?? OsEventTypeList.CLICK_EVENT, index: event.listEvent?.currentSelectItemIndex ?? 0 };
 }
 
 interface Kept { agents: AgentList | null; items: Items | null; ended: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
@@ -51,7 +65,11 @@ export class Lens {
   private me = W.me; private agent: string | null = null; private loads = 0;
   /** Whatever became of its reply, the answer may be recorded: nothing is written before the core is read again (lina#1683). */
   private sent: Sent | null = null;
-  private drawn: string | null = null;
+  private drawn: string | null = null; private draws = 0;
+  /** Whether the glasses confirmed the newest page. Until then the lens may show an older one, and a press on its list answers nothing (lina#82). */
+  private shown = false;
+  /** Whether a press opened the options and their pause is not over. */
+  private pausing = false;
   private drawing: Promise<unknown> = Promise.resolve(); private started = false; private cursor: string | null = null; private attempt = 0;
   constructor(private readonly bridge: LensBridge, private readonly source: Source, private readonly host: LensHost = { setTimeout: (h, ms) => setTimeout(h, ms), random: Math.random }) {}
   start(): void { this.bridge.onEvenHubEvent((e) => this.touch(e)); this.draw(); void this.load(); this.connect(); }
@@ -62,9 +80,16 @@ export class Lens {
     const page = pageOf(this.view, this.me), key = JSON.stringify(page);
     if (key === this.drawn) return;
     this.drawn = key;
-    const first = !this.started;
-    this.started = true;
-    this.drawing = this.drawing.catch(() => undefined).then((): Promise<unknown> => (first ? this.bridge.createStartUpPageContainer(new CreateStartUpPageContainer(containers(page))) : this.bridge.rebuildPageContainer(new RebuildPageContainer(containers(page)))));
+    this.shown = false;
+    const run = ++this.draws;
+    // The SDK rebuilds only a startup page the glasses accepted, so a refused one is created again.
+    const send = async () => (this.started ? this.bridge.rebuildPageContainer(new RebuildPageContainer(containers(page))) : (this.started = (await this.bridge.createStartUpPageContainer(new CreateStartUpPageContainer(containers(page)))) === 0));
+    this.drawing = this.drawing.then(send).catch(() => false).then((shown) => {
+      if (run !== this.draws) return;
+      this.shown = shown;
+      if (!shown) this.drawn = null;
+      else if (this.pausing) this.host.setTimeout(() => { if (run === this.draws) this.pausing = false; }, PAUSE_MS);
+    });
   }
 
   private async load(): Promise<void> {
@@ -88,7 +113,7 @@ export class Lens {
     this.agent = id;
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
     // Without the ended to-dos the rest is still shown, under the reason the failed read left.
-    this.set({ conversation, status: sent?.status ?? (ended ? null : this.view.status), ...(asked ? { options: true } : {}) });
+    this.set({ conversation, status: sent?.status ?? (ended ? null : this.view.status), ...(asked ? { first: this.view.options ? 0 : -1 } : {}) });
   }
 
   private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline, keepOld = false): Promise<Kept[K]> {
@@ -113,19 +138,31 @@ export class Lens {
   }
 
   private touch(event: EvenHubEvent): void {
+    // Sends a refused page again; any other is on the lens or on its way.
+    this.draw();
     const touch = touchOf(event), conversation = this.view.conversation;
     if (!touch || !conversation) return;
     const { question, lines } = conversation, last = lines.length - 1;
+    if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) {
+      if (question && this.view.options && this.shown && !this.pausing) void this.answer(question, turned(question.options, this.view.first)[touch.index]);
+      return;
+    }
     if (question && this.view.options) {
-      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) void this.answer(question, question.options[touch.index]);
-      else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
+      if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
       return;
     }
     if (this.sent?.unmet && this.sent.status) this.set({ status: (this.sent.status = null) });
     const end = Math.min(this.view.end ?? last, last);
-    if (touch.type === OsEventTypeList.SCROLL_TOP_EVENT) this.set({ end: Math.max(0, end - 1) });
-    else if (touch.type === OsEventTypeList.SCROLL_BOTTOM_EVENT) this.set({ end: end + 1 >= last ? null : end + 1 });
-    else if (touch.type === OsEventTypeList.CLICK_EVENT && question) this.set({ options: true, end: null });
+    // Whoever moves through the conversation stays in it when a question arrives: a press meant to read on must not answer it (lina#82).
+    const read = (to: number | null) => this.set({ options: false, end: to });
+    if (touch.type === OsEventTypeList.SCROLL_TOP_EVENT) read(Math.max(0, end - 1));
+    // The maker's documents disagree on whether text reports a swipe, so a double press and a press reach all a swipe does (lina#82).
+    else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) read(end > 0 ? end - 1 : null);
+    // The list's highlight moves by swipe alone and cannot be set: each return puts the next option on the first row.
+    else if (touch.type === OsEventTypeList.CLICK_EVENT && question && end === last) {
+      this.pausing = true;
+      this.set({ options: true, end: null, first: ((this.view.first ?? 0) + 1) % question.options.length });
+    } else if (touch.type === OsEventTypeList.SCROLL_BOTTOM_EVENT || touch.type === OsEventTypeList.CLICK_EVENT) read(end + 1 >= last ? null : end + 1);
   }
 
   private async answer({ id, item }: Question, option: string | undefined): Promise<void> {

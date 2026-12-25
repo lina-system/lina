@@ -776,6 +776,8 @@ fn facts() -> Facts {
         os_only: false,
         beside_server: false,
         browser: false,
+        grants: Default::default(),
+        allocation: None,
     }
 }
 

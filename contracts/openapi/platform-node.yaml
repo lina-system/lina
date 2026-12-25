@@ -604,7 +604,7 @@ components:
         pressure: {type: string, enum: [ok, backpressure, drain]}
         build_runs: {type: integer, minimum: 0}
         unrealized_memory_mib: {type: integer, minimum: 0}
-        disk_mib: {type: integer, minimum: 0, description: Unreserved space above the work volume floor and within the managed budget. Zero on probe failure.}
+        disk_mib: {type: integer, minimum: 0, description: Unreserved space above the work volume floor and within the managed budget. Absent when it cannot be measured, which closes admission.}
         cap: {type: integer, minimum: 0, description: Optional owner limit on concurrent runs.}
         idle_memory_mib: {type: integer, minimum: 0, description: Build budget before current runs.}
         warm:
@@ -626,6 +626,8 @@ components:
         cpus: {type: integer, minimum: 0}
         memory: {type: integer, minimum: 0}
         permissions: {type: array, items: {type: string, enum: [screen_recording, accessibility]}}
+        grants: {type: object, description: 'The measured answer for each permission. Omit one that was not checked.', properties: {screen_recording: {type: boolean}, accessibility: {type: boolean}, browser: {type: boolean}}}
+        allocation: {type: string, enum: [container_slots, account_slots, whole_device]}
         unconfined: {type: array, items: {type: string}}
         user_setup: {type: array, items: {type: string}}
         gpus: {type: array, items: {type: object, required: [index, memory], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, vendor: {type: string, enum: [nvidia, amd, apple]}}}}

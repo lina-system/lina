@@ -10,6 +10,7 @@ import { Group, pageHref, SettingRow } from "../settings-parts";
 import { DefaultsGroup } from "./models";
 import { Columns, CopyButton, Facts } from "./parts";
 import { AccessRow } from "./runner";
+import { SpendingGroup } from "./spending";
 import { useSettings } from "./state";
 
 function RulesGroup() {
@@ -67,6 +68,7 @@ export function AdvancedPage() {
       </>}
       aside={<>
         <Group title={W.access} testid="settings-access">{runnerTable(settings).map(([name, runner]) => <AccessRow key={name} name={name} runner={runner} title={runnerName(name, settings)} to={pageHref(`runner/${name}`)} />)}</Group>
+        <SpendingGroup />
         <VersionGroup />
       </>}
     />

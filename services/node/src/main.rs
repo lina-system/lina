@@ -14,6 +14,7 @@ mod drive;
 mod fetch;
 mod folder;
 mod forge_check;
+mod journals;
 pub mod mac_slot;
 mod machine_checks;
 mod measure;
@@ -47,7 +48,7 @@ use std::time::Duration;
 
 use lina_core::goals::contract::browser::Closing;
 use lina_core::goals::contract::node_tools::{self, Mode};
-use lina_core::nodes::{Facts, Gpu, Os, Permissions as HostPermissions};
+use lina_core::nodes::{Allocation, Facts, Gpu, Grants, Os, Permissions as HostPermissions};
 use rustix::io::Errno;
 use rustix::process::{self, Pid};
 use serde::{Deserialize, Serialize};
@@ -128,6 +129,8 @@ enum Error {
     Fetch(#[from] FetchError),
     #[error("could not remove the secrets an earlier run left: {0}")]
     Secrets(io::Error),
+    #[error("could not make the folder of the run journals ready: {0}")]
+    Journals(io::Error),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -184,6 +187,8 @@ fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool, os_only
         memory: sys(libc::_SC_PHYS_PAGES) * sys(libc::_SC_PAGESIZE) / (1024 * 1024),
         gpus: Vec::new(),
         permissions: HostPermissions::default(),
+        grants: Grants::default(),
+        allocation: None,
         unconfined: Vec::new(),
         user_setup: Vec::new(),
         slots,
@@ -652,7 +657,8 @@ impl Runner {
 
     async fn poll(&mut self) -> (Duration, Option<Uuid>) {
         self.sweep().await;
-        self.facts.permissions = upkeep::read_permissions().await;
+        self.facts.grants = upkeep::read_grants().await;
+        self.facts.permissions = self.facts.grants.held();
         let names_if = |pred: fn(&Kept) -> bool| -> Vec<String> {
             self.tools
                 .iter()
@@ -1071,7 +1077,7 @@ impl PollDriver for Runner {
                     pressure: Pressure::Backpressure,
                     build_runs: 0,
                     unrealized_memory_mib: 0,
-                    disk_mib: Some(0),
+                    disk_mib: None,
                     cap: policy.cap,
                     idle_memory_mib: None,
                 }
@@ -1737,6 +1743,16 @@ async fn snapshots(core: Arc<Core>, folder: PathBuf, now: impl Fn() -> std::time
     }
 }
 
+/// What the node does to its folder at each start, before it takes or starts a run.
+fn ready(folder: &Path) -> Result<(), Error> {
+    journals::bring(folder).map_err(Error::Journals)?;
+    secrets::clear(folder).map_err(Error::Secrets)?;
+    if let Err(error) = seal::sweep(folder) {
+        eprintln!("lina-node: could not remove the git folders a crash left: {error}");
+    }
+    Ok(())
+}
+
 async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     let file = state::open(folder).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Error::MissingState,
@@ -1826,6 +1842,11 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         building: None,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: Facts {
+            allocation: Some(match (&container, &mac_account) {
+                (Some(_), _) => Allocation::ContainerSlots,
+                (None, Some(_)) => Allocation::AccountSlots,
+                (None, None) => Allocation::WholeDevice,
+            }),
             browser: options.browser_host.is_some(),
             ..read_facts(
                 state.room,
@@ -1860,10 +1881,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         reported,
         notes,
     };
-    secrets::clear(folder).map_err(Error::Secrets)?;
-    if let Err(error) = seal::sweep(folder) {
-        eprintln!("lina-node: could not remove the git folders a crash left: {error}");
-    }
+    ready(folder)?;
     let check_target = if runner.container.is_some() {
         check::Target::ContainerUnavailable
     } else {

@@ -216,6 +216,12 @@ export class Store {
         return true;
       }
       case "unchanged":
+        // The core leaves the reading's time out of its ETag, and a node's silence is judged by that time.
+        if (name === "devices" && before?.data !== undefined) {
+          const held = before.data as Routes["devices"], passed = Math.max(0, result.at - (before.receivedAt ?? result.at));
+          this.entries.set(key, { data: { ...held, at: held.at + passed }, receivedAt: result.at, status: "ok", mark });
+          return true;
+        }
         this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok", mark });
         return before?.status !== "ok" && before?.data !== undefined;
       case "missing": this.entries.set(key, { status: "missing" }); return before?.status !== "missing";
@@ -245,7 +251,16 @@ export class Store {
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }
   credentialRefused(): void { this.forget(); this.setDenied(true); }
   credentialTaken(): void { this.setDenied(false); }
-  replaceToken(): void { this.keptAt = null; this.slowReadAt = null; this.credentialTaken(); }
+  /**
+   * What could not be read with the old token says nothing about the new one: it counts as not read yet, and what the
+   * screen wants is asked for again.
+   */
+  replaceToken(): void {
+    this.keptAt = null; this.slowReadAt = null;
+    for (const [key, entry] of this.entries) if (entry.status === "failed" && entry.data === undefined) this.entries.delete(key);
+    this.wanted = [];
+    this.credentialTaken();
+  }
   private setDenied(denied: boolean): void { if (this.denied === denied) return; if (denied) this.forget(); this.denied = denied; this.notify(); }
   /** A connection that is back before `live` turned down leaves it open, so each one is counted too. */
   setLive(state: LiveState): void {

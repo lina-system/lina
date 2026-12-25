@@ -403,6 +403,82 @@ async fn the_ceiling_and_the_set_times_are_stored_and_a_bad_time_or_no_time_is_r
 }
 
 #[tokio::test]
+async fn spending_limits_outlive_a_restart_and_a_refused_change_leaves_them_in_force() {
+    let app = App::new("settings_spending").await;
+    let unset = app.read().await;
+    let defaults = json!({"day": 120_000_000, "month": 600_000_000, "margin_percent": 50});
+    eq! { (&unset.body["spending"], unset.body["settings"].get("spending")), (&defaults, None) };
+    let unset_etag = unset.etag.as_deref();
+    let partial = app
+        .patch(unset_etag, &json!({"spending": {"day": 1}}))
+        .await;
+    refused(&partial, 422, "invalid_settings");
+    let limits = json!({"day": 5_000_000, "month": 40_000_000, "margin_percent": 0});
+    let written = app.patch(unset_etag, &json!({"spending": limits})).await;
+    eq! { written.status, 200, "{}", written.body };
+
+    let App {
+        db,
+        s,
+        gateway,
+        core,
+        from,
+    } = app;
+    drop(core);
+    let (core, _) = start_gated(&db, &gateway, "settings_spending_restart");
+    let app = App {
+        db,
+        s,
+        gateway,
+        core,
+        from,
+    };
+    let saved = app.read().await;
+    eq! { (&saved.body["spending"], &saved.body["settings"]["spending"]), (&limits, &limits) };
+
+    let before = events_after(&app.s, 0).await;
+    let etag = saved.etag.as_deref();
+    for (bad, fault) in [
+        (
+            json!({"day": -1}),
+            "spending.day: must be a whole number from 0 to 9007199254740991",
+        ),
+        (
+            json!({"day": 1.5}),
+            "spending.day: must be a whole number from 0 to 9007199254740991",
+        ),
+        (
+            json!({"month": 9_007_199_254_740_992_i64}),
+            "spending.month: must be a whole number from 0 to 9007199254740991",
+        ),
+        (
+            json!({"margin_percent": 2_147_483_648_i64}),
+            "spending.margin_percent: must be a whole number from 0 to 2147483647",
+        ),
+        (json!({"month": null}), "spending.month: required"),
+    ] {
+        let bad = app.patch(etag, &json!({"spending": bad})).await;
+        refused(&bad, 422, "invalid_settings");
+        eq! { bad.body["error"]["message"], fault };
+    }
+    let raised = json!({"spending": {"day": 90_000_000}});
+    refused(&app.patch(unset_etag, &raised).await, 412, "stale");
+    for from in [Some(OTHER_ADDRESS), None] {
+        refused(
+            &app.patch_as(etag, &raised, from).await,
+            403,
+            "not_owner_device",
+        );
+    }
+    app.state(1, &before, &[]).await;
+    eq! { app.read().await.body["spending"], limits };
+
+    let cleared = app.patch(etag, &json!({"spending": null})).await;
+    eq! { cleared.status, 200, "{}", cleared.body };
+    eq! { app.read().await.body["spending"], defaults };
+}
+
+#[tokio::test]
 async fn a_change_from_a_device_that_is_not_the_owner_s_is_refused_and_writes_nothing() {
     let app = App::new("settings_gate").await;
     let newest = app
