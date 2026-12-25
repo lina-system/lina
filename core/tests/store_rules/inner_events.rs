@@ -533,6 +533,8 @@ async fn a_pass_locks_the_new_question_before_the_timer_of_the_old_one() {
     )
     .await;
 
+    let waiting = "SELECT count(*) FROM memory.inner_deriver_timers WHERE state = 'scheduled'";
+    assert_eq!(count_of(&owner, waiting, &[]).await, 1, "the old timer");
     let forget = connect(&db.owner_dsn()).await;
     forget
         .batch_execute("BEGIN; SELECT FROM talk.messages WHERE uid = 'new' FOR UPDATE")
@@ -555,6 +557,55 @@ async fn a_pass_locks_the_new_question_before_the_timer_of_the_old_one() {
     )
     .await;
     assert_eq!(waiting, 1);
+}
+
+/// The person answered the old question, so its timer goes even when the new question changed while the pass waited for it.
+#[tokio::test]
+async fn an_answered_question_is_not_recorded_when_the_new_one_changes_meanwhile() {
+    let (db, owner) = open_owner("inner_events_question_changed").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    let (_, turn) = say(&owner, conversation, "first", "Morning.", t0).await;
+    reply(&owner, conversation, turn, "old", "Tea or coffee?", t0).await;
+    pass(t0 + TimeDelta::minutes(1)).await;
+    let answered = t0 + TimeDelta::minutes(60);
+    let (_, turn) = say(&owner, conversation, "answer", "Tea.", answered).await;
+    let asked = t0 + TimeDelta::minutes(95);
+    reply(&owner, conversation, turn, "new", "Green or black?", asked).await;
+
+    let change = connect(&db.owner_dsn()).await;
+    change
+        .batch_execute("BEGIN; UPDATE talk.messages SET native = native WHERE uid = 'new'")
+        .await
+        .unwrap();
+    let commit = async {
+        wait_for_one_blocked_by(&owner, &change).await;
+        change.batch_execute("COMMIT").await.unwrap();
+    };
+    // The old timer was due after 90 minutes.
+    tokio::join!(pass(asked + TimeDelta::minutes(1)), commit);
+    assert!(
+        kinds(&owner).await.is_empty(),
+        "the old question was answered"
+    );
+
+    pass(asked + TimeDelta::minutes(2)).await;
+    let waiting = "SELECT count(*) FROM memory.inner_deriver_timers WHERE state = 'scheduled'";
+    assert_eq!(
+        count_of(&owner, waiting, &[]).await,
+        1,
+        "the next pass waits for the new one"
+    );
 }
 
 /// An answer that opened work, is still being replied to, or whose reply failed is an answer like any other.
