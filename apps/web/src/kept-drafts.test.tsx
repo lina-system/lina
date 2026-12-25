@@ -9,7 +9,7 @@ import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
 import { clearKeptDrafts, reloadKeepingDrafts, restoreDrafts, type KeptDrafts } from "./kept-drafts";
 import { PairEntry } from "./pair-entry";
-import { setPairCode } from "./pair-link";
+import { bindPairLink, setPairCode } from "./pair-link";
 import { navigate } from "./router";
 import { DeskVersions } from "./screens/desk-versions";
 import { keptGoalDrafts } from "./screens/goal-thread";
@@ -321,6 +321,35 @@ test("a QR opened while a typed token is still signing in stays, and leaving it 
   fireEvent.click(screen.getByTestId("pair-leave"));
   await act(settle);
   expect([readToken(), restart.mock.calls.length]).toEqual(["token-b", 1]);
+});
+
+test("a QR opened after the former person's paths were forgotten leaves its code in no address", async () => {
+  writeToken("token-a");
+  const answer = heldClearing(), core = new SyntheticSource(), unbind = bindPairLink();
+  vi.spyOn(core, "pair").mockImplementation(async (code) => ({ ok: true, data: { token: `token-of-${code}`, id: "00000000-0000-4000-8000-000000000001", name: "b" } }));
+  const scan = (code: string) => act(async () => { const heard = new Promise((done) => window.addEventListener("hashchange", done, { once: true })); window.location.hash = `#pair=${code}`; await heard; });
+  render(<App store={new Store(signedIn(core))} restart={() => {}} />);
+  await scan("FIRST");
+  fireEvent.click(screen.getByTestId("pair-replace"));
+  await act(settle);
+  expect(readToken()).toBe("token-of-FIRST");
+  await scan("SECOND");
+  expect(window.location.href).not.toContain("SECOND");
+  await act(async () => { answer(); await settle(); });
+  unbind();
+});
+
+test("a window that another one signed out keeps no path of the former person for the next one", async () => {
+  writeToken("token-a");
+  window.history.replaceState(null, "", "/app/#/desk?file=former");
+  const paths = () => sessionStorage.getItem("lina-app:paths") ?? "", left: string[] = [];
+  render(<App store={new Store(signedIn(new SyntheticSource()))} restart={() => left.push(paths())} />);
+  await act(settle);
+  expect(paths()).toContain("former");
+  await act(async () => { localStorage.removeItem("lina-app:token"); window.dispatchEvent(new StorageEvent("storage", { key: "lina-app:token" })); });
+  await enter("token-b");
+  await waitFor(() => expect(left).toHaveLength(1));
+  expect(left[0]).not.toContain("former");
 });
 
 test("another person's token takes the pins of the one before off the device, and the same token keeps them", async () => {

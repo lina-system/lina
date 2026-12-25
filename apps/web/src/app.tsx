@@ -451,6 +451,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
     if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
       setKept(null);
+      forgetPaths();
       restart();
       return false;
     }

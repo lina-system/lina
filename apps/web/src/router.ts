@@ -206,9 +206,9 @@ function remember(tab: Destination, stack: readonly string[]) {
   paths = { ...paths, [tab]: stack };
   writeJson("session", sessionKey, { active, paths });
 }
-/** Drops where this tab has been; the screen it stands on stays. */
+/** Drops where this tab has been; the screen it stands on stays, for an address that only carries something in to give way to. */
 export function forgetPaths() {
-  paths = {}; recent = {}; positions.clear();
+  paths = { [active]: currentPath().slice(-1) }; recent = {}; positions.clear();
   writeJson("session", sessionKey, null);
 }
 /** An address of Settings as it reads today, so that no entry Back returns to keeps one of a removed page. */
