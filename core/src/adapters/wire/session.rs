@@ -232,7 +232,7 @@ impl Session {
             }
             // What the engine sent before it read the stop is still the stopped turn's: refused here, no host acts on it.
             FromEngine::ToolCall(Call { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::ToolResult { id, text: STOPPED.into(), is_error: true, note: None, gate: false })],
-            FromEngine::Ask(Ask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { reason: STOPPED.into() }, note: None })],
+            FromEngine::Ask(Ask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { reason: STOPPED.into() }, note: None, gate: false })],
             FromEngine::DetachTask(DetachTask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::DetachAccepted { id, job_id: None, error: Some(STOPPED.into()) })],
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }

@@ -5060,10 +5060,11 @@ async fn completed(
             if let Some(commit) = &held_commit {
                 let has_held_tools = commit.replacement.is_none()
                     && (!commit.racy_held_tools.is_empty() || !commit.held_tool_marks.is_empty());
-                if has_held_tools {
+                if commit.replacement.is_none() {
                     // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
                     // forget either commits before mark() or waits until held tool rows are visible
-                    // to talk.forget_quoted_results.
+                    // to talk.forget_quoted_results. A held rewrite takes it too, which is too late
+                    // once this transaction has events::LOCK.
                     tx.execute(crate::memory::forget::LOCK, &[]).await?;
                 } else {
                     crate::talk::tool_calls::lock_forgets(tx, turn.id).await?;
