@@ -10,6 +10,8 @@ import { WebSearchTool } from "@lina-agent-runtime/coding-agent/web/search";
 import * as provider from "@lina-agent-runtime/coding-agent/web/search/provider";
 import { searchBrave } from "@lina-agent-runtime/coding-agent/web/search/providers/brave";
 import { searchCodex } from "@lina-agent-runtime/coding-agent/web/search/providers/codex";
+import { searchExa } from "@lina-agent-runtime/coding-agent/web/search/providers/exa";
+import { searchOpenAIResponses } from "@lina-agent-runtime/coding-agent/web/search/providers/openai";
 import { searchXAI } from "@lina-agent-runtime/coding-agent/web/search/providers/xai";
 import { SearchProviderError, type SearchResponse } from "@lina-agent-runtime/coding-agent/web/search/types";
 import { createInMemoryAuthStorage } from "../../helpers/agent-session-setup";
@@ -94,7 +96,7 @@ describe("a web search masks text before it is shortened", () => {
 
 describe("an engine masks text before it is shortened", () => {
 	const authStorage = createInMemoryAuthStorage();
-	for (const name of ["brave", "xai"]) authStorage.keys.setRuntime(name, "test-key");
+	for (const name of ["brave", "exa", "openai", "xai"]) authStorage.keys.setRuntime(name, "test-key");
 	const modelRegistry = new ModelRegistry(authStorage, undefined, { ignoreLocalModelConfig: true });
 	const model = (provider: string, api: "openai-responses" | "openai-codex-responses", baseUrl: string) =>
 		buildModel({
@@ -213,5 +215,66 @@ describe("an engine masks text before it is shortened", () => {
 			expect(sources[1]).toMatchObject({ title: "plain", snippet: undefined });
 			expect(await search(shift, same)).toEqual(await search(shift));
 		}
+	});
+
+	it("exa: snippets", async () => {
+		const results = Array.from({ length: SECRET.length + 1 }, (_, shift) => ({
+			url: `https://example.com/${shift}`,
+			title: "E",
+			text: `${"e".repeat(479 + shift)}${SECRET} e`,
+		}));
+		const search = (keep?: Keep) =>
+			searchExa({
+				query: "q",
+				num_results: 50,
+				authStorage,
+				fetch: async () =>
+					Response.json({ results: [...results, { url: "https://example.com/none", title: "none" }] }),
+				...parts(keep),
+			});
+		const { sources } = await search(mask);
+		expect(sources).toHaveLength(results.length + 1);
+		expect(sources[0]!.snippet).toBe(`${"e".repeat(479)}# e`);
+		expect(sources.at(-1)).toMatchObject({ title: "none", snippet: undefined });
+		expect(leaks(sources)).toBe(false);
+		expect(await search(same)).toEqual(await search());
+		expect((await search(silent)).sources[0]!.snippet).toBe(NOT_SHOWN);
+	});
+
+	it("openai: cited text that begins or ends within a secret", async () => {
+		const text = `The key is ${SECRET} here.`;
+		const at = text.indexOf(SECRET);
+		const ranges = Array.from({ length: SECRET.length - 1 }, (_, n) => [
+			[0, at + n + 1],
+			[at + n + 1, text.length],
+		]).flat();
+		ranges.push([0, 7], [-1, 5], [5, 5], [500, 600]);
+		const annotations = ranges.map(([start_index, end_index], n) => ({
+			type: "url_citation",
+			url: `https://example.com/${n}`,
+			title: "O",
+			start_index,
+			end_index,
+		}));
+		const search = (keep?: Keep) =>
+			searchOpenAIResponses({
+				...common,
+				limit: 100,
+				model: model("openai", "openai-responses", "https://api.openai.com/v1"),
+				fetch: async () =>
+					Response.json({
+						output: [
+							{ type: "web_search_call", status: "completed", action: { type: "search", query: "q" } },
+							{ type: "message", content: [{ type: "output_text", text, annotations }] },
+						],
+					}),
+				...parts(keep),
+			});
+		const { sources, citations } = await search(mask);
+		expect(leaks([sources, citations])).toBe(false);
+		expect(sources.map(({ snippet }) => snippet).slice(-4)).toEqual(["The key", undefined, undefined, undefined]);
+		expect(citations![0]!.citedText).toStartWith("The key is");
+		expect(await search(same)).toEqual(await search());
+		expect((await search(silent)).citations![0]!.citedText).toBe(NOT_SHOWN);
 	});
 });

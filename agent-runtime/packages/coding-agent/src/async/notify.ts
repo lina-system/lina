@@ -54,7 +54,11 @@ class SourceLineReader {
 			}
 		}
 		const raw = (this.#partial + text).replace(/\r\n?/g, "\n").split("\n");
-		this.#partial = (raw.pop() ?? "").slice(0, MAX_LINE_CHARS * 2);
+		this.#partial = raw.pop() ?? "";
+		// Without its control characters, so that the cut stands far behind what a notice shows.
+		if (this.#partial.length > MAX_LINE_CHARS * 2) {
+			this.#partial = sanitizeText(this.#partial).slice(0, MAX_LINE_CHARS * 2);
+		}
 		if ((flush || !chunk.open) && this.#partial.length > 0) {
 			raw.push(this.#partial);
 			this.#partial = "";

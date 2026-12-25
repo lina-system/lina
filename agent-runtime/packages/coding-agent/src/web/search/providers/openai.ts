@@ -11,10 +11,11 @@ import {
 	type SearchUsage,
 } from "../types";
 import { formatQuery, GOOGLE_QUERY_SYNTAX, parseSearchQuery } from "../query";
-import { clampNumResults } from "../utils";
+import { type CutText, type MaskParts, NOT_SHOWN } from "../../../tools/streaming-output";
+import { clampNumResults, unmaskedParts } from "../utils";
 import type { SearchParams } from "./base";
 import { SearchProvider } from "./base";
-import { searchReasoningEffort, withHardTimeout } from "./utils";
+import { citedWindow, searchReasoningEffort, withHardTimeout } from "./utils";
 
 const DEFAULT_NUM_RESULTS = 10;
 const MAX_NUM_RESULTS = 100;
@@ -99,7 +100,12 @@ function httpError(status: number, bodyText: string): SearchProviderError {
 	return new SearchProviderError("openai", `${base}${errorDetail(bodyText)}`, status);
 }
 
-function readResponse(payload: unknown, modelId: string, resultLimit: number): SearchResponse {
+async function readResponse(
+	payload: unknown,
+	modelId: string,
+	resultLimit: number,
+	maskParts: MaskParts = unmaskedParts,
+): Promise<SearchResponse> {
 	const response = asRecord(payload);
 	if (!response) {
 		throw new SearchProviderError("openai", "OpenAI Responses API returned an invalid response", 502);
@@ -160,6 +166,8 @@ function readResponse(payload: unknown, modelId: string, resultLimit: number): S
 	}
 
 	const answerParts: string[] = [];
+	// A range can begin or end within a secret, so what it covers is masked with the text around it.
+	const cited: Array<{ url: unknown; window: CutText }> = [];
 	for (const item of output) {
 		if (item.type !== "message" || !Array.isArray(item.content)) continue;
 		for (const rawPart of item.content) {
@@ -173,11 +181,12 @@ function readResponse(payload: unknown, modelId: string, resultLimit: number): S
 				if (!annotation || annotation.type !== "url_citation") continue;
 				const start = annotation.start_index;
 				const end = annotation.end_index;
-				const citedText =
-					typeof start === "number" && typeof end === "number" && start >= 0 && end > start
-						? text.slice(start, end)
+				addSource(annotation.url, annotation.title);
+				const window =
+					typeof start === "number" && typeof end === "number" && start >= 0
+						? citedWindow(text, start, end, 0)
 						: undefined;
-				addSource(annotation.url, annotation.title, citedText);
+				if (window) cited.push({ url: annotation.url, window });
 			}
 		}
 		if (Array.isArray(item.annotations)) {
@@ -189,6 +198,8 @@ function readResponse(payload: unknown, modelId: string, resultLimit: number): S
 		}
 	}
 
+	const citedTexts = await maskParts(cited.map(({ window }) => window));
+	for (const [index, { url }] of cited.entries()) addSource(url, undefined, citedTexts[index]?.text ?? NOT_SHOWN);
 	for (const source of consultedSources) addSource(source.url, source.title);
 
 	const answer =
@@ -258,7 +269,7 @@ export async function searchOpenAIResponses(params: SearchParams): Promise<Searc
 			} catch {
 				throw new SearchProviderError("openai", "OpenAI Responses API returned invalid JSON", 502);
 			}
-			return readResponse(payload, params.model.id, resultLimit);
+			return readResponse(payload, params.model.id, resultLimit, params.maskParts);
 		},
 		{
 			signal: params.signal,

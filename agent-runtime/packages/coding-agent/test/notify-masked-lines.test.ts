@@ -71,3 +71,21 @@ it("does not show a line the core did not answer for, and drops what waits when 
 	await Bun.sleep(0);
 	expect(batches).toEqual([]);
 });
+
+it("keeps the visible start of an unfinished line that is long only through its colour codes", async () => {
+	const reads = [`${"\x1b[0m".repeat(2044)}key ${SECRET}`, " end\n"];
+	let text = "";
+	const sent = Promise.withResolvers<NotifyBatch>();
+	const notifier = new OutputNotifier(
+		compileNotifyPattern("key"),
+		{ read: cursor => ({ start: cursor, end: text.length, text: text.slice(cursor), open: true }) },
+		sent.resolve,
+		{ mask: async lines => lines.map(line => line.replaceAll(SECRET, "#")) },
+	);
+	for (const read of reads) {
+		text += read;
+		notifier.poll();
+	}
+	expect((await sent.promise).lines).toEqual(["key # end"]);
+	notifier.stop();
+});

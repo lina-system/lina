@@ -200,15 +200,16 @@ export function normalizeSearchText(value: unknown): string | undefined {
 /** Characters shown on each side of a citation. */
 const CITED_CONTEXT_CHARS = 100;
 
-/** The part of an answer around a citation, with a margin on each side that is not shown. */
+/** The part of an answer that a citation covers and `context` characters around it, with a margin on each side that is not shown. */
 export function citedWindow(
 	text: string | null | undefined,
 	start: number | null | undefined,
 	end: number | null | undefined,
+	context = CITED_CONTEXT_CHARS,
 ): CutText | undefined {
 	if (!text || typeof start !== "number" || typeof end !== "number") return undefined;
-	const from = Math.max(0, start - CITED_CONTEXT_CHARS);
-	const to = Math.min(text.length, end + CITED_CONTEXT_CHARS);
+	const from = Math.max(0, start - context);
+	const to = Math.min(text.length, end + context);
 	if (to <= from) return undefined;
 	const margin = Math.max(0, from - MASK_MARGIN_BYTES);
 	return { text: text.slice(margin, to + MASK_MARGIN_BYTES), from: from - margin, to: to - margin };

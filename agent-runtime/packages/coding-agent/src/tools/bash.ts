@@ -49,7 +49,13 @@ import { PipeTextSources, TextTap } from "../async/text-tap";
 import { shellChangeSnapshots } from "./file-changes";
 import { earlierCalls, everyCall, OBSERVED_BY } from "./earlier-calls";
 import { BashRunAccess } from "./bash-access";
-import { applyDirenvPreflight, type BashResult, executeBash, sessionShellEnv } from "../exec/bash-executor";
+import {
+	applyDirenvPreflight,
+	type BashResult,
+	executeBash,
+	sessionShellEnv,
+	summarizedForms,
+} from "../exec/bash-executor";
 import { BASH_SESSION_ENV, bashSessionTag } from "../exec/session-processes";
 import { shellMounts, shellProcessCommand } from "../exec/shell-process";
 import { createToolCommandHandler, toolCommandNames } from "../exec/tool-command-host";
@@ -1280,8 +1286,10 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 	 * finds a secret in the original, or does not answer: without an id the output itself stays.
 	 */
 	async #saveSummarized(originalText: string): Promise<string | undefined> {
-		// Control characters can part a secret, and the clean-up can drop text that the summary keeps.
-		const parts = await maskedParts(this.session, [{ text: originalText }, { text: sanitizeText(originalText) }]);
+		const parts = await maskedParts(
+			this.session,
+			summarizedForms(originalText).map(text => ({ text })),
+		);
 		if (parts.some(part => !part || part.changed)) return undefined;
 		return saveOutputArtifact(this.session, originalText);
 	}
