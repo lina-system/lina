@@ -65,12 +65,12 @@ export function ActivityDetails({ lines, run }: { lines: readonly ActivityLine[]
           sub={live && at === 0 ? A.currentPage(data.address) : data.title ? data.address : null} />)}
       </Block>}
       {agents.length > 0 && <Block title={A.agents}>
-        {agents.map(({ data }) => <Row key={data.id} main={data.agent} failed={data.state === "failed"} sub={A.agentLine(data.state, data.model)} side={A.tokenCount(data.tokens)} />)}
+        {agents.map(({ data }) => <Row key={data.id} main={data.agent} failed={data.state === "failed"} sub={A.agentState[data.state]} side={A.tokenCount(data.tokens)} />)}
       </Block>}
       {usage.length > 0 && <Block title={A.tokens}>
-        {usage.map(({ data }) => <Row key={data.model} main={data.model} side={A.tokenCount(data.tokens)} />)}
+        <Row main={A.tokenCount(usage.reduce((sum, { data }) => sum + data.tokens, 0))} />
       </Block>}
-      {retries.map(({ seq, data }) => <p key={seq} class="act-retry"><span class="act-title">{A.retry}</span> {A.retried(data.from, data.to, data.reason, agents.find((a) => a.data.id === data.id)?.data.agent)}</p>)}
+      {retries.map(({ seq, data }) => <p key={seq} class="act-retry"><span class="act-title">{A.retry}</span> {agents.find((a) => a.data.id === data.id)?.data.agent}</p>)}
       {(steps.length > 0 || commands.length > 0) && <details class="act-raw">
         <summary>{A.raw}</summary>
         <ol class="act-list">

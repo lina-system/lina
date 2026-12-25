@@ -11,6 +11,7 @@ use lina_core::goals::contract::resume::{
 };
 use lina_core::large_files::{LARGEST, Pointer};
 use lina_core::permissions::redact;
+use lina_core::wire::worker::Journal;
 use rustix::fs::{FileType, Mode};
 
 use super::engine;
@@ -191,12 +192,11 @@ fn files(
 }
 
 fn journal(folder: &Folder, given: &Given, budget: &mut usize) -> Result<String, Failure> {
-    let dir = folder.task().folder(given.run.to_string());
-    let dir = dir.ok().flatten().ok_or(Failure::MissingJournal)?;
-    if !dir.kind("session.jsonl").is_ok_and(|kind| kind.is_some()) {
+    let (dir, name) = (folder.journals(), Journal::name(given.run));
+    if !dir.kind(&name).is_ok_and(|kind| kind.is_some()) {
         return Err(Failure::MissingJournal);
     }
-    let file = dir.regular("session.jsonl").ok().flatten();
+    let file = dir.regular(&name).ok().flatten();
     let (bytes, _) =
         read_file(file.ok_or(Failure::Journal)?, budget, given).map_err(|_| Failure::Journal)?;
     String::from_utf8(bytes).map_err(|_| Failure::Journal)
@@ -414,12 +414,14 @@ fn materialize(
         .sub(pair.run.to_string())
         .map_err(|_| Failure::Journal)?;
     dir.sub("home").map_err(|_| Failure::Workspace)?;
-    dir.write_with(
-        "session.jsonl",
-        pair.journal.as_bytes(),
-        Mode::from_raw_mode(0o600),
-    )
-    .map_err(|_| Failure::Journal)
+    folder
+        .journals()
+        .write_with(
+            Journal::name(pair.run),
+            pair.journal.as_bytes(),
+            Mode::from_raw_mode(0o600),
+        )
+        .map_err(|_| Failure::Journal)
 }
 
 /// Makes the run's folder ready for this claim's session. What an evicted claim of the run left here is moved aside
@@ -452,14 +454,14 @@ pub(super) async fn take_over(
         return Ok(workspace);
     }
     let left = folder.task().folder(&run)?;
-    if let Some(left) = &left
-        && left.kind("session.jsonl")?.is_some()
-    {
+    let (journals, journal) = (folder.journals(), Journal::name(given.run));
+    let has_journal = journals.kind(&journal)?.is_some();
+    if has_journal {
         let held = Held {
             run: given.run,
             claim: given.claim,
         };
-        engine::recover_usage(core, &folder.task().path()?, held).await?;
+        engine::recover_usage(core, folder, held).await?;
     }
     let restore = saved
         .filter(|_| workspace.0)
@@ -470,8 +472,11 @@ pub(super) async fn take_over(
             "the run goes back to its saved revision",
         )?;
     }
+    let aside = format!("{run}.before-{}", given.claim_generation);
+    if has_journal {
+        journals.rename(journal.as_ref(), format!("{aside}.jsonl").as_ref())?;
+    }
     if left.is_some() {
-        let aside = format!("{run}.before-{}", given.claim_generation);
         note(
             &folder.log,
             format_args!(
@@ -545,8 +550,8 @@ pub(super) async fn prepare(
         return Err(Failure::Workspace);
     }
     if !continued {
-        let left = folder.task().folder(given.run.to_string()).ok().flatten();
-        if left.is_some_and(|run| run.kind("session.jsonl").is_ok_and(|kind| kind.is_some())) {
+        let left = folder.journals().kind(Journal::name(given.run));
+        if left.is_ok_and(|kind| kind.is_some()) {
             return Err(Failure::Workspace);
         }
         materialize(folder, p, before, &given.after)?;
@@ -620,6 +625,11 @@ mod tests {
         core: Core,
     }
 
+    fn journal_at(folder: &Folder, run: Uuid) -> std::path::PathBuf {
+        let journals = folder.journals().path().unwrap();
+        journals.join(Journal::name(run))
+    }
+
     impl Claims {
         fn new(tag: &str) -> Self {
             let temp = TempDir::new(tag);
@@ -679,7 +689,7 @@ mod tests {
         fn session(&self, folder: &Folder) {
             let dir = folder.root.join(self.run.to_string());
             fs::create_dir_all(dir.join("home")).unwrap();
-            fs::write(dir.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+            fs::write(journal_at(folder, self.run), "{\"line\":\"{}\"}\n").unwrap();
         }
 
         /// Claim `generation` works on and ends at a usage limit.
@@ -898,7 +908,7 @@ mod tests {
         assert!(!claims.take(&node, &mut next).await.unwrap().0);
         assert!(!node.work.join("uncommitted").exists());
         let aside = node.root.join(format!("{}.before-2", claims.run));
-        assert!(aside.join("session.jsonl").exists());
+        assert!(aside.is_dir() && claims.journal(".before-2").exists());
         let kept = node.kept().unwrap().names().unwrap();
         let [kept] = &kept[..] else {
             panic!("not one old work folder: {kept:?}")
@@ -1163,7 +1173,7 @@ mod tests {
         fs::create_dir_all(home.join("sessions/other/local")).unwrap();
         fs::write(home.join("sessions/other/local/other.md"), "sample").unwrap();
         fs::write(home.join("agent.db"), "sample").unwrap();
-        fs::write(root.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+        fs::write(journal_at(&folder, given.run), "{\"line\":\"{}\"}\n").unwrap();
         fs::create_dir_all(&folder.work).unwrap();
         fs::write(folder.work.join("work.txt"), "work").unwrap();
         // The worker can put a link in the place of a folder after the inventory.
@@ -1229,7 +1239,7 @@ mod tests {
                 .join("local"),
         )
         .unwrap();
-        fs::write(session.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+        fs::write(journal_at(&folder, given.run), "{\"line\":\"{}\"}\n").unwrap();
         let cache = &folder.shared()[1];
         fs::create_dir_all(cache).unwrap();
         let other = temp.path().join("other");
@@ -1298,7 +1308,7 @@ mod tests {
         let folder = Folder::open(temp.path(), given.task).unwrap();
         let session = folder.root.join(&run);
         fs::create_dir_all(session.join("home/sessions").join(&run).join("local")).unwrap();
-        fs::write(session.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+        fs::write(journal_at(&folder, given.run), "{\"line\":\"{}\"}\n").unwrap();
         let digest = hash(b"right");
         let kept = folder.shared()[1].join(&digest);
         let large = folder.work.join("large");
@@ -1336,8 +1346,8 @@ mod tests {
                 fs::create_dir_all(root.join("work")).unwrap();
                 fs::create_dir_all(session.join("home/sessions").join(&run).join("local")).unwrap();
                 fs::write(root.join("work/notes.md"), whose).unwrap();
-                fs::write(session.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
             }
+            fs::write(journal_at(&folder, given.run), "{\"line\":\"{}\"}\n").unwrap();
             let none = BTreeSet::new();
             let own = snapshot(&folder, &given, None, &none).await.unwrap();
             assert_eq!(own.pair.files["notes.md"].bytes, b"own");
@@ -1373,10 +1383,11 @@ mod tests {
         let run = claims.run.to_string();
         fs::create_dir_all(other.join(&run)).unwrap();
         // The node cuts a record off that was not written to its end.
-        let session = other.join(&run).join("session.jsonl");
+        let session = other.join(Journal::name(claims.run));
         fs::write(&session, "{\"line\":\"{}\"}\n{\"li").unwrap();
         fs::rename(&node.root, &own).unwrap();
         std::os::unix::fs::symlink(&other, &node.root).unwrap();
+        let journals = claims.swap_journals("node", &other);
         let limit = Duration::from_secs(3600);
         let taken = take_over(&claims.core, &node, &mut next, workspace, limit).await;
         assert_eq!(
@@ -1385,7 +1396,8 @@ mod tests {
             "the session of another task was changed or moved"
         );
         assert!(taken.unwrap().0);
-        assert!(own.join(format!("{run}.before-2/session.jsonl")).exists());
+        assert!(own.join(format!("{run}.before-2")).is_dir());
+        assert!(journals.join(format!("{run}.before-2.jsonl")).exists());
     }
 
     #[tokio::test]
@@ -1399,15 +1411,187 @@ mod tests {
         let other = claims.temp.path().join("other");
         let session = other.join(claims.run.to_string());
         fs::create_dir_all(&session).unwrap();
-        fs::write(session.join("session.jsonl"), "").unwrap();
+        fs::write(other.join(Journal::name(claims.run)), "").unwrap();
         fs::rename(&empty.root, claims.temp.path().join("aside")).unwrap();
         std::os::unix::fs::symlink(&other, &empty.root).unwrap();
+        claims.swap_journals("empty", &other);
         let before = &mut BTreeSet::new();
         let end = prepare(&claims.core, &empty, &given, continued, None, 0, before).await;
         assert!(
             matches!(end, Err(Failure::Confirmation)),
             "a session behind the link ended the restore: {end:?}"
         );
+    }
+
+    /// A core that takes everything, and the IDs of the usage it was sent.
+    async fn listening() -> (Core, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+        let (send, sent) = tokio::sync::mpsc::unbounded_channel();
+        let router = axum::Router::new().fallback(async move |body: axum::Json<Value>| {
+            if let Some(id) = body.0.get("request_id") {
+                send.send(id.clone()).unwrap();
+            }
+            axum::http::StatusCode::NO_CONTENT
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (Core::new(&at, "test".into()).unwrap(), sent)
+    }
+
+    /// The journal of a session that has not reported the usage `id`.
+    fn unreported(id: Uuid) -> String {
+        let usage = json!({"usage": {"request_id": id, "model": "m", "measured": true,
+            "provided": ["input", "output"], "prompt_tokens": 1, "input": 1, "output": 1, "cache_read": 0,
+            "cache_write": 0, "started_at": 1, "duration_ms": 1, "failed": false}});
+        format!("{{\"line\":\"{{}}\"}}\n{usage}\n")
+    }
+
+    impl Claims {
+        /// Where a node before lina#2744 kept the journal of the run.
+        fn old_place(&self) -> std::path::PathBuf {
+            let at = format!("node/tasks/{}/{}/session.jsonl", self.task, self.run);
+            self.temp.path().join(at)
+        }
+
+        /// The first start of this version on the folder `node`, which an older one left with `journal`.
+        fn upgraded(&self, journal: &str) {
+            let node = self.temp.path().join("node");
+            disk::present(fs::remove_dir_all(node.join("journals"))).unwrap();
+            crate::test_support::write(&self.old_place(), journal);
+            crate::ready(&node).unwrap();
+        }
+
+        /// Puts a link to `other` where the journals of the task are in the node's folder `name`, and gives the place they
+        /// have then.
+        fn swap_journals(&self, name: &str, other: &Path) -> std::path::PathBuf {
+            let at = self.temp.path().join(name).join("journals");
+            let (own, aside) = (at.join(self.task.to_string()), at.join("aside"));
+            fs::rename(&own, &aside).unwrap();
+            std::os::unix::fs::symlink(other, own).unwrap();
+            aside
+        }
+
+        fn journal(&self, name: &str) -> std::path::PathBuf {
+            let at = format!("node/journals/{}/{}{name}.jsonl", self.task, self.run);
+            self.temp.path().join(at)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_goes_on_from_its_moved_journal_whatever_is_at_the_old_place() {
+        let claims = Claims::new("resume_moved");
+        let node = claims.node("node");
+        let saved = claims.saved(&node, 1).await;
+        drop(node);
+        claims.upgraded("{\"line\":\"{}\"}\n");
+        crate::test_support::write(&claims.old_place(), "{\"line\":\"{\\\"later\\\":1}\"}\n");
+        crate::ready(&claims.temp.path().join("node")).unwrap();
+        let node = claims.node("node");
+        let mut given = claims.given(2, Some(&saved));
+        let (continued, _) = claims.take(&node, &mut given).await.unwrap();
+        assert!(
+            continued,
+            "set-up: the run does not go on in its work folder"
+        );
+        let before = &mut BTreeSet::new();
+        let end = prepare(&claims.core, &node, &given, continued, None, 0, before).await;
+        assert!(
+            matches!(end, Err(Failure::Confirmation)),
+            "the run does not go on from the moved journal: {end:?}"
+        );
+        let next = snapshot(&node, &given, None, before).await.unwrap();
+        assert_eq!(next.pair.journal, "{\"line\":\"{}\"}\n");
+    }
+
+    #[tokio::test]
+    async fn a_claim_taken_over_after_the_move_reports_the_moved_journal_and_sets_it_aside() {
+        let mut claims = Claims::new("take_over_moved");
+        let (core, mut sent) = listening().await;
+        claims.core = core;
+        let node = claims.node("node");
+        claims
+            .take(&node, &mut claims.given(1, None))
+            .await
+            .unwrap();
+        drop(node);
+        let id = Uuid::new_v4();
+        claims.upgraded(&unreported(id));
+        let node = claims.node("node");
+        claims
+            .take(&node, &mut claims.given(2, None))
+            .await
+            .unwrap();
+        assert_eq!(sent.try_recv().ok(), Some(json!(id)), "the usage is lost");
+        let aside = fs::read_to_string(claims.journal(".before-2")).unwrap_or_default();
+        assert!(
+            aside.starts_with(&unreported(id)) && !claims.journal("").exists(),
+            "the journal of the evicted claim was not set aside at the new place: {aside:?}"
+        );
+        let folder = node.root.join(format!("{}.before-2", claims.run));
+        assert!(
+            folder.is_dir(),
+            "the folder of the evicted claim was not set aside"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_put_at_the_old_place_after_the_move_is_never_read() {
+        let mut claims = Claims::new("planted_later");
+        let (core, mut sent) = listening().await;
+        claims.core = core;
+        let node = claims.node("node");
+        claims
+            .take(&node, &mut claims.given(1, None))
+            .await
+            .unwrap();
+        drop(node);
+        let own = Uuid::new_v4();
+        claims.upgraded(&unreported(own));
+        // The second claim finds the moved journal. The third finds none, because the second set it aside.
+        for generation in [2, 3] {
+            crate::test_support::write(&claims.old_place(), unreported(Uuid::new_v4()));
+            crate::ready(&claims.temp.path().join("node")).unwrap();
+            let node = claims.node("node");
+            let mut given = claims.given(generation, None);
+            claims.take(&node, &mut given).await.unwrap();
+        }
+        let reported: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert_eq!(reported, [json!(own)], "usage was read from the old place");
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_journal_was_not_moved_is_one_without_a_journal() {
+        for left in ["a link", "a folder"] {
+            let claims = Claims::new("not_moved");
+            let node = claims.node("node");
+            let saved = claims.saved(&node, 1).await;
+            drop(node);
+            // The first start of this version finds something else where the journal was.
+            let journals = claims.temp.path().join("node/journals");
+            disk::present(fs::remove_dir_all(journals)).unwrap();
+            disk::present(fs::remove_file(claims.old_place())).unwrap();
+            if left == "a link" {
+                let other = claims.temp.path().join("other");
+                fs::write(&other, "{\"line\":\"{}\"}\n").unwrap();
+                std::os::unix::fs::symlink(&other, claims.old_place()).unwrap();
+            } else {
+                fs::create_dir(claims.old_place()).unwrap();
+            }
+            crate::ready(&claims.temp.path().join("node")).unwrap();
+            let node = claims.node("node");
+            let given = claims.given(2, Some(&saved));
+            let before = &mut BTreeSet::new();
+            let end = prepare(&claims.core, &node, &given, true, None, 0, before).await;
+            assert!(
+                matches!(end, Err(Failure::MissingJournal)),
+                "{left}: {end:?}"
+            );
+            let taken = claims.take(&node, &mut claims.given(3, None)).await;
+            assert!(
+                taken.is_ok_and(|(continued, _)| continued),
+                "{left}: the run does not start anew"
+            );
+        }
     }
 
     #[test]
