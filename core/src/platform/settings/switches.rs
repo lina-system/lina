@@ -111,10 +111,16 @@ pub(crate) async fn switch_off_again(
     if off == 0 {
         return Ok(0);
     }
+    write_again(tx, &patch).await?;
+    Ok(off)
+}
+
+/// Writes `patch` over the settings of a restored store without checking the rest of the document.
+pub(crate) async fn write_again(tx: &Transaction<'_>, patch: &Value) -> Result<(), StoreError> {
     tx.execute(events::LOCK, &[]).await?;
     let current = newest(tx).await?;
     let mut settings = current.settings.clone();
-    merge(&mut settings, &patch);
+    merge(&mut settings, patch);
     let changed = Json(changes(&current.settings, &settings));
     let (by, none) = (
         json!({"kind": "cli", "principal": "owner", "device": "local"}),
@@ -135,7 +141,7 @@ pub(crate) async fn switch_off_again(
         .await?;
     let rev = SettingsRevision::from_row(&row).rev;
     tx.execute(EVENT, &[&"revised", &format!("r{rev}")]).await?;
-    Ok(off)
+    Ok(())
 }
 
 #[cfg(test)]

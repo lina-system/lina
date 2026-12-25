@@ -1837,6 +1837,25 @@ async fn limits_put_back_to_the_defaults_after_the_backup_do_not_rise_again_in_t
 }
 
 #[tokio::test]
+async fn limits_raised_before_the_backup_survive_an_older_list() {
+    let r = Rig::new("restore_raised_limits").await;
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let list = folder.join("withdrawals.json");
+    set_limits(&r.c, [40, 600]).await;
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let older = read_json(&list)["spending"].clone();
+    set_limits(&r.c, [100, 900]).await;
+    cli_ok(&r.backup());
+    let mut json = read_json(&list);
+    json["spending"] = older;
+    fs::write(&list, json.to_string()).unwrap();
+
+    cli_ok(&r.restore());
+    eq! { spending(&r.restored().await).await, ["caps 100 900 50"] };
+}
+
+#[tokio::test]
 async fn limits_lowered_after_a_backup_that_kept_them_on_a_card_stay_low_when_the_restore_migrates_it()
  {
     let r = Rig::new("restore_card_limits").await;

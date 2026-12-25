@@ -608,7 +608,7 @@ pub(crate) async fn settled_since(
 }
 
 /// The author of a revision that a migration appends.
-fn upgrade() -> Value {
+pub(crate) fn upgrade() -> Value {
     json!({"kind": "cli", "principal": "lina-core", "device": "migrate"})
 }
 

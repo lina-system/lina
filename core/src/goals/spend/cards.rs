@@ -11,7 +11,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 pub const DEFAULT_BUDGET: i64 = 50_000_000;
 
-#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Caps {
     pub day: i64,
