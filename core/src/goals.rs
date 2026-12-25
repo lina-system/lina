@@ -68,6 +68,7 @@ pub mod lessons;
 pub mod node_tools;
 mod outward;
 mod plan;
+pub(crate) mod prepare;
 pub mod private_kits;
 pub mod progress;
 mod proposals;

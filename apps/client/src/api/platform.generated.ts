@@ -1265,6 +1265,7 @@ export interface components {
                 /** @enum {string} */
                 owner?: "off" | "observe" | "auto";
             };
+            daily_preparations?: number;
             kit_rules?: {
                 keyword?: string;
                 kind?: string;

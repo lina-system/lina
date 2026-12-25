@@ -327,3 +327,62 @@ async fn an_unlisted_send_is_refused_with_a_decision_row_and_only_under_the_clai
         row.get::<_, &str>(0).contains("other.example.com") && !row.get::<_, &str>(1).is_empty()
     }));
 }
+
+/// A send blocked while a to-do is being prepared is refused and recorded, but asks the person nothing (lina#1596).
+#[tokio::test]
+async fn a_blocked_send_of_a_run_that_only_prepares_asks_the_person_nothing() {
+    let h = Harness::with_args("sends_prepares", &["--lease", LEASE]).await;
+    let (_, token) = h.join("box").await;
+    let (_, task, _) = h.queue_one("draft", TaskOpts::default()).await;
+    h.shared(async |tx| {
+        let item = super::goals::NewTodo {
+            goal: None,
+            task: None,
+            what: "Answer the partner",
+            why: "They asked for a date",
+            recommend: "",
+            material: "",
+            once_key: None,
+            options: &[],
+            due: None,
+            judgement: false,
+            held: false,
+            opened_by: super::goals::OpenedBy::Person,
+        };
+        let todo = super::goals::todo_open(tx, &super::AgentId::new("alpha"), item)
+            .await?
+            .unwrap();
+        let sql = "UPDATE goals.tasks SET prepares = $2 WHERE task_id = $1";
+        Ok(tx.execute(sql, &[&task.0, &todo.0]).await?)
+    })
+    .await;
+    let given = h.scripted(&token).poll(1, &[]).await;
+    let (run, claim) = (
+        given["run"]["run"].as_str().unwrap(),
+        given["run"]["claim"].as_str().unwrap(),
+    );
+    let send = json!({"host": "https://other.example.com:443", "size": 1234});
+    let questions = async || -> i64 {
+        h.shared(async |tx| {
+            let sql = "SELECT count(*) FROM goals.todos WHERE judgement";
+            Ok(tx.query_one(sql, &[]).await?.get(0))
+        })
+        .await
+    };
+
+    let (status, body) = ask(&h, &token, run, claim, &send).await;
+    assert_eq!(
+        (status, &body["answer"]),
+        (StatusCode::OK, &json!("refuse"))
+    );
+    assert_eq!(decisions(&h).await.len(), 1, "the refusal is on record");
+    assert_eq!(questions().await, 0, "a preparation asks nothing");
+
+    let page = json!({"host": "https://other.example.com:443", "size": 1234, "page": true});
+    let (status, body) = ask(&h, &token, run, claim, &page).await;
+    assert_eq!(
+        (status, &body["answer"]),
+        (StatusCode::OK, &json!("refuse"))
+    );
+    assert_eq!(questions().await, 0, "its browser asks nothing either");
+}

@@ -64,7 +64,7 @@ core/src/forge/pulls/required.rs read goals.runs
 core/src/forge/pulls/required.rs read goals.tasks
 core/src/forge/pulls/required.rs write goals.forge_jobs 4
 core/src/application/intake/exchange.rs read goals.goals
-core/src/application/intake/store.rs read goals.goals 5
+core/src/application/intake/store.rs read goals.goals 4
 core/src/application/intake/store.rs read goals.runs
 core/src/application/intake/store.rs read goals.todos 5
 core/src/application/intake/store.rs read public.nodes
