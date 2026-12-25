@@ -175,15 +175,6 @@ pub struct FiredTimer {
     pub due_at: DateTime<Utc>,
 }
 
-/// Counts returned when an explicit correction withdraws inner state for a message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InnerWithdrawResult {
-    pub visible: bool,
-    pub withdrawn_notes: i32,
-    pub withdrawn_jobs: i32,
-    pub cancelled_timers: i32,
-}
-
 fn source_parts(
     source: &InnerSource,
 ) -> (
@@ -592,28 +583,6 @@ pub async fn next_due_at(
         .await?;
     let ts: Option<SystemTime> = row.get(0);
     Ok(ts.map(DateTime::<Utc>::from))
-}
-
-pub async fn withdraw_for_correction(
-    tx: &Transaction<'_>,
-    person_id: &str,
-    message_id: i64,
-    at: DateTime<Utc>,
-) -> Result<InnerWithdrawResult, StoreError> {
-    let at_sys: SystemTime = at.into();
-    let row = tx
-        .query_one(
-            "SELECT visible, withdrawn_notes, withdrawn_jobs, cancelled_timers
-             FROM memory.withdraw_inner_for_correction($1, $2, $3)",
-            &[&person_id, &message_id, &at_sys],
-        )
-        .await?;
-    Ok(InnerWithdrawResult {
-        visible: row.get(0),
-        withdrawn_notes: row.get(1),
-        withdrawn_jobs: row.get(2),
-        cancelled_timers: row.get(3),
-    })
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 //!
 //! Because `Point::BondReply` carries a fixed default of `"ok"`, this guard requires
 //! `ruling.by == By::Judge && ruling.answer == "ok"` before letting a reply through. Any `cruel`
-//! or `unheld` verdict retries the turn once with the mood omitted (`attempt == 0 -> Retry`,
+//! or `unheld` verdict retries the turn once with the mood and inner layer omitted (`attempt == 0 -> Retry`,
 //! `attempt >= 1 -> HoldBack`), and any fallback verdict returns `CheckOutcome::Unavailable` so
 //! nothing streams unchecked.
 
@@ -17,40 +17,18 @@ use super::presend::{Boundary, CheckOutcome, DraftReply, NeedsCheck, SafePath, T
 use crate::model::Magpie;
 use crate::platform::models::judge::{Asker, By, Case, Judge, Model, Point};
 use crate::platform::settings;
-use crate::store::{AgentId, Store};
+use crate::store::{AgentId, Store, StoreError};
 use crate::world::bonds::{self, OWNER_PERSON_ID};
 use crate::world::context::{self, Clock};
 use crate::world::friendships;
 
-/// Held and already-admitted lines of the inner layer, supplied by `#567` once wired. `held` is only what the inner
-/// text of the request carries; held lines rendered outside it come with the attempt ([`TurnContext::held_lines`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct InnerLines {
-    pub held: Vec<String>,
-    pub admitted: Vec<String>,
-}
-
-/// Supplies inner-layer held and admitted lines for `bond_reply` without coupling `talk` to a
-/// specific `#567` storage layout.
+/// Supplies the held lines the agent has already admitted, which a reply may not say again.
 pub trait InnerStateReader: Send + Sync {
-    fn lines_for<'a>(
+    fn admitted_for<'a>(
         &'a self,
         agent: &'a AgentId,
         person: &'a str,
-    ) -> Pin<Box<dyn Future<Output = InnerLines> + Send + 'a>>;
-}
-
-/// Default empty inner-state reader used until `#567` attaches the persistent inner layer.
-pub struct EmptyInner;
-
-impl InnerStateReader for EmptyInner {
-    fn lines_for<'a>(
-        &'a self,
-        _agent: &'a AgentId,
-        _person: &'a str,
-    ) -> Pin<Box<dyn Future<Output = InnerLines> + Send + 'a>> {
-        Box::pin(async { InnerLines::default() })
-    }
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, StoreError>> + Send + 'a>>;
 }
 
 /// Pre-send guard checking replies to the person at `Point::BondReply`.
@@ -120,28 +98,23 @@ impl Boundary for BondReplyBoundary {
             let Some((state, model)) = read else {
                 return CheckOutcome::Pass;
             };
-            let inner = self.inner.lines_for(&turn.agent, OWNER_PERSON_ID).await;
-            let mood_json = if turn.attempt > 0 {
-                serde_json::Value::Null
-            } else {
-                match &state.mood {
-                    Some(mood) => json!({
-                        "name": mood.name.as_str(),
-                        "strength": mood.strength.as_str(),
-                        "about": mood.about.as_deref().unwrap_or(""),
-                    }),
-                    None => serde_json::Value::Null,
-                }
+            let Ok(admitted) = self.inner.admitted_for(&turn.agent, OWNER_PERSON_ID).await else {
+                return CheckOutcome::Unavailable;
             };
-            let mut held = turn.held_lines.clone();
-            if turn.eligible_social {
-                held.extend(inner.held);
-            }
+            // The retry was written without the mood, so it may not show it.
+            let mood_json = match &state.mood {
+                Some(mood) if turn.attempt == 0 => json!({
+                    "name": mood.name.as_str(),
+                    "strength": mood.strength.as_str(),
+                    "about": mood.about.as_deref().unwrap_or(""),
+                }),
+                _ => serde_json::Value::Null,
+            };
             let facts = json!({
                 "reply": draft.joined(),
                 "mood": mood_json,
-                "inner": held,
-                "admitted": inner.admitted,
+                "inner": turn.held_lines,
+                "admitted": admitted,
             });
             let Ok(case) = Case::fixed(Point::BondReply, facts) else {
                 return CheckOutcome::Unavailable;

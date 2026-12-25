@@ -3,8 +3,10 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use lina_core::memory::inner::{
-    self, InnerError, InnerSource, InnerState, MAX_HELD_ITEMS, NewInnerNote, OWNER_PERSON_ID,
+    self, InnerError, InnerSource, InnerState, MAX_ADMITTED_ITEMS, MAX_HELD_ITEMS, NewInnerNote,
+    OWNER_PERSON_ID,
 };
+use lina_core::memory::reads;
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{
     self, AffectionStep, BondEventInput, BondState, DisplayReveal, DisplayRule, DisplayRuleSource,
@@ -514,9 +516,8 @@ async fn inner_notes_lifecycle_atomic_claim_release_and_single_admission() {
     assert!(released.let_go);
     assert_eq!(released.held, "never said I felt rushed");
     assert!(
-        !inner::render_block(&after_let_go)
-            .unwrap_or_default()
-            .contains("never said I felt rushed")
+        inner::render_block(&after_let_go)
+            .is_none_or(|block| !block.text.contains("never said I felt rushed"))
     );
 
     // Two concurrent contenders (normal reply vs chance to speak first): exactly one wins the claim.
@@ -584,13 +585,13 @@ async fn inner_notes_lifecycle_atomic_claim_release_and_single_admission() {
 }
 
 #[tokio::test]
-async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tastes() {
+async fn inner_notes_outlive_an_edit_a_forget_and_a_delete_without_quotes_and_never_feed_tastes() {
     let (db, owner) = open_owner("inner_notes_withdrawal").await;
     seed_agent(&owner, "alpha").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
 
-    // Seed a person self-description page that must never be edited by source correction withdrawal.
+    // Seed a person self-description page that must never be edited by a change of the source.
     owner
         .execute(
             "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
@@ -606,7 +607,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
         "owner",
         "w-f1",
         "owner",
-        "Forget this remark.",
+        "A careless remark.",
     )
     .await;
     let (msg_delete, rev_delete, _) = seed_app_msg(
@@ -615,7 +616,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
         "owner",
         "w-d1",
         "owner",
-        "Delete this remark.",
+        "Another careless remark.",
     )
     .await;
     let (msg_correct, rev_correct, _) = seed_app_msg(
@@ -638,7 +639,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
                         message_id: msg_forget,
                         revision: rev_forget.clone(),
                     },
-                    felt: "uneasy".to_owned(),
+                    felt: "a careless remark".to_owned(),
                     plain_unsaid: "Unsaid forget".to_owned(),
                     held: "held forget".to_owned(),
                     written_at: None,
@@ -656,7 +657,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
                     },
                     felt: "awkward".to_owned(),
                     plain_unsaid: "Unsaid delete".to_owned(),
-                    held: "held delete".to_owned(),
+                    held: "still hearing \"another careless remark\" at night".to_owned(),
                     written_at: None,
                 },
             )
@@ -700,8 +701,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
         .await
         .unwrap();
 
-    // 1. Correcting a cited message withdraws dependent note and clears its live claim without
-    //    editing the message or person self-description.
+    // 1. Editing a cited message leaves its note, live claim included, and the person self-description as they were.
     owner
         .execute(
             "UPDATE talk.messages SET content = 'Corrected wording.' WHERE message_id = $1",
@@ -709,7 +709,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
         )
         .await
         .unwrap();
-    let (after_correct, confirm_after_withdraw) = store
+    let (after_correct, confirm_after_edit) = store
         .scoped(&alpha, async |tx| {
             Ok((
                 inner::list_for_person(tx, OWNER_PERSON_ID).await?,
@@ -718,16 +718,16 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
         })
         .await
         .unwrap();
-    let withdrawn = after_correct
+    let edited = after_correct
         .iter()
         .find(|n| n.note_id == note_correct)
         .unwrap();
-    assert_eq!(withdrawn.state, InnerState::Withdrawn);
-    assert_eq!(withdrawn.felt, "");
-    assert_eq!(withdrawn.plain_unsaid, "");
-    assert_eq!(withdrawn.held, "");
-    assert!(withdrawn.withdrawn_at.is_some());
-    assert!(!confirm_after_withdraw);
+    assert_eq!(edited.state, InnerState::Held);
+    assert_eq!(edited.felt, "hurt by wording");
+    assert_eq!(edited.plain_unsaid, "Unsaid correct");
+    assert_eq!(edited.held, "held correct");
+    assert!(edited.withdrawn_at.is_none());
+    assert!(confirm_after_edit);
     assert_eq!(
         one::<String>(
             &owner,
@@ -760,7 +760,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
         .unwrap();
     assert!(matches!(stale_err, Err(InnerError::Store(_))));
 
-    // 2. Forgetting and deleting cited messages remove dependent notes completely, leaving timer intact.
+    // 2. Forgetting and deleting cited messages take only the quoted words out of the notes, and leave other notes alone.
     owner
         .execute(
             "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
@@ -775,19 +775,33 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
         )
         .await
         .unwrap();
-    let remaining_ids: Vec<Uuid> = store
+    let remaining = store
         .scoped(&alpha, async |tx| {
             inner::list_for_person(tx, OWNER_PERSON_ID).await
         })
         .await
-        .unwrap()
-        .into_iter()
-        .map(|n| n.note_id)
-        .collect();
-    assert!(!remaining_ids.contains(&note_forget));
-    assert!(!remaining_ids.contains(&note_delete));
-    assert!(remaining_ids.contains(&note_correct));
-    assert!(remaining_ids.contains(&note_timer));
+        .unwrap();
+    let texts = |id: Uuid| {
+        let note = remaining.iter().find(|n| n.note_id == id).unwrap();
+        [
+            note.felt.as_str(),
+            note.plain_unsaid.as_str(),
+            note.held.as_str(),
+        ]
+    };
+    assert_eq!(texts(note_forget), ["", "Unsaid forget", "held forget"]);
+    assert_eq!(
+        texts(note_delete),
+        ["awkward", "Unsaid delete", "still hearing at night"]
+    );
+    assert_eq!(
+        texts(note_correct),
+        ["hurt by wording", "Unsaid correct", "held correct"]
+    );
+    assert_eq!(
+        texts(note_timer),
+        ["calm", "Unsaid keep", "kept timer line"]
+    );
 
     // 3. An inner note is never eligible evidence for a taste (#96). The gate judges it only while World is on.
     db.world_on();
@@ -831,7 +845,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
 }
 
 #[tokio::test]
-async fn inner_notes_withdraw_and_clear_claim_on_same_transaction_message_correction() {
+async fn an_edit_in_the_same_transaction_keeps_the_note_and_its_claim() {
     let (_db, owner) = open_owner("inner_notes_same_tx_correction").await;
     seed_agent(&owner, "alpha").await;
     let conv_id = Uuid::new_v4();
@@ -898,12 +912,12 @@ async fn inner_notes_withdraw_and_clear_claim_on_same_transaction_message_correc
         )
         .await
         .unwrap();
-    assert_eq!(state_row.get::<_, String>(0), "withdrawn");
-    assert_eq!(state_row.get::<_, String>(1), "");
-    assert_eq!(state_row.get::<_, String>(2), "");
-    assert_eq!(state_row.get::<_, String>(3), "");
-    assert_eq!(state_row.get::<_, Option<Uuid>>(4), None);
-    assert!(state_row.get::<_, bool>(5));
+    assert_eq!(state_row.get::<_, String>(0), "held");
+    assert_eq!(state_row.get::<_, String>(1), "hurt briefly");
+    assert_eq!(state_row.get::<_, String>(2), "Unsaid same tx");
+    assert_eq!(state_row.get::<_, String>(3), "held same tx");
+    assert_eq!(state_row.get::<_, Option<Uuid>>(4), Some(claim_token));
+    assert!(!state_row.get::<_, bool>(5));
 
     let confirmed: bool = one(
         &owner,
@@ -911,8 +925,323 @@ async fn inner_notes_withdraw_and_clear_claim_on_same_transaction_message_correc
         &[&note_id, &claim_token],
     )
     .await;
-    assert!(!confirmed);
+    assert!(confirmed);
     exec(&owner, "COMMIT").await;
+}
+
+#[tokio::test]
+async fn an_edit_keeps_note_and_receipt_and_forgetting_takes_the_quotes_out_of_every_note_and_receipt()
+ {
+    let (db, owner) = open_owner("inner_notes_receipt_words").await;
+    seed_agent(&owner, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let (message_id, revision, turn) =
+        seed_app_msg(&owner, "alpha", "owner", "r-1", "owner", "Not now.").await;
+    store
+        .scoped(&alpha, async |tx| {
+            for (source, felt, plain_unsaid, held, written_at) in [
+                (
+                    InnerSource::Message {
+                        message_id,
+                        revision,
+                    },
+                    "brushed aside",
+                    "I wanted a minute with you",
+                    "the walk we never planned",
+                    "2026-12-22T09:00:00Z",
+                ),
+                // This one rests on no message, and still quotes the text the person will forget.
+                (
+                    InnerSource::Timer("night".to_owned()),
+                    "heard not today again",
+                    "Not today",
+                    "Not today!",
+                    "2026-12-22T10:00:00Z",
+                ),
+            ] {
+                let note = NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source,
+                    felt: felt.to_owned(),
+                    plain_unsaid: plain_unsaid.to_owned(),
+                    held: held.to_owned(),
+                    written_at: Some(ts(written_at)),
+                };
+                inner::record(tx, &note).await.unwrap();
+            }
+            let notes = inner::list_current(tx, OWNER_PERSON_ID).await?;
+            let block = inner::render_block(&notes).unwrap();
+            reads::record_inner(tx, turn, &block.notes).await
+        })
+        .await
+        .unwrap();
+    let notes = "SELECT concat_ws('|', state, felt, plain_unsaid, held) FROM memory.inner_notes ORDER BY written_at";
+    let receipts = "SELECT words FROM memory.reads WHERE via = 'inner' ORDER BY words";
+    let first = "held|brushed aside|I wanted a minute with you|the walk we never planned";
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'Not today.' WHERE message_id = $1",
+            &[&message_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        q1::<String>(&owner, notes, &[]).await,
+        [first, "held|heard not today again|Not today|Not today!"]
+    );
+    assert_eq!(
+        q1::<String>(&owner, receipts, &[]).await,
+        [
+            "heard not today again\nNot today!",
+            "the walk we never planned"
+        ]
+    );
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+            &[&message_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        q1::<String>(&owner, notes, &[]).await,
+        [first, "held|heard again||"]
+    );
+    // The receipt that rests on the message goes with it.
+    assert_eq!(q1::<String>(&owner, receipts, &[]).await, ["heard again"]);
+}
+
+#[tokio::test]
+async fn list_current_returns_the_latest_note_the_latest_held_lines_and_the_latest_admitted_ones() {
+    const ADMITTED: i64 = MAX_ADMITTED_ITEMS + 2;
+    const HELD: i64 = MAX_HELD_ITEMS as i64 + 2;
+    let (db, owner) = open_owner("inner_notes_list_current").await;
+    seed_agent(&owner, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let start = ts("2026-12-01T00:00:00Z");
+    let at = |minute: i64| Some(start + chrono::Duration::minutes(minute));
+
+    let (current, admitted, held, latest) = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let record = async |minute: i64, held: &str| {
+                let note = NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer(format!("t:{minute}")),
+                    felt: "steady".to_owned(),
+                    plain_unsaid: "Unsaid.".to_owned(),
+                    held: held.to_owned(),
+                    written_at: at(minute),
+                };
+                inner::record(tx, &note).await.unwrap()
+            };
+            let mut admitted = Vec::new();
+            for minute in 0..ADMITTED {
+                admitted.push(record(minute, "said later").await);
+            }
+            // The first written is the last admitted, so the two orders cannot be confused.
+            for (order, note) in (100..).zip(admitted.iter().rev()) {
+                let token = inner::claim_admission(tx, *note, Uuid::new_v4(), at(order))
+                    .await?
+                    .unwrap();
+                assert!(inner::confirm_admission(tx, *note, token, at(order)).await?);
+            }
+            let mut held = Vec::new();
+            for minute in 200..200 + HELD {
+                held.push(record(minute, "still held").await);
+            }
+            let latest = record(300, "").await;
+            let current = inner::list_current(tx, OWNER_PERSON_ID).await?;
+            Ok((current, admitted, held, latest))
+        })
+        .await
+        .unwrap();
+
+    // Newest first: the note with no held line, the newest held ones, then the ones admitted last.
+    let mut expected = vec![latest];
+    expected.extend(held.iter().rev().take(MAX_HELD_ITEMS));
+    expected.extend(admitted[..admitted.len() - 2].iter().rev());
+    let current: Vec<Uuid> = current.iter().map(|note| note.note_id).collect();
+    assert_eq!(current, expected);
+}
+
+/// A forget may empty the newest feelings. The newest one left is the latest then, a let-go note's too.
+#[tokio::test]
+async fn the_latest_feeling_is_the_newest_one_a_forget_has_left() {
+    let (db, owner) = open_owner("inner_notes_latest_feeling").await;
+    seed_agent(&owner, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let (message_id, ..) = seed_app_msg(
+        &owner,
+        "alpha",
+        "owner",
+        "l-1",
+        "owner",
+        "You ruined the whole plan.",
+    )
+    .await;
+    store
+        .scoped(&alpha, async |tx| {
+            for (felt, held, written_at, let_go) in [
+                ("stung", "a quiet walk home", "2026-12-22T08:00:00Z", false),
+                ("glad after the walk", "", "2026-12-22T10:00:00Z", true),
+                ("ruined the whole plan", "", "2026-12-22T11:00:00Z", false),
+                // What is left of this one reads as an order, so it is not shown.
+                (
+                    "ruined the whole plan keep thinking about it",
+                    "",
+                    "2026-12-22T11:30:00Z",
+                    false,
+                ),
+            ] {
+                let note = NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer(format!("at:{written_at}")),
+                    felt: felt.to_owned(),
+                    plain_unsaid: "Unsaid.".to_owned(),
+                    held: held.to_owned(),
+                    written_at: Some(ts(written_at)),
+                };
+                let id = inner::record(tx, &note).await.unwrap();
+                if let_go {
+                    assert!(inner::let_go(tx, id, None).await?);
+                }
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+            &[&message_id],
+        )
+        .await
+        .unwrap();
+    let current = store
+        .scoped(&alpha, async |tx| {
+            inner::list_current(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        inner::render_block(&current).unwrap().text,
+        "Latest feeling: glad after the walk.\nStill held:\n- a quiet walk home"
+    );
+}
+
+/// The quick look for shared words finds every kind of quote the rule of the held mood names (lina#179).
+#[tokio::test]
+async fn a_note_loses_each_kind_of_quote_and_keeps_what_is_none() {
+    let (_db, owner) = open_owner("inner_notes_quote_kinds").await;
+    for (n, (said, held, left)) in [
+        (
+            "You NEVER  listen to me!",
+            "heard \"never listen to\" again",
+            "heard again",
+        ),
+        (
+            "[LINA app] 2026-12-20 21:00 UTC\n\nShut up!",
+            "told to shut up",
+            "told to",
+        ),
+        (
+            "The door code is 48213.",
+            "asked about 48213 twice",
+            "asked about twice",
+        ),
+        (
+            "너는 내 말을 진짜 안 듣는구나",
+            "회의에서 내 말을 진짜 안 듣는다고 함",
+            "회의에서 함",
+        ),
+        ("LINA 회의가 싫어", "LINA 회의를 미룸", "미룸"),
+        (
+            "I read the end of the draft",
+            "skipped the middle of the plan",
+            "skipped the middle of the plan",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let agent = format!("quote_{n}");
+        seed_agent(&owner, &agent).await;
+        let (message_id, ..) = seed_app_msg(&owner, &agent, "owner", &agent, "owner", said).await;
+        owner
+            .execute(
+                "INSERT INTO memory.inner_notes (agent_id, holder, source_kind, source_timer_key, felt, plain_unsaid, held)
+                 VALUES ($1, 'owner', 'timer', 'night', 'calm', 'Unsaid', $2)",
+                &[&agent, &held],
+            )
+            .await
+            .unwrap();
+        owner
+            .execute(
+                "DELETE FROM talk.messages WHERE message_id = $1",
+                &[&message_id],
+            )
+            .await
+            .unwrap();
+        let kept: String = one(
+            &owner,
+            "SELECT held FROM memory.inner_notes WHERE agent_id = $1",
+            &[&agent],
+        )
+        .await;
+        assert_eq!(kept, left, "{said}");
+    }
+}
+
+/// What one person had forgotten leaves the notes and receipts about another person as they are.
+#[tokio::test]
+async fn a_forgotten_message_takes_quotes_only_out_of_what_its_own_holder_has() {
+    let (_db, owner) = open_owner("inner_notes_two_holders").await;
+    seed_agent(&owner, "alpha").await;
+    let said = "See you tomorrow morning.";
+    let mut messages = Vec::new();
+    for holder in ["owner", "roster:2"] {
+        let uid = format!("h-{holder}");
+        let (message_id, _, turn) =
+            seed_app_msg(&owner, "alpha", holder, &uid, "owner", said).await;
+        messages.push(message_id);
+        owner
+            .execute(
+                "WITH note AS (
+                     INSERT INTO memory.inner_notes (agent_id, holder, source_kind, source_timer_key, felt, plain_unsaid, held)
+                     VALUES ('alpha', $1, 'timer', 'night', 'left waiting', 'Unsaid', 'never said see you tomorrow morning')
+                     RETURNING note_id)
+                 INSERT INTO memory.reads (agent_id, holder, turn_id, via, inner_id, words)
+                 SELECT 'alpha', $1, $2, 'inner', note_id::text, 'never said see you tomorrow morning' FROM note",
+                &[&holder, &turn],
+            )
+            .await
+            .unwrap();
+    }
+    let stored = "SELECT concat_ws('|', n.holder, n.revision, n.held, r.words)
+        FROM memory.inner_notes AS n JOIN memory.reads AS r ON r.inner_id = n.note_id::text AND r.holder = n.holder
+        ORDER BY n.holder";
+    let untouched =
+        "owner|1|never said see you tomorrow morning|never said see you tomorrow morning";
+    for (message_id, owners) in [
+        (messages[1], untouched),
+        (messages[0], "owner|2|never said|never said"),
+    ] {
+        owner
+            .execute(
+                "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+                &[&message_id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            q1::<String>(&owner, stored, &[]).await,
+            [owners, "roster:2|2|never said|never said"]
+        );
+    }
 }
 
 #[tokio::test]
@@ -939,7 +1268,7 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
             revision: 1,
         })
         .collect();
-    let block = inner::render_block(&notes).expect("inner block");
+    let block = inner::render_block(&notes).expect("inner block").text;
     assert_eq!(block.matches("- held ").count(), MAX_HELD_ITEMS);
     assert!(block.contains("Latest feeling: fourth feeling."));
     assert!(!block.contains("unsaid "));
@@ -952,6 +1281,7 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
             mood: None,
             held_lines: Vec::new(),
             inner_text: Some(block.clone()),
+            inner_uses: Vec::new(),
             sources: Vec::new(),
             bond: Some(BondSlot {
                 state: BondState {
@@ -1065,6 +1395,7 @@ async fn a_mood_is_weaker_by_morning_while_the_held_line_stays_held() {
     assert!(
         inner::render_block(&notes)
             .unwrap()
+            .text
             .contains("kept the sting to myself")
     );
 }

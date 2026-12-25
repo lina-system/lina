@@ -7,8 +7,9 @@
 //!   (`WorldStep::InnerJudgment`), strict `deny_unknown_fields` answer validation against the
 //!   single `world::bonds::KINDS` table, code-only record-fact updates, no-model fallback,
 //!   active-hours `no_answer` scheduling, and atomic commit/correction/forget/delete safety.
-//! - Deferred to Moirai research & `#1954`: prompt and intensity tuning, experience-dependent
-//!   reading (`#2166`), and starting the job in `serve.rs`.
+//! - Deferred to Moirai research: prompt and intensity tuning, and experience-dependent reading
+//!   (`#2166`). Live conversation reads the notes through `application::inner_layer`; no server
+//!   path runs this job yet.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -223,20 +224,6 @@ pub enum StepOutcome {
         reason: String,
         job_state: Option<JobState>,
     },
-}
-
-/// Target for an explicit person reading correction (such as "I was joking").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CorrectionTarget {
-    Message { message_id: i64 },
-}
-
-/// Result of a person correcting how one message was read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CorrectionOutcome {
-    NoEventNamed,
-    NotVisible,
-    Withdrawn { notes: i32, jobs: i32, timers: i32 },
 }
 
 /// Result of firing due event-scheduled timers.
@@ -1123,35 +1110,6 @@ pub async fn run_once(
             })
         }
     }
-}
-
-/// Withdraws the note, jobs and timers of a message the person says was misread (e.g. "I was joking"). What the agent
-/// came to feel stays: no bond event is taken back. When `target` is `None` (e.g. "stop being upset"), withdraws
-/// nothing.
-pub async fn withdraw_for_correction(
-    store: &Store,
-    agent: &AgentId,
-    person_id: &str,
-    target: Option<CorrectionTarget>,
-    at: DateTime<Utc>,
-) -> Result<CorrectionOutcome, StoreError> {
-    let Some(CorrectionTarget::Message { message_id }) = target else {
-        return Ok(CorrectionOutcome::NoEventNamed);
-    };
-    let withdrawn = store
-        .scoped(agent, async |tx| {
-            inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await
-        })
-        .await?;
-    Ok(if withdrawn.visible {
-        CorrectionOutcome::Withdrawn {
-            notes: withdrawn.withdrawn_notes,
-            jobs: withdrawn.withdrawn_jobs,
-            timers: withdrawn.cancelled_timers,
-        }
-    } else {
-        CorrectionOutcome::NotVisible
-    })
 }
 
 #[cfg(test)]

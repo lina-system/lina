@@ -1,7 +1,7 @@
 //! Conversation records for memory. The projections join refinement state in the caller's
 //! statement so the records and the cursor come from the same snapshot.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -106,6 +106,25 @@ pub(crate) async fn live_revisions(
         )
         .await?;
     Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+}
+
+/// Which of `message_ids` are still there, held so that none is forgotten before this transaction ends.
+pub(crate) async fn lock_live(
+    tx: &Transaction<'_>,
+    message_ids: &[i64],
+) -> Result<HashSet<i64>, StoreError> {
+    if message_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let rows = tx
+        .query(
+            "SELECT message_id FROM talk.messages
+             WHERE message_id = ANY($1) AND forgotten_at IS NULL
+             ORDER BY message_id FOR SHARE",
+            &[&message_ids],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 /// Completed app-conversation message candidate for background inner appraisal (`lina#568`).
