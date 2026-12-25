@@ -14,6 +14,9 @@ use uuid::Uuid;
 
 use crate::*;
 
+#[path = "feed_entries.rs"]
+mod entries;
+
 const NEWS: &str = "https://example.com/news";
 const PAGE: &str = "# Harbor Hall 2027\n\
     Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 55,000 won. See https://example.com/harbor for seats.\n\
@@ -35,6 +38,9 @@ fn festival() -> Proposal<'static> {
         event_on: day(2027, 3, 5),
         summary: "2027년 3월 5일 19:00에 열리고 표는 55000원입니다.",
         reason: "You asked about concerts near the harbor.",
+        entry: None,
+        topics: &[],
+        publisher: "Harbor Hall",
     }
 }
 
@@ -48,6 +54,9 @@ fn gala() -> Proposal<'static> {
         event_on: day(2027, 2, 20),
         summary: "The gala of February 20 is off. Refunds come within 14 days.",
         reason: "You hold tickets.",
+        entry: None,
+        topics: &[],
+        publisher: "Harbor Hall",
     }
 }
 
@@ -62,40 +71,43 @@ fn plain<'a>(passage: &'a str, event: &'a str, summary: &'a str) -> Proposal<'a>
         event_on: None,
         summary,
         reason: "You live near the harbor.",
+        entry: None,
+        topics: &[],
+        publisher: "Harbor Hall",
     }
 }
 
-const FORGET: &str = "SELECT outcome FROM talk.forget_message($1, $2, 'owner')";
+pub(super) const FORGET: &str = "SELECT outcome FROM talk.forget_message($1, $2, 'owner')";
 const PROPOSE: &str = "SELECT outcome FROM memory.feed_contribute($1, $2, 'https://example.com/news', $3, NULL, 'Harbor Festival', 'Harbor Festival',
     'announced', NULL, 'It opens.', 'You asked.')";
 
-struct World {
-    o: Client,
-    store: Store,
-    db: support::Database,
+pub(super) struct World {
+    pub(super) o: Client,
+    pub(super) store: Store,
+    pub(super) db: support::Database,
 }
 
-struct Read<'a> {
-    agent: &'a str,
-    holder: &'a str,
-    turn: Uuid,
-    tool: &'a str,
-    kind: &'a str,
-    origin: &'a str,
+pub(super) struct Read<'a> {
+    pub(super) agent: &'a str,
+    pub(super) holder: &'a str,
+    pub(super) turn: Uuid,
+    pub(super) tool: &'a str,
+    pub(super) kind: &'a str,
+    pub(super) origin: &'a str,
     /// None keeps the page by reference.
-    body: Option<&'a str>,
-    published: Option<&'a str>,
+    pub(super) body: Option<&'a str>,
+    pub(super) published: Option<&'a str>,
 }
 
 impl World {
-    async fn new(name: &str) -> Self {
+    pub(super) async fn new(name: &str) -> Self {
         let (db, o) = open_owner(name).await;
         exec(&o, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model'), ('beta', 'test-model')").await;
         let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
         Self { o, store, db }
     }
 
-    async fn turn(&self, agent: &str, holder: &str) -> Uuid {
+    pub(super) async fn turn(&self, agent: &str, holder: &str) -> Uuid {
         run(&self.o, "INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
             SELECT gen_random_uuid(), $1, $2, 'app', 'x' WHERE NOT EXISTS (
                 SELECT FROM talk.conversations WHERE agent_id = $1 AND holder = $2 AND kind = 'app')", &[&agent, &holder]).await;
@@ -104,7 +116,7 @@ impl World {
             WHERE agent_id = $1 AND holder = $2 AND kind = 'app' RETURNING turn_id", &[&agent, &holder]).await
     }
 
-    async fn keep(&self, read: Read<'_>) -> i64 {
+    pub(super) async fn keep(&self, read: Read<'_>) -> i64 {
         let message: i64 = one(&self.o, "INSERT INTO talk.messages (uid, source, agent_id, holder, role, content, content_sha256, turn_id, tool_name)
             VALUES ('agent:' || gen_random_uuid(), 'agent', $1, $2, 'tool', 'result', 'x', $3, $4) RETURNING message_id",
             &[&read.agent, &read.holder, &read.turn, &read.tool]).await;
@@ -148,7 +160,7 @@ impl World {
     }
 
     /// The person asks alpha to forget something.
-    async fn order(&self) -> i64 {
+    pub(super) async fn order(&self) -> i64 {
         let turn = self.turn("alpha", "owner").await;
         run(
             &self.o,
@@ -161,7 +173,7 @@ impl World {
     }
 
     /// Returns once *n* sessions of this database wait for a lock.
-    async fn waiting(&self, n: i64) {
+    pub(super) async fn waiting(&self, n: i64) {
         let locks = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
         tokio::time::timeout(Duration::from_secs(20), async {
             while count_of(&self.o, locks, &[]).await < n {
@@ -172,7 +184,7 @@ impl World {
         .expect("the sessions wait for a lock");
     }
 
-    async fn propose_for(
+    pub(super) async fn propose_for(
         &self,
         agent: &str,
         holder: &str,
@@ -203,7 +215,13 @@ impl World {
         self.propose_for(agent, "owner", turn, source, p).await
     }
 
-    async fn added(&self, agent: &str, turn: Uuid, source: i64, p: &Proposal<'_>) -> i64 {
+    pub(super) async fn added(
+        &self,
+        agent: &str,
+        turn: Uuid,
+        source: i64,
+        p: &Proposal<'_>,
+    ) -> i64 {
         match self.propose(agent, turn, source, p).await {
             Ok(Contributed::Added(id)) => id,
             other => panic!("{other:?}"),
@@ -230,7 +248,7 @@ impl World {
             .collect()
     }
 
-    async fn withdraw(&self, agent: Option<&str>, id: i64) -> bool {
+    pub(super) async fn withdraw(&self, agent: Option<&str>, id: i64) -> bool {
         match agent {
             Some(agent) => {
                 self.store
@@ -719,6 +737,266 @@ async fn another_person_a_nonmember_and_another_agent_read_nothing_and_the_app_r
         "SELECT * FROM memory.feed_owner_contributions(NULL, 10)";
     }
     errs! { nobody.query("SELECT * FROM memory.feed_contribute(gen_random_uuid(), 1, 'x', 'x', NULL, 'x', 'x', 'announced', NULL, 'x', 'x')", &[]).await => SqlState::INSUFFICIENT_PRIVILEGE; }
+}
+
+#[tokio::test]
+async fn an_excluded_source_leaves_every_agents_contributions_out_until_it_is_undone() {
+    use lina_core::memory::feed::preferences::{Signal, Target, signal, undo};
+    let w = World::new("feed_excluded_source").await;
+    let (a_turn, a_page) = w.news("alpha").await;
+    let (b_turn, b_page) = w.news("beta").await;
+    let first = w.added("alpha", a_turn, a_page, &festival()).await;
+    let second = w.added("beta", b_turn, b_page, &gala()).await;
+    let elsewhere = Read {
+        agent: "beta",
+        holder: "owner",
+        turn: b_turn,
+        tool: "read",
+        kind: "web_page",
+        origin: "https://example.org/news",
+        body: Some(PAGE),
+        published: None,
+    };
+    let elsewhere = w.keep(elsewhere).await;
+    let other = w.added("beta", b_turn, elsewhere, &gala()).await;
+
+    let given = w
+        .store
+        .shared(async |tx| {
+            signal(
+                tx,
+                Uuid::new_v4(),
+                Signal::Exclude,
+                Target::Source,
+                "example.com",
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(w.ids("owner").await, [other]);
+    // What arrives after the exclusion is refused.
+    let late = w.propose("alpha", a_turn, a_page, &gala()).await;
+    assert!(matches!(late, Err(Error::Excluded)), "{late:?}");
+    assert_eq!(w.ids("owner").await, [other]);
+
+    w.store
+        .shared(async |tx| undo(tx, Uuid::new_v4(), given.feedback.id).await)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(w.ids("owner").await, [other, second, first]);
+    let late = w.added("alpha", a_turn, a_page, &gala()).await;
+    assert_eq!(w.ids("owner").await, [late, other, second, first]);
+}
+
+#[tokio::test]
+async fn an_excluded_source_is_left_out_under_any_spelling_and_behind_a_redirect() {
+    use lina_core::memory::feed::preferences::{Signal, Target, signal};
+    let w = World::new("feed_excluded_spelling").await;
+    let turn = w.turn("alpha", "owner").await;
+    let unlinked = Proposal {
+        link: None,
+        ..festival()
+    };
+    for origin in [
+        "https://example.com./dot",
+        "https://ex%61mple.com/escape",
+        "https://example.com:8443/port",
+    ] {
+        let source = w.page(turn, origin, PAGE).await;
+        w.added("alpha", turn, source, &unlinked).await;
+    }
+    let source = w.page(turn, "https://example.org/moved", PAGE).await;
+    run(&w.o, "UPDATE talk.messages SET native = '{\"found\": {\"pages\": [{\"url\": \"https://example.com/news\"}]}}'
+        WHERE message_id = (SELECT message_id FROM memory.sources WHERE source_id = $1)", &[&source]).await;
+    w.added("alpha", turn, source, &unlinked).await;
+    let source = w.page(turn, "https://example.org/news", PAGE).await;
+    let other = w.added("alpha", turn, source, &unlinked).await;
+    // A row from before migration 0443 says nothing of where it comes from.
+    let old = "UPDATE memory.feed_contributions SET places = NULL WHERE contribution_id = $1";
+    run(&w.o, old, &[&(other - 1)]).await;
+    w.store
+        .shared(async |tx| {
+            signal(
+                tx,
+                Uuid::new_v4(),
+                Signal::Exclude,
+                Target::Source,
+                "example.com",
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(w.ids("owner").await, [other]);
+}
+
+async fn exclude(w: &World, source: &str) {
+    use lina_core::memory::feed::preferences::{Signal, Target, signal};
+    w.store
+        .shared(async |tx| {
+            signal(tx, Uuid::new_v4(), Signal::Exclude, Target::Source, source).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_excluded_link_leaves_its_item_out() {
+    let w = World::new("feed_excluded_link").await;
+    let turn = w.turn("alpha", "owner").await;
+    let source = w.page(turn, "https://example.org/news", PAGE).await;
+    let linked = w.added("alpha", turn, source, &festival()).await;
+    let other = w.added("alpha", turn, source, &gala()).await;
+    assert_eq!(w.ids("owner").await, [other, linked]);
+    exclude(&w, "example.com/harbor").await;
+    assert_eq!(w.ids("owner").await, [other]);
+}
+
+#[tokio::test]
+async fn an_excluded_address_that_ends_in_an_emoji_leaves_its_pages_out() {
+    use lina_core::memory::feed::preferences::{Signal, Target, signal, undo};
+    let w = World::new("feed_excluded_emoji").await;
+    let turn = w.turn("alpha", "owner").await;
+    let mut ids = Vec::new();
+    // The last one has no variation selector, so it is another page.
+    for page in ["\u{2764}\u{fe0f}", "\u{2764}\u{fe0f}/1", "\u{2764}"] {
+        let source = w
+            .page(turn, &format!("https://example.com/{page}"), PAGE)
+            .await;
+        ids.push(w.added("alpha", turn, source, &gala()).await);
+    }
+    let mut wrong = Vec::new();
+    for given in [
+        "https://example.com/\u{2764}\u{fe0f}",
+        "example.com/\u{2764}\u{fe0f}",
+        "https://example.com/\u{2764}\u{fe0f}\u{200b}",
+        "example.com/\u{2764}\u{fe0f}\u{200e} ",
+    ] {
+        let out = w
+            .store
+            .shared(async |tx| {
+                signal(tx, Uuid::new_v4(), Signal::Exclude, Target::Source, given).await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let listed = w.ids("owner").await;
+        if listed != [ids[2]] {
+            wrong.push(format!("{given:?} leaves {listed:?}, not {:?}", [ids[2]]));
+        }
+        let said = out.explanation();
+        if !said.contains("example.com/\u{2764}\u{fe0f} ") {
+            wrong.push(format!("{given:?} is shown in {said:?}"));
+        }
+        w.store
+            .shared(async |tx| undo(tx, Uuid::new_v4(), out.feedback.id).await)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn an_agent_sees_and_fills_only_its_own_rows_from_before_the_migration() {
+    let w = World::new("feed_unplaced").await;
+    let (a_turn, a_page) = w.news("alpha").await;
+    let (b_turn, b_page) = w.news("beta").await;
+    let own = w.added("alpha", a_turn, a_page, &festival()).await;
+    let others = w.added("beta", b_turn, b_page, &festival()).await;
+    exec(&w.o, "UPDATE memory.feed_contributions SET places = NULL").await;
+    let alpha = agent(&w.db, "alpha").await;
+    let seen = q1::<i64>(
+        &alpha,
+        "SELECT contribution_id FROM memory.feed_unplaced()",
+        &[],
+    )
+    .await;
+    for id in [own, others] {
+        run(
+            &alpha,
+            "SELECT memory.feed_place($1, ARRAY['//none.example'])",
+            &[&id],
+        )
+        .await;
+    }
+    let filled =
+        "SELECT contribution_id FROM memory.feed_contributions WHERE places IS NOT NULL ORDER BY 1";
+    assert_eq!(
+        (seen, q1::<i64>(&w.o, filled, &[]).await),
+        (vec![own], vec![own])
+    );
+}
+
+#[tokio::test]
+async fn an_exclusion_fills_the_rows_from_before_the_migration_in_one_order() {
+    let w = World::new("feed_fill_order").await;
+    let turn = w.turn("alpha", "owner").await;
+    let mut ids = Vec::new();
+    for n in 1..=3 {
+        let source = w
+            .page(turn, &format!("https://example.org/{n}"), PAGE)
+            .await;
+        ids.push(w.added("alpha", turn, source, &gala()).await);
+    }
+    // The rows lie in the table in the other order.
+    for id in ids.iter().rev() {
+        run(
+            &w.o,
+            "UPDATE memory.feed_contributions SET places = NULL WHERE contribution_id = $1",
+            &[id],
+        )
+        .await;
+    }
+    let holder = connect(&w.db.owner_dsn()).await;
+    exec(&holder, "BEGIN").await;
+    run(
+        &holder,
+        "SELECT FROM memory.feed_contributions WHERE contribution_id = $1 FOR UPDATE",
+        &[&ids[1]],
+    )
+    .await;
+    let ((), free) = tokio::join!(exclude(&w, "example.com"), async {
+        w.waiting(1).await;
+        let free = q1::<i64>(
+            &w.o,
+            "SELECT contribution_id FROM memory.feed_contributions FOR UPDATE SKIP LOCKED",
+            &[],
+        )
+        .await;
+        exec(&holder, "COMMIT").await;
+        free
+    });
+    // As it waits for the second row it holds the first and has not reached the third.
+    assert_eq!(free, [ids[2]]);
+}
+
+#[tokio::test]
+async fn an_exclusion_the_list_cannot_apply_says_that_items_can_still_appear() {
+    use lina_core::memory::feed::preferences::{Signal, Target, signal};
+    let w = World::new("feed_excluded_topic").await;
+    let (turn, page) = w.news("alpha").await;
+    let id = w.added("alpha", turn, page, &festival()).await;
+    for (kind, name, applied) in [
+        (Target::Topic, "Harbor Festival", false),
+        (Target::Source, "Example News", false),
+        (Target::Source, "example.com", true),
+    ] {
+        let said = w
+            .store
+            .shared(async |tx| signal(tx, Uuid::new_v4(), Signal::Exclude, kind, name).await)
+            .await
+            .unwrap()
+            .unwrap()
+            .explanation();
+        assert_eq!(!w.ids("owner").await.contains(&id), applied, "{name}");
+        assert_eq!(!said.contains("can still appear"), applied, "{said}");
+    }
 }
 
 #[tokio::test]

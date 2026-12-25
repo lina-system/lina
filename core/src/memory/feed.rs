@@ -1,16 +1,44 @@
-//! News items agents propose for the person's information feed (lina#814). The store checks every citation; this names
-//! its answers. A contribution is no fact and no rule: nothing here writes a line, a notice, a goal or a World row.
+//! News items agents propose for the person's information feed (lina#814), from a page or an entry of a feed (lina#816).
+//! The store checks every citation; this names its answers. A contribution is no fact and no rule: nothing here writes a line, a notice, a goal or a World row.
+
+pub mod cards;
+pub mod preferences;
+
+use std::sync::LazyLock;
 
 use chrono::NaiveDate;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use tokio_postgres::Row;
+use tokio_postgres::types::Json;
 use url::{Host, Url};
 use uuid::Uuid;
 
+use self::preferences::Target;
 use crate::permissions::{policy, redact};
 use crate::store::{StoreError, Transaction};
 
 const CONTRIBUTE: &str = "SELECT outcome, contribution_id, detail
-    FROM memory.feed_contribute($1, $2, $3, $4, $5, $6, $7, $8, $9::text::date, $10, $11)";
+    FROM memory.feed_contribute($1, $2, $3, $4, $5, $6, $7, $8, $9::text::date, $10, $11, $12, $13, $14, $15, $16)";
+/// The sources of a turn, each with every address its reads led to and whether it is a feed.
+const PAGES_READ: &str = "SELECT p.source_id, p.asked, p.landed, ARRAY(SELECT r.final_url
+        FROM memory.source_reads AS r WHERE r.source_id = p.source_id AND r.final_url IS NOT NULL) AS moved,
+        EXISTS (SELECT FROM memory.source_reads AS r WHERE r.source_id = p.source_id AND r.entries_total IS NOT NULL) AS feed
+    FROM memory.feed_pages_read($1, $2) AS p";
+/// Where the reads of a source led, the latest last. One page may be reached by several redirects.
+const LANDED: &str = "SELECT final_url FROM memory.source_reads
+    WHERE source_id = $1 AND final_url IS NOT NULL ORDER BY read_id";
+const QUOTED: &str = "SELECT n, link FROM memory.feed_entries_quoted($1, $2, $3)";
+/// The feeds the agent of this scope read for the person, each with its first read, the earliest first.
+const FEEDS_READ: &str = "SELECT min(read_id), address, final_url FROM memory.source_reads
+    WHERE entries_total IS NOT NULL AND holder = public.lina_current_person()
+    GROUP BY address, final_url ORDER BY 1";
+const COVERAGE: &str = "SELECT memory.feed_coverage($1)";
+/// Provisional: how old an entry may be when an agent first reads its feed for a person. One without a date counts as
+/// older.
+pub const NEW_FEED_DAYS: i32 = 7;
+/// Provisional: whether an item may come from this machine, its private network, or an address that holds a sign-in.
+const PRIVATE_SOURCES: bool = false;
 /// Names `policy::private_host` leaves to DNS: a tailnet, where LINA serves its own screens, and those a home or office
 /// network gives out.
 const INSIDE: [&str; 6] = [
@@ -21,12 +49,14 @@ const INSIDE: [&str; 6] = [
     ".home",
     ".corp",
 ];
-const OWNER_LIST: &str =
-    "SELECT contribution_id, agent_id, holder, turn_id, source_id, span_id, passage, link, title,
+const UNPLACED: &str = "SELECT contribution_id, addresses FROM memory.feed_unplaced()";
+const PLACE: &str = "SELECT memory.feed_place($1, $2)";
+/// The columns [`Contribution::read`] takes.
+const CONTRIBUTION: &str =
+    "contribution_id, agent_id, holder, turn_id, source_id, span_id, passage, link, title,
         event, change, summary, reason, event_on::text, published_on::text,
         to_char(read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS read_at,
-        to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at
-    FROM memory.feed_owner_contributions($1, $2)";
+        to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +89,11 @@ pub struct Proposal<'a> {
     pub event_on: Option<NaiveDate>,
     pub summary: &'a str,
     pub reason: &'a str,
+    /// The place of the quoted entry among those the feed shows, from 0. Unset, the one entry that says the passage.
+    pub entry: Option<i32>,
+    /// What it is about and who publishes it, in the agent's words: compared with what the person excluded.
+    pub topics: &'a [String],
+    pub publisher: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +135,30 @@ pub enum Error {
     UnsupportedEventDate,
     #[error("the passage does not support this in the title or summary: {0}")]
     UnsupportedText(String),
+    #[error("the passage is only a list of links; quote the words that state the announcement")]
+    Navigation,
+    #[error(
+        "the passage is not in the title or the quoted words of one entry of this feed; copy it from there, without the date or link lines"
+    )]
+    NotInEntry,
+    #[error("several entries of this feed say the passage; name the one you mean in entry")]
+    EntryUnclear,
+    #[error("this page is not a feed; leave entry out")]
+    NoEntries,
+    #[error(
+        "this is the source of a feed, not a page; read the address without :raw and propose from its entries"
+    )]
+    FeedSource,
+    #[error("the person excluded this topic or source from their feed")]
+    Excluded,
+    #[error(
+        "the entry was more than {NEW_FEED_DAYS} days old when you first read this feed for the person, so it is no news"
+    )]
+    OldEntry,
+    #[error(
+        "the feed gives this entry no date, and it was there when you first read the feed, so it may be old"
+    )]
+    UndatedEntry,
     #[error("this item was taken back and stays so")]
     Withdrawn,
     #[error("a field is empty, too short or too long")]
@@ -114,6 +173,40 @@ impl From<tokio_postgres::Error> for Error {
     fn from(error: tokio_postgres::Error) -> Self {
         Self::Store(error.into())
     }
+}
+
+/// Keeps where the contributions of this scope come from, for those that do not say so yet.
+async fn place_contributions(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    for row in tx.query(UNPLACED, &[]).await? {
+        let addresses: Vec<String> = row.get(1);
+        let places: Vec<String> = addresses
+            .iter()
+            .filter_map(|address| place(address))
+            .collect();
+        tx.execute(PLACE, &[&row.get::<_, i64>(0), &places]).await?;
+    }
+    Ok(())
+}
+
+/// Whether an item may come from *address* or link to it.
+fn allowed(address: &str) -> bool {
+    PRIVATE_SOURCES || (outside(address) && !signed_in(address))
+}
+
+/// Whether *address* holds a sign-in, or did before it was masked.
+fn signed_in(address: &str) -> bool {
+    address.contains("=***") || redact::url_credentials(address) != address
+}
+
+/// Whether *passage* is a menu: two links or more and no word beside them.
+fn navigation(passage: &str) -> bool {
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\[[^\]\n]*\]\([^)\s]*\)|<?https?://[^\s<>]+>?").expect("the link pattern")
+    });
+    LINK.find_iter(passage).count() >= 2
+        && !LINK
+            .replace_all(passage, "")
+            .contains(char::is_alphanumeric)
 }
 
 /// Whether *address* is one page on a public host name. It is judged as a reader parses it, so another spelling of an
@@ -185,12 +278,36 @@ fn normal_escapes(part: &str) -> String {
     out + rest
 }
 
+/// Where *address* leads, as an exclusion compares it: its normal form as `//host/path`, without the scheme, a leading
+/// `www.` and the ports 80 and 443.
+fn place(address: &str) -> Option<String> {
+    let form = normal_address(address)?;
+    let (_, rest) = form.split_once("://")?;
+    let (site, page) = rest.split_at(rest.find('/')?);
+    let site = site.strip_prefix("www.").unwrap_or(site);
+    let site = site
+        .strip_suffix(":80")
+        .or_else(|| site.strip_suffix(":443"))
+        .unwrap_or(site);
+    Some(format!("//{site}{}", if page == "/" { "" } else { page }))
+}
+
+/// The site part of [`place`].
+fn site(address: &str) -> Option<String> {
+    let place = place(address)?;
+    let end = place[2..]
+        .find(['/', '?', '#'])
+        .map_or(place.len(), |at| at + 2);
+    Some(place[..end].to_owned())
+}
+
 /// What *address* is compared by. A file's path or a tool's name has only the form it was kept in.
 fn compared(address: &str) -> String {
     normal_address(address).unwrap_or_else(|| address.to_owned())
 }
 
 /// The source the calling agent's *turn* read at the address *page*: the one it asked for, or the one a redirect led to.
+/// A feed comes before its own source text, which the address gives with `:raw`.
 pub async fn page_read(
     tx: &Transaction<'_>,
     turn: Uuid,
@@ -198,20 +315,23 @@ pub async fn page_read(
     passage: &str,
 ) -> Result<i64, Error> {
     let page = compared(page);
-    tx.query(
-        "SELECT source_id, asked, landed FROM memory.feed_pages_read($1, $2)",
-        &[&turn, &passage],
-    )
-    .await?
-    .iter()
-    .find(|row| {
-        compared(row.get("asked")) == page
-            || row
-                .get::<_, Option<&str>>("landed")
-                .is_some_and(|landed| compared(landed) == page)
-    })
-    .map(|row| row.get("source_id"))
-    .ok_or(Error::UnknownSource)
+    let rows = tx.query(PAGES_READ, &[&turn, &passage]).await?;
+    let mut found = rows
+        .iter()
+        .filter(|row| {
+            [row.get("asked"), row.get::<_, Option<&str>>("landed")]
+                .into_iter()
+                .flatten()
+                .chain(row.get::<_, Vec<&str>>("moved"))
+                .any(|address| compared(address) == page)
+        })
+        .peekable();
+    let first = found.peek().copied();
+    found
+        .find(|row| row.get("feed"))
+        .or(first)
+        .map(|row| row.get("source_id"))
+        .ok_or(Error::UnknownSource)
 }
 
 pub async fn contribute(
@@ -240,35 +360,94 @@ pub async fn contribute(
         )
         .await?
         .get(0);
-    let addresses = addresses.ok_or(Error::UnknownSource)?;
-    if !addresses.iter().all(|address| outside(address)) {
+    let mut addresses = addresses.ok_or(Error::UnknownSource)?;
+    for row in tx.query(LANDED, &[&source]).await? {
+        addresses.push(row.get(0));
+    }
+    if !addresses.iter().all(|address| allowed(address)) {
         return Err(Error::NotOutside);
     }
-    if proposal.link.is_some_and(|link| !outside(link)) {
+    if proposal.link.is_some_and(|link| !allowed(link)) {
         return Err(Error::UnsupportedLink);
     }
+    if navigation(proposal.passage) {
+        return Err(Error::Navigation);
+    }
+    let quoted = tx
+        .query(QUOTED, &[&source, &proposal.passage, &proposal.entry])
+        .await?;
+    // The store refuses a passage of no entry or of several.
+    let entry = match quoted.as_slice() {
+        [only] => Some(only),
+        _ => None,
+    };
+    let own_link: Option<&str> = entry.and_then(|entry| entry.get("link"));
+    let link = proposal.link.or(own_link.filter(|link| allowed(link)));
+    let compared_by = match entry {
+        // A feed's site: the feed may move within it, and may be read at another of its addresses.
+        Some(_) => addresses.last().and_then(|landed| site(landed)),
+        // The address asked for: a redirect may lead elsewhere the next time.
+        None => Some(compared(&addresses[0])),
+    };
+    let places: Vec<String> = addresses
+        .iter()
+        .map(String::as_str)
+        .chain(proposal.link)
+        .chain(own_link)
+        .filter_map(place)
+        .collect();
+    let named: Vec<String> = places
+        .iter()
+        .cloned()
+        .chain(preferences::compared(Target::Source, proposal.publisher))
+        .collect();
+    let topics: Vec<String> = proposal
+        .topics
+        .iter()
+        .map(String::as_str)
+        .chain([proposal.event])
+        .filter_map(|topic| preferences::compared(Target::Topic, topic))
+        .collect();
+    let first_read = match entry {
+        Some(_) => first_read(tx, &addresses).await?,
+        None => None,
+    };
     let row = tx
         .query_one(
             CONTRIBUTE,
             &[
                 &turn,
                 &source,
-                // The address asked for: a redirect may lead elsewhere the next time.
-                &compared(&addresses[0]),
+                &compared_by,
                 &proposal.passage,
-                &proposal.link,
+                &link,
                 &proposal.title,
                 &proposal.event,
                 &proposal.change.as_str(),
                 &proposal.event_on.map(|day| day.to_string()),
                 &proposal.summary,
                 &proposal.reason,
+                &proposal.entry,
+                &first_read,
+                &NEW_FEED_DAYS,
+                &topics,
+                &named,
             ],
         )
         .await?;
     Err(match row.get::<_, &str>("outcome") {
-        "added" => return Ok(Contributed::Added(row.get("contribution_id"))),
-        "repeated" => return Ok(Contributed::Repeated(row.get("contribution_id"))),
+        "added" => {
+            let added: i64 = row.get("contribution_id");
+            // Without a link of its own the item links to the page, whose address is among these.
+            tx.execute(PLACE, &[&added, &places]).await?;
+            cards::label(tx, added, proposal.topics, proposal.publisher).await?;
+            return Ok(Contributed::Added(added));
+        }
+        "repeated" => {
+            let known: i64 = row.get("contribution_id");
+            cards::read_again(tx, known, source).await?;
+            return Ok(Contributed::Repeated(known));
+        }
         "unknown_source" => Error::UnknownSource,
         "not_outside" => Error::NotOutside,
         "source_gone" => Error::SourceGone,
@@ -281,9 +460,114 @@ pub async fn contribute(
         "unsupported_event" => Error::UnsupportedEvent,
         "unsupported_event_date" => Error::UnsupportedEventDate,
         "unsupported_text" => Error::UnsupportedText(row.get("detail")),
+        "excluded" => Error::Excluded,
+        "not_in_entry" => Error::NotInEntry,
+        "entry_unclear" => Error::EntryUnclear,
+        "no_entries" => Error::NoEntries,
+        "feed_source" => Error::FeedSource,
+        "old_entry" => Error::OldEntry,
+        "undated_entry" => Error::UndatedEntry,
         "withdrawn" => Error::Withdrawn,
         "invalid" => Error::Invalid,
         other => unreachable!("memory.feed_contribute answered {other}"),
+    })
+}
+
+/// The agent's first read of the feed at one of *addresses* for this person, under any address it was read at.
+async fn first_read(tx: &Transaction<'_>, addresses: &[String]) -> Result<Option<i64>, StoreError> {
+    let feed: Vec<String> = addresses.iter().map(|address| compared(address)).collect();
+    let rows = tx.query(FEEDS_READ, &[]).await?;
+    Ok(rows
+        .iter()
+        .find(|row| {
+            [row.get("address"), row.get::<_, Option<&str>>("final_url")]
+                .into_iter()
+                .flatten()
+                .any(|address| feed.contains(&compared(address)))
+        })
+        .map(|row| row.get(0)))
+}
+
+/// How a turn's reading for the feed ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// The turn read no web address.
+    NothingRead,
+    /// No address answered.
+    Failed,
+    /// Some addresses did not answer or gave nothing the core can check, so there may be news beside what the turn added.
+    Partial,
+    /// Every address answered with a page or feed and the turn added nothing.
+    NoChanges,
+    /// Every address answered with a page or feed and the turn added something.
+    Updated,
+}
+
+/// How one address answered: the best answer of the turn, and the latest of those as good.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressRead {
+    pub address: String,
+    /// `read`, `empty`, `unchecked`, `no_text`, `raw` or `failed`.
+    pub outcome: String,
+    pub code: Option<String>,
+    pub http_status: Option<i32>,
+    pub retry_after_s: Option<i32>,
+    /// Entries of a feed the agent saw, of all it held. None: no feed.
+    pub entries_shown: Option<i64>,
+    pub entries_total: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Coverage {
+    pub outcome: Outcome,
+    pub added: i64,
+    pub addresses: Vec<AddressRead>,
+}
+
+/// What *turn* read for the feed and what came of it: in an agent scope the agent's own turn, outside one any of the
+/// person's. A turn that is neither read nothing here.
+pub async fn coverage(tx: &Transaction<'_>, turn: Uuid) -> Result<Coverage, StoreError> {
+    #[derive(Deserialize)]
+    struct Kept {
+        added: i64,
+        reads: Vec<AddressRead>,
+    }
+    let Json(Kept { added, reads }) = tx.query_one(COVERAGE, &[&turn]).await?.get(0);
+    let worth = |read: &AddressRead| match read.outcome.as_str() {
+        // The source as served says nothing of the page, so it never makes up for a failure.
+        "raw" => 0,
+        "failed" => 1,
+        "no_text" | "unchecked" => 2,
+        _ => 3,
+    };
+    let mut addresses: Vec<AddressRead> = Vec::new();
+    for read in reads {
+        let same = compared(&read.address);
+        match addresses
+            .iter_mut()
+            .find(|known| compared(&known.address) == same)
+        {
+            Some(known) if worth(&read) >= worth(known) => *known = read,
+            Some(_) => {}
+            None => addresses.push(read),
+        }
+    }
+    let outcome = if addresses.is_empty() {
+        Outcome::NothingRead
+    } else if addresses.iter().all(|read| read.outcome == "failed") {
+        Outcome::Failed
+    } else if addresses.iter().any(|read| worth(read) < 3) {
+        Outcome::Partial
+    } else if added == 0 {
+        Outcome::NoChanges
+    } else {
+        Outcome::Updated
+    };
+    Ok(Coverage {
+        outcome,
+        added,
+        addresses,
     })
 }
 
@@ -317,27 +601,9 @@ pub struct Contribution {
     pub created_at: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Listed {
-    pub contributions: Vec<Contribution>,
-    /// The `before` of the next page. None at the end.
-    pub next: Option<i64>,
-}
-
-/// The person's contributions from every agent, newest first. The store refuses it in an agent scope.
-pub async fn owner_contributions(
-    tx: &Transaction<'_>,
-    before: Option<i64>,
-    limit: u16,
-) -> Result<Listed, StoreError> {
-    let limit = usize::from(limit);
-    let rows = tx
-        .query(OWNER_LIST, &[&before, &(limit as i32 + 1)])
-        .await?;
-    let contributions: Vec<_> = rows
-        .iter()
-        .take(limit)
-        .map(|row| Contribution {
+impl Contribution {
+    fn read(row: &Row) -> Self {
+        Self {
             id: row.get("contribution_id"),
             agent: row.get("agent_id"),
             holder: row.get("holder"),
@@ -355,8 +621,31 @@ pub async fn owner_contributions(
             published_on: row.get("published_on"),
             read_at: row.get("read_at"),
             created_at: row.get("created_at"),
-        })
-        .collect();
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Listed {
+    pub contributions: Vec<Contribution>,
+    /// The `before` of the next page. None at the end.
+    pub next: Option<i64>,
+}
+
+/// The person's contributions from every agent, newest first. The store refuses it in an agent scope.
+pub async fn owner_contributions(
+    tx: &Transaction<'_>,
+    before: Option<i64>,
+    limit: u16,
+) -> Result<Listed, StoreError> {
+    let limit = usize::from(limit);
+    let rows = tx
+        .query(
+            &format!("SELECT {CONTRIBUTION} FROM memory.feed_owner_contributions($1, $2)"),
+            &[&before, &(limit as i32 + 1)],
+        )
+        .await?;
+    let contributions: Vec<_> = rows.iter().take(limit).map(Contribution::read).collect();
     let next = (rows.len() > limit)
         .then(|| contributions.last().map(|c| c.id))
         .flatten();

@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use chrono::{DateTime, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate};
 use regex::Regex;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -11,7 +11,11 @@ pub(super) struct Dates {
 
 pub(super) fn extract(text: &str) -> Dates {
     let headers = PUBLISHED.captures_iter(text).filter_map(|c| iso(&c[1]));
-    let published = unique(headers.chain(meta_published(text)));
+    let published = unique(
+        headers
+            .chain(meta_published(text))
+            .chain(front_matter_published(text)),
+    );
     let period = unique(PERIOD.captures_iter(text).filter_map(|c| {
         let (start, end) = (iso(&c[1])?, iso(&c[2])?);
         (start <= end).then_some((start, end))
@@ -43,6 +47,15 @@ static ATTR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)([a-z][a-z0-9:_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap()
 });
 
+/// The `published` the page renderer writes above a page. It quotes a value that starts with a digit.
+fn front_matter_published(text: &str) -> Option<NaiveDate> {
+    let (matter, _) = text.strip_prefix("---\n")?.split_once("\n---\n")?;
+    let value = matter
+        .lines()
+        .find_map(|line| line.strip_prefix("published: "))?;
+    stamp_day(value.strip_prefix('"')?.strip_suffix('"')?)
+}
+
 const META_KEYS: [&str; 2] = ["article:published_time", "datePublished"];
 
 fn meta_published(text: &str) -> impl Iterator<Item = NaiveDate> + '_ {
@@ -61,20 +74,27 @@ fn meta_published(text: &str) -> impl Iterator<Item = NaiveDate> + '_ {
                 _ => {}
             }
         }
-        let stamp = content.filter(|_| keyed)?.trim();
-        if stamp.len() > 10 {
-            DateTime::parse_from_rfc3339(stamp).ok()?;
-        }
-        iso(stamp.get(..10)?)
+        stamp_day(content.filter(|_| keyed)?)
     })
 }
 
-fn iso(s: &str) -> Option<NaiveDate> {
-    // PostgreSQL has no year zero. Reject it before it can abort the source insert.
-    if s.starts_with("0000") {
+/// The calendar day of a date or an RFC 3339 time, as written.
+fn stamp_day(stamp: &str) -> Option<NaiveDate> {
+    let stamp = stamp.trim();
+    if stamp.len() > 10 {
+        DateTime::parse_from_rfc3339(stamp).ok()?;
+    }
+    iso(stamp.get(..10)?)
+}
+
+pub(super) fn iso(s: &str) -> Option<NaiveDate> {
+    // chrono reads the year zero, signed and longer years. PostgreSQL refuses them, which would abort the source insert.
+    // It also skips blanks, so `26- 06- 15` would be a day of the year 26.
+    if !s.bytes().take(4).all(|b| b.is_ascii_digit()) {
         return None;
     }
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+    let day = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
+    (1..=9999).contains(&day.year()).then_some(day)
 }
 
 fn unique<T: PartialEq>(mut items: impl Iterator<Item = T>) -> Option<T> {
@@ -126,6 +146,22 @@ mod tests {
         let c = r#"<meta content="2024-03-05T10:00:00+09:00" itemprop="datePublished">"#;
         for html in [a, b, c] {
             assert_eq!(extract(html).published, Some(day(2024, 3, 5)), "{html}");
+        }
+    }
+
+    #[test]
+    fn front_matter_dates_count_only_above_the_page() {
+        let page =
+            |date: &str| format!("---\ntitle: Release\npublished: \"{date}\"\n---\n\nIt is out.");
+        for date in ["2024-03-05", "2024-03-05T23:30:00-08:00"] {
+            assert_eq!(extract(&page(date)).published, Some(day(2024, 3, 5)));
+        }
+        for text in [
+            page("March 5, 2024"),
+            page("2024"),
+            format!("Quoted below.\n{}", page("2024-03-05T10:00:00Z")),
+        ] {
+            assert_eq!(extract(&text), Dates::default(), "{text}");
         }
     }
 

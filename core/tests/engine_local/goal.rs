@@ -16,7 +16,7 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 23] = [
+const GOAL_TOOLS: [&str; 24] = [
     "agent_skill",
     "area_page",
     "ask",
@@ -31,6 +31,7 @@ const GOAL_TOOLS: [&str; 23] = [
     "plan",
     "recorded_failure",
     "report",
+    "report_guide",
     "rule",
     "run_note",
     "search",
@@ -142,7 +143,7 @@ fn arguments(tool: &str) -> Value {
         }
         "expand" => json!({"ref": "sum:999999999"}),
         "feed_propose" => {
-            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near."})
+            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near.", "topics": ["Doors"], "publisher": "Example"})
         }
         "goal_set" => json!({"title": "Find office chair vendors"}),
         "notebook" => json!({"action": "search", "query": "vendors"}),
@@ -155,6 +156,7 @@ fn arguments(tool: &str) -> Value {
         "report" => {
             json!({"title": "Vendors", "summary": "None yet", "body": "No vendor yet.", "line": "No vendor yet"})
         }
+        "report_guide" => json!({}),
         "rule" => json!({"action": "list"}),
         "run_note" => json!({"task": 1, "words": "Look at the notes first."}),
         "search" => json!({"query": "vendors"}),

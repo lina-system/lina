@@ -235,6 +235,13 @@ for n, step in enumerate(plan["steps"]):
               "text": step["text"]})
         line(f"result-{n}", {"role": "toolResult", "toolCallId": call, "toolName": "read",
                              "content": text(step["text"]), "isError": False})
+    elif step["do"] == "read_failed":
+        line(f"asked-{n}", {"role": "assistant", "timestamp": stamp(n), "content": [
+            {"type": "toolCall", "id": call, "name": "read", "arguments": {"path": step["source"]}}]})
+        send({"type": "read_failed", "tool": "read", "call": call, "source": step["source"], "code": "server_error",
+              "status": 503})
+        line(f"result-{n}", {"role": "toolResult", "toolCallId": call, "toolName": "read",
+                             "content": text("HTTP 503"), "isError": False})
     elif step["do"] == "meet":
         if step.get("once") and attempt:
             continue

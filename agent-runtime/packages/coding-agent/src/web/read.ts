@@ -7,7 +7,7 @@ import {
 	type ReaderResponse,
 } from "@lina-agent-runtime/natives";
 import { ToolAbortError } from "../tools/tool-errors";
-import { HttpSession } from "./http-session";
+import { HttpSession, type SessionResponse } from "./http-session";
 
 /** Default cookie jar for reads without an explicit session or transport. */
 export const sharedHttpSession = new HttpSession((input, init) => fetch(input, init));
@@ -29,6 +29,8 @@ export type ReadOutput = ReaderOutput & {
 	bytes?: Uint8Array;
 	responseHeaders: ReaderHeader[];
 	error?: string;
+	/** Which transport failure `error` is, when it is one a caller tells apart. */
+	failure?: SessionResponse["failure"];
 	errorBody?: Uint8Array;
 };
 
@@ -56,13 +58,13 @@ export async function readUrl(url: string, options: ReadOptions): Promise<ReadOu
 		userAgents: userAgent === null ? readerOptions.userAgents : [userAgent],
 	});
 	let step = reader.open(url);
-	let source: ReaderResponse | undefined;
+	let source: SessionResponse | undefined;
 	let pageStatus: number | undefined;
 	while (step.kind !== "done") {
 		if (signal?.aborted) throw new ToolAbortError();
 		const target = step.url;
 		if (!target) throw new Error(`Web reader ${step.kind} step is missing its URL`);
-		let response: ReaderResponse;
+		let response: SessionResponse;
 		if (step.kind === "browse") {
 			response = {
 				url: target,
@@ -108,6 +110,7 @@ export async function readUrl(url: string, options: ReadOptions): Promise<ReadOu
 		truncated: step.output.truncated ?? source?.truncated,
 		responseHeaders: source?.headers ?? [],
 		error: source?.error,
+		failure: source?.failure,
 		errorBody: readerOptions.raw && step.output.kind === "failed" ? source?.body : undefined,
 		bytes: step.output.kind === "blob" ? source?.body : undefined,
 	};

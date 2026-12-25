@@ -5,7 +5,7 @@ paths:
   /feed/contributions:
     get:
       operationId: listFeedContributions
-      description: What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten, is left out.
+      description: What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten or its address excluded, is left out.
       parameters:
         - {name: before, in: query, required: false, description: 'The next of the page before this one.', schema: {type: integer, format: int64}}
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
@@ -15,14 +15,265 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/NotOwnerDevice'}
         '500': {$ref: '#/components/responses/StoreError'}
+  /feed/turns/{turn}/coverage:
+    get:
+      operationId: getFeedCoverage
+      description: How each web address an agent read in one turn answered, and whether the turn brought news (lina#816). Owner device only. A turn that is unknown or not the person's answers nothing_read.
+      parameters: [{name: turn, in: path, required: true, description: The turn_id of a contribution or a message., schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedCoverage'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /feed/settings:
+    get:
+      operationId: getFeedSettings
+      description: What the person follows in their information feed, which agents check it and when, and the feedback in effect (lina#815). Owner device only. With nothing followed, guide and agents hold what a screen needs to explain how to start.
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedSettings'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /feed/follows:
+    post:
+      operationId: addFeedFollow
+      description: Follows a topic or a source. 409 already_followed carries the standing follow as current. A retry gets the follow it added, also when an agent it names is gone since.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewFeedFollow'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFollowChange'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/FeedConflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /feed/follows/{id}:
+    patch:
+      operationId: editFeedFollow
+      description: Changes who checks a follow or how often. What is followed stays; remove it and add another to change that.
+      parameters: [{$ref: '#/components/parameters/FeedFollowId'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFollowEdit'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFollowChange'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/FeedConflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+    delete:
+      operationId: removeFeedFollow
+      parameters:
+        - {$ref: '#/components/parameters/FeedFollowId'}
+        - {name: request_id, in: query, required: true, description: Made once for the change by the client. A retry sends the same one., schema: {type: string, format: uuid}}
+        - {name: revision, in: query, required: true, description: The revision of the follow read last., schema: {type: integer, format: int64}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFollowChange'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/FeedConflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /feed/follows/{id}/pause:
+    post:
+      operationId: pauseFeedFollow
+      parameters: [{$ref: '#/components/parameters/FeedFollowId'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFollowAt'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFollowChange'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/FeedConflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /feed/follows/{id}/resume:
+    post:
+      operationId: resumeFeedFollow
+      parameters: [{$ref: '#/components/parameters/FeedFollowId'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFollowAt'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFollowChange'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/FeedConflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /feed/feedback:
+    post:
+      operationId: addFeedFeedback
+      description: Records one signal. Read, save and hide name an item, exclude names a topic or a source, and fewer names any of them. Excluding an address keeps its items out of the list. Excluding a topic or a source named in words keeps agents from checking it, and the explanation says what can still appear. Opening a card sends at most read, which is no preference and grants nothing. A signal that already stands is answered with repeated and not recorded again.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewFeedFeedback'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFeedbackChange'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /feed/feedback/{id}/undo:
+    post:
+      operationId: undoFeedFeedback
+      description: Takes one signal back, which restores what held without it.
+      parameters: [{name: id, in: path, required: true, schema: {type: integer, format: int64}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/FeedUndo'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFeedbackChange'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/StoreError'}
 components:
+  parameters:
+    FeedFollowId: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
   responses:
     ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    FeedConflict: {description: 'Code stale or already_followed, with the follow as it is now, or request_reused.', content: {application/json: {schema: {$ref: '#/components/schemas/FeedConflict'}}}}
     NotOwnerDevice: {description: 'Code not_owner_device: the caller is not one of the owner''s devices.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     Unauthorized: {description: The session token is missing or wrong., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {description: The store failed., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    FeedAgent: {type: object, additionalProperties: false, required: [id, name], properties: {id: {type: string}, name: {type: string}}}
+    FeedConflict:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: {type: object, required: [code, message], properties: {code: {type: string, enum: [stale, already_followed, request_reused]}, message: {type: string}}}
+        current: {$ref: '#/components/schemas/FeedFollow'}
+    FeedAddressRead:
+      type: object
+      additionalProperties: false
+      required: [address, outcome, code, http_status, retry_after_s, entries_shown, entries_total]
+      properties:
+        address: {type: string, description: 'The address the agent asked for, with any credential masked.'}
+        outcome: {type: string, enum: [read, empty, unchecked, no_text, raw, failed], description: 'empty: it answered with a page that says nothing, or with a feed that has no entries. unchecked: it answered with text that cannot be checked: a page too large to keep, a feed whose entries were lost to masking, or what a page shows before its scripts run. no_text: it answered with an image, sound or video, or a binary file in an archive, whose content is not checked. raw: the agent saw only its source, as served.'}
+        code: {type: string, nullable: true, enum: [timeout, rate_limited, refused, blocked, not_found, server_error, http_error, unreadable_feed, unreadable_document, needs_javascript, private_address, unreachable, null], description: 'Why it failed. Null: it did not.'}
+        http_status: {type: integer, nullable: true}
+        retry_after_s: {type: integer, nullable: true, description: 'The wait the site asked for, in seconds.'}
+        entries_shown: {type: integer, nullable: true, description: 'The entries of a feed the agent saw. Null: no feed.'}
+        entries_total: {type: integer, nullable: true, description: 'All entries the feed held. More than entries_shown: the agent did not see the rest.'}
+    FeedCoverage:
+      type: object
+      additionalProperties: false
+      required: [outcome, added, addresses]
+      properties:
+        outcome: {type: string, enum: [nothing_read, failed, partial, no_changes, updated], description: 'partial: some addresses did not answer or gave no text to check, so there may be news beside what the turn added. no_changes: all answered with a page or feed and the turn added nothing. It does not say how the turn itself ended.'}
+        added: {type: integer, format: int64, description: 'The items the turn added, also when the outcome is partial.'}
+        addresses: {type: array, items: {$ref: '#/components/schemas/FeedAddressRead'}, description: 'One for each address, with its best answer in the turn.'}
+    FeedFeedback:
+      type: object
+      additionalProperties: false
+      required: [id, signal, target_kind, target, at]
+      properties:
+        id: {type: integer, format: int64}
+        signal: {$ref: '#/components/schemas/FeedSignal'}
+        target_kind: {$ref: '#/components/schemas/FeedTargetKind'}
+        target: {type: string}
+        at: {type: string, format: date-time}
+    FeedFeedbackChange:
+      type: object
+      additionalProperties: false
+      required: [explanation, feedback, undone, repeated, state, settings_revision]
+      properties:
+        explanation: {type: string, description: 'What the signal or its undo does now and which follows it stops, in words to show.'}
+        feedback: {$ref: '#/components/schemas/FeedFeedback'}
+        undone: {type: boolean}
+        repeated: {type: boolean, description: The signal stood already or was undone already. Nothing was recorded.}
+        state: {$ref: '#/components/schemas/FeedTargetState'}
+        settings_revision: {type: integer, format: int64}
+    FeedFollow:
+      type: object
+      additionalProperties: false
+      required: [id, kind, subject, agents, check_minutes, interval_chosen, state, excluded, revision, changed_at, explanation]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [topic, source]}
+        subject: {type: string}
+        agents: {type: array, items: {type: string}, description: The ids of the agents that check it.}
+        check_minutes: {type: integer, description: The interval in effect.}
+        interval_chosen: {type: boolean, description: 'False: the person chose no interval, so the default is in effect.'}
+        state: {type: string, enum: [active, paused, removed]}
+        excluded: {type: boolean, description: 'An exclusion covers it, so no agent checks it whatever its state.'}
+        revision: {type: integer, format: int64}
+        changed_at: {type: string, format: date-time}
+        explanation: {type: string, description: 'Who checks it and when, which of its agents are gone, or why nobody checks it, in words to show.'}
+    FeedFollowAt:
+      type: object
+      additionalProperties: false
+      required: [request_id, revision]
+      properties:
+        request_id: {type: string, format: uuid, description: Made once for the change by the client. A retry sends the same one.}
+        revision: {type: integer, format: int64, description: The revision of the follow read last.}
+    FeedFollowChange:
+      type: object
+      additionalProperties: false
+      required: [effect, explanation, follow, settings_revision]
+      properties:
+        effect: {type: string, enum: [added, edited, paused, resumed, removed]}
+        explanation: {type: string}
+        follow: {$ref: '#/components/schemas/FeedFollow'}
+        settings_revision: {type: integer, format: int64}
+    FeedFollowEdit:
+      type: object
+      additionalProperties: false
+      required: [request_id, revision]
+      properties:
+        request_id: {type: string, format: uuid, description: Made once for the change by the client. A retry sends the same one.}
+        revision: {type: integer, format: int64, description: The revision of the follow read last.}
+        agents: {type: array, minItems: 1, maxItems: 50, items: {type: string}, description: 'Absent: unchanged.'}
+        check_minutes: {type: integer, minimum: 15, maximum: 43200, nullable: true, description: 'Null goes back to the default. Absent: unchanged.'}
+    FeedSettings:
+      type: object
+      additionalProperties: false
+      required: [revision, default_check_minutes, least_check_minutes, guide, agents, follows, feedback]
+      properties:
+        revision: {type: integer, format: int64, description: Rises with every change to a follow or an exclusion.}
+        default_check_minutes: {type: integer, description: The interval of a follow with none chosen.}
+        least_check_minutes: {type: integer}
+        guide: {type: string, description: 'How to follow a topic or a source, in words to show.'}
+        agents: {type: array, items: {$ref: '#/components/schemas/FeedAgent'}, description: The agents that can check a follow.}
+        follows: {type: array, items: {$ref: '#/components/schemas/FeedFollow'}}
+        feedback: {type: array, items: {$ref: '#/components/schemas/FeedFeedback'}, description: 'The signals in effect, newest first: all on topics and sources and the newest 200 on items. A read is left out.'}
+    FeedSignal: {type: string, enum: [read, save, hide, fewer, exclude]}
+    FeedTargetKind: {type: string, enum: [item, topic, source]}
+    FeedTargetState:
+      type: object
+      additionalProperties: false
+      required: [read, saved, hidden, fewer, excluded, followed]
+      description: What holds for the target once every signal in effect is applied. The most restrictive one wins.
+      properties: {read: {type: boolean}, saved: {type: boolean}, hidden: {type: boolean}, fewer: {type: boolean}, excluded: {type: boolean}, followed: {type: boolean}}
+    FeedUndo:
+      type: object
+      additionalProperties: false
+      required: [request_id]
+      properties:
+        request_id: {type: string, format: uuid, description: Made once for the change by the client. A retry sends the same one.}
+    NewFeedFeedback:
+      type: object
+      additionalProperties: false
+      required: [request_id, signal, target_kind, target]
+      properties:
+        request_id: {type: string, format: uuid, description: Made once for the change by the client. A retry sends the same one.}
+        signal: {$ref: '#/components/schemas/FeedSignal'}
+        target_kind: {$ref: '#/components/schemas/FeedTargetKind'}
+        target: {type: string, minLength: 1, maxLength: 500, description: 'The item''s id, or the name of the topic or source.'}
+    NewFeedFollow:
+      type: object
+      additionalProperties: false
+      required: [request_id, kind, subject, agents]
+      properties:
+        request_id: {type: string, format: uuid, description: Made once for the change by the client. A retry sends the same one.}
+        kind: {type: string, enum: [topic, source]}
+        subject: {type: string, minLength: 1, maxLength: 500, description: 'The topic in words, or the source''s name or address.'}
+        agents: {type: array, minItems: 1, maxItems: 50, items: {type: string}}
+        check_minutes: {type: integer, minimum: 15, maximum: 43200, nullable: true, description: 'Absent or null: the default.'}
     FeedContributions:
       type: object
       additionalProperties: false

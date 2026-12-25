@@ -11,8 +11,142 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten, is left out. */
+        /** @description What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten or its address excluded, is left out. */
         get: operations["listFeedContributions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/feed/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Records one signal. Read, save and hide name an item, exclude names a topic or a source, and fewer names any of them. Excluding an address keeps its items out of the list. Excluding a topic or a source named in words keeps agents from checking it, and the explanation says what can still appear. Opening a card sends at most read, which is no preference and grants nothing. A signal that already stands is answered with repeated and not recorded again. */
+        post: operations["addFeedFeedback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/feed/feedback/{id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Takes one signal back, which restores what held without it. */
+        post: operations["undoFeedFeedback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/feed/follows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Follows a topic or a source. 409 already_followed carries the standing follow as current. A retry gets the follow it added, also when an agent it names is gone since. */
+        post: operations["addFeedFollow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/feed/follows/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["removeFeedFollow"];
+        options?: never;
+        head?: never;
+        /** @description Changes who checks a follow or how often. What is followed stays; remove it and add another to change that. */
+        patch: operations["editFeedFollow"];
+        trace?: never;
+    };
+    "/feed/follows/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pauseFeedFollow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/feed/follows/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resumeFeedFollow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/feed/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What the person follows in their information feed, which agents check it and when, and the feedback in effect (lina#815). Owner device only. With nothing followed, guide and agents hold what a screen needs to explain how to start. */
+        get: operations["getFeedSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/feed/turns/{turn}/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description How each web address an agent read in one turn answered, and whether the turn brought news (lina#816). Owner device only. A turn that is unknown or not the person's answers nothing_read. */
+        get: operations["getFeedCoverage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -28,6 +162,39 @@ export interface components {
         Error: {
             error: {
                 code: string;
+                message: string;
+            };
+        };
+        FeedAddressRead: {
+            /** @description The address the agent asked for, with any credential masked. */
+            address: string;
+            /**
+             * @description Why it failed. Null: it did not.
+             * @enum {string|null}
+             */
+            code: "timeout" | "rate_limited" | "refused" | "blocked" | "not_found" | "server_error" | "http_error" | "unreadable_feed" | "unreadable_document" | "needs_javascript" | "private_address" | "unreachable" | null;
+            /** @description The entries of a feed the agent saw. Null: no feed. */
+            entries_shown: number | null;
+            /** @description All entries the feed held. More than entries_shown: the agent did not see the rest. */
+            entries_total: number | null;
+            http_status: number | null;
+            /**
+             * @description empty: it answered with a page that says nothing, or with a feed that has no entries. unchecked: it answered with text that cannot be checked: a page too large to keep, a feed whose entries were lost to masking, or what a page shows before its scripts run. no_text: it answered with an image, sound or video, or a binary file in an archive, whose content is not checked. raw: the agent saw only its source, as served.
+             * @enum {string}
+             */
+            outcome: "read" | "empty" | "unchecked" | "no_text" | "raw" | "failed";
+            /** @description The wait the site asked for, in seconds. */
+            retry_after_s: number | null;
+        };
+        FeedAgent: {
+            id: string;
+            name: string;
+        };
+        FeedConflict: {
+            current?: components["schemas"]["FeedFollow"];
+            error: {
+                /** @enum {string} */
+                code: "stale" | "already_followed" | "request_reused";
                 message: string;
             };
         };
@@ -82,6 +249,161 @@ export interface components {
              */
             next: number | null;
         };
+        FeedCoverage: {
+            /**
+             * Format: int64
+             * @description The items the turn added, also when the outcome is partial.
+             */
+            added: number;
+            /** @description One for each address, with its best answer in the turn. */
+            addresses: components["schemas"]["FeedAddressRead"][];
+            /**
+             * @description partial: some addresses did not answer or gave no text to check, so there may be news beside what the turn added. no_changes: all answered with a page or feed and the turn added nothing. It does not say how the turn itself ended.
+             * @enum {string}
+             */
+            outcome: "nothing_read" | "failed" | "partial" | "no_changes" | "updated";
+        };
+        FeedFeedback: {
+            /** Format: date-time */
+            at: string;
+            /** Format: int64 */
+            id: number;
+            signal: components["schemas"]["FeedSignal"];
+            target: string;
+            target_kind: components["schemas"]["FeedTargetKind"];
+        };
+        FeedFeedbackChange: {
+            /** @description What the signal or its undo does now and which follows it stops, in words to show. */
+            explanation: string;
+            feedback: components["schemas"]["FeedFeedback"];
+            /** @description The signal stood already or was undone already. Nothing was recorded. */
+            repeated: boolean;
+            /** Format: int64 */
+            settings_revision: number;
+            state: components["schemas"]["FeedTargetState"];
+            undone: boolean;
+        };
+        FeedFollow: {
+            /** @description The ids of the agents that check it. */
+            agents: string[];
+            /** Format: date-time */
+            changed_at: string;
+            /** @description The interval in effect. */
+            check_minutes: number;
+            /** @description An exclusion covers it, so no agent checks it whatever its state. */
+            excluded: boolean;
+            /** @description Who checks it and when, which of its agents are gone, or why nobody checks it, in words to show. */
+            explanation: string;
+            /** Format: uuid */
+            id: string;
+            /** @description False: the person chose no interval, so the default is in effect. */
+            interval_chosen: boolean;
+            /** @enum {string} */
+            kind: "topic" | "source";
+            /** Format: int64 */
+            revision: number;
+            /** @enum {string} */
+            state: "active" | "paused" | "removed";
+            subject: string;
+        };
+        FeedFollowAt: {
+            /**
+             * Format: uuid
+             * @description Made once for the change by the client. A retry sends the same one.
+             */
+            request_id: string;
+            /**
+             * Format: int64
+             * @description The revision of the follow read last.
+             */
+            revision: number;
+        };
+        FeedFollowChange: {
+            /** @enum {string} */
+            effect: "added" | "edited" | "paused" | "resumed" | "removed";
+            explanation: string;
+            follow: components["schemas"]["FeedFollow"];
+            /** Format: int64 */
+            settings_revision: number;
+        };
+        FeedFollowEdit: {
+            /** @description Absent: unchanged. */
+            agents?: string[];
+            /** @description Null goes back to the default. Absent: unchanged. */
+            check_minutes?: number | null;
+            /**
+             * Format: uuid
+             * @description Made once for the change by the client. A retry sends the same one.
+             */
+            request_id: string;
+            /**
+             * Format: int64
+             * @description The revision of the follow read last.
+             */
+            revision: number;
+        };
+        FeedSettings: {
+            /** @description The agents that can check a follow. */
+            agents: components["schemas"]["FeedAgent"][];
+            /** @description The interval of a follow with none chosen. */
+            default_check_minutes: number;
+            /** @description The signals in effect, newest first: all on topics and sources and the newest 200 on items. A read is left out. */
+            feedback: components["schemas"]["FeedFeedback"][];
+            follows: components["schemas"]["FeedFollow"][];
+            /** @description How to follow a topic or a source, in words to show. */
+            guide: string;
+            least_check_minutes: number;
+            /**
+             * Format: int64
+             * @description Rises with every change to a follow or an exclusion.
+             */
+            revision: number;
+        };
+        /** @enum {string} */
+        FeedSignal: "read" | "save" | "hide" | "fewer" | "exclude";
+        /** @enum {string} */
+        FeedTargetKind: "item" | "topic" | "source";
+        /** @description What holds for the target once every signal in effect is applied. The most restrictive one wins. */
+        FeedTargetState: {
+            excluded: boolean;
+            fewer: boolean;
+            followed: boolean;
+            hidden: boolean;
+            read: boolean;
+            saved: boolean;
+        };
+        FeedUndo: {
+            /**
+             * Format: uuid
+             * @description Made once for the change by the client. A retry sends the same one.
+             */
+            request_id: string;
+        };
+        NewFeedFeedback: {
+            /**
+             * Format: uuid
+             * @description Made once for the change by the client. A retry sends the same one.
+             */
+            request_id: string;
+            signal: components["schemas"]["FeedSignal"];
+            /** @description The item's id, or the name of the topic or source. */
+            target: string;
+            target_kind: components["schemas"]["FeedTargetKind"];
+        };
+        NewFeedFollow: {
+            agents: string[];
+            /** @description Absent or null: the default. */
+            check_minutes?: number | null;
+            /** @enum {string} */
+            kind: "topic" | "source";
+            /**
+             * Format: uuid
+             * @description Made once for the change by the client. A retry sends the same one.
+             */
+            request_id: string;
+            /** @description The topic in words, or the source's name or address. */
+            subject: string;
+        };
     };
     responses: {
         /** @description Error */
@@ -91,6 +413,15 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Code stale or already_followed, with the follow as it is now, or request_reused. */
+        FeedConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["FeedConflict"];
             };
         };
         /** @description Code not_owner_device: the caller is not one of the owner's devices. */
@@ -121,7 +452,9 @@ export interface components {
             };
         };
     };
-    parameters: never;
+    parameters: {
+        FeedFollowId: string;
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
@@ -148,6 +481,276 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FeedContributions"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    addFeedFeedback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewFeedFeedback"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedFeedbackChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    undoFeedFeedback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedUndo"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedFeedbackChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    addFeedFollow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewFeedFollow"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedFollowChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["FeedConflict"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    removeFeedFollow: {
+        parameters: {
+            query: {
+                /** @description Made once for the change by the client. A retry sends the same one. */
+                request_id: string;
+                /** @description The revision of the follow read last. */
+                revision: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["FeedFollowId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedFollowChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["FeedConflict"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    editFeedFollow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["FeedFollowId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedFollowEdit"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedFollowChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["FeedConflict"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    pauseFeedFollow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["FeedFollowId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedFollowAt"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedFollowChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["FeedConflict"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    resumeFeedFollow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["FeedFollowId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedFollowAt"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedFollowChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["FeedConflict"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getFeedSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getFeedCoverage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The turn_id of a contribution or a message. */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedCoverage"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

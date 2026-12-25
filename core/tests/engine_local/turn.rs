@@ -499,7 +499,7 @@ fn arguments(tool: &str) -> Value {
         "duty" => json!({"action": "list"}),
         "expand" => json!({"ref": "sum:999999999"}),
         "feed_propose" => {
-            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near."})
+            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near.", "topics": ["Doors"], "publisher": "Example"})
         }
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
@@ -520,6 +520,7 @@ fn arguments(tool: &str) -> Value {
         "report" => {
             json!({"title": "Notes", "summary": "Short", "body": "The notes are short.", "line": "Short notes"})
         }
+        "report_guide" => json!({}),
         "routine_set" => json!({"name": "daily-notes"}),
         "search" => json!({"query": "notes"}),
         "secrets" => json!({"action": "list"}),

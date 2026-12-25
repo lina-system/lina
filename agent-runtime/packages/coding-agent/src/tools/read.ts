@@ -2019,7 +2019,22 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			const urlRaw = isRawSelector(urlSel);
 			if (urlSel.kind === "lines" || urlSel.kind === "tail") {
 				// `…/A8:A1:59` or `?pid=diva2:2075459` names a resource, not line 59 of what precedes the colon.
-				const literal = () => executeReadUrl(this.session, { path: readPath, raw: false }, signal);
+				// Only an archive's own answer that it has no such member comes without an HTTP status.
+				const noMember = (details: WithReadOriginals | undefined) => {
+					const failure = details?.[kReadOriginals]?.[0]?.failure;
+					return failure?.code === "not_found" && failure.status === undefined;
+				};
+				const literalOr = async (
+					otherwise: () => Promise<AgentToolResult<ReadToolDetails>>,
+				): Promise<AgentToolResult<ReadToolDetails>> => {
+					try {
+						const literal = await executeReadUrl(this.session, { path: readPath, raw: false }, signal);
+						if (!noMember(literal.details)) return literal;
+					} catch (error) {
+						if (error instanceof ToolAbortError || signal?.aborted) throw error;
+					}
+					return otherwise();
+				};
 				let entry: ReadUrlEntry;
 				try {
 					entry = await fetchReadUrl(this.session, { path: parsedUrlTarget.path, raw: urlRaw }, signal, {
@@ -2027,21 +2042,18 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					});
 				} catch (error) {
 					if (error instanceof ToolAbortError || signal?.aborted) throw error;
-					return await literal().catch(() => {
-						throw error;
-					});
+					return await literalOr(() => Promise.reject(error));
 				}
+				const missing = noMember(entry.details);
 				const selected = () =>
-					buildInMemorySelectorResult(this.session, entry.content, urlSel, {
+					buildInMemorySelectorResult(this.session, entry.content, missing ? { kind: "none" } : urlSel, {
 						details: { ...entry.details },
 						sourceUrl: entry.details.finalUrl,
 						entityLabel: "URL output",
 						immutable: true,
 					});
-				if (urlSel.kind === "lines" && urlSel.ranges[0].startLine > entry.content.split("\n").length) {
-					return await literal().catch(selected);
-				}
-				return selected();
+				const pastEnd = urlSel.kind === "lines" && urlSel.ranges[0].startLine > entry.content.split("\n").length;
+				return missing || pastEnd ? await literalOr(selected) : selected();
 			}
 			return executeReadUrl(this.session, { path: parsedUrlTarget.path, raw: urlRaw }, signal);
 		}
