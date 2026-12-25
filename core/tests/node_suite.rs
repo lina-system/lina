@@ -656,7 +656,7 @@ async fn a_machine_joined_as_lina_runner_runs_from_its_folder_under_the_new_name
 #[tokio::test]
 async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a_minute() {
     const BRIEF: &str = "echo $$ > ../tool.pid; sleep 20\n";
-    let h = Harness::with_args("runner_join", &["--lease", LEASE]).await;
+    let h = Harness::new("runner_join").await;
     let goal = h.goal("ship").await;
     let runs = h
         .shared(async |tx| {

@@ -995,7 +995,10 @@ async fn in_turn<A, B>(
     let waiting = async |count: i64| {
         let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-            AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%')";
+            AND pid NOT IN (
+                SELECT pid FROM pg_stat_activity
+                WHERE query LIKE '%/* dispatch */%' OR query LIKE '%/* activity */%'
+            )";
         eventually("the writers do not wait for each other", async || {
             let waits: i64 = db.query_one(sql, &[]).await.unwrap().get(0);
             (waits >= count).then_some(())

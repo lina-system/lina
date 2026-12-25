@@ -443,7 +443,7 @@ async fn a_pushed_commit_cannot_cover_work_left_in_the_task_folder() {
 
 #[tokio::test]
 async fn a_blocked_run_without_a_push_needs_a_clean_base_for_review() {
-    let h = Harness::with_args("runner_blocked_base", &["--lease", LEASE]).await;
+    let h = Harness::new("runner_blocked_base").await;
     let origin = lina_node::origin(&h.scratch.0);
     let (_, token) = h.join("here").await;
     let gate = h.gate().await;
@@ -1323,7 +1323,7 @@ async fn a_run_resumed_after_a_usage_limit_is_verified_on_the_files_it_uploads()
 #[tokio::test]
 async fn a_usage_limit_that_names_no_reset_time_waits_the_set_backoff() {
     const BRIEF: &str = "echo 'usage limit reached'\nexit 1\n";
-    let h = Harness::with_args("runner_limit_no_reset", &["--lease", LEASE]).await;
+    let h = Harness::new("runner_limit_no_reset").await;
     let (_, _, run_id) = queued_task(&h, other(), BRIEF).await;
     let (_, token) = h.join("runner_limit_no_reset").await;
     let _runner = h.runner("machine", &token, 1, &[]);
@@ -1687,7 +1687,7 @@ async fn a_core_that_was_down_past_the_lease_loses_no_run_whose_runner_polls_aga
 #[tokio::test]
 async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed() {
     const ONE_MORE: &str = "n=$(ls f*.txt 2>/dev/null | wc -l | tr -d ' ')\necho $n > f$n.txt; git add f$n.txt; git commit -qm f$n\n";
-    let h = Harness::with_args("runner_back", &["--lease", LEASE]).await;
+    let h = Harness::new("runner_back").await;
     let origin = lina_node::origin(&h.scratch.0);
     let kind = TaskKind::Code {
         repo: origin.to_str().unwrap().into(),
@@ -2363,7 +2363,7 @@ async fn the_run_of_a_hand_back_starts_its_tool_only_once_the_core_recorded_its_
  {
     const WORK: &str =
         "echo the tool started; echo two > two.txt; git add two.txt; git commit -qm two";
-    let h = Harness::with_args("runner_branch_find", &["--lease", LEASE]).await;
+    let h = Harness::new("runner_branch_find").await;
     let origin = lina_node::origin(&h.scratch.0);
     let kind = TaskKind::Code {
         repo: origin.to_str().unwrap().into(),
@@ -2606,6 +2606,144 @@ async fn lost_release_request_stops_renewal_and_recovers_the_slot() {
 #[tokio::test]
 async fn lost_release_response_leaves_the_replacement_claim_intact() {
     recover_preparation("lost_response", lina_node::PollLoss::Response).await;
+}
+
+#[tokio::test]
+async fn a_slow_setup_save_renews_the_lease_during_a_sweep_and_starts_the_run() {
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, Method, Uri};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::oneshot;
+
+    #[derive(Clone)]
+    struct LockOnPrepare {
+        core: String,
+        client: reqwest::Client,
+        ledger_path: std::path::PathBuf,
+        held: Arc<Mutex<Option<fs::File>>>,
+        locked: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    }
+
+    async fn forward(
+        State(state): State<LockOnPrepare>,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> (StatusCode, HeaderMap, Bytes) {
+        let mut reply = state
+            .client
+            .request(method, format!("{}{uri}", state.core))
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        let status = reply.status();
+        let resp_headers = std::mem::take(reply.headers_mut());
+        let bytes = reply.bytes().await.unwrap();
+        if uri.path().ends_with("/poll")
+            && status.is_success()
+            && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
+            && parsed["prepare"].is_object()
+        {
+            let mut tx_guard = state.locked.lock().unwrap();
+            if let Some(tx) = tx_guard.take() {
+                fs::create_dir_all(state.ledger_path.parent().unwrap()).unwrap();
+                let file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&state.ledger_path)
+                    .unwrap();
+                file.lock().unwrap();
+                *state.held.lock().unwrap() = Some(file);
+                let _ = tx.send(());
+            }
+        }
+        (status, resp_headers, bytes)
+    }
+
+    let h = Harness::with_args("slow_setup_save", &["--lease", LEASE]).await;
+    let (_, token) = h.join("slow-save").await;
+    let (_, _, run) = h
+        .queue_one(
+            "slow setup save",
+            TaskOpts {
+                kind: other(),
+                done_when: r#"{"nonempty_files": ["done.txt"]}"#,
+                brief: "echo ok > done.txt\nprintf 'result: done\\nstands: ok\\nnext: none\\nartifacts: done.txt\\n\\nDone.\\n' > RESULT.md",
+                ..Default::default()
+            },
+        )
+        .await;
+    let node_dir = h.dir("slow-save-node");
+    let held_lock = Arc::new(Mutex::new(None));
+    let (locked_tx, locked_rx) = oneshot::channel();
+    let proxy_state = LockOnPrepare {
+        core: lina_node::base(&h.core).to_owned(),
+        client: lina_core::http_client::new(),
+        ledger_path: node_dir.join("ledger.jsonl"),
+        held: Arc::clone(&held_lock),
+        locked: Arc::new(Mutex::new(Some(locked_tx))),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("http://{}", listener.local_addr().unwrap());
+    let router = axum::Router::new()
+        .fallback(forward)
+        .with_state(proxy_state);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let _runner = Runner::start_at(&node_dir, &proxy_url, &token, 1, &h.bin, &[]);
+    tokio::time::timeout(Duration::from_secs(30), locked_rx)
+        .await
+        .expect("node did not receive prepare")
+        .unwrap();
+
+    let initial_lease: std::time::SystemTime = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT lease_until FROM goals.runs WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    eventually(
+        "lease window did not elapse while ledger was locked",
+        async || {
+            h.shared(async |tx| {
+                Ok(tx
+                    .query_one("SELECT clock_timestamp() > $1", &[&initial_lease])
+                    .await?
+                    .get::<_, bool>(0))
+            })
+            .await
+            .then_some(())
+        },
+    )
+    .await;
+
+    drop(held_lock.lock().unwrap().take());
+    h.reaches(run, "proven").await;
+    let (claim_generation, cause): (i64, String) = h
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT claim_generation, cause FROM goals.runs WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await;
+    assert_eq!(
+        (claim_generation, cause.as_str()),
+        (1, "exit"),
+        "expected run to start and finish on its first claim after slow setup save"
+    );
 }
 
 async fn recover_preparation(name: &str, loss: lina_node::PollLoss) {
