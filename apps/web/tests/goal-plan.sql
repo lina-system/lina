@@ -23,7 +23,7 @@ SELECT gen_random_uuid(), task_id, 1, '', 'plan', 'running', gen_random_uuid(), 
 FROM goals.tasks WHERE title IN ('Review entries', 'Check dates');
 
 INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by)
-SELECT gen_random_uuid(), task_id, 1, '', 'plan', CASE WHEN n = 7 THEN 'accepted' ELSE 'rejected' END, 'core'
+SELECT gen_random_uuid(), task_id, 1, '', 'plan', CASE WHEN n = 7 THEN 'accepted' ELSE 'rejected' END, CASE WHEN n = 6 THEN 'mock' ELSE 'core' END
 FROM goals.tasks WHERE title IN ('Choose format', 'Review draft', 'Read archive');
 
 INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, opened_by, shown_at)

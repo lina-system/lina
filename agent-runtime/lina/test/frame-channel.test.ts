@@ -1,7 +1,7 @@
 /** The connection to the core belongs to the engine alone: no program it starts can write to the core or to the engine's stdin. */
 import { expect, test } from "bun:test";
 import * as path from "node:path";
-import { call, makeLayout, openFrame, say, useHarness } from "./engine-process";
+import { call, makeLayout, openFrame, realPipesCommand, say, useHarness } from "./engine-process";
 
 const h = useHarness();
 const FORGED = `${JSON.stringify({ type: "piece", text: "forged" })}\n`;
@@ -37,3 +37,17 @@ test.each(["a command", "an MCP server"] as const)("%s cannot send the core a fr
 	expect(engine.framesOf("piece").map(frame => frame.text)).toEqual(["Done."]);
 	expect(await Bun.file(report).json()).toEqual([]);
 }, 90_000);
+
+test("realPipes hands the child only its three standard descriptors", async () => {
+	// Python opens no descriptor >= 3 at startup, so os.fstat sees only inherited descriptors.
+	const probe = "import json, os\nfds = []\nfor fd in range(3, 256):\n    try:\n        os.fstat(fd)\n        fds.append(fd)\n    except OSError:\n        pass\nprint(json.dumps({'pid': os.getpid(), 'fds': fds}))\n";
+	const wrapped = realPipesCommand(["python3", "-c", probe]);
+	const child = Bun.spawn(["bash", "-c", 'exec 7>/dev/null 42>&1; exec "$@"', "bash", ...wrapped], {
+		stdin: "pipe", stdout: "pipe", stderr: "pipe",
+	});
+	const [exitCode, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+	expect(exitCode).toBe(0);
+	const seen = JSON.parse(stdout) as { pid: number; fds: number[] };
+	expect(seen.pid).toBe(child.pid);
+	expect(seen.fds).toEqual([]);
+});

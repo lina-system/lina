@@ -247,7 +247,7 @@ async fn delayed_result_delivers_once_after_new_message_without_goal_or_task_log
 #[tokio::test]
 async fn multiple_results_while_idle_trigger_one_wake_and_record_all_times() {
     let stand_in = StandIn::new("engine-bg", "coalesce");
-    let (db, _magpie, core, store) = start_server("coalesce", &stand_in).await;
+    let (db, magpie, core, store) = start_server("coalesce", &stand_in).await;
     let owner = owner_client(&db).await;
     let agent = AgentId::new("alpha");
     let user_line = json!({
@@ -286,6 +286,8 @@ async fn multiple_results_while_idle_trigger_one_wake_and_record_all_times() {
     )
     .await;
 
+    // Stop the core while both results are queued so it cannot wake on the first before the second lands.
+    drop(core);
     let j1 = background::start_job(&store, &agent, conv, turn1, None, "c1", "First check")
         .await
         .unwrap();
@@ -303,6 +305,7 @@ async fn multiple_results_while_idle_trigger_one_wake_and_record_all_times() {
             .await
             .unwrap()
     );
+    let _restarted = stand_in.core(&db, &magpie, &[]);
 
     let (r1, r2) = wait_until("both jobs delivered", async || {
         let r1 = background::job(&store, &agent, j1).await.unwrap()?;
