@@ -29,6 +29,7 @@ pub mod ci;
 pub mod jobs;
 pub mod pulls;
 pub mod serving;
+pub mod sign_in;
 pub mod sync;
 
 pub const INBOX: &str = "inbox";
@@ -307,9 +308,10 @@ impl Git {
     }
 
     /// The inverse of [`Self::url`]: the repository `url` is this forge's address of. A `file://` address and the
-    /// plain absolute path of the same folder name the same place, as in [`Self::local_folder`].
+    /// plain absolute path of the same folder name the same place, as in [`Self::local_folder`]. The sign-in is no part of it.
     pub fn repo_named(&self, url: &str) -> Option<String> {
-        let (prefix, suffix) = self.url.split_once("{repo}")?;
+        let own = sign_in::bare(&self.url);
+        let (prefix, suffix) = own.split_once("{repo}")?;
         [url, &same_place(url)].into_iter().find_map(|address| {
             let repo = address.strip_prefix(prefix)?.strip_suffix(suffix)?;
             (!repo.is_empty() && !repo.contains('/')).then(|| repo.to_owned())
@@ -318,7 +320,7 @@ impl Git {
 
     /// The addresses [`Self::repo_named`] reads as the repository `repo`.
     pub fn addresses(&self, repo: &str) -> [String; 2] {
-        let url = self.url(repo);
+        let url = sign_in::bare(&self.url).replace("{repo}", repo);
         let other = same_place(&url);
         [url, other]
     }
@@ -1168,7 +1170,8 @@ fn rewrite_tag_object(raw: &[u8], old_target: &str, new_target: &str) -> Vec<u8>
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
-    cmd.current_dir(dir).args(args).kill_on_drop(true);
+    cmd.current_dir(dir).kill_on_drop(true);
+    sign_in::arguments(&mut cmd, args);
     for (k, v) in [
         ("GIT_TERMINAL_PROMPT", "0"),
         // Paths from requests are literal, never pathspec magic.

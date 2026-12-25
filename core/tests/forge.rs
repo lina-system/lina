@@ -1300,3 +1300,20 @@ async fn checking_out_the_inbox_never_touches_a_repository_around_the_cores_home
     assert_eq!(lines(&git(&inbox, &["config", "test.kept"])), ["yes"]);
     assert_eq!(lines(&git(&around, &["rev-parse", "HEAD"])), before);
 }
+
+#[test]
+fn the_addresses_of_a_repository_name_it_and_hold_no_sign_in() {
+    let forge = Git::new(
+        "https://someone:synthetic@git.example.com/{repo}.git",
+        &folder("addresses"),
+    );
+    let addresses = forge.addresses("album");
+    assert_eq!(addresses[0], "https://git.example.com/album.git");
+    for address in addresses {
+        assert_eq!(
+            forge.repo_named(&address).as_deref(),
+            Some("album"),
+            "{address}"
+        );
+    }
+}
