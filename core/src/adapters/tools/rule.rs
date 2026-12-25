@@ -88,7 +88,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 fn list_page(mut all: Value, after: Option<&str>) -> Result<Value, ToolErr> {
     let mut items = Vec::new();
     for kind in ["rules", "cards", "styles", "terms", "findings"] {
-        if let Some(listed) = all[kind].as_array_mut() {
+        if let Some(listed) = all.get_mut(kind).and_then(Value::as_array_mut) {
             items.extend(listed.drain(..).map(|item| (kind, item)));
         }
     }
@@ -249,7 +249,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
                 .collect();
             out["findings"] = Value::Array(active_findings);
         }
-        return list_page(out, args.next.as_deref());
+        return list_page(out, args.next.as_deref().filter(|next| !next.is_empty()));
     }
     if matches!(args.action, Action::Correct) {
         if args.about.as_deref() == Some("style") {
