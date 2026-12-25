@@ -297,6 +297,23 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     const top = topMessage.current, key = top?.element.getAttribute("data-thread-key");
     return top && key ? { key, gap: top.gap } : undefined;
   };
+  // Brings the message being read back to its place. Where the page is too short for it the window stands at its end, and
+  // the thread follows again. Only a place just restored waits, until the controls under the thread have their full size.
+  // A kept copy has no composer yet, which can leave the page too short, so there the place waits for the full history.
+  const restoring = useRef(false), settling = useRef(false);
+  const settlePlace = (scroller: HTMLElement) => {
+    settling.current = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => { settling.current = restoring.current = false; if (list.current && !atEnd.current) keepPlace(scroller); }));
+  };
+  const keepPlace = (scroller: HTMLElement) => {
+    const top = topMessage.current;
+    if (!top?.element.isConnected) return;
+    const off = () => top.element.getBoundingClientRect().top - scrollerEdge(scroller) - top.gap;
+    scroller.scrollTop += off();
+    // The scroll event can arrive after the panel changes width again. Keep the same message through both reflows.
+    lastTop.current = scroller.scrollTop; noteSize(scroller);
+    if (off() > 1 && !restoring.current) { atEnd.current = true; lastPad.current = padOf(); setAway(false); setUnseen(0); }
+  };
   // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
   // that moved it, and must not take the old place for the owner's (lina#745).
   const moved = (scroller: HTMLElement) => {
@@ -304,6 +321,9 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     const changed = scroller.scrollTop !== lastTop.current;
     const pending = box?.reading && !seen.current.lines.length;
     if (pending && !changed) return;
+    // A page grown too short for the place read moves the window up to its end by itself, which is not the owner reading up.
+    const furthest = scroller.scrollHeight - scroller.clientHeight;
+    if (!atEnd.current && furthest < lastTop.current && scroller.scrollTop + 1 >= furthest) { keepPlace(scroller); return; }
     if (!topMessage.current || changed) noteTop();
     // The offer of a new build makes room below the chat, which is no distance the owner scrolled from its end.
     const pad = padOf(), end = atBottom(scroller, atEnd.current && lastPad.current !== null ? Math.max(0, pad - lastPad.current) : 0);
@@ -312,7 +332,8 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     const up = !loweredByLayout(scroller) && (scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0));
     lastTop.current = scroller.scrollTop; noteSize(scroller);
     if (up) { follow.stopScroll(); springing.current = false; }
-    if (!end && !up && !pending) return;
+    // Only a move reaches the end: an event for a place already set can find the end nearer in the middle of a reflow.
+    if (end ? !changed : !up && !pending) return;
     atEnd.current = end; setAway(!end); if (end) setUnseen(0);
   };
   useLayoutEffect(() => {
@@ -340,13 +361,8 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     if (!scroller || !(seen.current.lines.length || waiting.current)) return;
     // Only a move up counts as the owner reading up: a move down is the layout's, and the anchor below brings it back.
     if (scroller.scrollTop < lastTop.current) moved(scroller);
-    if (atEnd.current) {
-      if (!springing.current) pin(scroller);
-    } else if (topMessage.current?.element.isConnected) {
-      scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
-      // The scroll event can arrive after the panel changes width again. Keep the same message through both reflows.
-      lastTop.current = scroller.scrollTop;
-    }
+    if (!atEnd.current) keepPlace(scroller);
+    else if (!springing.current) pin(scroller);
   });
   // A thread that shrinks lowers scrollTop by itself. If it grows again before the scroll event, that reads as the owner
   // scrolling up. When a DOM change in the chat shrinks it and a separate, later one grows it, the lowered place is noted
@@ -382,8 +398,14 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
       const scroller = scrollerOf(row);
       scroller.scrollTop += row.getBoundingClientRect().top - scrollerEdge(scroller) - reading.gap;
       lastTop.current = scroller.scrollTop; noteSize(scroller);
-      atEnd.current = atBottom(scroller);
-      setAway(!atEnd.current);
+      // A place is kept only while reading up. The page can still grow after this pass, so measuring the end here can
+      // find it too near and send the window there.
+      atEnd.current = false;
+      setAway(true);
+      // The page may be too short to reach the place yet: keep the place itself, and the next resize goes on to it. The
+      // controls have their size once the next frame is drawn.
+      topMessage.current = { element: row, gap: reading.gap };
+      restoring.current = true;
     }
     else if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
     else if (atEnd.current && smoothly() && last && fresh(last) && wordsCame(before.lines, lines)) {
@@ -391,7 +413,16 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
       void Promise.resolve(follow.scrollToBottom("smooth")).finally(() => { springing.current = false; });
     }
     else if (before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine) || atEnd.current) toEnd();
-    else { const arrived = arrivedAfter(before.lines, lines); if (arrived) setUnseen((c) => c + arrived); }
+    else {
+      const arrived = arrivedAfter(before.lines, lines), scroller = scrollerOf(list.current!);
+      if (arrived) setUnseen((c) => c + arrived);
+      // The full history can put older lines above the copy's, which must not become the place read.
+      // A move of the owner's that no scroll event has told yet is taken first, up or down.
+      if (scroller.scrollTop !== lastTop.current) moved(scroller);
+      if (!atEnd.current) keepPlace(scroller);
+    }
+    if (restoring.current && !partial && !settling.current) settlePlace(scrollerOf(list.current!));
+    if (!atEnd.current && !restoring.current) noteTop();
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [historyPending, partial, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
   // A redraw can change the sizes around the thread. The word of that comes with a later frame, on a busy machine seconds
@@ -405,7 +436,6 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     if (scroller.scrollTop < lastTop.current) moved(scroller);
     if (atEnd.current && !springing.current) pin(scroller);
   });
-  useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id]);
   const marked = useRef<string | MessageTarget | undefined>(undefined), again = openedAgain(), lastAgain = useRef(again);
   // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.
   const markDrawn = mark !== undefined && itemOf(mark) !== undefined;

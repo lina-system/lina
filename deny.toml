@@ -13,6 +13,9 @@ wildcards = "deny"
 # Every workspace crate is `publish = false`, so a path dependency without a version is fine.
 allow-wildcard-paths = true
 multiple-versions = "deny"
+deny = [
+    { crate = "ring", reason = "no post-quantum key exchange; TLS uses aws-lc-rs (#1224)" },
+]
 # 2026-12-03: crates already in Cargo.lock in more than one version (#1553 checks, it does not
 # clean up). A crate that gains a second version later fails. Remove a line once its crate is
 # down to one version (cargo-deny warns about a skip that matches nothing).

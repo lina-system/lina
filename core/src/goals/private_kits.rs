@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::crypto::domain::Domain;
 use crate::goals::kit::{self, Kit, Verdict};
 use crate::goals::run_skills::{Folder, GatherError, Skill, SkillFile, Skills, join as join_needs};
 use crate::goals::{self, RunId, TaskId, TaskNeeds};
@@ -546,7 +547,8 @@ pub fn assemble_worker(
 /// Canonical SHA-256 content hash over the manifest YAML and sorted skill files (including executable bits).
 pub fn content_hash(manifest_yaml: &str, skills: &[Skill]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"lina-private-kit-v1\0");
+    hasher.update(Domain::PrivateKit.as_bytes());
+    hasher.update(b"\0");
     hasher.update((manifest_yaml.len() as u64).to_le_bytes());
     hasher.update(manifest_yaml.as_bytes());
 
@@ -1137,6 +1139,14 @@ mod tests {
          checks: {proof: [artifacts], judged: []}\n\
          result: {artifacts: [summary.md]}\n\
          origin: {source: private, commit: private, approval: owner, sandbox: true}\n"
+    }
+
+    #[test]
+    fn the_stored_content_hash_of_a_private_kit_does_not_change() {
+        assert_eq!(
+            content_hash("kind: notes\n", &[skill("notes", "# Notes\n")]),
+            "6df737ca9e006420578cb3161bc98a9cef64ce31f02f2810d4046512ecdf051b"
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::goals::{self, RunId};
 use crate::memory::expand;
 use crate::memory::learn::findings;
 use crate::memory::reads;
+use crate::memory::refine::consolidate;
 use crate::memory::trust;
 use crate::permissions::redact::{stored, stored_json};
 use crate::quoted::{self, Quoted};
@@ -55,14 +56,15 @@ const PAGE: &str = "WITH entries AS (
                        ELSE CASE WHEN rival.line_id IS NOT NULL THEN ' contested with line:' || rival.line_id
                                  ELSE '' END
                             || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
-                   END AS entry
+                   END AS entry,
+            l.state NOT IN ('replaced', 'ended') AND l.grade <> 'external' AS says_text
         FROM memory.pages AS p
         JOIN memory.lines AS l ON l.page_slug = p.slug
         LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
         {rival}
         WHERE p.slug = $1
     ), spanned AS (
-        SELECT e.line_id,
+        SELECT e.line_id, e.says_text,
             coalesce(sum(length(e.entry) + 1) OVER (ORDER BY e.at, e.line_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS rel_start,
             length(e.entry) AS len
         FROM entries AS e
@@ -101,7 +103,15 @@ const PAGE: &str = "WITH entries AS (
          ) AS off
          WHERE off.base_off + s.rel_start + s.len > $2
            AND off.base_off + s.rel_start < $2 + $3
-        ) AS entry_starts
+        ) AS entry_starts,
+        (SELECT coalesce(array_agg(CASE WHEN s.says_text THEN s.line_id END ORDER BY s.rel_start), '{}'::bigint[])
+         FROM spanned AS s
+         CROSS JOIN LATERAL (
+             SELECT CASE WHEN pb.compiled IS NULL THEN 0 ELSE length(pb.compiled) + 2 END AS base_off
+         ) AS off
+         WHERE off.base_off + s.rel_start + s.len > $2
+           AND off.base_off + s.rel_start < $2 + $3
+        ) AS entry_lines
     FROM page_body AS pb";
 
 const GOAL: &str = "SELECT to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -347,7 +357,9 @@ pub(super) async fn open(
         }
         let full_text: String = row.get("text");
         let total_len: i32 = row.get("length");
-        type PageBound<'a> = (&'a str, &'a str, String, i32, Vec<i32>);
+        /// The slug, the header repeated in front, the text shown, how much of it is compiled, where its entries start, and
+        /// the lines whose text it says.
+        type PageBound<'a> = (&'a str, &'a str, String, i32, Vec<i32>, Vec<i64>);
         let line_meta = match target {
             Target::Line(id) => {
                 let verdict = if row.get::<_, &str>("state") == "contested"
@@ -371,7 +383,9 @@ pub(super) async fn open(
                 let leading_line: Option<String> = row.get("leading_line");
                 let compiled_len: i32 = row.get("compiled_len");
                 let entry_starts: Vec<i32> = row.get("entry_starts");
-                Some((slug, leading_line, compiled_len, entry_starts))
+                let entry_lines: Vec<Option<i64>> = row.get("entry_lines");
+                let entries: Vec<_> = entry_starts.into_iter().zip(entry_lines).collect();
+                Some((slug, leading_line, compiled_len, entries))
             }
             _ => None,
         };
@@ -390,7 +404,7 @@ pub(super) async fn open(
                 Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": slice, "next": next}),
                 Target::Page(_) => {
                     // Repeat the originating [line:<id>] header on mid-line continuation slices so forget can identify it without touching kept lines.
-                    let (slug, leading_line, compiled_len, entry_starts) =
+                    let (slug, leading_line, compiled_len, entries) =
                         page_meta.as_ref().expect("page meta loaded");
                     let header = leading_line.as_deref().unwrap_or_default();
                     let slice_len = slice.chars().count() as i32;
@@ -399,12 +413,13 @@ pub(super) async fn open(
                     } else {
                         (*compiled_len - at).clamp(0, slice_len)
                     };
-                    let raw_entry_starts: Vec<i32> = entry_starts
+                    let (raw_entry_starts, lines): (Vec<i32>, Vec<Option<i64>>) = entries
                         .iter()
                         .copied()
-                        .filter(|&off| off < slice_len)
-                        .collect();
-                    page_bound = Some((*slug, header, slice.to_owned(), raw_compiled, raw_entry_starts));
+                        .filter(|&(off, _)| off < slice_len)
+                        .unzip();
+                    let lines = lines.into_iter().flatten().collect();
+                    page_bound = Some((*slug, header, slice.to_owned(), raw_compiled, raw_entry_starts, lines));
                     // Masked before the header goes in front of it: a `NAME=value` is known only at the start of its line.
                     let text = format!("{header}{}", stored(slice));
                     let mut p = json!({"ref": reference, "kind": "page", "title": label(row.get(0)), "text": text, "next": next});
@@ -433,32 +448,37 @@ pub(super) async fn open(
             (stored_json(&answer), page_bound)
         };
         let (masked, page_bound) = paged(&full_text, build)?;
-        if let (
-            Some((conv, call_id)),
-            reads::Target::Turn(turn_id),
-            Some((slug, header, raw_text, raw_compiled, raw_entry_starts)),
-        ) = (call, receipt, page_bound)
+        if let Some((slug, header, raw_text, raw_compiled, raw_entry_starts, mut lines)) =
+            page_bound
         {
-            // Mapped without the header, as the text was masked, then moved behind it.
-            let delivered = masked["text"].as_str().unwrap_or_default();
-            let delivered = delivered.strip_prefix(header).unwrap_or(delivered);
-            let (compiled_chars, mut entry_starts) =
-                masked_page_bounds(&raw_text, raw_compiled, &raw_entry_starts, delivered);
-            let header_len = header.chars().count() as i32;
-            for start in entry_starts.iter_mut().filter(|start| **start > 0) {
-                *start += header_len;
+            if raw_compiled > 0 {
+                lines.extend(consolidate::compiled_from(tx, slug).await?);
             }
-            crate::talk::record_page_open_bound(
-                tx,
-                conv,
-                turn_id,
-                call_id,
-                agent,
-                slug,
-                compiled_chars,
-                &entry_starts,
-            )
-            .await?;
+            // Ascending, as a request to forget locks them.
+            lines.sort_unstable();
+            reads::record_lines(tx, receipt, "open", &lines).await?;
+            if let (Some((conv, call_id)), reads::Target::Turn(turn_id)) = (call, receipt) {
+                // Mapped without the header, as the text was masked, then moved behind it.
+                let delivered = masked["text"].as_str().unwrap_or_default();
+                let delivered = delivered.strip_prefix(header).unwrap_or(delivered);
+                let (compiled_chars, mut entry_starts) =
+                    masked_page_bounds(&raw_text, raw_compiled, &raw_entry_starts, delivered);
+                let header_len = header.chars().count() as i32;
+                for start in entry_starts.iter_mut().filter(|start| **start > 0) {
+                    *start += header_len;
+                }
+                crate::talk::record_page_open_bound(
+                    tx,
+                    conv,
+                    turn_id,
+                    call_id,
+                    agent,
+                    slug,
+                    compiled_chars,
+                    &entry_starts,
+                )
+                .await?;
+            }
         }
         Ok(masked)
     }).await)

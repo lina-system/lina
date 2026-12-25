@@ -103,9 +103,9 @@ const START: &str = "INSERT INTO goals.acts (
     RETURNING act_id, attempt";
 const APPEND_ATTEMPT: &str = "INSERT INTO goals.act_attempts (
         act_id, attempt, predecessor_attempt, run_id, claim_generation, state, decision,
-        account_ref, destination_ref, request_ref, read_count, read_limit
+        account_ref, destination_ref, request_ref, read_count, read_limit, withdrawn_before
     )
-    VALUES ($1, $2, $3, $4, $5, 'started', $6, $7, $8, $9, 0, $10)";
+    VALUES ($1, $2, $3, $4, $5, 'started', $6, $7, $8, $9, 0, $10, $11)";
 const END: &str = "WITH cur AS (
         SELECT a.act_id, a.attempt
         FROM goals.acts a
@@ -656,6 +656,7 @@ pub async fn act_begin(
                     }
                     None => (None, DECISION_INITIAL),
                 };
+                let withdrawn = super::outward::withdrawn_before(tx, run, claim, &key).await?;
                 tx.execute(
                     APPEND_ATTEMPT,
                     &[
@@ -669,6 +670,7 @@ pub async fn act_begin(
                         &destination,
                         &request,
                         &DEFAULT_READ_LIMIT,
+                        &withdrawn,
                     ],
                 )
                 .await?;

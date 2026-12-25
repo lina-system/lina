@@ -95,7 +95,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     ctx.conv,
                     &NewReport { title: &title, summary: &summary, body: &body, images: &report_images, item },
                 ).await?;
-                let message = point::report_message(tx, ctx.conv, &report_id, line).await?;
+                let message = point::report_message(tx, ctx.conv, ctx.turn, &report_id, line).await?;
                 Ok((report_id, message))
             }).await.map_err(store_err)?;
             talk::pointed(&ctx.frames, message, Pointer::to(PointerKind::Report, report_id.clone()), line, Some(call), None);

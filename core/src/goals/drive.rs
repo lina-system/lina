@@ -907,6 +907,7 @@ pub(crate) async fn pass(
     verify::drive(store, &services.home, services.forge.as_deref()).await;
     // The core reads no pull request or comment yet: its forge client speaks git alone (lina#165).
     acts_settle(store, async |_| Seen::Unavailable).await;
+    goals::outward_withdrawn(store).await;
     let now = SystemTime::now().into();
     let mut went = go_ahead(store, now).await;
     show_held(store, now).await;

@@ -67,6 +67,8 @@ mod data_report;
 mod expand;
 #[path = "memory_suite/forget.rs"]
 mod forget;
+#[path = "support/git_host.rs"]
+mod git_host;
 #[path = "memory_suite/history.rs"]
 mod history;
 #[path = "memory_suite/impact.rs"]
@@ -89,6 +91,8 @@ mod peer_learn;
 mod person_grounding;
 #[path = "memory_suite/relationship_line.rs"]
 mod relationship_line;
+#[path = "memory_suite/rhythm.rs"]
+mod rhythm;
 #[path = "memory_suite/routine_outputs.rs"]
 mod routine_outputs;
 #[path = "memory_suite/search.rs"]

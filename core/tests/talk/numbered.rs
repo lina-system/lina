@@ -32,10 +32,11 @@ async fn from(core: &Core, address: &str, body: Value) {
     done(&frames(&whole(r).await));
 }
 
-async fn own(db: &Database, what: &str) {
+async fn own(db: &Database, what: &str) -> uuid::Uuid {
     let id = open_todo(db, "alpha", what, None, &[]).await;
     let sql = "UPDATE goals.todos SET opened_by = 'person' WHERE todo_id = $1";
     assert_eq!(db_exec(db, sql, &[&id]).await, 1);
+    id
 }
 
 /// Every to-do as `what: state, answer, due in days`, in the order of its text.
@@ -170,4 +171,67 @@ async fn a_numbered_reply_leaves_a_question_that_went_ahead_as_it_is() {
     from(&core, OWNER_ADDRESS, typed("1 drop")).await;
     assert_eq!(todos(&db).await, ["Which day?: done, Monday"]);
     has!(&last_words(&m); "already ended, so nothing was changed");
+}
+
+/// Makes `todo` the one filed from a stored mail that the vendor asked in and then answered in.
+async fn answered_by_mail(db: &Database, todo: uuid::Uuid) {
+    db_batch(
+        db,
+        "WITH people AS (
+            INSERT INTO channels.accounts (channel, key, read_since)
+            VALUES ('mail', 'rin@example.test', '2026-12-01Z'), ('mail', 'vendor@example.test', NULL)
+            RETURNING account_id, read_since),
+        room AS (
+            INSERT INTO channels.rooms (account_id, key)
+            SELECT account_id, 'thread-a' FROM people WHERE read_since IS NOT NULL RETURNING room_id)
+        INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
+        SELECT room_id, m.key, account_id, m.ts::timestamptz, m.text, true
+        FROM room, people, (VALUES ('ask', '2026-12-02Z', 'Please send the checklist.'),
+            ('reply', '2026-12-03Z', '1 done, thank you.')) AS m(key, ts, text)
+        WHERE read_since IS NULL",
+    )
+    .await;
+    let filed = "INSERT INTO public.intake_decisions (request_key, agent, source, speaker_kind, sender, source_id,
+            thread_key, route, decided_by, target_kind, target_id, timeline_line)
+        VALUES ('thread-a:ask', 'alpha', 'outside', 'outside', 'vendor@example.test', 'ask', 'thread-a',
+            'owner_todo', 'rule:outside:vendor-asks', 'todo', $1, 'filed')";
+    assert_eq!(db_exec(db, filed, &[&todo]).await, 1);
+}
+
+#[tokio::test]
+async fn a_mail_that_answers_a_to_do_leaves_it_to_the_owner_s_numbered_reply() {
+    let db = alpha_db("numbered_mail_reply");
+    let checklist = own(&db, "Send the checklist").await;
+    own(&db, "Pay the invoice").await;
+    answered_by_mail(&db, checklist).await;
+    let (m, core) = gated(
+        "numbered_mail_reply",
+        &db,
+        rs! {
+            says("Today:\n1. Send the checklist\n2. Pay the invoice"),
+            rcall!("call_close", todo_close {"todo": checklist, "answer": "The vendor has it.", "source": "evidence"}),
+            says("Left open."), says("Noted."), says("list Today: done.")
+        },
+    );
+    let replies = item_json(&core, &checklist.to_string()).await["todo"]["replies"].clone();
+    assert_eq!(replies[0]["excerpt"], "1 done, thank you.", "{replies}");
+    from(&core, OWNER_ADDRESS, typed("What is open?")).await;
+    let open = todos(&db).await;
+
+    from(&core, OWNER_ADDRESS, typed("Did the vendor write back?")).await;
+    let refused = parsed(&m, "call_close");
+    assert!(
+        vs(&refused, "error").contains("their own check"),
+        "{refused}"
+    );
+    let quoted =
+        json!({"type": "forwarded", "text": "1 done, thank you.", "from": "vendor@example.test"});
+    from(&core, OWNER_ADDRESS, json!({"parts": [quoted]})).await;
+    assert_eq!(todos(&db).await, open);
+
+    from(&core, OWNER_ADDRESS, typed("1 done")).await;
+    assert_eq!(
+        todos(&db).await,
+        ["Pay the invoice: open", "Send the checklist: done"]
+    );
 }
