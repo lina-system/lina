@@ -58,7 +58,7 @@ export interface KernelHost {
 	limits: KernelLimits;
 	/** Working directory and environment of a kernel that starts now. */
 	place(): { cwd: string; env: Record<string, string>; sessionId: string };
-	/** Masks the run's secrets in the output of one kernel process, before its end is kept to quote; undefined without any. */
+	/** Masks the run's secrets in one stream: a kernel process's output, or a cell's own; undefined without any. */
 	mask(): StreamMask | undefined;
 	/** Where an earlier process of the session left off. */
 	resumed: KernelState | undefined;
@@ -74,6 +74,8 @@ export interface KernelCell {
 	readonly code: string;
 	readonly timeoutMs: number;
 	readonly sink: OutputSink;
+	/** Masks what the cell itself prints: what its process prints in between must not part a secret. */
+	readonly mask: StreamMask | undefined;
 	readonly settled: PromiseWithResolvers<void>;
 	/** It waits for earlier work of its message, such as a file it reads. */
 	held: boolean;
@@ -131,6 +133,8 @@ class KernelProcess {
 	readonly #abort = new AbortController();
 	readonly #events: KernelEvents;
 	readonly #token = `lina-kernel-${crypto.randomUUID()}`;
+	/** Ends a cell's part of the process's output. On a line of its own: an unfinished control sequence takes the end of its line. */
+	readonly #mark = `\n${this.#token}:`;
 	/** Cells whose `done` came and whose mark did not, or the other way round. */
 	readonly #half = new Map<string, boolean | undefined>();
 	#held = "";
@@ -255,10 +259,10 @@ class KernelProcess {
 	#processOutput(chunk: string): void {
 		this.#held += chunk;
 		for (;;) {
-			const mark = this.#held.indexOf(this.#token);
-			const end = mark < 0 ? -1 : this.#held.indexOf("\n", mark);
+			const mark = this.#held.indexOf(this.#mark);
+			const end = mark < 0 ? -1 : this.#held.indexOf("\n", mark + 1);
 			// Held back: a mark, or the start of one, whose rest is in a later chunk.
-			const whole = mark < 0 ? this.#held.length - overlap(this.#held, this.#token) : mark;
+			const whole = mark < 0 ? this.#held.length - overlap(this.#held, this.#mark) : mark;
 			const text = this.#held.slice(0, whole);
 			this.#told(this.#mask?.push(text) ?? text);
 			if (end < 0) {
@@ -267,7 +271,7 @@ class KernelProcess {
 			}
 			// The cell's part is complete, so nothing of it may wait for more.
 			this.#told(this.#mask?.pause() ?? "");
-			this.#part(this.#held.slice(mark + this.#token.length + 1, end), undefined);
+			this.#part(this.#held.slice(mark + this.#mark.length, end), undefined);
 			this.#held = this.#held.slice(end + 1);
 		}
 	}
@@ -366,6 +370,7 @@ export class CodeKernels {
 			code,
 			timeoutMs,
 			sink,
+			mask: this.#host.mask(),
 			settled: Promise.withResolvers<void>(),
 			held: after !== undefined,
 			execution: "queued",
@@ -467,7 +472,10 @@ export class CodeKernels {
 
 	#open(language: KernelLanguage): { process: KernelProcess; gone: Promise<void> } {
 		const process = new KernelProcess(language, this.#generations[language], this.#host, {
-			output: (id, text) => this.#cells.find(cell => cell.id === id)?.sink.push(text),
+			output: (id, text) => {
+				const cell = this.#cells.find(printing => printing.id === id);
+				cell?.sink.push(cell.mask?.push(text) ?? text);
+			},
 			done: (id, ok) => {
 				const cell = this.#on(language).find(running => running.id === id);
 				if (cell) void this.#settle(cell, cell.ending ?? (ok ? "completed" : "failed"));
@@ -509,6 +517,7 @@ export class CodeKernels {
 		cell.execution = execution;
 		cell.endedAt = Date.now();
 		this.#startNext();
+		cell.sink.push(cell.mask?.pause() ?? "");
 		cell.output = await cell.sink.dump();
 		await cell.sink.dispose();
 		cell.settled.resolve();

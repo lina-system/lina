@@ -251,7 +251,8 @@ test("cancel interrupts a Python cell and keeps the kernel; a JavaScript cell ta
 test.each(["cancel", "stop"] as const)("%s ends the programs of a Python cell and leaves an earlier cell's", async how => {
 	const layout = await makeLayout();
 	const engine = await h.open(layout, DETACH_SOON);
-	const earlier = cell("python", `${PROGRAM}\nearlier = subprocess.Popen([program])`);
+	const earlier = cell("python", `${PROGRAM}\nearlier = subprocess.Popen([program])\nopen('earlier', 'w').close()`);
+	const STARTED = call("bash", { command: "until [ -e earlier ]; do sleep 0.02; done" });
 	const leaving = cell(
 		"python",
 		[
@@ -265,9 +266,9 @@ test.each(["cancel", "stop"] as const)("%s ends the programs of a Python cell an
 			"while True: time.sleep(0.01)",
 		].join("\n"),
 	);
-	if (how === "cancel") await turn(engine, earlier, act("wait"), leaving, PIDS, act("cancel", { cell: "py-2" }));
+	if (how === "cancel") await turn(engine, earlier, STARTED, leaving, PIDS, act("cancel", { cell: "py-2" }));
 	else {
-		h.recorder.script(earlier, act("wait"), leaving, PIDS, { neverEnds: "Thinking" });
+		h.recorder.script(earlier, STARTED, leaving, PIDS, { neverEnds: "Thinking" });
 		engine.send(say("Work."));
 		const settled = engine.driveTurn();
 		while (h.recorder.chatBodies.length < 5) await Bun.sleep(20);
@@ -462,12 +463,13 @@ test("a cell that breaks the kernel's connection loses the kernel, not the engin
 		// Python opens its own sockets as not inheritable, which tells the connection apart.
 		cell(
 			"python",
-			"import os, stat, time\nfor fd in range(3, 64):\n    try:\n        if stat.S_ISSOCK(os.fstat(fd).st_mode) and not os.get_inheritable(fd): os.write(fd, b'{\\n')\n    except OSError: pass\nwhile True: time.sleep(0.01)",
+			"import os, stat, time\nfor fd in range(3, 64):\n    try:\n        if stat.S_ISSOCK(os.fstat(fd).st_mode) and not os.get_inheritable(fd): os.write(fd, b'invented-words\\n')\n    except OSError: pass\nwhile True: time.sleep(0.01)",
 		),
 		cell("python", "1"),
 	);
 	expect(broken).toMatchObject({ isError: true, details: { cells: [{ execution: "lost", generation: 1 }] } });
 	expect(broken!.text).toContain("connection to the engine was corrupted");
+	expect(broken!.text.split("corrupted")[1]).not.toContain("invented");
 	expect(next!.details.cells).toMatchObject([{ execution: "completed", generation: 2 }]);
 }, 90_000);
 
@@ -499,6 +501,7 @@ test("cell output is masked and bounded as command output is", async () => {
 }, 90_000);
 
 const SECRET = "Qz7vKx2WmR9tLp4Yc8Hd";
+const MASK = "«redacted-secret»";
 /** Whether any five characters of the secret are there. */
 const leaks = (text: string): boolean =>
 	Array.from({ length: SECRET.length - 4 }, (_, at) => SECRET.slice(at, at + 5)).some(piece => text.includes(piece));
@@ -522,17 +525,45 @@ test("a secret that a cut of the output falls into leaves no piece behind", asyn
 
 test("a secret over the edge of two pieces of output leaves no piece behind", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel, env: { DEPLOY_TOKEN: SECRET } });
-	const [own, raw, crashed] = await turn(
+	const [own, raw, half, crashed] = await turn(
 		engine,
 		// A frame of the kernel holds 32,768 characters. Short lines, so only the edge can cut the secret.
 		cell("python", "import os, time\nsecret = os.environ['DEPLOY_TOKEN']\nprint(('x' * 99 + '\\n') * 327 + 'x' * 58 + secret)"),
 		cell("python", "for part in (secret[:9], secret[9:] + '\\n'):\n    os.write(1, part.encode())\n    time.sleep(0.5)"),
+		// What a cell left half written is given out with it, masked, not with the next one.
+		cell("python", "os.write(1, ('half ' + secret[:9]).encode())\nNone"),
 		// It crashes with the secret half written.
 		cell("python", "os.write(1, secret[:12].encode())\ntime.sleep(0.5)\nos._exit(3)"),
 	);
-	expect(crashed!.text).toContain("exited with status 3");
-	for (const answer of [own!, raw!, crashed!]) expect(leaks(answer.text)).toBe(false);
+	expect(half!.text).toContain(`half ${MASK}`);
+	expect(crashed!.text).toContain(`exited with status 3:\n${MASK}`);
+	for (const answer of [own!, raw!, half!, crashed!]) expect(leaks(answer.text)).toBe(false);
 	expect(leaks(JSON.stringify(h.recorder.chatBodies))).toBe(false);
+}, 90_000);
+
+test.each([
+	["python", "import os, sys, time\nsecret = os.environ['DEPLOY_TOKEN']\nfor part in (secret[:9], secret[9:]):\n    print(part, end='', flush=True)\n    time.sleep(0.5)\n    os.write(1, b'working\\n')\n    time.sleep(0.5)"],
+	["javascript", "const secret = process.env.DEPLOY_TOKEN;\nfor (const part of [secret.slice(0, 9), secret.slice(9)]) {\n  process.stdout.write(part);\n  await Bun.sleep(500);\n  Bun.spawnSync(['echo', 'working'], { stdout: 'inherit' });\n  await Bun.sleep(500);\n}"],
+] as const)("a secret that %s prints in two pieces is masked when a program prints in between", async (language, code) => {
+	const engine = await h.open(await makeLayout(), { code_kernel, env: { DEPLOY_TOKEN: SECRET } });
+	const [printed] = await turn(engine, cell(language, code));
+	expect(printed).toMatchObject({ isError: false });
+	expect(printed!.text).toContain("working");
+	expect(printed!.text).toContain(MASK);
+	expect(leaks(printed!.text)).toBe(false);
+}, 90_000);
+
+test("a cell that leaves a control sequence unfinished ends, and keeps its kernel", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [unfinished, kept] = await turn(
+		engine,
+		cell("python", "import os\nkept = 5\n_ = os.write(1, b'abc\\x1b[31')", { timeout: 20 }),
+		cell("python", "kept"),
+	);
+	expect(unfinished).toMatchObject({ isError: false, details: { cells: [{ execution: "completed" }] } });
+	expect(unfinished!.text).toContain("abc");
+	expect(unfinished!.text).not.toContain("kernel-");
+	expect(kept).toMatchObject({ first: "5", details: { cells: [{ generation: 1 }] } });
 }, 90_000);
 
 test("a subagent is sent to bash instead of a kernel of its own", async () => {

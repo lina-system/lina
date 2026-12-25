@@ -112,7 +112,7 @@ async function run(cell, code) {
 	}
 	cell.running = false;
 	send({ type: "done", id: cell.id, ok });
-	writeAll(`${token}:${cell.id}\n`);
+	writeAll(`\n${token}:${cell.id}\n`);
 }
 
 connection.onmessage = event => {
