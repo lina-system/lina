@@ -585,9 +585,22 @@ test.describe("conversation surfaces", () => {
         await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
         const reference = await page.locator(".talk-card .item-card.is-todo.is-row:has(.prepared)").first().evaluate(surface);
         await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo&todos=prepared");
-        const rows = page.locator(".thread-context > ul:first-child > li");
+        const card = page.locator(".thread-context > ul:first-child"), rows = card.locator(":scope > li");
+        await expect(rows).toHaveCount(2);
         await expect(rows.nth(1)).toContainText("할 일");
-        for (const row of await rows.all()) expect.soft(await row.evaluate(surface), `${width} ${colorScheme}`).toEqual(reference);
+        // One card holds every row: the same surface and column as the agent conversation's card, its rows ruled apart.
+        const { ground, background, radius, shadow, left } = await card.evaluate(surface);
+        expect.soft({ ground, background, radius, shadow, left }, `${width} ${colorScheme}`).toEqual({ ground: reference.ground, background: reference.background, radius: reference.radius, shadow: reference.shadow, left: reference.left });
+        const lines = await rows.evaluateAll((all) => all.map((row) => {
+          const link = row.querySelector("a")!, box = row.getBoundingClientRect(), style = getComputedStyle(row);
+          return { background: style.backgroundColor, rule: style.borderTopWidth, left: box.left, inset: getComputedStyle(link).paddingLeft,
+            text: row.querySelector("strong")!.getBoundingClientRect().left, whole: link.getBoundingClientRect().width === box.width };
+        }));
+        expect.soft(lines.map(({ rule }) => rule), `${width} ${colorScheme}`).toEqual(["0px", "1px"]);
+        const [{ rule: _rule, ...first }] = lines;
+        expect.soft(first).toMatchObject({ background: "rgba(0, 0, 0, 0)", whole: true });
+        for (const { rule: _each, ...line } of lines) expect.soft(line, `${width} ${colorScheme}`).toEqual(first);
+        expect.soft(await rows.locator(":scope > a").evaluateAll((all) => all.map((a) => a.getAttribute("href")))).toEqual(["#/goals/G1", "#/items/T2"]);
       }
     }
   });

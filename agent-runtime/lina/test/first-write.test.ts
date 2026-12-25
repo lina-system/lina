@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { encodeArchive, readArchiveEntries } from "@lina-agent-runtime/utils/ar";
+import { keepMasked } from "../host-tools";
 import { call, coreLines, type EngineProcess, type Layout, makeLayout, modelSpec, say, textOf, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 
@@ -71,6 +72,39 @@ describe("a long command output", () => {
 		expect(await holding(folderOf(layout), MASKED)).toEqual(["local/0.log"]);
 	}, 60_000);
 });
+
+test("many texts to mask go in several requests, each answered in its place, and one too large is not kept", async () => {
+	const requests: number[] = [];
+	const masks = { request: async (build: (id: string) => { texts: string[]; files?: string[] }) => {
+		const { texts, files } = build("m1");
+		expect(files).toEqual(["/work/data.sqlite"]);
+		requests.push(texts.reduce((sum, text) => sum + text.length, 0));
+		return { texts: texts.map(text => text.replaceAll(RAW, MASKED)) };
+	} };
+	const keep = keepMasked(masks as never, new Set());
+	const texts = Array.from({ length: 50 }, (_, n) => `${n} ${RAW} ${"x".repeat(1 << 20)}`);
+	expect(await keep(texts, ["/work/data.sqlite"])).toEqual(texts.map(text => text.replaceAll(RAW, MASKED)));
+	expect(requests).toHaveLength(3);
+	expect(Math.max(...requests)).toBeLessThanOrEqual(24 << 20);
+	expect(await keep(["a", "x".repeat((24 << 20) + 1)], ["/work/data.sqlite"])).toBeUndefined();
+	expect(requests).toHaveLength(3);
+	// JSON writes a control character as six bytes.
+	const control = Array.from({ length: 16 }, () => "\u0001".repeat(1 << 20));
+	expect(await keep(control, ["/work/data.sqlite"])).toEqual(control);
+	expect(Math.max(...requests.slice(3))).toBeLessThanOrEqual(4 << 20);
+	expect(await keep(["\u0001".repeat(10 << 20)], ["/work/data.sqlite"])).toBeUndefined();
+});
+
+test("a short result of a background command reaches the model masked", async () => {
+	const engine = await h.open(await makeLayout(), { async_jobs: true });
+	maskRaw(engine);
+	h.recorder.script(call("bash", { command: "printf 'token RAW-%s\\n' VALUE", async: true }), { text: "Done." }, { text: "Done." });
+	engine.send(say("Run it."));
+	await engine.driveTurn();
+	const sent = JSON.stringify(h.recorder.chatBodies);
+	expect(sent).toContain(`token ${MASKED}`);
+	expect(sent).not.toContain(RAW);
+}, 60_000);
 
 describe("a long command output whose mask does not come in time", () => {
 	test.each([

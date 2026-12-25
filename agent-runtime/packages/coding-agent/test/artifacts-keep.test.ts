@@ -1,3 +1,7 @@
+import { each } from "./helpers/keep-text";
+import type { AgentTool, AgentToolContext } from "@lina-agent-runtime/agent-core";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { wrapToolWithMetaNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta";
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -19,10 +23,15 @@ describe("a folder whose host keeps its text", () => {
 	it("writes what the host answers, and nothing before the answer", async () => {
 		using dir = TempDir.createSync("@omp-keep-");
 		const before: Array<Record<string, string>> = [];
-		const manager = new ArtifactManager(dir.path(), null, undefined, async text => {
-			before.push(await filesIn(dir.path()));
-			return text.replaceAll(RAW, MASKED);
-		});
+		const manager = new ArtifactManager(
+			dir.path(),
+			null,
+			undefined,
+			each(async text => {
+				before.push(await filesIn(dir.path()));
+				return text.replaceAll(RAW, MASKED);
+			}),
+		);
 		const id = await manager.save(`token ${RAW}`);
 		expect(before).toEqual([{}]);
 		expect(await filesIn(dir.path())).toEqual({ [`${id}.log`]: `token ${MASKED}` });
@@ -40,9 +49,51 @@ describe("a folder whose host keeps its text", () => {
 		expect(await filesIn(dir.path())).toEqual({});
 	});
 
+	it("masks a large tool result whole before it is cut, and shows none of one it cannot mask", async () => {
+		using dir = TempDir.createSync("@omp-keep-");
+		const secret = "Qz7vKx2WmR9tLp4Yc8Hd";
+		const run = async (text: string, keep: (text: string) => Promise<string | undefined>) => {
+			const manager = new ArtifactManager(dir.path(), null, undefined, each(keep));
+			const tool = {
+				name: "farm",
+				label: "farm",
+				description: "",
+				parameters: { type: "object", properties: {} },
+				execute: async () => ({ content: [{ type: "text", text }] }),
+			} as unknown as AgentTool;
+			const context = {
+				settings: Settings.isolated({}),
+				sessionManager: { getArtifactManager: () => manager, saveArtifact: (full: string) => manager.save(full) },
+			} as unknown as AgentToolContext;
+			const { content } = await wrapToolWithMetaNotice(tool).execute("call", {}, undefined, undefined, context);
+			return content.map(part => (part.type === "text" ? part.text : "")).join("\n");
+		};
+		// One line, with the secret at every place, so both cuts fall into it.
+		for (let shift = 0; shift < 24; shift++) {
+			const shown = await run("y".repeat(shift) + `${secret}yyyy`.repeat(2500), async text =>
+				text.replaceAll(secret, "#"),
+			);
+			expect(shown).toContain("#yyyy#");
+			for (let at = 0; at + 4 <= secret.length; at++) expect(shown).not.toContain(secret.slice(at, at + 4));
+		}
+		const unmasked = await run(`${secret}\n`.repeat(2500), async () => undefined);
+		expect(unmasked).toContain("is not shown");
+		expect(unmasked).not.toContain(secret.slice(0, 4));
+		// Without a secret the cut is the one a folder without a host gives.
+		const plain = "plain line\n".repeat(5000);
+		const kept = await run(plain, async text => text);
+		expect(kept).toContain("elided");
+		expect(kept.startsWith("plain line\nplain line\n")).toBe(true);
+	});
+
 	it("claims no file to stream into", async () => {
 		using dir = TempDir.createSync("@omp-keep-");
-		const manager = new ArtifactManager(dir.path(), null, undefined, async text => text);
+		const manager = new ArtifactManager(
+			dir.path(),
+			null,
+			undefined,
+			each(async text => text),
+		);
 		await expect(manager.allocatePath()).rejects.toThrow();
 		expect(await filesIn(dir.path())).toEqual({});
 	});
