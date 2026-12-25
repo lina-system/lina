@@ -1338,6 +1338,21 @@ describe("service worker & PWA manifest", () => {
     expect(caches.kept.size).toBe(token && !ended ? 1 : 0);
   });
 
+  test("a device saved anew loses what its earlier subscription showed, which no later push names; one the core knows keeps it", async () => {
+    const sw = worker(), closing: Promise<unknown>[] = [];
+    const dev = browser({ permission: "granted" });
+    const push = new Push(new SyntheticSource(), { ...dev.host, close: (match) => void closing.push(sw.message({ type: "lina-close", ...match })) }, () => {});
+    await sw.push(show({ tag: "earlier" }));
+    await push.start();
+    await push.turnOn();
+    await Promise.all(closing);
+    expect([push.state, sw.shown()]).toEqual(["on", []]);
+    await sw.push(show({ tag: "current" }));
+    await push.start();
+    await Promise.all(closing);
+    expect([push.state, sw.shown().map((n) => n.tag)]).toEqual(["on", ["current"]]);
+  });
+
   test("a refusal of the session before the one the app holds now leaves the new session and the subscription", async () => {
     const caches = sessionCaches();
     caches.kept.set("/app/session", "token-a");
@@ -1398,12 +1413,18 @@ describe("service worker & PWA manifest", () => {
     enter("token-a");
     await waitFor(() => expect([copy(), saved]).toEqual(["token-a", ["token-a", "token-a"]]));
 
-    fireEvent.click(await view.findByTestId("forget-device"));
+    // Another token after a refusal: the subscription is still there, and moves to the new sign-in.
+    act(() => store.credentialRefused());
     await waitFor(() => expect(copy()).toBeUndefined());
     enter("token-b");
+    await waitFor(() => expect([copy(), saved]).toEqual(["token-b", ["token-a", "token-a", "token-b"]]));
+
+    fireEvent.click(await view.findByTestId("forget-device"));
+    await waitFor(() => expect(copy()).toBeUndefined());
+    enter("token-d");
     // Forgetting the device ended its subscription (lina#177), so the new sign-in has none to save.
-    await waitFor(() => expect(copy()).toBe("token-b"));
-    expect([saved, await dev.manager!.getSubscription()]).toEqual([["token-a", "token-a"], null]);
+    await waitFor(() => expect(copy()).toBe("token-d"));
+    expect([saved, await dev.manager!.getSubscription()]).toEqual([["token-a", "token-a", "token-b"], null]);
 
     // Another window signed in and shared its session: this one asks for a token and leaves that copy.
     localStorage.setItem(TOKEN_KEY, "token-c");

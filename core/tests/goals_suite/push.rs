@@ -448,7 +448,10 @@ async fn a_push_reserved_before_a_stop_is_sent_once_after_it_and_not_for_an_item
 async fn an_answer_on_one_client_closes_the_notice_on_every_subscribed_device() {
     let (st, ds, core) = Setup::start("push_two_devices", &["phone", "desk"]).await;
     let todo = st.open("Pick the venue").await;
-    st.svc.after(2).await;
+    for p in &st.svc.after(2).await {
+        let device = ds.iter().find(|d| d.name == p.device).unwrap();
+        eq! { device.read_shown(&core, p).await, show(todo, "Pick the venue", 1) };
+    }
     let (status, _) = crate::api_json(
         &core,
         reqwest::Method::POST,
@@ -462,10 +465,14 @@ async fn an_answer_on_one_client_closes_the_notice_on_every_subscribed_device() 
     for device in &ds {
         let to: Vec<_> = taken.iter().filter(|p| p.device == device.name).collect();
         eq! { to.len(), 2 };
-        let shown = device.read(to[0]);
-        eq! { shown["type"], "show" };
-        eq! { device.read(to[1]), close(&shown) };
+        eq! { device.read(to[1]), close(&device.read(to[0])) };
     }
+    let badge: Value = api_get(&core, "/outgoing/badge")
+        .await
+        .json()
+        .await
+        .unwrap();
+    eq! { badge["count"], 0 };
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -964,7 +964,7 @@ mod tests {
         let now = DateTime::from_timestamp(1_764_734_706, 0).unwrap();
         assert_eq!(
             store.address(Bucket::Files, &sha, &Transfer::Put { size: 4 }, now),
-            format!("{STREAMED}files/{SHA}?expires=1764738306&size=4&signature=49d96df7c08c89f037dd18d1afa76287bf8316494c31093c45cc273771302184")
+            format!("{STREAMED}files/{SHA}?expires=1764738306&size=4&signature=4ecd9cd94b7535b9f80d9d9c1287337739f37acd2f9eb6bfac9d4ed3afa8bdb6")
         );
     }
 

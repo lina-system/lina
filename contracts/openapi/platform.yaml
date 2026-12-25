@@ -1144,7 +1144,7 @@ components:
     RemoveRequest: {type: object, additionalProperties: false, required: [endpoint], properties: {endpoint: {type: string}}}
     RemoveResult: {type: object, additionalProperties: false, required: [ok, removed], properties: {ok: {type: boolean, enum: [true]}, removed: {type: boolean}}}
     # All that a push service carries (lina#2146): no title, body, item, agent or address. `tag` is a random id of this push
-    # on this device. `wake` is the version of the wake-up. `v`, `type` and the fixed `kind` never change: a service worker
+    # on this device; one shown before the upgrade to lina#2146 keeps the kind and id of its item until it closes. `wake` is the version of the wake-up. `v`, `type` and the fixed `kind` never change: a service worker
     # installed before lina#2146 drops any other `v` and shows nothing, and shows this one as a line that opens the list.
     PushMessage: {oneOf: [{$ref: '#/components/schemas/WakeMessage'}, {$ref: '#/components/schemas/CloseMessage'}]}
     WakeMessage: {type: object, additionalProperties: false, required: [v, type, kind, tag, wake], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, kind: {type: string, enum: [ask]}, tag: {type: string}, wake: {type: integer, enum: [2]}}}

@@ -5,6 +5,7 @@
 -- Rollback:
 --   DELETE FROM public.pushes WHERE message IS NULL;
 --   ALTER TABLE public.pushes DROP COLUMN wake_id, ALTER COLUMN message SET NOT NULL;
+--   A notification already shown under a random id then stays on its device until the person removes it.
 ALTER TABLE public.pushes ADD COLUMN wake_id text;
 UPDATE public.pushes SET wake_id = tag;
 ALTER TABLE public.pushes
