@@ -277,14 +277,47 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             "${1}${2}{S}",
         ),
         (&hdr_pat, "${1}{S}"),
-        // Keeps Telegram's numeric bot id while masking the secret after the colon.
-        (r"(bot)?(\d{8,}):[-A-Za-z0-9_]{30,}", "${1}${2}:{S}"),
     ];
     specs
         .iter()
         .map(|(p, m)| (Regex::new(p).unwrap(), m.replace("{S}", SECRET)))
         .collect()
 });
+
+static BOT_TOKEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"((?:bot)?\d{8,}):([-A-Za-z0-9_]{30,})").unwrap());
+
+/// Keeps Telegram's numeric bot id while masking the secret after the colon. A key the core joins from its own ids
+/// (`<run>:<claim>:<digest>`) has the same form when a UUID ends in eight digits, and stays.
+fn bot_tokens(text: &str) -> Cow<'_, str> {
+    BOT_TOKEN.replace_all(text, |c: &Captures| {
+        let id_end = c.get(1).unwrap().end();
+        if ends_in_uuid(&text[..id_end]) && (is_uuid(&c[2]) || is_digest(&c[2])) {
+            c[0].to_owned()
+        } else {
+            format!("{}:{SECRET}", &c[1])
+        }
+    })
+}
+
+fn ends_in_uuid(text: &str) -> bool {
+    let Some((before, id)) = text
+        .len()
+        .checked_sub(36)
+        .and_then(|at| text.split_at_checked(at))
+    else {
+        return false;
+    };
+    is_uuid(id) && !before.chars().next_back().is_some_and(token_char)
+}
+
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36 && uuid::Uuid::try_parse(text).is_ok()
+}
+
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^((?:\d+\|)?[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=)([^\n]*)")
@@ -389,6 +422,9 @@ pub fn file_content(text: &str, secret_file: bool) -> String {
         if let Cow::Owned(next) = pattern.replace_all(&text, mask.as_str()) {
             text = Cow::Owned(next);
         }
+    }
+    if let Cow::Owned(next) = bot_tokens(&text) {
+        text = Cow::Owned(next);
     }
     // Before the line-start pass so a form starting with a secret name keeps the later pairs.
     if let Cow::Owned(next) = secret_fields(&text) {
@@ -1007,6 +1043,35 @@ mod tests {
             "git clone https://github.com/lina-system/lina.git && cd lina",
         ] {
             assert_eq!(stored(text), text);
+        }
+    }
+
+    #[test]
+    fn a_key_of_the_cores_own_ids_stays_when_a_uuid_ends_in_digits() {
+        const RUN: &str = "fea0fbb9-db1a-4234-8cba-2b7fb3c3e097";
+        const CLAIM: &str = "87637934-10d1-4d01-8960-d0d881726107";
+        const DIGEST: &str = "3f3d166b3507302c73e73bd519eb98cca0d940306e2f97040b466f2a13bd60af";
+        for text in [
+            format!("outward:{RUN}:{CLAIM}:{DIGEST}"),
+            format!("outward:{CLAIM}:{RUN}:{DIGEST}"),
+            format!("outward:{CLAIM}:{CLAIM}:{DIGEST}"),
+        ] {
+            assert_eq!(stored(&text), text);
+        }
+        // Assembled here so that no line of this file has the form of a token.
+        let secret = ["AAHdqTcvCH1vGWJxfSeof", "SAs0K5PALDsaw"].concat();
+        for (before, after) in [
+            ("110201543", secret.as_str()),
+            ("https://api.telegram.org/bot110201543", &secret),
+            (CLAIM, &secret),
+            ("110201543", DIGEST),
+            ("x87637934-10d1-4d01-8960-d0d881726107", DIGEST),
+            (CLAIM, &format!("{DIGEST}0")),
+        ] {
+            assert_eq!(
+                stored(&format!("{before}:{after}")),
+                format!("{before}:{SECRET}")
+            );
         }
     }
 
