@@ -226,7 +226,16 @@ const HOLD_RESULT: &str = "CREATE FUNCTION talk.hold_result() RETURNS trigger LA
      CREATE TRIGGER hold_result BEFORE INSERT ON talk.messages FOR EACH ROW EXECUTE FUNCTION talk.hold_result();
      SELECT pg_advisory_lock(380);";
 
-const WAITS_ADVISORY: &str = "pg_locks JOIN pg_database AS d ON d.oid = database WHERE d.datname = current_database() AND locktype = 'advisory' AND NOT granted";
+/// The sessions that wait for the lock `key`, which a test holds. The core waits for locks of its own at any time.
+fn waits_for(key: u32) -> String {
+    format!(
+        "pg_locks JOIN pg_database AS d ON d.oid = database WHERE d.datname = current_database() AND locktype = 'advisory' AND classid = 0 AND objid = {key} AND objsubid = 1 AND NOT granted"
+    )
+}
+
+/// The sessions that wait for a lock of the forget which itself waits for the lock 381.
+const WAITS_FOR_FORGET: &str = "pg_locks AS w JOIN pg_database AS d ON d.oid = w.database WHERE d.datname = current_database() AND w.locktype = 'advisory' AND NOT w.granted
+    AND EXISTS (SELECT FROM pg_locks AS f WHERE f.locktype = 'advisory' AND f.classid = 0 AND f.objid = 381 AND f.objsubid = 1 AND NOT f.granted AND f.pid = ANY (pg_blocking_pids(w.pid)))";
 
 #[tokio::test]
 async fn a_forget_before_the_result_is_stored_still_empties_the_call() {
@@ -240,7 +249,7 @@ async fn a_forget_before_the_result_is_stored_still_empties_the_call() {
     own.batch_execute(HOLD_RESULT).await.unwrap();
     let forget = async {
         until("the result to wait", || async {
-            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+            (db_cnt(&db, &waits_for(380)).await > 0).then_some(())
         })
         .await;
         forget_as(&owner(&db).await, "alpha", LINE, GONE).await;
@@ -326,7 +335,7 @@ async fn a_forget_seen_at_the_call_ahead_still_counts_for_a_result_stored_after_
     // The core streams the end of a call after it checked the call's line.
     read(&mut resp, &mut body, Some("event: tool.completed")).await;
     until("the result to wait", || async {
-        (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+        (db_cnt(&db, &waits_for(380)).await > 0).then_some(())
     })
     .await;
     result.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
@@ -366,7 +375,9 @@ async fn a_forget_of_the_same_batch_finishes_while_the_remember_result_waits_for
     .unwrap();
     let release = async {
         until("the forget and the result to wait", || async {
-            (db_cnt(&db, WAITS_ADVISORY).await == 2).then_some(())
+            (db_cnt(&db, &waits_for(381)).await > 0
+                && db_cnt(&db, WAITS_FOR_FORGET).await > 0)
+                .then_some(())
         })
         .await;
         own.batch_execute("SELECT pg_advisory_unlock(381)")
@@ -407,7 +418,7 @@ async fn a_remember_result_after_a_forget_does_not_wait_for_the_conversation() {
     line.batch_execute(&format!("BEGIN; SELECT FROM memory.lines WHERE '{dock}' = 'line:' || line_id FOR UPDATE")).await.unwrap();
     let steps = async {
         until("the result to wait", || async {
-            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+            (db_cnt(&db, &waits_for(380)).await > 0).then_some(())
         })
         .await;
         open_waits(&db).await;
@@ -806,7 +817,7 @@ async fn a_list_stored_after_its_rule_was_forgotten_does_not_reach_the_next_requ
     own.batch_execute(HOLD_RESULT).await.unwrap();
     let forget = async {
         until("the list to wait", || async {
-            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+            (db_cnt(&db, &waits_for(380)).await > 0).then_some(())
         })
         .await;
         forget_as(&owner(&db).await, "alpha", RULE_ITSELF, RULE).await;
@@ -883,7 +894,7 @@ async fn a_list_stored_after_the_message_behind_a_habit_was_forgotten_does_not_r
     own.batch_execute(HOLD_RESULT).await.unwrap();
     let forget = async {
         until("the list to wait", || async {
-            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+            (db_cnt(&db, &waits_for(380)).await > 0).then_some(())
         })
         .await;
         forget_as(&owner(&db).await, "alpha", MESSAGE, TOO_LONG).await;
@@ -1005,7 +1016,7 @@ async fn a_forget_before_a_rule_result_is_stored_still_empties_the_call() {
     own.batch_execute(HOLD_RESULT).await.unwrap();
     let forget = async {
         until("the result to wait", || async {
-            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+            (db_cnt(&db, &waits_for(380)).await > 0).then_some(())
         })
         .await;
         forget_as(&owner(&db).await, "alpha", MESSAGE, RULE).await;
@@ -1299,7 +1310,7 @@ async fn forget_a_line_beside_its_text(name: &str, restart: bool) {
     own.batch_execute(HOLD_RESULT).await.unwrap();
     let forgotten = async {
         until("the result to wait", || async {
-            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+            (db_cnt(&db, &waits_for(380)).await > 0).then_some(())
         })
         .await;
         forget_as(&owner(&db).await, "alpha", LINE, ZITHER).await;
