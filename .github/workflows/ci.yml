@@ -459,7 +459,7 @@ jobs:
   test-image:
     # Saves the core tests' Postgres image into the trunk's Actions cache on a push to it (lina#708), where Rust tests
     # (Linux) and the engine contract jobs of pull requests and queue entries read it.
-    # Rust tests (Linux arm64) saves the arm64 copy nightly.
+    # The parts of Rust tests (Linux arm64) save the arm64 copy nightly.
     name: Test image cache (x64)
     if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
@@ -514,13 +514,17 @@ jobs:
           cargo test --locked --package lina-core --features engine --no-run
           cargo test --locked --workspace --no-run
 
-  rust-arm64:
+  rust_arm64_shard:
     # Clippy and tests on arm64 Linux nightly, manually, for repairs and on risky queue entries.
     # No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
     # core's tests start Postgres in Docker (the pgvector image is multi-arch).
-    name: Rust tests (Linux arm64)
+    name: Linux arm64 workspace (${{ matrix.partition }})
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ["hash:1/4", "hash:2/4", "hash:3/4", "hash:4/4"]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -536,13 +540,31 @@ jobs:
           shared-key: rust-arm64
           save-if: ${{ github.event_name == 'push' }}
       - name: Run Clippy
+        if: strategy.job-index == 2
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Install the test partitioner
+        uses: ./.github/actions/test-partitioner
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run Rust tests
+        env:
+          TEST_PARTITION: ${{ matrix.partition }}
         uses: ./.github/actions/linux-rust-tests
+
+  rust-arm64:
+    name: Rust tests (Linux arm64)
+    needs: [detect, rust_arm64_shard]
+    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all arm64 partitions
+        if: always()
+        env:
+          RESULT: ${{ needs.rust_arm64_shard.result }}
+        run: test "$RESULT" = success
 
   ci-scripts:
     # The tests of CI's own scripts and of the merge gate (tests/ci; scripts/ci is what they test),

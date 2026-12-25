@@ -30,7 +30,8 @@ jobs:
   rust-cache-linux: {stages: [push], minutes: 15}
   rust-cache-contract: {stages: [push], minutes: 15}
   test-image: {stages: [push, schedule], minutes: 1}
-  rust-arm64: {stages: [merge_group, schedule], minutes: 13}
+  rust_arm64_shard: {stages: [merge_group, schedule], minutes: 27}
+  rust-arm64: {stages: [merge_group, schedule], minutes: 1}
   ci-scripts: {stages: [pull_request, merge_group, schedule], minutes: 1}
   library: {stages: [pull_request, merge_group, schedule], minutes: 11}
   browser: {stages: [pull_request, merge_group], minutes: 4}
