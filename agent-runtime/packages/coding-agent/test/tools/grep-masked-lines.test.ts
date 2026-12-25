@@ -214,3 +214,22 @@ it("shows no unmasked text of a long line that it cannot read whole", async () =
 		expect(tornTokens(shown)).toBeNull();
 	}
 });
+
+it("shows no unmasked text behind a cut start that it cannot read whole", async () => {
+	const file = path.join(dir, "large-cut.jsonl");
+	const filler = "filler\n".repeat(700_000);
+	const value = token(5, 900);
+	const rest = "word ".repeat(9000);
+	for (let before = 15_800; before <= 17_000; before += 100) {
+		const words = "word ".repeat(before / 5);
+		// The dots of the line itself look like the mark of a cut start.
+		await Bun.write(file, `... {"text":"${words}","kind":"needle","token":"${value}","rest":"${rest}"}\n${filler}`);
+		expect(tornTokens(await grep(file, "needle", byField))).toBeNull();
+		// What the search returned holds the second alternative only.
+		await Bun.write(
+			file,
+			`{"text":"${"word ".repeat(4000)}function ${words}","kind":"note","token":"${value}","rest":"${rest}return"}\n${filler}`,
+		);
+		expect(tornTokens(await grep(file, "function.*return|note", byField))).toBeNull();
+	}
+});
