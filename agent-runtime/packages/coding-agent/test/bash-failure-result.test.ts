@@ -224,12 +224,12 @@ describe("BashTool execution results", () => {
 		},
 	);
 
-	it.each(["", "\x1b]0;open"])(
+	it.each(["", "\x1b]0;open", "\x1b[31\n"])(
 		"keeps the masked output when a summary holds a secret that the stream did not deliver (%j)",
 		async control => {
 			const secret = "Qz7vKx2WmR9tLp4Yc8Hd";
 			setHostCommandEnv({ DEPLOY_TOKEN: secret }, "#");
-			const originalText = `first\n${control}key ${secret}\n`;
+			const originalText = `first\nkey ${control}${secret}\n`;
 			const text = `key ${secret.slice(0, 9)}…\n`;
 			spyOn(Shell.prototype, "run").mockImplementation(async (_options, onChunk) => {
 				onChunk?.(null, "first\n");
