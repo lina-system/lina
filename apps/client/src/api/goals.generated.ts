@@ -267,6 +267,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/duties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the standing duties, of every agent or of one, with their latest checks, incidents and receipts. */
+        get: operations["listDuties"];
+        put?: never;
+        /** @description Owner device only. Set a standing duty that one agent is responsible for. Its first check runs at the next time its schedule names. */
+        post: operations["addDuty"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/duties/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDuty"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** @description Owner device only. Change the named fields of a standing duty. The change raises its revision, and a check that is running is ignored. */
+        patch: operations["changeDuty"];
+        trace?: never;
+    };
+    "/goals/duties/{id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner device only. End the duty for good. A goal it opened goes on. */
+        post: operations["endDuty"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/duties/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner device only. Run no check until the duty is resumed. A goal it opened goes on. */
+        post: operations["pauseDuty"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/duties/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner device only. Check a paused duty again from the next time its schedule names. */
+        post: operations["resumeDuty"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items": {
         parameters: {
             query?: never;
@@ -1260,6 +1346,91 @@ export interface components {
             record: components["schemas"]["ViewRecord"] | null;
             version: string;
         };
+        Duties: {
+            duties: components["schemas"]["Duty"][];
+        };
+        Duty: {
+            actions: string[];
+            agent: string;
+            check: components["schemas"]["DutyCheckSpec"];
+            checks: components["schemas"]["DutyObservation"][];
+            criteria: string;
+            cron: string;
+            /** @description Unknown checks in a row. */
+            failure_streak: number;
+            /** Format: uuid */
+            id: string;
+            incidents: components["schemas"]["DutyIncident"][];
+            /** @description The last check that could read the state, whatever it found. */
+            last_good: ({
+                at: number;
+                evidence: string;
+            } | null) | null;
+            next_check: number | null;
+            receipt: (components["schemas"]["DutyReceipt"] | null) | null;
+            revision: number;
+            /** @enum {string} */
+            state: "active" | "paused" | "ended";
+            state_why: string;
+            target: string;
+            title: string;
+            until: number | null;
+            zone: string;
+        };
+        DutyChange: {
+            actions?: string[];
+            check?: components["schemas"]["DutyCheckSpec"];
+            criteria?: string;
+            cron?: string;
+            target?: string;
+            title?: string;
+            /** Format: date-time */
+            until?: string | null;
+            zone?: string;
+        };
+        /** @description Either a reviewed pre-check in the core's folder, or a shell script for a node. */
+        DutyCheckSpec: {
+            file: string;
+        } | {
+            needs?: components["schemas"]["ShellRunNeeds"];
+            script: string;
+        };
+        /** @description An incident has one goal over its whole life. It stays open after the goal ends, until a check of its target is ok. */
+        DutyIncident: {
+            /** Format: uuid */
+            goal_id: string;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            opened_at: number;
+            receipts: components["schemas"]["DutyReceipt"][];
+            recovered_at: number | null;
+            sequence: number;
+            target: string;
+            violations: number;
+        };
+        DutyObservation: {
+            at: number;
+            /** @description What the check read, or why its result is unknown. */
+            evidence: string;
+            kind: string | null;
+            /** @enum {string} */
+            result: "ok" | "violation" | "unknown";
+        };
+        /** @description One end of an incident's goal. Without an account of the work, known is false and the line reads result unknown. */
+        DutyReceipt: {
+            at: number;
+            /** @enum {string} */
+            ended: "done" | "stopped" | "person";
+            /** Format: uuid */
+            goal_id: string;
+            known: boolean;
+            line: string;
+            why: string;
+        };
+        DutyWhy: {
+            why: string;
+        };
         Error: {
             error: {
                 code: string;
@@ -1545,6 +1716,18 @@ export interface components {
         };
         NewArea: {
             area: string;
+        };
+        NewDuty: {
+            actions?: string[];
+            agent: string;
+            check: components["schemas"]["DutyCheckSpec"];
+            criteria: string;
+            cron: string;
+            target: string;
+            title: string;
+            /** Format: date-time */
+            until?: string | null;
+            zone: string;
         };
         NewItem: {
             agent?: string;
@@ -2917,6 +3100,200 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    listDuties: {
+        parameters: {
+            query?: {
+                agent?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Duties"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    addDuty: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDuty"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Duty"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getDuty: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Duty"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    changeDuty: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DutyChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Duty"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    endDuty: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DutyWhy"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Duty"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    pauseDuty: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DutyWhy"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Duty"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    resumeDuty: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Duty"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

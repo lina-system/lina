@@ -24,6 +24,8 @@ mod dated_checks;
 mod decision_feedback;
 #[path = "store_rules/display_rule.rs"]
 mod display_rule;
+#[path = "store_rules/duties.rs"]
+mod duties;
 #[path = "store_rules/feed.rs"]
 mod feed;
 #[path = "store_rules/figure_checks.rs"]

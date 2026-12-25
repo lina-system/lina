@@ -93,7 +93,9 @@ macro_rules! listed_items {
                 g.conversation_id, g.due, g.created_at AS born, 0 AS n, s.waits
             FROM goals.goals g JOIN ",
             $crate::goals::stands!($where),
-            " s USING (goal_id)
+            " s USING (goal_id) WHERE NOT ",
+            $crate::goals::carries_check!("g.goal_id"),
+            "
             UNION ALL SELECT * FROM goals.items WHERE kind <> 'goal')"
         )
     };
@@ -1010,7 +1012,11 @@ pub(crate) async fn has_running_goal(
 ) -> Result<bool, StoreError> {
     Ok(tx
         .query_one(
-            "SELECT EXISTS (SELECT FROM goals.goals WHERE agent = $1 AND state NOT IN ('done', 'stopped'))",
+            concat!(
+                "SELECT EXISTS (SELECT FROM goals.goals g WHERE agent = $1 AND state NOT IN ('done', 'stopped') AND NOT ",
+                super::duty::carries_check!("g.goal_id"),
+                ")"
+            ),
             &[&agent.as_str()],
         )
         .await?

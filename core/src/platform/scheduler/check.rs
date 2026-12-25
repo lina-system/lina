@@ -95,18 +95,10 @@ impl Check {
         let Some(left) = self.remaining(store).await? else {
             return Ok(Decision::Wake);
         };
-        let poll_for_claim_loss = async {
-            loop {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                if self.remaining(store).await?.is_none() {
-                    return Ok(Decision::Wake);
-                }
-            }
-        };
-        tokio::select! {
-            decision = script::supervise(program, home, &self.name, self.routine, left) => Ok(decision),
-            stopped = poll_for_claim_loss => stopped,
-        }
+        let decision = script::supervise(program, home, &self.name, self.routine, left);
+        Ok(script::while_held(decision, store, REMAINING, self.id)
+            .await?
+            .unwrap_or(Decision::Wake))
     }
 
     pub async fn finish(

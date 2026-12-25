@@ -200,10 +200,6 @@ storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.index read t
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.line_readable read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.put_vector read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.record_standing_rule read talk.messages
-storage/postgres/migrations/0411_open_and_search.sql:memory.search read goals.decisions
-storage/postgres/migrations/0411_open_and_search.sql:memory.search read goals.goals
-storage/postgres/migrations/0411_open_and_search.sql:memory.search read goals.todos
-storage/postgres/migrations/0411_open_and_search.sql:memory.search read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.shared_line_forgotten read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.span_readable read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.write_line read talk.messages
@@ -252,3 +248,8 @@ storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite 
 storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0447_withdrawn_grounds.sql:goals.note_withdrawn_ground read talk.turns  # permanent: finds the goal whose session received a forgotten source
 storage/postgres/migrations/0447_withdrawn_grounds.sql:memory.note_forgotten_grounds read talk.messages  # permanent: the forget ledger names a message by its uid
+storage/postgres/migrations/0456_goals_standing_duties.sql:memory.search read goals.decisions
+storage/postgres/migrations/0456_goals_standing_duties.sql:memory.search read goals.duty_checks
+storage/postgres/migrations/0456_goals_standing_duties.sql:memory.search read goals.goals
+storage/postgres/migrations/0456_goals_standing_duties.sql:memory.search read goals.todos
+storage/postgres/migrations/0456_goals_standing_duties.sql:memory.search read talk.messages

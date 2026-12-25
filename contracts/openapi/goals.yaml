@@ -26,6 +26,48 @@ paths:
       description: Read the current status, verification flag, latest run exit code, raw RESULT.md, and uploaded artifact names for a standalone model-free shell run.
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/StandaloneShellRun'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/duties:
+    get:
+      operationId: listDuties
+      description: Read the standing duties, of every agent or of one, with their latest checks, incidents and receipts.
+      parameters: [{name: agent, in: query, required: false, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Duties'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+    post:
+      operationId: addDuty
+      description: Owner device only. Set a standing duty that one agent is responsible for. Its first check runs at the next time its schedule names.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewDuty'}}}}
+      responses: {'201': {content: {application/json: {schema: {$ref: '#/components/schemas/Duty'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/duties/{id}:
+    get:
+      operationId: getDuty
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Duty'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+    patch:
+      operationId: changeDuty
+      description: Owner device only. Change the named fields of a standing duty. The change raises its revision, and a check that is running is ignored.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DutyChange'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Duty'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/duties/{id}/pause:
+    post:
+      operationId: pauseDuty
+      description: Owner device only. Run no check until the duty is resumed. A goal it opened goes on.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DutyWhy'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Duty'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/duties/{id}/resume:
+    post:
+      operationId: resumeDuty
+      description: Owner device only. Check a paused duty again from the next time its schedule names.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Duty'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/duties/{id}/end:
+    post:
+      operationId: endDuty
+      description: Owner device only. End the duty for good. A goal it opened goes on.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DutyWhy'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Duty'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items:
     get:
       operationId: listItems
@@ -726,6 +768,104 @@ components:
         exit_code: {type: integer, nullable: true}
         result: {type: string, nullable: true}
         artifacts: {type: array, items: {type: string}}
+    Duties: {type: object, additionalProperties: false, required: [duties], properties: {duties: {type: array, items: {$ref: '#/components/schemas/Duty'}}}}
+    DutyWhy: {type: object, additionalProperties: false, required: [why], properties: {why: {type: string}}}
+    DutyCheckSpec:
+      description: Either a reviewed pre-check in the core's folder, or a shell script for a node.
+      oneOf:
+        - {type: object, additionalProperties: false, required: [file], properties: {file: {type: string}}}
+        - {type: object, additionalProperties: false, required: [script], properties: {script: {type: string}, needs: {$ref: '#/components/schemas/ShellRunNeeds'}}}
+    NewDuty:
+      type: object
+      additionalProperties: false
+      required: [agent, title, target, criteria, check, cron, zone]
+      properties:
+        agent: {type: string}
+        title: {type: string}
+        target: {type: string}
+        criteria: {type: string}
+        actions: {type: array, items: {type: string}}
+        check: {$ref: '#/components/schemas/DutyCheckSpec'}
+        cron: {type: string}
+        zone: {type: string}
+        until: {type: string, format: date-time, nullable: true}
+    DutyChange:
+      type: object
+      additionalProperties: false
+      properties:
+        title: {type: string}
+        target: {type: string}
+        criteria: {type: string}
+        actions: {type: array, items: {type: string}}
+        check: {$ref: '#/components/schemas/DutyCheckSpec'}
+        cron: {type: string}
+        zone: {type: string}
+        until: {type: string, format: date-time, nullable: true}
+    DutyReceipt:
+      description: One end of an incident's goal. Without an account of the work, known is false and the line reads result unknown.
+      type: object
+      additionalProperties: false
+      required: [goal_id, ended, why, known, line, at]
+      properties:
+        goal_id: {type: string, format: uuid}
+        ended: {type: string, enum: [done, stopped, person]}
+        why: {type: string}
+        known: {type: boolean}
+        line: {type: string}
+        at: {type: integer}
+    DutyIncident:
+      description: An incident has one goal over its whole life. It stays open after the goal ends, until a check of its target is ok.
+      type: object
+      additionalProperties: false
+      required: [id, target, kind, sequence, goal_id, opened_at, recovered_at, violations, receipts]
+      properties:
+        id: {type: string, format: uuid}
+        target: {type: string}
+        kind: {type: string}
+        sequence: {type: integer}
+        goal_id: {type: string, format: uuid}
+        opened_at: {type: integer}
+        recovered_at: {type: integer, nullable: true}
+        violations: {type: integer}
+        receipts: {type: array, items: {$ref: '#/components/schemas/DutyReceipt'}}
+    DutyObservation:
+      type: object
+      additionalProperties: false
+      required: [at, result, evidence, kind]
+      properties:
+        at: {type: integer}
+        result: {type: string, enum: [ok, violation, unknown]}
+        evidence: {type: string, description: "What the check read, or why its result is unknown."}
+        kind: {type: string, nullable: true}
+    Duty:
+      type: object
+      additionalProperties: false
+      required: [id, agent, title, target, criteria, actions, check, cron, zone, until, state, state_why, revision, failure_streak, next_check, last_good, receipt, incidents, checks]
+      properties:
+        id: {type: string, format: uuid}
+        agent: {type: string}
+        title: {type: string}
+        target: {type: string}
+        criteria: {type: string}
+        actions: {type: array, items: {type: string}}
+        check: {$ref: '#/components/schemas/DutyCheckSpec'}
+        cron: {type: string}
+        zone: {type: string}
+        until: {type: integer, nullable: true}
+        state: {type: string, enum: [active, paused, ended]}
+        state_why: {type: string}
+        revision: {type: integer}
+        failure_streak: {type: integer, description: Unknown checks in a row.}
+        next_check: {type: integer, nullable: true}
+        last_good:
+          nullable: true
+          description: The last check that could read the state, whatever it found.
+          oneOf: [{type: object, additionalProperties: false, required: [at, evidence], properties: {at: {type: integer}, evidence: {type: string}}}, {enum: [null]}]
+        receipt:
+          nullable: true
+          oneOf: [{$ref: '#/components/schemas/DutyReceipt'}, {enum: [null]}]
+        incidents: {type: array, items: {$ref: '#/components/schemas/DutyIncident'}}
+        checks: {type: array, items: {$ref: '#/components/schemas/DutyObservation'}}
     NewTitle: {type: object, additionalProperties: false, required: [title], properties: {title: {type: string}}}
     NewArea: {type: object, additionalProperties: false, required: [area], properties: {area: {type: string}}}
     PasskeyAssertion:

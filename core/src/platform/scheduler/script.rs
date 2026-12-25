@@ -4,7 +4,7 @@ use std::os::fd::AsFd;
 #[cfg(not(target_os = "macos"))]
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{Mode, OFlags, open, openat};
@@ -17,16 +17,24 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::time::{self, Instant};
 use uuid::Uuid;
 
+use crate::store::{Store, StoreError};
+
 #[cfg(target_os = "macos")]
 mod macos;
 
 const FOLDER: &str = "routine-checks";
 const NAME_MAX: usize = 255;
 const OUTPUT_LIMIT: usize = 64 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(60);
 const DRAIN: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(250);
 
-pub(super) fn valid(name: &str) -> bool {
+const NOT_RUN: &str = "the check file is missing or cannot run";
+const TIMED_OUT: &str = "the check ran out of time";
+pub(crate) const OUTPUT_OVER: &str = "the check wrote more than 64 KiB";
+pub(crate) const EXIT_FAILED: &str = "the check ended with a failure";
+
+pub(crate) fn valid(name: &str) -> bool {
     name.len() <= NAME_MAX
         && name
             .bytes()
@@ -43,7 +51,22 @@ pub enum Decision {
     Skip,
 }
 
-// The supervisor owns the group. Its pipe closes even if the core is killed without unwinding.
+/// What a check runs for: its supervisor's flag, and the one variable the script sees.
+#[derive(Clone, Copy)]
+enum For {
+    Routine(Uuid),
+    Duty(Uuid),
+}
+
+impl For {
+    fn parts(self) -> (&'static str, &'static str, Uuid) {
+        match self {
+            Self::Routine(id) => ("--routine-check", "LINA_ROUTINE_ID", id),
+            Self::Duty(id) => ("--duty-check", "LINA_DUTY_ID", id),
+        }
+    }
+}
+
 pub(super) async fn supervise(
     program: &Path,
     home: &Path,
@@ -51,81 +74,142 @@ pub(super) async fn supervise(
     routine: Uuid,
     remaining: Duration,
 ) -> Decision {
-    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-        return Decision::Wake;
-    };
+    match supervisor(program, home, name, For::Routine(routine), remaining).await {
+        Some(output) if output.status.success() => Decision::Skip,
+        _ => Decision::Wake,
+    }
+}
+
+/// The output of a duty's check that ended cleanly, or why there is none.
+pub(crate) async fn duty_output(
+    program: &Path,
+    home: &Path,
+    name: &str,
+    duty: Uuid,
+) -> Result<Vec<u8>, String> {
+    match supervisor(program, home, name, For::Duty(duty), TIMEOUT).await {
+        Some(output) if output.status.success() => Ok(output.stdout),
+        Some(output) if !output.stdout.is_empty() => {
+            Err(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        _ => Err(NOT_RUN.to_owned()),
+    }
+}
+
+// The supervisor owns the group. Its pipe closes even if the core is killed without unwinding.
+async fn supervisor(
+    program: &Path,
+    home: &Path,
+    name: &str,
+    caller: For,
+    remaining: Duration,
+) -> Option<Output> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let (flag, _, id) = caller.parts();
     let mut cmd = Command::new(program);
     cmd.current_dir(home)
         .args([
-            "--routine-check",
+            flag,
             name,
-            &routine.to_string(),
+            &id.to_string(),
             &(now + remaining).as_micros().to_string(),
         ])
         .env_clear()
         .env("TOKIO_WORKER_THREADS", "1")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let Ok(mut supervisor) = cmd.spawn() else {
-        return Decision::Wake;
-    };
-    // Child::wait closes stdin unless the caller holds it separately.
+    let mut supervisor = cmd.spawn().ok()?;
+    // Waiting closes stdin unless the caller holds it separately.
     let _parent = supervisor.stdin.take();
-    if supervisor.wait().await.is_ok_and(|status| status.success()) {
-        Decision::Skip
-    } else {
-        Decision::Wake
+    supervisor.wait_with_output().await.ok()
+}
+
+/// Runs `work` until it ends, or answers `None` once `held` finds no row for the claim `id`.
+pub(crate) async fn while_held<T>(
+    work: impl Future<Output = T>,
+    store: &Store,
+    held: &str,
+    id: Uuid,
+) -> Result<Option<T>, StoreError> {
+    let lost = async {
+        loop {
+            time::sleep(POLL).await;
+            let row = store.shared(async |tx| Ok(tx.query_opt(held, &[&id]).await?));
+            if row.await?.is_none() {
+                return Ok(None);
+            }
+        }
+    };
+    tokio::select! {
+        done = work => Ok(Some(done)),
+        lost = lost => lost,
     }
 }
 
 pub async fn supervised_check(name: &str, routine: Uuid, deadline_us: u64) -> Decision {
+    decision(supervised(name, For::Routine(routine), deadline_us).await)
+}
+
+/// The supervisor's side of [`duty_output`].
+pub async fn supervised_duty_check(
+    name: &str,
+    duty: Uuid,
+    deadline_us: u64,
+) -> Result<Vec<u8>, &'static str> {
+    supervised(name, For::Duty(duty), deadline_us).await
+}
+
+async fn supervised(name: &str, caller: For, deadline_us: u64) -> Result<Vec<u8>, &'static str> {
     let deadline = UNIX_EPOCH + Duration::from_micros(deadline_us);
-    let Ok(left) = deadline.duration_since(SystemTime::now()) else {
-        return Decision::Wake;
-    };
-    let Ok(parent) = std::io::stdin()
+    let left = deadline
+        .duration_since(SystemTime::now())
+        .map_err(|_| TIMED_OUT)?;
+    let parent = std::io::stdin()
         .as_fd()
         .try_clone_to_owned()
         .and_then(tokio::net::unix::pipe::Receiver::from_owned_fd)
-    else {
-        return Decision::Wake;
-    };
+        .map_err(|_| NOT_RUN)?;
     tokio::select! {
         biased;
-        _ = parent.readable() => Decision::Wake,
-        decision = run(Path::new("."), name, routine, left) => decision,
+        _ = parent.readable() => Err(NOT_RUN),
+        output = output(Path::new("."), name, caller, left) => output,
     }
 }
 
-async fn run(home: &Path, name: &str, routine: Uuid, remaining: Duration) -> Decision {
+fn decision(output: Result<Vec<u8>, &'static str>) -> Decision {
+    match output {
+        Ok(stdout) if skips(&stdout) => Decision::Skip,
+        _ => Decision::Wake,
+    }
+}
+
+/// Runs one approved file and answers what it wrote, when it ended cleanly in time and within the output limit.
+async fn output(
+    home: &Path,
+    name: &str,
+    caller: For,
+    remaining: Duration,
+) -> Result<Vec<u8>, &'static str> {
     if remaining.is_zero() {
-        return Decision::Wake;
+        return Err(TIMED_OUT);
     }
     let deadline = Instant::now() + remaining.min(TIMEOUT);
-    let Some(mut cmd) = approved(home, name, routine) else {
-        return Decision::Wake;
-    };
-    let Ok(mut exits) = signal(SignalKind::child()) else {
-        return Decision::Wake;
-    };
-    let Ok(mut child) = cmd
+    let mut cmd = approved(home, name, caller).ok_or(NOT_RUN)?;
+    let mut exits = signal(SignalKind::child()).map_err(|_| NOT_RUN)?;
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true)
         .spawn()
-    else {
-        return Decision::Wake;
-    };
-    let Some(group) = child
+        .map_err(|_| NOT_RUN)?;
+    let group = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw)
-    else {
-        return Decision::Wake;
-    };
+        .ok_or(NOT_RUN)?;
     let tree = Tree(group);
     let mut pipes = Pipes {
         out: child.stdout.take(),
@@ -137,22 +221,22 @@ async fn run(home: &Path, name: &str, routine: Uuid, remaining: Duration) -> Dec
     let exited = time::timeout_at(deadline, watch(&mut pipes, group, &mut exits)).await;
     drop(tree);
     let status = child.wait().await;
-    if !matches!(exited, Ok(Ok(()))) || !status.is_ok_and(|s| s.success()) {
-        return Decision::Wake;
+    exited.map_err(|_| TIMED_OUT)?.map_err(|Over| OUTPUT_OVER)?;
+    if !status.is_ok_and(|s| s.success()) {
+        return Err(EXIT_FAILED);
     }
     let drained = time::timeout_at(deadline.min(Instant::now() + DRAIN), async {
         while pipes.chunk().await? {}
         Ok::<(), Over>(())
     })
     .await;
-    if matches!(drained, Ok(Ok(()))) && skips(&pipes.stdout) {
-        Decision::Skip
-    } else {
-        Decision::Wake
-    }
+    drained
+        .map_err(|_| TIMED_OUT)?
+        .map_err(|Over| OUTPUT_OVER)?;
+    Ok(pipes.stdout)
 }
 
-fn approved(home: &Path, name: &str, routine: Uuid) -> Option<Command> {
+fn approved(home: &Path, name: &str, caller: For) -> Option<Command> {
     if !valid(name) {
         return None;
     }
@@ -186,7 +270,8 @@ fn approved(home: &Path, name: &str, routine: Uuid) -> Option<Command> {
     let program = macos::Executable::pin(&home, parent, leaf, &file)?;
     #[cfg(not(target_os = "macos"))]
     let program = CString::new(format!("/dev/fd/{}", file.as_raw_fd())).ok()?;
-    let metadata = CString::new(format!("LINA_ROUTINE_ID={routine}")).ok()?;
+    let (_, variable, id) = caller.parts();
+    let metadata = CString::new(format!("{variable}={id}")).ok()?;
     // SAFETY: only async-signal-safe calls after fork. execve never retries a malformed file
     // with /bin/sh. A shebang interpreter must still be able to open the approved descriptor.
     unsafe {
@@ -210,17 +295,19 @@ struct Verdict {
     wake_agent: bool,
 }
 
-fn skips(stdout: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(stdout) else {
-        return false;
-    };
-    text.lines()
+/// The last non-empty line, when it opens a JSON object: the only line of a check that is read.
+pub(crate) fn last_object(stdout: &[u8]) -> Option<&str> {
+    std::str::from_utf8(stdout)
+        .ok()?
+        .lines()
         .rev()
         .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| {
-            line.trim_start().starts_with('{')
-                && serde_json::from_str::<Verdict>(line).is_ok_and(|v| !v.wake_agent)
-        })
+        .filter(|line| line.trim_start().starts_with('{'))
+}
+
+fn skips(stdout: &[u8]) -> bool {
+    last_object(stdout)
+        .is_some_and(|line| serde_json::from_str::<Verdict>(line).is_ok_and(|v| !v.wake_agent))
 }
 
 struct Tree(Pid);
@@ -316,6 +403,10 @@ mod tests {
     use super::*;
 
     const SKIP: &str = r#"echo '{"wakeAgent": false}'"#;
+
+    async fn run(home: &Path, name: &str, routine: Uuid, remaining: Duration) -> Decision {
+        decision(output(home, name, For::Routine(routine), remaining).await)
+    }
 
     struct Home(PathBuf);
 
@@ -433,6 +524,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_duty_check_answers_its_output_or_why_there_is_none() {
+        let home = Home::new();
+        let duty = Uuid::new_v4();
+        home.script("clean", r#"echo "$LINA_DUTY_ID ${LINA_ROUTINE_ID-none}""#);
+        home.script("failed", "echo half; exit 3");
+        home.script("slow", "exec sleep 60");
+        home.script("over", "head -c 70000 /dev/zero");
+        let ran = async |name: &str, millis| {
+            output(
+                &home.0,
+                name,
+                For::Duty(duty),
+                Duration::from_millis(millis),
+            )
+            .await
+        };
+        assert_eq!(
+            ran("clean", 30_000).await,
+            Ok(format!("{duty} none\n").into_bytes())
+        );
+        for (name, millis, why) in [
+            ("failed", 30_000, EXIT_FAILED),
+            ("slow", 500, TIMED_OUT),
+            ("over", 30_000, OUTPUT_OVER),
+            ("missing", 30_000, NOT_RUN),
+        ] {
+            assert_eq!(ran(name, millis).await, Err(why), "{name}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_file_the_kernel_cannot_run_is_not_handed_to_a_shell() {
         let home = Home::new();
         let path = home.0.join(FOLDER).join("bare");
@@ -503,7 +625,7 @@ mod tests {
         let home = Home::new();
         let folder = home.0.join(FOLDER);
         home.script("check", "echo original");
-        let mut command = approved(&home.0, "check", Uuid::new_v4()).unwrap();
+        let mut command = approved(&home.0, "check", For::Routine(Uuid::new_v4())).unwrap();
         fs::remove_file(folder.join("check")).unwrap();
         home.script("check", SKIP);
         let output = command.output().await.unwrap();

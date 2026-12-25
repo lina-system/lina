@@ -109,7 +109,9 @@ const GOALS: &str = concat!(
     CROSS JOIN (SELECT ",
     world::read::watches!("$1"),
     " AS watches) w
-    WHERE w.watches OR g.agent = $1 ORDER BY g.created_at, g.goal_id"
+    WHERE (w.watches OR g.agent = $1) AND NOT ",
+    super::duty::carries_check!("g.goal_id"),
+    " ORDER BY g.created_at, g.goal_id"
 );
 
 macro_rules! place {
@@ -935,6 +937,8 @@ async fn digest(
         .collect();
     let ledger = ledger_items(tx, goal.id).await?;
     let (tasks, results) = plan(&tasks);
+    let (runs, wakes): (i64, i32) = (record.get(5), record.get(6));
+    lines.extend(super::duty::digest_lines(tx, goal.id, runs, wakes).await?);
     let start = lines.join("\n");
     lines.clear();
     let ledger_quotes = quoting_sections(&mut lines, vec![("Request ledger:", ledger)]);
@@ -948,7 +952,6 @@ async fn digest(
         "Answered by the person since your last turn:",
         &texts(&answered),
     );
-    let (runs, wakes): (i64, i32) = (record.get(5), record.get(6));
     lines.push(format!(
         "Limits used: {runs} of {} runs, {wakes} of {} wakes.",
         LIMITS.runs, LIMITS.wakes

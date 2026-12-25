@@ -10,6 +10,7 @@ mod decisions;
 mod desk;
 mod device_sign_in;
 mod devices;
+mod duties;
 mod feed;
 mod forge;
 pub(crate) mod gate;
@@ -417,6 +418,7 @@ pub async fn serve_with_routine_clock(
         .merge(access::routes())
         .merge(agent_skills::routes())
         .merge(devices::routes())
+        .merge(duties::routes())
         .merge(feed::routes())
         .merge(machines::routes())
         .merge(forge::routes())

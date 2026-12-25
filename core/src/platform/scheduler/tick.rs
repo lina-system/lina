@@ -1,4 +1,4 @@
-//! Routine tick: fires due routines once into their conversations or core jobs.
+//! Routine tick: fires due routines once into their conversations or core jobs, and starts the due checks of duties.
 
 use chrono::{DateTime, Utc};
 use std::time::SystemTime;
@@ -14,6 +14,7 @@ use crate::talk::{self, Opener, Said, Turn};
 pub struct Batch {
     pub turns: Vec<Turn>,
     pub checks: Vec<Check>,
+    pub duties: Vec<goals::DutyCheck>,
 }
 
 enum Dispatch {
@@ -90,6 +91,7 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Batch {
             None => {}
         }
     }
+    batch.duties = goals::duties_tick(store, now).await;
     batch
 }
 

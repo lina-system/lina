@@ -40,7 +40,8 @@ const RUN: &str = concat!(
             SELECT 'goal_stopped', g.state_why <> ''
             WHERE r.state = 'cancelled' AND g.state = 'stopped' AND g.state_at = r.state_at
             LIMIT 1) AS e ON true
-    WHERE r.run_id = $1 AND g.agent = $2"
+    WHERE r.run_id = $1 AND g.agent = $2 AND NOT ",
+    super::duty::carries_check!("g.goal_id")
 );
 const RUN_ACTS: &str = "SELECT h.act_id, h.attempt, h.state
     FROM goals.runs r JOIN goals.acts a USING (task_id) JOIN goals.act_attempts h USING (act_id)
@@ -55,7 +56,9 @@ const ACT: &str = "SELECT h.attempt, a.kind, h.state, h.outcome_source, h.decisi
 const RECENT_RUNS: &str = concat!(
     "SELECT r.run_id, r.state_at
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-    WHERE g.agent = $1 AND r.state_at > now() - make_interval(days => $2) AND ",
+    WHERE g.agent = $1 AND r.state_at > now() - make_interval(days => $2) AND NOT ",
+    super::duty::carries_check!("g.goal_id"),
+    " AND ",
     failed!(),
     " ORDER BY r.state_at DESC LIMIT $4"
 );
