@@ -13,6 +13,27 @@ import { prepareState } from "./state";
 
 type FollowingFrame = Exclude<CoreFrame, { type: "open" | "line" }>;
 
+export function stopStartupQueue(queued: readonly FollowingFrame[]): {
+	dropped: number;
+	steeredAcks: string[];
+	kept: FollowingFrame[];
+} {
+	let dropped = 0;
+	const steeredAcks: string[] = [];
+	const kept: FollowingFrame[] = [];
+	for (const pending of queued) {
+		if (pending.type === "say" || pending.type === "retry" || pending.type === "note") {
+			dropped++;
+			if (pending.type === "say" && pending.ack !== undefined) {
+				steeredAcks.push(pending.ack);
+			}
+		} else {
+			kept.push(pending);
+		}
+	}
+	return { dropped, steeredAcks, kept };
+}
+
 function fail(error: unknown): never {
 	sendFrame({ type: "error", name: error instanceof FrameError ? error.errorName : "failed", message: error instanceof Error ? error.message : String(error) });
 	process.exit(1);
@@ -82,15 +103,10 @@ export async function runLinaAgentRuntime(): Promise<void> {
 					}
 					if (!engine) {
 						if (frame.type === "stop") {
-							let dropped = 0;
-							for (const pending of queued.splice(0)) {
-								if (pending.type === "say" || pending.type === "retry" || pending.type === "note") {
-									dropped++;
-									if (pending.type === "say" && pending.ack !== undefined) {
-										sendFrame({ type: "steered", ack: pending.ack });
-									}
-								}
-							}
+							const { dropped, steeredAcks, kept } = stopStartupQueue(queued);
+							queued.length = 0;
+							queued.push(...kept);
+							for (const ack of steeredAcks) sendFrame({ type: "steered", ack });
 							if (dropped > 0) sendFrame({ type: "settled", says: dropped, outcome: "stopped" });
 							continue;
 						}

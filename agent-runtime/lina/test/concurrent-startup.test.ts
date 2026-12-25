@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { stopStartupQueue } from "../entry";
 import {
 	answerOf,
 	call,
@@ -52,6 +53,29 @@ if (readyPath && releasePath) {
 async function writePreload(layout: Layout): Promise<string> {
 	const preload = path.join(layout.tmp, "hold-agent-db.ts");
 	await Bun.write(preload, PRELOAD_SOURCE);
+	return preload;
+}
+
+async function writeHandleSpyPreload(layout: Layout): Promise<string> {
+	const hostPath = path.resolve(import.meta.dir, "../host.ts");
+	const preload = path.join(layout.tmp, "spy-engine-handle.ts");
+	const source = `
+import * as fs from "node:fs";
+import { Engine } from ${JSON.stringify(hostPath)};
+
+const logPath = process.env.LINA_TEST_HANDLED_LOG;
+const origHandle = Engine.prototype.handle;
+Engine.prototype.handle = function (frame: { type: string; id?: string; text?: string }) {
+	if (logPath) {
+		const entry: Record<string, string> = { type: frame.type };
+		if (frame.id !== undefined) entry.id = frame.id;
+		if (frame.text !== undefined) entry.text = frame.text;
+		fs.appendFileSync(logPath, JSON.stringify(entry) + "\\n");
+	}
+	return origHandle.call(this, frame);
+};
+`;
+	await Bun.write(preload, source);
 	return preload;
 }
 
@@ -313,7 +337,7 @@ describe("concurrent engine startup in a new home", () => {
 		expect(sent.some(t => t.includes("dropped note before stop"))).toBe(false);
 	}, 60_000);
 
-	test("stop during startup clears queued background_result and hold frames alongside say and note", async () => {
+	test("stop during startup prevents pre-stop background_result and hold frames from affecting later turns", async () => {
 		const layout = await makeLayout();
 		const preload = await writePreload(layout);
 		const ready = path.join(layout.tmp, "mixed-ready");
@@ -397,6 +421,110 @@ describe("concurrent engine startup in a new home", () => {
 		expect(sent.some(t => t.includes("dropped mixed note"))).toBe(false);
 		expect(sent.some(t => t.includes("dropped background finding"))).toBe(false);
 	}, 60_000);
+
+	test("stop during startup preserves queued answer frames in order and delivers them before later says", async () => {
+		const layout = await makeLayout();
+		const preload = await writePreload(layout);
+		const handleSpyPreload = await writeHandleSpyPreload(layout);
+		const ready = path.join(layout.tmp, "answer-ready");
+		const release = path.join(layout.tmp, "answer-release");
+		const handledLog = path.join(layout.tmp, "handled.jsonl");
+		h.recorder.script({ text: "after-stop-reply" });
+
+		const creator = await h.start(
+			layout,
+			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
+			{ preload },
+		);
+		creator.send(openFrame(h.recorder, { session: "answer-creator" }));
+		await waitForFile(ready, creator);
+		await waitForInitLock(layout.engineHome);
+
+		const peer = await h.start(layout, { LINA_TEST_HANDLED_LOG: handledLog }, { preload: handleSpyPreload });
+		peer.send(openFrame(h.recorder, { session: "resume-answer-order" }));
+		peer.send({ type: "masked", id: "m1", texts: ["clean"] });
+		peer.send(say("one"));
+		peer.send({ type: "verdict", id: "a1", verdict: "allow" });
+		peer.send({ type: "stop" });
+		peer.send(say("two"));
+
+		expect(await peer.untilSettled(2_000)).toEqual({ type: "settled", says: 1, outcome: "stopped" });
+
+		await Bun.write(release, "go");
+
+		expect(await peer.untilSettled(30_000)).toEqual({ type: "settled", says: 1, outcome: "completed" });
+		expect(peer.framesOf("error")).toEqual([]);
+		expect(answerOf(peer.seen).length).toBeGreaterThan(0);
+
+		const sent = userTexts(h.recorder.chatBodies);
+		expect(sent).toContain("two");
+		expect(sent).not.toContain("one");
+
+		const rawLog = await Bun.file(handledLog).text();
+		const handled = rawLog
+			.split("\n")
+			.filter(line => line.trim().length > 0)
+			.map(line => JSON.parse(line) as Record<string, string>);
+		expect(handled).toEqual([
+			{ type: "masked", id: "m1" },
+			{ type: "verdict", id: "a1" },
+			{ type: "say", text: "two" },
+		]);
+	}, 60_000);
+
+	test("stopStartupQueue drops only say, retry, and note and keeps every other FollowingFrame in order", () => {
+		const ack = "ack-1";
+		const masked = { type: "masked" as const, id: "m1", texts: ["clean"] };
+		const verdict = { type: "verdict" as const, id: "a1", verdict: "allow" as const };
+		const toolRes = { type: "tool_result" as const, id: "t1", text: "ok", is_error: false };
+		const counted = { type: "counted" as const, id: "u1" };
+		const cont = { type: "continue" as const, id: "g1" };
+		const detach = { type: "detach_accepted" as const, id: "d1" };
+		const bg = {
+			type: "background_result" as const,
+			items: [
+				{
+					id: "66666666-6666-4666-8666-666666666666",
+					label: "Job",
+					status: "completed" as const,
+					text: "done",
+					observed_at: 1,
+					queued_at: 2,
+				},
+			],
+		};
+		const hold = { type: "hold" as const, hard: true };
+		const firstSay = { type: "say" as const, text: "s1", images: [], when: "now" as const };
+		const steeredSay = { type: "say" as const, text: "s2", images: [], when: "now" as const, ack };
+		const retry = { type: "retry" as const };
+		const note = { type: "note" as const, note_id: "n1", text: "note text" };
+
+		const result = stopStartupQueue([
+			masked,
+			firstSay,
+			steeredSay,
+			verdict,
+			toolRes,
+			retry,
+			counted,
+			note,
+			cont,
+			detach,
+			bg,
+			hold,
+		]);
+		expect(result).toEqual({
+			dropped: 4,
+			steeredAcks: [ack],
+			kept: [masked, verdict, toolRes, counted, cont, detach, bg, hold],
+		});
+
+		expect(stopStartupQueue([masked, verdict, bg, hold])).toEqual({
+			dropped: 0,
+			steeredAcks: [],
+			kept: [masked, verdict, bg, hold],
+		});
+	});
 
 	test("SIGKILL of the creating session lets waiting sessions open cleanly", async () => {
 		const layout = await makeLayout();
