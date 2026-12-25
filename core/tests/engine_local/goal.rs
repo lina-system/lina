@@ -18,7 +18,7 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 23] = [
+const GOAL_TOOLS: [&str; 24] = [
     "agent_skill",
     "area_page",
     "ask",
@@ -33,6 +33,7 @@ const GOAL_TOOLS: [&str; 23] = [
     "plan",
     "recorded_failure",
     "report",
+    "report_guide",
     "rule",
     "run_note",
     "search",
@@ -157,6 +158,7 @@ fn arguments(tool: &str) -> Value {
         "report" => {
             json!({"title": "Vendors", "summary": "None yet", "body": "No vendor yet.", "line": "No vendor yet"})
         }
+        "report_guide" => json!({}),
         "rule" => json!({"action": "list"}),
         "run_note" => json!({"task": 1, "words": "Look at the notes first."}),
         "search" => json!({"query": "vendors"}),

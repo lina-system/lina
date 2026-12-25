@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::guidance::Task;
 use super::run_skills::{Folder, GatherError, Skills};
 use crate::kits;
-use crate::skills::frontmatter_yaml;
+use crate::skills::{frontmatter_yaml, page_body};
 use crate::wire::frame::Agent;
 
 pub use rerun::Verdict;
@@ -57,7 +57,7 @@ fn agents(pages: &[&str]) -> Result<Vec<Agent>, AgentError> {
             return Err(AgentError::Twice(name));
         }
         agents.push(Agent {
-            prompt: format!("{}\n\n{AGENT_RULES}", body(page).trim()),
+            prompt: format!("{}\n\n{AGENT_RULES}", page_body(page).trim()),
             name,
             description: front.description,
             route: None,
@@ -194,16 +194,10 @@ pub(crate) fn assemble(
             .find(|s| s.name == name)
             .and_then(|s| s.files.iter().find(|f| f.path == "SKILL.md"))
             .ok_or_else(|| GatherError::Missing(name.to_owned()))?;
-        prompt.push_str(body(&String::from_utf8_lossy(&entry.content)).trim_end());
+        prompt.push_str(page_body(&String::from_utf8_lossy(&entry.content)).trim_end());
         prompt.push_str("\n\n");
     }
     Ok((skills, prompt))
-}
-
-fn body(text: &str) -> &str {
-    text.strip_prefix("---\n")
-        .and_then(|rest| rest.split_once("\n---\n"))
-        .map_or(text, |(_, body)| body)
 }
 
 #[cfg(test)]
@@ -246,6 +240,7 @@ mod tests {
             "ketchup-video",
             "recall",
             "reflect",
+            "report-document",
         ] {
             assert!(
                 !got.contains(&name),
@@ -260,7 +255,7 @@ mod tests {
             .collect();
         assert_eq!(
             got.len(),
-            folder.names().count() - 8 - entered_elsewhere.len()
+            folder.names().count() - 9 - entered_elsewhere.len()
         );
     }
 
@@ -438,6 +433,7 @@ mod tests {
         "run_note",
         "work_list",
         "recorded_failure",
+        "report_guide",
         "routine_set",
         "checklist",
         "update_goal",

@@ -674,6 +674,7 @@ impl Label {
                 | "search"
                 | "open"
                 | "expand"
+                | "report_guide"
                 | "skills_list"
                 | "work_list"
         );

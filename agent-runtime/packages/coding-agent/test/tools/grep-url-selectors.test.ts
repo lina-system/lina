@@ -23,6 +23,11 @@ describe("GrepTool external URL selectors", () => {
 			port: 0,
 			fetch: request => {
 				const pathname = new URL(request.url).pathname;
+				if (pathname === "/data.bin") {
+					return new Response(new Uint8Array([0, 1, 2, 3, 0, 255]), {
+						headers: { "content-type": "application/octet-stream" },
+					});
+				}
 				return pathname === "/page" || pathname === "/page/bundle.zip"
 					? new Response(MINIFIED_JSON, { headers: { "content-type": "application/json" } })
 					: new Response(null, { status: 404 });
@@ -55,6 +60,19 @@ describe("GrepTool external URL selectors", () => {
 
 		const rendered = await tool.execute("rendered", { pattern: '"needle":"x"', path: url });
 		expect(getResultText(rendered)).toContain("No matches found");
+	});
+
+	it("searches the page's own text, not a filter's output or a binary file's notice", async () => {
+		const tool = new GrepTool(createSession());
+		const filtered = `${url}?q=${encodeURIComponent('["Invented words"]')}`;
+
+		const invented = await tool.execute("invented", { pattern: "Invented", path: filtered });
+		expect(getResultText(invented)).toContain("No matches found");
+		const real = await tool.execute("real", { pattern: "needle", path: filtered });
+		expect(getResultText(real)).toContain('"needle": "x"');
+
+		const binary = `${new URL(url).origin}/data.bin?n=Invented`;
+		await expect(tool.execute("binary", { pattern: "Invented", path: binary })).rejects.toThrow("Cannot search");
 	});
 
 	it("uses grep body line numbers for URL read ranges", async () => {
