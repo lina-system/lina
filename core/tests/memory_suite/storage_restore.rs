@@ -1395,6 +1395,9 @@ async fn a_habit_ended_after_the_backup_applies_again_until_the_next_objection()
     let correct = async |uid: &str, said: &str| -> Uuid {
         let by = Some("person:owner");
         insert_turn_msg(&r.c, r.conversation, "alpha", "complete", uid, by, said).await;
+        // A habit is only kept from the owner's own words in the conversation of the correction.
+        let native = serde_json::json!({"input": {"parts": [{"type": "text", "text": said}]}});
+        ex! { r.c, "UPDATE talk.messages SET conversation_id = $2, native = $3 WHERE uid = $1", uid, r.conversation.to_string(), native };
         sc! { &s, "alpha", |tx| Ok(tx.query_one("INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
         VALUES (gen_random_uuid(), 'alpha', $1, $2, $3, 'work', '{\"reach\": {\"kind\": \"general\"}}') RETURNING correction_id",
         &[&r.conversation, &uid, &said]).await?.get(0)) }
