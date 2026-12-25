@@ -72,6 +72,10 @@ fn host_reserves_only_reduce_the_budget_and_missing_readings_close_admission() {
         assert_eq!(closed.pressure, Pressure::Backpressure);
         assert_eq!((closed.avail_memory_mib, closed.avail_cpus), (0, 0.0));
         assert!(closed.free_gpus.is_empty());
+        assert_eq!(
+            closed.disk_mib, sample.1,
+            "a failed reading is not a full disk"
+        );
     }
 }
 
