@@ -175,3 +175,42 @@ it("shows a line that begins with dots, or a file with a byte order mark, as wit
 	);
 	expect(await grep(file, "function.*return", async full => full)).toBe(await grep(file, "function.*return"));
 });
+
+it("keeps the margin behind a match wherever it stands in a long line", async () => {
+	const file = path.join(dir, "deep.jsonl");
+	for (const before of [8_000, 8_800, 9_000, 12_000, 16_000, 16_300, 16_640, 16_700, 16_800, 16_880, 17_500]) {
+		const words = "word ".repeat(before / 5);
+		await Bun.write(
+			file,
+			`{"text":"${words}","kind":"needle","token":"${token(5, 900)}","rest":"${"word ".repeat(9000)}"}\n`,
+		);
+		const torn = await grep(file, "needle", byField);
+		expect(torn).toContain('"kind":"needle"');
+		expect(tornTokens(torn)).toBeNull();
+
+		await Bun.write(file, `{"token":"${token(5, 40)}","text":"${words}the needle here ${"word ".repeat(9000)}"}\n`);
+		const masked = await grep(file, "needle", byField);
+		expect(masked).toContain("the needle here");
+
+		await Bun.write(file, `${words}the needle here ${"word ".repeat(9000)}\n`);
+		expect(await grep(file, "needle", async full => full)).toBe(await grep(file, "needle"));
+		await Bun.write(file, `${"😀".repeat(before)}needle${"😀".repeat(20_000)}\n`);
+		expect(await grep(file, "needle", async full => full)).toBe(await grep(file, "needle"));
+	}
+});
+
+it("shows no unmasked text of a long line that it cannot read whole", async () => {
+	// Over the size a search reads again.
+	const file = path.join(dir, "large.jsonl");
+	const filler = "filler\n".repeat(700_000);
+	for (const before of [8_000, 12_000, 16_000, 16_300, 16_800]) {
+		const words = "word ".repeat(before / 5);
+		await Bun.write(
+			file,
+			`{"text":"${words}","kind":"needle","token":"${token(5, 900)}","rest":"${"word ".repeat(9000)}"}\n${filler}`,
+		);
+		const shown = await grep(file, "needle", byField);
+		expect(shown).toContain(before < 8_500 ? '"kind":"needle"' : "too far into a long line");
+		expect(tornTokens(shown)).toBeNull();
+	}
+});

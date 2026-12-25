@@ -88,6 +88,11 @@ test("many texts to mask go in several requests, each answered in its place, and
 	expect(Math.max(...requests)).toBeLessThanOrEqual(24 << 20);
 	expect(await keep(["a", "x".repeat((24 << 20) + 1)], ["/work/data.sqlite"])).toBeUndefined();
 	expect(requests).toHaveLength(3);
+	// JSON writes a control character as six bytes.
+	const control = Array.from({ length: 16 }, () => "\u0001".repeat(1 << 20));
+	expect(await keep(control, ["/work/data.sqlite"])).toEqual(control);
+	expect(Math.max(...requests.slice(3))).toBeLessThanOrEqual(4 << 20);
+	expect(await keep(["\u0001".repeat(10 << 20)], ["/work/data.sqlite"])).toBeUndefined();
 });
 
 test("a short result of a background command reaches the model masked", async () => {

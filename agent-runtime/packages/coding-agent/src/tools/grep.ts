@@ -655,22 +655,35 @@ function columnOffset(text: string, column: number): number {
 	return offset;
 }
 
-/** What `file` holds from the line of `match` on; undefined when it cannot be read. */
-async function reread(file: string, match: GrepMatch): Promise<string | undefined> {
+/** `index`, or the one behind it when it falls within a character of two code units. */
+function characterStart(text: string, index: number): number {
+	const unit = text.charCodeAt(index);
+	return index > 0 && unit >= 0xdc00 && unit <= 0xdfff ? index + 1 : index;
+}
+
+/** Stands for a match of a cut line that cannot be read whole, too near the end of what the search returned. */
+const MATCH_NOT_SHOWN = "[not shown: the match lies too far into a long line to be masked]";
+
+/** The text of `file`; undefined when it is large or cannot be read. */
+async function sourceText(file: string): Promise<string | undefined> {
 	try {
 		const source = Bun.file(file);
 		if (source.size > NATIVE_GREP_MAX_FILE_BYTES) return undefined;
 		// The search counts a byte order mark as a character.
-		const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await source.bytes());
-		let line = 0;
-		for (let n = 1; n < match.lineNumber; n++) {
-			line = text.indexOf("\n", line) + 1;
-			if (line === 0) return undefined;
-		}
-		return text.slice(line);
+		return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await source.bytes());
 	} catch {
 		return undefined;
 	}
+}
+
+/** `source` from its 1-based line `lineNumber` on. */
+function fromLine(source: string, lineNumber: number): string | undefined {
+	let line = 0;
+	for (let n = 1; n < lineNumber; n++) {
+		line = source.indexOf("\n", line) + 1;
+		if (line === 0) return undefined;
+	}
+	return source.slice(line);
 }
 
 /**
@@ -692,44 +705,72 @@ async function maskWideLines(
 		.filter(entry => wide(entry.line));
 	if (found.length + context.length === 0) return;
 
-	const first = (text: string) => search(text, { ...query, maxCount: 1, maxColumns: DEFAULT_MAX_COLUMN }).matches[0];
+	const first = (text: string, maxColumns?: number) => search(text, { ...query, maxCount: 1, maxColumns }).matches[0];
+	const sources = new Map<string, Promise<string | undefined>>();
+	const sourceOf = (file: string) => {
+		const source = sources.get(file) ?? sourceText(file);
+		sources.set(file, source);
+		return source;
+	};
+	/** The whole of a line the search cut, and what it shows of it. Only a line that gives the same result again is it. */
+	const reread = async (match: GrepMatch): Promise<{ line: string; plain: string } | undefined> => {
+		const source = await sourceOf(fileOf(match));
+		const rest = source === undefined ? undefined : fromLine(source, match.lineNumber);
+		if (rest === undefined) return undefined;
+		const text = query.multiline ? rest : rest.split("\n", 1)[0]!;
+		const again = first(text, MASKED_LINE_BYTES);
+		if (again?.lineNumber !== 1 || again.line !== match.line || again.column !== match.column) return undefined;
+		return { line: first(text)!.line, plain: first(text, DEFAULT_MAX_COLUMN)!.line };
+	};
 	/** The line to mask and `plain`, what the search shows of it when it holds nothing to mask. */
 	const prepare = async (match: GrepMatch): Promise<CutText & { plain: string }> => {
-		const cutEnd = match.truncated === true && tornEnd(match.line);
-		let cutStart = match.truncated === true && match.line.startsWith("...") && match.column! > 1;
-		if (cutStart && first(match.line)?.column === match.column) {
-			// The dots may be the line's own.
-			cutStart = !(await reread(fileOf(match), match))?.startsWith("...");
+		if (!match.truncated) {
+			const text = match.line;
+			const window = first(text, DEFAULT_MAX_COLUMN);
+			match.column = window?.column;
+			const at = window?.column === undefined ? 0 : columnOffset(text, window.column);
+			return { text, at, plain: window?.line ?? `${head(text, DEFAULT_MAX_COLUMN - 3)}...` };
 		}
+		const whole = await reread(match);
+		if (whole) {
+			const { line, plain } = whole;
+			const at = match.column === undefined ? 0 : columnOffset(line, match.column);
+			const start = characterStart(line, Math.max(0, at - 2 * MASK_MARGIN_BYTES));
+			const end = characterStart(line, Math.min(line.length, at + 2 * MASK_MARGIN_BYTES));
+			return {
+				text: line.slice(start, end),
+				from: start > 0 ? characterStart(line, at - MASK_MARGIN_BYTES) - start : undefined,
+				to: end < line.length ? characterStart(line, at + MASK_MARGIN_BYTES) - start : undefined,
+				at: at - start,
+				plain,
+			};
+		}
+		const cutStart = match.line.startsWith("...") && match.column! > 1;
+		const cutEnd = tornEnd(match.line);
 		const text = match.line.slice(cutStart ? 3 : 0, cutEnd ? -3 : undefined);
 		const to = cutEnd ? marginStart(text) : undefined;
-		const window = first(text);
+		const window = first(text, DEFAULT_MAX_COLUMN);
 		if (!cutStart) {
-			match.column ??= window?.column;
 			const at = match.column === undefined ? 0 : columnOffset(text, match.column);
+			// Behind `to` a value can be torn without any trace.
+			if (at >= (to ?? text.length)) return { text, to, at, plain: MATCH_NOT_SHOWN };
+			const near = to === undefined || at + DEFAULT_MAX_COLUMN <= to;
 			// The pattern does not find the match again when the line's cut end took a part of it.
-			const again = window !== undefined && window.column === match.column;
-			const plain = again ? window.line : `${at > 0 ? "..." : ""}${head(text.slice(at), DEFAULT_MAX_COLUMN - 6)}...`;
+			const plain =
+				near && window !== undefined && window.column === match.column
+					? window.line
+					: `${at > 0 ? "..." : ""}${head(text.slice(at, to), DEFAULT_MAX_COLUMN - 6)}...`;
 			return { text, to, at, plain };
 		}
 		const at = window?.column === undefined ? 0 : columnOffset(text, window.column);
-		// A match wider than the window is shown from its start.
+		const from = truncateHeadBytes(text, MASK_MARGIN_BYTES).text.length;
+		// A match wider than the window is shown from its start, and has less than the margin before it.
+		if (at < from)
+			return { text, from, to, at: from, plain: `...${head(text.slice(from), DEFAULT_MAX_COLUMN - 6)}...` };
 		const plain = window?.line.startsWith("...")
 			? window.line
 			: `...${head(text.slice(at), DEFAULT_MAX_COLUMN - 6)}...`;
-		const from = truncateHeadBytes(text, MASK_MARGIN_BYTES).text.length;
-		if (at >= from) return { text, from, to, at, plain };
-		// A wide match leaves less than the margin before it.
-		const source = await reread(fileOf(match), match);
-		const rest = text.slice(at);
-		const column = source === undefined ? 0 : columnOffset(source, match.column!);
-		if (source?.startsWith(rest, column)) {
-			const line = source.slice(Math.max(0, column - 2 * MASK_MARGIN_BYTES), column) + rest;
-			const place = line.length - rest.length;
-			const start = Math.max(0, place - MASK_MARGIN_BYTES);
-			return { text: line, from: start, to: cutEnd ? marginStart(line) : undefined, at: place, plain };
-		}
-		return { text, from, to, at: from, plain: `...${head(text.slice(from), DEFAULT_MAX_COLUMN - 6)}...` };
+		return { text, from, to, at, plain };
 	};
 	const parts = await Promise.all(found.map(prepare));
 	const contextParts = context.map(({ line }): CutText => {
@@ -742,7 +783,7 @@ async function maskWideLines(
 		const { from = 0, to, plain } = parts[index]!;
 		const shown = masked[index];
 		match.truncated = true;
-		if (!shown?.changed) {
+		if (!shown?.changed || plain === MATCH_NOT_SHOWN) {
 			match.line = shown ? plain : NOT_SHOWN;
 			continue;
 		}

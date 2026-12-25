@@ -279,7 +279,9 @@ export function createSearchGate(verdicts: Replies<VerdictFrame>, searched: Map<
 
 // Shorter than the 30s tool_result handler timeout so unredacted results are suppressed instead of leaked.
 const MASK_WAIT_MS = 20_000,
-	SAVED_MAX_BYTES = 24 << 20;
+	SAVED_MAX_BYTES = 24 << 20,
+	// Below the 64 MiB the core reads as one frame.
+	REQUEST_MAX_BYTES = 56 << 20;
 const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
 const NOT_SAVED = "This output is not kept: the core did not redact it.\n";
 const NOT_WRITTEN = "This file is not written: the core did not redact its text.";
@@ -311,8 +313,10 @@ async function maskTexts(
 /** The session's way to keep text in its folder: masked by the core, or not kept when the core does not answer in time. */
 export function keepMasked(masks: Replies<MaskedFrame>, kept: Set<string>): KeepText {
 	return async (texts, files = []) => {
-		const sizes = texts.map(text => Buffer.byteLength(text));
-		if (sizes.some(size => size > SAVED_MAX_BYTES)) return undefined;
+		if (texts.some(text => Buffer.byteLength(text) > SAVED_MAX_BYTES)) return undefined;
+		// As the request writes them: JSON takes up to six bytes for a control character.
+		const sizes = texts.map(text => Buffer.byteLength(JSON.stringify(text)));
+		if (sizes.some(size => size > REQUEST_MAX_BYTES)) return undefined;
 		const wait = AbortSignal.timeout(MASK_WAIT_MS);
 		const masked: string[] = [];
 		// Many texts go in several requests, so that none is over the limit of one.
