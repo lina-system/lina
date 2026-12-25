@@ -1061,6 +1061,11 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     vi.spyOn(Date, "now").mockImplementation(() => now() + 3 * HOUR * 1000);
     act(() => view.store.notify());
     expect(read(view)).toEqual([["Claude", unknown, null]]);
+    // The core's tag leaves its time out, so the answer to a later read can be that nothing changed.
+    vi.spyOn(view.store.source, "read").mockResolvedValue({ kind: "unchanged", at: Math.floor(Date.now() / 1000) });
+    await act(() => view.store.invalidate([["quota"]]));
+    expect(view.store.source.read).toHaveBeenCalledWith("quota", undefined);
+    expect(read(view)).toEqual([["Claude", unknown, null]]);
   });
 
   test("a service is out while every model of it is, whatever its accounts read, and only by a good read", async () => {

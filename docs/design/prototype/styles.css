@@ -4224,3 +4224,12 @@ main:has(> .fileDetail > .deskSide) {
 .toolRow .row {
   flex: 1;
 }
+.connection-banner { --tone: var(--info-text); --rim: 18%; display: flex; align-items: center; gap: 12px; max-width: 560px; min-height: 56px; margin-bottom: 12px; padding: 10px 12px 10px 16px; border: 1px solid color-mix(in srgb, var(--tone) var(--rim), transparent); border-radius: 12px; background: var(--info-soft); }
+.connection-banner.is-offline { --tone: var(--warn-text); --rim: 22%; background: var(--warn-soft); }
+.connection-banner > .icon { width: 18px; height: 18px; color: var(--tone); stroke-width: 2; }
+.connection-banner:not(.is-offline) > .icon { animation: connection-turn 1.1s linear infinite; }
+.connection-banner > span { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.connection-banner b { font-size: var(--t-label); line-height: var(--lh-sub); font-weight: 600; color: var(--tone); }
+.connection-banner small { font-size: var(--t-meta); line-height: var(--lh-meta); color: var(--label-2); font-variant-numeric: tabular-nums; }
+@keyframes connection-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .connection-banner > .icon { animation: none !important; } }

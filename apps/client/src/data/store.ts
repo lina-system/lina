@@ -51,7 +51,7 @@ export function nextPaint(): Promise<void> {
 }
 
 export class Store {
-  version = 0; refreshes = 0; outgoingChanges = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting"; connections = 0; writing = 0;
+  version = 0; refreshes = 0; outgoingChanges = 0; lastOk: number | null = null; offlineSince: number | null = null; live: LiveState = "connecting"; connections = 0; writing = 0;
   boardFailed = false; denied = false; catchingUp = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
@@ -90,6 +90,8 @@ export class Store {
     if (kept) this.restore(kept);
     this.shown = this.read();
   }
+
+  get offline(): boolean { return this.offlineSince !== null; }
 
   private restore(kept: StoredSnapshot): void {
     const mark = this.stored?.mark() ?? null;
@@ -203,7 +205,7 @@ export class Store {
     if (result.kind === "data" || result.kind === "unchanged") { if (asked > this.refusedAt) { this.refused = false; this.setDenied(false); } }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
-      this.offline = result.kind === "failed" && result.offline; this.boardFailed = result.kind === "failed";
+      this.offlineSince = result.kind === "failed" && result.offline ? (this.offlineSince ?? result.at) : null; this.boardFailed = result.kind === "failed";
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
     // `readCore` runs beside the queue, so an answer to an older read can arrive last.
@@ -216,7 +218,8 @@ export class Store {
         return true;
       }
       case "unchanged":
-        this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok", mark });
+        // Only the to-dos are shown with the time they were last confirmed. The quota counts from the answer that brought its own time.
+        this.entries.set(key, { ...before, receivedAt: name === "items" ? result.at : before?.receivedAt, status: before?.data === undefined ? "pending" : "ok", mark });
         return before?.status !== "ok" && before?.data !== undefined;
       case "missing": this.entries.set(key, { status: "missing" }); return before?.status !== "missing";
       case "failed": this.entries.set(key, { ...before, status: "failed", offline: result.offline }); return before?.status !== "failed";

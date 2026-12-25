@@ -43,6 +43,9 @@ export function eventsUrl(href: string, ticket: string, since: string | null): s
 }
 const REFUSED_CODES: ReadonlySet<number> = new Set([1008, 4401, 4403]), NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
 
+// The store reads one list at a time, so a request that a dead network never answers would hold back every later one.
+const READ_LIMIT_MS = 30_000;
+
 export class HttpSource implements Source {
   readonly readFeed = readFeed;
   readonly readTimeline = readTimeline;
@@ -66,9 +69,10 @@ export class HttpSource implements Source {
 
   changes(since: string | null, handlers: ChangeHandlers): ChangeSocket {
     let ended = false, socket: WebSocket | undefined;
+    const asking = new AbortController();
     const end = (refused: boolean) => { if (!ended) { ended = true; handlers.closed(refused); } };
     void (async () => {
-      const result = await this.post<EventsTicket>(EVENTS_TICKET_PATH, undefined);
+      const result = await this.post<EventsTicket>(EVENTS_TICKET_PATH, undefined, { signal: asking.signal });
       if (ended) return;
       if (!result.ok) return end(result.status === 401 || result.status === 403);
       const ticket = result.data.ticket;
@@ -80,11 +84,11 @@ export class HttpSource implements Source {
       connected.onerror = () => connected.close();
       connected.onclose = (event: CloseEvent) => end(REFUSED_CODES.has(event.code));
     })();
-    return { close: () => { ended = true; socket?.close(); } };
+    return { close: () => { ended = true; asking.abort(); socket?.close(); } };
   }
 
   // Reads of the core's version can cross, and the store leaves out the older one. A tag kept from it would pin the older version by a 304.
-  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), undefined, name !== "status");
+  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), AbortSignal.timeout(READ_LIMIT_MS), name !== "status");
   /**
    * Binds this source to the first token it is given: a request goes out only while the stored token is that one, so work
    * one person started never goes on as another (lina#832). False for any other token, which needs a source of its own.
@@ -210,7 +214,7 @@ export class HttpSource implements Source {
     if (retryStatuses?.includes(response.status)) return { kind: "failed", offline: false, at, retryable: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
     try { const data = (await response.json()) as T, tag = response.headers.get("ETag"); if (tag && tagged) this.etags.set(url, tag); return { kind: "data", data, at }; }
-    catch { return { kind: "failed", offline: false, at }; }
+    catch { return { kind: "failed", offline: signal?.aborted ?? false, at }; }
   }
 
   addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });

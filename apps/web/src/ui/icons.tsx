@@ -61,3 +61,5 @@ export const RetryIcon = () => <Icon size={16}><path d="M20 5v5h-5M4 19v-5h5M19.
 export const DriveIcon = () => <Icon><path d="M3 13h18M6 5h12l3 8v6H3v-6zM7 16h.01M11 16h.01" /></Icon>;
 export const UndoIcon = () => <Icon><path d="M9 6 4 11l5 5M4 11h10.5a4.5 4.5 0 0 1 0 9H11" /></Icon>;
 export const AlertIcon = () => <Icon><path d="M12 4 2.8 19.5h18.4zM12 10v4m0 2.5h.01" /></Icon>;
+export const ReconnectingIcon = () => <Icon><path d="M21 12a9 9 0 1 1-6.2-8.56" /></Icon>;
+export const OfflineIcon = () => <Icon><path d="M12 20h.01M8.5 16.4a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 5.2-2.7M19 12.9a10 10 0 0 0-2-1.5M2 8.8a15 15 0 0 1 4.2-2.6M22 8.8a15 15 0 0 0-11.3-3.8M2 2l20 20" /></Icon>;

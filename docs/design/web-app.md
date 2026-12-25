@@ -174,7 +174,7 @@ For each screen port, compare the canonical and running app captures side by sid
 | Loading | One progress indicator while the request is outstanding. Keep the last good result visible on refresh and show its age. |
 | Empty | A successful response with no matches offers a change of filter or a valid first action. |
 | Access denied | On a denial or revocation, remove protected content and stop the action. Offer only a permitted way to restore access. |
-| Disconnected or stale | Keep a local draft. Show the last confirmed state. If another window changed the record, compare versions before writing. |
+| Disconnected or stale | Keep a local draft. Show the last confirmed state. To-dos put a banner over the list with the time they last arrived. If another window changed the record, compare versions before writing. |
 | Stopped or partly complete | Identify the saved work and the unfinished step. Resume only what remains. |
 | Error or retry | Preserve valid input on failure. If a send may have succeeded, reconcile the original request before retrying. Never redirect it to another goal. |
 | Complete | Show verified task counts, a saved revision, or a confirmed service result. An acknowledgement or an external handoff proves only that step. |

@@ -65,6 +65,7 @@ export const W = {
   spend: (spend: { budget: string; used: string; left: string }) => [`예산 ${spend.budget}`, `사용 ${spend.used}`, `남음 ${spend.left}`].join(SEP),
   fresh: (seconds: number) => `갱신 ${seconds < 5 ? JUST_NOW : `${seconds}초 전`}`,
   connecting: "연결 중", stale: "갱신 지연", offline: "연결 끊김",
+  reconnecting: "실시간 연결을 다시 잇는 중", lastUpdate: (time: string) => `마지막 갱신 ${time}`,
   updateReady: "새 버전", updateNow: "새로고침", updateBusy: "보내거나 읽는 중 · 잠시 뒤 다시 시도", updateUnsaved: "저장하지 않은 글 있음", updateFailed: "쓰던 글을 보관하지 못함", updateStopped: "새 버전을 열지 못함",
   unsupportedPreview: "미리보기를 지원하지 않는 형식", missingFileUrl: "파일 주소 없음",
   fileExpired: "파일 주소 만료", fileRefused: "파일 접근 거절",
