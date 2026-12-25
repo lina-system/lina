@@ -481,6 +481,12 @@ async fn goes_back(name: &str, served: bool) {
     })
     .await;
     evict(&h, &db, (node, &key), (task, run), open).await;
+    let dir = h.task_dir("machine", task);
+    crate::eventually(
+        "the node made no new clone of the repository at the saved revision",
+        async || (dir.join("kept-work").exists() && dir.join("work/items").is_file()).then_some(()),
+    )
+    .await;
 
     let left = ended_after_eviction(&h, &db, task, run, 3).await;
     let requests = asks(&h);
@@ -490,7 +496,6 @@ async fn goes_back(name: &str, served: bool) {
     assert_eq!(briefs.matches("evicted-brief").count(), 1);
     let tools = texts(resumed, &["tool"]).join(" ");
     assert!(tools.contains("one-output") && !tools.contains("two-output"));
-    let dir = h.task_dir("machine", task);
     assert_eq!(fs::read(dir.join("work/items")).unwrap(), b"13");
     // What the evicted claim did after the saved revision stays beside the restored folder.
     let mut kept = fs::read_dir(dir.join("kept-work")).unwrap();
