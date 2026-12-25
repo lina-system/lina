@@ -184,8 +184,10 @@ async fn again(
         "style" => of(STYLES).await?,
         "chan" => parsed(intake::stored(tx, text("target_key"), room, text("channel_key")).await?)?,
         "rule" => {
-            let rule = Uuid::parse_str(text("target_key"))
-                .map_err(|_| ForgetError::refuse("a withdrawn rule has no valid id", false))?;
+            let key = text("target_key");
+            let rule = Uuid::parse_str(key).map_err(|_| {
+                ForgetError::refuse(format!("the withdrawn rule {key:?} has no valid id"), false)
+            })?;
             // First, because forgetting the rule clears which message it was said in.
             records::forget_rule_calls(tx, rule).await?;
             tx.execute(RULE, &[&entry.row]).await?;

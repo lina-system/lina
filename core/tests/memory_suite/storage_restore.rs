@@ -1486,11 +1486,11 @@ async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationsh
             cnt!(c, "world.agents WHERE feeling_rule IS NOT NULL"),
             cnt!(
                 c,
-                "talk.messages WHERE tool_calls::text LIKE '%how you feel%'"
+                "talk.messages WHERE tool_calls::text LIKE '%how you feel%' OR (uid = 'alpha:rule-result' AND content LIKE '{%')"
             ),
         ]
     };
-    eq! { words(&r.c).await, [1, 1, 1, 1, 1] };
+    eq! { words(&r.c).await, [1, 1, 1, 1, 2] };
     cli_ok(&r.backup());
 
     for (target, order) in [
