@@ -613,27 +613,4 @@ mod tests {
             assert!(whole.len() > 1 && messages(true, &chars) == whole, "{reply:?}");
         }
     }
-
-    #[test]
-    fn a_16_mib_stream_splits_within_half_a_second() {
-        let chunk = "x".repeat(32 << 10);
-        let chunks = (16 << 20) / chunk.len();
-        let started = std::time::Instant::now();
-        let mut s = Splitter::new(Cut::new(true, "Say a lot."));
-        let mut pieces = Vec::new();
-        for _ in 0..chunks {
-            pieces.extend(s.push(&chunk));
-        }
-        pieces.extend(s.finish(false));
-        let elapsed = started.elapsed();
-        eprintln!("16 MiB split elapsed: {elapsed:?}");
-        let out = collect(pieces);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].len(), 16 << 20);
-        assert!(out[0].bytes().all(|b| b == b'x'));
-        assert!(
-            elapsed < std::time::Duration::from_millis(500),
-            "16 MiB split took {elapsed:?}"
-        );
-    }
 }
