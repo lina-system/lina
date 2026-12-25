@@ -200,7 +200,7 @@ Nothing in these rules reads a price or a token count, and a time decides only h
 
 ### Calculated figures
 
-Use the `calculate` host tool for every figure you compute in a conversation or goal. A call takes an `operation` and an ordered `inputs` array. Each input has four strings. `value` is a decimal, `unit` names the unit or scale, `period` gives the period covered or `unknown`, and `link` names the evidence in this turn.
+Use the `calculate` host tool for every figure you compute in a conversation or goal. A call takes an `operation` and an ordered `inputs` array. Each input has four strings. `value` is a decimal, `unit` names the unit or scale, `period` gives the period covered or `unknown`, and `link` names the evidence in this turn. The core checks that the link belongs to the turn; it does not compare the value with what the link says, except for an earlier calculation (`calc:`).
 
 | Operation | Inputs in order | Result unit |
 | --- | --- | --- |
