@@ -35,7 +35,7 @@ impl Caps {
         )
     }
 
-    fn can_be_saved(&self) -> bool {
+    pub(super) fn can_be_saved(&self) -> bool {
         let amounts = 0..=Self::MOST_AMOUNT;
         amounts.contains(&self.day) && amounts.contains(&self.month) && self.margin_percent >= 0
     }

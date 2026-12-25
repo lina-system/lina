@@ -1,7 +1,8 @@
 -- The spending limits live in the settings revisions (lina#1672). A store whose newest approved caps card set them keeps
 -- them as one new revision; a store with no such card adds none and stays on the defaults. The amounts stop at the
 -- largest whole number a JSON client reads exactly, which is what the settings accept.
--- Rollback: append a settings revision without the `spending` key.
+-- Rollback: append a settings revision without the `spending` key. An older core then reads the newest approved caps card
+-- again, which can allow more than limits saved here since: approve a card with the lower ones.
 WITH caps AS (
     SELECT least(day_cap, 9007199254740991) AS day, least(month_cap, 9007199254740991) AS month, margin
     FROM goals.spend_cards WHERE kind = 'caps' AND approved ORDER BY answered_at DESC LIMIT 1
