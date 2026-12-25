@@ -80,11 +80,19 @@ export function gather() {
     if (!solid.has(el)) solid.set(el, getComputedStyle(el).opacity === '1' && (!(el.parentElement ?? el.getRootNode().host) || full(el.parentElement ?? el.getRootNode().host)));
     return solid.get(el);
   };
-  // The boxes a style adds with ::before and ::after. No point of the page leads to them, so only their size is known.
-  const added = (el) => ['::before', '::after'].map((name) => ({ name, style: getComputedStyle(el, name) })).filter(({ style }) => !['none', 'normal'].includes(style.content) && style.display !== 'none' && style.visibility === 'visible' && style.opacity > 0)
-    .map((box) => ({ ...box, width: parseFloat(box.style.width) || 0, height: parseFloat(box.style.height) || 0 }));
+  // The boxes a style adds with ::before and ::after. No point of the page leads to them, so their style tells the place.
+  const added = (el) => ['::before', '::after'].map((name) => ({ style: getComputedStyle(el, name) })).filter(({ style }) => !['none', 'normal'].includes(style.content) && style.display !== 'none' && style.visibility === 'visible' && style.opacity > 0)
+    .map(({ style }) => {
+      const width = parseFloat(style.width) || 0, height = parseFloat(style.height) || 0, own = getComputedStyle(el);
+      // Its place is known only when it is laid out from this element and not moved afterwards.
+      const placed = style.position === 'absolute' && own.position !== 'static' && style.transform === 'none' && style.translate === 'none';
+      const left = parseFloat(style.left), top = parseFloat(style.top);
+      const covers = placed && left <= 0 && top <= 0 && left + width >= el.clientWidth && top + height >= el.clientHeight;
+      const away = placed && own.overflow !== 'visible' && (left >= el.clientWidth || top >= el.clientHeight || left + width <= 0 || top + height <= 0);
+      return { style, size: away ? 0 : width * height, covers };
+    });
   // The style of an added box laid over all of an element, which hides the element's own background.
-  const over = (el) => added(el).findLast(({ style, width, height }) => ['absolute', 'fixed'].includes(style.position) && !(style.zIndex < 0) && style.opacity === '1' && width >= el.clientWidth && height >= el.clientHeight && (hex(style.backgroundColor)?.length === 7 || style.backgroundImage !== 'none'))?.style;
+  const over = (el) => added(el).findLast(({ style, covers }) => covers && !(style.zIndex < 0) && style.opacity === '1' && (hex(style.backgroundColor)?.length === 7 || style.backgroundImage !== 'none'))?.style;
   const shown = (el) => over(el) ?? getComputedStyle(el);
   const opaque = (el) => hex(shown(el).backgroundColor)?.length === 7 && full(el);
   const picture = (el) => el.matches(images) || shown(el).backgroundImage !== 'none';
@@ -167,7 +175,7 @@ export function gather() {
     }
     // A picture or gradient on the same element hides its colour.
     const cover = over(el), surface = cover || style.backgroundImage !== 'none' ? null : hex(style.backgroundColor);
-    const boxes = added(el).map((box) => ({ colour: box.style.backgroundImage === 'none' ? hex(box.style.backgroundColor) : null, size: box.width * box.height })).filter((box) => box.colour && box.size > 0);
+    const boxes = added(el).map((box) => ({ colour: box.style.backgroundImage === 'none' ? hex(box.style.backgroundColor) : null, size: box.size })).filter((box) => box.colour && box.size > 0);
     const open = surface || boxes.length ? uncovered(el, box) : 0;
     if (surface) add('surface', surface, Math.round(area * open));
     for (const { colour, size } of boxes) add('surface', colour, Math.round(size * open));
