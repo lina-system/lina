@@ -608,8 +608,6 @@ impl Runner {
         fits
     }
 
-    /// Sweeps. Only polls renew leases, so while a sweep takes long the node goes on polling, without room: what the
-    /// sweep frees is not free yet.
     fn sweep_grace(&self) -> Duration {
         let Some((sent, renewal)) = self.last_poll else {
             return SWEEP_GRACE;
@@ -618,6 +616,8 @@ impl Runner {
         SWEEP_GRACE.min(remaining).max(Duration::from_millis(20))
     }
 
+    /// Sweeps. Only polls renew leases, so while a sweep takes long the node goes on polling, without room: what the
+    /// sweep frees is not free yet.
     async fn sweep(&mut self) {
         // A task of its own: it holds the gate, and must go on while a poll below is awaited.
         let mut sweep = tokio::spawn(run_sweep(
