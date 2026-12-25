@@ -67,7 +67,11 @@ test("a goal keeps parallel steps, their evidence and the chat destination throu
     const line = stop ? "Review stopped" : "Review in progress";
     await expect(chat.locator(".item-card-status .one-line")).toHaveText(line);
     if (phoneViewport(page)) {
-      await card("Review records").click();
+      await page.goto("/app/#/talk");
+      const homeRow = page.getByTestId("goal-list").locator(".goal-row").filter({ hasText: "Review records" });
+      await expect(homeRow.locator(".state-pill")).toHaveText("내 할 일", { timeout: 15_000 });
+      await homeRow.locator("a").click();
+      await page.getByTestId("thread-progress").click();
     } else {
       await page.goto("/app/#/todos");
       await expect(list.locator(".goal-status")).toHaveText(line);
