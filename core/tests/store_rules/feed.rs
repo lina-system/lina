@@ -14,6 +14,9 @@ use uuid::Uuid;
 
 use crate::*;
 
+#[path = "feed_entries.rs"]
+mod entries;
+
 const NEWS: &str = "https://example.com/news";
 const PAGE: &str = "# Harbor Hall 2027\n\
     Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 55,000 won. See https://example.com/harbor for seats.\n\
@@ -35,6 +38,9 @@ fn festival() -> Proposal<'static> {
         event_on: day(2027, 3, 5),
         summary: "2027년 3월 5일 19:00에 열리고 표는 55000원입니다.",
         reason: "You asked about concerts near the harbor.",
+        entry: None,
+        topics: &[],
+        publisher: "Harbor Hall",
     }
 }
 
@@ -48,6 +54,9 @@ fn gala() -> Proposal<'static> {
         event_on: day(2027, 2, 20),
         summary: "The gala of February 20 is off. Refunds come within 14 days.",
         reason: "You hold tickets.",
+        entry: None,
+        topics: &[],
+        publisher: "Harbor Hall",
     }
 }
 
@@ -62,40 +71,43 @@ fn plain<'a>(passage: &'a str, event: &'a str, summary: &'a str) -> Proposal<'a>
         event_on: None,
         summary,
         reason: "You live near the harbor.",
+        entry: None,
+        topics: &[],
+        publisher: "Harbor Hall",
     }
 }
 
-const FORGET: &str = "SELECT outcome FROM talk.forget_message($1, $2, 'owner')";
+pub(super) const FORGET: &str = "SELECT outcome FROM talk.forget_message($1, $2, 'owner')";
 const PROPOSE: &str = "SELECT outcome FROM memory.feed_contribute($1, $2, 'https://example.com/news', $3, NULL, 'Harbor Festival', 'Harbor Festival',
     'announced', NULL, 'It opens.', 'You asked.')";
 
-struct World {
-    o: Client,
-    store: Store,
-    db: support::Database,
+pub(super) struct World {
+    pub(super) o: Client,
+    pub(super) store: Store,
+    pub(super) db: support::Database,
 }
 
-struct Read<'a> {
-    agent: &'a str,
-    holder: &'a str,
-    turn: Uuid,
-    tool: &'a str,
-    kind: &'a str,
-    origin: &'a str,
+pub(super) struct Read<'a> {
+    pub(super) agent: &'a str,
+    pub(super) holder: &'a str,
+    pub(super) turn: Uuid,
+    pub(super) tool: &'a str,
+    pub(super) kind: &'a str,
+    pub(super) origin: &'a str,
     /// None keeps the page by reference.
-    body: Option<&'a str>,
-    published: Option<&'a str>,
+    pub(super) body: Option<&'a str>,
+    pub(super) published: Option<&'a str>,
 }
 
 impl World {
-    async fn new(name: &str) -> Self {
+    pub(super) async fn new(name: &str) -> Self {
         let (db, o) = open_owner(name).await;
         exec(&o, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model'), ('beta', 'test-model')").await;
         let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
         Self { o, store, db }
     }
 
-    async fn turn(&self, agent: &str, holder: &str) -> Uuid {
+    pub(super) async fn turn(&self, agent: &str, holder: &str) -> Uuid {
         run(&self.o, "INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
             SELECT gen_random_uuid(), $1, $2, 'app', 'x' WHERE NOT EXISTS (
                 SELECT FROM talk.conversations WHERE agent_id = $1 AND holder = $2 AND kind = 'app')", &[&agent, &holder]).await;
@@ -104,7 +116,7 @@ impl World {
             WHERE agent_id = $1 AND holder = $2 AND kind = 'app' RETURNING turn_id", &[&agent, &holder]).await
     }
 
-    async fn keep(&self, read: Read<'_>) -> i64 {
+    pub(super) async fn keep(&self, read: Read<'_>) -> i64 {
         let message: i64 = one(&self.o, "INSERT INTO talk.messages (uid, source, agent_id, holder, role, content, content_sha256, turn_id, tool_name)
             VALUES ('agent:' || gen_random_uuid(), 'agent', $1, $2, 'tool', 'result', 'x', $3, $4) RETURNING message_id",
             &[&read.agent, &read.holder, &read.turn, &read.tool]).await;
@@ -148,7 +160,7 @@ impl World {
     }
 
     /// The person asks alpha to forget something.
-    async fn order(&self) -> i64 {
+    pub(super) async fn order(&self) -> i64 {
         let turn = self.turn("alpha", "owner").await;
         run(
             &self.o,
@@ -161,7 +173,7 @@ impl World {
     }
 
     /// Returns once *n* sessions of this database wait for a lock.
-    async fn waiting(&self, n: i64) {
+    pub(super) async fn waiting(&self, n: i64) {
         let locks = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
         tokio::time::timeout(Duration::from_secs(20), async {
             while count_of(&self.o, locks, &[]).await < n {
@@ -172,7 +184,7 @@ impl World {
         .expect("the sessions wait for a lock");
     }
 
-    async fn propose_for(
+    pub(super) async fn propose_for(
         &self,
         agent: &str,
         holder: &str,
@@ -203,7 +215,13 @@ impl World {
         self.propose_for(agent, "owner", turn, source, p).await
     }
 
-    async fn added(&self, agent: &str, turn: Uuid, source: i64, p: &Proposal<'_>) -> i64 {
+    pub(super) async fn added(
+        &self,
+        agent: &str,
+        turn: Uuid,
+        source: i64,
+        p: &Proposal<'_>,
+    ) -> i64 {
         match self.propose(agent, turn, source, p).await {
             Ok(Contributed::Added(id)) => id,
             other => panic!("{other:?}"),
@@ -230,7 +248,7 @@ impl World {
             .collect()
     }
 
-    async fn withdraw(&self, agent: Option<&str>, id: i64) -> bool {
+    pub(super) async fn withdraw(&self, agent: Option<&str>, id: i64) -> bool {
         match agent {
             Some(agent) => {
                 self.store
@@ -758,8 +776,9 @@ async fn an_excluded_source_leaves_every_agents_contributions_out_until_it_is_un
         .unwrap()
         .unwrap();
     assert_eq!(w.ids("owner").await, [other]);
-    // What arrives after the exclusion stays out too.
-    let late = w.added("alpha", a_turn, a_page, &gala()).await;
+    // What arrives after the exclusion is refused.
+    let late = w.propose("alpha", a_turn, a_page, &gala()).await;
+    assert!(matches!(late, Err(Error::Excluded)), "{late:?}");
     assert_eq!(w.ids("owner").await, [other]);
 
     w.store
@@ -767,6 +786,8 @@ async fn an_excluded_source_leaves_every_agents_contributions_out_until_it_is_un
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(w.ids("owner").await, [other, second, first]);
+    let late = w.added("alpha", a_turn, a_page, &gala()).await;
     assert_eq!(w.ids("owner").await, [late, other, second, first]);
 }
 
@@ -953,6 +974,37 @@ async fn an_exclusion_fills_the_rows_from_before_the_migration_in_one_order() {
     });
     // As it waits for the second row it holds the first and has not reached the third.
     assert_eq!(free, [ids[2]]);
+}
+
+#[tokio::test]
+async fn a_proposal_waits_for_a_forgetting_of_its_page_and_neither_fails() {
+    let w = World::new("feed_forget_order").await;
+    let (turn, page) = w.news("alpha").await;
+    w.added("alpha", turn, page, &festival()).await;
+    let order = w.order().await;
+    let uid = "SELECT m.uid FROM talk.messages AS m JOIN memory.sources AS s USING (message_id) WHERE s.source_id = $1";
+    let uid: String = one(&w.o, uid, &[&page]).await;
+
+    // A forget as far as its lock on the passages, which it takes before the one on the page.
+    let forget = connect(&w.db.owner_dsn()).await;
+    act_as(&forget, "alpha").await;
+    exec(
+        &forget,
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
+        SELECT FROM memory.spans FOR UPDATE",
+    )
+    .await;
+    let again = plain(OPENING, "Tickets", "Tickets cost 55,000 won.");
+    let (answer, ()) = tokio::join!(w.propose("alpha", turn, page, &again), async {
+        w.waiting(1).await;
+        let forgotten: String = one(&forget, FORGET, &[&uid, &order]).await;
+        assert_eq!(forgotten, "forgotten");
+        exec(&forget, "COMMIT").await;
+    });
+    assert!(matches!(answer, Err(Error::UnknownSource)), "{answer:?}");
+    let left = "SELECT count(*) FROM memory.sources WHERE source_id = $1";
+    assert_eq!(count_of(&w.o, left, &[&page]).await, 0);
+    assert_eq!(w.rows().await, 0);
 }
 
 #[tokio::test]

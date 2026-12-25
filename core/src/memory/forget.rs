@@ -598,7 +598,11 @@ async fn erase(
             tx.query_one(FORGET_PAGE, &[slug, &include_history, message, person])
                 .await?
         }
-        TargetRef::Rule(id) => tx.query_one(FORGET_RULE, &[id, message, person]).await?,
+        TargetRef::Rule(id) => {
+            // First, because forgetting the rule clears which message it was said in.
+            records::forget_rule_calls(tx, *id).await?;
+            tx.query_one(FORGET_RULE, &[id, message, person]).await?
+        }
         TargetRef::Style(id) => tx.query_one(FORGET_STYLE, &[id, message, person]).await?,
         TargetRef::Channel(id) => tx.query_one(FORGET_CHAN, &[id, message, person]).await?,
     };

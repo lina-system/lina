@@ -1,6 +1,6 @@
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { Notice } from "../../client/src/api/client";
-import { gotoSynthetic, LIST_ROUTES, phoneViewport, serveCore, withToken } from "./helpers";
+import { eventSocket, gotoSynthetic, LIST_ROUTES, phoneViewport, serveCore, withToken } from "./helpers";
 
 // lina#33: a notice's address opens the app at what it is about, read from the address itself when the page loads, so
 // opening does not wait on the worker's `notificationclick`. The core sends `#/talk/<agent>?card=<id>`; a notice of
@@ -55,12 +55,12 @@ test("the notice list keeps its rows apart by read state, narrows to the unread 
 
 /** The open notice list of a core that holds `length` unread notices, every one with an item but the 101st when `plain`. Its reads fail while `failing` names them, and an older page waits for `gate`. */
 async function openList(page: Page, length: number, plain = false) {
-  const core = { failing: "" as "" | "first" | "older", older: 0, gate: Promise.resolve(), socket: undefined as WebSocketRoute | undefined };
+  const core = { failing: "" as "" | "first" | "older", older: 0, gate: Promise.resolve(), ...eventSocket() };
   let rows: Notice[] = [];
   await withToken(page, "token-a");
   await serveCore(page, {
     routes: [...LIST_ROUTES, ["notices"], ["settings"]],
-    onSocket: (socket) => { core.socket = socket; },
+    onSocket: core.onSocket,
     prepare: (source) => {
       const first = source.scene.notices[0];
       rows = Array.from({ length }, (_, i) => ({ ...first, id: `6f1d2c3a-0000-4000-8000-${String(900 - i).padStart(12, "0")}`, at: first.at - i * 60, item_id: plain && i === 100 ? null : first.item_id, read: false }));
@@ -116,8 +116,9 @@ test.describe("a retry of the notice list", () => {
     await expect(list.getByTestId("notice")).toHaveCount(3);
     await expect(list.getByTestId("notice-tab-all")).toBeFocused();
     await list.getByTestId("notice-tab-unread").click();
+    const socket = await core.socket();
     core.failing = "first";
-    core.socket!.send(JSON.stringify({ cursor: "c2", events: [{ source: "goals", kind: "notice", id: "6f1d2c3a-0000-4000-8000-000000000900", at: 0 }] }));
+    socket.send(JSON.stringify({ cursor: "c2", events: [{ source: "goals", kind: "notice", id: "6f1d2c3a-0000-4000-8000-000000000900", at: 0 }] }));
     await retry.focus();
     core.failing = "";
     await page.keyboard.press("Enter");

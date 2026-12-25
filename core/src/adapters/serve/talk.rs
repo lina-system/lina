@@ -174,6 +174,28 @@ pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
         for check in batch.checks {
             panics::spawn("routine check", run_check(Arc::clone(&app), check));
         }
+        for check in batch.duties {
+            panics::spawn("duty check", run_duty_check(Arc::clone(&app), check));
+        }
+    }
+}
+
+/// A store failure leaves the check running in the record, and the tick after its deadline settles it as unknown.
+async fn run_duty_check(app: Arc<App>, check: crate::goals::DutyCheck) {
+    let store = &app.services.store;
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => {
+            eprintln!("lina-core: the check of a duty did not start: {error}");
+            return;
+        }
+    };
+    let settled = match check.run(store, &app.services.home, &program).await {
+        Ok(answer) => check.finish(store, answer, SystemTime::now().into()).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = settled {
+        crate::store::report(&error);
     }
 }
 

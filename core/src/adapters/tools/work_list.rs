@@ -37,7 +37,7 @@ const GOALS: &str = concat!(
     "SELECT i.item_id, i.title, i.state, i.detail, i.line,
         coalesce(a.name, i.agent), count(*) OVER ()
     FROM ",
-    crate::goals::listed_items!("WHERE $2::bool OR agent = $1"),
+    crate::goals::listed_items!("$2::bool OR agent = $1"),
     " i
     LEFT JOIN world.agent_list a ON a.id = i.agent
     WHERE i.kind = 'goal' AND ($2::bool OR i.agent = $1)

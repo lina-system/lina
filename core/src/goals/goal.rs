@@ -150,9 +150,12 @@ const SEEN: &str = concat!(
 );
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
 /// A linked goal (`task_id` set) reports to the goal that handed it the part, never to the person, whatever its task's state.
-const GOAL_META: &str =
+/// A goal that only carries a duty's check reports to its duty.
+const GOAL_META: &str = concat!(
     "SELECT agent, title, line, (extract(epoch FROM state_at) * 1000000)::bigint
-    FROM goals.goals WHERE goal_id = $1 AND task_id IS NULL";
+    FROM goals.goals g WHERE goal_id = $1 AND task_id IS NULL AND NOT ",
+    super::duty::carries_check!("g.goal_id")
+);
 const GOAL_DONE_AND_VERIFIED: &str = "SELECT EXISTS (
         SELECT 1 FROM goals.goals g
         WHERE g.goal_id = $1 AND g.state = 'done'
@@ -508,7 +511,17 @@ pub async fn goal_pause(
 
 /// Stops an open goal, cancels live runs, recursively stops linked sub-goals, and touches any waiting parent goal.
 pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<bool, StoreError> {
-    goal_stop_inner(tx, goal, why, None, None).await
+    goal_stop_inner(tx, goal, why, None, None, None).await
+}
+
+/// Stops an open goal with the agent's one line on what was checked or changed, which a duty's receipt keeps.
+pub async fn goal_stop_with_line(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    why: &str,
+    line: Option<&str>,
+) -> Result<bool, StoreError> {
+    goal_stop_inner(tx, goal, why, None, None, line).await
 }
 
 /// Stops an open goal with an explicit structured [`super::ledger::EndReason`].
@@ -518,7 +531,7 @@ pub async fn goal_stop_with_reason(
     reason: super::ledger::EndReason,
     why: &str,
 ) -> Result<bool, StoreError> {
-    goal_stop_inner(tx, goal, why, None, Some(reason)).await
+    goal_stop_inner(tx, goal, why, None, Some(reason), None).await
 }
 
 pub async fn goal_stop_at(
@@ -527,7 +540,7 @@ pub async fn goal_stop_at(
     why: &str,
     at: Option<SystemTime>,
 ) -> Result<bool, StoreError> {
-    goal_stop_inner(tx, goal, why, at, None).await
+    goal_stop_inner(tx, goal, why, at, None, None).await
 }
 
 async fn goal_stop_inner(
@@ -536,6 +549,7 @@ async fn goal_stop_inner(
     why: &str,
     at: Option<SystemTime>,
     reason: Option<super::ledger::EndReason>,
+    line: Option<&str>,
 ) -> Result<bool, StoreError> {
     let reason_str = reason.map(super::ledger::EndReason::as_str);
     if !lock_exec_event(
@@ -553,7 +567,15 @@ async fn goal_stop_inner(
         run::cancel_at(tx, RunId(row.get(0)), at).await?;
     }
     for row in tx.query(PARTS, &[&goal.0]).await? {
-        Box::pin(goal_stop_inner(tx, GoalId(row.get(0)), why, at, reason)).await?;
+        Box::pin(goal_stop_inner(
+            tx,
+            GoalId(row.get(0)),
+            why,
+            at,
+            reason,
+            None,
+        ))
+        .await?;
     }
     for row in tx.query(FIRST, &[&goal.0]).await? {
         touch(tx, GoalId(row.get(0))).await?;
@@ -573,6 +595,7 @@ async fn goal_stop_inner(
         };
         super::ledger::sync_goal_ended(tx, goal, reason, by, note).await?;
     }
+    super::duty::receipt(tx, goal, false, why, line).await?;
     if why != "person" {
         record_goal_end_outgoing(tx, goal, true).await?;
     }
@@ -861,6 +884,9 @@ async fn end(
         emit(tx, Kind::Task, parent_task.0, Some(row.get(1))).await?;
         super::steps::bind_inputs(tx, GoalId(row.get(1))).await?;
     }
+    // A person's end writes no line of its own: a missing-proof note is the core's, not an account of the work.
+    let account = line.filter(|_| why != "person");
+    super::duty::receipt(tx, goal, true, why, account).await?;
     if why != "person" {
         record_goal_end_outgoing(tx, goal, false).await?;
     }

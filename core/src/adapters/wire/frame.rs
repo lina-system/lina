@@ -444,12 +444,18 @@ pub enum ToEngine {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         gate: bool,
     },
-    /// `note` follows the result of an allowed call.
-    Verdict { id: String, #[serde(flatten)] verdict: Verdict, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
+    /// `note` follows the result of an allowed call. `gate` is as on `tool_result`, for the result the engine's own tool gives.
+    Verdict {
+        id: String,
+        #[serde(flatten)] verdict: Verdict,
+        #[serde(skip_serializing_if = "Option::is_none")] note: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")] gate: bool,
+    },
     Masked { id: String, texts: Vec<String> },
     /// The core counted the call of the subagent's `unasked` frame `id`; the subagent's next model request waits for it.
     Counted { id: String },
-    /// The core persisted and revalidated gated `tool_result` `id`; the next model request may run.
+    /// The core persisted and revalidated the result of the call whose gated `tool_result` or `verdict` was `id`; the
+    /// next model request may run.
     Continue { id: String },
     /// Core accepted or refused a detached subagent requested by `detach_task`.
     DetachAccepted {
@@ -703,8 +709,178 @@ pub struct Read {
     pub call: String,
     pub kind: SourceKind,
     pub source: String,
+    /// Where a page was after redirects.
+    #[serde(default)]
+    pub final_url: Option<String>,
+    #[serde(default)]
+    pub feed: Option<Feed>,
+    /// The address answered with an image or another file that has no text to keep; the text is empty then.
+    #[serde(default)]
+    pub no_text: bool,
+    /// The text is the source as served, which the agent asked for with `:raw`, and not what the page or feed says.
+    #[serde(default)]
+    pub raw: bool,
+    /// The text is only what the page shows before its scripts run.
+    #[serde(default)]
+    pub needs_javascript: bool,
     #[serde(flatten)]
     pub body: Body,
+}
+
+impl Read {
+    /// The outcome of the address when what the engine says of the text already decides it.
+    pub fn told(&self) -> Option<&'static str> {
+        if self.raw {
+            Some("raw")
+        } else if self.no_text {
+            Some("no_text")
+        } else {
+            self.needs_javascript.then_some("unchecked")
+        }
+    }
+
+    /// Masks the text and what its entries state. Each entry is masked on its own, so what one hides never moves
+    /// another's range. A mask that reaches from one entry into the next leaves no range to trust: the text stays as
+    /// masked whole and the entries go.
+    pub fn mask(&mut self, mask: impl Fn(&str) -> String) {
+        let Body::Text { text } = &mut self.body else {
+            return;
+        };
+        let whole = mask(text);
+        if let Some(feed) = &mut self.feed {
+            match masked_apart(text, &feed.entries, &mask) {
+                Some((apart, ranges)) if apart == whole => {
+                    for (entry, (start, end)) in feed.entries.iter_mut().zip(ranges) {
+                        (entry.start, entry.end) = (start, end);
+                        let shown = whole.chars().skip(start as usize);
+                        let shown: String = shown.take((end - start) as usize).collect();
+                        let title = mask(&entry.title);
+                        if shown.contains(&title) {
+                            entry.title = title;
+                        } else {
+                            // A secret that begins in the title and ends below it is masked only in the entry's text.
+                            // The feed's identifier may hold it too, in a form that no mask knows.
+                            entry.key = None;
+                            let line = shown.lines().next().unwrap_or_default();
+                            entry.title = mask(line.strip_prefix("## ").unwrap_or(line));
+                        }
+                        entry.key = entry.key.as_deref().map(&mask);
+                        entry.link = entry.link.as_deref().map(&mask);
+                    }
+                }
+                _ => feed.entries.clear(),
+            }
+        }
+        *text = whole;
+    }
+}
+
+/// `text` masked piece by piece with each entry's new range; `None` when the ranges do not follow one another inside it.
+fn masked_apart(
+    text: &str,
+    entries: &[FeedEntry],
+    mask: impl Fn(&str) -> String,
+) -> Option<(String, Vec<(u32, u32)>)> {
+    let (mut out, mut ranges) = (String::with_capacity(text.len()), Vec::new());
+    let (mut rest, mut at, mut placed) = (text, 0, 0);
+    let mut push = |piece: &str| {
+        let piece = mask(piece);
+        out.push_str(&piece);
+        placed += piece.chars().count() as u32;
+        placed
+    };
+    for entry in entries {
+        let (gap, tail) = split_chars(rest, entry.start.checked_sub(at)?)?;
+        let (own, tail) = split_chars(tail, entry.end.checked_sub(entry.start)?)?;
+        if own.is_empty() {
+            return None;
+        }
+        ranges.push((push(gap), push(own)));
+        (rest, at) = (tail, entry.end);
+    }
+    push(rest);
+    Some((out, ranges))
+}
+
+fn split_chars(text: &str, count: u32) -> Option<(&str, &str)> {
+    let ends = text.char_indices().map(|(at, _)| at);
+    let at = ends.chain([text.len()]).nth(count as usize)?;
+    Some(text.split_at(at))
+}
+
+/// The entries a feed's text shows, and how many the feed holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Feed {
+    pub entries: Vec<FeedEntry>,
+    pub total: u32,
+}
+
+/// `start` and `end` count characters of the text as sent, before any masking. The dates are as the feed wrote them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedEntry {
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Empty when the entry has none; the text then shows `Untitled`.
+    pub title: String,
+    #[serde(default)]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub published: Option<String>,
+    #[serde(default)]
+    pub updated: Option<String>,
+    pub start: u32,
+    pub end: u32,
+}
+
+/// An address the `read` tool got no page from. The call itself did not fail, so only this frame says so.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ReadFailed {
+    pub tool: String,
+    pub call: String,
+    pub source: String,
+    #[serde(default)]
+    pub final_url: Option<String>,
+    pub code: ReadFailure,
+    #[serde(default)]
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub retry_after_s: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadFailure {
+    Timeout,
+    RateLimited,
+    Refused,
+    Blocked,
+    NotFound,
+    ServerError,
+    HttpError,
+    UnreadableFeed,
+    UnreadableDocument,
+    NeedsJavascript,
+    PrivateAddress,
+    Unreachable,
+}
+
+impl ReadFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::RateLimited => "rate_limited",
+            Self::Refused => "refused",
+            Self::Blocked => "blocked",
+            Self::NotFound => "not_found",
+            Self::ServerError => "server_error",
+            Self::HttpError => "http_error",
+            Self::UnreadableFeed => "unreadable_feed",
+            Self::UnreadableDocument => "unreadable_document",
+            Self::NeedsJavascript => "needs_javascript",
+            Self::PrivateAddress => "private_address",
+            Self::Unreachable => "unreachable",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -892,6 +1068,7 @@ pub enum FromEngine {
     ReportCard(ReportCard),
     Usage(Usage),
     Read(Read),
+    ReadFailed(ReadFailed),
     Settled(Settled),
     Held,
     Subagent(Subagent),
@@ -918,10 +1095,10 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 24] = [
+    const KNOWN: [&str; 25] = [
         "noted", "steered",
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "mcp_listed", "command_declared", "command_started", "detach_task", "background_delivered", "error",
+        "piece", "report_card", "usage", "read", "read_failed", "settled", "held", "subagent", "subagent_progress", "retry", "mcp_listed", "command_declared", "command_started", "detach_task", "background_delivered", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);
@@ -954,6 +1131,38 @@ mod tests {
             (r#""cost":0.0000015,"#, Some(Some(0.000_001_5))), (r#""cost":0.10,"#, Some(Some(0.1))),
         ] {
             assert_eq!(read(cost), want, "{cost}");
+        }
+    }
+
+    #[test]
+    fn a_read_decodes_with_and_without_its_page_facts_and_a_failed_one_by_its_code() {
+        let Ok(FromEngine::Read(old)) = decode(br#"{"type":"read","tool":"read","call":"c1","kind":"web_page","source":"https://example.test/","text":"x"}"#) else { panic!("read"); };
+        assert_eq!((old.final_url, old.feed), (None, None));
+        let Ok(FromEngine::Read(new)) = decode(br#"{"type":"read","tool":"read","call":"c1","kind":"web_page","source":"https://example.test/","final_url":"https://example.test/feed","text":"News","feed":{"total":3,"entries":[{"title":"A","start":0,"end":4}]}}"#) else { panic!("feed"); };
+        assert_eq!(new.feed, Some(Feed { total: 3, entries: vec![FeedEntry { title: "A".into(), end: 4, ..FeedEntry::default() }] }));
+        assert_eq!(new.body, Body::Text { text: "News".into() });
+        let Ok(FromEngine::ReadFailed(failed)) = decode(br#"{"type":"read_failed","tool":"read","call":"c1","source":"https://example.test/","code":"rate_limited","status":429,"retry_after_s":120}"#) else { panic!("read_failed"); };
+        assert_eq!((failed.code, failed.status, failed.retry_after_s), (ReadFailure::RateLimited, Some(429), Some(120)));
+        assert!(matches!(decode(br#"{"type":"read_failed","tool":"read","call":"c1","source":"x","code":"tired"}"#), Err(Broken::Malformed(_))));
+    }
+
+    #[test]
+    fn a_masked_entry_moves_its_own_range_only() {
+        let entry = |start, end| FeedEntry { title: "가".into(), start, end, ..FeedEntry::default() };
+        let read = |text: &str, entries| Read {
+            tool: "read".into(), call: "c1".into(), kind: SourceKind::WebPage, source: String::new(), final_url: None, no_text: false, raw: false, needs_javascript: false,
+            feed: Some(Feed { entries, total: 2 }), body: Body::Text { text: text.into() },
+        };
+        let mask = |text: &str| text.replace("hunter2", "«gone»").replace("a|b", "ab");
+        let mut kept = read("# 새 소식\n\n## 가 hunter2\n\n## 나", vec![entry(8, 20), entry(22, 26)]);
+        kept.mask(mask);
+        let Body::Text { text } = &kept.body else { panic!("text"); };
+        let cut: Vec<String> = kept.feed.unwrap().entries.iter().map(|e| text.chars().skip(e.start as usize).take((e.end - e.start) as usize).collect()).collect();
+        assert_eq!(cut, ["## 가 «gone»", "## 나"]);
+        for (text, entries) in [("a|b", vec![entry(0, 1), entry(1, 3)]), ("ab", vec![entry(0, 9)]), ("ab", vec![entry(1, 2), entry(0, 1)])] {
+            let mut lost = read(text, entries);
+            lost.mask(mask);
+            assert_eq!((lost.body, lost.feed), (Body::Text { text: "ab".into() }, Some(Feed { entries: vec![], total: 2 })));
         }
     }
 

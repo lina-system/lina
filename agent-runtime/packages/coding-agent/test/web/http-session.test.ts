@@ -273,6 +273,23 @@ it("refuses a name that resolves to this machine, first or after a redirect, bef
 	expect(paths).toEqual(["/start"]);
 });
 
+it("names a timeout and a private address as the failure, and a caller's stop as neither", async () => {
+	const silent = new HttpSession(
+		() => Promise.withResolvers<Response>().promise,
+		async () => ["93.184.215.14"],
+	);
+	const url = "https://example.test/";
+	expect(await silent.request({ url, timeoutMs: 1 })).toMatchObject({ status: 0, failure: "timeout" });
+	const stopped = await silent.request({ url, signal: AbortSignal.abort() });
+	expect(stopped.status).toBe(0);
+	expect(stopped.failure).toBeUndefined();
+	const inward = new HttpSession(
+		async () => redirect("https://10.0.0.1/"),
+		async () => ["93.184.215.14"],
+	);
+	expect(await inward.request({ url })).toMatchObject({ status: 0, failure: "private_address" });
+});
+
 it("reads a private address the person asked for, and refuses another private host it leads to", async () => {
 	using server = serve(request =>
 		new URL(request.url).pathname === "/start" ? redirect("/next") : new Response("inside"),

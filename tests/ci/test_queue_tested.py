@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
+from scripts.ci.flaky_checks import GATES
 from scripts.ci.queue_tested import passed_on_this_tree
 from tests.ci import _gha_expr as gha
 
@@ -97,10 +98,12 @@ def _started(tested: str, detect: str = "success", *, event: str = "merge_group"
     ("Rust tests (Linux)", "rust_shard"),
     ("Engine contract (goal)", "goal_shard"),
     ("Rust tests (macOS)", "rust_macos_shard"),
+    ("Rust tests (Linux arm64)", "rust_arm64_shard"),
 ])
 def test_required_check_requires_every_partition(name: str, worker: str) -> None:
     [gate_id] = [key for key, job in _JOBS.items() if job["name"] == name]
     gate = _JOBS[gate_id]
+    assert name in GATES
     assert set(gate["needs"]) == {"detect", worker}
     strategy = _JOBS[worker]["strategy"]
     assert strategy["fail-fast"] is False
@@ -112,10 +115,10 @@ def test_required_check_requires_every_partition(name: str, worker: str) -> None
     for event in ("pull_request", "merge_group"):
         for tested, active, detect in (("[]", "true", "success"), ("[]", "false", "success"),
                                        (f'["{name}"]', "true", "success"), ("", "", "failure")):
-            started = _started(tested, detect, event=event, lanes={"core": active, "contract": active, "macos": active})
+            started = _started(tested, detect, event=event, lanes={"core": active, "contract": active, "macos": active, "arm64": active})
             required = event == "merge_group" and name == "Rust tests (Linux)"
             expected = detect == "failure" or (tested == "[]" and (active == "true" or required))
-            if name == "Rust tests (macOS)":
+            if name in ("Rust tests (macOS)", "Rust tests (Linux arm64)"):
                 expected = expected and event == "merge_group"
             assert (worker in started) == (gate_id in started) == expected
     [step] = gate["steps"]
@@ -129,6 +132,14 @@ def test_required_check_requires_every_partition(name: str, worker: str) -> None
         env = {key: gha.to_string(gha.render(value, ctx)) for key, value in step["env"].items()}
         check = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=False)
         assert check.returncode == (0 if result == "success" else 1)
+
+
+@pytest.mark.parametrize("worker", ["rust_shard", "rust_arm64_shard"])
+def test_one_partition_runs_clippy(worker: str) -> None:
+    job = _JOBS[worker]
+    [clippy] = [step for step in job["steps"] if "cargo clippy" in step.get("run", "")]
+    parts = range(len(job["strategy"]["matrix"]["partition"]))
+    assert sum(gha.condition(clippy.get("if", "true"), {"strategy": {"job-index": i}}) for i in parts) == 1
 
 
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])

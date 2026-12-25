@@ -95,7 +95,7 @@ pub(super) fn previous_slot(cron: &str, zone: &str, end: DateTime<Utc>) -> Optio
     (slot(&pattern, zone, previous).ok()? == end).then_some(previous)
 }
 
-pub(super) fn checked_slot(
+pub(crate) fn checked_slot(
     cron: &str,
     zone: &str,
     after: DateTime<Utc>,

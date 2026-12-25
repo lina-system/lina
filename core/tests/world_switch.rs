@@ -800,6 +800,7 @@ async fn a_stop_while_the_turn_reopens_without_world_state_keeps_the_source_of_w
         json!({"do": "meet", "once": true}),
         json!({"do": "call", "tool": "kind", "arguments": {"how": "investigate", "what": "topic"}, "late": true}),
         json!({"do": "read", "source": "https://shop.example.com/hours", "text": "Open daily until 18:00."}),
+        json!({"do": "read_failed", "source": "https://shop.example.com/news"}),
         json!({"do": "meet", "early": true}),
     ];
     let engine = Engine::new("stop-reopening", &steps, port);
@@ -830,12 +831,15 @@ async fn a_stop_while_the_turn_reopens_without_world_state_keeps_the_source_of_w
 
     assert_eq!(engine.played().prompts().len(), 2);
     let read = "SELECT count(*) FROM talk.messages WHERE role = 'tool' AND tool_name = 'read'";
-    assert_eq!(count(&own, read).await, 1);
+    assert_eq!(count(&own, read).await, 2);
     assert_eq!(
         count(&own, "SELECT count(*) FROM memory.sources").await,
         1,
         "the read is kept without its source"
     );
+    let failed = "SELECT count(*) FROM memory.source_reads
+        WHERE outcome = 'failed' AND address = 'https://shop.example.com/news'";
+    assert_eq!(count(&own, failed).await, 1, "the failed read is lost");
     let call = "SELECT state FROM talk.tool_calls WHERE tool_name = 'kind'";
     let state: String = own.query_one(call, &[]).await.unwrap().get(0);
     assert_eq!(state, "done", "the call has its result");

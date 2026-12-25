@@ -51,7 +51,7 @@ use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
     from_start,
 };
-use crate::reclaim::{ResourcePhase, capture_process_identity};
+use crate::reclaim::{ProcessIdentity, ResourcePhase, capture_process_identity};
 use crate::secrets::{self, Search};
 use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
 use crate::upkeep::AssignedGpu;
@@ -1829,17 +1829,7 @@ async fn start(
         let ledger = Ledger::in_folder(dirs.node_root);
         let owner = dirs.owner.clone();
         let proc_id = format!("pid:{pid}");
-        let identity = match capture_process_identity(pid) {
-            Ok(id) => Some(id),
-            // A short-lived child can exit before procfs/sysctl reads it; skip only once reaped.
-            Err(_) if matches!(child.try_wait(), Ok(Some(_))) => None,
-            Err(err) => {
-                kill_group(group, Signal::KILL);
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return Err(io::Error::other(err).into());
-            }
-        };
+        let identity = identity_or_end(&mut child, capture_process_identity(pid)).await?;
         if let Some(identity) = identity
             && let Err(err) = ledger.record_process(proc_id, &owner, identity)
         {
@@ -1863,6 +1853,33 @@ async fn start(
         })),
         prepared.checkout,
     ))
+}
+
+/// The identity to record of a child just started, or none when it has ended by itself. One that still runs and cannot
+/// be identified is stopped.
+async fn identity_or_end(
+    child: &mut Child,
+    read: io::Result<ProcessIdentity>,
+) -> io::Result<Option<ProcessIdentity>> {
+    let unread = match read {
+        Ok(identity) => return Ok(Some(identity)),
+        Err(unread) => unread,
+    };
+    let mut group = Group::of(child);
+    // A child on its way out has no identity any more a moment before it can be reaped, so it is waited for (lina#2904).
+    let ended = if unread.raw_os_error() == Some(libc::ESRCH) {
+        matches!(time::timeout(GRACE, child.wait()).await, Ok(Ok(_)))
+    } else {
+        matches!(child.try_wait(), Ok(Some(_)))
+    };
+    if ended {
+        group.ended();
+        return Ok(None);
+    }
+    drop(group);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    Err(unread)
 }
 
 async fn ended(
@@ -2693,6 +2710,31 @@ mod tests {
 
     use crate::folder::LOG;
     use crate::test_support::{TempDir, handed, script};
+
+    // lina#2904: the read finds no such process a moment before the child can be reaped.
+    #[tokio::test]
+    async fn a_tool_that_ends_while_its_identity_is_read_keeps_its_exit_code() {
+        let mut child = Command::new("sh").args(["-c", "read line; exit 3"]).stdin(Stdio::piped())
+            .process_group(0).spawn().unwrap();
+        let input = child.stdin.take();
+        let gone = Err(io::Error::from_raw_os_error(libc::ESRCH));
+        // The child still runs at the first look; only then does it get the end of its input.
+        let (identity, ()) = tokio::join!(biased; identity_or_end(&mut child, gone), async { drop(input) });
+        assert_eq!(identity.unwrap(), None);
+        assert_eq!(child.wait().await.unwrap().code(), Some(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tool_that_runs_on_without_an_identity_is_stopped() {
+        for unread in [libc::ESRCH, libc::EIO] {
+            let mut child = Command::new("sleep").arg("600").process_group(0).spawn().unwrap();
+            let read = Err(io::Error::from_raw_os_error(unread));
+            let refused = identity_or_end(&mut child, read).await.unwrap_err();
+            assert_eq!(refused.raw_os_error(), Some(unread));
+            let ended = child.try_wait().unwrap().expect("it was stopped and reaped");
+            assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ended), Some(libc::SIGKILL));
+        }
+    }
 
     #[tokio::test]
     async fn runtime652_observes_the_engine_in_the_pinned_image() {

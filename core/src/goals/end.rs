@@ -23,7 +23,7 @@ pub struct Ended {
     pub at: DateTime<Utc>,
 }
 
-/// The goals of `agent` that ended from `since` on, oldest first.
+/// The goals of `agent` that ended from `since` on, oldest first. One that only carried a duty's check is none.
 pub(crate) async fn ended_since(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -32,9 +32,13 @@ pub(crate) async fn ended_since(
     let since: SystemTime = since.into();
     let rows = tx
         .query(
-            "SELECT goal_id, state = 'done', state_at FROM goals.goals
-             WHERE agent = $1 AND state IN ('done', 'stopped') AND task_id IS NULL AND state_at >= $2
-             ORDER BY state_at, goal_id",
+            concat!(
+                "SELECT g.goal_id, g.state = 'done', g.state_at FROM goals.goals g
+                 WHERE g.agent = $1 AND g.state IN ('done', 'stopped') AND g.task_id IS NULL AND g.state_at >= $2
+                   AND NOT ",
+                super::duty::carries_check!("g.goal_id"),
+                " ORDER BY g.state_at, g.goal_id"
+            ),
             &[&agent.as_str(), &since],
         )
         .await?;

@@ -143,7 +143,7 @@ describe("read URL RSS/Atom feeds (#15954)", () => {
 </channel></rss>`,
 			[
 				"# Fluxer blog\n",
-				"## Mobile clients & v2\n*Mon, 15 Jun 2026 12:00:00 +0000*\n\nOpen source mobile apps.\n",
+				"## Mobile clients & v2\nPublished: Mon, 15 Jun 2026 12:00:00 +0000\n\n> Open source mobile apps.\n",
 				"[Read more](https://example.test/rss-item)",
 			],
 		],
@@ -154,8 +154,8 @@ describe("read URL RSS/Atom feeds (#15954)", () => {
 <entry><title>Second entry</title><content>Entry content</content></entry></feed>`,
 			[
 				"# Atom title\n",
-				"## First entry\n*2026-06-15T12:00:00Z*\n\nEntry summary\n\n[Read more](https://example.test/atom-entry)",
-				"## Second entry\nEntry content\n",
+				"## First entry\nUndated: the feed gives no publication date\nUpdated: 2026-06-15T12:00:00Z\n\n> Entry summary\n\n[Read more](https://example.test/atom-entry)",
+				"## Second entry\nUndated: the feed gives no publication date\n\n> Entry content\n",
 			],
 		],
 	])("renders a %s feed", async (contentType, body, expected) => {
@@ -194,7 +194,15 @@ describe("?q= on an http(s) URL", () => {
 			expect(filtered.content.trim()).toBe(answer);
 			expect(filtered.output).toEndWith(`---\n\n${filtered.content}`);
 			expect(originalOf(filtered.details)).toEqual([
-				{ kind: "web_page", source: `${ORIGIN}${target}`, text: whole.content },
+				{
+					kind: "web_page",
+					source: `${ORIGIN}${target}`,
+					finalUrl: `${ORIGIN}/items.json`,
+					text: whole.content,
+					noText: false,
+					raw: false,
+					needsJavascript: false,
+				},
 			]);
 		}
 	});

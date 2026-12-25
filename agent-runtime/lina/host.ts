@@ -42,7 +42,7 @@ import {
 } from "../packages/coding-agent/src/task/types";
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { createBrowserTool } from "../packages/coding-agent/src/tools/browser";
-import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
+import { kReadOriginals, type ReadOriginal, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import type { BackgroundDelivery } from "../packages/coding-agent/src/tools/registry";
 import { setUnpackedAsarMembersEnabled } from "../packages/utils/src/ar/asar";
@@ -527,18 +527,12 @@ export class Engine {
 				this.#releaseAllGates(false);
 			}
 		} else if (frame.type === "tool_result") {
-			// Install result gates while a soft hold is armed too, because a live background
-			// process allows continuation until the gate is cleared or the hold turns hard.
-			if (
-				frame.gate === true &&
-				this.#turn.phase === "running" &&
-				this.#turn.hold !== "reached" &&
-				this.#turn.hold !== "sent"
-			) {
-				this.#gatedResults.set(frame.id, Promise.withResolvers<boolean>());
-			}
+			this.#gateResult(frame);
 			this.#results.deliver(frame.id, frame);
-		} else if (frame.type === "verdict") this.#verdicts.deliver(frame.id, frame);
+		} else if (frame.type === "verdict") {
+			this.#gateResult(frame);
+			this.#verdicts.deliver(frame.id, frame);
+		}
 		else if (frame.type === "counted") this.#subagents.counted(frame.id);
 		else if (frame.type === "continue") this.#releaseGate(frame.id, true);
 		else if (frame.type === "detach_accepted") this.#detaches.deliver(frame.id, frame);
@@ -622,6 +616,19 @@ export class Engine {
 				logger.error("lina: the retry did not run", { error: String(error) });
 				nothing();
 			});
+	}
+
+	// Install result gates while a soft hold is armed too, because a live background
+	// process allows continuation until the gate is cleared or the hold turns hard.
+	#gateResult(frame: ToolResultFrame | VerdictFrame): void {
+		if (
+			frame.gate === true &&
+			this.#turn.phase === "running" &&
+			this.#turn.hold !== "reached" &&
+			this.#turn.hold !== "sent"
+		) {
+			this.#gatedResults.set(frame.id, Promise.withResolvers<boolean>());
+		}
 	}
 
 	#releaseGate(id: string, ok: boolean): void {
@@ -812,8 +819,23 @@ export class Engine {
 			  }
 			| undefined;
 		if (tool === "read") {
-			for (const { kind, source, text } of r?.details?.[kReadOriginals] ?? [])
-				if (text !== "") this.#sendRead(tool, call, kind, source, text);
+			for (const original of r?.details?.[kReadOriginals] ?? []) {
+				const { kind, source, text, finalUrl, failure } = original;
+				if (failure)
+					this.#send({
+						type: "read_failed",
+						tool,
+						call,
+						source,
+						final_url: finalUrl,
+						code: failure.code,
+						status: failure.status,
+						retry_after_s: failure.retryAfterS,
+					});
+				// A page with no text was still read; the core keeps that it was empty. A failed one has text when its source
+				// was read raw.
+				if (text !== "" || (kind === "web_page" && !failure)) this.#sendRead(tool, call, kind, source, text, original);
+			}
 			delete r?.details?.[kReadOriginals];
 		} else if ((tool === "web_search" || tool === "browser") && r?.details?.error === undefined) {
 			const text = (r?.content ?? []).flatMap(p => (p.type === "text" && p.text ? [p.text] : [])).join("\n");
@@ -947,7 +969,14 @@ export class Engine {
 		});
 	}
 
-	#sendRead(tool: string, call: string, kind: ReadFrame["kind"], source: string, text: string): void {
+	#sendRead(
+		tool: string,
+		call: string,
+		kind: ReadFrame["kind"],
+		source: string,
+		text: string,
+		{ finalUrl, feed, noText, raw, needsJavascript }: Partial<ReadOriginal> = {},
+	): void {
 		const stored = text.replaceAll("\0", "\ufffd"),
 			bytes = Buffer.byteLength(stored);
 		this.#send({
@@ -956,9 +985,13 @@ export class Engine {
 			call,
 			kind,
 			source,
+			final_url: finalUrl,
+			...(noText && { no_text: true }),
+			...(raw && { raw: true }),
+			...(needsJavascript && { needs_javascript: true }),
 			...(bytes > WHOLE_LIMIT
 				? { sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"), bytes }
-				: { text: stored }),
+				: { text: stored, feed }),
 		});
 	}
 

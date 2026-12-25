@@ -300,6 +300,200 @@ describe("a turn crosses the wire", () => {
 		expect(nthToolJson(3)).not.toContain("CANARY");
 	}, 90_000);
 
+	test("a feed's entries are ranges of the text sent, with the address the feed was at after a redirect", async () => {
+		const atom = `<feed xmlns="http://www.w3.org/2005/Atom"><title>\u{1f4f0} News</title>
+<entry><id>urn:1</id><title>Dated</title><link href="/1"/><published>2026-06-01T08:00:00Z</published><summary>Same words.</summary></entry>
+<entry><id>urn:2</id><title>Edited</title><updated>2026-06-15T12:00:00Z</updated><summary>Same words.</summary></entry></feed>`;
+		using server = Bun.serve({
+			port: 0,
+			fetch: req => {
+				const { pathname } = new URL(req.url);
+				if (pathname === "/old") return new Response(null, { status: 301, headers: { location: "/feed" } });
+				const body = pathname === "/feed" ? atom : "<rss><channel><title>Quiet</title></channel></rss>";
+				return new Response(body, { headers: { "content-type": "application/xml" } });
+			},
+		});
+		const at = `http://127.0.0.1:${server.port}`;
+		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(h.recorder));
+		h.recorder.script(readCall(`${at}/old`), readCall(`${at}/empty`), { text: "Read them." });
+		engine.send(say("read them"));
+		await engine.driveTurn();
+		const [moved, empty, ...more] = engine.framesOf("read");
+		expect(more).toEqual([]);
+		expect(moved).toMatchObject({ source: `${at}/old`, final_url: `${at}/feed` });
+		const { entries, total } = moved!.feed as { entries: Record<string, unknown>[]; total: number };
+		expect(total).toBe(2);
+		expect(entries).toMatchObject([
+			{ key: "urn:1", title: "Dated", link: `${at}/1`, published: "2026-06-01T08:00:00Z" },
+			{ key: "urn:2", title: "Edited", updated: "2026-06-15T12:00:00Z" },
+		]);
+		expect(entries[1]).not.toHaveProperty("published");
+		const shown = entries.map(e => [...(moved!.text as string)].slice(e.start as number, e.end as number).join(""));
+		expect(shown[0]).toStartWith("## Dated\n");
+		expect(shown[1]).toStartWith("## Edited\n");
+		expect(shown[1]).toEndWith("> Same words.");
+		expect(empty!.feed).toEqual({ entries: [], total: 0 });
+	}, 90_000);
+
+	test("a document or image the reader cannot open is a failed read, and one that holds no text says so", async () => {
+		const document = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+		const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+		const files: Record<string, [string, string | Uint8Array<ArrayBuffer>]> = {
+			"/broken.pdf": ["application/pdf", "%PDF-1.7 broken"],
+			"/broken.docx": [document, "PK not a document"],
+			"/broken.png": ["image/png", "not an image"],
+			"/blob": ["application/octet-stream", new Uint8Array([0, 1, 2, 3, 255, 254])],
+			"/dot.png": ["image/png", Uint8Array.fromBase64(png)],
+			"/scan.tiff": ["image/tiff", new Uint8Array([73, 73, 42, 0, 8, 0, 0, 0, 0, 0])],
+			"/talk.mp3": ["audio/mpeg", new Uint8Array([73, 68, 51, 4, 0, 0])],
+			"/pack.tar": ["application/x-tar", await new Bun.Archive({ "data.bin": new Uint8Array([0, 1, 2, 3]) }).bytes()],
+		};
+		const read = Object.keys(files).map(file => (file === "/pack.tar" ? `${file}:data.bin` : file));
+		using server = Bun.serve({
+			port: 0,
+			fetch: req => {
+				const [type, body] = files[new URL(req.url).pathname]!;
+				return new Response(body, { headers: { "content-type": type } });
+			},
+		});
+		const at = `http://127.0.0.1:${server.port}`;
+		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(h.recorder));
+		h.recorder.script(...read.map(file => readCall(at + file)), { text: "Read them." });
+		engine.send(say("read them"));
+		await engine.driveTurn();
+		const facts = (type: "read" | "read_failed") => engine.framesOf(type).map(({ type: _, tool: __, call: ___, ...rest }) => rest);
+		expect(facts("read_failed")).toEqual(
+			["/broken.pdf", "/broken.docx", "/broken.png", "/blob"].map(file => ({
+				source: at + file,
+				final_url: at + file,
+				code: "unreadable_document",
+				status: 200,
+			})),
+		);
+		expect(facts("read")).toEqual(
+			["/dot.png", "/scan.tiff", "/talk.mp3", "/pack.tar:data.bin"].map(file => ({ kind: "web_page", source: at + file, final_url: at + file, text: "", no_text: true })),
+		);
+		expect(engine.framesOf("settled")).toMatchObject([{ outcome: "completed" }]);
+		// A scheduled run fails by the result's own error flag, which none of these sets.
+		const results = engine.framesOf("line").map(({ line }) => JSON.parse(line as string)).filter(({ message }) => message?.role === "toolResult");
+		expect(results.map(({ message }) => message.isError)).toEqual(read.map(() => false));
+	}, 90_000);
+
+	test("a page the reader did not get whole is not a page read well", async () => {
+		const page = (head: string, body: string) => `<!doctype html><html><head><title>Harbor News</title>${head}</head><body>${body}</body></html>`;
+		const script = '<script defer src="/main.js"></script>';
+		const summary = "The harbor festival, its programme and its tickets.";
+		const prose = "The festival opens at the pier in the evening, and the harbor hall shows the whole programme on its wall all week long.";
+		const broken = "<rss><channel><title>Harbor</title><item><title>Festival</title></channel></rss>";
+		const challenge = page("", "Checking your browser");
+		const files: Record<string, [string, string | Uint8Array<ArrayBuffer>, Record<string, string>?]> = {
+			"/shell": ["text/html", page(script, '<div id="root"></div>')],
+			"/noscript": ["text/html", page(script, '<noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div>')],
+			"/menu": ["text/html", page(script, '<p>Harbor programme</p><div id="root"></div>')],
+			"/summary": ["text/html", page(`<meta property="og:description" content="${summary}">${script}`, '<div id="root"></div>')],
+			"/embedded": ["text/html", page(script, `<main id="main"></main><noscript><h1>Harbor</h1><p>${prose}</p></noscript>`)],
+			"/blank": ["text/html", page("", "")],
+			"/wall": ["text/html", challenge, { "cf-mitigated": "challenge" }],
+			"/feed": ["application/rss+xml", broken],
+			"/fine": ["text/html", page("", `<article><h1>Fine</h1><p>${prose}</p></article>`)],
+			"/pack.tar": ["application/x-tar", await new Bun.Archive({ "a.txt": "Harbor news." }).bytes()],
+			"/broken.zip": ["application/zip", "PK\u0003\u0004 not an archive"],
+		};
+		using server = Bun.serve({
+			port: 0,
+			fetch: req => {
+				const [type, body, headers] = files[new URL(req.url).pathname] ?? ["text/plain", ""];
+				return new Response(body, { status: type === "text/plain" ? 404 : 200, headers: { "content-type": type, ...headers } });
+			},
+		});
+		const at = `http://127.0.0.1:${server.port}`;
+		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(h.recorder));
+		const single = ["/shell", "/noscript", "/menu", "/summary", "/embedded", "/blank", "/wall", "/wall:raw", "/feed", "/feed:raw", "/fine:raw"];
+		const list = ["/fine", "/pack.tar:none.txt", "/broken.zip:a.txt", "/pack.tar:a.txt"].map(file => at + file).join("; ");
+		const alone = ["/pack.tar:none.txt", "/broken.zip:a.txt", "/pack.tar:none.txt:1-5"];
+		const calls = [...single.map(file => at + file), list, ...alone.map(file => at + file)];
+		h.recorder.script(...calls.map(readCall), { text: "Read them." });
+		engine.send(say("read them"));
+		await engine.driveTurn();
+		const failed = engine.framesOf("read_failed").map(({ source, code, status }) => [(source as string).replace(at, ""), code, status]);
+		expect(failed).toEqual([
+			["/shell", "needs_javascript", 200],
+			["/noscript", "needs_javascript", 200],
+			["/wall", "blocked", 200],
+			// Its source is shown, and the address stays blocked.
+			["/wall", "blocked", 200],
+			["/feed", "unreadable_feed", 200],
+			["/pack.tar:none.txt", "not_found", undefined],
+			["/broken.zip:a.txt", "unreadable_document", undefined],
+			["/pack.tar:none.txt", "not_found", undefined],
+			["/broken.zip:a.txt", "unreadable_document", undefined],
+			["/pack.tar:none.txt", "not_found", undefined],
+		]);
+		const text = (part: string) => expect.stringContaining(part);
+		const read = engine.framesOf("read").map(({ type: _, tool: __, call: ___, kind: ____, final_url: _____, source, ...rest }) => ({ source: (source as string).replace(at, ""), ...rest }));
+		expect(read).toEqual([
+			{ source: "/menu", text: text("Harbor programme"), needs_javascript: true },
+			{ source: "/summary", text: text(summary), needs_javascript: true },
+			{ source: "/embedded", text: text(prose) },
+			{ source: "/blank", text: "" },
+			{ source: "/wall", text: challenge, raw: true },
+			{ source: "/feed", text: broken, raw: true },
+			{ source: "/fine", text: text("<article>"), raw: true },
+			{ source: "/fine", text: text(prose) },
+			{ source: "/pack.tar:a.txt", text: "Harbor news." },
+		]);
+		const results = engine.framesOf("line").map(({ line }) => JSON.parse(line as string)).filter(({ message }) => message?.role === "toolResult");
+		expect(results.map(({ message }) => message.isError)).toEqual(calls.map(() => false));
+		// The agent still sees the source it asked for, and why a member is missing.
+		const shown = (path: string) => JSON.stringify(results[calls.indexOf(at + path)].message.content);
+		expect(shown("/wall:raw")).toContain("Checking your browser");
+		for (const path of ["/pack.tar:none.txt", "/pack.tar:none.txt:1-5"]) expect(shown(path)).toContain("has no member");
+	}, 90_000);
+
+	test("a failed web read is reported with its status", async () => {
+		using server = Bun.serve({
+			port: 0,
+			fetch: req => {
+				switch (new URL(req.url).pathname) {
+					case "/moved":
+						return new Response(null, { status: 302, headers: { location: "/down" } });
+					case "/down":
+						return new Response("Down", { status: 503, headers: { "retry-after": "120" } });
+					case "/wall":
+						return new Response("Checking", { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
+					case "/inward":
+						return new Response(null, { status: 302, headers: { location: "http://10.0.0.1/" } });
+					case "/broken":
+						return new Response("<rss><channel><item>", { headers: { "content-type": "application/rss+xml" } });
+					case "/blank":
+						return new Response(null, { status: 204 });
+					default:
+						return new Response("No", { status: 404 });
+				}
+			},
+		});
+		const at = `http://127.0.0.1:${server.port}`;
+		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(h.recorder));
+		const paths = ["/moved", "/wall", "/inward", "/broken", "/gone", "/blank"];
+		h.recorder.script(...paths.map(p => readCall(at + p)), { text: "Read them." });
+		engine.send(say("read them"));
+		await engine.driveTurn();
+		const failed = engine.framesOf("read_failed").map(({ type: _, tool: __, call: ___, ...facts }) => facts);
+		expect(failed).toEqual([
+			{ source: `${at}/moved`, final_url: `${at}/down`, code: "server_error", status: 503, retry_after_s: 120 },
+			{ source: `${at}/wall`, final_url: `${at}/wall`, code: "blocked", status: 403 },
+			{ source: `${at}/inward`, final_url: "http://10.0.0.1/", code: "private_address" },
+			{ source: `${at}/broken`, final_url: `${at}/broken`, code: "unreadable_feed", status: 200 },
+			{ source: `${at}/gone`, final_url: `${at}/gone`, code: "not_found", status: 404 },
+		]);
+		// A page with no text was read all the same.
+		expect(engine.framesOf("read")).toMatchObject([{ source: `${at}/blank`, text: "" }]);
+	}, 90_000);
+
 	test("an ask names the tier and the resolved files the tool reports, however its arguments spell them", async () => {
 		const layout = await makeLayout();
 		const [vault, env, src, notes, agents] = [

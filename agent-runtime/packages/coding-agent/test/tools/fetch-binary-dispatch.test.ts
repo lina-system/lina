@@ -156,12 +156,28 @@ describe("read URL binary dispatch", () => {
 
 		const text = await fetchReadUrl(session, { path: `${url}:note.txt` });
 		expect(originalOf(text.details)).toEqual([
-			{ kind: "web_page", source: `${url}:note.txt`, text: "member text\n" },
+			{
+				kind: "web_page",
+				source: `${url}:note.txt`,
+				finalUrl: `${url}:note.txt`,
+				text: "member text\n",
+				noText: false,
+				raw: false,
+			},
 		]);
 
 		const binary = await fetchReadUrl(session, { path: `${url}:data.bin` });
 		expect(binary.content).toContain("[Binary content: application/octet-stream");
-		expect(originalOf(binary.details)).toBeUndefined();
+		expect(originalOf(binary.details)).toEqual([
+			{
+				kind: "web_page",
+				source: `${url}:data.bin`,
+				finalUrl: `${url}:data.bin`,
+				text: "",
+				noText: true,
+				raw: false,
+			},
+		]);
 	});
 
 	it("downloads a generic-MIME convertible document body only once", async () => {

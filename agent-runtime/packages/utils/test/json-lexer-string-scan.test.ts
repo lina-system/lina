@@ -6,16 +6,23 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-/** Best-of-5 wall time to lex `units` copies of `unit` as one string, `runs` times. */
-function lexCost(unit: string, units: number, runs: number): number {
-	const src = `"${unit.repeat(units)}"`;
-	let best = Number.POSITIVE_INFINITY;
-	for (let trial = 0; trial < 5; trial++) {
-		const start = performance.now();
-		for (let run = 0; run < runs; run++) new JsonLexer(src, "strict").string(QUOTE);
-		best = Math.min(best, performance.now() - start);
-	}
-	return best;
+/** Characters looked at through `indexOf` and `charCodeAt` while running `fn`. The lexer scans with these two; no other read is counted. */
+function countCharsRead(fn: () => void): number {
+	const { indexOf, charCodeAt } = String.prototype;
+	let read = 0;
+	const searches = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (this: string, needle, from = 0) {
+		const at = indexOf.call(this, needle, from);
+		read += (at === -1 ? this.length : at + needle.length) - from;
+		return at;
+	});
+	const lookups = vi.spyOn(String.prototype, "charCodeAt").mockImplementation(function (this: string, index) {
+		read++;
+		return charCodeAt.call(this, index);
+	});
+	fn();
+	searches.mockRestore();
+	lookups.mockRestore();
+	return read;
 }
 
 /** `indexOf` calls made while running `fn`, by searched needle. */
@@ -62,8 +69,12 @@ describe("JsonLexer string scan", () => {
 	});
 
 	it("keeps escape-dense strings linear", () => {
-		// Equal total input; rescanning the remaining string per unit would scale with its length.
-		expect(lexCost("a\\\\", 16_384, 8) / lexCost("a\\\\", 2_048, 64)).toBeLessThan(3);
+		const src = `"${"a\\\\".repeat(4096)}"`;
+		const read = countCharsRead(() => new JsonLexer(src, "strict").string(QUOTE));
+		// Fewer reads than characters would mean that the scan no longer goes through the counted methods.
+		expect(read).toBeGreaterThanOrEqual(src.length);
+		// Rescanning the remaining string per unit would read about 2,000 times its length.
+		expect(read).toBeLessThan(4 * src.length);
 	});
 
 	it("shares one backslash search across escape-free sibling strings", () => {

@@ -1,6 +1,7 @@
 //! Originals an agent read in a turn (lina#1899), stored whole or by digest.
 
 mod dates;
+mod entries;
 
 use chrono::NaiveDate;
 use futures_util::TryStreamExt;
@@ -11,22 +12,31 @@ use tokio_postgres::types::ToSql;
 use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::records::{Turn, forgotten_messages};
+use crate::wire::frame::{Feed, ReadFailed};
 
 /// The most text kept whole, as the CHECK of `memory.sources` has it. It is not the large-file threshold.
 const WHOLE_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// DB computes sha256/bytes so stored body never disagrees with its metadata; sources_once deduplicates repeats.
 const KEEP_WHOLE: &str = "INSERT INTO memory.sources AS s (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body,
-        published_on, period_start, period_end)
+        published_on, period_start, period_end, final_url)
     VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($6::text, 'UTF8')), 'hex'), octet_length($6::text), $6::text,
-        $7::text::date, $8::text::date, $9::text::date)
+        $7::text::date, $8::text::date, $9::text::date, $10)
     ON CONFLICT (turn_id, kind, sha256, md5(origin)) DO UPDATE SET reread_at = EXCLUDED.read_at
     WHERE s.origin = EXCLUDED.origin AND s.message_id <> EXCLUDED.message_id
     RETURNING source_id, message_id";
 const KEEP_REFERENCE: &str =
-    "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes)
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, final_url)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
     ON CONFLICT DO NOTHING";
+const KEEP_READ: &str =
+    "INSERT INTO memory.source_reads (agent_id, turn_id, message_id, call_id, address, final_url,
+        outcome, source_id, entries_total)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+const KEEP_FAILED: &str =
+    "INSERT INTO memory.source_reads (agent_id, turn_id, message_id, call_id, address, final_url,
+        outcome, code, http_status, retry_after_s)
+    VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, $9)";
 
 pub use crate::wire::frame::SourceKind as Kind;
 
@@ -105,6 +115,10 @@ pub struct Original {
     pub kind: Kind,
     pub origin: String,
     pub held: Held,
+    /// Where a page was after redirects.
+    pub final_url: Option<String>,
+    /// The entries of a feed, as ranges of the text in `held`.
+    pub feed: Option<Feed>,
 }
 
 pub(crate) struct WebExcerpt {
@@ -164,6 +178,17 @@ pub(crate) async fn keep_with_id(
     }
     let message_id: i64 = message.try_get("message_id")?;
     let repeated = keep(tx, turn, message_id, original).await?;
+    find(tx, turn, message_id, original, repeated).await
+}
+
+/// The live source of `original` that `keep` wrote for this message or, when `repeated`, found.
+async fn find(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    message_id: i64,
+    original: &Original,
+    repeated: Option<i64>,
+) -> Result<Option<i64>, StoreError> {
     let (digest, bytes) = match &original.held {
         Held::Whole(text) => (
             base16ct::lower::encode_string(&Sha256::digest(text.as_bytes())),
@@ -192,6 +217,86 @@ pub(crate) async fn keep_with_id(
         .map(|row| row.get(0)))
 }
 
+/// Keeps what an address the `read` tool was given answered: its text as a source, and that it answered. Returns the
+/// source of an earlier message when this one repeats it, as `keep` does. *told* is the outcome the engine itself named
+/// (`frame::Read::told`). A page too large to keep and a feed that lost its entries to a mask are `unchecked`: the agent
+/// saw text the core cannot check.
+pub(crate) async fn keep_page(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    message_id: i64,
+    call: &str,
+    page: &Original,
+    told: Option<&str>,
+) -> Result<Option<i64>, StoreError> {
+    let blank = matches!(&page.held, Held::Whole(text) if text.is_empty());
+    let (repeated, source) = if blank {
+        (None, None)
+    } else {
+        let repeated = keep(tx, turn, message_id, page).await?;
+        (repeated, find(tx, turn, message_id, page, repeated).await?)
+    };
+    let total = page.feed.as_ref().map(|feed| feed.total as i32);
+    let lost = page
+        .feed
+        .as_ref()
+        .is_some_and(|feed| feed.entries.is_empty());
+    let outcome = if let Some(told) = told {
+        told
+    } else if blank || total == Some(0) {
+        "empty"
+    } else if lost || matches!(page.held, Held::Reference { .. }) {
+        "unchecked"
+    } else {
+        "read"
+    };
+    tx.execute(
+        KEEP_READ,
+        &[
+            &turn.agent.as_str(),
+            &turn.id,
+            &message_id,
+            &call,
+            &page.origin,
+            &page.final_url,
+            &outcome,
+            &source,
+            &total,
+        ],
+    )
+    .await?;
+    Ok(repeated)
+}
+
+/// Keeps that an address gave no page, and why.
+pub(crate) async fn keep_failed(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    message_id: i64,
+    call: &str,
+    failed: &ReadFailed,
+) -> Result<(), StoreError> {
+    let wait = failed
+        .retry_after_s
+        .map(|wait| i32::try_from(wait).unwrap_or(i32::MAX));
+    tx.execute(
+        KEEP_FAILED,
+        &[
+            &turn.agent.as_str(),
+            &turn.id,
+            &message_id,
+            &call,
+            &failed.source,
+            &failed.final_url,
+            &failed.code.as_str(),
+            &failed.status.map(i32::from),
+            &wait,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn keep(
     transaction: &Transaction<'_>,
     turn: &Turn,
@@ -201,7 +306,11 @@ pub async fn keep(
     let (agent, kind) = (turn.agent.as_str(), original.kind.as_str());
     match &original.held {
         Held::Whole(text) => {
-            let dates = dates::extract(text);
+            // A feed's dates are its entries', and one of them is not the document's.
+            let dates = match &original.feed {
+                Some(_) => dates::Dates::default(),
+                None => dates::extract(text),
+            };
             let (start, end) = dates.period.unzip();
             let row = transaction
                 .query_opt(
@@ -216,13 +325,21 @@ pub async fn keep(
                         &dates.published.map(|d| d.to_string()),
                         &start.map(|d| d.to_string()),
                         &end.map(|d| d.to_string()),
+                        &original.final_url,
                     ],
                 )
                 .await?;
-            Ok(row.and_then(|r| {
-                let stored_message: i64 = r.get(1);
-                (stored_message != message_id).then(|| r.get(0))
-            }))
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let (source, stored_message): (i64, i64) = (row.get(0), row.get(1));
+            if stored_message != message_id {
+                return Ok(Some(source));
+            }
+            if let Some(feed) = &original.feed {
+                entries::keep(transaction, agent, source, feed, text).await?;
+            }
+            Ok(None)
         }
         Held::Reference { sha256, bytes } => {
             let bytes = *bytes as i64;
@@ -237,6 +354,7 @@ pub async fn keep(
                         &original.origin,
                         sha256,
                         &bytes,
+                        &original.final_url,
                     ],
                 )
                 .await?;

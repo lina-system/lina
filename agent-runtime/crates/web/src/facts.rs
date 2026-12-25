@@ -271,10 +271,8 @@ fn meta<'a>(facts: &mut Facts, pending: &mut Pending<'a>, tag: &'a Element) {
 		"article:published_time"
 		| "og:published_time"
 		| "datepublished"
-		| "date"
 		| "dc.date"
 		| "dc.date.issued"
-		| "dcterms.created"
 		| "pubdate"
 		| "publish-date"
 		| "parsely-pub-date"
@@ -488,6 +486,15 @@ mod tests {
 			delay_secs: 0,
 			url:        Url::parse("https://cdn.test/docs/next.html").unwrap(),
 		});
+	}
+
+	#[test]
+	fn a_date_tag_that_names_no_publication_is_not_one() {
+		for name in ["date", "dcterms.created"] {
+			let html =
+				format!(r#"<html><head><meta name="{name}" content="2024-01-02"></head></html>"#);
+			assert_eq!(facts(&html, "https://example.test/a").published, None, "{name}");
+		}
 	}
 
 	#[test]
