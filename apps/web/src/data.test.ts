@@ -596,6 +596,19 @@ describe("first-screen route discipline", () => {
   });
 });
 
+test("a panel whose read a refused token stopped is read again with the new one", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  let refused = true;
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => refused ? { kind: "failed", offline: false, at: 0, denied: true } : read(name, id));
+  const store = new Store(source);
+  store.want([["automations", "ag-1"]]);
+  await vi.waitFor(() => expect(store.status("automations", "ag-1")).toBe("failed"));
+  refused = false;
+  store.replaceToken();
+  store.want([["automations", "ag-1"]]);
+  await vi.waitFor(() => expect(store.status("automations", "ag-1")).toBe("ok"));
+});
+
 describe("stored copy", () => {
   const ORIGIN = "https://hub.test";
   const KEY = storedKey(ORIGIN, false);

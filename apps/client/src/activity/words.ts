@@ -9,11 +9,6 @@ const TOOL_STEP: Readonly<Record<string, ToolStep>> = {
 };
 export const stepWord = (words: Readonly<Record<ToolStep, string>>, name: string) => Object.hasOwn(TOOL_STEP, name) ? words[TOOL_STEP[name]] : name;
 
-const states = { start: STATE_WORD.in_progress, end: STATE_WORD.done, failed: "실패" };
-const reasons = {
-  unavailable: "모델 사용 불가", check_failed: "검사 실패", low_confidence: "확신 부족",
-};
-
 export const A = say("A", {
   changes: "바뀐 것", commands: "명령", sources: "읽은 곳", agents: W.agents, tokens: "토큰", retry: W.retry,
   proof: "결과", pullRequest: "PR", branch: "브랜치", pictures: "그림",
@@ -24,7 +19,5 @@ export const A = say("A", {
   tests: (passed: number, failed: number) => (failed ? `통과 ${passed}${SEP}실패 ${failed}` : `통과 ${passed}`),
   exit: (code: number | null) => (code === null ? STATE_WORD.in_progress : `종료 ${code}`),
   tokenCount: (n: number) => `${n.toLocaleString(LOCALE)} 토큰`,
-  retried: (from: string, to: string, reason: keyof typeof reasons, agent?: string) =>
-    [agent, `${from} → ${to}`, reasons[reason]].filter(Boolean).join(SEP),
-  agentLine: (state: keyof typeof states, model: string) => [states[state], `요청 모델 ${model}`].join(SEP),
+  agentState: { start: STATE_WORD.in_progress, end: STATE_WORD.done, failed: "실패" },
 });

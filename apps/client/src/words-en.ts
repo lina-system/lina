@@ -364,9 +364,7 @@ export const en: WordFile = {
     tests: (passed, failed) => (failed ? `${passed} passed${SEP}${failed} failed` : `${passed} passed`),
     exit: (code) => (code === null ? STATE_WORD.in_progress : `Exit ${code}`),
     tokenCount: (n) => count(n, "token"),
-    retried: (from, to, reason, agent) =>
-      [agent, `${from} → ${to}`, { unavailable: "Model unavailable", check_failed: "Check failed", low_confidence: "Low confidence" }[reason]].filter(Boolean).join(SEP),
-    agentLine: (state, model) => [{ start: STATE_WORD.in_progress, end: STATE_WORD.done, failed: "Failed" }[state], `Requested model ${model}`].join(SEP),
+    agentState: { start: STATE_WORD.in_progress, end: STATE_WORD.done, failed: "Failed" },
   },
   RUN_LINES: {
     "Changed a file with {} lines added and {} removed.": "1 file changed, lines added: {}, removed: {}",
@@ -375,7 +373,7 @@ export const en: WordFile = {
     "A command failed.": "Command failed",
     "Running a command.": "Running a command",
     "Read a source.": "Source read",
-    "Trying again with another model.": "Trying again with another model",
+    "Trying again with another model.": "Trying again",
     "A step failed.": "Step failed",
     "Finished a step.": "Step finished",
     "Waiting for the usage limit to reset.": "Waiting for the usage limit to reset",
