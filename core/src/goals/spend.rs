@@ -101,12 +101,10 @@ pub async fn execute(
 }
 
 async fn caps(tx: &Transaction<'_>) -> Result<Caps, StoreError> {
-    let row = tx.query_opt("SELECT day_cap, month_cap, margin FROM goals.spend_cards WHERE kind = 'caps' AND approved ORDER BY answered_at DESC LIMIT 1", &[]).await?;
-    Ok(row.map_or_else(Caps::default, |r| Caps {
-        day: r.get(0),
-        month: r.get(1),
-        margin_percent: r.get(2),
-    }))
+    let newest = crate::settings::settings_revision(tx, None)
+        .await?
+        .expect("the newest revision always exists: no row is r0");
+    Caps::from_settings(&newest.settings)
 }
 
 async fn remaining(

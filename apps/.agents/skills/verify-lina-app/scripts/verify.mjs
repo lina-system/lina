@@ -1514,6 +1514,35 @@ const drivers = {
       check(await field.inputValue() === "" && new URL(page.url()).hash === "#/settings", "Escape did more than clear the search");
       return line.replace(/\s+/g, " ");
     });
+    await step("save a spending limit by keyboard, and keep the typed text over the limit in force when it is invalid, overtaken or refused", async () => {
+      const group = page.getByTestId("settings-spending"), field = (name) => group.getByRole("textbox", { name });
+      const writes = () => page.evaluate(() => window.__linaSettingsWrites.map(({ status }) => status).join());
+      await openApp(page, "#/settings/advanced");
+      const read = [];
+      for (const name of ["하루 지출 상한", "월 지출 상한", "지출 초과 허용 (%)"]) read.push(await field(name).inputValue());
+      check(read.join() === "120,600,50", "the limits in force read " + read.join());
+      const day = field("하루 지출 상한"), month = field("월 지출 상한");
+      await day.fill("1.0000001");
+      await day.press("Enter");
+      await group.getByRole("alert").getByText("0부터 9007199254.740991까지, 소수 6자리까지", { exact: true }).waitFor();
+      check(await writes() === "", "an invalid limit was sent");
+      await day.fill("200.5");
+      await day.press("Enter");
+      await group.getByText("적용 중").waitFor({ state: "detached" });
+      check(await day.inputValue() === "200.5" && await writes() === "200", "the day reads " + await day.inputValue() + " after the writes " + await writes());
+      await month.fill("90");
+      await page.evaluate(() => window.__linaSettingsElsewhere.write({ spending: { day: 300000000, month: 700000000, margin_percent: 10 } }));
+      await group.getByText("적용 중 700", { exact: true }).waitFor();
+      check(await month.inputValue() === "90" && await day.inputValue() === "300", "after a change from elsewhere the day reads " + await day.inputValue() + " and the month " + await month.inputValue());
+      await openApp(page, "#/settings/advanced", "&settings=refused");
+      await day.fill("200");
+      await group.getByRole("button", { name: "저장", exact: true }).click();
+      const refusal = group.getByRole("alert");
+      await refusal.waitFor();
+      await group.getByText("적용 중 120", { exact: true }).waitFor();
+      check(await day.inputValue() === "200", "a refused save left " + await day.inputValue());
+      return "120, 600, 50; 200.5 saved; 90 over 700; " + await refusal.innerText();
+    });
     await step("choose no thinking and maximum on the same runner", async () => {
       await openApp(page, "#/settings/runner/claude/effort");
       for (const name of ["없음", "최대"]) {

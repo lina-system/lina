@@ -4,6 +4,7 @@ import type { MachineTool, NodeInvite, NodesView, RecordNode, Routes, Settings, 
 import { ago, dateClock } from "../time";
 import { SETTINGS_WORD as S } from "../settings-words";
 import { serviceName, SEP, W } from "../words";
+import { SPENDING_FIELDS, spendingText } from "./spending";
 
 export const BUILTIN_RUNNER = "lina-engine", CAP_MIN = 1, CAP_MAX = 16, RULE_SIZES = ["S", "M", "L"] as const, ACCESS = ["read-only", "workspace-write", "full"] as const;
 export type RuleSize = (typeof RULE_SIZES)[number];
@@ -347,6 +348,8 @@ function changeValue(change: Line, settings: Settings): ChangedValue {
     return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : changed(`${name} ${W.model}`);
   }
   if (change.path === "intake.model") return changed(S.intakeModel);
+  const limit = SPENDING_FIELDS.find((each) => change.path === `spending.${each}`);
+  if (limit) return both(S.spending[limit], (v) => (typeof v === "number" ? S.spending.value(limit, spendingText(limit, v)) : W.defaultValue));
   if (change.path === "notifications.enabled") return both(W.notifyAll, flag(true));
   if (parts[0] === "dnd") {
     const { title, start, end } = QUIET;

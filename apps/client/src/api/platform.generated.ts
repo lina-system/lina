@@ -2034,6 +2034,7 @@ export interface components {
             notifications?: {
                 enabled?: boolean;
             };
+            spending?: components["schemas"]["SpendingLimits"];
             todos?: {
                 ceiling?: number;
                 times?: string[];
@@ -2091,6 +2092,8 @@ export interface components {
             }[];
             revision: components["schemas"]["Revision"];
             settings: components["schemas"]["Settings"];
+            /** @description The limits in force, whether saved in settings or the defaults. The core always sends them. */
+            spending?: components["schemas"]["SpendingLimits"];
             version: number;
             warnings: components["schemas"]["PathError"][];
             watch_agent?: string;
@@ -2120,6 +2123,12 @@ export interface components {
             message: string;
             /** @enum {string} */
             source: "work" | "worker" | "devices" | "metrics" | "quota" | "hermes" | "magpie";
+        };
+        /** @description Limits on paid work across all goals. day and month are in millionths of the spending currency. A goal pauses when its actual cost passes its estimates by more than margin_percent. Null in a patch returns to the defaults. */
+        SpendingLimits: {
+            day: number;
+            margin_percent: number;
+            month: number;
         };
         StatusCheck: {
             at: number;
