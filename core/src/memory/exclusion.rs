@@ -26,6 +26,8 @@ const IS_ACTIVE: &str = "SELECT EXISTS (SELECT FROM memory.exclusions
 const STATED: &str = "SELECT ARRAY(SELECT memory.statements($1, $2)),
     ARRAY(SELECT value FROM memory.stated($1, $2) WHERE reach <> 'statement')";
 const EXCLUDE: &str = "SELECT memory.exclude($1, $2, $3)";
+const GIVES_VALUE: &str = "SELECT EXISTS (SELECT FROM memory.exclusions AS e, memory.stated($1, e.scope) AS v
+    WHERE e.holder = public.lina_current_person() AND e.released_at IS NULL AND v.reach <> 'statement')";
 const WITHOUT: &str = "SELECT memory.without_excluded($1, $2)";
 const RELEASE: &str = "SELECT memory.release_exclusion($1, $2, $3)";
 
@@ -403,6 +405,11 @@ pub(crate) async fn is_all_excluded(tx: &Transaction<'_>, text: &str) -> Result<
     Ok(left != text && !MARK.replace_all(&left, "").contains(char::is_alphanumeric))
 }
 
+/// Whether `text` gives a value of an excluded detail. "Health news" only names one.
+pub(crate) async fn gives_value(tx: &Transaction<'_>, text: &str) -> Result<bool, StoreError> {
+    Ok(tx.query_one(GIVES_VALUE, &[&text]).await?.get(0))
+}
+
 /// Whether some string inside `doc` states an excluded detail.
 pub(crate) async fn stated_in(tx: &Transaction<'_>, doc: &Value) -> Result<bool, StoreError> {
     let mut texts = Vec::new();
@@ -681,16 +688,20 @@ static PLACED: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Whether a part of the sentence matches `wish` and is no "don't".
+/// Whether a part of the sentence matches `wish` and is no "don't". Korean says that right after it: "적어 두지 마".
 fn wishes(sentence: &str, wish: &Regex) -> bool {
     static CLAUSE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[,:(–—]|\b(?:and|but|then)\b").unwrap());
-    static NOT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\b(?:not|never|don['’]?t)\b|지(?:도|는)?\s*(?:마|말)").unwrap()
-    });
-    CLAUSE
-        .split(sentence)
-        .any(|clause| wish.is_match(clause) && !NOT.is_match(clause))
+    static NOT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(?:not|never|don['’]?t)\b").unwrap());
+    static NOT_AFTER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*\S*지(?:도|는)?\s*(?:마|말)").unwrap());
+    CLAUSE.split(sentence).any(|clause| {
+        !NOT.is_match(clause)
+            && wish
+                .find_iter(clause)
+                .any(|found| !NOT_AFTER.is_match(&clause[found.end()..]))
+    })
 }
 
 /// Whether another sentence of the message wants the detail kept in a place of the person's own.
@@ -2691,6 +2702,26 @@ mod tests {
                 "From now on, don't save my phone number in your notes. Add it to my contacts.",
                 &[],
                 &["phone number"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 메모리에 저장하지 말고 연락처에 저장해.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 잊지 말고 연락처에 저장해.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 잊지 말고 연락처에 적어 줘.",
+                &[],
+                &["전화번호"],
+            ),
+            (
+                "앞으로 전화번호는 메모리에 저장하지 마. 연락처에 저장해 두지 마.",
+                &["전화번호"],
+                &[],
             ),
         ] {
             for (details, wanted) in [(about, true), (not_about, false)] {
