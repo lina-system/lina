@@ -240,19 +240,78 @@ def _cache_env(job: dict) -> dict:
     return {key: value for key, value in (job.get("env") or {}).items() if key.startswith(("CARGO", "RUST"))}
 
 
-# A Rust cache saved by a pull request or queue entry sits on a ref no other run reads (lina#2003). Every key such a run
-# reads is saved on the trunk, by a push or by the nightly run (which alone runs the macOS jobs there), from a job whose Cargo
-# environment (part of the cache key) is the same.
-def test_every_rust_cache_a_queue_entry_reads_is_saved_by_the_trunk_with_its_environment():
-    queue, push = _started("[]"), _started("[]", event="push") | _started("[]", event="schedule")
-    for key, job in _JOBS.items():
-        if (cache := _rust_cache(job)) is None:
+def _saves_rust_cache(job: dict, event: str) -> int:
+    cache = _rust_cache(job)
+    if cache is None:
+        return 0
+    saves = cache.get("save-if", True)
+    matrix = ((job.get("strategy") or {}).get("matrix") or {}).get("partition")
+    indices = range(len(matrix)) if matrix else (0,)
+    if saves is True:
+        return len(indices)
+    return sum(
+        gha.condition(saves, {"github": {"event_name": event}, "strategy": {"job-index": i}})
+        for i in indices
+    )
+
+
+def _rust_cache_problems(jobs: dict) -> list[str]:
+    queue = _started("[]")
+    trunk_events = {event: _started("[]", event=event) for event in ("push", "schedule")}
+    problems = []
+    for key, job in jobs.items():
+        if (cache := _rust_cache(job)) is None or key not in queue:
             continue
-        saves = cache.get("save-if", True)
-        if key in queue:
-            assert saves != True and not gha.condition(saves, {"github": {"event_name": "merge_group"}}), key  # noqa: E712
-            assert any(_rust_cache(other)["shared-key"] == cache["shared-key"] and _cache_env(other) == _cache_env(job)
-                       for name, other in _JOBS.items() if name in push and _rust_cache(other)), key
+        for event in ("pull_request", "merge_group", "workflow_dispatch"):
+            if _saves_rust_cache(job, event):
+                problems.append(f"{key} saves {cache['shared-key']} on {event}")
+        saved_by_trunk = any(
+            _rust_cache(other)["shared-key"] == cache["shared-key"]
+            and _cache_env(other) == _cache_env(job)
+            and _saves_rust_cache(other, event) > 0
+            for event, started in trunk_events.items()
+            for name, other in jobs.items()
+            if name in started and _rust_cache(other) is not None
+        )
+        if not saved_by_trunk:
+            problems.append(f"{key} reads {cache['shared-key']} but no trunk run saves it with its environment")
+    return problems
+
+
+# A Rust cache saved by a pull request or queue entry sits on a ref no other run reads (lina#2003). Every key such a run
+# reads is saved on the trunk, by a push or by the nightly run (which alone runs the macOS and arm64 jobs there), from a
+# job whose Cargo environment (part of the cache key) is the same and whose save-if actually holds on that event.
+def test_every_rust_cache_a_queue_entry_reads_is_saved_by_the_trunk_with_its_environment():
+    assert _rust_cache_problems(_JOBS) == []
+
+
+def test_rust_cache_check_rejects_a_trunk_job_whose_save_if_is_false():
+    fake = {
+        "rust_arm64_shard": {
+            "env": _cache_env(_JOBS["rust_arm64_shard"]),
+            "steps": [{"uses": "Swatinem/rust-cache@v2", "with": {
+                "shared-key": "rust-arm64",
+                "save-if": "${{ github.event_name == 'push' }}",
+            }}],
+        },
+    }
+    assert _rust_cache_problems({**_JOBS, **fake}) == [
+        "rust_arm64_shard reads rust-arm64 but no trunk run saves it with its environment",
+    ]
+
+
+def test_arm64_cache_is_saved_once_nightly_and_binaries_jobs_drop_unused_caches():
+    arm64 = _JOBS["rust_arm64_shard"]
+    assert _saves_rust_cache(arm64, "schedule") == 1
+    for event in ("pull_request", "merge_group", "workflow_dispatch", "push"):
+        assert _saves_rust_cache(arm64, event) == 0, event
+    cache = _rust_cache(arm64)
+    [clippy] = [step for step in arm64["steps"] if "cargo clippy" in step.get("run", "")]
+    for i in range(len(arm64["strategy"]["matrix"]["partition"])):
+        ctx = {"github": {"event_name": "schedule"}, "strategy": {"job-index": i}}
+        assert gha.condition(cache["save-if"], ctx) == gha.condition(clippy["if"], ctx)
+    for key in ("binaries-x64", "binaries-arm64"):
+        assert _rust_cache(_JOBS[key]) is None, key
 
 
 # A push to the trunk runs no macOS job (lina#2003): its nightly run runs every check, macOS included, and a red one

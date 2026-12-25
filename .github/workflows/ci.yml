@@ -540,7 +540,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-arm64
-          save-if: ${{ github.event_name == 'push' }}
+          # No push runs arm64: save nightly from the Clippy part only so all four parts share one cache.
+          save-if: ${{ github.event_name == 'schedule' && strategy.job-index == 2 }}
       - name: Run Clippy
         if: strategy.job-index == 2
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -1132,10 +1133,6 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: binaries-x64
-          save-if: ${{ github.event_name == 'push' }}
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
@@ -1162,10 +1159,6 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: binaries-arm64
-          save-if: ${{ github.event_name == 'push' }}
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
