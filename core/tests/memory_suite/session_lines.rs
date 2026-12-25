@@ -477,3 +477,75 @@ async fn a_forget_empties_the_saved_lines_of_ended_calls_and_of_running_ones_at_
     eq! { in_rows().await, left, "after the turn" };
     eq! { f.rows().await.0, Vec::<String>::new(), "the next turn builds its lines from the rows" };
 }
+
+/// A model can use a call id again. Forgetting what one result rests on leaves the saved line of the other as it is,
+/// whichever came first. A result with a note after its JSON is cleaned too.
+#[tokio::test]
+async fn a_forget_leaves_the_saved_result_of_another_call_with_the_same_id() {
+    let f = fx("lines_shared_call_id").await;
+    let conv = f.sess.id;
+    let result = |id: &str, call: &str, tool: &str, text: &str| {
+        json!({"type": "message", "id": id, "message": {"role": "toolResult", "toolCallId": call, "toolName": tool,
+            "isError": false, "content": [{"type": "text", "text": text}]}}).to_string()
+    };
+    let bees = r#"{"answer":"The person keeps bees.","sources":["msg:a:bees"]}"#;
+    let kiln = r#"{"answer":"The kiln is blue.","sources":["msg:a:kiln"]}"#;
+    let hit_bees = r#"{"hits":[{"ref":"msg:a:bees","kind":"msg","excerpt":"I keep bees."}]}"#;
+    let noted_bees = &format!("{hit_bees}\nNote: a third call.");
+    let noted_kiln = r#"{"hits":[{"ref":"msg:a:kiln","kind":"msg","excerpt":"The kiln is blue."}]}
+Note: a third call."#;
+    let texts = [
+        ("call_1", "ask", bees),
+        ("call_1", "ask", kiln),
+        ("call_2", "ask", kiln),
+        ("call_2", "ask", bees),
+        ("call_3", "search", hit_bees),
+        ("call_3", "search", noted_kiln),
+        ("call_4", "search", noted_kiln),
+        ("call_4", "search", hit_bees),
+        ("call_5", "search", hit_bees),
+        ("call_5", "search", noted_bees),
+        ("call_6", "search", noted_bees),
+    ];
+    let ids: Vec<String> = (0..texts.len()).map(|n| format!("m{n}")).collect();
+    for (id, (call, tool, text)) in ids.iter().zip(texts) {
+        f.append(&result(id, call, tool, text)).await;
+    }
+    let o = &f.owner;
+    insert_turn_msg(o, conv, "a", "complete", "a:bees", None, "I keep bees.").await;
+    let (running, _, _) =
+        insert_turn_msg(o, conv, "a", "running", "a:kiln", None, "The kiln is blue.").await;
+    let aside = open_conv(o, "a", "goal").await;
+    let (_, order, _) =
+        insert_turn_msg(o, aside, "a", "running", "a:order", None, "Forget it.").await;
+    ex!(
+        o,
+        "UPDATE talk.messages SET turn_id = $1 WHERE split_part(uid, ':', -2) = ANY($2)",
+        running,
+        ids
+    );
+    let forgotten: String = sc! { &f.store, "a", |tx| {
+        Ok(tx.query_one("SELECT outcome FROM talk.forget_message('a:bees', $1, 'owner')", &[&order]).await?.get(0))
+    } };
+    eq! { forgotten, "forgotten" };
+
+    let lines = f.rows().await.0;
+    let rows: Vec<String> =
+        rows! { o, "SELECT content FROM talk.messages WHERE role = 'tool' ORDER BY message_id" };
+    eq! { (lines.len(), rows.len()), (texts.len(), texts.len()) };
+    let mut wrong = Vec::new();
+    for (n, (call, tool, text)) in texts.into_iter().enumerate() {
+        if text.contains("kiln") {
+            if lines[n] != result(&ids[n], call, tool, text) || rows[n] != text {
+                wrong.push(format!("{} {call} lost its text", ids[n]));
+            }
+        } else {
+            for (place, now) in [("line", &lines[n]), ("row", &rows[n])] {
+                if now.contains("keep") {
+                    wrong.push(format!("{} {call} {place} keeps the words", ids[n]));
+                }
+            }
+        }
+    }
+    eq! { wrong, Vec::<String>::new() };
+}

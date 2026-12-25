@@ -453,6 +453,112 @@ async fn forgetting_after_review_removes_the_snapshot_and_finding() {
     review("learn_after", ForgetAt::Settled, Intake::Source).await;
 }
 
+/// The forget starts after the review has saved its finding and before that is committed. It waits, and the finding loses
+/// the words (lina#2505).
+#[tokio::test]
+async fn a_forget_waits_for_a_review_that_is_saving_its_finding() {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    let db = db_init("learn_saving", &["a"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let conv = open_conv(&o, "a", "app").await;
+    let person = Some("person:owner");
+    let said = "The garage code is TB99871 now.";
+    crate::forget::insert_turn_msg(&o, conv, "a", "complete", "a:code", person, said).await;
+    let order = "Forget msg:a:code.";
+    let (turn, message, _) =
+        crate::forget::insert_turn_msg(&o, conv, "a", "running", "a:order", person, order).await;
+    let mut spans: Vec<i64> = Vec::new();
+    for body in ["Live source one.", "Live source two."] {
+        let source: i64 = q1!(
+            o,
+            "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+             VALUES ('a', $1, $2, 'file', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), octet_length($3), $3)
+             RETURNING source_id",
+            turn,
+            message,
+            body
+        );
+        let keys = vec![body.to_owned()];
+        let span = sc! { &s, "a", |tx| {
+            let span: i64 = tx.query_one("SELECT memory.add_span($1, 0, 16)", &[&source]).await?.get(0);
+            learn::record_evidence_with_spans(tx, &EvidenceInput {
+                kind: "page_change",
+                event_key: body,
+                session_id: body,
+                sources: &keys,
+                subjects: &keys,
+                summary: body,
+                goal_id: None,
+                page_slug: None,
+                line_id: None,
+            }, &[span]).await?;
+            Ok(span)
+        }};
+        spans.push(span);
+    }
+
+    let (release, gate) = mpsc::channel();
+    let answer = json!({
+        "outcome": "kept", "reason_code": "pattern_kept", "rationale": "Both agree.",
+        "finding": {"title": "Garage", "summary": "Open it with TB99871.", "spans": spans}
+    });
+    let magpie = Magpie::start(vec![Reply::Gated(vec![answer.to_string()], gate)]);
+    let gateway =
+        lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key").unwrap();
+    let review = learn::step(&s, &gateway, &agent);
+    let forget = async {
+        crate::turn_extraction::wait_for(
+            &o,
+            "SELECT EXISTS (SELECT FROM learning.reviews WHERE reason_code = 'in_progress')",
+        )
+        .await;
+        // Saving the finding needs only a key share of the review row. Finishing the review waits for this lock.
+        batch!(o, "BEGIN; SELECT FROM learning.reviews FOR NO KEY UPDATE");
+        release.send(()).unwrap();
+        crate::turn_extraction::wait_for(
+            &o,
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+        )
+        .await;
+        let target = [TargetRef::Message("a:code".into())];
+        let forgotten = forget::run(&s, None, &agent, turn, &target, Scope::Item);
+        let finish = async {
+            crate::turn_extraction::wait_for(
+                &o,
+                "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database AS d ON d.oid = database
+                                WHERE d.datname = current_database() AND locktype = 'advisory' AND NOT granted)
+                    OR EXISTS (SELECT FROM talk.messages WHERE uid = 'a:code' AND forgotten_at IS NOT NULL)",
+            )
+            .await;
+            batch!(o, "COMMIT");
+        };
+        let (forgotten, ()) = tokio::join!(forgotten, finish);
+        forgotten.unwrap();
+    };
+    let (settled, ()) = tokio::join!(review, forget);
+    let StepOutcome::Settled(record) = settled.unwrap() else {
+        panic!("missing review outcome")
+    };
+    assert_eq!(record.status, ReviewStatus::Kept);
+    assert_eq!(cnt!(o, "memory.finding_versions"), 1);
+    assert_eq!(
+        cnt!(
+            o,
+            "memory.finding_versions AS v WHERE to_jsonb(v)::text LIKE '%TB99871%'"
+        ),
+        0
+    );
+    assert_eq!(
+        cnt!(
+            o,
+            "learning.reviews AS r WHERE to_jsonb(r)::text LIKE '%TB99871%'"
+        ),
+        0
+    );
+}
+
 #[derive(PartialEq)]
 enum ForgetAt {
     Queued,
