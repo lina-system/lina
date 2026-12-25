@@ -165,9 +165,41 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   useEscape(onEscape ?? onClose);
   useOutgoingSeen("report", report ? id : null);
   useLayoutEffect(() => {
-    const box = versionBar.current, shown = box?.querySelector<HTMLElement>("[aria-pressed=true]");
-    if (box && shown) box.scrollLeft = shown.offsetLeft - (box.clientWidth - shown.offsetWidth) / 2;
-  }, [report?.shownVersion, report?.versions.length]);
+    const box = versionBar.current;
+    if (!box) return;
+    let moved = false, put = -1, size = "", live = true;
+    const sizeNow = () => `${box.clientWidth}x${box.scrollWidth}`;
+    const center = () => {
+      if (!live || moved) return;
+      const shown = box.querySelector<HTMLElement>("[aria-pressed=true]");
+      if (!shown) return;
+      box.scrollLeft = shown.offsetLeft - (box.clientWidth - shown.offsetWidth) / 2;
+      put = box.scrollLeft;
+      size = sizeNow();
+    };
+    const scrolled = () => {
+      if (Math.abs(box.scrollLeft - put) <= 1) return;
+      // Narrower text pulls the bar back to its new end, which `center` corrects. Any other scroll is the person's.
+      if (sizeNow() !== size && box.scrollLeft + box.clientWidth >= box.scrollWidth - 1) return;
+      moved = true;
+    };
+    center();
+    box.addEventListener("scroll", scrolled);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(center) : null;
+    if (observer) {
+      observer.observe(box);
+      for (const child of box.children) observer.observe(child);
+    }
+    const fonts = document.fonts;
+    fonts?.addEventListener?.("loadingdone", center);
+    void fonts?.ready?.then(center);
+    return () => {
+      live = false;
+      box.removeEventListener("scroll", scrolled);
+      observer?.disconnect();
+      fonts?.removeEventListener?.("loadingdone", center);
+    };
+  }, [id, report?.shownVersion, report?.versions.length]);
   useReadingPlace(article, key, Boolean(report), `${report?.shownVersion}:${report?.updatedAt}`);
   useEffect(() => { if (report && seen === null && version === undefined) setSeen(report.version); }, [report?.version]);
   const choose = (next: TextSize) => { setSize(next); writeStorage(SIZE_KEY, next); };

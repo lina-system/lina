@@ -88,9 +88,9 @@ const rowFocus = (list: Element | null | undefined, id: string) => goalRow(list,
 type Held = { readonly id: string; readonly low: boolean };
 const heldAt = (id: string, row: Element): Held => ({ id, low: row.getBoundingClientRect().top > window.innerHeight / 2 });
 
-function Row({ goal, decision, active, related, menu, preview, openMenu }: { goal: GoalLine; decision: boolean; active: boolean; related: boolean; menu: boolean; preview: (held: Held | null) => void; openMenu: (id: string) => void }) {
+function Row({ goal, decision, active, related, menu, revealed, onReveal, onHide, preview, openMenu }: { goal: GoalLine; decision: boolean; active: boolean; related: boolean; menu: boolean; revealed: boolean; onReveal: () => void; onHide: () => void; preview: (held: Held | null) => void; openMenu: (id: string) => void }) {
   const { wide } = useApp(), { solo, setSolo } = useGoals(), { id, agent, title, item } = goal;
-  const linked = wide && solo === id, focus = () => setSolo(linked ? null : id);
+  const linked = wide && solo === id, focus = () => { if (!wide) onHide(); setSolo(linked ? null : id); };
   const relatedButton = useRef<HTMLButtonElement>(null);
   const timer = useRef(0), held = useRef(false), start = useRef({ x: 0, y: 0 });
   const cancel = () => window.clearTimeout(timer.current);
@@ -99,7 +99,7 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
     window.addEventListener("blur", cancel);
     return () => { cancel(); window.removeEventListener("blur", cancel); };
   }, []);
-  return <div class="goal-row" data-goal={id} data-related={related || undefined} data-menu={menu || undefined}
+  return <div class="goal-row" data-goal={id} data-related={related || undefined} data-menu={menu || undefined} data-revealed={(!wide && revealed) || undefined}
     onContextMenu={e => { if (wide || held.current) e.preventDefault(); if (wide) openMenu(id); }}
     // WebKit still sends a click after a control+click has opened the menu. Any other press closes the menu first, so that click belongs to the press that opened it.
     onClickCapture={e => { if (menu && e.ctrlKey && e.detail) { e.preventDefault(); e.stopPropagation(); } }}>
@@ -120,7 +120,10 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
       onPointerMove={e => { if (!held.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > HOLD_SLOP_PX) cancel(); }}
       onPointerUp={() => {
         release();
-        if (held.current && !wide) relatedButton.current?.focus({ preventScroll: true });
+        if (held.current && !wide) {
+          onReveal();
+          relatedButton.current?.focus({ preventScroll: true });
+        }
       }} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
       // The mouse press a browser makes up from a lifted finger would take the focus back to this link.
       onTouchEnd={e => { if (held.current && e.cancelable) { e.preventDefault(); held.current = false; } }}
@@ -308,7 +311,25 @@ export function GoalList({ route }: { route: Route }) {
   const side = useSideNav();
   // A held row temporarily overrides the solo button without changing its saved selection.
   const [preview, setPreview] = useState<Held | null>(null);
+  // Keep a phone row's related-work button revealed after a hold even if the browser drops focus or skips :active on touch.
+  const [revealed, setRevealed] = useState<string | null>(null);
   const { renaming, setRenaming } = nav, [menu, setMenu] = useState<string | null>(null), renamed = useRef<string | null>(null);
+  useEffect(() => { if (wide && revealed) setRevealed(null); }, [wide, revealed]);
+  useEffect(() => {
+    if (!revealed) return;
+    const dismiss = (e: Event) => {
+      const target = e.target as Element | null;
+      const row = target?.closest?.("[data-goal]") as HTMLElement | null;
+      if (row?.dataset.goal !== revealed || !target?.closest?.("button")) setRevealed(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setRevealed(null); };
+    document.addEventListener("pointerdown", dismiss, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [revealed]);
   const scroll = useRef<HTMLDivElement>(null);
   // One name field per goal: a slow or refused save of one leaves the others alone. A field gives its row back, and the focus with it unless that has moved on.
   useLayoutEffect(() => {
@@ -393,7 +414,7 @@ export function GoalList({ route }: { route: Route }) {
               <TalkPreview agent={id} unseen={model.unseen.has(id)} />
             </a>
           </div>
-          {!folded && <div class="goal-branch">{rows.map(goal => goal.id in renaming ? <RenameRow key={goal.id} goal={goal} typed={renaming[goal.id]} onText={text => setRenaming(open => ({ ...open, [goal.id]: text }))} onClose={refocus => { if (refocus) renamed.current = goal.id; setRenaming(({ [goal.id]: _, ...open }) => open); }} /> : <Row key={goal.id} goal={goal} preview={setPreview} openMenu={setMenu} menu={menu === goal.id} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
+          {!folded && <div class="goal-branch">{rows.map(goal => goal.id in renaming ? <RenameRow key={goal.id} goal={goal} typed={renaming[goal.id]} onText={text => setRenaming(open => ({ ...open, [goal.id]: text }))} onClose={refocus => { if (refocus) renamed.current = goal.id; setRenaming(({ [goal.id]: _, ...open }) => open); }} /> : <Row key={goal.id} goal={goal} preview={setPreview} openMenu={setMenu} menu={menu === goal.id} revealed={revealed === goal.id} onReveal={() => setRevealed(goal.id)} onHide={() => setRevealed(cur => cur === goal.id ? null : cur)} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
         </section>;
       })}
       {!shown.length && nothing}
