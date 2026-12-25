@@ -70,9 +70,11 @@ const LINE: &str = "SELECT memory.add_line(memory.page_of($1, $2), NULL, $3::tex
         WHERE f.kind = 'line' AND f.source_message_id = ANY($5)
             AND f.content_sha256 = encode(sha256(convert_to(memory.fold($4), 'UTF8')), 'hex'))
         AND NOT memory.page_withdrawn($1, $2, $5)";
-const HELD: &str = "SELECT l.text FROM memory.lines AS l
-    WHERE l.state IN ('current', 'contested')
-        AND EXISTS (SELECT 1 FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))
+const HELD: &str =
+    "SELECT l.text, l.state IN ('replaced', 'ended'), array_agg(s.message_id ORDER BY s.message_id)
+    FROM memory.lines AS l JOIN memory.line_sources AS s ON s.line_id = l.line_id
+    WHERE s.message_id = ANY($1)
+    GROUP BY l.line_id
     ORDER BY l.line_id";
 
 const EXTRACT: &str = "You read the messages a person sent to their agent and write down the explicit atomic facts \
@@ -91,6 +93,9 @@ proposal, a request for consent or the agent's own reading of the person is an a
 that joins independent facts. Never state one fact twice in other words.
 - Lines listed after the messages under \"Already kept\" are facts the agent wrote down from these messages \
 itself. State none of them again, in the same words or in others.
+- Lines listed under \"No longer true\" were written down from the messages numbered with them and were corrected or \
+ended since. State none of them again from those messages, in the same words or in others. A later message that \
+states the fact anew counts: cite only that one.
 - Resolve every relative date or time (\"yesterday\", \"next Friday\") to an absolute one against the date of the \
 message it comes from.
 - Write each conclusion so it stands alone for a reader who knows only the person: no pronoun or relative time left \
@@ -150,6 +155,8 @@ pub struct Batch {
     to_turn: i64,
     said: Vec<Said>,
     held: Vec<String>,
+    /// Lines from these messages that were replaced or ended since, each with the messages it cites.
+    past: Vec<(String, Vec<i64>)>,
     others: BTreeMap<String, String>,
     model: ModelSpec,
 }
@@ -166,6 +173,7 @@ pub enum Outcome {
     Drew(Vec<Conclusion>),
     Cut(Vec<Conclusion>),
     Passed,
+    Unreadable,
 }
 
 enum Call {
@@ -176,6 +184,7 @@ enum Call {
 enum Draw {
     Lines(Vec<Conclusion>),
     TooLong,
+    Unreadable,
     Stop,
 }
 
@@ -257,12 +266,11 @@ impl Refiner for Person {
                 }));
             }
             let cited: Vec<i64> = said.iter().map(|s| s.id).collect();
-            let held = tx
+            let (closed, held): (Vec<_>, Vec<_>) = tx
                 .query(HELD, &[&cited])
                 .await?
-                .iter()
-                .map(|r| r.get(0))
-                .collect();
+                .into_iter()
+                .partition(|r| r.get(1));
             let others = (self.read_served)(tx)
                 .await?
                 .into_iter()
@@ -273,7 +281,8 @@ impl Refiner for Person {
                 conversation: conv[0].get(0),
                 to_turn,
                 said,
-                held,
+                held: held.iter().map(|r| r.get(0)).collect(),
+                past: closed.iter().map(|r| (r.get(0), r.get(2))).collect(),
                 others,
                 model,
             }));
@@ -286,20 +295,19 @@ impl Refiner for Person {
     }
 
     async fn refine(&self, model: &Magpie, agent: &AgentId, batch: &Batch) -> Option<Outcome> {
-        match drawn(model, agent, batch).await {
+        let read = |draw, outcome: fn(Vec<Conclusion>) -> Outcome| match draw {
+            Draw::Lines(lines) => Some(outcome(lines)),
+            Draw::TooLong => Some(Outcome::Passed),
+            Draw::Unreadable => Some(Outcome::Unreadable),
             Draw::Stop => None,
-            Draw::Lines(lines) => Some(Outcome::Drew(kept(model, agent, batch, lines).await?)),
-            Draw::TooLong => match shortened(batch) {
-                Some(shorter) => match drawn(model, agent, &shorter).await {
-                    Draw::Lines(lines) => {
-                        Some(Outcome::Cut(kept(model, agent, &shorter, lines).await?))
-                    }
-                    Draw::TooLong => Some(Outcome::Passed),
-                    Draw::Stop => None,
-                },
-                None => Some(Outcome::Passed),
-            },
+        };
+        let draw = kept(model, agent, batch).await;
+        if matches!(draw, Draw::TooLong)
+            && let Some(shorter) = shortened(batch)
+        {
+            return read(kept(model, agent, &shorter).await, Outcome::Cut);
         }
+        read(draw, Outcome::Drew)
     }
 
     async fn store(
@@ -317,6 +325,14 @@ impl Refiner for Person {
                 Some(format!("read from the first {MAX_TEXT} characters")),
             ),
             Outcome::Passed => (Vec::new(), Some(TOO_LONG.to_owned())),
+            Outcome::Unreadable => {
+                let conversation = batch.conversation.to_string();
+                let first = batch.said[0].id.to_string();
+                if !refine::unreadable(tx, Self::NAME, &conversation, &first).await? {
+                    return Ok(());
+                }
+                (Vec::new(), Some(refine::UNREADABLE.to_owned()))
+            }
         };
         let served = if lines.iter().any(|c| matches!(c.subject, Subject::Agent(_))) {
             (self.read_served)(tx).await?
@@ -357,19 +373,20 @@ impl Refiner for Person {
     }
 }
 
-async fn kept(
-    model: &Magpie,
-    agent: &AgentId,
-    batch: &Batch,
-    mut lines: Vec<Conclusion>,
-) -> Option<Vec<Conclusion>> {
+/// The lines drawn from the batch in the script of its text. It asks once more when a line is in another script.
+async fn kept(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
+    let mut lines = match drawn(model, agent, batch).await {
+        Draw::Lines(lines) => lines,
+        other => return other,
+    };
     if lines.iter().any(|l| !in_script(batch, l)) {
         lines = match drawn(model, agent, batch).await {
             Draw::Lines(lines) => lines,
-            Draw::TooLong | Draw::Stop => return None,
+            Draw::TooLong => return Draw::Stop,
+            other => return other,
         };
     }
-    Some(lines.into_iter().filter(|l| in_script(batch, l)).collect())
+    Draw::Lines(lines.into_iter().filter(|l| in_script(batch, l)).collect())
 }
 
 fn shortened(batch: &Batch) -> Option<Batch> {
@@ -405,6 +422,7 @@ fn shortened(batch: &Batch) -> Option<Batch> {
         to_turn: batch.to_turn,
         said,
         held: batch.held.clone(),
+        past: batch.past.clone(),
         others: batch.others.clone(),
         model: batch.model.clone(),
     })
@@ -518,6 +536,23 @@ async fn drawn(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
             let _ = write!(asked, "\n- {line}");
         }
     }
+    let past: Vec<String> = batch
+        .past
+        .iter()
+        .filter_map(|(line, cited)| {
+            let numbers: Vec<String> = batch
+                .said
+                .iter()
+                .zip(1..)
+                .filter(|(s, _)| cited.contains(&s.id))
+                .map(|(_, n): (_, usize)| n.to_string())
+                .collect();
+            (!numbers.is_empty()).then(|| format!("\n- (message {}) {line}", numbers.join(", ")))
+        })
+        .collect();
+    if !past.is_empty() {
+        let _ = write!(asked, "\n\nNo longer true:{}", past.concat());
+    }
     let roster = serde_json::json!(batch.others);
     let _ = write!(
         asked,
@@ -528,8 +563,10 @@ async fn drawn(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
         Call::TooLong => return Draw::TooLong,
         Call::Stop => return Draw::Stop,
     };
-    let drawn: Vec<Drawn> = refine::parse_json::<Extracted>(&answer)
-        .map_or_else(Vec::new, |e| e.conclusions)
+    let Some(Extracted { conclusions }) = refine::parse_json(&answer) else {
+        return Draw::Unreadable;
+    };
+    let drawn: Vec<Drawn> = conclusions
         .into_iter()
         .filter(|d| !d.text.trim().is_empty() && !redact::would_mask(&d.text))
         .collect();
@@ -546,7 +583,7 @@ async fn drawn(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
         Call::Stop => return Draw::Stop,
     };
     let Some(Verified { supported }) = refine::parse_json(&answer) else {
-        return Draw::Lines(Vec::new());
+        return Draw::Unreadable;
     };
     Draw::Lines(
         drawn

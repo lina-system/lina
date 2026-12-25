@@ -1347,12 +1347,43 @@ pub(crate) async fn pending_routines(
     tx: &Transaction<'_>,
     agent: &AgentId,
 ) -> Result<Vec<Turn>, StoreError> {
-    let sql = "SELECT t.turn_id, t.conversation_id, m.uid, m.content FROM talk.turns t
+    kept_turns(tx, agent, "talk.pending_routine(t)", true).await
+}
+
+/// The turns the core opened in a chat and had not begun when it stopped, in queue order.
+pub(crate) async fn pending_openers(store: &Store) -> Result<Vec<Turn>, StoreError> {
+    let agents = store
+        .shared(async |tx| crate::goals::agents(tx).await)
+        .await?;
+    let mut turns = Vec::new();
+    for agent in agents {
+        let agent = AgentId::new(agent.id);
+        turns.extend(
+            store
+                .scoped(&agent, async |tx| {
+                    kept_turns(tx, &agent, "talk.pending_opener(t)", false).await
+                })
+                .await?,
+        );
+    }
+    Ok(turns)
+}
+
+/// The queued turns that `talk.recover_turns()` kept under `rule`.
+async fn kept_turns(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    rule: &str,
+    routine: bool,
+) -> Result<Vec<Turn>, StoreError> {
+    let sql = format!(
+        "SELECT t.turn_id, t.conversation_id, m.uid, m.content FROM talk.turns t
         JOIN talk.messages m ON m.turn_id = t.turn_id
-        WHERE t.agent_id = $1 AND t.state = 'queued' AND talk.pending_routine(t)
-          AND m.uid = 'agent:' || t.agent_id || ':' || replace(t.turn_id::text, '-', '') ORDER BY t.seq";
+        WHERE t.agent_id = $1 AND t.state = 'queued' AND {rule}
+          AND m.uid = 'agent:' || t.agent_id || ':' || replace(t.turn_id::text, '-', '') ORDER BY t.seq"
+    );
     Ok(tx
-        .query(sql, &[&agent.as_str()])
+        .query(&sql, &[&agent.as_str()])
         .await?
         .iter()
         .map(|row| Turn {
@@ -1362,7 +1393,7 @@ pub(crate) async fn pending_routines(
             message: row.get(2),
             reset_for: None,
             content: row.get(3),
-            routine: true,
+            routine,
             mode: Mode::App,
         })
         .collect())

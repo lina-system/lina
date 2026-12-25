@@ -37,8 +37,14 @@ const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = $1 AND 
 const SET_MARK: &str =
     "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ($1, $2, $3)
     ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark";
+/// How many unreadable answers one batch may get before its refiner passes over it, so it cannot hold back the next.
+const UNREADABLE_TRIES: u32 = 3;
+const UNREADABLE: &str = "the answer could not be read";
 const NIGHT_CALLS: usize = 20;
 const NIGHT_CHARS: usize = 100_000;
+/// The refiner name of the marks that say where the next night starts. Its subject is the nightly refiner, its mark the
+/// agent and the page its last budget did not reach.
+const NIGHT_START: &str = "nightly";
 
 /// Reads the id and name of each agent the core serves, in id order. `memory` has no arrow to `world`, so the caller
 /// hands the read in. It is a function and not a list because each use reads the agents as they stand at that point,
@@ -176,13 +182,9 @@ async fn batch(services: &Services, read_served: ReadServed) {
         drain(services, agent, &extract::Extract::Remaining).await;
     }
     let promote = promote::Promote::default();
-    for agent in &agents {
-        drain(services, agent, &promote).await;
-    }
+    drain_night(services, &agents, &promote, &promote.night).await;
     let consolidate = consolidate::Consolidate::default();
-    for agent in &agents {
-        drain(services, agent, &consolidate).await;
-    }
+    drain_night(services, &agents, &consolidate, &consolidate.night).await;
     for agent in &agents {
         drain(services, agent, &embed::Vectors(&services.embed)).await;
     }
@@ -190,6 +192,39 @@ async fn batch(services: &Services, read_served: ReadServed) {
         "lina-core: the nightly batch ended: promote {}; consolidate {}",
         promote.night, consolidate.night
     );
+}
+
+/// Starts at the page the last budget did not reach and goes round, so pages that change every day cannot keep the
+/// budget from the ones after them. The first agent's earlier pages come last.
+async fn drain_night<R: Refiner>(
+    services: &Services,
+    agents: &[AgentId],
+    refiner: &R,
+    night: &Night,
+) {
+    let mark = services
+        .store
+        .shared(async |tx| Ok(tx.query_opt(MARK, &[&NIGHT_START, &R::NAME]).await?))
+        .await
+        .unwrap_or_else(|error| {
+            store::report(&error);
+            None
+        });
+    let start = mark
+        .and_then(|row| serde_json::from_str::<(String, String)>(row.get(0)).ok())
+        .and_then(|(agent, page)| Some((agents.iter().position(|a| a.as_str() == agent)?, page)));
+    let Some((at, page)) = start else {
+        for agent in agents {
+            drain(services, agent, refiner).await;
+        }
+        return;
+    };
+    night.start_at(page);
+    drain(services, &agents[at], refiner).await;
+    night.start_at(String::new());
+    for agent in agents[at + 1..].iter().chain(&agents[..=at]) {
+        drain(services, agent, refiner).await;
+    }
 }
 
 pub(crate) async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
@@ -246,6 +281,27 @@ pub async fn step<R: Refiner>(
         })
         .await?;
     Ok(Advance { more: true, passed })
+}
+
+/// Counts an unreadable answer for the batch `batch` of `subject`, and says whether to give up on that batch.
+pub(super) async fn unreadable(
+    tx: &Transaction<'_>,
+    refiner: &str,
+    subject: &str,
+    batch: &str,
+) -> Result<bool, StoreError> {
+    let counter = format!("{refiner}_unreadable");
+    let before = tx
+        .query_opt(MARK, &[&counter, &subject])
+        .await?
+        .and_then(|row| {
+            let mark: String = row.get(0);
+            mark.strip_prefix(batch)?.strip_prefix(' ')?.parse().ok()
+        })
+        .unwrap_or(0);
+    let tries: u32 = before + 1;
+    set_mark(tx, &counter, subject, &format!("{batch} {tries}")).await?;
+    Ok(tries >= UNREADABLE_TRIES)
 }
 
 pub(crate) async fn note(
@@ -341,6 +397,7 @@ struct Spent {
     chars: usize,
     asked: HashSet<String>,
     stopped: Option<&'static str>,
+    from: String,
 }
 
 pub enum Admit {
@@ -350,10 +407,23 @@ pub enum Admit {
 }
 
 impl Night {
+    fn start_at(&self, page: String) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).from = page;
+    }
+
+    /// The first page slug to read; empty for all of them.
+    pub fn first_page(&self) -> String {
+        let spent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        spent.from.clone()
+    }
+
+    /// `page` is the agent and the slug the next night starts at when the budget ends here, for a refiner that goes
+    /// page by page.
     pub async fn admit(
         &self,
         tx: &Transaction<'_>,
         refiner: &str,
+        page: Option<(&AgentId, &str)>,
         subject: &str,
         system: &str,
         input: &str,
@@ -366,25 +436,38 @@ impl Night {
             return Ok(Admit::Skip);
         }
         let chars = system.chars().count() + input.chars().count();
-        let mut spent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if spent.stopped.is_some() {
-            return Ok(Admit::Spent);
+        {
+            let mut spent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if spent.stopped.is_some() {
+                return Ok(Admit::Spent);
+            }
+            if spent.asked.contains(subject) {
+                return Ok(Admit::Skip);
+            }
+            if chars > NIGHT_CHARS {
+                // No night can hold it: stopping here would keep every other page waiting for good.
+                eprintln!(
+                    "lina-core: the {refiner} refiner skips {subject}: {chars} characters are more than a night's budget"
+                );
+                spent.asked.insert(subject.to_owned());
+                return Ok(Admit::Skip);
+            }
+            if spent.calls >= NIGHT_CALLS {
+                spent.stopped = Some("calls");
+            } else if spent.chars + chars > NIGHT_CHARS {
+                spent.stopped = Some("characters");
+            } else {
+                spent.calls += 1;
+                spent.chars += chars;
+                spent.asked.insert(subject.to_owned());
+                return Ok(Admit::Ask);
+            }
         }
-        if spent.asked.contains(subject) {
-            return Ok(Admit::Skip);
+        if let Some((agent, slug)) = page {
+            let start = serde_json::json!([agent.as_str(), slug]).to_string();
+            set_mark(tx, NIGHT_START, refiner, &start).await?;
         }
-        if spent.calls >= NIGHT_CALLS {
-            spent.stopped = Some("calls");
-            return Ok(Admit::Spent);
-        }
-        if spent.chars + chars > NIGHT_CHARS {
-            spent.stopped = Some("characters");
-            return Ok(Admit::Spent);
-        }
-        spent.calls += 1;
-        spent.chars += chars;
-        spent.asked.insert(subject.to_owned());
-        Ok(Admit::Ask)
+        Ok(Admit::Spent)
     }
 }
 
