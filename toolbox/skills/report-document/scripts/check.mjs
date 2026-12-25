@@ -33,14 +33,22 @@ function kindOf(name, args, body) {
   return body.join("").trim() || args.length > (known ? 1 : 0) ? "callout" : "text";
 }
 
+/** The title BlockView draws from the fence info: a fold's words after `lina:fold`, a callout's words after its kind. */
+function titleOf(kind, args) {
+  if (kind === "fold") return args.join(" ");
+  if (kind !== "callout") return "";
+  const known = ["note", "decision", "warning"].includes(args[0]?.toLowerCase());
+  return (known ? args.slice(1) : args).join(" ");
+}
+
 /** The body's markdown outside every fold the app draws, one entry for each line and each block's name on it. */
-function shown(body) {
+function shown(body, titles = []) {
   const lines = [];
-  walk(body.split(/\r\n?|\n/), null, 0, lines);
+  walk(body.split(/\r\n?|\n/), null, 0, lines, titles);
   return lines;
 }
 
-function walk(input, block, depth, lines) {
+function walk(input, block, depth, lines, titles) {
   const src = input.slice();
   const show = (text, name = block) => lines.push({ text, block: name });
   for (let at = 0; at < src.length; ) {
@@ -50,7 +58,11 @@ function walk(input, block, depth, lines) {
       while (end < src.length && !(close = closes(fence[1], src[end]))) end += 1;
       const inner = src.slice(at + 1, end), [name = "", ...args] = fence[2].split(/\s+/).filter(Boolean);
       const kind = kindOf(name, args, inner);
-      if (kind === "callout" && depth < DEEPEST) walk(inner, name, depth + 1, lines);
+      if (kind === "fold" || (kind === "callout" && depth < DEEPEST)) {
+        const title = titleOf(kind, args);
+        if (title) titles.push(title);
+      }
+      if (kind === "callout" && depth < DEEPEST) walk(inner, name, depth + 1, lines, titles);
       else if (kind !== "fold") for (const text of inner) show(text, name);
       const after = close?.[1].trim();
       if (after) src[end] = after;
@@ -59,7 +71,7 @@ function walk(input, block, depth, lines) {
     else if (QUOTE.test(src[at]) && depth < DEEPEST) {
       const inner = [];
       for (let quoted; (quoted = QUOTE.exec(src[at] ?? "")); at += 1) inner.push(quoted[1]);
-      walk(inner, block, depth + 1, lines);
+      walk(inner, block, depth + 1, lines, titles);
     } else if (BULLET.test(src[at]) || NUMBER.test(src[at])) {
       // An indented line belongs to its item, so a fence there is text.
       const item = NUMBER.test(src[at]) ? NUMBER : BULLET;
@@ -74,7 +86,9 @@ function walk(input, block, depth, lines) {
 
 /** The characters a person sees without opening a fold, counted as the `report` tool counts them. */
 export function visible(body) {
-  return shown(body).reduce((sum, { text }) => sum + [...text].length, 0);
+  const titles = [];
+  return shown(body, titles).reduce((sum, { text }) => sum + [...text].length, 0)
+    + titles.reduce((sum, title) => sum + [...title].length, 0);
 }
 
 export function check(body) {

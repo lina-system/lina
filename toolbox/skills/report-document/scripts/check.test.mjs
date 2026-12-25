@@ -15,7 +15,7 @@ test("the script counts what a person sees as the core does", () => {
 test("a report in the frame passes, and each broken rule is named", () => {
   const good = `${BOX}\n## 근거\n\n금요일까지 회신 필요\n\n\`\`\`lina:fold 부록\n${"가".repeat(9000)}\n\`\`\``;
   assert.deepEqual(check(good).problems, []);
-  assert.match(check(`${BOX}${"가".repeat(8001)}`).problems.join(), /^shows 8006 characters, over 8000$/);
+  assert.match(check(`${BOX}${"가".repeat(8001)}`).problems.join(), /^shows 8008 characters, over 8000$/);
   assert.match(check("## 근거\n\n배포 완료").problems.join(), /conclusion box/);
   assert.match(check(`${BOX}\n## 부록\n\n출처`).problems.join(), /appendix outside/);
 });

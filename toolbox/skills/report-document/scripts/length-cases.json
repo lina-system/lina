@@ -7,17 +7,17 @@
   {
     "name": "a fold hides its lines",
     "body": "본문\n\n```lina:fold 부록\n숨은 글\n```\n끝",
-    "visible": 3
+    "visible": 5
   },
   {
     "name": "a longer fold hides the fences inside it",
     "body": "가\n````lina:fold 부록\n```lina:callout note\n숨음\n```\n숨음\n````\n나",
-    "visible": 2
+    "visible": 4
   },
   {
     "name": "a callout shows its lines and hides the fold inside it",
     "body": "````lina:callout note 결론\n결론\n```lina:fold 자세히\n숨음\n```\n조건\n````",
-    "visible": 4
+    "visible": 9
   },
   {
     "name": "code that names a fold is shown text",
@@ -32,7 +32,7 @@
   {
     "name": "a fold left open hides the rest",
     "body": "가\n```lina:fold 부록\n나\n다",
-    "visible": 1
+    "visible": 3
   },
   {
     "name": "a line that starts with three backticks opens a block, as in the app",
@@ -47,7 +47,7 @@
   {
     "name": "a fence of the same length ends the fold around it",
     "body": "가\n```lina:fold 부록\n```text\n숨음\n```\n보임\n```",
-    "visible": 9
+    "visible": 11
   },
   {
     "name": "a fence of the same length ends the callout around it",
@@ -57,7 +57,7 @@
   {
     "name": "text after the closing marks goes on as a line",
     "body": "```lina:fold 부록\n숨음\n``` 보임\n끝",
-    "visible": 3
+    "visible": 5
   },
   {
     "name": "a fold in a list item is text",
@@ -67,12 +67,12 @@
   {
     "name": "a fold in a quote hides its lines",
     "body": "> 가\n> ```lina:fold 부록\n> 숨음\n> ```",
-    "visible": 1
+    "visible": 3
   },
   {
     "name": "a quote ends the fold it holds",
     "body": "> ```lina:fold 부록\n> 숨음\n보임",
-    "visible": 2
+    "visible": 4
   },
   {
     "name": "a fold in a table row is text",
@@ -93,5 +93,15 @@
     "name": "a heading that ends in a line separator starts no table",
     "body": "# a|b \n|-|\n```text|\n```lina:fold T\n숨음\n```\n끝",
     "visible": 23
+  },
+  {
+    "name": "a fold title counts while the closed body does not",
+    "body": "가\n```lina:fold 부록 제목\n숨은 글\n```\n나",
+    "visible": 7
+  },
+  {
+    "name": "a callout title counts with the body it shows",
+    "body": "```lina:callout warning 주의 제목\n본문\n```",
+    "visible": 7
   }
 ]
