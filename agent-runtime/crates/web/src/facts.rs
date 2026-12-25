@@ -15,7 +15,7 @@ const DOCUMENT_EXTENSIONS: [&str; 5] = [".pdf", ".docx", ".pptx", ".xlsx", ".epu
 /// Most linked documents kept, in document order.
 const MAX_DOCUMENT_LINKS: usize = 20;
 /// Most frames kept, in document order.
-const MAX_FRAMES: usize = 2;
+const MAX_FRAMES: usize = 4;
 
 /// Kind of alternate representation a page advertises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +64,7 @@ pub struct Facts {
 	/// Page-specific Markdown and feed alternates, site-wide and comment feeds
 	/// excluded. On a profile, a feed titled with its person's name counts.
 	pub alternates:     Vec<Alternate>,
-	/// Frames of the page's own host (deduplicated, at most 2).
+	/// Frames of the page's own host (deduplicated, at most 4).
 	pub frames:         Vec<Url>,
 	/// Meta refresh redirect to another URL.
 	pub refresh:        Option<Refresh>,
@@ -364,6 +364,20 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 		facts.description = pending.fallback_desc.and_then(collapse);
 	}
 
+	if facts.author.is_none() || facts.published.is_none() {
+		for object in facts.json_ld.iter().flat_map(ld_objects) {
+			if facts.author.is_none() {
+				facts.author = ld_author(object);
+			}
+			if facts.published.is_none() {
+				facts.published = object
+					.get("datePublished")
+					.and_then(Value::as_str)
+					.and_then(collapse);
+			}
+		}
+	}
+
 	// Alternates must describe the requested page, not a site-wide index.
 	let page_path = page_url
 		.path()
@@ -426,20 +440,6 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 			&& !facts.document_links.contains(&target)
 		{
 			facts.document_links.push(target);
-		}
-	}
-
-	if facts.author.is_none() || facts.published.is_none() {
-		for object in facts.json_ld.iter().flat_map(ld_objects) {
-			if facts.author.is_none() {
-				facts.author = ld_author(object);
-			}
-			if facts.published.is_none() {
-				facts.published = object
-					.get("datePublished")
-					.and_then(Value::as_str)
-					.and_then(collapse);
-			}
 		}
 	}
 }
@@ -566,6 +566,15 @@ mod tests {
 		};
 		assert_eq!(feeds("profile"), ["https://example.test/rss/ada"]);
 		assert!(feeds("article").is_empty());
+
+		// The name may stand only in structured data.
+		let named = head("profile").replace(
+			r#"<meta name="author" content="Ada">"#,
+			r#"<script type="application/ld+json">{"@type":"ProfilePage","author":{"name":"Ada"}}</script>"#,
+		);
+		let f = facts(&named, "https://example.test/@ada");
+		assert_eq!(f.alternates.len(), 1);
+		assert_eq!(f.alternates[0].href.as_str(), "https://example.test/rss/ada");
 	}
 
 	#[test]

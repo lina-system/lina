@@ -388,6 +388,8 @@ pub struct Reader {
 	probed:     bool,
 	/// The page was refetched with compression negotiated.
 	compressed: bool,
+	/// The frame with the most text so far, until the last frame is read.
+	frame:      Option<Page>,
 	/// Next remote backend to try.
 	remote:     usize,
 	notes:      Vec<String>,
@@ -422,6 +424,7 @@ impl Reader {
 			browsed: false,
 			probed: false,
 			compressed: false,
+			frame: None,
 			remote: 0,
 			notes: Vec::new(),
 			pending: Pending::Idle,
@@ -949,6 +952,11 @@ impl Reader {
 	}
 
 	fn next_probe(&mut self, html: Html, mut queue: VecDeque<Probe>) -> Step {
+		if !matches!(queue.front(), Some(Probe::Frame(_)))
+			&& let Some(page) = self.frame.take()
+		{
+			return done(page);
+		}
 		let Some(probe) = queue.pop_front() else {
 			return self.finish_html(html);
 		};
@@ -1011,10 +1019,15 @@ impl Reader {
 			return self.next_probe(html, queue);
 		}
 		if let Probe::Frame(_) = probe {
-			return match self.framed(&response, &url, content_type, &html.url) {
-				Some(output) => Step::Done(output),
-				None => self.next_probe(html, queue),
-			};
+			if let Some(page) = self.framed(&response, &url, content_type_opt, &html.url)
+				&& self
+					.frame
+					.as_ref()
+					.is_none_or(|best| page.content.len() > best.content.len())
+			{
+				self.frame = Some(page);
+			}
+			return self.next_probe(html, queue);
 		}
 		let text = decode::decode(&response.body, content_type_opt, false);
 		// A Markdown or llms.txt URL answered with HTML got the site's app shell
@@ -1091,12 +1104,13 @@ impl Reader {
 		&self,
 		response: &Response,
 		url: &str,
-		content_type: &str,
+		content_type: Option<&str>,
 		page: &Url,
-	) -> Option<Output> {
+	) -> Option<Page> {
 		let url = Url::parse(url).ok()?;
-		let text = decode::decode(&response.body, Some(content_type), true);
-		if !strategy::is_html_mime(&strategy::mime(content_type))
+		let prefix = &response.body[..response.body.len().min(SNIFF_BYTES)];
+		let text = decode::decode(&response.body, content_type, true);
+		if sniff::classify(content_type, &url, prefix) != Kind::Html
 			|| url.host() != page.host()
 			|| wall::is_login_url(&url)
 			|| wall::http(response.status, &response.headers, &text).is_some()
@@ -1111,11 +1125,14 @@ impl Reader {
 		let html = Html {
 			url,
 			status: response.status,
-			content_type: content_type.to_owned(),
+			content_type: content_type.unwrap_or("text/html").to_owned(),
 			truncated: response.truncated,
 			rendered,
 		};
-		Some(with_note(self.html_output(html), note))
+		match with_note(self.html_output(html), note) {
+			Output::Page(page) => Some(page),
+			_ => None,
+		}
 	}
 
 	/// Probes are exhausted: return the rendering, or send a JS shell to the
@@ -2241,6 +2258,29 @@ mod tests {
 		);
 		assert!(run3.page().content.contains("Revenue grew"));
 		assert!(!run3.purposes().contains(&Purpose::Frame));
+	}
+
+	#[test]
+	fn the_frame_with_the_most_text_is_the_page_whatever_its_order_or_declared_type() {
+		let menu =
+			format!("<html><body><p>{}</p></body></html>", "Notices and recent visitors. ".repeat(6));
+		let shell = SHELL.replace(
+			"<div",
+			r#"<iframe src="/menu"></iframe><iframe src="/post"></iframe><iframe src="/gone"></iframe><div"#,
+		);
+		let run = pump(
+			Options::default(),
+			"https://x.test/ada/7",
+			|request| match (request.purpose, request.url.as_str()) {
+				(Purpose::Page, _) => html(&shell),
+				(Purpose::Frame, "https://x.test/menu") => html(&menu),
+				(Purpose::Frame, "https://x.test/post") => response(200, "", ARTICLE),
+				_ => not_found(),
+			},
+			no_browser,
+		);
+		assert_eq!(run.page().url, "https://x.test/post");
+		assert!(run.page().content.contains("Revenue grew"));
 	}
 
 	#[test]
