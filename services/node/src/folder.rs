@@ -2583,7 +2583,8 @@ exec "$REAL_GIT" "$@"
         let Some(dir) = with_git_settings(test, &settings) else { return };
         // The git at origin is no call of the node. An update lets nothing write beside the work folder but in the log.
         let hook = "#!/bin/sh\ncase \"$PWD\" in DIR/origin*) exit 0;; esac\n{ echo \"hook $1\" >> 'DIR/ran'; } 2>/dev/null || echo \"hook $1\" >&2\n";
-        script(&dir, "hook", &hook.replace("DIR", dir.to_str().unwrap()));
+        // The temporary folder can be reached through a link. Git at origin starts its hooks in the real one.
+        script(&dir, "hook", &hook.replace("DIR", fs::canonicalize(&dir).unwrap().to_str().unwrap()));
         let (folder, given, origin) = behind(&dir).await;
         let started = || -> Vec<String> {
             let all = [dir.join("ran"), folder.root.join(LOG)].map(|at| fs::read_to_string(at).unwrap_or_default());
