@@ -19,7 +19,9 @@ use std::sync::Arc;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::inner_deriver::{seed_agent, seed_conv, seed_turn_and_msg, ts, until_asked};
+use super::inner_deriver::{
+    seed_agent, seed_conv, seed_turn_and_msg, ts, until_asked, wait_for_one_blocked_by,
+};
 use crate::*;
 
 const CONFIG: fn() -> AppraisalConfig = AppraisalConfig::default;
@@ -497,6 +499,62 @@ async fn an_answer_before_the_bound_cancels_the_question() {
     );
     pass(t0 + TimeDelta::hours(3)).await;
     assert!(kinds(&owner).await.is_empty());
+}
+
+/// A forget holds its messages while it removes the timers that rest on them. A pass that waits for the new question must
+/// not hold the old question's timer yet (`0427_world_switch.sql`), or neither would ever go on.
+#[tokio::test]
+async fn a_pass_locks_the_new_question_before_the_timer_of_the_old_one() {
+    let (db, owner) = open_owner("inner_events_question_first").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    let (_, turn) = say(&owner, conversation, "first", "Morning.", t0).await;
+    reply(&owner, conversation, turn, "old", "Tea or coffee?", t0).await;
+    pass(t0 + TimeDelta::minutes(1)).await;
+    let answered = t0 + TimeDelta::minutes(30);
+    let (_, turn) = say(&owner, conversation, "answer", "Tea.", answered).await;
+    reply(
+        &owner,
+        conversation,
+        turn,
+        "new",
+        "Green or black?",
+        answered,
+    )
+    .await;
+
+    let forget = connect(&db.owner_dsn()).await;
+    forget
+        .batch_execute("BEGIN; SELECT FROM talk.messages WHERE uid = 'new' FOR UPDATE")
+        .await
+        .unwrap();
+    let timer = async {
+        wait_for_one_blocked_by(&owner, &forget).await;
+        let timer = "SELECT FROM memory.inner_deriver_timers FOR UPDATE NOWAIT";
+        let free = forget.batch_execute(timer).await;
+        forget.batch_execute("ROLLBACK").await.unwrap();
+        free
+    };
+    let (_, free) = tokio::join!(pass(answered + TimeDelta::minutes(1)), timer);
+    free.expect("the pass held the old timer while it waited for the new question");
+    let waiting: i64 = count_of(
+        &owner,
+        "SELECT count(*) FROM memory.inner_deriver_timers AS t JOIN talk.messages AS m ON m.message_id = t.source_message_id
+         WHERE t.state = 'scheduled' AND m.uid = 'new'",
+        &[],
+    )
+    .await;
+    assert_eq!(waiting, 1);
 }
 
 /// An answer that opened work, is still being replied to, or whose reply failed is an answer like any other.
@@ -1772,6 +1830,8 @@ async fn without_world_or_an_inner_model_a_request_gets_what_it_got_before() {
             .await
             .unwrap();
         assert_eq!(served, before, "World on: {on}");
+        let admitted = StoredInner(store.clone()).admitted_for(&alpha, OWNER_PERSON_ID);
+        assert!(admitted.await.unwrap().is_empty(), "World on: {on}");
         assert_eq!(before.private_feeling.is_some(), on);
         for table in [
             "memory.inner_deriver_jobs",

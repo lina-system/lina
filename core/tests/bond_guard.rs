@@ -545,8 +545,9 @@ async fn an_inner_note_leaves_one_receipt_with_the_reply_it_shaped_and_none_othe
     }
 }
 
-/// A message forgotten after the request was written takes its words out of the receipt too, whether the forget has
-/// ended before the reply is stored or is still open then.
+/// A message forgotten after the request was written leaves none of its words in a receipt. When the forget ends while the
+/// reply is checked, the reply is written again without the note and leaves no receipt. When it is still open then, the
+/// reply waits for it, and the receipt gets what the note has left.
 #[tokio::test]
 async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_checked() {
     let at = ts("2026-12-21T00:00:00Z");
@@ -560,8 +561,9 @@ async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_che
         ("bond_guard_forgot_timer", false, true, part),
         ("bond_guard_forgot_live_source", true, true, part),
         ("bond_guard_forgot_still_open", false, false, part),
-        ("bond_guard_forgot_full_stops", false, true, dots),
-        ("bond_guard_forgot_held_line", false, true, gone),
+        ("bond_guard_forgot_open_live_source", true, false, part),
+        ("bond_guard_forgot_full_stops", false, false, dots),
+        ("bond_guard_forgot_held_line", false, false, gone),
     ] {
         let db = support::database(name);
         let own = owner(&db).await;
@@ -653,7 +655,16 @@ async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_che
             .iter()
             .map(|row| row.get(0))
             .collect();
-        assert_eq!(receipts, [receipt], "{name}");
+        let written_again = engine.dir.join("open-1.json").exists();
+        assert_eq!(written_again, while_judged, "{name}");
+        if while_judged {
+            let prompt = engine.open_prompt(1);
+            assert!(!prompt.contains("stung again"), "{name}: {prompt}");
+            assert!(!prompt.contains("by accident"), "{name}: {prompt}");
+            assert!(receipts.is_empty(), "{name}: {receipts:?}");
+        } else {
+            assert_eq!(receipts, [receipt], "{name}");
+        }
     }
 }
 

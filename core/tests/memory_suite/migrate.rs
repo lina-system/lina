@@ -2179,7 +2179,8 @@ async fn the_kept_notes_migration_keeps_every_row_and_lets_an_old_note_outlive_i
 #[tokio::test]
 async fn the_misreading_migration_adds_two_kinds_and_moves_no_recorded_state() {
     let (store, c) = store_below(&number_of("_world_misreading_and_counted_silence.sql")).await;
-    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    batch! { c, "SELECT world.set_enabled(true, '2000-01-01T00:00:00Z');
+    INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
     INSERT INTO world.bonds (agent_id, person_id, affection_step, mood_name, mood_strength, mood_about)
         VALUES ('alpha', 'owner', 'warm', 'hurt', 'mild', 'sharp remark');
     INSERT INTO world.bond_events (agent_id, kind, direction, source_origin, episode_key, observed_on, occurred_at)

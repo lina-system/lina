@@ -2675,7 +2675,7 @@ async fn world_writers_take_the_switch_before_message_and_job_rows() {
 }
 
 /// Resolves once another session waits for a lock `holder` has.
-async fn wait_for_one_blocked_by(observer: &Client, holder: &Client) {
+pub(super) async fn wait_for_one_blocked_by(observer: &Client, holder: &Client) {
     let pid = holder.query_one("SELECT pg_backend_pid()", &[]).await;
     let pid: i32 = pid.unwrap().get(0);
     let waiting = async {

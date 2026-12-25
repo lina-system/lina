@@ -264,6 +264,12 @@ async fn wait_for_answer(
     if inner_deriver::timer_known(tx, OWNER_PERSON_ID, &key).await? {
         return Ok(());
     }
+    // The question before the timer rows, as a forget takes them (0427_world_switch.sql). One that changed since is read by
+    // the next pass.
+    let held = records::lock_context_messages(tx, &[message]).await?;
+    if held.get(&message).and_then(Option::as_deref) != Some(revision.as_str()) {
+        return Ok(());
+    }
     inner_deriver::cancel_timers_by_kind(tx, OWNER_PERSON_ID, TimerKind::NoAnswer, now).await?;
     let Some(due_at) = due_at else {
         return Ok(());
