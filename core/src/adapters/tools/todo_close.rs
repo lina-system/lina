@@ -29,7 +29,7 @@ earlier talk or evidence, nor your reading of one (lina#56). Leave it open; it s
 const CONNECTION: &str = "a goal step waits here for a connection: only a read you make through it ends this, never an answer \
 or what you know of it (lina#856). Read through the connection, or drop the step";
 const NO_SOURCE: &str = "todo_close needs a source: this_turn, earlier or evidence";
-const NO_WORD: &str = "this turn holds no message of the person's: say earlier or evidence";
+const NO_WORD: &str = "this turn holds no words of the person's: say earlier or evidence";
 const JUDGEMENT: &str = "a judgement is the person's to answer: close it only with this_turn, on their words of this turn; your reading of earlier talk or of evidence is not their answer";
 const ON_HOLD: &str = "the person put this question on hold: close it only with this_turn, when their words of this turn answer it (lina#607)";
 
@@ -68,18 +68,21 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 ensure!(!row.as_ref().is_some_and(|r| r.get::<_, bool>(4)), CONNECTION);
                 ensure!(source.is_none() || !row.as_ref().is_some_and(|r| r.get::<_, bool>(3)), ON_HOLD);
                 ensure!(source.is_none() || !row.is_some_and(|r| r.get::<_, bool>(0)), JUDGEMENT);
+                let mut note = answer.to_owned();
                 let (source, stored) = match source {
                     Some(s) => (s, None),
                     None => {
-                        let (message_id, content) =
-                            talk::queries::latest_owner_message(tx, ctx.turn)
-                                .await?
-                                .ok_or_else(|| err(NO_WORD))?;
-                        let words = content.map(|c| talk::words(&c).to_owned());
-                        (Source::ThisTurn(message_id), words)
+                        let (message_id, said) = talk::queries::latest_owner_words(tx, ctx.turn)
+                            .await?
+                            .ok_or_else(|| err(NO_WORD))?;
+                        // The words answered another question, so the record says which.
+                        if let Some(asked) = said.asked {
+                            note = format!("{note} (the person's answer to \"{asked}\")");
+                        }
+                        (Source::ThisTurn(message_id), Some(said.words))
                     }
                 };
-                if !kept || !goals::todo_close(tx, TodoId(todo), stored.as_deref(), EndedBy::Agent(source), Some(answer)).await? {
+                if !kept || !goals::todo_close(tx, TodoId(todo), stored.as_deref(), EndedBy::Agent(source), Some(&note)).await? {
                     let row = tx.query_opt(ENDED, &[&todo, &ctx.agent.as_str()]).await?.ok_or_else(|| err(NOT_KEPT))?;
                     let by = match row.get::<_, &str>("ended_by") { "person" => "the person", "agent" => "an agent", _ => "the core" };
                     let note = format!("{by} already ended this to-do with this answer; it needs no closing");

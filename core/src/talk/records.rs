@@ -12,7 +12,7 @@ use crate::goals::handoff;
 use crate::store::{AgentId, StoreError, Transaction};
 
 pub(crate) use super::said::read as read_said;
-use super::said::{said, typed};
+use super::said::{own_text, said, typed};
 pub(crate) use super::{Turn, agent, words};
 pub(crate) use crate::goals::finished_goals;
 
@@ -166,8 +166,11 @@ pub(crate) async fn eligible_owner_messages_after(
 ) -> Result<Vec<AppraisalCandidate>, StoreError> {
     let rows = tx
         .query(
-            "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
-                    t.conversation_id, t.turn_id, t.state, m.speaker, coalesce(m.content, ''),
+            concat!(
+                "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
+                    t.conversation_id, t.turn_id, t.state, m.speaker, ",
+                own_text!(),
+                ",
                     coalesce(m.ts, m.observed_at), coalesce(m.native, '{}'::jsonb),
                     EXISTS (
                         SELECT 1 FROM talk.messages AS s
@@ -190,7 +193,8 @@ pub(crate) async fn eligible_owner_messages_after(
                AND m.forgotten_at IS NULL
                AND t.state IN ('queued', 'running', 'complete')
              ORDER BY m.message_id ASC
-             LIMIT $2",
+             LIMIT $2"
+            ),
             &[&after_message_id, &limit],
         )
         .await?;
@@ -205,8 +209,11 @@ pub(crate) async fn owner_messages_by_ids(
 ) -> Result<Vec<AppraisalCandidate>, StoreError> {
     let rows = tx
         .query(
-            "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
-                    t.conversation_id, t.turn_id, t.state, m.speaker, coalesce(m.content, ''),
+            concat!(
+                "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
+                    t.conversation_id, t.turn_id, t.state, m.speaker, ",
+                own_text!(),
+                ",
                     coalesce(m.ts, m.observed_at), coalesce(m.native, '{}'::jsonb),
                     EXISTS (
                         SELECT 1 FROM talk.messages AS s
@@ -228,7 +235,8 @@ pub(crate) async fn owner_messages_by_ids(
                AND m.speaker = 'owner'
                AND m.forgotten_at IS NULL
                AND t.state IN ('queued', 'running', 'complete')
-             ORDER BY m.message_id ASC",
+             ORDER BY m.message_id ASC"
+            ),
             &[&message_ids],
         )
         .await?;
@@ -244,8 +252,11 @@ pub(crate) async fn live_message_for_appraisal(
 ) -> Result<Option<AppraisalCandidate>, StoreError> {
     let row = tx
         .query_opt(
-            "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
-                    t.conversation_id, t.turn_id, t.state, m.speaker, coalesce(m.content, ''),
+            concat!(
+                "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
+                    t.conversation_id, t.turn_id, t.state, m.speaker, ",
+                own_text!(),
+                ",
                     coalesce(m.ts, m.observed_at), coalesce(m.native, '{}'::jsonb),
                     EXISTS (
                         SELECT 1 FROM talk.messages AS s
@@ -265,7 +276,8 @@ pub(crate) async fn live_message_for_appraisal(
                AND c.kind = 'app'
                AND m.forgotten_at IS NULL
                AND t.state = 'complete'
-               AND (m.message_id::text || ':' || m.xmin::text) = btrim($2)",
+               AND (m.message_id::text || ':' || m.xmin::text) = btrim($2)"
+            ),
             &[&message_id, &expected_revision],
         )
         .await?;
@@ -437,13 +449,16 @@ pub(crate) async fn recent_labelled_messages(
 ) -> Result<Vec<LabelledMessage>, StoreError> {
     let rows = tx
         .query(
-            "SELECT message_id, revision, turn_id, speaker, content
+            concat!(
+                "SELECT message_id, revision, turn_id, speaker, content
              FROM (
                  SELECT m.message_id,
                         m.message_id::text || ':' || m.xmin::text AS revision,
                         m.turn_id,
                         CASE WHEN m.role = 'assistant' THEN 'agent' ELSE m.speaker END AS speaker,
-                        coalesce(m.content, '') AS content
+                        CASE WHEN m.role = 'assistant' THEN coalesce(m.content, '') ELSE ",
+                own_text!(),
+                " END AS content
                  FROM talk.messages AS m
                  JOIN talk.turns AS t ON t.turn_id = m.turn_id
                  JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
@@ -475,7 +490,8 @@ pub(crate) async fn recent_labelled_messages(
                  ORDER BY m.message_id DESC
                  LIMIT $3
              ) AS recent
-             ORDER BY recent.message_id ASC",
+             ORDER BY recent.message_id ASC"
+            ),
             &[&conversation_id, &up_to_message_id, &limit],
         )
         .await?;

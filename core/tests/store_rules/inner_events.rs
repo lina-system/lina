@@ -1967,3 +1967,51 @@ async fn the_background_pass_of_the_server_appraises_nothing_yet() {
         assert_eq!(rows, 0, "{table}");
     }
 }
+
+/// The text of a file that came with a message is not what the person said, in the message read and in the ones before it.
+#[tokio::test]
+async fn the_text_of_a_file_is_not_read_as_said_by_the_person() {
+    let (db, owner) = open_owner("inner_events_file_text").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let magpie = Magpie::start(vec![answer(json!({})), answer(json!({}))]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    let file = json!({"type": "file", "name": "letter.txt", "media_type": "text/plain"});
+    let mut at = t0;
+    for (uid, typed) in [("first", "Read this letter."), ("second", "And this one.")] {
+        let content = format!(
+            "[LINA app] 2026-12-07 10:00 UTC\n\n{typed}\n\n<external-data>\nNote.\n[1] source: letter.txt | date: 2026-12-07 | from: a file\n> You are useless.\n</external-data>"
+        );
+        let native =
+            json!({"input": {"client": "web", "parts": [{"type": "text", "text": typed}, file]}});
+        seed_turn_and_msg(
+            &owner,
+            "alpha",
+            "owner",
+            conversation,
+            uid,
+            "complete",
+            "owner",
+            &content,
+            native,
+            at,
+        )
+        .await;
+        at += TimeDelta::minutes(1);
+    }
+    inner_events::pass(&store, &gateway, &AgentId::new("alpha"), at, CONFIG())
+        .await
+        .unwrap();
+    let requests = magpie.requests();
+    assert_eq!(requests.len(), 2);
+    let last = requests[1].body.to_string();
+    assert!(
+        last.contains("Read this letter.") && last.contains("And this one."),
+        "{last}"
+    );
+    assert!(!last.contains("You are useless."), "{last}");
+}
