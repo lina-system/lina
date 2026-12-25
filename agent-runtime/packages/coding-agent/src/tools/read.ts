@@ -42,6 +42,8 @@ import { parseInternalUrl } from "../internal-urls/parse";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
+	maskedWhole,
+	NOT_SHOWN,
 	type TruncationResult,
 	truncateHead,
 	truncateHeadBytes,
@@ -386,11 +388,15 @@ function cutDisplayLines(
 	lines: string[],
 	startLine: number,
 	prefixLines: Map<number, number> | undefined,
+	masked: ReadonlyMap<number, string>,
 ): string[] {
 	let cloned: string[] | undefined;
 	for (let i = 0; i < lines.length; i++) {
-		const { text, wasTruncated } = truncateLine(lines[i], maxColumns);
-		if (!wasTruncated) continue;
+		const { text, wasTruncated } = truncateLine(masked.get(startLine + i) ?? lines[i], maxColumns);
+		if (!wasTruncated && !prefixLines?.has(i)) {
+			if (text !== lines[i]) (cloned ??= lines.slice())[i] = text;
+			continue;
+		}
 		cloned ??= lines.slice();
 		cloned[i] = text;
 		logColumnCut(log, maxColumns, startLine + i, prefixLines?.get(i) ?? Buffer.byteLength(lines[i], "utf-8"));
@@ -406,17 +412,81 @@ function blockContextLineText(
 	log: ColumnCutLog,
 	maxColumns: number,
 	displayLineByNumber: ReadonlyMap<number, string>,
+	masked: ReadonlyMap<number, string>,
 ): (lineNumber: number, sourceText: string) => string {
 	return (lineNumber, sourceText) => {
 		const visibleText = displayLineByNumber.get(lineNumber);
 		if (visibleText !== undefined) return visibleText;
 		if (maxColumns <= 0) return sourceText;
-		const truncated = truncateLine(sourceText, maxColumns);
+		const truncated = truncateLine(masked.get(lineNumber) ?? sourceText, maxColumns);
 		if (truncated.wasTruncated) {
 			logColumnCut(log, maxColumns, lineNumber, Buffer.byteLength(sourceText, "utf-8"));
 		}
 		return truncated.text;
 	};
+}
+
+/** Read past a cut, so that a value the end of the captured text tears is never within what is shown. */
+const MASK_MARGIN_BYTES = 8 * 1024;
+/** With room for a character that the end of the capture splits. */
+const PREVIEW_MARGIN_BYTES = MASK_MARGIN_BYTES + 4;
+
+/** The lines wider than `maxColumns`, by number, as the host masks them; empty without such a host. */
+async function maskedWideLines(
+	session: ToolSession,
+	maxColumns: number,
+	lines: Iterable<readonly [number, string]>,
+	isPrefix?: (lineNumber: number) => boolean,
+): Promise<Map<number, string>> {
+	const artifacts = session.getArtifactManager?.();
+	if (maxColumns <= 0 || !artifacts || artifacts.streams) return new Map();
+	const wide = [...lines].filter(([, line]) => line.length > maxColumns);
+	if (wide.length === 0) return new Map();
+	const masked = (await maskedWhole(session, wide.map(([, line]) => line).join("\n"))).split("\n");
+	return new Map(
+		wide.map(([lineNumber], i) => {
+			if (masked.length !== wide.length) return [lineNumber, NOT_SHOWN];
+			const line = masked[i]!;
+			return [lineNumber, isPrefix?.(lineNumber) ? withoutMargin(line, line.length) : line];
+		}),
+	);
+}
+
+/** The wide lines that block context adds to `spans`, as {@link maskedWideLines} gives them. */
+function maskedContextLines(
+	session: ToolSession,
+	maxColumns: number,
+	fullLines: readonly string[],
+	spans: ReadonlyArray<{ startLine: number; endLine: number }>,
+	source: { path: string; text?: string },
+): Promise<Map<number, string>> {
+	const context: Array<readonly [number, string]> = [];
+	if (maxColumns > 0 && session.getArtifactManager?.()?.streams === false) {
+		for (const entry of buildLineEntriesWithBlockContext(fullLines, spans, source)) {
+			if (entry.kind === "line" && entry.context) context.push([entry.lineNumber, entry.text]);
+		}
+	}
+	return maskedWideLines(session, maxColumns, context);
+}
+
+/** `text`, captured with the margin, within `maxBytes` and without the margin. */
+function withoutMargin(text: string, maxBytes: number): string {
+	const end = Math.max(0, Buffer.byteLength(text, "utf-8") - MASK_MARGIN_BYTES);
+	return truncateHeadBytes(text, Math.min(maxBytes, end)).text;
+}
+
+/** The start of a first line too long to show, masked and then cut to `maxBytes`. */
+async function maskedPreview(
+	session: ToolSession,
+	preview: { text: string; bytes: number } | undefined,
+	maxBytes: number,
+): Promise<{ text: string; bytes: number } | undefined> {
+	if (!preview) return undefined;
+	const masked = await maskedWhole(session, preview.text);
+	const torn = preview.bytes >= maxBytes + MASK_MARGIN_BYTES;
+	const text =
+		torn && masked !== NOT_SHOWN ? withoutMargin(masked, maxBytes) : truncateHeadBytes(masked, maxBytes).text;
+	return { text, bytes: Buffer.byteLength(text, "utf-8") };
 }
 
 /** Prefix the suffix-match notice to the first text block of `content` when the path was suffix-resolved. */
@@ -496,8 +566,9 @@ function collectLineWindowFromBuffer(
 		// Preview covers the first selected line only, capped at the byte budget:
 		// the oversized-first-line branch renders it when no full line fits.
 		if (window.lines.length === 0 && window.firstLinePreview === undefined && lineByteLength > 0) {
-			const previewEnd = Math.min(lineEnd, lineStart + maxBytes);
-			const { text, bytes: previewBytes } = truncateHeadBytes(bytes.subarray(lineStart, previewEnd), maxBytes);
+			const captured = maxBytes + PREVIEW_MARGIN_BYTES;
+			const previewEnd = Math.min(lineEnd, lineStart + captured);
+			const { text, bytes: previewBytes } = truncateHeadBytes(bytes.subarray(lineStart, previewEnd), captured);
 			window.firstLinePreview = { text, bytes: previewBytes };
 		}
 
@@ -622,7 +693,8 @@ async function streamLinesFromFile(
 				// A head of 3 bytes per UTF-16 unit, plus 3 for a sequence the cut splits, decodes to
 				// more than `displayColumns` units identical to the whole line's, so it caps to the same
 				// display. Every longer line is cut, so only that head is kept, however much budget remains.
-				lineCaptureLimit = 3 * displayColumns + 6;
+				// The margin beyond it is for the mask.
+				lineCaptureLimit = 3 * displayColumns + 6 + MASK_MARGIN_BYTES;
 			}
 		} else {
 			lineCaptureLimit = 0;
@@ -638,8 +710,9 @@ async function streamLinesFromFile(
 
 	const maybeCapturePreview = (segment: Uint8Array) => {
 		if (doneCollecting || lineIndex < startLine || collectedLines.length !== 0) return;
-		if (firstLinePreviewBytes >= maxBytes || segment.length === 0) return;
-		const remaining = maxBytes - firstLinePreviewBytes;
+		const captured = maxBytes + PREVIEW_MARGIN_BYTES;
+		if (firstLinePreviewBytes >= captured || segment.length === 0) return;
+		const remaining = captured - firstLinePreviewBytes;
 		const slice = segment.length > remaining ? segment.subarray(0, remaining) : segment;
 		if (slice.length === 0) return;
 		firstLinePreviewChunks.push(Buffer.from(slice));
@@ -797,7 +870,10 @@ async function streamLinesFromFile(
 
 	let firstLinePreview: { text: string; bytes: number } | undefined;
 	if (firstLinePreviewBytes > 0) {
-		const { text, bytes } = truncateHeadBytes(Buffer.concat(firstLinePreviewChunks, firstLinePreviewBytes), maxBytes);
+		const { text, bytes } = truncateHeadBytes(
+			Buffer.concat(firstLinePreviewChunks, firstLinePreviewBytes),
+			maxBytes + PREVIEW_MARGIN_BYTES,
+		);
 		firstLinePreview = { text, bytes };
 	}
 
@@ -1861,7 +1937,19 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 
 			const displayLines =
 				!rawSelector && maxColumns > 0
-					? cutDisplayLines(cuts, maxColumns, collectedLines, range.startLine, prefixLines)
+					? cutDisplayLines(
+							cuts,
+							maxColumns,
+							collectedLines,
+							range.startLine,
+							prefixLines,
+							await maskedWideLines(
+								this.session,
+								maxColumns,
+								collectedLines.map((line, i) => [range.startLine + i, line] as const),
+								lineNumber => prefixLines?.has(lineNumber - range.startLine) ?? false,
+							),
+						)
 					: collectedLines;
 			if (displayLines.length > 0) {
 				const endLine = range.startLine + displayLines.length - 1;
@@ -1883,12 +1971,11 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			if (buffered && !spansCoverEveryLine(visibleSpans, fullLines.length)) {
 				await warmBlockContext({ path: absolutePath, text: buffered.normalizedText });
 			}
-			const entries = buildLineEntriesWithBlockContext(
-				fullLines,
-				visibleSpans,
-				{ path: absolutePath, text: buffered?.normalizedText },
-				{ lineText: blockContextLineText(cuts, contextMaxColumns, displayLineByNumber) },
-			);
+			const source = { path: absolutePath, text: buffered?.normalizedText };
+			const masked = await maskedContextLines(this.session, contextMaxColumns, fullLines, visibleSpans, source);
+			const entries = buildLineEntriesWithBlockContext(fullLines, visibleSpans, source, {
+				lineText: blockContextLineText(cuts, contextMaxColumns, displayLineByNumber, masked),
+			});
 			const firstLine = entries.find(entry => entry.kind === "line");
 			displayContent = {
 				text: lineEntriesToPlainText(entries, BRACKET_CONTEXT_ELLIPSIS),
@@ -2852,7 +2939,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 						selectedBytes,
 						stoppedByByteLimit,
 						byteLimitLine,
-						firstLinePreview,
+						firstLinePreview: capturedPreview,
 						firstLineByteLength,
 						reachedEof,
 						prefixLines,
@@ -2886,7 +2973,19 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					// file uneditable on the next edit attempt.
 					const displayLines =
 						!rawSelector && maxColumns > 0
-							? cutDisplayLines(cuts, maxColumns, collectedLines, startLineDisplay, prefixLines)
+							? cutDisplayLines(
+									cuts,
+									maxColumns,
+									collectedLines,
+									startLineDisplay,
+									prefixLines,
+									await maskedWideLines(
+										this.session,
+										maxColumns,
+										collectedLines.map((line, i) => [startLineDisplay + i, line] as const),
+										lineNumber => prefixLines?.has(lineNumber - startLineDisplay) ?? false,
+									),
+								)
 							: collectedLines;
 
 					const displayLineByNumber = new Map<number, string>();
@@ -2939,7 +3038,10 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					// Account for that preview so the notice/meta describe the
 					// delivered partial line rather than reporting zero over the
 					// ~50 KB shown on screen.
-					const previewBytes = firstLineExceedsLimit ? (firstLinePreview?.bytes ?? 0) : 0;
+					const firstLinePreview = firstLineExceedsLimit
+						? await maskedPreview(this.session, capturedPreview, maxBytesForRead)
+						: undefined;
+					const previewBytes = firstLinePreview?.bytes ?? 0;
 
 					const truncation: TruncationResult | undefined = reachedEof
 						? {
@@ -2998,13 +3100,27 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 						emittedHashlineHeader = true;
 						return prependHashlineHeader(formatted, hashContext);
 					};
+					const displayedSpans = [{ startLine: startLineDisplay, endLine: displayedEndLine }];
+					const blockSource = { path: absolutePath, text: buffered?.normalizedText };
+					const maskedContext =
+						bracketContextFullLines && !firstLineExceedsLimit
+							? await maskedContextLines(
+									this.session,
+									contextMaxColumns,
+									bracketContextFullLines,
+									displayedSpans,
+									blockSource,
+								)
+							: new Map<number, string>();
 					const formatBracketAwareText = (): string | undefined => {
 						if (!bracketContextFullLines) return undefined;
 						const entries = buildLineEntriesWithBlockContext(
 							bracketContextFullLines,
-							[{ startLine: startLineDisplay, endLine: displayedEndLine }],
-							{ path: absolutePath, text: buffered?.normalizedText },
-							{ lineText: blockContextLineText(cuts, contextMaxColumns, displayLineByNumber) },
+							displayedSpans,
+							blockSource,
+							{
+								lineText: blockContextLineText(cuts, contextMaxColumns, displayLineByNumber, maskedContext),
+							},
 						);
 						const firstLine = entries.find(entry => entry.kind === "line");
 						capturedDisplayContent = {
