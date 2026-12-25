@@ -402,6 +402,8 @@ So can what was waiting for its turn in a chat at the backup, also if it ran or 
 agent, the report of an ended goal, a question that went ahead on its recommendation, a due dated check, the result of
 background work, and a message of yours that waited for a model limit to reset.
 
+A habit ([pages.md](pages.md#habits-from-repeated-corrections-memoryhabits)) that you ended after the backup applies again until you object to it once more.
+
 ## `lina-core storage check`
 
 ```sh
