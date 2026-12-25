@@ -1356,15 +1356,22 @@ async fn forgetting_again_withdraws_the_milestones_and_feed_items_that_rested_on
     "SELECT outcome FROM memory.feed_contribute($1, $2, 'https://example.com/news', $3, NULL, 'Harbor Festival', 'Harbor Festival', 'announced', NULL, 'It opens.', 'You asked.')",
     &[&turn, &source, &body]).await?.get(0)) };
     eq! { added, "added" };
+    ex! { r.c, "INSERT INTO memory.source_entries (source_id, n, agent_id, holder, entry_key, revision, title, start_char, end_char)
+    SELECT source_id, 0, agent_id, holder, 'festival', sha256, 'Harbor Festival', 0, 15 FROM memory.sources WHERE source_id = $1", source };
+    ex! { r.c, "INSERT INTO memory.source_reads (agent_id, holder, turn_id, message_id, call_id, address, outcome, code)
+    SELECT agent_id, holder, turn_id, message_id, 'news', 'https://example.com/old', 'failed', 'not_found' FROM memory.sources WHERE source_id = $1", source };
     let resting = async |c: &Client| {
         [
             cnt!(c, "memory.milestones"),
             cnt!(c, "memory.claims"),
             cnt!(c, "memory.feed_contributions"),
             cnt!(c, "memory.impact_captures WHERE consumer_id = $1", task),
+            cnt!(c, "memory.source_entries"),
+            cnt!(c, "memory.source_reads"),
+            cnt!(c, "memory.feed_page_figures"),
         ]
     };
-    eq! { resting(&r.c).await, [1, 1, 1, 0] };
+    eq! { resting(&r.c).await, [1, 1, 1, 0, 1, 1, 1] };
     cli_ok(&r.backup());
 
     let slug: String = q1!(
@@ -1378,11 +1385,11 @@ async fn forgetting_again_withdraws_the_milestones_and_feed_items_that_rested_on
     let news = TargetRef::Message("alpha:news".into());
     r.forget(&s, &brain, news, Scope::Item, "Forget msg:alpha:news.")
         .await;
-    eq! { resting(&r.c).await, [0, 0, 0, 1] };
+    eq! { resting(&r.c).await, [0, 0, 0, 1, 0, 0, 0] };
     cli_ok(&r.storage(&["storage", "withdrawals", r.backups().to_str().unwrap()]));
 
     cli_ok(&r.restore());
-    eq! { resting(&r.restored().await).await, [0, 0, 0, 1], "restored" };
+    eq! { resting(&r.restored().await).await, [0, 0, 0, 1, 0, 0, 0], "restored" };
 }
 
 /// The forget of a message takes its words out of what the agent feels and likes, and the forget of a fixed rule ends

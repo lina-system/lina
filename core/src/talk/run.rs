@@ -1238,7 +1238,12 @@ pub async fn run(
                         c.stream.piece(answer, &text)
                     }
                     Report::Event(Event::Read(read)) => {
-                        c.reads.entry(read.call.clone()).or_default().push(read);
+                        let of = c.reads.entry(read.call.clone()).or_default();
+                        of.push(Fetched::Read(read));
+                    }
+                    Report::Event(Event::ReadFailed(failed)) => {
+                        let of = c.reads.entry(failed.call.clone()).or_default();
+                        of.push(Fetched::Failed(failed));
                     }
                     Report::Event(Event::Line(line)) => {
                         if !kept.held {

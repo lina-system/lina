@@ -8,8 +8,8 @@ const PAGE: &str = "https://shop.example.com/hours";
 /// The advisory lock the insert of the page's source waits for.
 const HOLD: i64 = 7301;
 
-/// `kept` reads the notes. `gone` reads a page, a file, a file too large to keep whole, and the notes again, once the
-/// file `go` exists.
+/// `kept` reads the notes. `gone` reads a page, a file, a file too large to keep whole, the notes again, and a page that
+/// fails, once the file `go` exists.
 fn reads(go: &Path) -> Value {
     let read = |call: &str, kind: &str, source: &str, body: Value| {
         let mut frame =
@@ -31,6 +31,7 @@ fn reads(go: &Path) -> Value {
         read("gone", "file", "/srv/work/shop.md", json!({"text": "The shop is on Mill Lane."})),
         read("gone", "file", "/srv/work/shop.bin", json!({"sha256": "ab".repeat(32), "bytes": 9_000_000})),
         read("gone", "file", NOTES, json!({"text": "Bring a bag."})),
+        {"type": "read_failed", "tool": "read", "call": "gone", "source": "https://shop.example.com/news", "code": "not_found", "status": 404},
         {"type": "line", "line": result_line("r2", "gone", "read", false)},
         answer_frame("t2", Some(2), "At 18:00."),
     ])
@@ -78,6 +79,13 @@ async fn assert_nothing_left(c: &TurnCtx) {
         )
         .await;
     assert_eq!(left, [json!(["kept", NOTES, "Bring a bag."])]);
+    let answered: Vec<Value> = c
+        .col(
+            "SELECT jsonb_build_array(address, outcome) FROM memory.source_reads ORDER BY read_id",
+            &[],
+        )
+        .await;
+    assert_eq!(answered, Vec::<Value>::new());
     let gone: Value = c
         .scalar(
             "SELECT jsonb_build_array(m.forgotten_at IS NOT NULL, m.content, m.native, t.outside_call)
