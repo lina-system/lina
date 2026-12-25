@@ -568,12 +568,12 @@ describe("wrapLeakedThinkingStream", () => {
 			const { events, result } = await run(s => {
 				s.emit("thinking_start", 0);
 				if (streamed) s.emit("thinking_delta", 0, streamed);
-				const terminal = msg({ content: [block] });
+				const terminal = msg({ content: [{ ...block }] });
 				s.inner.push({ type: "thinking_end", contentIndex: 0, content: text, partial: terminal });
 				s.done(terminal);
 			});
 
-			expect(result.content).toEqual([block]);
+			expect(result.content).toEqual([timed(block)]);
 			expect(events.flatMap(event => (event.type === "thinking_delta" ? [event.delta] : []))).toEqual(
 				[streamed, text.slice(streamed.length)].filter(Boolean),
 			);
