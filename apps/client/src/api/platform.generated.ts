@@ -1130,7 +1130,7 @@ export interface components {
             agent?: string;
             is_bot?: boolean;
             kind?: string | null;
-            outside?: components["schemas"]["IntakeOutsideNotice"];
+            outside?: (components["schemas"]["IntakeOutsideNotice"] | null) | null;
             /** Format: uuid */
             reply_to?: string | null;
             request_key: string;
