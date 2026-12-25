@@ -100,7 +100,7 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "thread") {
     // The goals linked to this one stand at its thread's end, and the lists may not hold a finished one.
     const item = store.get("item", route.id), linked = item?.kind === "goal" ? [item.goal.follows, ...item.goal.followed_by] : [];
-    return [...itemWants(route.id, store), ...linked.flatMap((id) => (id ? [["item", id] as const] : []))];
+    return [...itemWants(route.id, store), ["automations", route.agent], ...linked.flatMap((id) => (id ? [["item", id] as const] : []))];
   }
   if (route.name === "todos" && route.panel?.kind === "detail") return itemWants(route.panel.id, store);
   if (WORK_ONLY) return [];

@@ -1772,19 +1772,21 @@ const drivers = {
       const thread = page.getByTestId("goal-thread");
       await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
       check((await list.isVisible()) === !phone, "the wrong number of panes remained open");
-      // The header: the title renames in place and gives way to its field; the progress button leads to the goal's detail.
-      const head = page.locator(".thread-head");
+      // The header: the title renames in place and gives way to its field; the ways out stand in its menu on desktop.
+      const head = page.locator(".thread-head"), openMenu = async () => { if (!phone) await head.getByRole("button", { name: "목표 메뉴" }).click(); };
       await head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" }).click();
       const name = page.getByRole("textbox", { name: "목표 이름" });
       check((await name.inputValue()) === "릴리스 노트 정리", "the name field does not hold the goal's title");
-      check((await page.getByTestId("goal-rename").getByRole("button").allInnerTexts()).join(" ") === "취소 저장", "the name field lacks 취소 and 저장");
+      check((await page.getByTestId("goal-rename").getByRole("button").evaluateAll((all) => all.map((each) => each.getAttribute("aria-label")))).join(" ") === "저장 취소", "the name field lacks 저장 and 취소");
       await name.press("Escape");
       await head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" }).waitFor();
+      await openMenu();
       await head.getByRole("link", { name: "진행 상황과 결과물" }).click();
       await page.getByTestId("screen-goal").waitFor();
       await page.goBack();
       await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
       await thread.locator("textarea").fill("Release draft");
+      await openMenu();
       await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
       check((await page.getByTestId("agent-talk").locator("textarea").inputValue()) === "", "a goal draft crossed into chat");
       return new URL(page.url()).hash;
