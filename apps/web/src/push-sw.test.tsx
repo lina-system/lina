@@ -8,12 +8,13 @@ import { BOARD_BASE } from "../../client/src/api/client";
 import { HttpSource } from "../../client/src/data/http-source";
 import type { ReadResult, WriteResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
+import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./data/synthetic-source";
 import { foldReason } from "../../client/src/model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
-import { writeToken } from "../../client/src/data/token";
 import { base64UrlBytes, browserPushHost, Outgoing, Push, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
 import { openApp, openGate, openProfile, settle, setWide, signedIn } from "./test/helpers";
+import { shareSession } from "./pwa";
 import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
 import { approvalOf } from "./fixtures/approvals";
@@ -25,6 +26,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  localStorage.removeItem(TOKEN_KEY);
   document.body.innerHTML = "";
 });
 
@@ -1069,7 +1071,21 @@ describe("service worker & PWA manifest", () => {
   const SCOPE = "https://hub.example/app/";
   interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly navigate?: string; readonly data: { kind?: string; target?: string; navigate?: string }; close(): void; }
 
-  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE) {
+  // The page's and the worker's one cache storage, keyed by path: the app keeps its session there for the worker.
+  function sessionCaches() {
+    const kept = new Map<string, string>();
+    const path = (key: string) => new URL(key, SCOPE).pathname;
+    const cache = {
+      match: async (key: string) => (kept.has(path(key)) ? new Response(kept.get(path(key))) : undefined),
+      put: async (key: string, response: Response) => void kept.set(path(key), await response.text()),
+      delete: async (key: string) => kept.delete(path(key)),
+    };
+    return { kept, open: async () => cache };
+  }
+
+  interface CoreSide { readonly fetch?: typeof fetch; readonly caches?: { open(): Promise<unknown> }; readonly script?: string; }
+  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE, core: CoreSide = {}) {
+    let unsubscribed = 0;
     const listeners = new Map<string, (ev: object) => void>();
     let shown: SwShown[] = [];
     const opened: string[] = [];
@@ -1079,6 +1095,7 @@ describe("service worker & PWA manifest", () => {
     const badges: number[] = [];
     const registration = {
       scope,
+      pushManager: { getSubscription: async () => ({ unsubscribe: async () => { unsubscribed += 1; return true; } }) },
       async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; navigate?: string; data: SwShown["data"] }) {
         shows += 1;
         const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, navigate: opts.navigate, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
@@ -1092,9 +1109,9 @@ describe("service worker & PWA manifest", () => {
       async claim() {},
     };
     const self = { registration, clients, navigator: { setAppBadge: async (count: number) => { badges.push(count); } }, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
-    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch });
+    runInNewContext(readFileSync(core.script ?? "web/public/sw.js", "utf8"), { self, URL, console, AbortSignal, fetch: core.fetch ?? fetch, caches: core.caches ?? sessionCaches() });
     const dispatch = async (t: string, ev: object) => { let w: Promise<unknown> = Promise.resolve(); listeners.get(t)?.({ ...ev, waitUntil: (p: Promise<unknown>) => (w = p) }); await w; };
-    return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, badges, opened, posted, focused };
+    return { unsubscribed: () => unsubscribed, push: (m: PushMessage | PushShowMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, badges, opened, posted, focused };
   }
   const show = (o: Partial<PushShowMessage> = {}): PushShowMessage => ({ v: 1, type: "show", tag: "ask:T2:1700000000", kind: "ask", target: "T2", at: 1700000000, title: "배포 순서 정하기", body: "오늘 저녁에 배포할까요?", navigate: "#/talk/ag-1?card=T2", ...o });
 
@@ -1244,15 +1261,186 @@ describe("service worker & PWA manifest", () => {
     expect(sw.posted).toEqual([{ type: "lina-open", kind: "ask", target: "", hash: "#/todos?at=first", tag: "later-digest:1700000000" }]);
   });
 
-  test("a shown or closed message's count goes on the app icon, zero included, and a message without one leaves it (lina#177)", async () => {
-    const sw = worker();
+  test("the count of a message from a core before lina#2146 goes on the app icon, zero included, and a message without one leaves it (lina#177)", async () => {
+    const network = vi.fn();
+    const sw = worker([], SCOPE, { fetch: network });
     await sw.push(show({ tag: "todo:T5", badge: 3 }));
     await sw.push(show({ tag: "todo:T6" }));
-    await sw.push({ v: 1, type: "close", tag: "todo:T5" });
     expect(sw.badges).toEqual([3]);
-    await sw.push({ v: 1, type: "close", tag: "todo:T6", badge: 1 });
+    await sw.push(JSON.stringify({ v: 1, type: "close", tag: "todo:T6", badge: 1 }));
     await sw.push(show({ tag: "later-digest:1", target: "", badge: 0 }));
     expect(sw.badges).toEqual([3, 1, 0]);
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  // lina#177 with lina#2146: the push names no number, so the worker reads it with the message, or alone after a close.
+  test("the icon's number comes with the message a wake-up reads and from the core's count after a close, and stays when it cannot be read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const caches = sessionCaches();
+    caches.kept.set("/app/session", "token-a");
+    const asked: string[] = [], counts: OutgoingBadge[] = [{ count: 1 }, { count: 0 }];
+    const core = (async (url: URL, init: RequestInit) => {
+      asked.push(`${url.pathname} ${new Headers(init.headers).get("X-Lina-Token")}`);
+      if (url.pathname.endsWith("/outgoing/badge")) { const count = counts.shift(); return count ? Response.json(count) : new Response(null, { status: 500 }); }
+      return Response.json(show({ badge: 2 }));
+    }) as typeof fetch;
+    const sw = worker([], SCOPE, { caches, fetch: core });
+    await sw.push(wake);
+    expect(sw.badges).toEqual([2]);
+    await sw.push({ v: 1, type: "close", tag: ID });
+    await sw.push({ v: 1, type: "close", tag: ID });
+    expect(sw.badges).toEqual([2, 1, 0]);
+    await sw.push({ v: 1, type: "close", tag: ID });
+    expect(sw.badges).toEqual([2, 1, 0]);
+    expect(asked).toEqual([`/api/lina/push/messages/${ID} token-a`, ...Array(3).fill("/api/lina/outgoing/badge token-a")]);
+  });
+
+  const ID = "6f1d2c3a-0000-4000-8000-000000000001";
+  const wake: PushMessage = { v: 1, type: "show", kind: "ask", tag: ID, wake: 2 };
+  const generic = [["LINA", ID, PUSH_LINE.ask, `${SCOPE}#/todos?at=first`]];
+  const drawn = (sw: ReturnType<typeof worker>) => sw.shown().map((n) => [n.title, n.tag, n.body, n.navigate]);
+
+  // lina#2146: a push says nothing of its item; the worker reads it from the core with the session the app shares.
+  test("a wake-up shows what the core answers over the app's session, and its close takes it away", async () => {
+    const caches = sessionCaches();
+    vi.stubGlobal("caches", caches);
+    vi.stubEnv("BASE_URL", "/app/");
+    await shareSession("token-a");
+    const asked: unknown[] = [];
+    const core = (async (url: URL, init: RequestInit) => {
+      asked.push([url.href, new Headers(init.headers).get("X-Lina-Token")]);
+      return Response.json(show({ tag: "todo:T5", target: "T5", navigate: "#/talk/ag-3?card=T5" }));
+    }) as typeof fetch;
+    const sw = worker([], SCOPE, { caches, fetch: core });
+    await sw.push(wake);
+    expect(asked).toEqual([[`https://hub.example/api/lina/push/messages/${ID}`, "token-a"]]);
+    expect(drawn(sw)).toEqual([["배포 순서 정하기", ID, `${PUSH_LINE.ask}\n오늘 저녁에 배포할까요?`, `${SCOPE}#/talk/ag-3?card=T5`]]);
+    await sw.push({ v: 1, type: "close", tag: ID });
+    expect(sw.shown()).toEqual([]);
+    await shareSession(null);
+    expect(caches.kept.size).toBe(0);
+  });
+
+  test.each<[string, string | null, () => Promise<Response>, number]>([
+    ["offline", "token-a", async () => { throw new TypeError("network"); }, 0],
+    ["signed out", null, async () => new Response(null, { status: 401 }), 0],
+    ["revoked", "token-a", async () => new Response(null, { status: 401 }), 1],
+    ["no longer waiting", "token-a", async () => new Response(null, { status: 404 }), 0],
+    ["behind a sign-in page", "token-a", async () => new Response("<html>sign in</html>"), 0],
+  ])("a wake-up the device cannot read (%s) shows the generic line, and only a refused session ends the subscription", async (_, token, answer, ended) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const caches = sessionCaches();
+    if (token) caches.kept.set("/app/session", token);
+    const sw = worker([], SCOPE, { caches, fetch: answer as typeof fetch });
+    await sw.push(wake);
+    expect(drawn(sw)).toEqual(generic);
+    expect(sw.unsubscribed()).toBe(ended);
+    expect(caches.kept.size).toBe(token && !ended ? 1 : 0);
+  });
+
+  test("a refusal of the session before the one the app holds now leaves the new session and the subscription", async () => {
+    const caches = sessionCaches();
+    caches.kept.set("/app/session", "token-a");
+    const core = (async () => { caches.kept.set("/app/session", "token-b"); return new Response(null, { status: 401 }); }) as unknown as typeof fetch;
+    const sw = worker([], SCOPE, { caches, fetch: core });
+    await sw.push(wake);
+    expect(drawn(sw)).toEqual(generic);
+    expect([caches.kept.get("/app/session"), sw.unsubscribed()]).toEqual(["token-b", 0]);
+  });
+
+  test("a core that never answers is given up after ten seconds, and the generic line shows", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const silent = ((_: URL, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(limit.signal.reason));
+      limit.abort(new DOMException("late", "TimeoutError"));
+    })) as unknown as typeof fetch;
+    const sw = worker([], SCOPE, { fetch: silent });
+    await sw.push(wake);
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    expect(drawn(sw)).toEqual(generic);
+  });
+
+  // The worker reads with the copy the app keeps it, and the core answers only the pairing the device is saved under.
+  test("the app shares its session with the worker, takes it back when refused or forgotten, leaves another window's, and saves the device again after a token is entered", async () => {
+    const caches = sessionCaches();
+    vi.stubGlobal("caches", caches);
+    vi.stubEnv("BASE_URL", "/app/");
+    localStorage.setItem(TOKEN_KEY, "token-a");
+    const saved: (string | null)[] = [];
+    const core = (async (url: string, init: RequestInit) => {
+      const headers = new Headers(init.headers), path = url.split("?")[0].slice(BOARD_BASE.length);
+      if (path === "/push/subscriptions") { saved.push(headers.get("X-Lina-Token")); return Response.json({ ok: true, id: "0".repeat(32), created: false }); }
+      const body = path === "/goals/items" ? { items: [] } : path === "/agents" ? { agents: [] } : path === "/push/key" ? { version: 1, enabled: true, publicKey: SYNTHETIC_PUSH_KEY } : null;
+      if (!body) return new Response(null, { status: 404 });
+      // The core tags its reads, so an unchanged one comes back as 304.
+      return headers.get("If-None-Match") === '"same"' ? new Response(null, { status: 304 }) : Response.json(body, { headers: { ETag: '"same"' } });
+    }) as unknown as typeof fetch;
+    const dev = browser({ permission: "granted" });
+    await dev.manager!.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
+    const fresh = () => new Store(new HttpSource("web", { fetch: core, webSocket: class { close() {} } as unknown as new (url: string) => WebSocket }));
+    let store = fresh();
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} }));
+    window.history.replaceState(null, "", "/app/#/settings/devices");
+    // A token other than the last one starts a new page, which signs in with the stored one.
+    const restart = () => { view.unmount(); store = fresh(); view = render(<App store={store} pushHost={dev.host} restart={restart} />); };
+    let view = render(<App store={store} pushHost={dev.host} restart={restart} />);
+    const copy = () => caches.kept.get("/app/session");
+    const enter = (token: string) => {
+      fireEvent.input(view.getByLabelText("앱 토큰"), { target: { value: token } });
+      fireEvent.click(view.getByRole("button", { name: "들어가기" }));
+    };
+    await waitFor(() => expect([copy(), saved]).toEqual(["token-a", ["token-a"]]));
+
+    act(() => store.credentialRefused());
+    await waitFor(() => expect(copy()).toBeUndefined());
+    enter("token-a");
+    await waitFor(() => expect([copy(), saved]).toEqual(["token-a", ["token-a", "token-a"]]));
+
+    fireEvent.click(await view.findByTestId("forget-device"));
+    await waitFor(() => expect(copy()).toBeUndefined());
+    enter("token-b");
+    // Forgetting the device ended its subscription (lina#177), so the new sign-in has none to save.
+    await waitFor(() => expect(copy()).toBe("token-b"));
+    expect([saved, await dev.manager!.getSubscription()]).toEqual([["token-a", "token-a"], null]);
+
+    // Another window signed in and shared its session: this one asks for a token and leaves that copy.
+    localStorage.setItem(TOKEN_KEY, "token-c");
+    caches.kept.set("/app/session", "token-c");
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY, newValue: "token-c" })); });
+    await view.findByLabelText("앱 토큰");
+    await act(async () => { await new Promise((resolve) => setImmediate(resolve)); });
+    expect(copy()).toBe("token-c");
+  });
+
+  test("a locked device whose storage cannot be opened shows the generic line and keeps its subscription", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sw = worker([], SCOPE, { caches: { open: async () => { throw new DOMException("locked", "InvalidStateError"); } } });
+    await sw.push(wake);
+    expect(drawn(sw)).toEqual(generic);
+    expect(sw.unsubscribed()).toBe(0);
+  });
+
+  test("a close that comes while its wake-up is still being read leaves nothing shown", async () => {
+    let answer = (_: Response) => {};
+    const core = ((url: URL) => (url.pathname.endsWith("/outgoing/badge") ? Promise.resolve(Response.json({ count: 0 })) : new Promise<Response>((resolve) => (answer = resolve)))) as typeof fetch;
+    const sw = worker([], SCOPE, { fetch: core });
+    const showing = sw.push(wake), closing = sw.push({ v: 1, type: "close", tag: ID });
+    await vi.waitFor(() => { answer(Response.json(show())); expect(sw.shows()).toBe(1); });
+    await Promise.all([showing, closing]);
+    expect(sw.shown()).toEqual([]);
+  });
+
+  // The worker a device still runs until it next updates, as it shipped before lina#2146.
+  test("a worker from before the wake-up shows it as the generic line, asks the core nothing and closes it", async () => {
+    const network = vi.fn();
+    const sw = worker([], SCOPE, { script: "web/src/fixtures/sw-before-2146.js", fetch: network });
+    await sw.push(wake);
+    expect(drawn(sw)).toEqual(generic);
+    expect(network).not.toHaveBeenCalled();
+    await sw.push({ v: 1, type: "close", tag: ID });
+    expect(sw.shown()).toEqual([]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {

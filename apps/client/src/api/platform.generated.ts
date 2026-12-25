@@ -538,6 +538,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/push/messages/{wake}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getPushMessage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/push/subscriptions": {
         parameters: {
             query?: never;
@@ -1088,7 +1104,6 @@ export interface components {
             item: string;
         };
         CloseMessage: {
-            badge?: number;
             tag: string;
             /** @enum {string} */
             type: "close";
@@ -1682,7 +1697,7 @@ export interface components {
             /** @enum {integer} */
             version: 1;
         };
-        PushMessage: components["schemas"]["ShowMessage"] | components["schemas"]["CloseMessage"];
+        PushMessage: components["schemas"]["WakeMessage"] | components["schemas"]["CloseMessage"];
         QuotaAccount: {
             active: boolean;
             /** @description A hash that names the account. When two cards in one answer have the same id, the core cannot tell them apart: it keeps no samples of them and their rates are null. Two accounts the gateway shows as one card share one id and one history. */
@@ -2198,6 +2213,17 @@ export interface components {
         ValidationError: {
             detail: string;
             errors: components["schemas"]["PathError"][];
+        };
+        WakeMessage: {
+            /** @enum {string} */
+            kind: "ask";
+            tag: string;
+            /** @enum {string} */
+            type: "show";
+            /** @enum {integer} */
+            v: 1;
+            /** @enum {integer} */
+            wake: 2;
         };
         WorldUsageRow: {
             agent: string;
@@ -3302,6 +3328,54 @@ export interface operations {
                 content?: never;
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreError"];
+                };
+            };
+        };
+    };
+    getPushMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The `tag` of the WakeMessage the device received. */
+                wake: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the push says now. Never cached. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShowMessage"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreError"];
+                };
+            };
+            /** @description The item no longer waits, or the push went to a device of another pairing. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreError"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
