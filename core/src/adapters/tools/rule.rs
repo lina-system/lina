@@ -70,7 +70,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "filter":{"type":"object","description":"For intake, give an item type and the source, person or room it applies to.",
                 "properties":{"item":{"type":"string"},"source":{"type":"string"},"person":{"type":"string"},"room":{"type":"string"}},"required":["item"],"additionalProperties":false}
         },"action"),
-        Step::Memory, Some(4000), |args| arg_str(args,"action").to_owned(), Ctx::new(needs),
+        Step::Memory, None, |args| arg_str(args,"action").to_owned(), Ctx::new(needs),
         |ctx,args,_| async move {
             let args = parse_args::<Args>("rule",args)?;
             Ok(ctx.tx(async |tx| apply(tx,&ctx,args).await).await)

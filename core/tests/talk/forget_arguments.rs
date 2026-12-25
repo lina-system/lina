@@ -704,6 +704,36 @@ async fn forgetting_a_rule_takes_an_earlier_list_out_and_the_others_can_be_liste
     gone_from_calls(&db, &next, RULE).await;
 }
 
+/// A list saved to a file would leave only a preview, in which a forget cannot find the rule.
+#[tokio::test]
+async fn forgetting_a_rule_takes_a_long_list_out() {
+    let (db, m, core) = start_alpha(
+        "talk_forget_args_rule_list_long",
+        rs! {
+            rcall!("call_rule", rule {"action": "add", "text": RULE}), says("Saved."),
+            rcall!("call_list", rule {"action": "list"}), says("Listed."),
+            says("Still here."),
+        },
+    );
+    say_ok(&core, RULE).await;
+    let own = owner(&db).await;
+    // Newer rules come first in a list, so these fill the preview.
+    own.batch_execute(
+        "INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
+         SELECT gen_random_uuid(), 1, 'conduct', 'agent', 'agent:alpha', 'Rule ' || n || ': ' || repeat('keep the ledger tidy ', 8),
+             (SELECT uid FROM talk.messages WHERE speaker = 'owner' LIMIT 1), now() + interval '1 hour', 'agent:alpha', 'active'
+         FROM generate_series(1, 30) AS n",
+    )
+    .await
+    .unwrap();
+    say_ok(&core, "Which rules hold?").await;
+    forget_as(&own, "alpha", RULE_ITSELF, RULE).await;
+    say_ok(&core, "Go on.").await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_list");
+    gone_from_calls(&db, &next, RULE).await;
+}
+
 /// The list was read before the rule was forgotten in another conversation, and is stored after it.
 #[tokio::test]
 async fn a_list_stored_after_its_rule_was_forgotten_does_not_reach_the_next_request() {
