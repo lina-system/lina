@@ -19,7 +19,7 @@ import {
 	type ShellSpeech,
 } from "@lina-agent-runtime/natives";
 import { isShellTrace, type ShellTrace } from "@lina-agent-runtime/wire";
-import { logger } from "@lina-agent-runtime/utils";
+import { logger, sanitizeText } from "@lina-agent-runtime/utils";
 import { formatOutputIncompleteNotice, formatTimeoutNotice } from "../tools/details/bash";
 import { formatRawOutputNotice } from "../tools/output-meta-format";
 import { $env } from "@lina-agent-runtime/utils/env";
@@ -51,6 +51,7 @@ import {
 	cfgShellPath,
 	type ShellMinimizerSettings,
 } from "./settings";
+import type { StreamMask } from "./stream-mask";
 
 /**
  * Environment naming the agent session a command runs for: `PI_SESSION_ID` and
@@ -167,6 +168,8 @@ export interface BashExecutorOptions {
 	saveArtifact?: OutputSinkOptions["saveArtifact"];
 	/** Mask captured output before previews or spill files expose it. */
 	sanitizeOutput?: (text: string) => string;
+	/** Masks the command's stream before the sink cuts it; used by this one run. */
+	mask?: StreamMask;
 	/**
 	 * The program stays for the session (a code kernel), so once it is started the host's command guard treats it as a
 	 * process a command left in the background rather than as a command that runs.
@@ -714,6 +717,8 @@ function resolveUserShellConfig(settings: Settings, baseConfig: ShellConfig): Sh
 	};
 }
 
+const CSI = /\x1b\[[^@-~]*[@-~]/g;
+
 export async function executeBash(command: string, options?: BashExecutorOptions): Promise<BashResult> {
 	const settings = await Settings.init();
 	const baseShellConfig = settings.getShellConfig();
@@ -771,6 +776,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 				: undefined,
 		allocateArtifact: options?.allocateArtifact,
 		saveArtifact: options?.saveArtifact,
+		mask: options?.mask,
 		sanitizeOutput: options?.sanitizeOutput,
 		headBytes: resolveOutputSinkHeadBytes(settings),
 		artifactMaxBytes: resolveOutputSinkArtifactMaxBytes(settings),
@@ -1096,7 +1102,14 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 		// only once the original is addressable — a caller that returns no id
 		// (or an unavailable allocator) must keep the raw stream rather than
 		// silently dropping the diagnostics the summary elided.
-		const minimized = winner.result.minimized;
+		// The rewrite was cut from the raw bytes, so the masked stream stays when they held a value. The stream can have
+		// missed the end of them.
+		const mask = options?.mask;
+		const rewrite = winner.result.minimized;
+		// The clean-up can drop text after an open control string that the rewrite keeps, so that text counts as well.
+		const texts = rewrite ? [sanitizeText(rewrite.originalText), rewrite.originalText.replace(CSI, "")] : [];
+		const secret = mask?.masked || texts.some(text => mask?.finds(text));
+		const minimized = secret ? undefined : rewrite;
 		let minimizedMeta: MinimizedMeta | undefined;
 		if (minimized && minimized.text !== minimized.originalText) {
 			const info = {

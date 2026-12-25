@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import type { AgentToolUpdateCallback } from "@lina-agent-runtime/agent-core";
 import { formatBytes, materializeString, sanitizeText } from "@lina-agent-runtime/utils";
+import type { StreamMask } from "../exec/stream-mask";
 import { sanitizeWithOptionalSixelPassthrough } from "../utils/sixel-passthrough";
 import { formatRawOutputNotice } from "./output-meta-format";
 import type { ToolSession } from "./registry";
@@ -105,6 +106,11 @@ export interface OutputSinkOptions {
 	 * of `allocateArtifact` when both are given.
 	 */
 	saveArtifact?: (text: string) => Promise<string | undefined>;
+	/**
+	 * Masks the complete stream before any limit cuts it: the column cap, the inline windows and the artifact cap.
+	 * An end that could start a value is held back until more comes or {@link OutputSink.dump} gives it out.
+	 */
+	mask?: StreamMask;
 	/** Sanitize the assembled preview and the complete retained artifact before exposing either. */
 	sanitizeOutput?: (text: string) => string;
 	/**
@@ -951,6 +957,13 @@ export class TailBuffer {
 // OutputSink — line-buffered output with file spill support
 // =============================================================================
 
+/** A control sequence that is not complete at the end of a line's text: an escape, CSI, OSC, or another string. */
+const OPEN_CONTROL = /\x1b(?:[ -/]*|\[[^@-~\x1b\n]*|\][^\x07\x1b\n]*\x1b?|[PX^_][^\x1b\n]*\x1b?)$/;
+/** A complete one at the start of a text. */
+const CONTROL =
+	/^\x1b(?:\[[^@-~\x1b\n]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)|[PX^_][^\x1b\n]*\x1b\\|[ -/]+[0-~]|[0-OQ-WYZ\\`-~])/;
+const OPEN_CONTROL_MAX_CHARS = 4096;
+
 /** Captures bounded inline output while optionally preserving a full artifact. */
 export class OutputSink {
 	#buffer = "";
@@ -968,6 +981,8 @@ export class OutputSink {
 	#lastChunkTime = 0;
 	#pendingChunk = "";
 	#pendingCarriageReturn = false;
+	/** A control sequence whose rest is in a later chunk. */
+	#openControl = "";
 	#pendingChunkTimer: Timer | undefined;
 
 	// Per-line column cap streaming state (persists across `push` calls so a
@@ -1001,6 +1016,7 @@ export class OutputSink {
 	#allocateArtifact?: ArtifactAllocator;
 	readonly #saveArtifact?: (text: string) => Promise<string | undefined>;
 	#savedArtifactId?: string;
+	readonly #mask?: StreamMask;
 	readonly #sanitizeOutput?: (text: string) => string;
 	#privateArtifactChunks?: string[];
 	readonly #spillThreshold: number;
@@ -1031,6 +1047,7 @@ export class OutputSink {
 		const {
 			allocateArtifact,
 			saveArtifact,
+			mask,
 			sanitizeOutput,
 			spillThreshold = DEFAULT_MAX_BYTES,
 			headBytes = 0,
@@ -1042,6 +1059,7 @@ export class OutputSink {
 		} = options ?? {};
 		this.#saveArtifact = saveArtifact;
 		this.#allocateArtifact = saveArtifact ? undefined : allocateArtifact;
+		this.#mask = mask;
 		this.#sanitizeOutput = sanitizeOutput;
 		this.#spillThreshold = spillThreshold;
 		this.#headLimit = Math.max(0, Math.min(headBytes, Math.floor(spillThreshold / 2)));
@@ -1102,7 +1120,44 @@ export class OutputSink {
 	 */
 	push(chunk: string, options?: { inline?: string; emitInline?: boolean }): void {
 		if (this.#finalized) return;
+		this.#ingest(this.#holdOpenControl(chunk), options);
+	}
+
+	/** Strips, masks and stores text that ends outside a control sequence. */
+	#ingest(chunk: string, options?: { inline?: string; emitInline?: boolean }): void {
 		chunk = sanitizeWithOptionalSixelPassthrough(chunk, text => sanitizeText(this.#normalizeCarriageReturns(text)));
+		// After the clean-up, which can join a value that control characters split.
+		if (this.#mask) chunk = this.#mask.push(chunk);
+		this.#take(chunk, options);
+	}
+
+	/**
+	 * Holds back a control sequence that the end of `chunk` cuts, up to the end of its line: stripped in two parts, its
+	 * second part would stay as text, also within a value that the mask then misses. A held one goes once it is
+	 * complete, and alone when its line ends first: stripped together with the text behind it, it would take that along.
+	 */
+	#holdOpenControl(chunk: string): string {
+		let text = chunk;
+		if (this.#openControl) {
+			const joined = this.#openControl + chunk;
+			const complete = CONTROL.exec(joined);
+			if (complete) text = joined.slice(complete[0].length);
+			else if (OPEN_CONTROL.exec(joined)?.index === 0) text = joined;
+			this.#openControl = "";
+		}
+		const line = text.lastIndexOf(NL) + 1;
+		if (text.indexOf("\x1b", line) === -1) return text;
+		const open = OPEN_CONTROL.exec(text.slice(line));
+		if (!open) return text;
+		const at = line + open.index;
+		// Too long to wait for: without its first character it is plain text, which the mask sees whole.
+		if (text.length - at > OPEN_CONTROL_MAX_CHARS) return text.slice(0, at) + text.slice(at + 1);
+		this.#openControl = text.slice(at);
+		return text.slice(0, at);
+	}
+
+	/** Stores one clean, masked chunk and tells the live callback. */
+	#take(chunk: string, options?: { inline?: string; emitInline?: boolean }): void {
 		const inline = options?.inline;
 		const substituted = inline !== undefined;
 		const inlineChunk = inline === undefined ? chunk : sanitizeText(inline);
@@ -1541,6 +1596,8 @@ export class OutputSink {
 		this.#truncated = false;
 		this.#pendingChunk = "";
 		this.#pendingCarriageReturn = false;
+		this.#openControl = "";
+		this.#mask?.drop();
 	}
 
 	#clearPendingChunkTimer(): void {
@@ -1688,10 +1745,17 @@ export class OutputSink {
 	}
 
 	async dump(notice?: string): Promise<OutputSummary> {
+		if (this.#openControl && !this.#finalized) {
+			const open = this.#openControl;
+			this.#openControl = "";
+			this.#ingest(open);
+		}
 		if (this.#pendingCarriageReturn) {
 			this.#pendingCarriageReturn = false;
 			this.push(NL);
 		}
+		const held = this.#mask?.pause();
+		if (held && !this.#finalized) this.#take(held);
 		const noticeLine = notice ? `[${notice}]\n` : "";
 
 		// Flush any chunk still held back by the throttle so the live preview

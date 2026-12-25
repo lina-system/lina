@@ -34,7 +34,7 @@ import {
 	ShellDeadline,
 	shellBuiltins,
 } from "@lina-agent-runtime/natives";
-import { $which, isEnoent, logger, prompt, spillUrl } from "@lina-agent-runtime/utils";
+import { $which, isEnoent, logger, prompt, sanitizeText, spillUrl } from "@lina-agent-runtime/utils";
 import { $env } from "@lina-agent-runtime/utils/env";
 import {
 	compileNotifyPattern,
@@ -116,6 +116,7 @@ import {
 	cfgBashGitGuard,
 	cfgBashPatterns,
 } from "../exec/settings";
+import { StreamMask } from "../exec/stream-mask";
 import { ovnfsCommand } from "../task/settings";
 
 export interface ServiceReady {
@@ -578,13 +579,32 @@ export function sessionCommandEnv(session: ToolSession): Record<string, string> 
 	};
 }
 
+/**
+ * Masks the host's values in the stream of one command; undefined when the host gave none to mask. The long lines of a
+ * value and the way JSON writes it count too, as in what the node masks: a cut would hide them from it.
+ */
+function hostStreamMask(): StreamMask | undefined {
+	const { values, mask } = hostCommandValues;
+	if (values.length === 0) return undefined;
+	const lines = values.flatMap(value => (/[\r\n]/.test(value) ? value.split(/\r\n?|\n/) : []));
+	const printed = [...values, ...lines.filter(line => line.length >= 8)];
+	const spelled = printed.flatMap(text => [text, JSON.stringify(text).slice(1, -1)]);
+	// Also as the sink cleans output: with plain line ends and without control characters.
+	return new StreamMask([...spelled, ...spelled.map(text => sanitizeText(text.replace(/\r\n?/g, "\n")))], mask);
+}
+
 /** `sanitize`, then the host's values masked; `sanitize` itself when the host gave none to mask. */
 export function maskingHostValues(
 	sanitize: ((text: string) => string) | undefined,
 ): ((text: string) => string) | undefined {
 	const { values, mask } = hostCommandValues;
 	if (values.length === 0) return sanitize;
-	return text => values.reduce((masked, value) => masked.replaceAll(value, mask), sanitize?.(text) ?? text);
+	// What is masked already stays as it is, also when a value occurs in the mask itself.
+	return text =>
+		(sanitize?.(text) ?? text)
+			.split(mask)
+			.map(part => values.reduce((masked, value) => masked.replaceAll(value, mask), part))
+			.join(mask);
 }
 
 const bashSchemaBase = type({
@@ -1817,6 +1837,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 							},
 						}),
 						...outputSpill(this.session),
+						mask: hostStreamMask(),
 						sanitizeOutput,
 						onChunk: chunk => {
 							outputModified = Date.now();
@@ -2684,6 +2705,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 						onChange: emitFrame,
 					}),
 					...outputSpill(this.session),
+					mask: hostStreamMask(),
 					sanitizeOutput,
 					// Stream the sink's own inline view rather than re-buffering chunks.
 					onPreview: emitFrame

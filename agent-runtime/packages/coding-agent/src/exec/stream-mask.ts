@@ -1,0 +1,92 @@
+/** An end of the text this long that is the start of a value is taken for one; a shorter one is ordinary text. */
+const SURE_CHARS = 4;
+
+/**
+ * Masks values in a text that comes in pieces, before anything cuts it. A value over the edge of two pieces is found
+ * too: an end that could be the start of one is held back until the next piece decides.
+ */
+export class StreamMask {
+	readonly #values: readonly string[];
+	readonly #mask: string;
+	/** The undecided end: the start of a value, and not all of the longest one it can be. */
+	#held = "";
+	/** Characters of the held end that {@link pause} has given out. */
+	#told = 0;
+	#masked = false;
+
+	constructor(values: Iterable<string>, mask: string) {
+		// The longest first: a value can start another.
+		this.#values = [...new Set(values)].filter(value => value.length > 0).sort((a, b) => b.length - a.length);
+		this.#mask = mask;
+	}
+
+	/** Whether the text so far held a value, or ends in what looks like the start of one. */
+	get masked(): boolean {
+		return this.#masked || this.#held.length >= SURE_CHARS;
+	}
+
+	/** Whether a whole text holds a value, or ends in what looks like the start of one. */
+	finds(text: string): boolean {
+		const whole = new StreamMask(this.#values, this.#mask);
+		whole.push(text);
+		return whole.masked;
+	}
+
+	/** Forgets the held end, because the text it belongs to is replaced. */
+	drop(): void {
+		this.#held = "";
+		this.#told = 0;
+	}
+
+	push(piece: string): string {
+		const text = this.#held + piece;
+		// Where each value comes next; looked up again only once the text before it is done.
+		const next = this.#values.map(value => text.indexOf(value));
+		let masked = "";
+		let end = 0;
+		let open = this.#openEnd(text, 0);
+		for (;;) {
+			let at = open;
+			let found: string | undefined;
+			for (const [index, value] of this.#values.entries()) {
+				if (next[index]! >= 0 && next[index]! < end) next[index] = text.indexOf(value, end);
+				const start = next[index]!;
+				if (start >= 0 && start < at) {
+					at = start;
+					found = value;
+				}
+			}
+			masked += text.slice(Math.max(end, this.#told), Math.max(at, this.#told));
+			end = at;
+			if (found === undefined) break;
+			this.#masked = true;
+			masked += this.#mask;
+			end += found.length;
+			if (end > open) open = this.#openEnd(text, end);
+		}
+		this.#held = text.slice(end);
+		this.#told = Math.max(0, this.#told - end);
+		return masked;
+	}
+
+	/** Gives out the held end because its reader waits no longer. If the text goes on and completes a value, the rest is masked. */
+	pause(): string {
+		const rest = this.#held.slice(this.#told);
+		this.#told = this.#held.length;
+		if (rest === "") return "";
+		if (this.#held.length < SURE_CHARS && !this.#values.some(value => this.#held.includes(value))) return rest;
+		this.#masked = true;
+		return this.#mask;
+	}
+
+	/** Where, from `from` on, the longest end of `text` begins that is the start of a value but not all of it. */
+	#openEnd(text: string, from: number): number {
+		let open = text.length;
+		for (const value of this.#values) {
+			let at = text.indexOf(value[0]!, Math.max(from, text.length - value.length + 1));
+			while (at >= 0 && at < open && !value.startsWith(text.slice(at))) at = text.indexOf(value[0]!, at + 1);
+			if (at >= 0 && at < open) open = at;
+		}
+		return open;
+	}
+}
