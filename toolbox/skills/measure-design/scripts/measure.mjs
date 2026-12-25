@@ -107,14 +107,14 @@ export function gather() {
       add('color', color, n);
       out.push({ kind: 'pair', value: color, amount: n, at: example, on: painted(stack.slice(stack.indexOf(el))).color, large: size >= 24 || (size >= 18.66 && style.fontWeight >= 700) });
     }
-    const surface = hex(style.backgroundColor);
+    // A picture or gradient on the same element hides its colour.
+    const surface = style.backgroundImage === 'none' ? hex(style.backgroundColor) : null;
     if (surface) add('surface', surface, Math.round(area * uncovered(el, box)));
-    let border = null;
-    for (const side of ['Top', 'Right', 'Bottom', 'Left'])
-      if (parseFloat(style[`border${side}Width`]) > 0 && style[`border${side}Style`] !== 'none') border ??= hex(style[`border${side}Color`]);
-    add('border', border, area);
+    const sides = ['Top', 'Right', 'Bottom', 'Left'].filter((side) => parseFloat(style[`border${side}Width`]) > 0 && style[`border${side}Style`] !== 'none');
+    const borders = new Set(sides.map((side) => hex(style[`border${side}Color`])).filter(Boolean));
+    for (const border of borders) add('border', border, area);
     const shadow = style.boxShadow !== 'none';
-    if ((surface || border || shadow) && parseFloat(style.borderTopLeftRadius) > 0) add('radius', style.borderTopLeftRadius, area);
+    if ((surface || style.backgroundImage !== 'none' || borders.size || shadow) && parseFloat(style.borderTopLeftRadius) > 0) add('radius', style.borderTopLeftRadius, area);
     if (shadow) add('shadow', style.boxShadow, area);
     for (const name of ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'rowGap', 'columnGap'])
       if (parseFloat(style[name]) > 0) add('space', style[name], 1);
@@ -192,7 +192,9 @@ async function main() {
       const response = await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
       // Content that waits for the scroll is drawn first.
       await page.evaluate(async () => {
-        for (let y = 0; y < document.documentElement.scrollHeight; y += innerHeight) {
+        // The height at the start is the limit: some pages grow for as long as anyone scrolls.
+        const end = document.documentElement.scrollHeight;
+        for (let y = 0; y < end; y += innerHeight) {
           scrollTo({ top: y, behavior: 'instant' });
           await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
         }
