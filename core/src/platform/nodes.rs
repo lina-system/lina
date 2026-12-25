@@ -119,10 +119,11 @@ const REMOVE: &str = "UPDATE public.nodes
         join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
         removed_at = CASE WHEN $2 IS NULL THEN now() END
     WHERE name = $1 AND removed_at IS NULL RETURNING node_id, seen_at";
-/// The last contact outlives this core, and marks the node as heard under its current token.
+/// The last contact outlives this core, and marks the node as heard under its current token. After a restart the stored
+/// report can be newer than the stored contact, and the person is told the newer time.
 const QUIET: &str = "UPDATE public.nodes SET seen_at = $2, seen_current = true
     WHERE node_id = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL
-    RETURNING name, keeper, seen_at";
+    RETURNING name, keeper, seen_at, greatest(seen_at, contact_at)";
 const CONTACT: &str = "SELECT seen_at FROM public.nodes WHERE node_id = $1";
 const JOINED: &str = "SELECT node_id FROM public.nodes
     WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
@@ -681,12 +682,12 @@ pub(crate) async fn record_quiet_with_contacts(
         let Some(row) = tx.query_opt(QUIET, &[&id, &contact]).await? else {
             continue;
         };
-        let (name, keeper, contact): (String, String, SystemTime) =
-            (row.get(0), row.get(1), row.get(2));
+        let (name, keeper, contact, heard): (String, String, SystemTime, SystemTime) =
+            (row.get(0), row.get(1), row.get(2), row.get(3));
         let sentence = format!(
             "The node {name} has stopped answering. Its last recorded contact was {} UTC. Work that was running on it \
              is recovered separately.",
-            DateTime::<Utc>::from(contact).format("%Y-%m-%d %H:%M")
+            DateTime::<Utc>::from(heard).format("%Y-%m-%d %H:%M")
         );
         incident_open(
             tx,

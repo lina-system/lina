@@ -511,6 +511,14 @@ async fn an_offline_node_keeps_its_last_report_with_its_time_until_its_token_is_
     assert_eq!(send(&h.scripted(&token), &body).await, StatusCode::OK);
     let before = node(&h).await["lastReport"].clone();
     assert_eq!(before["live"]["disk_mib"], 2048);
+    // A report within the five minutes changes neither the stored values nor their time.
+    h.shared(async |tx| {
+        let sql = "UPDATE public.nodes SET contact_at = now() - interval '4 minutes'";
+        Ok(tx.execute(sql, &[]).await?)
+    })
+    .await;
+    body["live"]["disk_mib"] = json!(1024);
+    assert_eq!(send(&h.scripted(&token), &body).await, StatusCode::OK);
     let args = owner_args(&gate.0);
     drop(h.core);
     h.core = Core::start_with_args(
@@ -523,7 +531,7 @@ async fn an_offline_node_keeps_its_last_report_with_its_time_until_its_token_is_
     assert!(after.get("live").is_none(), "an old report is not current");
     assert_eq!(after["lastReport"]["live"], before["live"]);
     let (then, now) = (&before["at"], &after["lastReport"]["at"]);
-    assert!(then.as_i64().unwrap().abs_diff(now.as_i64().unwrap()) <= 1);
+    assert!((then.as_i64().unwrap() - 240).abs_diff(now.as_i64().unwrap()) <= 2);
     let renew = json!({"renew": true});
     let (status, _) = api(&h, Method::POST, "/nodes/box/remove", Some(renew)).await;
     assert_eq!(status, StatusCode::OK);
