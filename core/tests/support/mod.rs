@@ -4,6 +4,7 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::fs;
 use std::io::Write;
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
@@ -98,7 +99,11 @@ fn postgres_locale() -> &'static str {
 
 fn localized(command: &mut Command) -> &mut Command {
     let locale = postgres_locale();
-    command.env("LANG", locale).env("LC_ALL", locale)
+    // An inherited LANGUAGE would translate the server's log, which start_cluster reads.
+    command
+        .env("LANG", locale)
+        .env("LC_ALL", locale)
+        .env_remove("LANGUAGE")
 }
 
 fn run(command: &mut Command) -> String {
@@ -337,7 +342,59 @@ fn cluster_root() -> PathBuf {
         .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from)
 }
 
-fn start_local(bin: PathBuf, name: &str) -> Store {
+/// A port nothing listens on now. Another process may take it before its user does.
+pub fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// How many ports a cluster is started on before its test fails.
+const PORTS: usize = 5;
+
+/// Starts the cluster in `dir` on a port from `ports` and returns that port. Postgres cannot choose a free port itself,
+/// so one that was taken since it was chosen is replaced; any other failure ends the test at once. Each failed start
+/// prints the server's log, which is removed with the cluster.
+fn start_cluster(bin: &Path, dir: &Path, mut ports: impl FnMut() -> u16) -> String {
+    for attempt in 1..=PORTS {
+        let port = ports();
+        // No unix socket, so the length of the checkout's path never matters. The cluster is thrown away, so its WAL
+        // serves no replica, holds no full-page images and is never zero-filled: on a runner whose disk holds the
+        // cluster, that WAL was much of what a test run wrote.
+        let options = format!(
+            "-c listen_addresses=127.0.0.1 -c port={port} -c unix_socket_directories='' -c fsync=off -c {MAX_CONNECTIONS} -c wal_level=minimal -c max_wal_senders=0 -c full_page_writes=off"
+        );
+        let log = dir.join(format!("log-{attempt}"));
+        let mut command = Command::new(bin.join("pg_ctl"));
+        command
+            .args(["-w", "-o", &options, "-D"])
+            .arg(dir.join("data"))
+            .arg("-l")
+            .arg(&log)
+            .arg("start");
+        let started = output(localized(&mut command));
+        if started.status.success() {
+            return port.to_string();
+        }
+        let said = fs::read(&log).map_or_else(
+            |error| format!("no log: {error}"),
+            |said| String::from_utf8_lossy(&said).into_owned(),
+        );
+        let failure = format!(
+            "{command:?} failed:\n{}{}the server's log:\n{said}",
+            String::from_utf8_lossy(&started.stdout),
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let taken = said.contains("Address already in use");
+        assert!(taken && attempt < PORTS, "{failure}");
+        eprintln!("{failure}");
+    }
+    unreachable!("the last attempt returns or panics")
+}
+
+fn start_local(bin: PathBuf, name: &str, ports: impl FnMut() -> u16) -> Store {
     let dir = cluster_root().join(name);
     let data = dir.join("data");
     let watchdog = watchdog(
@@ -358,26 +415,7 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
             ])
             .arg(&data),
     ));
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-        .to_string();
-    // No unix socket, so the length of the checkout's path never matters. The cluster is thrown away, so its WAL
-    // serves no replica, holds no full-page images and is never zero-filled: on a runner whose disk holds the
-    // cluster, that WAL was much of what a test run wrote.
-    let options = format!(
-        "-c listen_addresses=127.0.0.1 -c port={port} -c unix_socket_directories='' -c fsync=off -c {MAX_CONNECTIONS} -c wal_level=minimal -c max_wal_senders=0 -c full_page_writes=off"
-    );
-    run(localized(
-        Command::new(bin.join("pg_ctl"))
-            .args(["-w", "-o", &options, "-D"])
-            .arg(&data)
-            .arg("-l")
-            .arg(dir.join("log"))
-            .arg("start"),
-    ));
+    let port = start_cluster(&bin, &dir, ports);
 
     // The script calls psql by name.
     let path = format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default());
@@ -482,7 +520,7 @@ pub fn store_name() -> String {
 fn start() -> Store {
     let name = store_name();
     match local_postgres() {
-        Some(bin) => start_local(bin, &name),
+        Some(bin) => start_local(bin, &name, free_port),
         None => start_container(name),
     }
 }
@@ -519,6 +557,13 @@ pub struct Unmigrated(Store);
 #[allow(dead_code)]
 pub fn unmigrated() -> Unmigrated {
     Unmigrated(start())
+}
+
+/// The same store on a port from `ports`, or nothing on a machine whose stores are containers: there Docker chooses
+/// the port as it takes it.
+#[allow(dead_code)]
+pub fn unmigrated_on(ports: impl FnMut() -> u16) -> Option<Unmigrated> {
+    local_postgres().map(|bin| Unmigrated(start_local(bin, &store_name(), ports)))
 }
 
 #[allow(dead_code)]
