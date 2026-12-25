@@ -41,7 +41,6 @@ import {
 	type SubagentLifecyclePayload,
 } from "../packages/coding-agent/src/task/types";
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
-import { createBrowserTool } from "../packages/coding-agent/src/tools/browser";
 import { kReadOriginals, type ReadOriginal, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import type { BackgroundDelivery } from "../packages/coding-agent/src/tools/registry";
@@ -84,7 +83,7 @@ import {
 	NOT_MASKED,
 	Replies,
 } from "./host-tools";
-import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import type { McpOriginal, WithMcpOriginal } from "./mcp";
 import { Parts } from "./parts";
 import { ReportCards } from "./report-card";
 import { toolCatalog } from "./tool-search";
@@ -143,7 +142,13 @@ export class Engine {
 	readonly #deliveredBackgroundIds = new Set<string>();
 	readonly #settle: RpcSessionSettleWatcher;
 	readonly #send: (frame: EngineFrame) => void;
-	#mcp: MCPManager | undefined;
+	#mcp:
+		| {
+				manager: MCPManager;
+				end: (manager: MCPManager) => Promise<void>;
+				readOriginal: (details: unknown) => McpOriginal | undefined;
+		  }
+		| undefined;
 	#turn: Turn = { phase: "idle" };
 	#turnCount = 0;
 	#agentStarted = false;
@@ -197,9 +202,9 @@ export class Engine {
 		setUnpackedAsarMembersEnabled(false);
 		const index = open.models.findIndex(spec => spec.id === open.model);
 		const worker = open.tools.some(tool => tool.name === "lina_recall");
+		const bundledAgents = loadBundledAgents();
 		if (worker) {
-			const bundled = loadBundledAgents();
-			const clash = open.agents.find(agent => bundled.some(other => other.name === agent.name));
+			const clash = open.agents.find(agent => bundledAgents.some(other => other.name === agent.name));
 			if (clash) throw new FrameError("malformed", `A bundled agent already uses the name "${clash.name}".`);
 		}
 		const selector = (id: string, effort = open.effort) =>
@@ -241,7 +246,7 @@ export class Engine {
 			"tools.artifactHeadBytes": 10,
 			"tools.artifactTailBytes": 10,
 			"task.agentModelOverrides": Object.fromEntries(
-				[...loadBundledAgents(), ...open.agents].map(agent => [
+				[...bundledAgents, ...open.agents].map(agent => [
 					agent.name,
 					`lina-${index}/${open.model}:${THINKING[open.effort]}`,
 				]),
@@ -253,11 +258,12 @@ export class Engine {
 			"mcp.shared": false,
 			"tools.commands": false,
 		});
-		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
+		// Headless sessions register every model at runtime and store no provider tokens.
+		const authStorage = await AuthStorage.create(":memory:");
 		const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.yml"), {
 			ignoreLocalModelConfig: true,
 			settings,
-			cacheDbPath: path.join(agentDir, "models.db"),
+			cacheDbPath: ":memory:",
 		});
 		open.models.forEach((spec, i) => {
 			const provider = `lina-${i}`,
@@ -319,7 +325,7 @@ export class Engine {
 		});
 		if (stored.length > 0) {
 			if (open.worker_activity) sessionManager.setCwdWithoutRelocation(cwd);
-			const branch = sessionManager.getBranch();
+			const branch = sessionManager.getBranchView();
 			const abort = createInterruptedTurnAbortMessage(
 				branch,
 				{ api: model.api, provider: model.provider, model: model.id },
@@ -332,7 +338,22 @@ export class Engine {
 		} else await sessionManager.ensureOnDisk();
 		setHostCommandEnv(open.env, SECRET_MASK);
 		setCommandRunGuard(signal => guard.enterCommand(signal));
-		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd, sendFrame) : undefined;
+		let mcp: Engine["#mcp"];
+		if (open.mcp_servers.length > 0) {
+			const mcpMod = await import("./mcp");
+			const manager = await mcpMod.connectMcp(open.mcp_servers, cwd, sendFrame);
+			const originalKey = mcpMod.kMcpOriginal;
+			mcp = {
+				manager,
+				end: mcpMod.endMcp,
+				readOriginal: details => {
+					const rec = details as WithMcpOriginal | undefined;
+					const original = rec?.[originalKey];
+					if (original) delete rec[originalKey];
+					return original;
+				},
+			};
+		}
 		let session: AgentSession;
 		const subagentEvents = new EventBus(),
 			gate = new SubagentGate(open.subagents),
@@ -350,7 +371,12 @@ export class Engine {
 					)
 				: undefined;
 		const browserTools = open.browser
-			? [createBrowserTool(open.browser, async text => (await keepMasked(masks, kept)([text]))?.[0])]
+			? [
+					(await import("../packages/coding-agent/src/tools/browser")).createBrowserTool(
+						open.browser,
+						async text => (await keepMasked(masks, kept)([text]))?.[0],
+					),
+				]
 			: [];
 		const hostedSubagents: HostedSubagents = {
 			modelForSize(size) {
@@ -421,7 +447,12 @@ export class Engine {
 				],
 				sessionManager,
 				...DISKLESS_SESSION_OPTIONS,
-				...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
+				// Headless sessions register every model at runtime and run no disk extension/tool/tree discovery.
+				preloadedCustomToolPaths: [],
+				preloadedExtensionPaths: [],
+				hydrateStartupModelCaches: async () => {},
+				workspaceTree: { rootPath: cwd, rendered: "", truncated: false, totalLines: 0, agentsMdFiles: [] },
+				...(mcp && { enableMCP: true, mcpManager: mcp.manager, mcpTools: mcp.manager.getTools() }),
 				hasUI: false,
 				autoTitle: false,
 				cacheWarming: "off",
@@ -430,7 +461,7 @@ export class Engine {
 		} catch (error) {
 			setCommandRunGuard(undefined);
 			await guard.close();
-			if (mcp) await endMcp(mcp);
+			if (mcp) await mcp.end(mcp.manager);
 			throw error;
 		}
 		session.agent.setSteerSkipsWaitingCalls(true);
@@ -541,7 +572,7 @@ export class Engine {
 	}
 
 	async endMcp(): Promise<void> {
-		if (this.#mcp) await endMcp(this.#mcp);
+		if (this.#mcp) await this.#mcp.end(this.#mcp.manager);
 	}
 	async close(): Promise<void> {
 		await this.endMcp();
@@ -840,10 +871,9 @@ export class Engine {
 		} else if ((tool === "web_search" || tool === "browser") && r?.details?.error === undefined) {
 			const text = (r?.content ?? []).flatMap(p => (p.type === "text" && p.text ? [p.text] : [])).join("\n");
 			if (text !== "") this.#sendRead(tool, call, "tool_result", tool, text);
-		} else if (r?.details?.[kMcpOriginal]) {
-			const o = r.details[kMcpOriginal];
-			this.#sendRead(tool, call, o.kind, o.source, o.text);
-			delete r.details[kMcpOriginal];
+		} else if (this.#mcp) {
+			const o = this.#mcp.readOriginal(r?.details);
+			if (o) this.#sendRead(tool, call, o.kind, o.source, o.text);
 		}
 	}
 

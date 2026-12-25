@@ -22,6 +22,33 @@ const search = call("search", { query: "build" });
 const open = (layout: Layout, lines: readonly string[] = [], extra: Record<string, unknown> = {}) =>
 	h.open(layout, { tools: [HOST_SEARCH], ...extra }, lines);
 const ROOT = "You are the build helper.";
+const BG_CMD =
+	"nohup sh -c 'i=0; while [ ! -f go ] && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.05; done' >/dev/null 2>&1 & echo $! > sh.pid";
+
+async function stopBg(layout: Layout): Promise<void> {
+	// Write `go` and reap the detached `sh` before onTestFinished unlinks `layout.project`,
+	// otherwise `sleep 0.05` wakes up after `go` is deleted and loops on an unlinked cwd.
+	await fs.writeFile(path.join(layout.project, "go"), "");
+	const pidText = await Bun.file(path.join(layout.project, "sh.pid")).text().catch(() => "");
+	const pid = Number.parseInt(pidText.trim(), 10);
+	if (!Number.isInteger(pid) || pid <= 0) return;
+	try {
+		process.kill(pid, "SIGTERM");
+	} catch {
+		return;
+	}
+	for (let i = 0; i < 40; i++) {
+		try {
+			process.kill(pid, 0);
+		} catch {
+			return;
+		}
+		await Bun.sleep(10);
+	}
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {}
+}
 const isLead = (body: ChatBody) =>
 	body.messages
 		.filter(m => m.role === "system" || m.role === "developer")
@@ -108,22 +135,23 @@ describe("hold", () => {
 	test("does not hold while a process a command left behind still runs, and holds once it has ended", async () => {
 		const layout = await makeLayout();
 		const engine = await open(layout);
-		h.recorder.script(
-			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
-			search,
-		);
-		engine.send(say("run it"));
-		const ask = await engine.nextOfType("ask");
-		engine.send({ type: "hold" });
-		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
-		const tc = await engine.nextOfType("tool_call");
-		expect(h.recorder.chatBodies).toHaveLength(2);
-		expect(engine.framesOf("held")).toEqual([]);
-		await fs.writeFile(path.join(layout.project, "go"), "");
-		await Bun.sleep(1_500);
-		engine.send(toolResult(tc.id, "Found."));
-		await engine.nextOfType("held");
-		expect(h.recorder.chatBodies).toHaveLength(2);
+		try {
+			h.recorder.script(call("bash", { command: BG_CMD }), search);
+			engine.send(say("run it"));
+			const ask = await engine.nextOfType("ask");
+			engine.send({ type: "hold" });
+			engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
+			const tc = await engine.nextOfType("tool_call");
+			expect(h.recorder.chatBodies).toHaveLength(2);
+			expect(engine.framesOf("held")).toEqual([]);
+			await fs.writeFile(path.join(layout.project, "go"), "");
+			await Bun.sleep(1_500);
+			engine.send(toolResult(tc.id, "Found."));
+			await engine.nextOfType("held");
+			expect(h.recorder.chatBodies).toHaveLength(2);
+		} finally {
+			await stopBg(layout);
+		}
 	}, 90_000);
 });
 
@@ -314,11 +342,7 @@ describe("result gate", () => {
 	test("hold on a gated tool_result stops continuation even while a background process runs", async () => {
 		const layout = await makeLayout();
 		const engine = await open(layout);
-		h.recorder.script(
-			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
-			search,
-			{ text: "Never sent." },
-		);
+		h.recorder.script(call("bash", { command: BG_CMD }), search, { text: "Never sent." });
 		engine.send(say("run and search"));
 		const ask = await engine.nextOfType("ask");
 		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
@@ -333,18 +357,14 @@ describe("result gate", () => {
 			await Bun.sleep(300);
 			expect(h.recorder.chatBodies).toHaveLength(2);
 		} finally {
-			await fs.writeFile(path.join(layout.project, "go"), "");
+			await stopBg(layout);
 		}
 	}, 90_000);
 
 	test("a hard hold stops continuation immediately even while a background process runs without a result gate", async () => {
 		const layout = await makeLayout();
 		const engine = await open(layout);
-		h.recorder.script(
-			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
-			search,
-			{ text: "Never sent." },
-		);
+		h.recorder.script(call("bash", { command: BG_CMD }), search, { text: "Never sent." });
 		engine.send(say("run and search"));
 		const ask = await engine.nextOfType("ask");
 		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
@@ -357,18 +377,14 @@ describe("result gate", () => {
 			await Bun.sleep(300);
 			expect(h.recorder.chatBodies).toHaveLength(2);
 		} finally {
-			await fs.writeFile(path.join(layout.project, "go"), "");
+			await stopBg(layout);
 		}
 	}, 90_000);
 
 	test("a gated tool_result received while a soft hold is armed still waits for continue", async () => {
 		const layout = await makeLayout();
 		const engine = await open(layout);
-		h.recorder.script(
-			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
-			search,
-			{ text: "After continue." },
-		);
+		h.recorder.script(call("bash", { command: BG_CMD }), search, { text: "After continue." });
 		engine.send(say("run and search"));
 		const ask = await engine.nextOfType("ask");
 		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
@@ -383,7 +399,7 @@ describe("result gate", () => {
 			expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "completed" });
 			expect(h.recorder.chatBodies).toHaveLength(3);
 		} finally {
-			await fs.writeFile(path.join(layout.project, "go"), "");
+			await stopBg(layout);
 		}
 	}, 90_000);
 });

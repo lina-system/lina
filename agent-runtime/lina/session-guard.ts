@@ -8,6 +8,7 @@
  * shutdown. Existing masked files remain readable in the same turn and in later turns; files
  * outside the session folder are untouched.
  */
+import type { Dirent, Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEexist, isEnoent, isFsError } from "@lina-agent-runtime/utils/fs-error";
@@ -17,6 +18,49 @@ const FILE_LOCKED = 0o400;
 const DIR_WRITABLE = 0o700;
 const FILE_WRITABLE = 0o600;
 const OWNER_EXEC_BIT = 0o100;
+const MODE_BITS = 0o777;
+const FS_BATCH_SIZE = 16;
+
+// Shared with ArtifactManager.save() through a zero-import symbol so `session-guard` stays light
+// and `fn => guard.withWrite(fn)` wrappers still receive the target directory hint synchronously.
+const PENDING_WRITE_TARGET_KEY = Symbol.for("lina.sessionGuard.pendingWriteTarget");
+
+interface PendingWriteTarget {
+	readonly dir: string;
+	readonly created: Set<string>;
+	lockFile?: (filePath: string) => Promise<void>;
+}
+
+function takePendingWriteTarget(): PendingWriteTarget | undefined {
+	const slot = globalThis as Record<symbol, PendingWriteTarget | undefined>;
+	const target = slot[PENDING_WRITE_TARGET_KEY];
+	slot[PENDING_WRITE_TARGET_KEY] = undefined;
+	return target;
+}
+
+async function mapBatched<T>(items: readonly T[], fn: (item: T) => Promise<void>): Promise<void> {
+	if (items.length === 0) return;
+	if (items.length === 1) {
+		await fn(items[0]!);
+		return;
+	}
+	for (let i = 0; i < items.length; i += FS_BATCH_SIZE) {
+		await Promise.all(items.slice(i, i + FS_BATCH_SIZE).map(fn));
+	}
+}
+
+async function chmodIfNeeded(target: string, currentMode: number, desiredMode: number): Promise<void> {
+	if ((currentMode & MODE_BITS) === desiredMode) return;
+	await fs.chmod(target, desiredMode).catch(error => {
+		if (!isEnoent(error)) throw error;
+	});
+}
+
+function relativeWithin(root: string, target: string): string | undefined {
+	const rel = path.relative(path.resolve(root), path.resolve(target));
+	if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) return rel;
+	return undefined;
+}
 
 function isDirNotEmpty(error: unknown): boolean {
 	return isEexist(error) || (isFsError(error) && error.code === "ENOTEMPTY");
@@ -47,11 +91,43 @@ async function pathExists(target: string): Promise<boolean> {
 	}
 }
 
-/**
- * Locks a directory tree read-only bottom-up (0400/0500 files preserving owner execute, 0500 dirs),
- * never following symlinks.
- */
-export async function lockSessionTree(root: string): Promise<void> {
+interface WalkFile {
+	readonly path: string;
+	readonly stat?: Stats;
+}
+
+// On FUSE/network filesystems `readdir(..., { withFileTypes: true })` may yield DT_UNKNOWN where
+// all three predicates return false; fall back to `lstat` so directories still descend and symlinks stay skipped.
+async function classifyEntries(
+	root: string,
+	entries: readonly Dirent[],
+): Promise<{ dirs: string[]; files: WalkFile[] }> {
+	const dirs: string[] = [];
+	const files: WalkFile[] = [];
+	const unknown: string[] = [];
+	for (const entry of entries) {
+		if (entry.isSymbolicLink()) continue;
+		const child = path.join(root, entry.name);
+		if (entry.isDirectory()) dirs.push(child);
+		else if (entry.isFile()) files.push({ path: child });
+		else unknown.push(child);
+	}
+	await mapBatched(unknown, async child => {
+		let stat: Stats;
+		try {
+			stat = await fs.lstat(child);
+		} catch (error) {
+			if (isEnoent(error)) return;
+			throw error;
+		}
+		if (stat.isSymbolicLink()) return;
+		if (stat.isDirectory()) dirs.push(child);
+		else files.push({ path: child, stat });
+	});
+	return { dirs, files };
+}
+
+async function lockTree(root: string, state?: { hasEntries: boolean }, isRoot = true): Promise<void> {
 	let stat;
 	try {
 		stat = await fs.lstat(root);
@@ -61,9 +137,7 @@ export async function lockSessionTree(root: string): Promise<void> {
 	}
 	if (stat.isSymbolicLink()) return;
 	if (!stat.isDirectory()) {
-		await fs.chmod(root, FILE_LOCKED | (stat.mode & OWNER_EXEC_BIT)).catch(error => {
-			if (!isEnoent(error)) throw error;
-		});
+		await chmodIfNeeded(root, stat.mode, FILE_LOCKED | (stat.mode & OWNER_EXEC_BIT));
 		return;
 	}
 	// Ensure directory is readable/searchable before descending in case of a partial prior lock.
@@ -72,19 +146,40 @@ export async function lockSessionTree(root: string): Promise<void> {
 			if (!isEnoent(error)) throw error;
 		});
 	}
-	let entries: string[];
+	let entries: Dirent[];
 	try {
-		entries = await fs.readdir(root);
+		entries = await fs.readdir(root, { withFileTypes: true });
 	} catch (error) {
 		if (isEnoent(error)) return;
 		throw error;
 	}
-	for (const name of entries) {
-		await lockSessionTree(path.join(root, name));
-	}
-	await fs.chmod(root, DIR_LOCKED).catch(error => {
-		if (!isEnoent(error)) throw error;
+	if (isRoot && state && entries.length > 0) state.hasEntries = true;
+	const { dirs, files } = await classifyEntries(root, entries);
+	await mapBatched(files, async file => {
+		let fileStat = file.stat;
+		if (!fileStat) {
+			try {
+				fileStat = await fs.lstat(file.path);
+			} catch (error) {
+				if (isEnoent(error)) return;
+				throw error;
+			}
+		}
+		if (fileStat.isSymbolicLink()) return;
+		await chmodIfNeeded(file.path, fileStat.mode, FILE_LOCKED | (fileStat.mode & OWNER_EXEC_BIT));
 	});
+	for (const dir of dirs) {
+		await lockTree(dir, state, false);
+	}
+	await chmodIfNeeded(root, (stat.mode & DIR_LOCKED) !== DIR_LOCKED ? DIR_WRITABLE : stat.mode, DIR_LOCKED);
+}
+
+/**
+ * Locks a directory tree read-only bottom-up (0400/0500 files preserving owner execute, 0500 dirs),
+ * never following symlinks.
+ */
+export function lockSessionTree(root: string): Promise<void> {
+	return lockTree(root);
 }
 
 /**
@@ -101,23 +196,33 @@ export async function unlockSessionTree(root: string): Promise<void> {
 	}
 	if (stat.isSymbolicLink()) return;
 	if (!stat.isDirectory()) {
-		await fs.chmod(root, FILE_WRITABLE | (stat.mode & OWNER_EXEC_BIT)).catch(error => {
-			if (!isEnoent(error)) throw error;
-		});
+		await chmodIfNeeded(root, stat.mode, FILE_WRITABLE | (stat.mode & OWNER_EXEC_BIT));
 		return;
 	}
-	await fs.chmod(root, DIR_WRITABLE).catch(error => {
-		if (!isEnoent(error)) throw error;
-	});
-	let entries: string[];
+	await chmodIfNeeded(root, stat.mode, DIR_WRITABLE);
+	let entries: Dirent[];
 	try {
-		entries = await fs.readdir(root);
+		entries = await fs.readdir(root, { withFileTypes: true });
 	} catch (error) {
 		if (isEnoent(error)) return;
 		throw error;
 	}
-	for (const name of entries) {
-		await unlockSessionTree(path.join(root, name));
+	const { dirs, files } = await classifyEntries(root, entries);
+	await mapBatched(files, async file => {
+		let fileStat = file.stat;
+		if (!fileStat) {
+			try {
+				fileStat = await fs.lstat(file.path);
+			} catch (error) {
+				if (isEnoent(error)) return;
+				throw error;
+			}
+		}
+		if (fileStat.isSymbolicLink()) return;
+		await chmodIfNeeded(file.path, fileStat.mode, FILE_WRITABLE | (fileStat.mode & OWNER_EXEC_BIT));
+	});
+	for (const dir of dirs) {
+		await unlockSessionTree(dir);
 	}
 }
 
@@ -147,8 +252,13 @@ export class SessionFolderGuard {
 	readonly #pausedCommands = new Map<number, number>();
 	readonly #activeWrites = new Set<string>();
 	#writeSeq = 0;
+	#writeScope: "none" | "targeted" | "full" = "none";
+	#primaryTargetedDir: string | undefined;
+	readonly #targetedDirs = new Set<string>();
+	readonly #targetedTargets: PendingWriteTarget[] = [];
 	#createdForLock = false;
 	#locked = false;
+	#rootVerifiedLocked = false;
 	#transition: Promise<void> | undefined;
 	readonly #waiters: Array<() => void> = [];
 
@@ -233,7 +343,123 @@ export class SessionFolderGuard {
 			}
 			await lockSessionTree(this.#folder);
 			this.#locked = true;
+			this.#rootVerifiedLocked = true;
 		});
+	}
+
+	/**
+	 * Unlocks only `dir` (and any missing ancestor chain inside `#folder` down to `dir`).
+	 * Returns `false` if `dir` is outside `#folder` or traverses a symlink inside `#folder`.
+	 */
+	async #unlockTargetedDir(dir: string): Promise<boolean> {
+		const rel = relativeWithin(this.#folder, dir);
+		if (rel === undefined) return false;
+		const resolvedRoot = path.resolve(this.#folder);
+		const resolvedTarget = path.resolve(dir);
+		const segments = rel === "" ? [] : rel.split(path.sep);
+		// Multi-segment targets verify every existing segment inside `#folder` is not a symlink.
+		if (segments.length > 1) {
+			let cur = resolvedRoot;
+			for (let i = 0; i < segments.length - 1; i++) {
+				cur = path.join(cur, segments[i]!);
+				try {
+					const segStat = await fs.lstat(cur);
+					if (segStat.isSymbolicLink() || !segStat.isDirectory()) return false;
+				} catch (error) {
+					if (isEnoent(error)) break;
+					throw error;
+				}
+			}
+		}
+		const missing: string[] = [];
+		let cur = resolvedTarget;
+		for (;;) {
+			let stat;
+			try {
+				stat = await fs.lstat(cur);
+			} catch (error) {
+				if (!isEnoent(error)) throw error;
+				missing.push(cur);
+				if (cur === resolvedRoot) {
+					for (const pending of missing) this.#targetedDirs.add(pending);
+					return true;
+				}
+				cur = path.dirname(cur);
+				continue;
+			}
+			if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+			if (cur !== resolvedRoot) this.#createdForLock = false;
+			await chmodIfNeeded(cur, stat.mode, DIR_WRITABLE);
+			this.#targetedDirs.add(cur);
+			for (const pending of missing) this.#targetedDirs.add(pending);
+			return true;
+		}
+	}
+
+	#attachLockFile(target: PendingWriteTarget): void {
+		// Overlap per-file chmod(0400) with concurrent saves instead of stacking all chmods in endWrite.
+		target.lockFile = async filePath => {
+			if (this.#writeScope !== "targeted") return;
+			this.#createdForLock = false;
+			target.created.delete(filePath);
+			await fs.chmod(filePath, FILE_LOCKED).catch(error => {
+				if (!isEnoent(error)) throw error;
+			});
+		};
+	}
+
+	#clearTargeted(): void {
+		for (const target of this.#targetedTargets) target.lockFile = undefined;
+		this.#targetedTargets.length = 0;
+		this.#targetedDirs.clear();
+		this.#primaryTargetedDir = undefined;
+	}
+
+	async #lockTargetedBatch(): Promise<void> {
+		const files: string[] = [];
+		for (const target of this.#targetedTargets) {
+			target.lockFile = undefined;
+			for (const file of target.created) files.push(file);
+		}
+		const dirCount = this.#targetedDirs.size;
+		const dirs =
+			dirCount === 1 ? [...this.#targetedDirs] : [...this.#targetedDirs].sort((a, b) => b.length - a.length);
+		this.#targetedTargets.length = 0;
+		this.#targetedDirs.clear();
+		this.#primaryTargetedDir = undefined;
+		if (files.length > 0) this.#createdForLock = false;
+		// Check root BEFORE locking `dirs` so a fresh guard on an unlocked tree catches unlocked siblings too.
+		if (!this.#rootVerifiedLocked) {
+			let rootStat;
+			try {
+				rootStat = await fs.lstat(this.#folder);
+			} catch (error) {
+				if (isEnoent(error)) return;
+				throw error;
+			}
+			if (rootStat.isSymbolicLink() || (rootStat.mode & MODE_BITS) !== DIR_LOCKED) {
+				const state = { hasEntries: false };
+				await lockTree(this.#folder, state);
+				if (state.hasEntries) this.#createdForLock = false;
+				this.#rootVerifiedLocked = true;
+				this.#locked = true;
+				return;
+			}
+			this.#rootVerifiedLocked = true;
+		}
+		if (files.length > 0) {
+			await mapBatched(files, async file => {
+				await fs.chmod(file, FILE_LOCKED).catch(error => {
+					if (!isEnoent(error)) throw error;
+				});
+			});
+		}
+		for (const dir of dirs) {
+			await fs.chmod(dir, DIR_LOCKED).catch(error => {
+				if (!isEnoent(error)) throw error;
+			});
+		}
+		this.#locked = true;
 	}
 
 	/**
@@ -303,7 +529,7 @@ export class SessionFolderGuard {
 	 * command is running, unlocks the session folder if it exists, and holds the write lease under
 	 * `key`.
 	 */
-	async beginWrite(key: string): Promise<void> {
+	async beginWrite(key: string, target?: PendingWriteTarget): Promise<void> {
 		if (!this.#enabled) return;
 		if (this.#activeWrites.has(key)) return;
 		while (this.#blockingCommandCount() > 0 || this.#transition) {
@@ -313,6 +539,32 @@ export class SessionFolderGuard {
 		const wasEmpty = this.#activeWrites.size === 0;
 		this.#activeWrites.add(key);
 		if (wasEmpty) {
+			if (target) {
+				this.#writeScope = "targeted";
+				this.#targetedTargets.push(target);
+				try {
+					await this.#runTransition(async () => {
+						const ok = await this.#unlockTargetedDir(target.dir);
+						if (!ok) {
+							this.#writeScope = "full";
+							this.#clearTargeted();
+							if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
+						} else {
+							this.#primaryTargetedDir = target.dir;
+							this.#attachLockFile(target);
+						}
+						this.#locked = false;
+					});
+				} catch (error) {
+					this.#activeWrites.delete(key);
+					this.#writeScope = "none";
+					this.#clearTargeted();
+					this.#wake();
+					throw error;
+				}
+				return;
+			}
+			this.#writeScope = "full";
 			try {
 				await this.#runTransition(async () => {
 					if (await pathExists(this.#folder)) {
@@ -322,8 +574,44 @@ export class SessionFolderGuard {
 				});
 			} catch (error) {
 				this.#activeWrites.delete(key);
+				this.#writeScope = "none";
 				this.#wake();
 				throw error;
+			}
+			return;
+		}
+		if (this.#writeScope === "targeted") {
+			if (target) {
+				this.#targetedTargets.push(target);
+				this.#attachLockFile(target);
+				if (target.dir === this.#primaryTargetedDir || this.#targetedDirs.has(path.resolve(target.dir))) return;
+				try {
+					await this.#runTransition(async () => {
+						const ok = await this.#unlockTargetedDir(target.dir);
+						if (!ok) {
+							this.#writeScope = "full";
+							this.#clearTargeted();
+							if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
+						}
+					});
+				} catch (error) {
+					this.#activeWrites.delete(key);
+					this.#wake();
+					throw error;
+				}
+			} else {
+				// An unhinted write overlaps a targeted batch: escalate cleanly to full unlock/relock.
+				this.#writeScope = "full";
+				this.#clearTargeted();
+				try {
+					await this.#runTransition(async () => {
+						if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
+					});
+				} catch (error) {
+					this.#activeWrites.delete(key);
+					this.#wake();
+					throw error;
+				}
 			}
 		}
 	}
@@ -345,21 +633,27 @@ export class SessionFolderGuard {
 		if (!removed || this.#activeWrites.size > 0) return;
 		while (this.#transition) await this.#transition;
 		if (this.#activeWrites.size > 0) return;
+		const scope = this.#writeScope;
+		this.#writeScope = "none";
 		await this.#runTransition(async () => {
-			if (await pathExists(this.#folder)) {
-				const entries = await fs.readdir(this.#folder).catch(() => []);
-				if (entries.length > 0) this.#createdForLock = false;
-				await lockSessionTree(this.#folder);
-				this.#locked = true;
+			if (scope === "targeted") {
+				await this.#lockTargetedBatch();
+				return;
 			}
+			const state = { hasEntries: false };
+			await lockTree(this.#folder, state);
+			if (state.hasEntries) this.#createdForLock = false;
+			this.#locked = true;
+			this.#rootVerifiedLocked = true;
 		});
 	}
 
 	/** Runs an engine masked write with the session folder temporarily unlocked, then re-locks it. */
 	async withWrite<T>(fn: () => Promise<T>): Promise<T> {
+		const target = takePendingWriteTarget();
 		if (!this.#enabled) return fn();
 		const key = `write\0${++this.#writeSeq}`;
-		await this.beginWrite(key);
+		await this.beginWrite(key, target);
 		try {
 			return await fn();
 		} finally {
@@ -377,10 +671,12 @@ export class SessionFolderGuard {
 		await this.#runTransition(async () => {
 			if (!(await pathExists(this.#folder))) {
 				this.#locked = false;
+				this.#rootVerifiedLocked = false;
 				return;
 			}
 			await unlockSessionTree(this.#folder);
 			this.#locked = false;
+			this.#rootVerifiedLocked = false;
 			if (this.#createdForLock) {
 				await fs.rmdir(this.#folder).catch(error => {
 					if (!isEnoent(error) && !isDirNotEmpty(error)) throw error;

@@ -9,7 +9,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ArtifactManager } from "../../packages/coding-agent/src/session/artifacts";
-import { isOsScratchConfined, SessionFolderGuard, unlockSessionTree } from "../session-guard";
+import { isOsScratchConfined, lockSessionTree, SessionFolderGuard, unlockSessionTree } from "../session-guard";
 
 const RAW = "RAW-SECRET-1144";
 const MASKED = "MASKED-SECRET-1144";
@@ -595,5 +595,44 @@ describe("external command writes without OS sandboxing", () => {
 		// Does not create or chmod the session folder when Landlock handles confinement.
 		expect(await fs.readdir(path.join(engineHome, "sessions"))).toEqual([]);
 		await guard.close();
+	});
+
+	test("falls back to lstat and descends into DT_UNKNOWN directories during lock and unlock", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-dt-unknown");
+		const dtDir = path.join(sessionFolder, "dt-dir");
+		const innerFile = path.join(dtDir, "inner.txt");
+		await fs.mkdir(dtDir, { recursive: true });
+		await Bun.write(innerFile, MASKED);
+		await fs.chmod(dtDir, 0o700);
+		await fs.chmod(innerFile, 0o600);
+
+		const realReaddir = nodeFs.promises.readdir.bind(nodeFs.promises);
+		const spy = spyOn(nodeFs.promises, "readdir").mockImplementation(async (dir, opts) => {
+			const result = await realReaddir(dir, opts as any);
+			if (path.resolve(String(dir)) !== path.resolve(sessionFolder) || !(opts as any)?.withFileTypes) {
+				return result;
+			}
+			return [
+				{
+					name: "dt-dir",
+					parentPath: String(dir),
+					path: String(dir),
+					isDirectory: () => false,
+					isFile: () => false,
+					isSymbolicLink: () => false,
+				} as unknown as nodeFs.Dirent,
+			];
+		});
+		try {
+			await lockSessionTree(sessionFolder);
+			expect((await fs.lstat(dtDir)).mode & 0o777).toBe(0o500);
+			expect((await fs.lstat(innerFile)).mode & 0o777).toBe(0o400);
+
+			await unlockSessionTree(sessionFolder);
+			expect((await fs.lstat(dtDir)).mode & 0o777).toBe(0o700);
+			expect((await fs.lstat(innerFile)).mode & 0o777).toBe(0o600);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });

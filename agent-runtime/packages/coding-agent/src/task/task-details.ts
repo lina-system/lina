@@ -2,30 +2,6 @@ import { type } from "@lina-agent-runtime/schema";
 import type { Usage } from "@lina-agent-runtime/ai";
 import type { AgentProgress as WireAgentProgress } from "@lina-agent-runtime/wire";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
-import { sanitizeText } from "@lina-agent-runtime/utils";
-
-/** Formats sanitized task identifiers as hierarchy breadcrumbs. */
-export function formatTaskId(id: string): string {
-	// Ids are name-based (e.g. "Anna", "Anna-2"); a "." separates nesting levels
-	// (e.g. "Anna.Bob"). Render the hierarchy with a ">" breadcrumb.
-	const sanitizedId = sanitizeText(id);
-	const segments = sanitizedId.split(".");
-	return segments.length < 2 ? sanitizedId : segments.join(">");
-}
-
-/** Compares as `localeCompare(…, undefined, { sensitivity: "accent" })` without building a collator per call. */
-const accentCollator = new Intl.Collator(undefined, { sensitivity: "accent" });
-
-/** True when a generated label is just the spawn handle, including `Name-2`. */
-export function labelEchoesHandle(handle: string | undefined, label: string): boolean {
-	if (!handle) return false;
-	if (accentCollator.compare(label, handle) === 0) return true;
-	const separator = handle.lastIndexOf("-");
-	if (separator <= 0) return false;
-	const prefix = handle.slice(0, separator);
-	const suffix = handle.slice(separator + 1);
-	return /^\d+$/.test(suffix) && accentCollator.compare(prefix, label) === 0;
-}
 
 /** Tests whether a persisted tool result carries a task snapshot. */
 export function isTaskToolDetails(value: unknown): value is TaskToolDetails {
@@ -287,19 +263,6 @@ export interface AgentProgress extends WireAgentProgress {
 	 * `extractedToolData.task` after that.
 	 */
 	inflightTaskDetails?: TaskToolDetails;
-}
-
-/** Calls that only block on the caller's own agents or jobs: `wait` (jobs, services, a peer's reply) and `vibe_wait` (vibe workers). */
-const WAITING_TOOLS: Readonly<Record<string, true>> = { wait: true, vibe_wait: true };
-
-/**
- * Whether the agent runs, but inside a call that only waits on its own agents
- * or jobs, so it does no work of its own until that call returns. The subagent
- * HUD and the tray show such agents apart from agents at work.
- */
-export function isWaitingOnOwnWork(progress: AgentProgress | undefined): boolean {
-	const tool = progress?.status === "running" ? progress.currentTool : undefined;
-	return tool !== undefined && WAITING_TOOLS[tool] === true;
 }
 
 /** Result from a single agent execution */

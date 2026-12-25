@@ -1,6 +1,6 @@
 /**
- * Proxy stream function for apps that route LLM calls through a server.
- * The server manages auth and proxies requests to LLM providers.
+ * Proxy stream function routing LLM calls through a server that strips `partial`
+ * from delta events; we reconstruct the partial message client-side.
  */
 import {
 	type AssistantMessage,
@@ -23,7 +23,6 @@ import {
 import { parseToolCallArguments } from "@lina-agent-runtime/ai/utils/tool-call-arguments";
 import { parseStreamingJsonThrottled, readSseJson } from "@lina-agent-runtime/utils";
 
-// Event stream adapter for proxy SSE events
 export class ProxyMessageEventStream extends EventStream<AssistantMessageEvent, AssistantMessage> {
 	constructor() {
 		super(
@@ -37,9 +36,6 @@ export class ProxyMessageEventStream extends EventStream<AssistantMessageEvent, 
 	}
 }
 
-/**
- * Proxy event types - server sends these with partial field stripped to reduce bandwidth.
- */
 export type ProxyAssistantMessageEvent =
 	| { type: "start" }
 	| { type: "text_start"; contentIndex: number }
@@ -67,38 +63,36 @@ export type ProxyAssistantMessageEvent =
 	  };
 
 export interface ProxyStreamOptions extends SimpleStreamOptions {
-	/** Auth token for the proxy server */
 	authToken: string;
-	/** Proxy server URL (e.g., "https://genai.example.com") */
 	proxyUrl: string;
-	/** Optional fetch implementation; defaults to global fetch. */
 	fetch?: FetchImpl;
 }
 
-/**
- * Stream function that proxies through a server instead of calling LLM providers directly.
- * The server strips the partial field from delta events to reduce bandwidth.
- * We reconstruct the partial message client-side.
- *
- * Use this as the `streamFn` option when creating an Agent that needs to go through a proxy.
- *
- * @example
- * ```typescript
- * const agent = new Agent({
- *   streamFn: (model, context, options) =>
- *     streamProxy(model, context, {
- *       ...options,
- *       authToken: await getAuthToken(),
- *       proxyUrl: "https://genai.example.com",
- *     }),
- * });
- * ```
- */
+function emptyUsage(): AssistantMessage["usage"] {
+	return {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+}
+
+function finalizeBuffered(partial: AssistantMessage, jsonByIndex: Map<number, string>): void {
+	for (const [index, acc] of jsonByIndex) {
+		if (!acc) continue;
+		const block = partial.content[index];
+		if (block?.type === "toolCall") block.arguments = parseToolCallArguments(acc) || {};
+	}
+	for (const block of partial.content) {
+		if (block?.type === "toolCall") clearStreamingPartialJson(block);
+	}
+}
+
 export function streamProxy(model: Model, context: Context, options: ProxyStreamOptions): ProxyMessageEventStream {
 	const stream = new ProxyMessageEventStream();
-
 	(async () => {
-		// Initialize the partial message that we'll build up from events
 		const partial: AssistantMessage = {
 			role: "assistant",
 			stopReason: "stop",
@@ -106,39 +100,19 @@ export function streamProxy(model: Model, context: Context, options: ProxyStream
 			api: model.api,
 			provider: model.provider,
 			model: model.id,
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
+			usage: emptyUsage(),
 			timestamp: Date.now(),
 		};
-
 		let response: Response | null = null;
-		// Declared outside try so the disconnect path (catch) can finalize
-		// still-buffered tool-call arguments before emitting the error event.
-		const partialJsonByIndex = new Map<number, string>();
+		const jsonByIndex = new Map<number, string>();
 		const parsedLenByIndex = new Map<number, number>();
-		const abortHandler = () => {
-			const body = response?.body;
-			if (body) {
-				body.cancel("Request aborted by user").catch(() => {});
-			}
-		};
-		if (options.signal) {
-			options.signal.addEventListener("abort", abortHandler, { once: true });
-		}
+		const onAbort = () => void response?.body?.cancel("Request aborted by user").catch(() => {});
+		options.signal?.addEventListener("abort", onAbort, { once: true });
 
 		try {
 			response = await (options.fetch ?? fetch)(`${options.proxyUrl}/api/stream`, {
 				method: "POST",
-				headers: {
-					Authorization: `Bearer ${options.authToken}`,
-					"Content-Type": "application/json",
-				},
+				headers: { Authorization: `Bearer ${options.authToken}`, "Content-Type": "application/json" },
 				body: JSON.stringify({
 					model,
 					context,
@@ -155,279 +129,145 @@ export function streamProxy(model: Model, context: Context, options: ProxyStream
 				}),
 				signal: options.signal,
 			});
-
 			if (!response.ok) {
-				let errorMessage = `Proxy error: ${response.status} ${response.statusText}`;
+				let msg = `Proxy error: ${response.status} ${response.statusText}`;
 				try {
-					const errorData = (await response.json()) as { error?: string };
-					if (errorData.error) {
-						errorMessage = `Proxy error: ${errorData.error}`;
-					}
+					const err = (await response.json()) as { error?: string };
+					if (err.error) msg = `Proxy error: ${err.error}`;
 				} catch {
-					// Couldn't parse error response
+					// keep HTTP status text
 				}
-				throw new Error(errorMessage);
+				throw new Error(msg);
 			}
-
-			let sawTerminalEvent = false;
-			for await (const event of readSseJson<ProxyAssistantMessageEvent>(
+			let sawTerminal = false;
+			for await (const ev of readSseJson<ProxyAssistantMessageEvent>(
 				response.body as ReadableStream<Uint8Array>,
 				options.signal,
 			)) {
-				const parsedEvent = processProxyEvent(event, partial, partialJsonByIndex, parsedLenByIndex);
-				if (parsedEvent) {
-					if (parsedEvent.type === "done" || parsedEvent.type === "error") {
-						sawTerminalEvent = true;
-					}
-					stream.push(parsedEvent);
-				}
+				const parsed = processEvent(ev, partial, jsonByIndex, parsedLenByIndex);
+				if (!parsed) continue;
+				if (parsed.type === "done" || parsed.type === "error") sawTerminal = true;
+				stream.push(parsed);
 			}
-
-			if (!sawTerminalEvent) {
+			if (!sawTerminal) {
 				if (options.signal?.aborted) {
-					const reason = options.signal.reason;
-					throw reason instanceof Error ? reason : new Error(String(reason ?? "Request aborted"));
+					const r = options.signal.reason;
+					throw r instanceof Error ? r : new Error(String(r ?? "Request aborted"));
 				}
 				throw new Error("Proxy stream ended without a terminal event (done or error)");
 			}
-
 			stream.end();
 		} catch (error) {
-			const errorMessage = error instanceof Error ? error.message : String(error);
 			const reason = options.signal?.aborted ? "aborted" : "error";
 			partial.stopReason = reason;
-			partial.errorMessage = errorMessage;
-			// Disconnect/abort path: no terminal event ran, so trailing
-			// throttled deltas never reached content.arguments. Finalize
-			// them here so the persisted/retried transcript is complete.
-			finalizeBufferedArguments(partial, partialJsonByIndex);
-			scrubPartialJson(partial);
-			stream.push({
-				type: "error",
-				reason,
-				error: partial,
-			});
+			partial.errorMessage = error instanceof Error ? error.message : String(error);
+			finalizeBuffered(partial, jsonByIndex);
+			stream.push({ type: "error", reason, error: partial });
 			stream.end();
 		} finally {
-			if (options.signal) {
-				options.signal.removeEventListener("abort", abortHandler);
-			}
+			options.signal?.removeEventListener("abort", onAbort);
 		}
 	})();
-
 	return stream;
 }
 
-/**
- * Clear the `partialJson` streaming symbol from any tool-call content blocks
- * that still carry it (e.g. when the stream ended without a `toolcall_end`), so
- * the finalized `AssistantMessage` no longer reads as still-streaming.
- */
-function scrubPartialJson(partial: AssistantMessage): void {
-	for (const block of partial.content) {
-		if (block?.type === "toolCall") clearStreamingPartialJson(block);
-	}
-}
-
-/**
- * Process a proxy event and update the partial message.
- *
- * Streaming `partialJson` for in-progress tool calls is accumulated in a
- * side-channel map keyed by `contentIndex` and also written onto the content
- * object as a symbol-keyed field so downstream renderers can read it
- * during streaming. The field is cleared at `toolcall_end` and scrubbed from any
- * remaining blocks at `done`/`error` so the finalized `AssistantMessage` never
- * reads as still-streaming.
- */
-function processProxyEvent(
-	proxyEvent: ProxyAssistantMessageEvent,
+function processEvent(
+	ev: ProxyAssistantMessageEvent,
 	partial: AssistantMessage,
-	partialJsonByIndex: Map<number, string>,
+	jsonByIndex: Map<number, string>,
 	parsedLenByIndex: Map<number, number>,
 ): AssistantMessageEvent | undefined {
-	switch (proxyEvent.type) {
+	switch (ev.type) {
 		case "start":
 			partial.content.length = 0;
-			partial.usage = {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			};
+			partial.usage = emptyUsage();
 			partial.errorMessage = undefined;
 			partial.errorId = undefined;
 			partial.duration = undefined;
 			(partial as { stopReason?: string }).stopReason = undefined;
 			return { type: "start", partial };
-
 		case "text_start":
-			partial.content[proxyEvent.contentIndex] = { type: "text", text: "" };
-			return { type: "text_start", contentIndex: proxyEvent.contentIndex, partial };
-
+			partial.content[ev.contentIndex] = { type: "text", text: "" };
+			return { type: "text_start", contentIndex: ev.contentIndex, partial };
 		case "text_delta": {
-			const content = partial.content[proxyEvent.contentIndex];
-			if (content?.type === "text") {
-				content.text += proxyEvent.delta;
-				return {
-					type: "text_delta",
-					contentIndex: proxyEvent.contentIndex,
-					delta: proxyEvent.delta,
-					partial,
-				};
-			}
-			throw new Error("Received text_delta for non-text content");
+			const b = partial.content[ev.contentIndex];
+			if (b?.type !== "text") throw new Error("Received text_delta for non-text content");
+			b.text += ev.delta;
+			return { type: "text_delta", contentIndex: ev.contentIndex, delta: ev.delta, partial };
 		}
-
 		case "text_end": {
-			const content = partial.content[proxyEvent.contentIndex];
-			if (content?.type === "text") {
-				content.textSignature = proxyEvent.contentSignature;
-				return {
-					type: "text_end",
-					contentIndex: proxyEvent.contentIndex,
-					content: content.text,
-					partial,
-				};
-			}
-			throw new Error("Received text_end for non-text content");
+			const b = partial.content[ev.contentIndex];
+			if (b?.type !== "text") throw new Error("Received text_end for non-text content");
+			b.textSignature = ev.contentSignature;
+			return { type: "text_end", contentIndex: ev.contentIndex, content: b.text, partial };
 		}
-
 		case "thinking_start":
-			partial.content[proxyEvent.contentIndex] = { type: "thinking", thinking: "" };
-			return { type: "thinking_start", contentIndex: proxyEvent.contentIndex, partial };
-
+			partial.content[ev.contentIndex] = { type: "thinking", thinking: "" };
+			return { type: "thinking_start", contentIndex: ev.contentIndex, partial };
 		case "thinking_delta": {
-			const content = partial.content[proxyEvent.contentIndex];
-			if (content?.type === "thinking") {
-				content.thinking += proxyEvent.delta;
-				return {
-					type: "thinking_delta",
-					contentIndex: proxyEvent.contentIndex,
-					delta: proxyEvent.delta,
-					partial,
-				};
-			}
-			throw new Error("Received thinking_delta for non-thinking content");
+			const b = partial.content[ev.contentIndex];
+			if (b?.type !== "thinking") throw new Error("Received thinking_delta for non-thinking content");
+			b.thinking += ev.delta;
+			return { type: "thinking_delta", contentIndex: ev.contentIndex, delta: ev.delta, partial };
 		}
-
 		case "thinking_end": {
-			const content = partial.content[proxyEvent.contentIndex];
-			if (content?.type === "thinking") {
-				content.thinkingSignature = proxyEvent.contentSignature;
-				return {
-					type: "thinking_end",
-					contentIndex: proxyEvent.contentIndex,
-					content: content.thinking,
-					partial,
-				};
-			}
-			throw new Error("Received thinking_end for non-thinking content");
+			const b = partial.content[ev.contentIndex];
+			if (b?.type !== "thinking") throw new Error("Received thinking_end for non-thinking content");
+			b.thinkingSignature = ev.contentSignature;
+			return { type: "thinking_end", contentIndex: ev.contentIndex, content: b.thinking, partial };
 		}
-
 		case "image_end":
-			partial.content[proxyEvent.contentIndex] = proxyEvent.content;
-			return {
-				type: "image_end",
-				contentIndex: proxyEvent.contentIndex,
-				content: proxyEvent.content,
-				partial,
-			};
-
+			partial.content[ev.contentIndex] = ev.content;
+			return { type: "image_end", contentIndex: ev.contentIndex, content: ev.content, partial };
 		case "toolcall_start":
-			partial.content[proxyEvent.contentIndex] = {
+			partial.content[ev.contentIndex] = {
 				type: "toolCall",
-				id: proxyEvent.id,
-				name: proxyEvent.toolName,
+				id: ev.id,
+				name: ev.toolName,
 				arguments: {},
 				[kStreamingPartialJson]: "",
 			} as ToolCall & StreamingPartialJsonCarrier;
-			partialJsonByIndex.set(proxyEvent.contentIndex, "");
-			parsedLenByIndex.set(proxyEvent.contentIndex, 0);
-			return { type: "toolcall_start", contentIndex: proxyEvent.contentIndex, partial };
+			jsonByIndex.set(ev.contentIndex, "");
+			parsedLenByIndex.set(ev.contentIndex, 0);
+			return { type: "toolcall_start", contentIndex: ev.contentIndex, partial };
 		case "toolcall_delta": {
-			const content = partial.content[proxyEvent.contentIndex];
-			if (content?.type === "toolCall") {
-				const acc = (partialJsonByIndex.get(proxyEvent.contentIndex) ?? "") + proxyEvent.delta;
-				partialJsonByIndex.set(proxyEvent.contentIndex, acc);
-				// Geometric throttle (same contract as native providers): the
-				// authoritative parse lands at toolcall_end; mid-stream
-				// previews refresh at most ~3% late on large buffers.
-				const lastLen = parsedLenByIndex.get(proxyEvent.contentIndex) ?? 0;
-				const parsed = parseStreamingJsonThrottled(acc, lastLen);
-				if (parsed !== null) {
-					content.arguments = parsed.value || {};
-					parsedLenByIndex.set(proxyEvent.contentIndex, parsed.parsedLen);
-				}
-				setStreamingPartialJson(content, acc);
-				partial.content[proxyEvent.contentIndex] = { ...content }; // Trigger reactivity
-				return {
-					type: "toolcall_delta",
-					contentIndex: proxyEvent.contentIndex,
-					delta: proxyEvent.delta,
-					partial,
-				};
+			const b = partial.content[ev.contentIndex];
+			if (b?.type !== "toolCall") throw new Error("Received toolcall_delta for non-toolCall content");
+			const acc = (jsonByIndex.get(ev.contentIndex) ?? "") + ev.delta;
+			jsonByIndex.set(ev.contentIndex, acc);
+			const parsed = parseStreamingJsonThrottled(acc, parsedLenByIndex.get(ev.contentIndex) ?? 0);
+			if (parsed !== null) {
+				b.arguments = parsed.value || {};
+				parsedLenByIndex.set(ev.contentIndex, parsed.parsedLen);
 			}
-			throw new Error("Received toolcall_delta for non-toolCall content");
+			setStreamingPartialJson(b, acc);
+			partial.content[ev.contentIndex] = { ...b };
+			return { type: "toolcall_delta", contentIndex: ev.contentIndex, delta: ev.delta, partial };
 		}
-
 		case "toolcall_end": {
-			const content = partial.content[proxyEvent.contentIndex];
-			if (content?.type === "toolCall") {
-				// Authoritative final parse (mirrors native providers): the
-				// throttle may have skipped trailing deltas, so the last
-				// parsed arguments can lag the accumulated buffer.
-				const acc = partialJsonByIndex.get(proxyEvent.contentIndex);
-				if (acc !== undefined && acc.length > 0) content.arguments = parseToolCallArguments(acc) || {};
-				partialJsonByIndex.delete(proxyEvent.contentIndex);
-				parsedLenByIndex.delete(proxyEvent.contentIndex);
-				clearStreamingPartialJson(content);
-				return {
-					type: "toolcall_end",
-					contentIndex: proxyEvent.contentIndex,
-					toolCall: content,
-					partial,
-				};
-			}
-			return undefined;
+			const b = partial.content[ev.contentIndex];
+			if (b?.type !== "toolCall") return undefined;
+			const acc = jsonByIndex.get(ev.contentIndex);
+			if (acc) b.arguments = parseToolCallArguments(acc) || {};
+			jsonByIndex.delete(ev.contentIndex);
+			parsedLenByIndex.delete(ev.contentIndex);
+			clearStreamingPartialJson(b);
+			return { type: "toolcall_end", contentIndex: ev.contentIndex, toolCall: b, partial };
 		}
-
 		case "done":
-			partial.stopReason = proxyEvent.reason;
-			partial.usage = proxyEvent.usage;
-			if (proxyEvent.content !== undefined) partial.content = proxyEvent.content;
-			else finalizeBufferedArguments(partial, partialJsonByIndex);
-			scrubPartialJson(partial);
-			partialJsonByIndex.clear();
-			parsedLenByIndex.clear();
-			return { type: "done", reason: proxyEvent.reason, message: partial };
-
 		case "error":
-			partial.stopReason = proxyEvent.reason;
-			partial.errorMessage = proxyEvent.errorMessage;
-			partial.usage = proxyEvent.usage;
-			if (proxyEvent.content !== undefined) partial.content = proxyEvent.content;
-			else finalizeBufferedArguments(partial, partialJsonByIndex);
-			scrubPartialJson(partial);
-			partialJsonByIndex.clear();
+			partial.stopReason = ev.reason;
+			partial.usage = ev.usage;
+			if (ev.type === "error") partial.errorMessage = ev.errorMessage;
+			if (ev.content !== undefined) partial.content = ev.content;
+			else finalizeBuffered(partial, jsonByIndex);
+			if (ev.content !== undefined) {
+				for (const b of partial.content) if (b?.type === "toolCall") clearStreamingPartialJson(b);
+			}
+			jsonByIndex.clear();
 			parsedLenByIndex.clear();
-			return { type: "error", reason: proxyEvent.reason, error: partial };
-	}
-}
-
-/**
- * Authoritatively parse every still-buffered tool-call argument accumulator
- * into its content block. Terminal `done`/`error` events without a preceding
- * `toolcall_end` (and with `content` omitted) finalize the partial message as
- *-is; without this, trailing deltas below the throttle gate never reach
- * `content.arguments` and the finalized call carries stale arguments.
- */
-function finalizeBufferedArguments(partial: AssistantMessage, partialJsonByIndex: Map<number, string>): void {
-	if (partialJsonByIndex.size === 0) return;
-	for (const [index, acc] of partialJsonByIndex) {
-		if (acc.length === 0) continue;
-		const content = partial.content[index];
-		if (content?.type === "toolCall") content.arguments = parseToolCallArguments(acc) || {};
+			return ev.type === "done"
+				? { type: "done", reason: ev.reason, message: partial }
+				: { type: "error", reason: ev.reason, error: partial };
 	}
 }

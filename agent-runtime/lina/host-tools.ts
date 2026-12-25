@@ -38,7 +38,7 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
-import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import type { WithMcpOriginal } from "./mcp";
 import type { Parts } from "./parts";
 import type { SessionFolderGuard } from "./session-guard";
 import type { SubagentGate } from "./subagents";
@@ -344,6 +344,20 @@ async function fileStamp(file: string): Promise<string | undefined> {
 	}
 }
 
+const STAMP_BATCH_SIZE = 32;
+
+async function stampInto(files: readonly string[], target: Map<string, string>): Promise<void> {
+	for (let i = 0; i < files.length; i += STAMP_BATCH_SIZE) {
+		const batch = files.slice(i, i + STAMP_BATCH_SIZE);
+		const stamps = await Promise.all(batch.map(file => fileStamp(file)));
+		for (let j = 0; j < batch.length; j++) {
+			const stamp = stamps[j];
+			if (stamp !== undefined) target.set(batch[j]!, stamp);
+			else target.delete(batch[j]!);
+		}
+	}
+}
+
 /** The files under a session's folder with the size and change time each had, so a later look finds what a call wrote. */
 async function sessionFiles(root: string): Promise<Map<string, string>> {
 	const found = new Map<string, string>();
@@ -354,12 +368,11 @@ async function sessionFiles(root: string): Promise<Map<string, string>> {
 		if (isEnoent(error)) return found;
 		throw error;
 	}
+	const files: string[] = [];
 	for (const entry of entries) {
-		if (!entry.isFile()) continue;
-		const file = path.join(entry.parentPath, entry.name);
-		const stamp = await fileStamp(file);
-		if (stamp !== undefined) found.set(file, stamp);
+		if (entry.isFile()) files.push(path.join(entry.parentPath, entry.name));
 	}
+	await stampInto(files, found);
 	return found;
 }
 
@@ -446,7 +459,11 @@ class Writers {
 	async begin(agent: string, call: string, folder: string): Promise<void> {
 		while (this.#masking) await this.#masking;
 		this.#running.set(`${agent}\0${call}`, "started");
-		this.#listing ??= ((this.#folder = folder), this.#left ? Promise.resolve(this.#left) : sessionFiles(folder));
+		if (this.#folder !== folder) {
+			this.#folder = folder;
+			this.#left = undefined;
+		}
+		this.#listing ??= this.#left ? Promise.resolve(this.#left) : sessionFiles(folder);
 		await this.#listing;
 	}
 
@@ -490,16 +507,20 @@ class Writers {
 		return (this.#masking = (async () => {
 			try {
 				const earlier = await listing;
-				const written = [...(await sessionFiles(folder))]
+				// Always rescan: without OS confinement, same-UID commands can chmod and write into `folder`.
+				const after = await sessionFiles(folder);
+				const written = [...after]
 					.filter(([file, seen]) => earlier.get(file) !== seen)
 					.map(([file]) => file);
 				if (written.length > 0) {
 					const run = () => maskWritten(written, this.#masks, this.#done, this.kept);
 					if (this.#guard) await this.#guard.withWrite(run);
 					else await run();
+					// Refresh only the files that maskWritten checked/rewrote instead of rescanning the whole tree.
+					await stampInto(written, after);
 				}
 				this.kept.clear();
-				this.#left = await sessionFiles(folder);
+				this.#left = after;
 			} finally {
 				this.#masking = undefined;
 			}
@@ -600,6 +621,8 @@ function touchesFolder(agent: string, toolName: string, input: unknown, folder: 
 	return touchesArtifactsDir(touched, folder);
 }
 
+const K_MCP_ORIGINAL = Symbol.for("lina.mcp.original");
+
 /** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */
 function outsideSource(toolName: string, details: unknown): string | undefined {
 	if (toolName === "web_search" || toolName === "browser") return toolName;
@@ -609,7 +632,7 @@ function outsideSource(toolName: string, details: unknown): string | undefined {
 	const server = d?.mcpToolName && typeof d.serverName === "string" ? d.serverName : undefined;
 	return (
 		d?.[kDiscovery]?.server ??
-		d?.[kMcpOriginal]?.source ??
+		(d as Record<symbol, { source?: string } | undefined> | undefined)?.[K_MCP_ORIGINAL]?.source ??
 		server ??
 		d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source
 	);

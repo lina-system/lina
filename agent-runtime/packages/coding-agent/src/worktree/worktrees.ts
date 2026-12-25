@@ -3,7 +3,7 @@ import * as vcs from "@lina-agent-runtime/natives/vcs";
 import { $which, logger, pathIsWithin, resolveEquivalentPath } from "@lina-agent-runtime/utils";
 import { Settings } from "../config/settings";
 import { cfgIsolationBackend, ovnfsCommand } from "../task/settings";
-import type { ManagedWorktree, SessionWorktree, WorktreeBackend, WorktreeLocation } from "./backend";
+import type { SessionWorktree, WorktreeBackend, WorktreeLocation } from "./backend";
 import { gitWorktree } from "./git";
 import { ovnfsWorktree } from "./ovnfs";
 
@@ -20,12 +20,6 @@ export function worktreeBackend(worktree: SessionWorktree): WorktreeBackend {
 
 async function ovnfsBackend(settings?: Settings): Promise<WorktreeBackend> {
 	return ovnfsWorktree(ovnfsCommand(settings ?? (await Settings.current) ?? undefined));
-}
-
-/** List all OMP-owned entries, including the backend that tears each one down. */
-export async function managedWorktrees(): Promise<ManagedWorktree[]> {
-	const [git, ovnfs] = await Promise.all([gitWorktree.managed(), (await ovnfsBackend()).managed()]);
-	return [...git, ...ovnfs];
 }
 
 async function ovnfsLocations(cwd: string, settings?: Settings): Promise<WorktreeLocation[]> {

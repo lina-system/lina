@@ -295,6 +295,23 @@ export class ModelControls {
 		return resolveRoleModelFull(this.#host.settings, role, this.#host.modelRegistry.getAvailable(), this.#model);
 	}
 
+	async #prepareModelSwitch(
+		model: Model,
+		metadataResolved = false,
+		isCurrent?: () => boolean,
+	): Promise<{ previousEditMode: EditModeSetting; targetModel: Model } | undefined> {
+		const previousEditMode = this.#host.resolveActiveEditMode();
+		if (!this.#host.modelRegistry.hasConfiguredAuth(model)) {
+			throw new Error(`No API key for ${model.provider}/${model.id}`);
+		}
+		// A caller that loaded metadata ahead of time (auto-prewalk) skips the second probe.
+		const targetModel = metadataResolved ? model : await this.#host.modelRegistry.refreshSelectedModelMetadata(model);
+		if (isCurrent?.() === false) return undefined;
+		this.#host.modelRegistry.clearSuppressedSelector(formatModelStringWithRouting(targetModel));
+		this.#host.clearActiveRetryFallback();
+		return { previousEditMode, targetModel };
+	}
+
 	async setModel(
 		model: Model,
 		role: string = "default",
@@ -304,15 +321,8 @@ export class ModelControls {
 			persist?: boolean;
 		},
 	): Promise<{ switched: boolean }> {
-		const previousEditMode = this.#host.resolveActiveEditMode();
-		if (!this.#host.modelRegistry.hasConfiguredAuth(model)) {
-			throw new Error(`No API key for ${model.provider}/${model.id}`);
-		}
-
-		const targetModel = await this.#host.modelRegistry.refreshSelectedModelMetadata(model);
-
-		this.#host.modelRegistry.clearSuppressedSelector(formatModelStringWithRouting(targetModel));
-		this.#host.clearActiveRetryFallback();
+		const prepared = (await this.#prepareModelSwitch(model))!;
+		const { previousEditMode, targetModel } = prepared;
 		await this.#host.setModelWithProviderSessionReset(targetModel);
 		this.#host.sessionManager.appendModelChange(formatModelStringWithRouting(targetModel), role);
 		if (options?.persist) {
@@ -349,19 +359,9 @@ export class ModelControls {
 		selection: "explicit" | "automatic" = "explicit",
 		isCurrent?: () => boolean,
 	): Promise<boolean> {
-		const previousEditMode = this.#host.resolveActiveEditMode();
-		if (!this.#host.modelRegistry.hasConfiguredAuth(model)) {
-			throw new Error(`No API key for ${model.provider}/${model.id}`);
-		}
-
-		// A caller that loaded the metadata ahead of time (auto-prewalk, while its judge ran) skips the second probe.
-		const targetModel = options?.metadataResolved
-			? model
-			: await this.#host.modelRegistry.refreshSelectedModelMetadata(model);
-		if (isCurrent?.() === false) return false;
-
-		this.#host.modelRegistry.clearSuppressedSelector(formatModelStringWithRouting(targetModel));
-		this.#host.clearActiveRetryFallback();
+		const prepared = await this.#prepareModelSwitch(model, options?.metadataResolved, isCurrent);
+		if (!prepared) return false;
+		const { previousEditMode, targetModel } = prepared;
 		await this.#host.setModelWithProviderSessionReset(targetModel, selection);
 		// Identity, not object equality: the agent's resolver and metadata rebinds swap in refitted rows of the
 		// same model. Only a different model means another selection replaced this one during reconciliation.

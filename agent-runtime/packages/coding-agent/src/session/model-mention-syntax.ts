@@ -1,6 +1,5 @@
 import type { Model } from "@lina-agent-runtime/ai";
 import type { Effort } from "@lina-agent-runtime/catalog/effort";
-import { formatWireXmlTag, modelAgentRefNumber } from "../atoms/wire-reference";
 import { type ModelSpeed, parseModelSpeed } from "../config/service-tier";
 import { AUTO_THINKING, parseEffort } from "../thinking/levels";
 
@@ -77,26 +76,6 @@ export function mentionDispatchSelector({ selector, speed }: Pick<ModelMention, 
 	return speed ? selector.slice(0, -speed.length - 1) : selector;
 }
 
-/** Expand a composer atom back into its canonical model selector. */
-export function modelMentionToken(selector: string): string {
-	return `^${selector}`;
-}
-
-/** Selector named by a `^` mention token; any other text is returned unchanged. */
-export function modelMentionSelector(token: string): string {
-	return token.startsWith("^") ? token.slice(1) : token;
-}
-
-/** Encode a registered mention for the user message sent to the model. */
-export function modelMentionTag(mention: ModelMention): string {
-	const n = modelAgentRefNumber(mention.agent);
-	return formatWireXmlTag("MDL", {
-		id: n !== undefined ? String(n) : undefined,
-		agent: mention.agent,
-		name: mention.name,
-	});
-}
-
 /** Use the catalog display name, without quotes, or the id when the name is empty. */
 export function modelMentionDisplayName(model: Model): string {
 	return (model.name.trim() || model.id).replaceAll('"', "");
@@ -108,12 +87,4 @@ export function modelMentionName(displayName: string, { effort, speed }: ModelMe
 	if (effort) name += ` · ${effort}`;
 	if (speed) name += ` · ${speed}`;
 	return name;
-}
-
-/** Restore known submitted tags to editable selectors; leave unknown agents literal. */
-export function expandModelMentionTags(text: string, selectorFor: (agent: string) => string | undefined): string {
-	return text.replace(MODEL_MENTION_TAG_RE, (tag, agent: string) => {
-		const selector = selectorFor(agent);
-		return selector === undefined ? tag : modelMentionToken(selector);
-	});
 }

@@ -1,5 +1,6 @@
 import {
 	IndexedSessionStorage,
+	normalizeTitleSource,
 	type SessionStorageBackend,
 	type SessionStorageIndexEntry,
 } from "./indexed-session-storage";
@@ -7,107 +8,44 @@ import { SessionWriteConflictError } from "./session-storage";
 import { enoent } from "./session-storage-errors";
 import type { SessionTitleUpdate } from "./session-title-slot";
 
-/**
- * Supported `bun:sql` adapter dialects. `Bun.SQL` reports this string on
- * `client.options.adapter`; we detect it once at construction and pick the
- * correct DDL / upsert / concat / byte-slice syntax for the underlying engine.
- */
 export type SqlSessionStorageAdapter = "postgres" | "mysql" | "sqlite";
 
-/**
- * SQL executor shared by the pooled client and its transaction-scoped handle.
- * Bun's SQL client exposes a tagged-template API too,
- * but this implementation intentionally uses `unsafe(query, values)` because
- * the table identifier is validated and then inlined while values remain bound
- * parameters.
- */
+// Uses `unsafe(query, values)` because the validated table identifier is inlined while
+// values remain bound parameters.
 export interface SqlSessionStorageTransaction {
 	unsafe(query: string, values?: unknown[]): Promise<SqlSessionStorageResult>;
 }
 
-/** Bun.SQL-compatible client whose transactions make session renames atomic. */
 export interface SqlSessionStorageClient extends SqlSessionStorageTransaction {
 	transaction(callback: (transaction: SqlSessionStorageTransaction) => Promise<void>): Promise<void>;
-	/**
-	 * `Bun.SQL` exposes the parsed connection options here. We only consult
-	 * `adapter` to pick the dialect; the field is typed as
-	 * `string | undefined` so the real `Bun.SQL` instance type slots in
-	 * without casting (it reports `string | undefined` across adapters).
-	 */
 	options: { adapter?: string; [key: string]: unknown };
 	end?(): Promise<void>;
 }
 
-/** Array result returned by `Bun.SQL`, including MySQL mutation metadata. */
 export interface SqlSessionStorageResult extends Array<unknown> {
 	affectedRows?: number;
 }
 
-export interface SqlSessionStorageOptions {
-	/** Connected `Bun.SQL` instance (PostgreSQL, MySQL, or SQLite). */
+interface SqlSessionStorageOptions {
 	client: SqlSessionStorageClient;
-	/**
-	 * Override the auto-detected adapter. Useful when the client is wrapped
-	 * (e.g. by a pool) and `client.options.adapter` is unreliable.
-	 */
 	adapter?: SqlSessionStorageAdapter;
-	/**
-	 * Table name to use. Default: `omp_session_files`. Must match
-	 * `[A-Za-z_][A-Za-z0-9_]{0,62}` — inlined into prepared statements at
-	 * startup, so we accept identifier-safe inputs only (no quoted/dotted
-	 * names).
-	 */
 	table?: string;
-	/**
-	 * If true, run `CREATE TABLE IF NOT EXISTS` during `create()`.
-	 * Default: true. Disable when the table is owned by an external
-	 * migration.
-	 */
 	createTable?: boolean;
 }
 
 interface DialectQueries {
 	createTable: string;
-	/** Add title metadata columns to existing tables created before title fields existed. */
 	addTitleColumns: readonly string[];
-	/** Insert or replace the full content for `path`. Used for `writeText`/`flags="w"` truncate. */
 	upsertReplace: string;
-	/** Insert a full body only when `path` does not exist. */
 	insertIfMissing: string;
-	/** Replace a full body only when its current UTF-8 byte length matches. */
 	replaceIfSize: string;
-	/** Insert if missing; otherwise append the new chunk to existing content. Used for `writeLine`. */
 	upsertAppend: string;
-	/** Update indexed title metadata without rewriting the JSONL body. */
 	updateTitle: string;
-	/** Delete a single row by path. */
 	delete: string;
-	/** Move a row from one path to another. */
 	rename: string;
-	/** Warm the synchronous index without transferring full content. */
 	loadIndex: string;
-	/** Read the full content for the async `readText` surface. */
 	readFull: string;
-	/** Read bounded byte windows from the head and tail of the content. */
 	readSlices: string;
-}
-
-interface IndexRow {
-	path: string;
-	byte_len: number | bigint | string;
-	mtime_ms: number | bigint | string;
-	title?: string | null;
-	title_source?: string | null;
-	title_updated_at?: string | null;
-}
-
-interface ContentRow {
-	content: string;
-}
-
-interface SliceRow {
-	head: unknown;
-	tail: unknown;
 }
 
 const DEFAULT_TABLE = "omp_session_files";
@@ -120,24 +58,18 @@ function detectAdapter(client: SqlSessionStorageClient): SqlSessionStorageAdapte
 	if (reported === "mysql" || reported === "mariadb") return "mysql";
 	if (reported === "sqlite" || reported === "sqlite3") return "sqlite";
 	throw new Error(
-		`SqlSessionStorage: unable to infer adapter from client.options.adapter=${JSON.stringify(reported)}. ` +
-			`Pass an explicit \`adapter\` option ("postgres" | "mysql" | "sqlite").`,
+		`SqlSessionStorage: unable to infer adapter from client.options.adapter=${JSON.stringify(reported)}. Pass an explicit \`adapter\` option ("postgres" | "mysql" | "sqlite").`,
 	);
 }
 
 function buildQueries(adapter: SqlSessionStorageAdapter, table: string): DialectQueries {
-	const placeholder = adapter === "postgres" ? (n: number): string => `$${n}` : (_n: number): string => "?";
-
+	const p = adapter === "postgres" ? (n: number) => `$${n}` : () => "?";
 	if (adapter === "mysql") {
 		return {
 			createTable:
 				`CREATE TABLE IF NOT EXISTS ${table} (` +
-				`path VARCHAR(512) NOT NULL PRIMARY KEY, ` +
-				`content LONGTEXT NOT NULL, ` +
-				`mtime_ms BIGINT NOT NULL, ` +
-				`title TEXT NULL, ` +
-				`title_source VARCHAR(16) NULL, ` +
-				`title_updated_at VARCHAR(64) NULL` +
+				`path VARCHAR(512) NOT NULL PRIMARY KEY, content LONGTEXT NOT NULL, mtime_ms BIGINT NOT NULL, ` +
+				`title TEXT NULL, title_source VARCHAR(16) NULL, title_updated_at VARCHAR(64) NULL` +
 				`) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
 			addTitleColumns: [
 				`ALTER TABLE ${table} ADD COLUMN title TEXT NULL`,
@@ -145,19 +77,25 @@ function buildQueries(adapter: SqlSessionStorageAdapter, table: string): Dialect
 				`ALTER TABLE ${table} ADD COLUMN title_updated_at VARCHAR(64) NULL`,
 			],
 			upsertReplace:
-				`INSERT INTO ${table} (path, content, mtime_ms, title, title_source, title_updated_at) VALUES (?, ?, ?, ?, ?, ?) ` +
-				`ON DUPLICATE KEY UPDATE content = ?, mtime_ms = ?, title = ?, title_source = ?, title_updated_at = ?`,
-			insertIfMissing: `INSERT IGNORE INTO ${table} (path, content, mtime_ms, title, title_source, title_updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO ${table} (path, content, mtime_ms, title, title_source, title_updated_at) ` +
+				`VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE ` +
+				`content = ?, mtime_ms = ?, title = ?, title_source = ?, title_updated_at = ?`,
+			insertIfMissing:
+				`INSERT IGNORE INTO ${table} (path, content, mtime_ms, title, title_source, title_updated_at) ` +
+				`VALUES (?, ?, ?, ?, ?, ?)`,
 			replaceIfSize:
 				`UPDATE ${table} SET content = ?, mtime_ms = ?, title = ?, title_source = ?, title_updated_at = ? ` +
 				`WHERE path = ? AND length(content) = ?`,
 			upsertAppend:
 				`INSERT INTO ${table} (path, content, mtime_ms) VALUES (?, ?, ?) ` +
 				`ON DUPLICATE KEY UPDATE content = CONCAT(content, ?), mtime_ms = ?`,
-			updateTitle: `UPDATE ${table} SET title = ?, title_source = ?, title_updated_at = ?, mtime_ms = ? WHERE path = ?`,
+			updateTitle:
+				`UPDATE ${table} SET title = ?, title_source = ?, title_updated_at = ?, mtime_ms = ? ` + `WHERE path = ?`,
 			delete: `DELETE FROM ${table} WHERE path = ?`,
 			rename: `UPDATE ${table} SET path = ?, mtime_ms = ? WHERE path = ?`,
-			loadIndex: `SELECT path, mtime_ms, length(content) AS byte_len, title, title_source, title_updated_at FROM ${table}`,
+			loadIndex:
+				`SELECT path, mtime_ms, length(content) AS byte_len, title, title_source, title_updated_at ` +
+				`FROM ${table}`,
 			readFull: `SELECT content AS content FROM ${table} WHERE path = ?`,
 			readSlices:
 				`SELECT substring(cast(content AS binary), 1, ?) AS head, ` +
@@ -166,30 +104,13 @@ function buildQueries(adapter: SqlSessionStorageAdapter, table: string): Dialect
 				`FROM ${table} WHERE path = ?`,
 		};
 	}
-
+	const byteLen = adapter === "postgres" ? "octet_length(content)" : "length(cast(content AS blob))";
 	const mtimeType = adapter === "postgres" ? "BIGINT" : "INTEGER";
-	const tableQualifier = `${table}.content`;
-	const byteLengthExpr = adapter === "postgres" ? "octet_length(content)" : "length(cast(content AS blob))";
-	const readSlices =
-		adapter === "postgres"
-			? `SELECT substring(convert_to(content, 'UTF8') from 1 for ${placeholder(1)}) AS head, ` +
-				`CASE WHEN ${placeholder(2)} <= 0 THEN ''::bytea ` +
-				`ELSE substring(convert_to(content, 'UTF8') from greatest(1, octet_length(content) - ${placeholder(2)} + 1)) END AS tail ` +
-				`FROM ${table} WHERE path = ${placeholder(3)}`
-			: `SELECT substr(cast(content AS blob), 1, ?) AS head, ` +
-				`CASE WHEN ? <= 0 THEN x'' ELSE substr(cast(content AS blob), -?) END AS tail ` +
-				`FROM ${table} WHERE path = ?`;
-
 	return {
 		createTable:
 			`CREATE TABLE IF NOT EXISTS ${table} (` +
-			`path TEXT PRIMARY KEY, ` +
-			`content TEXT NOT NULL, ` +
-			`mtime_ms ${mtimeType} NOT NULL, ` +
-			`title TEXT, ` +
-			`title_source TEXT, ` +
-			`title_updated_at TEXT` +
-			`)`,
+			`path TEXT PRIMARY KEY, content TEXT NOT NULL, mtime_ms ${mtimeType} NOT NULL, ` +
+			`title TEXT, title_source TEXT, title_updated_at TEXT)`,
 		addTitleColumns: [
 			`ALTER TABLE ${table} ADD COLUMN title TEXT`,
 			`ALTER TABLE ${table} ADD COLUMN title_source TEXT`,
@@ -197,40 +118,42 @@ function buildQueries(adapter: SqlSessionStorageAdapter, table: string): Dialect
 		],
 		upsertReplace:
 			`INSERT INTO ${table} (path, content, mtime_ms, title, title_source, title_updated_at) ` +
-			`VALUES (${placeholder(1)}, ${placeholder(2)}, ${placeholder(3)}, ${placeholder(4)}, ${placeholder(5)}, ${placeholder(6)}) ` +
-			`ON CONFLICT (path) DO UPDATE SET content = excluded.content, mtime_ms = excluded.mtime_ms, title = excluded.title, title_source = excluded.title_source, title_updated_at = excluded.title_updated_at`,
+			`VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}) ` +
+			`ON CONFLICT (path) DO UPDATE SET content = excluded.content, mtime_ms = excluded.mtime_ms, ` +
+			`title = excluded.title, title_source = excluded.title_source, title_updated_at = excluded.title_updated_at`,
 		insertIfMissing:
 			`INSERT INTO ${table} (path, content, mtime_ms, title, title_source, title_updated_at) ` +
-			`VALUES (${placeholder(1)}, ${placeholder(2)}, ${placeholder(3)}, ${placeholder(4)}, ${placeholder(5)}, ${placeholder(6)}) ` +
+			`VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}) ` +
 			`ON CONFLICT (path) DO NOTHING RETURNING path`,
 		replaceIfSize:
-			`UPDATE ${table} SET content = ${placeholder(1)}, mtime_ms = ${placeholder(2)}, title = ${placeholder(3)}, ` +
-			`title_source = ${placeholder(4)}, title_updated_at = ${placeholder(5)} ` +
-			`WHERE path = ${placeholder(6)} AND ${byteLengthExpr} = ${placeholder(7)} RETURNING path`,
+			`UPDATE ${table} SET content = ${p(1)}, mtime_ms = ${p(2)}, title = ${p(3)}, ` +
+			`title_source = ${p(4)}, title_updated_at = ${p(5)} ` +
+			`WHERE path = ${p(6)} AND ${byteLen} = ${p(7)} RETURNING path`,
 		upsertAppend:
-			`INSERT INTO ${table} (path, content, mtime_ms) ` +
-			`VALUES (${placeholder(1)}, ${placeholder(2)}, ${placeholder(3)}) ` +
-			`ON CONFLICT (path) DO UPDATE SET content = ${tableQualifier} || excluded.content, mtime_ms = excluded.mtime_ms`,
-		updateTitle: `UPDATE ${table} SET title = ${placeholder(1)}, title_source = ${placeholder(2)}, title_updated_at = ${placeholder(3)}, mtime_ms = ${placeholder(4)} WHERE path = ${placeholder(5)}`,
-		delete: `DELETE FROM ${table} WHERE path = ${placeholder(1)}`,
-		rename: `UPDATE ${table} SET path = ${placeholder(1)}, mtime_ms = ${placeholder(2)} WHERE path = ${placeholder(3)} RETURNING path`,
-		loadIndex: `SELECT path, mtime_ms, ${byteLengthExpr} AS byte_len, title, title_source, title_updated_at FROM ${table}`,
-		readFull: `SELECT content AS content FROM ${table} WHERE path = ${placeholder(1)}`,
-		readSlices,
+			`INSERT INTO ${table} (path, content, mtime_ms) VALUES (${p(1)}, ${p(2)}, ${p(3)}) ` +
+			`ON CONFLICT (path) DO UPDATE SET content = ${table}.content || excluded.content, ` +
+			`mtime_ms = excluded.mtime_ms`,
+		updateTitle:
+			`UPDATE ${table} SET title = ${p(1)}, title_source = ${p(2)}, ` +
+			`title_updated_at = ${p(3)}, mtime_ms = ${p(4)} WHERE path = ${p(5)}`,
+		delete: `DELETE FROM ${table} WHERE path = ${p(1)}`,
+		rename: `UPDATE ${table} SET path = ${p(1)}, mtime_ms = ${p(2)} WHERE path = ${p(3)} RETURNING path`,
+		loadIndex: `SELECT path, mtime_ms, ${byteLen} AS byte_len, title, title_source, title_updated_at FROM ${table}`,
+		readFull: `SELECT content AS content FROM ${table} WHERE path = ${p(1)}`,
+		readSlices:
+			adapter === "postgres"
+				? `SELECT substring(convert_to(content, 'UTF8') from 1 for ${p(1)}) AS head, ` +
+					`CASE WHEN ${p(2)} <= 0 THEN ''::bytea ` +
+					`ELSE substring(convert_to(content, 'UTF8') from greatest(1, octet_length(content) - ${p(2)} + 1)) ` +
+					`END AS tail FROM ${table} WHERE path = ${p(3)}`
+				: `SELECT substr(cast(content AS blob), 1, ?) AS head, ` +
+					`CASE WHEN ? <= 0 THEN x'' ELSE substr(cast(content AS blob), -?) END AS tail ` +
+					`FROM ${table} WHERE path = ?`,
 	};
 }
 
 function rowNumber(value: number | bigint | string): number {
-	if (typeof value === "number") return value;
-	if (typeof value === "bigint") return Number(value);
-	return Number.parseInt(value, 10);
-}
-function rowTitleSource(value: string | null | undefined): SessionTitleUpdate["source"] | undefined {
-	return value === "auto" || value === "user" ? value : undefined;
-}
-function isDuplicateColumnError(error: unknown): boolean {
-	const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-	return message.includes("duplicate column") || message.includes("already exists");
+	return typeof value === "number" ? value : typeof value === "bigint" ? Number(value) : Number.parseInt(value, 10);
 }
 
 function decodeSqlBytes(value: unknown): string {
@@ -241,16 +164,6 @@ function decodeSqlBytes(value: unknown): string {
 	return String(value);
 }
 
-/**
- * SQL-backed implementation of {@link SessionStorage} using `bun:sql`. Each
- * session JSONL file maps to a row keyed by `path`; one table stores the file
- * contents while this process keeps only a metadata index (`size`, `mtimeMs`) in
- * memory for synchronous `existsSync` / `statSync` / `listFilesSync` calls.
- *
- * Works against PostgreSQL, MySQL/MariaDB, and SQLite by selecting the
- * dialect-correct DDL, upsert, string-concat, byte-length, and byte-slice syntax
- * at construction.
- */
 export class SqlSessionStorage extends IndexedSessionStorage {
 	readonly #adapter: SqlSessionStorageAdapter;
 	readonly #table: string;
@@ -261,11 +174,6 @@ export class SqlSessionStorage extends IndexedSessionStorage {
 		this.#table = table;
 	}
 
-	/**
-	 * Apply the dialect-correct DDL (unless `createTable: false` is set) and warm
-	 * the metadata index with every existing row. Must be awaited before passing
-	 * the storage into `SessionManager.create()`.
-	 */
 	static async create(options: SqlSessionStorageOptions): Promise<SqlSessionStorage> {
 		const backend = new SqlSessionStorageBackend(options);
 		const storage = new SqlSessionStorage(backend, backend.adapter, backend.table);
@@ -293,6 +201,7 @@ class SqlSessionStorageBackend implements SessionStorageBackend {
 		this.#client = options.client;
 		this.#adapter = options.adapter ?? detectAdapter(options.client);
 		const table = options.table ?? DEFAULT_TABLE;
+		// Identifier-safe names only: `table` is inlined into prepared statements at startup.
 		if (!IDENT_RE.test(table)) {
 			throw new Error(`SqlSessionStorage: table name must match ${IDENT_RE.source} (got ${JSON.stringify(table)})`);
 		}
@@ -310,105 +219,104 @@ class SqlSessionStorageBackend implements SessionStorageBackend {
 	}
 
 	async init(): Promise<void> {
-		if (this.#createTable) {
-			await this.#client.unsafe(this.#q.createTable);
-			for (const query of this.#q.addTitleColumns) {
-				try {
-					await this.#client.unsafe(query);
-				} catch (err) {
-					if (!isDuplicateColumnError(err)) throw err;
-				}
+		if (!this.#createTable) return;
+		await this.#client.unsafe(this.#q.createTable);
+		for (const query of this.#q.addTitleColumns) {
+			try {
+				await this.#client.unsafe(query);
+			} catch (err) {
+				const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+				if (!msg.includes("duplicate column") && !msg.includes("already exists")) throw err;
 			}
 		}
 	}
 
 	async loadIndex(): Promise<SessionStorageIndexEntry[]> {
-		const rows = (await this.#client.unsafe(this.#q.loadIndex)) as IndexRow[];
-		return rows.map(row => ({
-			path: row.path,
-			size: rowNumber(row.byte_len),
-			mtimeMs: rowNumber(row.mtime_ms),
-			title: row.title ?? undefined,
-			titleSource: rowTitleSource(row.title_source),
-			titleUpdatedAt: row.title_updated_at ?? undefined,
+		const rows = (await this.#client.unsafe(this.#q.loadIndex)) as Array<{
+			path: string;
+			byte_len: number | bigint | string;
+			mtime_ms: number | bigint | string;
+			title?: string | null;
+			title_source?: string | null;
+			title_updated_at?: string | null;
+		}>;
+		return rows.map(r => ({
+			path: r.path,
+			size: rowNumber(r.byte_len),
+			mtimeMs: rowNumber(r.mtime_ms),
+			title: r.title ?? undefined,
+			titleSource: normalizeTitleSource(r.title_source),
+			titleUpdatedAt: r.title_updated_at ?? undefined,
 		}));
 	}
 
-	async readFull(path: string): Promise<string | null> {
-		const rows = (await this.#client.unsafe(this.#q.readFull, [path])) as ContentRow[];
-		const row = rows[0];
-		return row ? row.content : null;
+	async readFull(fpath: string): Promise<string | null> {
+		const rows = (await this.#client.unsafe(this.#q.readFull, [fpath])) as Array<{ content: string }>;
+		return rows[0]?.content ?? null;
 	}
 
-	async readSlices(path: string, prefixBytes: number, suffixBytes: number): Promise<[string, string]> {
+	async readSlices(fpath: string, prefixBytes: number, suffixBytes: number): Promise<[string, string]> {
 		const values =
 			this.#adapter === "postgres"
-				? [prefixBytes, suffixBytes, path]
-				: [prefixBytes, suffixBytes, suffixBytes, path];
-		const rows = (await this.#client.unsafe(this.#q.readSlices, values)) as SliceRow[];
-		const row = rows[0];
-		if (!row) throw enoent(path);
+				? [prefixBytes, suffixBytes, fpath]
+				: [prefixBytes, suffixBytes, suffixBytes, fpath];
+		const row = (
+			(await this.#client.unsafe(this.#q.readSlices, values)) as Array<{ head: unknown; tail: unknown }>
+		)[0];
+		if (!row) throw enoent(fpath);
 		return [decodeSqlBytes(row.head), decodeSqlBytes(row.tail)];
 	}
 
 	async writeFull(
-		path: string,
+		fpath: string,
 		content: string,
 		mtimeMs: number,
 		title?: SessionTitleUpdate,
 		expectedSize?: number | null,
 	): Promise<void> {
-		const titleValues = [title?.title ?? null, title?.source ?? null, title?.updatedAt ?? null];
+		const tv = [title?.title ?? null, title?.source ?? null, title?.updatedAt ?? null];
 		if (expectedSize === undefined) {
-			const values = [path, content, mtimeMs, ...titleValues];
-			if (this.#adapter === "mysql") values.push(content, mtimeMs, ...titleValues);
+			const values = [fpath, content, mtimeMs, ...tv];
+			if (this.#adapter === "mysql") values.push(content, mtimeMs, ...tv);
 			await this.#client.unsafe(this.#q.upsertReplace, values);
 			return;
 		}
-
 		const result =
 			expectedSize === null
-				? await this.#client.unsafe(this.#q.insertIfMissing, [path, content, mtimeMs, ...titleValues])
-				: await this.#client.unsafe(this.#q.replaceIfSize, [content, mtimeMs, ...titleValues, path, expectedSize]);
-		const written = this.#adapter === "mysql" ? result.affectedRows === 1 : result.length === 1;
-		if (written) return;
-
-		const current = await this.readFull(path);
+				? await this.#client.unsafe(this.#q.insertIfMissing, [fpath, content, mtimeMs, ...tv])
+				: await this.#client.unsafe(this.#q.replaceIfSize, [content, mtimeMs, ...tv, fpath, expectedSize]);
+		if (this.#adapter === "mysql" ? result.affectedRows === 1 : result.length === 1) return;
+		const current = await this.readFull(fpath);
 		const actualSize = current === null ? null : Buffer.byteLength(current, "utf8");
-		// MySQL reports `affectedRows: 0` for a matched-but-unchanged row, so a
-		// byte-identical replace looks unwritten. A size match means the size
-		// precondition holds and there is nothing to conflict about; only a real
-		// size divergence throws. (Same granularity as the size-token contract
-		// everywhere else: same-length different content is not detectable here
-		// on any dialect. Actual MySQL driver/flag behavior is unverified in
-		// this environment; this re-check is exact regardless of it.)
+		// MySQL reports affectedRows=0 on a byte-identical replace; verify actual UTF-8 size
+		// before raising a conflict (same-length different content is undetectable on any dialect).
 		if (actualSize === expectedSize) return;
-		throw new SessionWriteConflictError(path, expectedSize, actualSize);
+		throw new SessionWriteConflictError(fpath, expectedSize, actualSize);
 	}
 
-	async updateSessionTitle(path: string, title: SessionTitleUpdate, mtimeMs: number): Promise<void> {
+	async updateSessionTitle(fpath: string, title: SessionTitleUpdate, mtimeMs: number): Promise<void> {
 		await this.#client.unsafe(this.#q.updateTitle, [
 			title.title ?? null,
 			title.source ?? null,
 			title.updatedAt,
 			mtimeMs,
-			path,
+			fpath,
 		]);
 	}
 
-	async append(path: string, line: string, mtimeMs: number): Promise<void> {
-		const values = this.#adapter === "mysql" ? [path, line, mtimeMs, line, mtimeMs] : [path, line, mtimeMs];
-		await this.#client.unsafe(this.#q.upsertAppend, values);
+	async append(fpath: string, line: string, mtimeMs: number): Promise<void> {
+		await this.#client.unsafe(
+			this.#q.upsertAppend,
+			this.#adapter === "mysql" ? [fpath, line, mtimeMs, line, mtimeMs] : [fpath, line, mtimeMs],
+		);
 	}
 
-	async truncate(path: string, mtimeMs: number): Promise<void> {
-		await this.writeFull(path, "", mtimeMs);
+	async truncate(fpath: string, mtimeMs: number): Promise<void> {
+		await this.writeFull(fpath, "", mtimeMs);
 	}
 
 	async remove(paths: string[]): Promise<void> {
-		for (const path of paths) {
-			await this.#client.unsafe(this.#q.delete, [path]);
-		}
+		for (const p of paths) await this.#client.unsafe(this.#q.delete, [p]);
 	}
 
 	async move(src: string, dst: string, mtimeMs: number): Promise<void> {
@@ -416,11 +324,10 @@ class SqlSessionStorageBackend implements SessionStorageBackend {
 			if ((await this.readFull(src)) === null) throw enoent(src);
 			return;
 		}
-		await this.#client.transaction(async transaction => {
-			await transaction.unsafe(this.#q.delete, [dst]);
-			const result = await transaction.unsafe(this.#q.rename, [dst, mtimeMs, src]);
-			const moved = this.#adapter === "mysql" ? result.affectedRows === 1 : result.length === 1;
-			if (!moved) throw enoent(src);
+		await this.#client.transaction(async tx => {
+			await tx.unsafe(this.#q.delete, [dst]);
+			const result = await tx.unsafe(this.#q.rename, [dst, mtimeMs, src]);
+			if (!(this.#adapter === "mysql" ? result.affectedRows === 1 : result.length === 1)) throw enoent(src);
 		});
 	}
 }

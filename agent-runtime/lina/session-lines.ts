@@ -9,7 +9,7 @@ import { overlayTitleSlotContent, type SessionTitleUpdate } from "../packages/co
 import { type EngineFrame, sendFrame } from "./frames";
 
 const linesOf = (chunk: string) => chunk.split("\n").filter(line => line.length > 0);
-const contentOf = (lines: readonly string[]) => lines.map(line => `${line}\n`).join("");
+const contentOf = (lines: readonly string[]) => (lines.length === 0 ? "" : `${lines.join("\n")}\n`);
 
 export class FrameSessionStorage extends MemorySessionStorage {
 	#held: string[] = [];
@@ -18,7 +18,7 @@ export class FrameSessionStorage extends MemorySessionStorage {
 	readonly #send: (frame: EngineFrame) => void;
 	constructor(send: (frame: EngineFrame) => void = sendFrame) { super(); this.#send = send; }
 
-	seed(path: string, lines: readonly string[]): void { this.#held = [...lines]; super.writeTextSync(path, contentOf(lines)); }
+	seed(path: string, lines: readonly string[]): void { this.#held = lines.slice(); super.writeTextSync(path, contentOf(lines)); }
 
 	#inline(line: string): string {
 		if (!line.includes(BLOB_PREFIX)) return line;
@@ -33,6 +33,21 @@ export class FrameSessionStorage extends MemorySessionStorage {
 
 	override appendSync(path: string, chunk: string): void {
 		if (!path.endsWith(".jsonl")) return super.appendSync(path, chunk);
+		// Fast path: a single newline-terminated line with no blob refs avoids split/filter/map/join.
+		const len = chunk.length;
+		const nl = len > 1 ? chunk.indexOf("\n") : -1;
+		if (nl > 0 && nl === len - 1 && !chunk.includes(BLOB_PREFIX)) {
+			const line = chunk.slice(0, nl);
+			let sent = false;
+			try {
+				this.#send({ type: "line", line });
+				this.#held.push(line);
+				sent = true;
+			} finally {
+				super.appendSync(path, sent ? chunk : "");
+			}
+			return;
+		}
 		const sent: string[] = [];
 		try {
 			for (const line of linesOf(chunk)) {
@@ -41,7 +56,9 @@ export class FrameSessionStorage extends MemorySessionStorage {
 				this.#held.push(inlined);
 				sent.push(line);
 			}
-		} finally { super.appendSync(path, contentOf(sent)); }
+		} finally {
+			super.appendSync(path, contentOf(sent));
+		}
 	}
 
 	override writeTextSync(path: string, content: string, options?: SessionStorageWriteOptions): void {

@@ -33,7 +33,6 @@ import {
 	createCompactionSummaryMessage,
 	DEFAULT_SHAKE_CONFIG,
 	type CompactionSettings as EngineCompactionSettings,
-	effectiveReserveTokens,
 	invalidateMessageCache,
 	isTranscriptUsageAnchor,
 	ManualCompactionNoOpError,
@@ -811,31 +810,93 @@ export class SessionMaintenance {
 		this.#host.closeCodexProviderSessionsForHistoryRewrite();
 	}
 
-	async #pruneToolOutputs(): Promise<{ prunedCount: number; tokensSaved: number } | undefined> {
+	async #emitAutoCompactionEnd(
+		action: "context-full" | "handoff" | "remote" | "shake",
+		detachPostCommit: boolean,
+		fields: {
+			result?: CompactionResult;
+			aborted?: boolean;
+			willRetry?: boolean;
+			skipped?: boolean;
+			errorMessage?: string;
+		} = {},
+	): Promise<void> {
+		await this.#emitLifecycleEvent(
+			{
+				type: "auto_compaction_end",
+				action,
+				result: fields.result,
+				aborted: fields.aborted ?? false,
+				willRetry: fields.willRetry ?? false,
+				...(fields.skipped !== undefined ? { skipped: fields.skipped } : {}),
+				...(fields.errorMessage !== undefined ? { errorMessage: fields.errorMessage } : {}),
+			},
+			detachPostCommit,
+		);
+	}
+
+	#resetAutoCompactionController(): AbortController {
+		this.#autoCompactionAbortController?.abort();
+		const controller = new AbortController();
+		this.#autoCompactionAbortController = controller;
+		return controller;
+	}
+
+	#liveTriggerTokensBefore(options: {
+		triggerContextTokens?: number;
+		pendingContextTokens?: number;
+	}): number | undefined {
+		return options.triggerContextTokens !== undefined
+			? Math.max(0, options.triggerContextTokens - (options.pendingContextTokens ?? 0))
+			: undefined;
+	}
+
+	async #pruneBranch(
+		action: string,
+		run: (
+			branchEntries: readonly SessionEntry[],
+			shared: {
+				keepBoundaryId: string | undefined;
+				cacheLookbackPositions: number | undefined;
+				convertToLlm: (messages: AgentMessage[]) => ReturnType<typeof convertToLlm>;
+			},
+			model: Model | undefined,
+		) => PruneResult,
+	): Promise<PruneResult | undefined> {
 		const branchEntries = this.#host.sessionManager.getBranchView();
-		const keepBoundaryId = getLatestCompactionEntry(branchEntries)?.firstKeptEntryId;
 		const model = this.#host.model();
-		const result = pruneToolOutputs(
+		const result = run(
 			branchEntries,
-			this.#tokenizer,
-			this.#withPlanProtection({
-				...DEFAULT_PRUNE_CONFIG,
-				pruneUseless: this.#compactionSettings.dropUseless,
-				// Cache-stable boundary: never re-write the warm, already-sent prefix
-				// (deep stale/age victims) or summarized-away entries every turn.
-				keepBoundaryId,
-				// Prefix-bound thinking cannot survive rewrites inside a warm provider prefix.
-				cacheWarmSuffixTokens: model?.thinking?.prefixBinding === true ? 0 : PRUNE_CACHE_WARM_SUFFIX_TOKENS,
+			{
+				keepBoundaryId: getLatestCompactionEntry(branchEntries)?.firstKeptEntryId,
 				cacheLookbackPositions: model ? resolvePromptCacheLookback(model) : undefined,
 				convertToLlm: messages => convertToLlm(messages, model),
-			}),
+			},
+			model,
 		);
-		if (result.prunedCount === 0) {
-			return undefined;
-		}
-
-		await this.#persistPrune(result, "prune-tool-outputs");
+		if (result.prunedCount === 0) return undefined;
+		await this.#persistPrune(result, action);
 		return result;
+	}
+
+	async #pruneToolOutputs(): Promise<{ prunedCount: number; tokensSaved: number } | undefined> {
+		return this.#pruneBranch("prune-tool-outputs", (branchEntries, shared, model) =>
+			pruneToolOutputs(
+				branchEntries,
+				this.#tokenizer,
+				this.#withPlanProtection({
+					...DEFAULT_PRUNE_CONFIG,
+					pruneUseless: this.#compactionSettings.dropUseless,
+					// Cache-stable boundary: never re-write the warm, already-sent prefix
+					// (deep stale/age victims) or summarized-away entries every turn.
+					keepBoundaryId: shared.keepBoundaryId,
+					// Prefix-bound thinking cannot survive rewrites inside a warm provider prefix.
+					cacheWarmSuffixTokens: model?.thinking?.prefixBinding === true ? 0 : PRUNE_CACHE_WARM_SUFFIX_TOKENS,
+					cacheLookbackPositions: shared.cacheLookbackPositions,
+					convertToLlm: shared.convertToLlm,
+				}),
+			),
+		);
 	}
 
 	/**
@@ -854,33 +915,26 @@ export class SessionMaintenance {
 	async #pruneStaleToolResults(): Promise<{ prunedCount: number; tokensSaved: number } | undefined> {
 		const { supersedeReads, dropUseless } = this.#compactionSettings;
 		if (!supersedeReads && !dropUseless) return undefined;
-		const branchEntries = this.#host.sessionManager.getBranchView();
-		const keepBoundaryId = getLatestCompactionEntry(branchEntries)?.firstKeptEntryId;
-		const model = this.#host.model();
-		const result = pruneSupersededToolResults(
-			branchEntries,
-			this.#tokenizer,
-			this.#withPlanProtection({
-				supersedeKey: supersedeReads ? readToolSupersedeKey : undefined,
-				supersedeComplete: isCompleteReadResult,
-				pruneUseless: dropUseless,
-				protectedTools: [...DEFAULT_PRUNE_CONFIG.protectedTools],
-				// Never re-write summarized-away entries; only flush the whole sent
-				// region once the cache is genuinely cold (idle exceeds the 1h TTL).
-				keepBoundaryId,
-				idleFlushMs: PRUNE_IDLE_FLUSH_MS,
-				// Prefix-bound thinking cannot survive rewrites inside a warm provider prefix.
-				suffixTokenLimit: model?.thinking?.prefixBinding === true ? 0 : undefined,
-				cacheLookbackPositions: model ? resolvePromptCacheLookback(model) : undefined,
-				convertToLlm: messages => convertToLlm(messages, model),
-			}),
+		return this.#pruneBranch("prune-stale-tool-results", (branchEntries, shared, model) =>
+			pruneSupersededToolResults(
+				branchEntries,
+				this.#tokenizer,
+				this.#withPlanProtection({
+					supersedeKey: supersedeReads ? readToolSupersedeKey : undefined,
+					supersedeComplete: isCompleteReadResult,
+					pruneUseless: dropUseless,
+					protectedTools: [...DEFAULT_PRUNE_CONFIG.protectedTools],
+					// Never re-write summarized-away entries; only flush the whole sent
+					// region once the cache is genuinely cold (idle exceeds the 1h TTL).
+					keepBoundaryId: shared.keepBoundaryId,
+					idleFlushMs: PRUNE_IDLE_FLUSH_MS,
+					// Prefix-bound thinking cannot survive rewrites inside a warm provider prefix.
+					suffixTokenLimit: model?.thinking?.prefixBinding === true ? 0 : undefined,
+					cacheLookbackPositions: shared.cacheLookbackPositions,
+					convertToLlm: shared.convertToLlm,
+				}),
+			),
 		);
-		if (result.prunedCount === 0) {
-			return undefined;
-		}
-
-		await this.#persistPrune(result, "prune-stale-tool-results");
-		return result;
 	}
 
 	/**
@@ -955,12 +1009,7 @@ export class SessionMaintenance {
 		if (removed === 0) {
 			return { removed: 0, tokensFreed: 0 };
 		}
-		this.#host.recordAnchoredHistoryRewrite(anchoredTokensRemoved);
-		await this.#host.sessionManager.rewriteEntries();
-		const sessionContext = this.#host.buildDisplaySessionContext();
-		this.#host.replaceMessagesFromSessionContext(sessionContext.messages);
-		this.#host.resetAdvisorRuntimes("drop-images");
-		this.#host.closeCodexProviderSessionsForHistoryRewrite();
+		await this.#applyAnchoredHistoryRewrite(anchoredTokensRemoved, "drop-images");
 		return { removed, tokensFreed };
 	}
 
@@ -1080,12 +1129,7 @@ export class SessionMaintenance {
 				tokensFreed,
 			};
 			if (removed === 0 && notesDropped === 0) return result;
-			this.#host.recordAnchoredHistoryRewrite(anchoredTokensRemoved);
-			await this.#host.sessionManager.rewriteEntries();
-			const sessionContext = this.#host.buildDisplaySessionContext();
-			this.#host.replaceMessagesFromSessionContext(sessionContext.messages);
-			this.#host.resetAdvisorRuntimes("shake");
-			this.#host.closeCodexProviderSessionsForHistoryRewrite();
+			await this.#applyAnchoredHistoryRewrite(anchoredTokensRemoved, "shake");
 			return result;
 		}
 
@@ -1582,15 +1626,7 @@ export class SessionMaintenance {
 						preparation,
 						options?.internalGuidance ?? customInstructions,
 						compactionSignal,
-						{
-							promptOverride: this.#host.obfuscateTextForProvider(compactionPrep.hookPrompt),
-							extraContext: compactionPrep.hookContext,
-							loadExtraContext: compactionPrep.loadMemoryContext,
-							// The prompt the live turn actually sent — a per-turn
-							// `before_agent_start` override included — so a provider-native
-							// compaction shares the live request's cached prefix.
-							remoteSystemPrompt: this.#host.agent.state.systemPrompt,
-						},
+						this.#compactionPromptArgs(compactionPrep),
 						compactionCandidates,
 					);
 					summary = result.summary;
@@ -1823,22 +1859,10 @@ export class SessionMaintenance {
 				throw new CompactionCancelledError(undefined, { cause: signal.reason });
 			}
 		};
-		let hookCompaction: CompactionResult | undefined;
-		let fromExtension = false;
-		if (this.#host.extensionRunner?.hasHandlers("session_before_compact")) {
-			const hookResult = (await this.#host.extensionRunner.emit({
-				type: "session_before_compact",
-				preparation,
-				branchEntries: entries,
-				customInstructions: undefined,
-				signal: signal,
-			})) as SessionBeforeCompactResult | undefined;
-			if (hookResult?.cancel) throw new CompactionCancelledError();
-			if (hookResult?.compaction) {
-				hookCompaction = hookResult.compaction;
-				fromExtension = true;
-			}
-		}
+		const beforeHook = await this.#emitBeforeCompact(preparation, entries, signal);
+		if (beforeHook.cancelled) throw new CompactionCancelledError();
+		const hookCompaction = beforeHook.compaction;
+		const fromExtension = beforeHook.fromExtension;
 		throwIfSuperseded();
 		const prepared = await this.#prepareCompactionFromHooks(preparation, hookCompaction, signal);
 		throwIfSuperseded();
@@ -1908,9 +1932,7 @@ export class SessionMaintenance {
 		const sourceModel = `${model.provider}/${model.id}`;
 
 		this.cancelSpeculation();
-		this.#autoCompactionAbortController?.abort();
-		const controller = new AbortController();
-		this.#autoCompactionAbortController = controller;
+		const controller = this.#resetAutoCompactionController();
 		const generation = this.#host.promptGeneration();
 		const suppressContinuation = options.suppressContinuation === true;
 		const shouldAutoContinue =
@@ -1921,59 +1943,26 @@ export class SessionMaintenance {
 		try {
 			await this.#emitLifecycleEvent({ type: "auto_compaction_start", reason, action: "context-full" }, false);
 			if (controller.signal.aborted) {
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action: "context-full",
-						result: undefined,
-						aborted: true,
-						willRetry: false,
-					},
-					detachPostCommit,
-				);
+				await this.#emitAutoCompactionEnd("context-full", detachPostCommit, { aborted: true });
 				return COMPACTION_CHECK_NONE;
 			}
 
-			let hookCompaction: CompactionResult | undefined;
-			let fromExtension = false;
-			if (this.#host.extensionRunner?.hasHandlers("session_before_compact")) {
-				const hookResult = (await this.#host.extensionRunner.emit({
-					type: "session_before_compact",
-					preparation,
-					branchEntries: this.#host.sessionManager.getBranch(),
-					customInstructions: undefined,
-					signal: controller.signal,
-				})) as SessionBeforeCompactResult | undefined;
-				if (hookResult?.cancel) {
-					await this.#emitLifecycleEvent(
-						{
-							type: "auto_compaction_end",
-							action: "context-full",
-							result: undefined,
-							aborted: true,
-							willRetry: false,
-						},
-						detachPostCommit,
-					);
-					return COMPACTION_CHECK_NONE;
-				}
-				if (hookResult?.compaction) {
-					hookCompaction = hookResult.compaction;
-					fromExtension = true;
-				}
+			const beforeHook = await this.#emitBeforeCompact(
+				preparation,
+				this.#host.sessionManager.getBranch(),
+				controller.signal,
+			);
+			if (beforeHook.cancelled) {
+				await this.#emitAutoCompactionEnd("context-full", detachPostCommit, { aborted: true });
+				return COMPACTION_CHECK_NONE;
 			}
+			const hookCompaction = beforeHook.compaction;
+			const fromExtension = beforeHook.fromExtension;
 			if (controller.signal.aborted || !this.#usesExperimentalContextManagement()) {
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action: "context-full",
-						result: undefined,
-						aborted: controller.signal.aborted,
-						willRetry: false,
-						skipped: !controller.signal.aborted,
-					},
-					detachPostCommit,
-				);
+				await this.#emitAutoCompactionEnd("context-full", detachPostCommit, {
+					aborted: controller.signal.aborted,
+					skipped: !controller.signal.aborted,
+				});
 				return COMPACTION_CHECK_NONE;
 			}
 
@@ -1986,17 +1975,10 @@ export class SessionMaintenance {
 				branchRewritten ||
 				(this.#model && `${this.#model.provider}/${this.#model.id}` !== sourceModel)
 			) {
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action: "context-full",
-						result: undefined,
-						aborted: controller.signal.aborted,
-						willRetry: false,
-						skipped: !controller.signal.aborted,
-					},
-					detachPostCommit,
-				);
+				await this.#emitAutoCompactionEnd("context-full", detachPostCommit, {
+					aborted: controller.signal.aborted,
+					skipped: !controller.signal.aborted,
+				});
 				// An explicit `new_context` request dropped by a history rewrite
 				// must not look like it succeeded: the tool already answered
 				// "New context window requested." (#20063).
@@ -2052,16 +2034,10 @@ export class SessionMaintenance {
 			const safeToContinue = willRetry
 				? this.#compactionCreatedRetryFit()
 				: reason === "idle" || this.#compactionCreatedHeadroom();
-			await this.#emitLifecycleEvent(
-				{
-					type: "auto_compaction_end",
-					action: "context-full",
-					result: compactionResult,
-					aborted: false,
-					willRetry,
-				},
-				detachPostCommit,
-			);
+			await this.#emitAutoCompactionEnd("context-full", detachPostCommit, {
+				result: compactionResult,
+				willRetry,
+			});
 			if (!safeToContinue) {
 				const warning = this.#compactionDeadEndWarning("clear large tool output");
 				const entry = getLatestCompactionEntry(this.#host.sessionManager.getBranch());
@@ -2090,17 +2066,10 @@ export class SessionMaintenance {
 				historyRewritten: true,
 			};
 		} catch (error) {
-			await this.#emitLifecycleEvent(
-				{
-					type: "auto_compaction_end",
-					action: "context-full",
-					result: undefined,
-					aborted: controller.signal.aborted,
-					willRetry: false,
-					errorMessage: error instanceof Error ? error.message : String(error),
-				},
-				detachPostCommit,
-			);
+			await this.#emitAutoCompactionEnd("context-full", detachPostCommit, {
+				aborted: controller.signal.aborted,
+				errorMessage: error instanceof Error ? error.message : String(error),
+			});
 			throw error;
 		} finally {
 			if (this.#autoCompactionAbortController === controller) {
@@ -2592,10 +2561,7 @@ export class SessionMaintenance {
 				undefined,
 				signal,
 				{
-					promptOverride: this.#host.obfuscateTextForProvider(compactionPrep.hookPrompt),
-					extraContext: compactionPrep.hookContext,
-					loadExtraContext: compactionPrep.loadMemoryContext,
-					remoteSystemPrompt: this.#host.agent.state.systemPrompt,
+					...this.#compactionPromptArgs(compactionPrep),
 					// Isolate from the live turn: remote compaction transports key
 					// sticky provider sessions by sessionId, and a speculation
 					// overlapping the live stream must never interleave with it.
@@ -2669,11 +2635,7 @@ export class SessionMaintenance {
 					: undefined),
 		});
 		const branchCurrentTokens = this.#projectCurrentBranchContextTokens(branch);
-		const nonMessageTokens = computeNonMessageTokens(
-			this.#host.nonMessageTokenSource(),
-			this.#tokenizer,
-			this.#host.settings.revision,
-		);
+		const nonMessageTokens = this.#nonMessageTokens();
 		const emptyWrapperTokens = this.#countProjectedMessages([
 			createCompactionSummaryMessage("", 0, new Date(0).toISOString(), { method: armed.method }),
 		]);
@@ -3163,6 +3125,10 @@ export class SessionMaintenance {
 		if (AIError.isSignedContentRejection(this.#model?.api, assistantMessage)) return COMPACTION_CHECK_NONE;
 		const contextWindow = this.#model?.contextWindow ?? 0;
 		const generation = this.#host.promptGeneration();
+		const scheduleContinue = (source: string): CompactionCheckResult => {
+			this.#host.scheduleAgentContinue({ source, delayMs: 100, generation });
+			return COMPACTION_CHECK_CONTINUATION;
+		};
 		// A delivered turn means the incomplete-recovery loop broke through: clear
 		// the counter so a later isolated `length` stop starts fresh rather than
 		// inheriting a stale count from an earlier loop. Signed reasoning alone does
@@ -3198,6 +3164,10 @@ export class SessionMaintenance {
 		// up front so both the media-exclusion decision below and the terminal
 		// dead-end check further down agree with each other.
 		const usageBackedOverflow = AIError.isUsageBackedContextOverflow(assistantMessage, contextWindow);
+		const payloadLimitNotice = () =>
+			usageBackedOverflow
+				? usageOverflowDeadEndNotice(reportedInputTokens, contextWindow)
+				: payloadRejectionNotice(storedTokens, contextWindow);
 		// Concrete media-limit wording (e.g. "image count exceeds the limit of 20")
 		// in the error text — computed up front (independent of window or
 		// compaction availability) so both the media-exclusion decision below and
@@ -3285,16 +3255,13 @@ export class SessionMaintenance {
 			// None of these branches has usage-backed overflow evidence; the
 			// provider's byte/media limit can still be hit with local token headroom.
 			this.#host.removeAssistantMessageFromActiveContext(assistantMessage);
-			this.#host.retainTerminalFailure(assistantMessage);
-			this.#host.emitNotice("warning", payloadRejectionNotice(storedTokens, contextWindow), "compaction");
-			logger.debug("Payload-shaped 413 withheld from token compaction", {
-				provider: assistantMessage.provider,
-				model: assistantMessage.model,
-				message: providerErrorForLog(assistantMessage),
+			return this.#blockPayloadRejection(
+				assistantMessage,
+				payloadRejectionNotice(storedTokens, contextWindow),
+				"Payload-shaped 413 withheld from token compaction",
 				storedTokens,
 				contextWindow,
-			});
-			return COMPACTION_CHECK_BLOCK_AUTOMATIC_CONTINUATION;
+			);
 		}
 		const overflowEvidence =
 			sameModel && !errorIsFromBeforeCompaction && AIError.isContextOverflow(assistantMessage, contextWindow);
@@ -3306,12 +3273,7 @@ export class SessionMaintenance {
 			if (promoted) {
 				await this.#host.dropPersistedAssistantTurn(assistantMessage);
 				// Retry on the promoted (larger) model without compacting
-				this.#host.scheduleAgentContinue({
-					source: "context-promotion-overflow",
-					delayMs: 100,
-					generation,
-				});
-				return COMPACTION_CHECK_CONTINUATION;
+				return scheduleContinue("context-promotion-overflow");
 			}
 
 			// No promotion target available fall through to compaction
@@ -3362,21 +3324,13 @@ export class SessionMaintenance {
 					// token-context problem even though compaction (attempted here,
 					// unsuccessfully) couldn't resolve it — say so accurately instead
 					// of always claiming "not a token problem" (#11482).
-					this.#host.emitNotice(
-						"warning",
-						usageBackedOverflow
-							? usageOverflowDeadEndNotice(reportedInputTokens, contextWindow)
-							: payloadRejectionNotice(storedTokens, contextWindow),
-						"compaction",
-					);
-					logger.debug("Payload-shaped 413 compaction attempt made no progress; blocking automatic continuation", {
-						provider: assistantMessage.provider,
-						model: assistantMessage.model,
-						message: providerErrorForLog(assistantMessage),
+					return this.#blockPayloadRejection(
+						assistantMessage,
+						payloadLimitNotice(),
+						"Payload-shaped 413 compaction attempt made no progress; blocking automatic continuation",
 						storedTokens,
 						contextWindow,
-					});
-					return COMPACTION_CHECK_BLOCK_AUTOMATIC_CONTINUATION;
+					);
 				}
 				// No retry replaces the failed turn, so it stays the run's outcome for
 				// post-settle readers (print mode, task executor) instead of whatever
@@ -3387,22 +3341,13 @@ export class SessionMaintenance {
 				return compactionResult;
 			}
 			if (payloadRejection) {
-				this.#host.retainTerminalFailure(assistantMessage);
-				this.#host.emitNotice(
-					"warning",
-					usageBackedOverflow
-						? usageOverflowDeadEndNotice(reportedInputTokens, contextWindow)
-						: payloadRejectionNotice(storedTokens, contextWindow),
-					"compaction",
-				);
-				logger.debug("Payload-shaped 413 has no runnable recovery; blocking automatic continuation", {
-					provider: assistantMessage.provider,
-					model: assistantMessage.model,
-					message: providerErrorForLog(assistantMessage),
+				return this.#blockPayloadRejection(
+					assistantMessage,
+					payloadLimitNotice(),
+					"Payload-shaped 413 has no runnable recovery; blocking automatic continuation",
 					storedTokens,
 					contextWindow,
-				});
-				return COMPACTION_CHECK_BLOCK_AUTOMATIC_CONTINUATION;
+				);
 			}
 			this.#host.retainTerminalFailure(assistantMessage);
 			return COMPACTION_CHECK_NONE;
@@ -3446,12 +3391,7 @@ export class SessionMaintenance {
 					failed: `${assistantMessage.provider}/${assistantMessage.model}`,
 					current: `${this.#model.provider}/${this.#model.id}`,
 				});
-				this.#host.scheduleAgentContinue({
-					source: "promoted-model-overflow",
-					delayMs: 100,
-					generation,
-				});
-				return COMPACTION_CHECK_CONTINUATION;
+				return scheduleContinue("promoted-model-overflow");
 			}
 		}
 
@@ -3507,12 +3447,7 @@ export class SessionMaintenance {
 				logger.debug("Context promotion triggered by response.incomplete (length stop)", {
 					from: `${assistantMessage.provider}/${assistantMessage.model}`,
 				});
-				this.#host.scheduleAgentContinue({
-					source: "context-promotion-incomplete",
-					delayMs: 100,
-					generation,
-				});
-				return COMPACTION_CHECK_CONTINUATION;
+				return scheduleContinue("context-promotion-incomplete");
 			}
 
 			if (
@@ -3577,8 +3512,7 @@ export class SessionMaintenance {
 						promptTokens: incompletePromptTokens,
 						attempt: this.#incompleteRecoveryAttempts,
 					});
-					this.#host.scheduleAgentContinue({ source: "incomplete-retry", delayMs: 100, generation });
-					return COMPACTION_CHECK_CONTINUATION;
+					return scheduleContinue("incomplete-retry");
 				}
 				logger.debug("Compaction triggered by response.incomplete (length stop, no promotion target)", {
 					model: `${assistantMessage.provider}/${assistantMessage.model}`,
@@ -4052,10 +3986,74 @@ export class SessionMaintenance {
 		};
 	}
 
-	/** Tokens the live model's window leaves after the compaction reserve; unbounded when the window is unknown. */
-	#contextTokenBudget(settings: EngineCompactionSettings): number {
-		const ctxWindow = this.#model?.contextWindow ?? 0;
-		return ctxWindow > 0 ? ctxWindow - effectiveReserveTokens(ctxWindow, settings) : Number.POSITIVE_INFINITY;
+	#nonMessageTokens(): number {
+		return computeNonMessageTokens(this.#host.nonMessageTokenSource(), this.#tokenizer, this.#host.settings.revision);
+	}
+
+	async #applyAnchoredHistoryRewrite(anchoredTokensRemoved: number, reason: string): Promise<void> {
+		this.#host.recordAnchoredHistoryRewrite(anchoredTokensRemoved);
+		await this.#host.sessionManager.rewriteEntries();
+		const sessionContext = this.#host.buildDisplaySessionContext();
+		this.#host.replaceMessagesFromSessionContext(sessionContext.messages);
+		this.#host.resetAdvisorRuntimes(reason);
+		this.#host.closeCodexProviderSessionsForHistoryRewrite();
+	}
+
+	#compactionPromptArgs(compactionPrep: {
+		hookPrompt: string | undefined;
+		hookContext: string[] | undefined;
+		loadMemoryContext: () => Promise<string[] | undefined>;
+	}) {
+		return {
+			promptOverride: this.#host.obfuscateTextForProvider(compactionPrep.hookPrompt),
+			extraContext: compactionPrep.hookContext,
+			loadExtraContext: compactionPrep.loadMemoryContext,
+			// The prompt the live turn actually sent — a per-turn `before_agent_start` override
+			// included — so a provider-native compaction shares the live request's cached prefix.
+			remoteSystemPrompt: this.#host.agent.state.systemPrompt,
+		};
+	}
+
+	async #emitBeforeCompact(
+		preparation: CompactionPreparation,
+		branchEntries: SessionEntry[],
+		signal: AbortSignal,
+	): Promise<{ cancelled: boolean; compaction?: CompactionResult; fromExtension: boolean }> {
+		if (!this.#host.extensionRunner?.hasHandlers("session_before_compact")) {
+			return { cancelled: false, fromExtension: false };
+		}
+		const hookResult = (await this.#host.extensionRunner.emit({
+			type: "session_before_compact",
+			preparation,
+			branchEntries,
+			customInstructions: undefined,
+			signal,
+		})) as SessionBeforeCompactResult | undefined;
+		if (hookResult?.cancel) return { cancelled: true, fromExtension: false };
+		return {
+			cancelled: false,
+			compaction: hookResult?.compaction,
+			fromExtension: Boolean(hookResult?.compaction),
+		};
+	}
+
+	#blockPayloadRejection(
+		assistantMessage: AssistantMessage,
+		notice: string,
+		logMessage: string,
+		storedTokens: number,
+		contextWindow: number,
+	): CompactionCheckResult {
+		this.#host.retainTerminalFailure(assistantMessage);
+		this.#host.emitNotice("warning", notice, "compaction");
+		logger.debug(logMessage, {
+			provider: assistantMessage.provider,
+			model: assistantMessage.model,
+			message: providerErrorForLog(assistantMessage),
+			storedTokens,
+			contextWindow,
+		});
+		return COMPACTION_CHECK_BLOCK_AUTOMATIC_CONTINUATION;
 	}
 
 	/**
@@ -4067,15 +4065,7 @@ export class SessionMaintenance {
 	 * → after amounts.
 	 */
 	#projectCompactedContextTokens(args: CompactionProjectionArgs): number {
-		return this.#projectCompactionContextTokens(args);
-	}
-
-	#projectCompactionContextTokens(args: CompactionProjectionArgs): number {
-		const nonMessageTokens = computeNonMessageTokens(
-			this.#host.nonMessageTokenSource(),
-			this.#tokenizer,
-			this.#host.settings.revision,
-		);
+		const nonMessageTokens = this.#nonMessageTokens();
 		const branch = this.#host.sessionManager.getBranch();
 		const leaf = branch.at(-1);
 		if (!leaf) {
@@ -4133,14 +4123,10 @@ export class SessionMaintenance {
 
 	/**
 	 * Current branch context tokens in the same `buildSessionContext` +
-	 * {@link #countProjectedMessages} domain as {@link #projectCompactionContextTokens}.
+	 * {@link #countProjectedMessages} domain as {@link #projectCompactedContextTokens}.
 	 */
 	#projectCurrentBranchContextTokens(branch: SessionEntry[] = this.#host.sessionManager.getBranch()): number {
-		const nonMessageTokens = computeNonMessageTokens(
-			this.#host.nonMessageTokenSource(),
-			this.#tokenizer,
-			this.#host.settings.revision,
-		);
+		const nonMessageTokens = this.#nonMessageTokens();
 		if (branch.length === 0) return nonMessageTokens;
 		const current = buildSessionContext(branch, undefined, undefined, this.#contextBuildOptions);
 		return nonMessageTokens + this.#countProjectedMessages(current.messages);
@@ -4162,11 +4148,7 @@ export class SessionMaintenance {
 		effectiveTokensBefore: number,
 		method?: CompactionMethod,
 	): boolean {
-		const nonMessageTokens = computeNonMessageTokens(
-			this.#host.nonMessageTokenSource(),
-			this.#tokenizer,
-			this.#host.settings.revision,
-		);
+		const nonMessageTokens = this.#nonMessageTokens();
 		const firstKeptIdx = firstKeptEntryId ? branch.findIndex(entry => entry.id === firstKeptEntryId) : -1;
 		const keptEntries = firstKeptIdx >= 0 ? branch.slice(firstKeptIdx) : [];
 		const keptContext =
@@ -4201,7 +4183,7 @@ export class SessionMaintenance {
 	 * estimate, not provider-billed usage.
 	 */
 	#projectExperimentalContextRolloverTokens(args: CompactionProjectionArgs): number {
-		return this.#projectCompactionContextTokens({
+		return this.#projectCompactedContextTokens({
 			...args,
 			details: { kind: "experimental-context-rollover", version: 1 },
 		});
@@ -4632,10 +4614,12 @@ export class SessionMaintenance {
 		const action: "context-full" | "handoff" | "remote" =
 			armedSpec?.action ?? (method === "remote" ? "remote" : method === "handoff" ? "handoff" : "context-full");
 		// Abort any older auto-compaction before installing this run's controller.
-		this.#autoCompactionAbortController?.abort();
-		const autoCompactionAbortController = new AbortController();
-		this.#autoCompactionAbortController = autoCompactionAbortController;
+		const autoCompactionAbortController = this.#resetAutoCompactionController();
 		const autoCompactionSignal = autoCompactionAbortController.signal;
+		const detachPostCommit = options.detachPostCommit === true;
+		const liveTriggerTokensBefore = this.#liveTriggerTokensBefore(options);
+		const retryNextMethod = (extra?: { fallbackFromShake?: boolean }) =>
+			this.runAutoCompaction(reason, willRetry, { ...options, methodIndex: methodIndex + 1, ...extra });
 
 		let compactionCommitted = false;
 		try {
@@ -4654,16 +4638,12 @@ export class SessionMaintenance {
 					action,
 					reason,
 				});
-				const liveTriggerBefore =
-					options.triggerContextTokens !== undefined
-						? Math.max(0, options.triggerContextTokens - (options.pendingContextTokens ?? 0))
-						: undefined;
 				const branchBefore = this.#projectCurrentBranchContextTokens();
 				return await this.#commitAutoCompactionResult({
 					summary: armedSpec.result.summary,
 					shortSummary: armedSpec.result.shortSummary,
 					firstKeptEntryId: armedSpec.result.firstKeptEntryId,
-					tokensBefore: Math.max(armedSpec.result.tokensBefore, liveTriggerBefore ?? 0, branchBefore),
+					tokensBefore: Math.max(armedSpec.result.tokensBefore, liveTriggerTokensBefore ?? 0, branchBefore),
 					details: armedSpec.result.details,
 					preserveData: armedSpec.result.preserveData,
 					fromExtension: false,
@@ -4684,7 +4664,7 @@ export class SessionMaintenance {
 					terminalTextAnswer,
 					suppressContinuation,
 					fallbackFromShake,
-					detachPostCommit: options.detachPostCommit === true,
+					detachPostCommit,
 					pendingContextTokens: options.pendingContextTokens,
 					autoCompactionSignal,
 					onCommitted: () => {
@@ -4694,33 +4674,13 @@ export class SessionMaintenance {
 			}
 
 			if (!this.#model) {
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action,
-						result: undefined,
-						aborted: false,
-						willRetry: false,
-						skipped: true,
-					},
-					options.detachPostCommit === true,
-				);
+				await this.#emitAutoCompactionEnd(action, detachPostCommit, { skipped: true });
 				return COMPACTION_CHECK_NONE;
 			}
 
 			const availableModels = this.#host.modelRegistry.getAvailable();
 			if (availableModels.length === 0) {
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action,
-						result: undefined,
-						aborted: false,
-						willRetry: false,
-						skipped: true,
-					},
-					options.detachPostCommit === true,
-				);
+				await this.#emitAutoCompactionEnd(action, detachPostCommit, { skipped: true });
 				return COMPACTION_CHECK_NONE;
 			}
 
@@ -4769,17 +4729,7 @@ export class SessionMaintenance {
 					const deadEndWarning = noProgressDeadEnd
 						? this.#compactionDeadEndWarning("shrink it (e.g. clear large tool output)")
 						: undefined;
-					await this.#emitLifecycleEvent(
-						{
-							type: "auto_compaction_end",
-							action,
-							result: undefined,
-							aborted: false,
-							willRetry: false,
-							skipped: true,
-						},
-						options.detachPostCommit === true,
-					);
+					await this.#emitAutoCompactionEnd(action, detachPostCommit, { skipped: true });
 					let continuationScheduled = false;
 					if (!suppressContinuation && this.#host.agent.hasQueuedMessages()) {
 						this.#host.scheduleAgentContinue({
@@ -4806,45 +4756,22 @@ export class SessionMaintenance {
 				}
 			}
 
-			let hookCompaction: CompactionResult | undefined;
-			let fromExtension = false;
 			let preserveData: Record<string, unknown> | undefined;
 			let codexCompaction: CodexCompactionContext | undefined;
 			let providerReplayThroughEntryId: string | undefined;
 
-			if (this.#host.extensionRunner?.hasHandlers("session_before_compact")) {
-				const hookResult = (await this.#host.extensionRunner.emit({
-					type: "session_before_compact",
-					preparation,
-					branchEntries: pathEntriesForCompaction,
-					customInstructions: undefined,
-					signal: autoCompactionSignal,
-				})) as SessionBeforeCompactResult | undefined;
-
-				if (hookResult?.cancel) {
-					logger.debug("Automatic compaction vetoed by session_before_compact hook", {
-						reason,
-						phase: options.phase,
-						triggerContextTokens: options.triggerContextTokens,
-					});
-					await this.#emitLifecycleEvent(
-						{
-							type: "auto_compaction_end",
-							action,
-							result: undefined,
-							aborted: true,
-							willRetry: false,
-						},
-						options.detachPostCommit === true,
-					);
-					return COMPACTION_CHECK_VETOED;
-				}
-
-				if (hookResult?.compaction) {
-					hookCompaction = hookResult.compaction;
-					fromExtension = true;
-				}
+			const beforeHook = await this.#emitBeforeCompact(preparation, pathEntriesForCompaction, autoCompactionSignal);
+			if (beforeHook.cancelled) {
+				logger.debug("Automatic compaction vetoed by session_before_compact hook", {
+					reason,
+					phase: options.phase,
+					triggerContextTokens: options.triggerContextTokens,
+				});
+				await this.#emitAutoCompactionEnd(action, detachPostCommit, { aborted: true });
+				return COMPACTION_CHECK_VETOED;
 			}
+			const hookCompaction = beforeHook.compaction;
+			const fromExtension = beforeHook.fromExtension;
 
 			const compactionPrep = await this.#prepareCompactionFromHooks(
 				preparation,
@@ -4866,37 +4793,17 @@ export class SessionMaintenance {
 					signal: autoCompactionSignal,
 				});
 				if (autoCompactionSignal.aborted) {
-					await this.#emitLifecycleEvent(
-						{
-							type: "auto_compaction_end",
-							action,
-							result: undefined,
-							aborted: true,
-							willRetry: false,
-						},
-						options.detachPostCommit === true,
-					);
+					await this.#emitAutoCompactionEnd(action, detachPostCommit, { aborted: true });
 					return COMPACTION_CHECK_NONE;
 				}
 				if (!handoffDocument) {
 					logger.warn("Auto-handoff returned no document; trying next preferred compaction method", {
 						reason,
 					});
-					await this.#emitLifecycleEvent(
-						{
-							type: "auto_compaction_end",
-							action,
-							result: undefined,
-							aborted: false,
-							willRetry: false,
-							errorMessage: "Auto-handoff returned no document; trying the next preferred compaction method.",
-						},
-						options.detachPostCommit === true,
-					);
-					return await this.runAutoCompaction(reason, willRetry, {
-						...options,
-						methodIndex: methodIndex + 1,
+					await this.#emitAutoCompactionEnd(action, detachPostCommit, {
+						errorMessage: "Auto-handoff returned no document; trying the next preferred compaction method.",
 					});
+					return await retryNextMethod();
 				}
 			}
 
@@ -4954,6 +4861,14 @@ export class SessionMaintenance {
 					if (!apiKey) continue;
 					throwIfNativeCompactionFailureBlocks(nativeCompactionFailure, candidate, preparation.settings);
 
+					const recordCandidateError = (error: unknown) => {
+						if (error instanceof NativeCompactionError) {
+							nativeCompactionFailure ??= { error, provider: candidate.provider };
+							lastError = nativeCompactionFailure.error;
+						} else {
+							lastError = error;
+						}
+					};
 					let attempt = 0;
 					while (true) {
 						let summaryProviderRetried = false;
@@ -4982,10 +4897,7 @@ export class SessionMaintenance {
 								undefined,
 								autoCompactionSignal,
 								{
-									promptOverride: this.#host.obfuscateTextForProvider(compactionPrep.hookPrompt),
-									extraContext: compactionPrep.hookContext,
-									loadExtraContext: compactionPrep.loadMemoryContext,
-									remoteSystemPrompt: this.#host.agent.state.systemPrompt,
+									...this.#compactionPromptArgs(compactionPrep),
 									...this.#sessionSummaryOptions(candidate, convertToLlm, telemetry),
 									initiatorOverride: "agent",
 									// On the final soft fallback, split summaries recover independently: a failed
@@ -5029,12 +4941,7 @@ export class SessionMaintenance {
 										model: `${candidate.provider}/${candidate.id}`,
 									},
 								);
-								if (nativeFailure) {
-									nativeCompactionFailure ??= { error, provider: candidate.provider };
-									lastError = nativeCompactionFailure.error;
-								} else {
-									lastError = error;
-								}
+								recordCandidateError(error);
 								break;
 							}
 
@@ -5051,8 +4958,7 @@ export class SessionMaintenance {
 									error: message,
 									model: `${candidate.provider}/${candidate.id}`,
 								});
-								nativeCompactionFailure ??= { error, provider: candidate.provider };
-								lastError = nativeCompactionFailure.error;
+								recordCandidateError(error);
 								break;
 							}
 
@@ -5072,12 +4978,7 @@ export class SessionMaintenance {
 									AIError.is(id, AIError.Flag.Transient) ||
 									AIError.is(id, AIError.Flag.UsageLimit));
 							if (!shouldRetry) {
-								if (error instanceof NativeCompactionError) {
-									nativeCompactionFailure ??= { error, provider: candidate.provider };
-									lastError = nativeCompactionFailure.error;
-								} else {
-									lastError = error;
-								}
+								recordCandidateError(error);
 								break;
 							}
 
@@ -5104,18 +5005,15 @@ export class SessionMaintenance {
 									? retrySettings.maxDelayMs
 									: Number.POSITIVE_INFINITY;
 							if (delayMs > maxAcceptableDelayMs) {
-								if (error instanceof NativeCompactionError) {
-									nativeCompactionFailure ??= { error, provider: candidate.provider };
-									lastError = nativeCompactionFailure.error;
-									break;
+								if (!(error instanceof NativeCompactionError)) {
+									logger.warn("Auto-compaction retry delay too long, advancing fallback", {
+										delayMs,
+										retryAfterMs,
+										error: message,
+										model: `${candidate.provider}/${candidate.id}`,
+									});
 								}
-								logger.warn("Auto-compaction retry delay too long, advancing fallback", {
-									delayMs,
-									retryAfterMs,
-									error: message,
-									model: `${candidate.provider}/${candidate.id}`,
-								});
-								lastError = error;
+								recordCandidateError(error);
 								break; // Exit retry loop; try the next candidate or preferred method.
 							}
 
@@ -5153,10 +5051,6 @@ export class SessionMaintenance {
 				providerReplayThroughEntryId = compactResult.providerReplayThroughEntryId;
 			}
 
-			const liveTriggerTokensBefore =
-				options.triggerContextTokens !== undefined
-					? Math.max(0, options.triggerContextTokens - (options.pendingContextTokens ?? 0))
-					: undefined;
 			const branchTokensBefore = this.#projectCurrentBranchContextTokens(pathEntriesForCompaction);
 			const effectiveTokensBefore = Math.max(tokensBefore, liveTriggerTokensBefore ?? 0);
 			const candidateTokensBefore = Math.max(effectiveTokensBefore, branchTokensBefore);
@@ -5194,23 +5088,12 @@ export class SessionMaintenance {
 					? `${action} compaction would not reduce context; trying the next preferred compaction method.`
 					: `${action} compaction would not reduce context.`;
 				this.#host.emitNotice("warning", noReductionMessage, "compaction");
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action,
-						result: undefined,
-						aborted: false,
-						willRetry: false,
-						skipped: !laterUsable,
-						errorMessage: noReductionMessage,
-					},
-					options.detachPostCommit === true,
-				);
+				await this.#emitAutoCompactionEnd(action, detachPostCommit, {
+					skipped: !laterUsable,
+					errorMessage: noReductionMessage,
+				});
 				if (laterUsable) {
-					return await this.runAutoCompaction(reason, willRetry, {
-						...options,
-						methodIndex: methodIndex + 1,
-					});
+					return await retryNextMethod();
 				}
 				return reason === "threshold" ? COMPACTION_CHECK_BLOCK_AUTOMATIC_CONTINUATION : COMPACTION_CHECK_NONE;
 			}
@@ -5239,7 +5122,7 @@ export class SessionMaintenance {
 				terminalTextAnswer,
 				suppressContinuation,
 				fallbackFromShake,
-				detachPostCommit: options.detachPostCommit === true,
+				detachPostCommit,
 				pendingContextTokens: options.pendingContextTokens,
 				autoCompactionSignal,
 				onCommitted: () => {
@@ -5248,16 +5131,7 @@ export class SessionMaintenance {
 			});
 		} catch (error) {
 			if (autoCompactionSignal.aborted) {
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action,
-						result: undefined,
-						aborted: true,
-						willRetry: false,
-					},
-					options.detachPostCommit === true,
-				);
+				await this.#emitAutoCompactionEnd(action, detachPostCommit, { aborted: true });
 				return COMPACTION_CHECK_NONE;
 			}
 			const errorMessage = error instanceof Error ? error.message : "compaction failed";
@@ -5272,33 +5146,14 @@ export class SessionMaintenance {
 					method,
 					error: errorMessage,
 				});
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action,
-						result: undefined,
-						aborted: false,
-						willRetry: false,
-						errorMessage: `${contextErrorMessage}; trying the next preferred compaction method.`,
-					},
-					options.detachPostCommit === true,
-				);
-				return await this.runAutoCompaction(reason, willRetry, {
-					...options,
-					methodIndex: methodIndex + 1,
+				await this.#emitAutoCompactionEnd(action, detachPostCommit, {
+					errorMessage: `${contextErrorMessage}; trying the next preferred compaction method.`,
 				});
+				return await retryNextMethod();
 			}
-			await this.#emitLifecycleEvent(
-				{
-					type: "auto_compaction_end",
-					action,
-					result: undefined,
-					aborted: false,
-					willRetry: false,
-					errorMessage: contextErrorMessage,
-				},
-				options.detachPostCommit === true,
-			);
+			await this.#emitAutoCompactionEnd(action, detachPostCommit, {
+				errorMessage: contextErrorMessage,
+			});
 		} finally {
 			if (this.#autoCompactionAbortController === autoCompactionAbortController) {
 				this.#autoCompactionAbortController = undefined;
@@ -5341,35 +5196,11 @@ export class SessionMaintenance {
 	}): Promise<CompactionCheckResult> {
 		const { action, reason, willRetry, detachPostCommit, autoCompactionSignal } = args;
 		if (autoCompactionSignal.aborted) {
-			await this.#emitLifecycleEvent(
-				{
-					type: "auto_compaction_end",
-					action,
-					result: undefined,
-					aborted: true,
-					willRetry: false,
-				},
-				detachPostCommit,
-			);
+			await this.#emitAutoCompactionEnd(action, detachPostCommit, { aborted: true });
 			return COMPACTION_CHECK_NONE;
 		}
 
 		args.onCommitted();
-		const savedCompactionEntry = await this.#commitCompactionEntry({
-			summary: args.summary,
-			shortSummary: args.shortSummary,
-			firstKeptEntryId: args.firstKeptEntryId,
-			tokensBefore: args.tokensBefore,
-			details: args.details,
-			fromExtension: args.fromExtension,
-			preserveData: args.preserveData,
-			codexCompaction: args.codexCompaction,
-			method: args.method,
-			providerReplayThroughEntryId: args.providerReplayThroughEntryId,
-			advisorResetReason: "auto-compaction",
-			detachExtensionEmit: detachPostCommit,
-		});
-
 		const result: CompactionResult = {
 			summary: args.summary,
 			shortSummary: args.shortSummary,
@@ -5381,6 +5212,17 @@ export class SessionMaintenance {
 				? { providerReplayThroughEntryId: args.providerReplayThroughEntryId }
 				: {}),
 		};
+		const savedCompactionEntry = await this.#commitCompactionEntry({
+			...result,
+			shortSummary: args.shortSummary,
+			details: args.details,
+			preserveData: args.preserveData,
+			fromExtension: args.fromExtension,
+			codexCompaction: args.codexCompaction,
+			method: args.method,
+			advisorResetReason: "auto-compaction",
+			detachExtensionEmit: detachPostCommit,
+		});
 		// Post-maintenance progress guard — evaluated BEFORE emitting
 		// auto_compaction_end so the TUI rebuild triggered by that event
 		// already reflects any rescue rewrite (elide / image-drop) and the
@@ -5404,6 +5246,15 @@ export class SessionMaintenance {
 		let retryFits = false;
 		let hasHeadroom = false;
 
+		const ensureProgress = async (hasProgress: () => boolean): Promise<boolean> => {
+			if (hasProgress()) return true;
+			const rescued = await this.#rescueCompactionDeadEnd(autoCompactionSignal, {
+				skipElide: args.fallbackFromShake,
+				hasProgress,
+			});
+			if (!rescued) noProgressDeadEnd = true;
+			return rescued;
+		};
 		if (willRetry) {
 			if (this.#dropUnactionableTrailingTurn(reason)) this.#host.rebaseAfterCompaction();
 
@@ -5412,27 +5263,9 @@ export class SessionMaintenance {
 			// won't include) is excluded. Reusing the auto-continue recovery band
 			// here turned recoverable overflows into manual dead-ends (#3412 review),
 			// so use the looser fit budget.
-			retryFits = this.#compactionCreatedRetryFit();
-			if (!retryFits) {
-				retryFits = await this.#rescueCompactionDeadEnd(autoCompactionSignal, {
-					skipElide: args.fallbackFromShake,
-					hasProgress: () => this.#compactionCreatedRetryFit(),
-				});
-			}
-			if (!retryFits) {
-				noProgressDeadEnd = true;
-			}
+			retryFits = await ensureProgress(() => this.#compactionCreatedRetryFit());
 		} else if (reason !== "idle") {
-			hasHeadroom = this.#compactionCreatedHeadroom();
-			if (!hasHeadroom) {
-				hasHeadroom = await this.#rescueCompactionDeadEnd(autoCompactionSignal, {
-					skipElide: args.fallbackFromShake,
-					hasProgress: () => this.#compactionCreatedHeadroom(),
-				});
-			}
-			if (!hasHeadroom) {
-				noProgressDeadEnd = true;
-			}
+			hasHeadroom = await ensureProgress(() => this.#compactionCreatedHeadroom());
 		}
 
 		if (
@@ -5463,10 +5296,7 @@ export class SessionMaintenance {
 			}
 		}
 
-		await this.#emitLifecycleEvent(
-			{ type: "auto_compaction_end", action, result, aborted: false, willRetry },
-			detachPostCommit,
-		);
+		await this.#emitAutoCompactionEnd(action, detachPostCommit, { result, willRetry });
 
 		if (retryFits) {
 			this.#host.scheduleAgentContinue({
@@ -5531,24 +5361,13 @@ export class SessionMaintenance {
 		detachPostCommit = false,
 	): Promise<CompactionCheckResult | "fallback"> {
 		const action = "shake";
-		this.#autoCompactionAbortController?.abort();
-		const controller = new AbortController();
-		this.#autoCompactionAbortController = controller;
+		const controller = this.#resetAutoCompactionController();
 		const signal = controller.signal;
 		try {
 			await this.#emitLifecycleEvent({ type: "auto_compaction_start", reason, action }, false);
 			const result = await this.#host.shake("elide", { config: DEFAULT_SHAKE_CONFIG, signal });
 			if (signal.aborted) {
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action,
-						result: undefined,
-						aborted: true,
-						willRetry: false,
-					},
-					detachPostCommit,
-				);
+				await this.#emitAutoCompactionEnd(action, detachPostCommit, { aborted: true });
 				return COMPACTION_CHECK_NONE;
 			}
 			const reclaimed = result.toolResultsDropped + result.blocksDropped > 0;
@@ -5591,31 +5410,16 @@ export class SessionMaintenance {
 				const errorMessage = reclaimed
 					? `Auto-shake reclaimed ~${result.tokensFreed} tokens but context is still above the threshold; trying the next preferred compaction method.`
 					: "Auto-shake found nothing eligible to drop; trying the next preferred compaction method.";
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action,
-						result: undefined,
-						aborted: false,
-						willRetry: false,
-						skipped: !reclaimed,
-						errorMessage,
-					},
-					detachPostCommit,
-				);
+				await this.#emitAutoCompactionEnd(action, detachPostCommit, {
+					skipped: !reclaimed,
+					errorMessage,
+				});
 				return "fallback";
 			}
-			await this.#emitLifecycleEvent(
-				{
-					type: "auto_compaction_end",
-					action,
-					result: undefined,
-					aborted: false,
-					willRetry,
-					skipped: !reclaimed,
-				},
-				detachPostCommit,
-			);
+			await this.#emitAutoCompactionEnd(action, detachPostCommit, {
+				willRetry,
+				skipped: !reclaimed,
+			});
 
 			let continuationScheduled = false;
 			if (willRetry) {
@@ -5650,31 +5454,14 @@ export class SessionMaintenance {
 			};
 		} catch (error) {
 			if (signal.aborted) {
-				await this.#emitLifecycleEvent(
-					{
-						type: "auto_compaction_end",
-						action,
-						result: undefined,
-						aborted: true,
-						willRetry: false,
-					},
-					detachPostCommit,
-				);
+				await this.#emitAutoCompactionEnd(action, detachPostCommit, { aborted: true });
 				return COMPACTION_CHECK_NONE;
 			}
 			const message = error instanceof Error ? error.message : "shake failed";
-			await this.#emitLifecycleEvent(
-				{
-					type: "auto_compaction_end",
-					action,
-					result: undefined,
-					aborted: false,
-					willRetry: false,
-					errorMessage: message,
-					skipped: false,
-				},
-				detachPostCommit,
-			);
+			await this.#emitAutoCompactionEnd(action, detachPostCommit, {
+				errorMessage: message,
+				skipped: false,
+			});
 			// Overflow still needs recovery even if shake threw.
 			return reason === "overflow" ? "fallback" : COMPACTION_CHECK_NONE;
 		} finally {
