@@ -42,18 +42,6 @@ const U = 0x75;
  */
 const STRING_BULK_SCAN_MIN = 32;
 
-const SIMPLE_ESCAPES: Readonly<Record<number, string>> = {
-	[QUOTE]: '"',
-	[SQUOTE]: "'",
-	[BACKSLASH]: "\\",
-	[SLASH]: "/",
-	0x62: "\b",
-	0x66: "\f",
-	0x6e: "\n",
-	0x72: "\r",
-	0x74: "\t",
-};
-
 /** Valid chars after `\` in a strict JSON escape: `" \ / b f n r t u`. */
 export const VALID_ESCAPE_CHAR = new Uint8Array(128);
 for (const ch of '"\\/bfnrtu') VALID_ESCAPE_CHAR[ch.charCodeAt(0)] = 1;
@@ -163,10 +151,10 @@ function skipInsignificant(s: string, i: number): number {
  * - `incoming`: incremental typed pulls — incomplete tokens tolerated, but double
  *   quotes close strictly so pulled values match the final parse.
  */
-type JsonLexerMode = "strict" | "streaming" | "incoming";
+export type JsonLexerMode = "strict" | "streaming" | "incoming";
 
 /** Decoded state of a string token at the current streaming edge. */
-interface JsonStringProgress {
+export interface JsonStringProgress {
 	/** Decoded content so far (complete when `complete` is true). */
 	value: string;
 	/**
@@ -312,25 +300,52 @@ export class JsonLexer {
 				break;
 			}
 			const esc = s.charCodeAt(i);
-			const mapped = SIMPLE_ESCAPES[esc];
-			if (mapped !== undefined) {
-				out += mapped;
-			} else if (esc === U) {
-				const unit = hex4(s, i + 1);
-				if (unit >= 0) {
-					i += 4;
-					out += String.fromCharCode(unit);
-					// A high surrogate at the streaming edge may acquire its low
-					// surrogate in the next fragment, so do not commit it yet.
-					if (unit >= 0xd800 && unit < 0xdc00 && this.mode !== "strict" && i + 7 > n && unstableFrom < 0) {
-						unstableFrom = escapeStart;
+			switch (esc) {
+				case QUOTE:
+					out += '"';
+					break;
+				case SQUOTE:
+					out += "'";
+					break;
+				case BACKSLASH:
+					out += "\\";
+					break;
+				case SLASH:
+					out += "/";
+					break;
+				case 0x62:
+					out += "\b";
+					break;
+				case 0x66:
+					out += "\f";
+					break;
+				case 0x6e:
+					out += "\n";
+					break;
+				case 0x72:
+					out += "\r";
+					break;
+				case 0x74:
+					out += "\t";
+					break;
+				case U: {
+					const unit = hex4(s, i + 1);
+					if (unit >= 0) {
+						i += 4;
+						out += String.fromCharCode(unit);
+						// A high surrogate at the streaming edge may acquire its low
+						// surrogate in the next fragment, so do not commit it yet.
+						if (unit >= 0xd800 && unit < 0xdc00 && this.mode !== "strict" && i + 7 > n && unstableFrom < 0) {
+							unstableFrom = escapeStart;
+						}
+					} else {
+						if (i + 5 > n && this.mode !== "strict" && unstableFrom < 0) unstableFrom = escapeStart;
+						out += "\\u"; // invalid \u — keep literal
 					}
-				} else {
-					if (i + 5 > n && this.mode !== "strict" && unstableFrom < 0) unstableFrom = escapeStart;
-					out += "\\u"; // invalid \u — keep literal
+					break;
 				}
-			} else {
-				out += `\\${s[i]}`; // invalid escape — keep backslash literal
+				default:
+					out += `\\${s[i]}`; // invalid escape — keep backslash literal
 			}
 			i++;
 			runStart = i;
