@@ -11,6 +11,7 @@ use lina_core::judge::{Asker, By, Case, Fallback, Judge, Model, Point};
 use lina_core::store::AgentId;
 use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
 use lina_core::talk::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
+use lina_core::world::context::system_clock;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -137,12 +138,20 @@ async fn a_reply_no_judge_checked_in_time_is_held_back_not_sent_on_the_default()
     let magpie = Magpie::start(replies);
     let gateway =
         lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key").unwrap();
-    let model = Model {
-        id: "judge-small".into(),
-        effort: "low".into(),
-    };
-    let judge = Arc::new(Judge::new(Arc::new(gateway), Some(model)));
-    let guard = BondReplyBoundary::new(store(&db, 2).await, judge, Arc::new(EmptyInner), true);
+    owner(&db)
+        .await
+        .batch_execute(
+            r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+                   '{"model_uses": {"judge": {"model": "judge-small", "reasoning_effort": "low"}}}', '[]')"#,
+        )
+        .await
+        .unwrap();
+    let guard = BondReplyBoundary::new(
+        store(&db, 2).await,
+        Arc::new(gateway),
+        Arc::new(EmptyInner),
+        system_clock(),
+    );
     let turn = TurnContext {
         agent: AgentId::new("alpha"),
         conversation: Uuid::new_v4(),
@@ -151,12 +160,18 @@ async fn a_reply_no_judge_checked_in_time_is_held_back_not_sent_on_the_default()
         routine: false,
         owner_talk: true,
         eligible_social: true,
+        checked: true,
+        held_lines: Vec::new(),
         attempt: 0,
     };
     let draft = DraftReply {
         messages: vec!["It was quiet by the harbor.".into()],
     };
-    assert!(guard.needs_check(&turn));
+    // While World is off the reply was written with no feeling, so it needs no judge.
+    assert_eq!(guard.check(&turn, &draft).await, CheckOutcome::Pass);
+    assert!(magpie.requests().is_empty());
+    db.world_on();
+    assert!(guard.needs_check(&turn).await);
     assert_eq!(guard.check(&turn, &draft).await, CheckOutcome::Pass);
     for name in &names {
         assert_eq!(

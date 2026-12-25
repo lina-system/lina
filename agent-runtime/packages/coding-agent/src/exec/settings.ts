@@ -186,6 +186,9 @@ export const cfgBashReapBackground = register({
 	},
 });
 
+/** Off in an engine that goes on with the turn of one that is gone: what that one left outlives the turn, as with one engine. */
+export const cfgBashReapOrphans = register({ id: "bash.reapOrphans", type: "boolean", default: true });
+
 export const cfgBashGitGuard = register({
 	id: "bash.gitGuard",
 	type: "boolean",

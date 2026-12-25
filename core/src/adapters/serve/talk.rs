@@ -23,6 +23,7 @@ use crate::goals::drive;
 use crate::panics;
 use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
+use crate::talk::awaiting::Owed;
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::Frame;
 use crate::talk::queued_edit::{self, DispatchState};
@@ -70,6 +71,9 @@ pub(crate) struct Replies(std::sync::Mutex<HashMap<Uuid, Reply>>);
 
 struct Reply {
     opening: Option<(AgentId, String)>,
+    /// The opener a stop consumed and when, until the next reply begins: a repeated stop can still be stored, but
+    /// reaches no turn queued after the first.
+    stopped: Option<((AgentId, String), std::time::Instant)>,
     stops: broadcast::Sender<()>,
 }
 
@@ -81,6 +85,7 @@ impl Replies {
             .entry(conversation)
             .or_insert_with(|| Reply {
                 opening: None,
+                stopped: None,
                 stops: broadcast::Sender::new(1),
             })
             .stops
@@ -93,6 +98,7 @@ impl Replies {
         if stops.conversation.is_empty() {
             let visible = turn.reset_for.as_ref().unwrap_or(&turn.message);
             reply.opening = Some((turn.agent.clone(), visible.clone()));
+            reply.stopped = None;
         }
     }
 
@@ -101,19 +107,23 @@ impl Replies {
         replies.get_mut(&conversation).unwrap().opening = None;
     }
 
-    pub(crate) fn stop(&self, agent: &str, message: &str) {
+    /// Signals the conversation whose pending reply `message` opened, and returns it with the time of the signal. A
+    /// repeated stop signals nothing and returns the first time.
+    pub(crate) fn stop(&self, agent: &str, message: &str) -> Option<(Uuid, std::time::Instant)> {
+        let named = |(a, id): &(AgentId, String)| a.as_str() == agent && id == message;
         // Compare, consume and notify under the same lock as the change of opener.
-        for reply in self.0.lock().unwrap().values_mut() {
-            if reply
-                .opening
-                .as_ref()
-                .is_some_and(|(a, id)| a.as_str() == agent && id == message)
-            {
-                reply.opening = None;
+        for (conversation, reply) in self.0.lock().unwrap().iter_mut() {
+            if let Some(opening) = reply.opening.take_if(|opening| named(opening)) {
+                reply.stopped = Some((opening, std::time::Instant::now()));
                 let _ = reply.stops.send(());
-                break;
+            }
+            if let Some((opening, at)) = &reply.stopped
+                && named(opening)
+            {
+                return Some((*conversation, *at));
             }
         }
+        None
     }
 }
 
@@ -148,7 +158,10 @@ pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
             match job {
                 Job::Keep => keep(&app),
                 // The refine loop runs it, so no refiner runs twice at once.
-                Job::Nightly => app.night.notify_one(),
+                Job::Nightly => {
+                    app.night.notify_one();
+                    app.self_night.notify_one();
+                }
             }
         }
         let mut waiting = app.waiting.lock().await;
@@ -345,7 +358,7 @@ struct Ended {
     agent: AgentId,
     turn: Uuid,
     stream: UnboundedSender<Frame>,
-    owed: Option<bool>,
+    owed: Option<Owed>,
 }
 
 enum Open {
@@ -381,8 +394,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     }) => {
                         drop(waiting);
                         let owed =
-                            talk::awaiting::owed(&app.services.store, &agent, conversation, turn)
-                                .await;
+                            talk::awaiting::owed(&app.services, &agent, conversation, turn).await;
                         ended = Some(Ended {
                             agent,
                             turn,
@@ -397,8 +409,8 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                         agent,
                         turn,
                         stream: _open,
-                        owed: Some(true),
-                    }) => match more(&app, conversation, (agent, turn)).await {
+                        owed: Some(owed @ (Owed::Messages | Owed::Rest)),
+                    }) => match more(&app, conversation, (agent, turn), owed).await {
                         Some(next) => next,
                         None => {
                             waiting.remove(&conversation);
@@ -634,13 +646,18 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
     }
     // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
     app.services.refine.notify_one();
+    app.services.inner_life.notify_one();
     ended
 }
 
-/// The turn for the person's messages the turn that just ended left without a reply (lina#599), run with no client
-/// reading its frames.
-async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) -> Option<Waiting> {
-    let turn = talk::awaiting::extra(&app.services.store, &agent, conversation, ended).await?;
+/// The turn for what the turn that just ended left owed (lina#599, lina#179), run with no client reading its frames.
+async fn more(
+    app: &App,
+    conversation: Uuid,
+    (agent, ended): (AgentId, Uuid),
+    owed: Owed,
+) -> Option<Waiting> {
+    let turn = talk::awaiting::extra(&app.services, &agent, conversation, ended, owed).await?;
     let (frames, _) = mpsc::unbounded_channel();
     let stops = Stops {
         agent: app.stops.subscribe(),

@@ -63,7 +63,7 @@ Everything is in `~/lina-server`, which is also `LINA_HOME`:
 | `lina-core`, `lina-node`, `lina-telegram`, `lina-agent-runtime` | The binaries of the archive. |
 | `apps/` | The web app's build, which `lina-core` serves. |
 | `skills/`, `store/`, `licenses/` | The skills shipped with Larnax, the store's Compose file and first-start script, and the licence files. |
-| `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional and the core does not make it: run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on. |
+| `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional: the core makes it for the first correction of an area page, or run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on before that. One that is lost [is not made again](../core/storage.md#current-storage-layout). |
 
 The store's data is in the Docker volume `lina-server-pgdata`.
 
@@ -98,6 +98,95 @@ the same line, from `1048576` (1 MiB) to `14680064` (14 MiB). The core does not 
 log (`journalctl --user -u lina-server`). The app, `lina-telegram` and `lina-node` read the value from the core, and files saved
 earlier stay readable ([docs/core/storage.md](../core/storage.md#large-file-threshold)). Clients from before this setting always
 split at 8 MiB, so upgrade every `lina-node` and `lina-telegram` before you change the value.
+
+## Back up and recover
+
+Turn daily backups on, with a folder on another disk if you can:
+
+```sh
+(export $(grep -E '^LINA_' ~/lina-server/env | grep -v LINA_SERVE_FLAGS); ./lina-core storage schedule /mnt/backup/lina)
+```
+
+The store of an install made by the install command runs in Docker, so also add `--store-container lina-server-db-1` to
+`LINA_SERVE_FLAGS` in `~/lina-server/env` and restart `lina-server`. The first backup starts within a minute. If one fails,
+LINA opens a to-do. A set holds `env` with its passwords, so treat the folder as you treat the server.
+
+Recovery needs the backup folder, a `lina-core` of the same release or a newer one, `git`, and PostgreSQL with pgvector. It
+needs no app and no account:
+
+1. Start an empty store and choose an empty `LINA_HOME`. The set's `files/env` has the old settings and
+   `files/store/compose.yaml` the store's container.
+2. Set `LINA_HOME`, `LINA_STORE_OWNER_DSN` and `LINA_STORE_DSN` for the new server, then run:
+
+   ```sh
+   lina-core storage list /mnt/backup/lina
+   lina-core storage restore /mnt/backup/lina <date> --forge "file://$LINA_HOME/repos/{repo}.git" | tee restore.log
+   echo "exit ${PIPESTATUS[0]}"
+   lina-core storage check --forge "file://$LINA_HOME/repos/{repo}.git"
+   ```
+
+   Add `--store-container <name>` when the machine has no PostgreSQL tools, and always when the backup was taken with it.
+   `pg_restore` reads no dump of a newer `pg_dump`, so a set taken with this machine's tools needs tools of that version
+   or a newer one.
+3. Keep `restore.log` as the evidence. It names the tables, rows, grants, repositories and files that were compared, each
+   repository's head, the withdrawals applied and the time they are known through. Both commands must exit `0`. It reads
+   like this:
+
+   ```text
+   database: 186 tables and 342 rows, each table as in the set
+   rights: 2 roles and 3681 grants and rules, as in the set
+   repository inbox: 1 refs, as in the set
+   repository brain: 1 refs, as in the set
+   files: 11 of 612751058 bytes, each as the backup read it
+   withdrawals since the backup: 0 forgotten, 1 rooms left out, 0 access revoked, known through 2026-12-23 16:49:22 UTC
+   head inbox 328f20173aab88f5869d3820b04a40a079868402
+   head brain 4649008536ea8c40cc078b76f77f185fa5de99b2
+   references: every other one has its commit or file
+   restored: /mnt/backup/lina/2026-12-23 of 2026-12-23T16:49:11.317670Z into the store lina and /srv/lina-server
+   ```
+
+   A list of settings to look at again follows, because they are those of the day of the backup: spending allowances and
+   limits, nodes with `--os-only`, tool servers in `mcp.json`, messenger, mail and calendar reading, outside messages,
+   routines and goals, notices, World and each agent's self refiner.
+
+   If the list shows an earlier set of that day, such as `<date>.1`, it has something that the later one lacks: restore it
+   by that name, or copy what is missing from it.
+
+   A damaged or missing file ends the restore with exit `1` and a line that names it, and the store stays closed. Choose
+   another day of `storage list`, or put the file back and run the same command again.
+
+   All sets of a folder share one `withdrawals.json`, so another day does not help when that file is the problem. If it is
+   gone for good and the old store does not answer, `--missing-withdrawals accept` opens the set without it. If it is damaged
+   or another installation's, move it out of the folder first and keep it. What you made LINA forget after that backup may
+   then be back, so forget it again.
+4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Check the owner
+   devices in `LINA_SERVE_FLAGS` and `LINA_APP_TOKEN` there too: a device you took off the line, or a token you changed after
+   the backup, is back. Check `mcp.json` in `$LINA_HOME` too: a tool server you took out of it after the backup is back, and
+   signed in.
+
+   Change `LINA_SERVE_FLAGS` before the first start in these two cases, both at once if you have both:
+   - You switched the screen summaries off after the backup: that source is on again, so take `--screen-summaries` out.
+   - You put a question on hold after the backup: it is not on hold any more and can be answered with its recommendation
+     right after the start, so add `--goal-driver off`.
+
+   If you switched an agent's self refiner off after the backup, it is on again: run
+   `lina-core agent set <agent> --self-refiner off` before the first start.
+
+   Then start `lina-server`. If you switched World off after the backup, switch it off again first
+   ([world.md](../core/world.md#world-switch)). That works only on the running server, so a first message that was waiting
+   at the backup can go out before it. In the two cases above, switch the source off
+   ([capture.md](../core/capture.md#another-tools-screen-summaries)) and put the question on hold, give the flags back
+   their old values, and restart.
+
+   If the restore said that approvals need a passkey and the store has none, run `lina-core passkey off`, and later add a
+   passkey and turn the check on again. Then open a conversation.
+   [Renew](../core/nodes.md#removing-a-node-or-replacing-its-token) each node whose token you replaced after the backup, and
+   invite each node that joined after it.
+5. When the old server is gone for good, run `lina-core storage backup` once with the same folder and
+   `LINA_HOME` set. Until then the new
+   server leaves that folder alone and says so in a to-do, so a drill cannot replace the backups of a server in use.
+
+The [restore command](../core/storage.md#lina-core-storage-restore) says what each check covers.
 
 ## Upgrade
 
@@ -184,8 +273,9 @@ the question.
    ```
 
    `data report --before` exits `0` only on `only additions` (a reviewed drop migration such as `0204` lists its dropped
-   tables under `missing`; verify any mismatch against `storage/postgres/migrations/`). A store that `migrate` took past
-   `0212` lists `public.events` as `rewritten by a migration`: `0212` renames the source of the goals domain's events
+   tables under `missing`; verify any mismatch against `storage/postgres/migrations/`). An upgrade that drops the
+   constant `world.bond_kinds.recovery_pace_days`, which nothing read, lists that one column. A store that `migrate`
+   took past `0212` lists `public.events` as `rewritten by a migration`: `0212` renames the source of the goals domain's events
    from `work` to `goals`, and the report accepts exactly the rows that migration wrote, with nothing else changed.
    `data read-back` starts the engine from a folder in `TMPDIR` (`/tmp` when unset); where `/tmp` does not allow
    programs to run (`noexec`), the engine never starts and every agent fails with `no_hello`, so run it with

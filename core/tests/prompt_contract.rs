@@ -774,6 +774,7 @@ fn facts() -> Facts {
         hostname: String::new(),
         os_only: false,
         beside_server: false,
+        browser: false,
     }
 }
 

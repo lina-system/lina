@@ -29,24 +29,33 @@ pub struct McpOAuthRuntime {
 
 impl McpOAuthRuntime {
     pub fn new(home: PathBuf) -> Self {
-        Self::from_store(GrantStore::new(home), None)
+        Self::from_store(GrantStore::new(home), None, None)
     }
 
     pub(crate) async fn serving(
         home: PathBuf,
         registry: crate::store::Store,
         owner: crate::store::OwnerStore,
+        public_origin: Option<String>,
     ) -> std::io::Result<Self> {
         let mut store = GrantStore::new(home);
         store.registry = Some(crate::services::mcp::Registry(registry));
         store.recover().await?;
-        Ok(Self::from_store(store, Some(owner)))
+        Ok(Self::from_store(store, Some(owner), public_origin))
     }
 
-    fn from_store(store: GrantStore, removal: Option<crate::store::OwnerStore>) -> Self {
+    fn from_store(
+        store: GrantStore,
+        removal: Option<crate::store::OwnerStore>,
+        public_origin: Option<String>,
+    ) -> Self {
         let store = Arc::new(store);
         let proxy = Arc::new(McpOAuthProxy::new(Arc::clone(&store)));
-        let relay = Arc::new(OAuthRelay::new(Arc::clone(&store), Arc::clone(&proxy)));
+        let relay = Arc::new(OAuthRelay::new(
+            Arc::clone(&store),
+            Arc::clone(&proxy),
+            public_origin,
+        ));
         Self {
             store,
             proxy,

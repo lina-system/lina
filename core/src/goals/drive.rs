@@ -24,7 +24,7 @@ use crate::goals::{
     self, ActLookup, GoalId, NewRun, NewTodo, OpenedBy, Reading, RunId, Seen, StartedBy, TaskId,
     TodoId, Unknown, acts, run_result,
 };
-use crate::memory::briefing::Briefing;
+use crate::memory::{briefing::Briefing, forget};
 use crate::model;
 use crate::permissions::ask::todo::Key;
 use crate::services::Services;
@@ -651,7 +651,7 @@ pub async fn go_ahead(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
             continue;
         };
         let went = scoped_or(store, &keeper, async |tx| {
-            lock_quotes(tx).await?;
+            tx.execute(forget::LOCK, &[]).await?;
             match goals::todo_default(tx, todo, goals::Ending::Due(now)).await? {
                 Some(goal) => went_on(tx, todo, goal).await,
                 None => Ok(None),
@@ -1026,19 +1026,8 @@ pub(crate) async fn pass(
     (turns, says)
 }
 
-/// Taken before the events' lock by a transaction that may wake a goal: a wake marks the messages it quotes, and a forget
-/// holds this lock and such a message when it asks for the events' lock.
-pub(crate) async fn lock_quotes(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-        &[],
-    )
-    .await?;
-    Ok(())
-}
-
 async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven, StoreError> {
-    lock_quotes(tx).await?;
+    tx.execute(forget::LOCK, &[]).await?;
     // Take events::LOCK before any read so concurrent core rejections/resumes cannot race this pass.
     tx.execute(events::LOCK, &[]).await?;
     let Some(row) = talk::agent(tx, &goal.agent).await? else {

@@ -3,6 +3,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -173,9 +174,9 @@ async fn talk(
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
-    let _ = app
-        .shared(async |tx| crate::outgoing::drop_for_agent_talk(tx, &agent).await)
-        .await;
+    if let Err(error) = crate::outgoing::drop_for_agent_talk(&app.services.store, &agent).await {
+        crate::store::report(&error);
+    }
     let target = Target {
         conversation: None,
         item: None,
@@ -508,15 +509,23 @@ async fn said(
 async fn stop(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> StatusCode {
     let message = query(&uri, "message_id");
     let agent = AgentId::new(agent);
-    if let Some(id) = &message {
-        app.replies.stop(agent.as_str(), id);
+    // The conversation the stop reached, none for all of the agent's, and when.
+    let reached = if let Some(id) = &message {
+        app.replies
+            .stop(agent.as_str(), id)
+            .map(|(conversation, at)| (Some(conversation), at))
     } else {
+        let at = Instant::now();
         let _ = app.stops.send(agent.clone());
-    }
+        Some((None, at))
+    };
     if let Err(error) = app
         .services
         .store
         .scoped(&agent, async |tx| {
+            if let Some((conversation, at)) = reached {
+                talk::awaiting::stop_queued(tx, &agent, conversation, at).await?;
+            }
             talk::awaiting::cancel(tx, &agent, message.as_deref()).await
         })
         .await

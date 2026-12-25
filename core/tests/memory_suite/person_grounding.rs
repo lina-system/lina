@@ -8,7 +8,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::{db_init, open_conv, owner};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::{Person, Refiner};
-use lina_core::store::AgentId;
+use lina_core::store::{AgentId, Store};
 use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -298,4 +298,303 @@ async fn bare_yes_is_a_fact_after_a_factual_question_and_nothing_after_a_suggest
         assert!(reply.ends_with("Do you work at a bakery?"), "{reply}");
         assert!("First remark.".len() + reply.chars().count() <= 2_000);
     }
+}
+
+async fn owner_says(o: &Client, conv: Uuid, uid: &str, words: &str) {
+    let content = format!("[LINA app] 2026-12-20 12:00 UTC\n\n{words}");
+    insert_turn(o, conv, "user", "owner", uid, &content, None).await;
+}
+
+/// The agent's own line on the person's page, from the message `uid`.
+async fn remembered(s: &Store, uid: &str, text: &str) -> i64 {
+    sc!(s, "a", |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT memory.add_line(memory.page_of('person:owner', false), NULL, current_date, $1,
+                     ARRAY(SELECT message_id FROM talk.messages WHERE uid = $2))",
+                &[&text, &uid],
+            )
+            .await?
+            .get::<_, i64>(0))
+    })
+}
+
+/// Reads the next conversation with a model that states `facts`, each from the messages named beside it, and returns the
+/// request. With no messages named the model left them out.
+async fn read_with(s: &Store, facts: &[(&str, &[u8])]) -> String {
+    let batch = sc!(s, "a", |tx| Person::nightly(lina_core::world::read::served)
+        .next(tx)
+        .await)
+    .expect("batch");
+    let drawn: Vec<_> = facts
+        .iter()
+        .map(|(text, cited)| match cited {
+            [] => json!({"text": text, "about": "person"}),
+            _ => json!({"text": text, "messages": cited, "about": "person"}),
+        })
+        .collect();
+    let supported: Vec<usize> = (1..=facts.len()).collect();
+    let mock = Magpie::start(vec![
+        Reply::Stream(vec![json!({"conclusions": drawn}).to_string()], None),
+        Reply::Stream(vec![json!({"supported": supported}).to_string()], None),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let outcome = Person::nightly(lina_core::world::read::served)
+        .refine(&gateway, &AgentId::new("a"), &batch)
+        .await
+        .expect("outcome");
+    sc!(s, "a", |tx| Person::nightly(lina_core::world::read::served)
+        .store(tx, batch, outcome)
+        .await);
+    mock.requests()[0].body.to_string()
+}
+
+const LIVE: &str =
+    "SELECT text FROM memory.lines WHERE state IN ('current', 'contested') ORDER BY line_id";
+
+/// Ways a model can cite the messages of a conversation. The first states the fact; the last came after its correction
+/// and says nothing about it.
+const CITED: [(&str, &[u8]); 4] = [
+    ("one", &[1]),
+    ("two", &[2]),
+    ("later", &[1, 3]),
+    ("none", &[]),
+];
+
+#[tokio::test]
+async fn an_old_message_does_not_bring_back_a_replaced_or_ended_fact() {
+    const OSLO: &str = "The person lives in Oslo.";
+    const BOAT: &str = "The person owns a boat.";
+    const BERGEN: &str = "The person lives in Bergen.";
+    for (name, cited) in CITED {
+        let db = db_init(&format!("person_replaced_fact_{name}"), &["a"]);
+        let o = owner(&db).await;
+        let s = crate::store(&db, 1).await;
+        let unread = open_conv(&o, "a", "app").await;
+        // An agent has one app conversation; the refiner reads what the person says in a goal's too.
+        let read = open_conv(&o, "a", "goal").await;
+        owner_says(&o, unread, "oslo", "I live in Oslo and own a boat.").await;
+        // The line does not cite this message, which is older than the correction too.
+        owner_says(
+            &o,
+            unread,
+            "dark",
+            "I live in Oslo with my boat, so evenings are dark.",
+        )
+        .await;
+        owner_says(&o, read, "bergen", "I moved to Bergen and sold the boat.").await;
+        owner_says(&o, unread, "weather", "What is the weather tomorrow?").await;
+        // Sent after the correction, but stored before the agent acts on it.
+        let later = open_conv(&o, "a", "goal").await;
+        owner_says(&o, later, "back", "I moved back to Oslo.").await;
+        for conv in [read, later] {
+            ex!(
+                o,
+                "INSERT INTO memory.refine_marks (refiner, subject, mark)
+                 SELECT 'person', conversation_id::text, seq::text FROM talk.turns WHERE conversation_id = $1",
+                conv
+            );
+        }
+        let old = remembered(&s, "oslo", OSLO).await;
+        let boat = remembered(&s, "oslo", BOAT).await;
+        let closed: (String, bool) = sc!(&s, "a", |tx| {
+            let row = tx
+                .query_one(
+                    "WITH said AS (SELECT message_id AS id FROM talk.messages WHERE uid = 'bergen')
+                     SELECT kept.outcome, memory.end_line($3, 'outdated', ARRAY[said.id])
+                     FROM said CROSS JOIN LATERAL memory.remember_line(
+                         memory.page_of('person:owner', false), current_date, $1, said.id, $2, NULL) AS kept",
+                    &[&BERGEN, &old, &boat],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        });
+        assert_eq!(closed, ("added".to_owned(), true));
+
+        let asked = read_with(&s, &[(OSLO, cited), (BOAT, cited)]).await;
+        for past in [OSLO, BOAT] {
+            assert!(asked.contains(&format!("(message 1) {past}")), "{asked}");
+        }
+        let live: Vec<String> = rows! { o, LIVE };
+        assert_eq!(live, [BERGEN], "{name}");
+
+        // The person said it again after the correction: that message is news.
+        ex!(
+            o,
+            "DELETE FROM memory.refine_marks WHERE refiner = 'person' AND subject = $1",
+            later.to_string()
+        );
+        read_with(&s, &[(OSLO, &[1])]).await;
+        let live: Vec<String> = rows! { o, LIVE };
+        assert_eq!(live, [BERGEN, OSLO], "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_forgotten_line_does_not_stop_the_facts_beside_it() {
+    const BEES: &str = "The person keeps bees.";
+    const TEA: &str = "The person likes green tea.";
+    const STORED: &str = "SELECT text FROM memory.lines ORDER BY line_id";
+    // A message that alone never was the line's source is not in the ledger.
+    for (name, cited) in CITED.into_iter().filter(|(name, _)| *name != "two") {
+        let db = db_init(&format!("person_forgotten_line_{name}"), &["a"]);
+        let o = owner(&db).await;
+        let s = crate::store(&db, 1).await;
+        let conv = open_conv(&o, "a", "app").await;
+        owner_says(&o, conv, "facts", "I keep bees and I like green tea.").await;
+        owner_says(&o, conv, "honey", "They gave a lot of honey this year.").await;
+        let line = remembered(&s, "facts", BEES).await;
+        let elsewhere = open_conv(&o, "a", "goal").await;
+        let (order, _, _) = crate::forget::insert_turn_msg(
+            &o,
+            elsewhere,
+            "a",
+            "running",
+            "order",
+            None,
+            &format!("Forget line:{line}"),
+        )
+        .await;
+        forget::run(
+            &s,
+            None,
+            &AgentId::new("a"),
+            order,
+            &[TargetRef::Line(line)],
+            Scope::Item,
+        )
+        .await
+        .unwrap();
+
+        owner_says(&o, conv, "weather", "What is the weather tomorrow?").await;
+
+        let asked = read_with(&s, &[(BEES, cited), (TEA, &[1])]).await;
+        assert!(!asked.contains(BEES), "{asked}");
+        let stored: Vec<String> = rows! { o, STORED };
+        assert_eq!(stored, [TEA], "{name}");
+        let marked: i64 = q1!(
+            o,
+            "SELECT count(*) FROM memory.refine_marks WHERE refiner = 'person' AND subject = $1",
+            conv.to_string()
+        );
+        assert_eq!(marked, 1, "the conversation is read");
+
+        owner_says(&o, conv, "again", "I keep bees.").await;
+        read_with(&s, &[(BEES, &[1])]).await;
+        let stored: Vec<String> = rows! { o, STORED };
+        assert_eq!(stored, [TEA, BEES], "{name}");
+    }
+}
+
+/// One pass over the next conversation, with the model's `answers` as they are.
+async fn read_answers(s: &Store, answers: &[&str]) {
+    let batch = sc!(s, "a", |tx| Person::nightly(lina_core::world::read::served)
+        .next(tx)
+        .await)
+    .expect("batch");
+    let mock = Magpie::start(
+        answers
+            .iter()
+            .map(|a| Reply::Stream(vec![(*a).to_owned()], None))
+            .collect(),
+    );
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let outcome = Person::nightly(lina_core::world::read::served)
+        .refine(&gateway, &AgentId::new("a"), &batch)
+        .await
+        .expect("outcome");
+    sc!(s, "a", |tx| Person::nightly(lina_core::world::read::served)
+        .store(tx, batch, outcome)
+        .await);
+    assert_eq!(mock.requests().len(), answers.len());
+}
+
+#[tokio::test]
+async fn an_unreadable_answer_leaves_the_messages_for_another_try() {
+    const FACT: &str = r#"{"conclusions": [{"text": "The person keeps bees.", "messages": [1], "about": "person"}]}"#;
+    const CUT: &str = r#"{"conclusions": [{"text": "The person ke"#;
+    let db = db_init("person_unreadable", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    owner_says(&o, conv, "bees", "I keep bees.").await;
+
+    read_answers(&s, &[CUT]).await;
+    read_answers(&s, &[FACT, "They support it."]).await;
+    let marked: i64 = cnt!(o, "memory.refine_marks WHERE refiner = 'person'");
+    assert_eq!(marked, 0, "nothing was read");
+    read_answers(&s, &[FACT, r#"{"supported": [1]}"#]).await;
+    let stored: Vec<String> = rows! { o, LIVE };
+    assert_eq!(stored, ["The person keeps bees."]);
+
+    // A later batch starts its own count, and is passed over with a note after the third unreadable answer.
+    owner_says(&o, conv, "tea", "I like green tea.").await;
+    for _ in 0..3 {
+        read_answers(&s, &[CUT]).await;
+    }
+    assert!(
+        sc!(&s, "a", |tx| Person::nightly(
+            lina_core::world::read::served
+        )
+        .next(tx)
+        .await)
+        .is_none()
+    );
+    let noted: i64 = cnt!(o, "memory.refine_passed WHERE refiner = 'person'");
+    assert_eq!(noted, 1);
+
+    // No fact in the messages is a normal answer.
+    owner_says(&o, conv, "thanks", "Thank you very much.").await;
+    read_answers(&s, &[r#"{"conclusions": []}"#]).await;
+    assert!(
+        sc!(&s, "a", |tx| Person::nightly(
+            lina_core::world::read::served
+        )
+        .next(tx)
+        .await)
+        .is_none()
+    );
+    let noted: i64 = cnt!(o, "memory.refine_passed WHERE refiner = 'person'");
+    assert_eq!(noted, 1);
+}
+
+/// Adds `text` about the person's home, from the messages `uids`.
+async fn home(s: &Store, at: &str, text: &str, uids: &[&str]) -> Option<i64> {
+    sc!(s, "a", |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT memory.add_line(memory.page_of('person:owner', false), NULL, $1::text::date, $2,
+                     ARRAY(SELECT message_id FROM talk.messages WHERE uid = ANY($3)), subject_key => 'home')",
+                &[&at, &text, &uids],
+            )
+            .await?
+            .get::<_, Option<i64>>(0))
+    })
+}
+
+#[tokio::test]
+async fn a_message_that_took_part_in_a_correction_can_state_the_fact_again() {
+    const OSLO: &str = "The person lives in Oslo.";
+    const BERGEN: &str = "The person lives in Bergen.";
+    let db = db_init("person_moved_back", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    owner_says(&o, conv, "oslo", "I live in Oslo.").await;
+    owner_says(&o, conv, "bergen", "I moved to Bergen in spring.").await;
+    owner_says(&o, conv, "back", "In November I moved back to Oslo.").await;
+    assert!(home(&s, "2026-12-01", OSLO, &["oslo"]).await.is_some());
+    // The model cites both later messages for the move.
+    assert!(
+        home(&s, "2026-12-20", BERGEN, &["bergen", "back"])
+            .await
+            .is_some()
+    );
+    let live: Vec<String> = rows! { o, LIVE };
+    assert_eq!(live, [BERGEN]);
+    assert!(
+        home(&s, "2026-12-20", OSLO, &["bergen", "back"])
+            .await
+            .is_some()
+    );
 }

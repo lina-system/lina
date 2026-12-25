@@ -507,6 +507,7 @@ async fn owner_agent_settings_returns_taste_summary_after_adoption_only() {
                         made_from_keys: Vec::new(),
                         whereabouts_time: None,
                         whereabouts_days: Vec::new(),
+                        visit: None,
                         note: None,
                         at_rfc3339: Some(format!("{day}T12:00:00Z")),
                     },
@@ -543,6 +544,7 @@ async fn owner_agent_settings_hides_bond_internals_and_updates_relationship_line
     use lina_core::world::bonds::{self, BondEventInput, EventKind};
 
     let e = Env::owner("agent_settings_bonds_privacy", &[], Vec::new(), true);
+    e.db.world_on();
     let path = "/agents/alpha";
     let (st, before) = e.ocall(Method::GET, path, None).await;
     assert_eq!(st, 200);
@@ -590,6 +592,48 @@ async fn owner_agent_settings_hides_bond_internals_and_updates_relationship_line
             "leaked {secret:?} in {serialized}"
         );
     }
+}
+
+#[tokio::test]
+async fn owner_agent_settings_shows_the_fixed_relationship_sentence_while_world_is_off() {
+    use lina_core::application::display_rule::Reading;
+    use lina_core::application::inner_life::Refusals;
+    use lina_core::application::relationship_line;
+
+    const LINE: &str = "We plan small trips together.";
+    let e = Env::owner("agent_settings_world_off", &[], Vec::new(), true);
+    let (owner, connection) = tokio_postgres::connect(&e.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner
+        .batch_execute(
+            "UPDATE world.agents SET persona = 'Alpha is brief.' WHERE agent_id = 'alpha';
+             INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+                 VALUES ('person:owner@alpha', 'alpha', 'person', 'owner', 'They plan trips.', 'owner');
+             SELECT world.set_enabled(true, now());",
+        )
+        .await
+        .unwrap();
+    let store = Store::connect(&e.db.app_dsn(), 4).await.unwrap();
+    let writer = Magpie::start(vec![says(LINE)]);
+    let gateway = lina_core::model::Magpie::new(&writer.base_url(), "test-key").unwrap();
+    let alpha = AgentId::new("alpha");
+    let written =
+        relationship_line::write(&store, &gateway, &alpha, &mut Refusals::default()).await;
+    assert_eq!(written.unwrap(), Reading::Stored);
+
+    let shown = async || {
+        let (status, view) = e.ocall(Method::GET, "/agents/alpha", None).await;
+        assert_eq!(status, 200);
+        view["relationship"].clone()
+    };
+    assert_eq!(shown().await, LINE);
+    owner
+        .execute("SELECT world.set_enabled(false, now())", &[])
+        .await
+        .unwrap();
+    assert_eq!(shown().await, "아직 관계 기록이 없어요.");
 }
 
 #[tokio::test]
@@ -1397,6 +1441,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         stall: lina_core::goals::STALL,
         store,
         preview_life: Duration::from_secs(1800),
+        public_url: None,
         screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,

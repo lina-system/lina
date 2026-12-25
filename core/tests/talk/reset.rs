@@ -226,6 +226,59 @@ async fn a_reset_wake_that_never_starts_still_owes_the_message_until_a_stop() {
     }
 }
 
+/// The wake of the reset never started, so the turn that answers the message later may promise more, as any other may.
+#[tokio::test]
+async fn a_promise_after_a_reset_wake_that_never_started_is_followed() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use lina_core::scheduler::{RoutineChange, cron};
+    use std::os::unix::fs::PermissionsExt as _;
+    let name = "talk_reset_no_engine_rest";
+    let db = alpha_db(name);
+    db_batch(&db, FEELING_LIVE).await;
+    let m = promising(rs! {
+        Reply::Limited(3600),
+        says("Good morning."),
+        says("Give me a moment."),
+        says("The express."),
+    });
+    let script = crate::safe_retry::engine_wrapper(name);
+    let args = ["--engine", script.to_str().unwrap()];
+    let core = Core::start_with_args(&db, &m, &args);
+    say(&core, "Which train?").await;
+    drop(core);
+    db_batch(&db, DUE).await;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+    let core = Core::start_with_args(&db, &m, &args);
+    until("the wake to fail", || async {
+        (turns(&db).await == ["failed", "failed"]).then_some(())
+    })
+    .await;
+    drop(core);
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Only the end of a routine opens a turn for the message without a new one of the person, which would carry it itself.
+    let routine = RoutineChange {
+        cron: Some("0 0 1 1 *"),
+        zone: Some("UTC"),
+        prompt: Some("Say good morning."),
+        ..Default::default()
+    };
+    let long_due = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::days(3 * 366);
+    cron::set(&store(&db).await, &AgentId::new("alpha"), "yearly", routine, long_due)
+        .await
+        .unwrap()
+        .unwrap();
+    let _core = Core::start_with_args(&db, &m, &args);
+    until("the rest of the reply", || async {
+        (spoken(&db).await == ["Good morning.", "Give me a moment.", "The express."]).then_some(())
+    })
+    .await;
+    assert_eq!(
+        asked_for_more(&m),
+        [json!({"message": "Which train?", "reply": "Give me a moment."})]
+    );
+}
+
 #[tokio::test]
 async fn newer_answer_or_superseding_message_consumes_the_wait() {
     for (name, message) in [

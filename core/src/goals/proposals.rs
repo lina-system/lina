@@ -5,6 +5,7 @@
 use serde_json::json;
 
 use super::{NewTodo, OpenedBy, todo_approval, todo_open};
+use crate::events;
 use crate::memory::learn::findings;
 use crate::permissions::ask::todo::content_version;
 use crate::permissions::floor::{self, POST_PUBLISH};
@@ -31,6 +32,8 @@ pub async fn open_pending(store: &Store) -> Result<usize, StoreError> {
         for listed in pending {
             let did_open = store
                 .scoped(agent, async |tx| {
+                    // A forget holds the events lock when it reaches the proposal, so the lock comes before the row here too.
+                    tx.execute(events::LOCK, &[]).await?;
                     // Re-read and lock inside this transaction so concurrent source withdrawal
                     // either cancels before we open a card or waits and retracts the card we attach.
                     let Some(item) =

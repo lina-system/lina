@@ -49,6 +49,8 @@ mod acts;
 mod board;
 #[path = "goals_suite/branch.rs"]
 mod branch;
+#[path = "goals_suite/browser_profiles.rs"]
+mod browser_profiles;
 #[path = "goals_suite/cors.rs"]
 mod cors;
 #[path = "goals_suite/day_start.rs"]
@@ -83,6 +85,8 @@ mod handoff;
 mod home;
 #[path = "goals_suite/image_kit.rs"]
 mod image_kit;
+#[path = "goals_suite/impact.rs"]
+mod impact;
 #[path = "goals_suite/judge_calls.rs"]
 mod judge_calls;
 #[path = "goals_suite/lead.rs"]
@@ -109,6 +113,8 @@ mod passkeys;
 mod progress;
 #[path = "goals_suite/push.rs"]
 mod push;
+#[path = "goals_suite/quota.rs"]
+mod quota;
 #[path = "goals_suite/receipt.rs"]
 mod receipt;
 #[path = "goals_suite/recheck.rs"]
@@ -127,6 +133,8 @@ mod todo;
 mod usage_agents;
 #[path = "goals_suite/views.rs"]
 mod views;
+#[path = "goals_suite/world_switch.rs"]
+mod world_switch;
 #[path = "goals_suite/world_usage.rs"]
 mod world_usage;
 #[path = "goals_suite/write_grants.rs"]
@@ -256,6 +264,7 @@ mod helpers {
             hostname: String::new(),
             os_only: false,
             beside_server: false,
+            browser: false,
         }
     }
     pub async fn open_goal(s: &Store, agent: &str, title: &str, area: Option<&str>) -> GoalId {

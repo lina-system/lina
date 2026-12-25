@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! The embed refiner: embeds rows newest-first and records rows refused as too long.
 
-use crate::memory::reembed;
 use crate::memory::refine::{self, Refiner};
+use crate::memory::{forget, reembed};
 use crate::model::{
     self, Embed as _, EmbedFor, Embedding, Index, MAX_TEXT, Magpie, ModelError, Width,
 };
@@ -108,6 +108,8 @@ impl Batch {
         tx: &Transaction<'_>,
         vectors: &[Vec<f32>],
     ) -> Result<(), StoreError> {
+        // The batch goes from the newest row to the oldest, and a forget the other way.
+        forget::hold_off(tx).await?;
         for (row, vector) in self.rows.iter().zip(vectors) {
             let line = row.kind == "line";
             if line {

@@ -130,7 +130,7 @@ async fn recover_then_retry_and_reject_after_stop() {
             1,
             (&[], None),
             (&["lina-engine"], &[]),
-            (&[], &[], &[]),
+            (&[], &[], &[], &[]),
         )
         .await
         .unwrap()
@@ -174,6 +174,7 @@ read -r closing || exit 0
     );
     let spec = Open {
         system_prompt: "Check".into(),
+        subagent_prompt: None,
         tools: vec![],
         models: vec![],
         model: "scripted".into(),
@@ -194,6 +195,7 @@ read -r closing || exit 0
         browser: None,
         request_ids: false,
         async_jobs: false,
+        takes_over: false,
     };
     let mut worker =
         Worker::start(&root.join(file), &root, spec.clone(), Start::First("Check")).unwrap();

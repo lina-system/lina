@@ -581,11 +581,20 @@ aside {
 .set-row.set-quota {
   flex-wrap: wrap;
 }
+.set-quota > .set-lines {
+  flex: 1 0 auto;
+}
 .set-account {
   display: flex;
   flex: 1 0 100%;
   justify-content: space-between;
   gap: 12px;
+}
+.set-account > :first-child {
+  flex: none;
+}
+.set-account > :last-child {
+  text-align: right;
 }
 .set-quota progress {
   width: 100%;

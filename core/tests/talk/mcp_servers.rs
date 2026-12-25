@@ -334,6 +334,11 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
     registration_chat("m16_chat", RegistrationCase::Normal).await;
 }
 
+#[tokio::test]
+async fn a_second_owner_device_signs_in_from_the_chat_link_after_a_refused_try() {
+    registration_chat("mcp_link", RegistrationCase::SecondDevice).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_registration_reply_checks_the_saved_connection() {
     registration_chat("mcp_saved", RegistrationCase::Lost).await;
@@ -380,6 +385,36 @@ async fn an_unreadable_grant_of_a_chat_connection_does_not_stop_the_core() {
     // The grant after it is still checked: nobody has that connection any more.
     let left: Value = serde_json::from_slice(&fs::read(&left_file).unwrap()).unwrap();
     assert_eq!(left["active"], false);
+}
+
+#[tokio::test]
+async fn an_approved_connection_is_saved_after_a_stop_before_its_registration() {
+    registration_chat("mcp_stopped", RegistrationCase::Stopped).await;
+}
+
+#[tokio::test]
+async fn an_approved_connection_whose_name_is_taken_after_a_stop_is_reported_not_saved() {
+    registration_chat("mcp_stopped_taken", RegistrationCase::StoppedThenTaken).await;
+}
+
+#[tokio::test]
+async fn a_removed_connection_does_not_come_back_from_an_earlier_approval() {
+    registration_chat("mcp_stopped_removed", RegistrationCase::StoppedThenRemoved).await;
+}
+
+#[tokio::test]
+async fn an_approval_removed_before_its_registration_is_not_saved_by_a_later_start() {
+    registration_chat("mcp_unsaved_removed", RegistrationCase::RemovedUnsaved).await;
+}
+
+#[tokio::test]
+async fn ending_an_unsaved_approval_does_not_claim_to_remove_another_connection_of_that_name() {
+    registration_chat("mcp_unsaved_shared", RegistrationCase::RemovedUnsavedNameInUse).await;
+}
+
+#[tokio::test]
+async fn an_approved_connection_is_saved_when_the_device_disconnects() {
+    registration_chat("mcp_disconnected", RegistrationCase::Disconnected).await;
 }
 
 // The deferred trigger marks just the registration transaction. Drop its COMMIT reply
@@ -444,10 +479,34 @@ enum RegistrationCase {
     Normal,
     Lost,
     AccountChanged,
+    Stopped,
+    StoppedThenTaken,
+    StoppedThenRemoved,
+    RemovedUnsaved,
+    RemovedUnsavedNameInUse,
+    Disconnected,
+    SecondDevice,
+}
+
+/// The address of the core that its sign-in links and callback name.
+const PUBLIC: &str = "https://core.example.org";
+
+/// Opens a page of the core as a browser on the device at `from` does, without following its redirect.
+async fn open_page(core: &Core, path: &str, from: &str) -> reqwest::Response {
+    lina_core::http_client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("{}{path}", api(core).strip_suffix("/api/lina").unwrap()))
+        .header("x-forwarded-for", from)
+        .send()
+        .await
+        .unwrap()
 }
 
 async fn registration_chat(name: &str, reply: RegistrationCase) {
-    use crate::server::{OWNER_ADDRESS, owner_args};
+    use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
     use axum::{Json, Router, http::HeaderMap, routing::post as route};
     use std::sync::{
         Arc,
@@ -512,6 +571,10 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     let dir = home(name);
     let mut args = owner_args(&dir);
     args.extend(crate::passkey::FLAG.map(str::to_owned));
+    if matches!(reply, RegistrationCase::SecondDevice) {
+        *args.iter_mut().find(|arg| *arg == "phone").unwrap() = "phone,stranger".into();
+        args.extend(["--public-url".into(), PUBLIC.into()]);
+    }
     let config = dir.join("mcp.json");
     let mut existing: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
     existing["mcpServers"]["work"] =
@@ -587,12 +650,42 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         says("Waiting."),
         says("New registration."),
     ]);
-    let m = Magpie::start_with_background(replies, |req| {
+    if matches!(reply, RegistrationCase::StoppedThenRemoved) {
+        replies.truncate(16);
+        replies.extend([
+            connect("again17"),
+            says("Waiting."),
+            says("Approved."),
+            remove("remove17"),
+            says("Removed."),
+        ]);
+    }
+    if matches!(
+        reply,
+        RegistrationCase::RemovedUnsaved | RegistrationCase::RemovedUnsavedNameInUse
+    ) {
+        replies.truncate(16);
+        replies.extend([remove("remove17"), says("Removed.")]);
+    }
+    let background = |req: &Request| {
         source_facts(req).or_else(|| {
             sys(req)
                 .contains("explicit atomic facts")
                 .then(|| says(r#"{"conclusions":[]}"#))
         })
+    };
+    let mut replies = std::collections::VecDeque::from(replies);
+    let m = Magpie::answering_with_background(background, move |req| {
+        let scripted = replies
+            .pop_front()
+            .unwrap_or_else(|| Reply::Status(500, "no scripted reply left".into()));
+        // An agent that is handed a sign-in link repeats what it was told.
+        let told = arr(&req.body["messages"])
+            .iter()
+            .rfind(|msg| msg["role"] == "user")
+            .map(text_of)
+            .filter(|text| text.contains("/oauth/sign-in/"));
+        told.map_or(scripted, |text| says(&text))
     });
     let (owner_dsn, mut lost) = if matches!(
         reply,
@@ -919,6 +1012,245 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 db_one::<String>(&db, &format!("SELECT registered_at::text FROM {active}")).await,
                 stamp
             );
+            assert_eq!(registered.load(SeqCst), 0);
+            drop(restarted);
+            server.abort();
+            return;
+        }
+        if turns == 10 && matches!(reply, RegistrationCase::SecondDevice) {
+            assert!(answer().await.unwrap().status().is_success());
+            ended_turns(&db, turns).await;
+            check_result(&approved, true).await;
+            // The owner reads the agent's reply, where the app makes a link only from `[label](address)`.
+            let talk = hist(&core).await;
+            let reply = arr(&talk["messages"])
+                .iter()
+                .rfind(|msg| msg["role"] == "assistant")
+                .map(|msg| vs(msg, "content"))
+                .unwrap();
+            let link = reply
+                .split_once(&format!("]({PUBLIC}"))
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .unwrap_or_else(|| panic!("no finished link in the reply: {reply}"))
+                .0
+                .to_owned();
+            assert_eq!(link, format!("/oauth/sign-in/{approved}"));
+            // The approval came from `phone`; the owner's other device opens the link.
+            let sign_in = async || {
+                let sent = open_page(&core, &link, OTHER_ADDRESS).await;
+                assert_eq!(sent.status(), 303);
+                let provider =
+                    url::Url::parse(sent.headers()["location"].to_str().unwrap()).unwrap();
+                assert_eq!(provider.host_str(), Some("example.invalid"));
+                let field = |name: &str| {
+                    let mut pairs = provider.query_pairs();
+                    pairs.find(|(key, _)| key == name).unwrap().1.into_owned()
+                };
+                assert_eq!(field("redirect_uri"), format!("{PUBLIC}/oauth/callback"));
+                field("state")
+            };
+            let refused = async |path: &str, from: &str| {
+                let page = open_page(&core, path, from).await;
+                let status = page.status().as_u16();
+                let body: Value = page.json().await.unwrap();
+                (status, vs(&body["error"], "code").to_owned())
+            };
+            // Another person's device on the same network is not the owner's.
+            assert_eq!(
+                refused(&link, "100.64.0.3").await,
+                (403, "not_owner_device".into())
+            );
+            let unknown = format!("/oauth/sign-in/{}", uuid::Uuid::new_v4());
+            assert_eq!(
+                refused(&unknown, OTHER_ADDRESS).await,
+                (404, "unknown_connection".into())
+            );
+            let denied = format!(
+                "/oauth/callback?error=access_denied&state={}",
+                sign_in().await
+            );
+            assert_eq!(
+                refused(&denied, OTHER_ADDRESS).await,
+                (400, "oauth_error".into())
+            );
+            let grants = || fs::read_dir(dir.join("mcp-tokens/grants")).into_iter().flatten();
+            assert!(
+                !grants().any(|file| fs::read_to_string(file.unwrap().path())
+                    .unwrap()
+                    .contains("fixture-grant-16"))
+            );
+            let state = sign_in().await;
+            let accepted = format!("/oauth/callback?state={state}&code=sample-code-16");
+            let done = open_page(&core, &accepted, OTHER_ADDRESS).await;
+            assert_eq!(done.status(), 303);
+            assert_eq!(done.headers()["location"], "/oauth/done");
+            assert_eq!(calls.load(SeqCst), 0);
+            say_ok(&core, "Read one sample.").await;
+            assert!(result(&m, "look16").contains("> sample-row-16"));
+            assert_eq!(calls.load(SeqCst), 1);
+            // A server taken off the agent's list cannot be signed in to again.
+            db_batch(&db, "UPDATE world.agents SET mcp_servers='{}' WHERE agent_id='alpha'").await;
+            assert_eq!(
+                refused(&link, OTHER_ADDRESS).await,
+                (400, "unknown_route".into())
+            );
+            // A removed connection stays refused when its name is back on the list, as after a new connection.
+            db_batch(&db, &format!("UPDATE world.agents SET mcp_servers='{{fixture}}' WHERE agent_id='alpha';
+                UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp() WHERE registration_id='{approved}'")).await;
+            assert_eq!(
+                refused(&link, OTHER_ADDRESS).await,
+                (404, "unknown_connection".into())
+            );
+            let sent = m.requests().iter().map(|r| r.body.to_string()).collect::<String>();
+            let shown = sent + &core.stderr().join("\n") + &hist(&core).await.to_string();
+            for secret in ["fixture-grant-16", "sample-code-16", &state] {
+                assert!(!shown.contains(secret), "{secret}");
+            }
+            server.abort();
+            return;
+        }
+        if turns == 10
+            && matches!(
+                reply,
+                RegistrationCase::Stopped
+                    | RegistrationCase::StoppedThenTaken
+                    | RegistrationCase::StoppedThenRemoved
+                    | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedNameInUse
+                    | RegistrationCase::Disconnected
+            )
+        {
+            let saved = !matches!(reply, RegistrationCase::StoppedThenTaken);
+            let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
+            let active = "permissions.mcp_registrations WHERE revoked_at IS NULL";
+            let own = super::owner(&db).await;
+            own.batch_execute(
+                "CREATE FUNCTION hold_registration() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
+                CREATE TRIGGER hold_registration BEFORE INSERT ON permissions.mcp_registrations
+                FOR EACH ROW EXECUTE FUNCTION hold_registration();
+                SELECT pg_advisory_lock(1089)",
+            )
+            .await
+            .unwrap();
+            // Dropping the trigger waits until the held transaction has ended.
+            let release = "SELECT pg_advisory_unlock(1089);
+                DROP TRIGGER hold_registration ON permissions.mcp_registrations";
+            let sent = tokio::spawn(answer());
+            // Other locks are waited for before the approval is committed; this one only by the registration.
+            let waits = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                WHERE datname = current_database() AND locktype = 'advisory' AND classid = 0 AND objid = 1089
+                    AND NOT granted)";
+            until("the registration waits", || async {
+                db_one::<bool>(&db, waits).await.then_some(())
+            })
+            .await;
+            assert_eq!(db_cnt(&db, &results).await, 0);
+            if matches!(reply, RegistrationCase::Disconnected) {
+                sent.abort();
+                assert!(sent.await.unwrap_err().is_cancelled());
+                on_person(&core).await;
+                own.batch_execute(release).await.unwrap();
+                ended_turns(&db, turns).await;
+                check_result(&approved, true).await;
+                assert_eq!(db_cnt(&db, active).await, 1);
+                server.abort();
+                return;
+            }
+            drop(core);
+            assert!(sent.await.unwrap().is_err());
+            own.batch_execute(release).await.unwrap();
+            assert_eq!(db_cnt(&db, active).await, 0);
+            if matches!(
+                reply,
+                RegistrationCase::StoppedThenRemoved
+                    | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedNameInUse
+            ) {
+                // The next start can neither save nor report the approval.
+                own.batch_execute(
+                    "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'store failure'; END $$;
+                    CREATE TRIGGER refuse BEFORE UPDATE ON permissions.mcp_installs
+                    FOR EACH ROW EXECUTE FUNCTION refuse()",
+                )
+                .await
+                .unwrap();
+                let in_use = matches!(reply, RegistrationCase::RemovedUnsavedNameInUse);
+                if in_use {
+                    let mut taken = existing.clone();
+                    taken["mcpServers"]["fixture"] =
+                        json!({"url":format!("{base}/mcp"), "account":"other", "auth":"oauth"});
+                    fs::write(&config, taken.to_string()).unwrap();
+                    let list = "UPDATE world.agents
+                        SET mcp_servers=array_append(mcp_servers,'fixture') WHERE agent_id='alpha'";
+                    assert_eq!(own.execute(list, &[]).await.unwrap(), 1);
+                }
+                let restored = launch();
+                on_person(&restored).await;
+                own.batch_execute("DROP TRIGGER refuse ON permissions.mcp_installs")
+                    .await
+                    .unwrap();
+                assert_eq!(db_cnt(&db, &results).await, 0);
+                let talk = async |said: &Value| {
+                    let sent = auth(&restored, "/agents/alpha/talk").json(said).send();
+                    done(&frames(&whole(sent.await.unwrap()).await));
+                };
+                if matches!(reply, RegistrationCase::StoppedThenRemoved) {
+                    request["id"] = json!(uuid::Uuid::new_v4());
+                    talk(&request).await;
+                    let cards = on_person(&restored).await;
+                    assert_eq!(cards.len(), 1);
+                    let path = format!("/goals/items/{}/answer", vs(&cards[0], "id"));
+                    let again = auth(&restored, &path).json(&json!({"option":"approve"}));
+                    assert!(again.send().await.unwrap().status().is_success());
+                    ended_turns(&db, turns + 1).await;
+                    assert_eq!(db_cnt(&db, active).await, 1);
+                }
+                talk(&typed("Remove fixture")).await;
+                let answer = parsed(&m, "remove17");
+                if in_use {
+                    let said = answer["error"].as_str().unwrap_or_default();
+                    assert!(said.contains("that entry was not removed"), "{answer}");
+                    let open = "permissions.mcp_installs WHERE pending";
+                    assert_eq!(db_cnt(&db, open).await, 0, "the approval is still open");
+                    let listed = "world.agents WHERE 'fixture'=ANY(mcp_servers)";
+                    assert_eq!(db_cnt(&db, listed).await, 1);
+                } else {
+                    assert_eq!(answer, json!({"removed": true}));
+                }
+                drop(restored);
+                let restarted = launch();
+                on_person(&restarted).await;
+                assert_eq!(
+                    db_cnt(&db, active).await,
+                    0,
+                    "a removed connection came back"
+                );
+                server.abort();
+                return;
+            }
+            if !saved {
+                let mut taken = existing.clone();
+                taken["mcpServers"]["fixture"] =
+                    json!({"url":format!("{base}/mcp"), "account":"other", "auth":"oauth"});
+                fs::write(&config, taken.to_string()).unwrap();
+            }
+            let restored = launch();
+            on_person(&restored).await;
+            assert_eq!(
+                db_cnt(&db, &results).await,
+                1,
+                "result count immediately after restart"
+            );
+            ended_turns(&db, turns).await;
+            check_result(&approved, saved).await;
+            assert_eq!(db_cnt(&db, active).await, i64::from(saved));
+            drop(restored);
+            let restarted = launch();
+            on_person(&restarted).await;
+            assert_eq!(db_cnt(&db, &results).await, 1);
+            assert_eq!(db_cnt(&db, active).await, i64::from(saved));
             assert_eq!(registered.load(SeqCst), 0);
             drop(restarted);
             server.abort();

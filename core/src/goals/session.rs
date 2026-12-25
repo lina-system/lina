@@ -6,6 +6,7 @@ use std::fmt::Write;
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -17,13 +18,15 @@ use crate::goals::run_result::{self, RunResult};
 use crate::goals::stall::{self, Stalled};
 use crate::goals::{self, GoalId, RunId, TaskId, fit};
 use crate::memory::briefing;
+use crate::memory::summaries::{self, Earlier};
 use crate::playbook::Pair;
 use crate::prompt;
 use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Input, Kind, Opener, Said, Turn};
+use crate::text::one_line;
 use crate::world::others::{Other, others};
-use crate::world::{self, responsibilities};
+use crate::world::{self, responsibilities, tastes};
 
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
@@ -61,6 +64,7 @@ const RECORD: &str = concat!("SELECT g.direction, s.reading, s.detail,
         g.expected, g.how, g.what
     FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) WHERE g.goal_id = $1");
 
+/// The kind keeps PostgreSQL from working out the standing of every goal in the store for a goal's few tasks.
 static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
@@ -81,7 +85,7 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         d.task_id IS NOT NULL,
         CASE WHEN d.due_date IS NOT NULL THEN to_char(d.due_date, 'YYYY-MM-DD')
              WHEN d.due_at IS NOT NULL THEN to_char(d.due_at AT TIME ZONE d.zone, 'YYYY-MM-DD\"T\"HH24:MI:SS') || ' ' || d.zone END
-    FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
+    FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id AND i.kind = 'task' LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN goals.task_deadlines d ON d.task_id = t.task_id
         LEFT JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
         LEFT JOIN {} m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
@@ -94,12 +98,12 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
 
 const PLANNED_TOOLS: &str = "SELECT DISTINCT tool FROM goals.tasks WHERE goal_id = $1 AND state = 'planned' AND tool IS NOT NULL";
 
-/// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697). It reads `goals.goal_stand` once and
-/// not `goals.items`, which reads that view too: with both joined, PostgreSQL, which underestimates the goals behind the
-/// row policy, worked out the standing of all goals again for each goal.
+/// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697).
 const GOALS: &str = concat!(
     "SELECT g.goal_id, g.title, s.reading, s.detail, g.line, coalesce(a.name, g.agent), w.watches
-    FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) ",
+    FROM goals.goals g JOIN ",
+    super::stands!(concat!("WHERE agent = $1 OR ", world::read::watches!("$1"))),
+    " s USING (goal_id) ",
     world::read::join_listed!("g.agent"),
     "
     CROSS JOIN (SELECT ",
@@ -159,6 +163,10 @@ const ANSWERED_APP: &str = concat!(
 
 const READINGS: [&str; 5] = ["not_started", "running", "waiting", "stuck", "stopped"];
 const EARLIER: usize = 8;
+/// As much of a summary as a search hit shows.
+const SUMMARY_OPENING: usize = 500;
+const FORGOTTEN: &str = "This item was forgotten.";
+const SAID: &str = "The person said about this goal:";
 const WORDS: &str = "the person wrote in this goal's conversation; their message follows.";
 const NOTE: &str = "a message was delivered to this goal's conversation; it follows.";
 pub(crate) const UNSERVED: &str = "the core no longer serves this agent";
@@ -259,11 +267,24 @@ async fn system(
     let b = briefing::render(tx, agent, row.get("own_timezone")).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
+    let text = with_own(tx, agent, text, &[]).await?;
+    Ok((text, b.rule_receipts().to_vec()))
+}
+
+/// Adds what is the agent's own: the work it handles by default, and its tastes from real episodes, marked by what it has
+/// `said` in this goal.
+async fn with_own(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    text: String,
+    said: &[String],
+) -> Result<String, StoreError> {
     let note = responsibilities::prompt_note(tx, agent).await?;
-    Ok((
-        responsibilities::apply_note(text, note.as_deref()),
-        b.rule_receipts().to_vec(),
-    ))
+    let text = responsibilities::apply_note(text, note.as_deref());
+    Ok(match tastes::goal_block(tx, said).await? {
+        Some(block) => format!("{text}\n\n{block}"),
+        None => text,
+    })
 }
 
 async fn system_for_goal(
@@ -282,11 +303,9 @@ async fn system_for_goal(
     let b = briefing::render_for_goal(tx, agent, row.get("own_timezone"), goal).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
-    let note = responsibilities::prompt_note(tx, agent).await?;
-    Ok((
-        responsibilities::apply_note(text, note.as_deref()),
-        b.rule_receipts().to_vec(),
-    ))
+    let said = talk::said_in(tx, agent, conversation).await?;
+    let text = with_own(tx, agent, text, &said).await?;
+    Ok((text, b.rule_receipts().to_vec()))
 }
 
 pub(crate) fn render_prompt(
@@ -424,6 +443,7 @@ pub(crate) async fn final_record(tx: &Transaction<'_>, turn: &Turn) -> Result<bo
 }
 
 pub(crate) async fn rounds_spent(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    // A forget holds this lock when it reaches the goal.
     goals::lock(tx).await?;
     let sql = "UPDATE goals.goals SET limit_reason = 'rounds'
         WHERE conversation_id = $1 AND state = 'open' AND limit_reason IS NULL";
@@ -624,14 +644,181 @@ pub(crate) async fn chat(
     }
 }
 
+/// A rendered digest and what its message keeps of it in `native`: the section sizes, the summaries it carries, which
+/// dispatch checks again and records as read, and the messages it quotes.
+pub(crate) struct Digest {
+    pub body: String,
+    native: Value,
+    quotes: Vec<Quote>,
+}
+
+impl Digest {
+    /// The members for a row in which `rest` follows the body.
+    pub(crate) fn native(&self, rest: &str) -> Value {
+        let rest = rest.chars().count();
+        let mut native = self.native.clone();
+        native["quoted"] = json!(quotes_before(&self.quotes, rest));
+        native
+    }
+}
+
+/// The text of `message` between two distances from the end, in characters. A forget takes it out by these (migration
+/// 0431). Text that changes before it, as a withdrawn summary does, does not move it.
+#[derive(Clone, Copy, Serialize)]
+struct Quote {
+    message: i64,
+    from: usize,
+    to: usize,
+}
+
+fn quotes_before(quotes: &[Quote], rest: usize) -> Vec<Quote> {
+    quotes
+        .iter()
+        .map(|q| Quote {
+            from: q.from + rest,
+            to: q.to + rest,
+            ..*q
+        })
+        .collect()
+}
+
+/// An item of a digest or note with the messages it quotes.
+struct Quoting {
+    item: String,
+    quotes: Vec<Quote>,
+}
+
+impl Quoting {
+    fn new(prefix: &str, message: i64, words: &str, outside: Option<(i64, String)>) -> Self {
+        // A quoted line must not pass for one of the digest's own summary lines, which migration 0430 rewrites.
+        let nested = |text: &str| text.replace("\n- [sum:", "\n  - [sum:");
+        let mut words = nested(words);
+        let mut quotes = Vec::new();
+        // Text the person forwarded or pasted with the message goes along in its quoted block, so the goal reads it as
+        // outside data.
+        if let Some((message, block)) = outside {
+            let block = nested(&block);
+            words = format!("{}\n{block}", words.trim_end());
+            quotes.push(Quote {
+                message,
+                from: block.chars().count(),
+                to: 0,
+            });
+        }
+        quotes.push(Quote {
+            message,
+            from: words.chars().count(),
+            to: 0,
+        });
+        Self {
+            item: format!("{prefix}{words}"),
+            quotes,
+        }
+    }
+}
+
+/// Appends each section that has items, and measures their quotes from the end of the last.
+fn quoting_sections(lines: &mut Vec<String>, sections: Vec<(&str, Vec<Quoting>)>) -> Vec<Quote> {
+    let mut items: Vec<Quoting> = Vec::new();
+    for (heading, quoting) in sections {
+        if !quoting.is_empty() {
+            items.push(Quoting {
+                item: heading.to_owned(),
+                quotes: Vec::new(),
+            });
+            items.extend(quoting);
+        }
+    }
+    let (mut quotes, mut rest) = (Vec::new(), 0);
+    for quoting in items.iter().rev() {
+        quotes.extend(quotes_before(&quoting.quotes, rest));
+        rest += quoting.item.chars().count() + 1;
+    }
+    lines.extend(items.into_iter().map(|quoting| quoting.item));
+    quotes
+}
+
+/// The request ledger of the goal. An item that repeats what the person sent quotes their message, also when an edit has
+/// changed that since, and says so once the message is forgotten: the ledger's own rows are not changed here. An item that
+/// holds the title of a goal quotes nothing, since a title stays.
+async fn ledger_items(tx: &Transaction<'_>, goal: GoalId) -> Result<Vec<Quoting>, StoreError> {
+    let lines = super::ledger::digest_lines(tx, goal).await?;
+    let turns: Vec<Uuid> = lines
+        .iter()
+        .flat_map(|line| [line.turn, line.decision])
+        .flatten()
+        .collect();
+    let messages: Vec<i64> = lines.iter().filter_map(|line| line.message).collect();
+    let rows = talk::owner_rows(tx, &turns, &messages).await?;
+    Ok(lines
+        .into_iter()
+        .map(|line| {
+            let sources: Vec<&talk::OwnerRow> = rows
+                .iter()
+                .filter(|row| match line.message {
+                    Some(message) => row.message == message,
+                    None => row.turn.is_some() && [line.turn, line.decision].contains(&row.turn),
+                })
+                .filter(|_| line.sent)
+                .collect();
+            let source = sources
+                .iter()
+                .find(|row| one_line(&row.content).contains(&line.summary))
+                .or_else(|| sources.iter().find(|row| row.forgotten))
+                .or_else(|| sources.first());
+            let before = format!("- {}", line.before);
+            let mut item = match source {
+                Some(row) if !row.forgotten => {
+                    Quoting::new(&before, row.message, &line.summary, None)
+                }
+                _ => {
+                    let summary = if source.is_some() {
+                        FORGOTTEN
+                    } else {
+                        &line.summary
+                    };
+                    Quoting {
+                        item: format!("{before}{summary}"),
+                        quotes: Vec::new(),
+                    }
+                }
+            };
+            item.item.push_str(&line.after);
+            item.quotes = quotes_before(&item.quotes, line.after.chars().count());
+            item
+        })
+        .collect())
+}
+
 pub(crate) async fn render_digest(
     tx: &Transaction<'_>,
     goal: &Goal,
     turn: Uuid,
     budget: usize,
-) -> Result<(String, Value), StoreError> {
-    let (body, sizes) = digest(tx, goal, turn, budget, Some(turn)).await?;
-    Ok((body, json!(sizes)))
+) -> Result<Digest, StoreError> {
+    digest(tx, goal, turn, budget, Some(turn)).await
+}
+
+fn earlier_item(stretch: &Earlier) -> (Option<i64>, fit::Item) {
+    match stretch {
+        Earlier::Summarised { id, dates, text } => {
+            let line = |opening| format!("- [sum:{id}] {dates}: {opening}");
+            let whole = line(fit::opening(text, SUMMARY_OPENING));
+            (Some(*id), (whole, line(fit::clip(text))))
+        }
+        Earlier::Unsummarised(turns) => {
+            let (first, last) = (&turns[0], &turns[turns.len() - 1]);
+            let line = format!(
+                "- Not summarised yet: {} turns, {} to {}, from msg:{} to msg:{}",
+                turns.len(),
+                first.day,
+                last.day,
+                first.uid,
+                last.uid
+            );
+            (None, (line.clone(), line))
+        }
+    }
 }
 
 async fn digest(
@@ -640,7 +827,7 @@ async fn digest(
     turn: Uuid,
     budget: usize,
     before_turn: Option<Uuid>,
-) -> Result<(String, fit::Sizes), StoreError> {
+) -> Result<Digest, StoreError> {
     let (g, a) = (&goal.id.0, goal.agent.as_str());
     let record = tx.query_one(RECORD, &[g]).await?;
     let tasks = tx.query(TASKS.as_str(), &[g, &None::<i32>]).await?;
@@ -655,28 +842,28 @@ async fn digest(
     } else {
         crate::nodes::failing_for_tools(tx, &goal.agent, &planned).await?
     };
-    let recent: Vec<String> = match before_turn {
+    let mut entries = match before_turn {
         Some(cutoff) => {
-            let earlier = talk::history_entries_before(
-                tx,
-                &goal.agent,
-                &goal.conversation.to_string(),
-                cutoff,
-            )
-            .await?;
-            earlier[earlier.len().saturating_sub(EARLIER)..]
-                .iter()
-                .map(|e| format_earlier(&e.role, &e.content))
-                .collect()
+            talk::history_entries_before(tx, &goal.agent, &goal.conversation.to_string(), cutoff)
+                .await?
         }
-        None => talk::recent_history(tx, &goal.agent, goal.conversation, EARLIER)
-            .await?
-            .into_iter()
-            .map(|e| format_earlier(&e.role, &e.content))
-            .collect(),
+        None => talk::recent_history(tx, &goal.agent, goal.conversation, EARLIER + 1).await?,
     };
+    let recent = entries.split_off(entries.len().saturating_sub(EARLIER));
+    // Point to every turn before the quoted entries, and to the first quoted turn too when only part of it is quoted.
+    let (stretch_ids, earlier): (Vec<Option<i64>>, Vec<fit::Item>) = match entries.last() {
+        Some(unseen) => {
+            summaries::earlier(tx, goal.conversation, unseen.place.max(recent[0].place - 1))
+                .await?
+                .iter()
+                .map(earlier_item)
+                .unzip()
+        }
+        None => Default::default(),
+    };
+    let recent = recent.iter().map(earlier_entry).collect();
     let said = match before_turn {
-        Some(cutoff) => said_rows(talk::said_for_turn(tx, &goal.agent, cutoff).await?),
+        Some(cutoff) => said_items(talk::said_for_turn(tx, &goal.agent, cutoff).await?),
         None => said(tx, goal, turn).await?,
     };
     let others = tx.query(OTHERS, &[&a, g]).await?;
@@ -746,11 +933,12 @@ async fn digest(
             )
         })
         .collect();
-    let ledger_lines = super::ledger::digest_lines(tx, goal.id).await?;
+    let ledger = ledger_items(tx, goal.id).await?;
     let (tasks, results) = plan(&tasks);
     let start = lines.join("\n");
     lines.clear();
-    section_bullets(&mut lines, "Request ledger:", &ledger_lines);
+    let ledger_quotes = quoting_sections(&mut lines, vec![("Request ledger:", ledger)]);
+    let ledger_end = lines.len();
     section_bullets(&mut lines, "Proven tools:", &proven_lines(&proven));
     section_bullets(&mut lines, "Failing tools this plan needs:", &needed);
     section_bullets(&mut lines, "Open to-dos:", &col(4));
@@ -765,16 +953,34 @@ async fn digest(
         "Limits used: {runs} of {} runs, {wakes} of {} wakes.",
         LIMITS.runs, LIMITS.wakes
     ));
-    section(&mut lines, "Earlier in this conversation:", recent);
-    section_bullets(&mut lines, "The person said about this goal:", &said);
-    Ok(fit::digest(
+    let mut quotes = quoting_sections(
+        &mut lines,
+        vec![("Earlier in this conversation:", recent), (SAID, said)],
+    );
+    let after_ledger = lines[ledger_end..]
+        .iter()
+        .map(|line| line.chars().count() + 1)
+        .sum();
+    quotes.extend(quotes_before(&ledger_quotes, after_ledger));
+    let (body, sizes) = fit::digest(
         start,
         lines.join("\n"),
         decisions,
         tasks,
         results,
+        earlier,
         budget,
-    ))
+    );
+    let carried: Vec<i64> = stretch_ids
+        .into_iter()
+        .skip(sizes.earlier.left_out)
+        .flatten()
+        .collect();
+    Ok(Digest {
+        body,
+        native: json!({"digest": sizes, "digest_summaries": carried}),
+        quotes,
+    })
 }
 
 /// The stalled runs no turn of the goal's session quoted yet. The turn that quotes one names its mark in its message, so
@@ -800,6 +1006,8 @@ async fn wake_turn(
     digest_uid: Option<String>,
     why: &str,
 ) -> Result<(Turn, String), StoreError> {
+    // A forget takes this lock and then the conversation. Taking the conversation first would deadlock with it.
+    tx.execute(crate::events::LOCK, &[]).await?;
     let choice = crate::settings::goal_model(tx).await?;
     let mut turn =
         talk::queue_turn_with_model(tx, &goal.agent, row, goal.conversation, id, choice).await?;
@@ -817,22 +1025,26 @@ async fn wake_turn(
     let header = "[LINA goal] YYYY-MM-DD HH:MM \n\n".len() + timezone.len();
     let budget =
         window.saturating_sub(system.len() + header + "\n\nWhy you are woken: ".len() + why.len());
-    let (digest, sizes) = digest(tx, goal, turn.id, budget, None).await?;
+    let digest = digest(tx, goal, turn.id, budget, None).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
-    let body = format!("{digest}\n\nWhy you are woken: {why}");
+    let why = format!("\n\nWhy you are woken: {why}");
+    let body = format!("{}{why}", digest.body);
     let follows: bool = tx.query_one(FOLLOWS, &[&goal.id.0]).await?.get(0);
     let carried = if follows {
         talk::carried(tx, &goal.agent, goal.id.0, goal.conversation).await?
     } else {
         talk::Carried::default()
     };
+    let rest = why + &crate::model::image_lines(carried.images.len());
+    let mut native = digest.native(&rest);
+    (native["note"], native["stalls"]) = (json!({}), json!(marks));
     let content = talk::insert_message(
         tx,
         &turn,
         uid,
         timezone,
         Said::Relayed(Opener::Goal, &body, &carried.images),
-        Some(json!({"note": {}, "digest": sizes, "stalls": marks})),
+        Some(native),
     )
     .await?;
     talk::insert_carried(tx, &turn, &carried).await?;
@@ -850,6 +1062,18 @@ pub async fn admit_wake(
     let (mut turn, content) = wake_turn(tx, goal, row, Uuid::new_v4(), None, why).await?;
     turn.content = content;
     Ok(turn)
+}
+
+#[cfg(feature = "test-tools")]
+pub(super) async fn test_admit_wake(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<String, StoreError> {
+    let goal = of_conversation(tx, conversation).await?.expect("a goal");
+    let row = talk::agent(tx, agent).await?.expect("an agent");
+    let turn = admit_wake(tx, &goal, &row, "The person sent a message.").await?;
+    Ok(turn.content)
 }
 
 pub async fn admit_words(
@@ -939,10 +1163,9 @@ pub async fn hear(
     if said.is_empty() {
         return Ok(None);
     }
-    let words = format!(
-        "The person said about this goal:\n{}",
-        bullets(&said).join("\n")
-    );
+    let mut lines = Vec::new();
+    let quotes = quoting_sections(&mut lines, vec![(SAID, said)]);
+    let words = lines.join("\n");
     let uid = talk::uid(&turn.agent);
     Ok(Some(
         talk::insert_message(
@@ -951,7 +1174,7 @@ pub async fn hear(
             &uid,
             timezone,
             Said::Core(Opener::Note, &words),
-            Some(json!({"note": {}})),
+            Some(json!({"note": {}, "quoted": quotes})),
         )
         .await?,
     ))
@@ -959,7 +1182,7 @@ pub async fn hear(
 
 async fn changed(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Value)>, StoreError> {
     let agent = turn.agent.as_str();
-    let rows = tx.query(GOALS, &[&agent]).await?;
+    let rows = goals::query_standing(tx, GOALS, &[&agent]).await?;
     let watches = rows.first().is_some_and(|r| r.get::<_, bool>(6));
     if watches {
         super::drift::check(tx).await?;
@@ -1088,22 +1311,19 @@ fn goal_ids(g: &Goal) -> (String, String) {
     (g.id.0.to_string(), g.conversation.to_string())
 }
 
-async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<String>, StoreError> {
+async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<Quoting>, StoreError> {
     let (g, c) = goal_ids(goal);
-    Ok(said_rows(
+    Ok(said_items(
         talk::take_said(tx, &goal.agent, &g, &c, turn).await?,
     ))
 }
 
-fn said_rows(rows: Vec<(i64, String, Option<String>)>) -> Vec<String> {
-    // Text the person forwarded or pasted with the message goes along in its quoted block, so the goal reads it as outside data.
-    rows.iter()
-        .map(|(id, content, outside)| {
-            let own = format!("message {id}: {}", talk::words(content));
-            match outside {
-                Some(outside) => format!("{}\n{outside}", own.trim_end()),
-                None => own,
-            }
+fn said_items(told: Vec<talk::Told>) -> Vec<Quoting> {
+    told.into_iter()
+        .map(|told| {
+            let prefix = format!("- message {}: ", told.message);
+            let words = talk::words(&told.content);
+            Quoting::new(&prefix, told.message, words, told.outside)
         })
         .collect()
 }
@@ -1384,12 +1604,20 @@ fn gist(result: &str) -> Option<String> {
         })
 }
 
-fn format_earlier(role: &str, content: &str) -> String {
-    if role == "user" {
-        format!("- person: {}", talk::words(content))
+fn earlier_entry(entry: &talk::RecentEntry) -> Quoting {
+    let (prefix, words) = if entry.role == "user" {
+        ("- person: ", talk::words(&entry.content))
     } else {
-        format!("- you: {content}")
+        ("- you: ", entry.content.as_str())
+    };
+    // Only a forget leaves a message of the history without text.
+    if entry.content.is_empty() {
+        return Quoting {
+            item: format!("{prefix}{FORGOTTEN}"),
+            quotes: Vec::new(),
+        };
     }
+    Quoting::new(prefix, entry.message, words, None)
 }
 
 pub(crate) fn section(lines: &mut Vec<String>, heading: &str, items: Vec<String>) {

@@ -219,13 +219,17 @@ async fn a_served_core_without_a_spool_runs_one_import_at_a_time_itself() {
         stall: lina_core::goals::STALL,
         store: store(&db, 8).await,
         preview_life: Duration::from_secs(1800),
+        public_url: None,
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: "synthetic-app-token".into(),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     tokio::spawn(serve::serve(listener, core));
-    let waiting = "pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0";
+    // Only who waits for a lock of the import: the core's other work can wait for a lock of its own at any moment. The
+    // first import holds the keep lock (4210018) while it waits for the intake lock, so a second one waits for that.
+    let waiting = "pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid IN (4210018, 4210019) AND objsubid = 1
+        AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     wait_for(&c, &format!("SELECT EXISTS (SELECT FROM {waiting})")).await;
     // By the time the core looks at its jobs a second time, a second import would long hold the other connection.
     for _ in 0..2 {

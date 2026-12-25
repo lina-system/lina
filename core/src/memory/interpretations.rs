@@ -45,10 +45,13 @@ pub struct WorldInterpretation {
     pub trust_grade: String,
 }
 
+/// The store refuses a new interpretation while World is off (`0427_world_switch.sql`).
 pub async fn record(
     tx: &Transaction<'_>,
     input: &NewInterpretation,
 ) -> Result<RecordedInterpretation, StoreError> {
+    // The switch before the event and observation rows.
+    tx.execute("SELECT memory.hold_world_switch()", &[]).await?;
     let row = tx
         .query_one(
             "SELECT interpretation_id, revision, event_ids, source_keys, independent_source_count
@@ -70,22 +73,6 @@ pub async fn record(
         source_keys: row.get(3),
         independent_source_count: row.get(4),
     })
-}
-
-pub async fn recompute(
-    tx: &Transaction<'_>,
-    interpretation_id: Uuid,
-    expected_revision: i32,
-    text: &str,
-    at_rfc3339: Option<&str>,
-) -> Result<bool, StoreError> {
-    let row = tx
-        .query_one(
-            "SELECT memory.recompute_world_interpretation($1, $2, $3, $4::text::timestamptz)",
-            &[&interpretation_id, &expected_revision, &text, &at_rfc3339],
-        )
-        .await?;
-    Ok(row.get(0))
 }
 
 pub async fn list_for_agent(tx: &Transaction<'_>) -> Result<Vec<WorldInterpretation>, StoreError> {

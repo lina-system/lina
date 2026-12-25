@@ -123,6 +123,7 @@ const LOCK_CONVERSATION: &str =
 const QUEUE_TURN: &str =
     "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
      VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
+/// `world.bond_without_quotes` in the store takes this line off a message, so a new form or label has to be known there.
 pub(super) const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
@@ -130,6 +131,12 @@ const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, se
 const PAUSED: &str = "SELECT system_prompt, prompt_rules FROM talk.conversations AS c
      WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM talk.turns AS t
          WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
+/// For how many days a taste the agent spoke of to the person is not brought up unasked again (lina#96).
+const SPOKEN_LATELY_DAYS: i32 = 3;
+const SAID_LATELY: &str = "SELECT m.content FROM talk.messages m
+    JOIN talk.conversations c ON c.conversation_id::text = m.conversation_id AND c.kind = 'app'
+    WHERE m.agent_id = $1 AND m.role = 'assistant' AND m.speaker = 'agent' AND m.forgotten_at IS NULL
+      AND coalesce(m.ts, m.observed_at) > now() - make_interval(days => $2)";
 const STORED_PROMPT: &str =
     "SELECT system_prompt, prompt_rules FROM talk.conversations WHERE conversation_id = $1";
 const WARM_EMPTY_RULES: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1 AND prompt_rules = '[]'::jsonb";
@@ -609,7 +616,11 @@ pub(crate) async fn system_with(
     row: &Row,
     options: briefing::Options,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
-    let tastes = crate::world::tastes::frozen_block(tx).await?;
+    let said = tx
+        .query(SAID_LATELY, &[&agent.as_str(), &SPOKEN_LATELY_DAYS])
+        .await?;
+    let said: Vec<String> = said.iter().map(|row| row.get(0)).collect();
+    let tastes = crate::world::tastes::frozen_block(tx, &said).await?;
     system_with_tastes(tx, agent, row, tastes.as_deref(), options).await
 }
 
@@ -642,6 +653,10 @@ async fn system_with_tastes(
     );
     let note = responsibilities::prompt_note(tx, agent).await?;
     let mut text = responsibilities::apply_note(text, note.as_deref());
+    if let Some(fixed) = crate::world::tastes::nothing_unlisted(tx).await? {
+        text.push_str("\n\n");
+        text.push_str(fixed);
+    }
     if let Some(tastes) = tastes
         && !tastes.is_empty()
     {
@@ -1332,12 +1347,43 @@ pub(crate) async fn pending_routines(
     tx: &Transaction<'_>,
     agent: &AgentId,
 ) -> Result<Vec<Turn>, StoreError> {
-    let sql = "SELECT t.turn_id, t.conversation_id, m.uid, m.content FROM talk.turns t
+    kept_turns(tx, agent, "talk.pending_routine(t)", true).await
+}
+
+/// The turns the core opened in a chat and had not begun when it stopped, in queue order.
+pub(crate) async fn pending_openers(store: &Store) -> Result<Vec<Turn>, StoreError> {
+    let agents = store
+        .shared(async |tx| crate::goals::agents(tx).await)
+        .await?;
+    let mut turns = Vec::new();
+    for agent in agents {
+        let agent = AgentId::new(agent.id);
+        turns.extend(
+            store
+                .scoped(&agent, async |tx| {
+                    kept_turns(tx, &agent, "talk.pending_opener(t)", false).await
+                })
+                .await?,
+        );
+    }
+    Ok(turns)
+}
+
+/// The queued turns that `talk.recover_turns()` kept under `rule`.
+async fn kept_turns(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    rule: &str,
+    routine: bool,
+) -> Result<Vec<Turn>, StoreError> {
+    let sql = format!(
+        "SELECT t.turn_id, t.conversation_id, m.uid, m.content FROM talk.turns t
         JOIN talk.messages m ON m.turn_id = t.turn_id
-        WHERE t.agent_id = $1 AND t.state = 'queued' AND talk.pending_routine(t)
-          AND m.uid = 'agent:' || t.agent_id || ':' || replace(t.turn_id::text, '-', '') ORDER BY t.seq";
+        WHERE t.agent_id = $1 AND t.state = 'queued' AND {rule}
+          AND m.uid = 'agent:' || t.agent_id || ':' || replace(t.turn_id::text, '-', '') ORDER BY t.seq"
+    );
     Ok(tx
-        .query(sql, &[&agent.as_str()])
+        .query(&sql, &[&agent.as_str()])
         .await?
         .iter()
         .map(|row| Turn {
@@ -1347,7 +1393,7 @@ pub(crate) async fn pending_routines(
             message: row.get(2),
             reset_for: None,
             content: row.get(3),
-            routine: true,
+            routine,
             mode: Mode::App,
         })
         .collect())
@@ -1506,6 +1552,12 @@ pub(crate) async fn interrupted(tx: &Transaction<'_>, turn: &Turn) -> Result<boo
 }
 pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<String>, StoreError> {
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
+}
+
+/// Ends every turn the store still counts as running. Only a caller that holds the core lock may ask for it.
+pub(crate) async fn recover_turns(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute("SELECT talk.recover_turns()", &[]).await?;
+    Ok(())
 }
 
 pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
@@ -1808,6 +1860,27 @@ pub async fn test_refresh_prompt_if_stale(
     )
 }
 
+/// Test seam for a goal session's prompt rendered again, or `None` while `stored` is fresh.
+#[cfg(feature = "test-tools")]
+pub async fn test_refresh_goal_prompt_if_stale(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    stored: &str,
+) -> Result<Option<String>, StoreError> {
+    let turn = Turn::test_new(
+        agent.clone(),
+        conversation,
+        turn_id,
+        String::new(),
+        String::new(),
+        false,
+    );
+    let rendered = crate::goals::session::refresh_prompt_if_stale(tx, &turn, stored).await?;
+    Ok(rendered.map(|(prompt, _)| prompt))
+}
+
 #[cfg(feature = "test-tools")]
 pub async fn test_goal_system_prompt(
     tx: &Transaction<'_>,
@@ -1866,6 +1939,7 @@ impl TestServices {
             mcp_oauth: None,
             model: magpie,
             presend,
+            inner_life: tokio::sync::Notify::new(),
             refine: tokio::sync::Notify::new(),
             running: running::Running::default(),
             secrets: None,
@@ -1932,6 +2006,64 @@ pub async fn test_run_turn(
     stop: impl std::future::Future<Output = ()>,
 ) {
     run::run(&services.0, engine, turn, frames, stop, || {}).await;
+}
+
+/// Sends `words` about the item `item` into `turn` while it runs, as the person's message to the open conversation does.
+/// The message counts as stopped once the returned sender is gone.
+#[cfg(feature = "test-tools")]
+#[must_use]
+pub fn test_steer(
+    services: &TestServices,
+    turn: &Turn,
+    words: &str,
+    item: impl Into<Option<Uuid>>,
+) -> tokio::sync::broadcast::Sender<AgentId> {
+    let (stopping, stopped) = tokio::sync::broadcast::channel(1);
+    let stops = steer::Stops {
+        agent: stopped,
+        conversation: tokio::sync::broadcast::channel(1).1,
+    };
+    let target = Target {
+        conversation: Some(turn.conversation),
+        item: item.into(),
+        direct_goal: None,
+        clarification: false,
+    };
+    let steer = steer::Steer::new(
+        turn.agent.clone(),
+        target,
+        Uuid::new_v4(),
+        Input::from_words(input::Client::Web, words),
+        tokio::sync::mpsc::unbounded_channel().0,
+        stops,
+    );
+    services.0.steers.push(turn.conversation, steer);
+    stopping
+}
+
+/// Withdraws the stored tool result `uid`, as a turn does when memory changed while the tool read.
+#[cfg(feature = "test-tools")]
+pub async fn test_scrub_tool_result(store: &Store, turn: &Turn, uid: &str) -> Result<(), String> {
+    run::scrub_racy_tool_result(store, turn, uid, "", "", false)
+        .await
+        .map_err(|failure| format!("{failure:?}"))
+}
+
+/// Prepares `turn` as its start does.
+#[cfg(feature = "test-tools")]
+pub async fn test_setup(services: &TestServices, turn: &Turn) -> Result<(), StoreError> {
+    run::test_setup(&services.0, turn).await
+}
+
+/// Marks the goal of `turn` as out of rounds and tells the app, as the end of such a turn does.
+#[cfg(feature = "test-tools")]
+pub async fn test_rounds_spent(store: &Store, turn: &Turn) -> Result<(), StoreError> {
+    store
+        .scoped(&turn.agent, async |tx| {
+            crate::goals::session::rounds_spent(tx, turn).await?;
+            crate::events::append(tx, &turn.agent).await
+        })
+        .await
 }
 
 #[cfg(feature = "test-tools")]

@@ -15,6 +15,7 @@ const SAID_CHARS: i32 = 600;
 const PAGES: &str = "SELECT p.slug, p.title FROM memory.pages AS p
     WHERE p.holder = public.lina_current_person()
         AND EXISTS (SELECT FROM memory.lines AS l WHERE l.page_slug = p.slug AND l.holder = p.holder AND l.grade = 'external' AND NOT l.confirmed)
+        AND p.slug >= $1
     ORDER BY p.slug";
 const EXTERNAL: &str = "SELECT l.line_id, l.confirmed, to_char(l.at, 'YYYY-MM-DD'), l.text,
         coalesce(src.rooms, 'unknown'), src.messages, src.channels, src.raw
@@ -89,7 +90,7 @@ impl Refiner for Promote {
         tx.execute(REPEATED, &[]).await?;
         let external = EXTERNAL.replace("{messages}", records::MESSAGE_TEXT);
         let owner = SAID_SQL.replace("{owner}", records::OWNER_MESSAGES);
-        for page in tx.query(PAGES, &[]).await? {
+        for page in tx.query(PAGES, &[&self.night.first_page()]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));
             let lines = tx.query(&external, &[&slug, &LINES]).await?;
             let said = tx
@@ -145,7 +146,14 @@ impl Refiner for Promote {
             let subject = format!("{}:{slug}", agent.as_str());
             match self
                 .night
-                .admit(tx, Self::NAME, &subject, SYSTEM, &input)
+                .admit(
+                    tx,
+                    Self::NAME,
+                    Some((&agent, &slug)),
+                    &subject,
+                    SYSTEM,
+                    &input,
+                )
                 .await?
             {
                 Admit::Skip => {}
@@ -193,11 +201,7 @@ impl Refiner for Promote {
         };
         // A forget locks a channel message and then the pages it confirmed. The role that runs a promotion may not lock
         // channel messages, so it takes the lock a forget takes first.
-        tx.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-            &[],
-        )
-        .await?;
+        tx.execute(crate::memory::forget::LOCK, &[]).await?;
         // A forget locks the message and then the page of each line it confirmed. Take them in the same order.
         let messages: Vec<i64> = confirms
             .iter()

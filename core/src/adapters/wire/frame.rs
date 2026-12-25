@@ -180,6 +180,9 @@ impl fmt::Debug for Transport {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Open {
     pub system_prompt: String,
+    /// What the session's subagents get in place of `system_prompt`, when it holds something that is not for them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_prompt: Option<String>,
     pub tools: Vec<Tool>,
     pub models: Vec<Model>,
     pub model: String,
@@ -224,6 +227,10 @@ pub struct Open {
     /// Enable async jobs, shell auto-backgrounding, and core-owned detached subagent handoff.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub async_jobs: bool,
+    /// The session goes on with a turn whose first engine was ended because the turn became work. What that engine left
+    /// running lives until the next turn ends, as with one engine (lina#1955).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub takes_over: bool,
 }
 
 /// The browser host a session drives with its `browser` tool.
@@ -346,6 +353,37 @@ impl fmt::Debug for CommandEnv {
 #[rustfmt::skip]
 pub enum Verdict { Allow, Block { reason: String } }
 
+/// How far a `hold` reaches, the least first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Hold {
+    /// The session's own next request. What it delegated goes on, and so does a process its shell left behind, which puts
+    /// the pause off.
+    Session,
+    /// As `Session`, but no process puts the pause off.
+    SessionNow,
+    /// Also the next request of each running subagent.
+    Turn,
+    /// As `Turn`, but no process puts the pause off.
+    Now,
+}
+
+impl Hold {
+    /// The same reach, but no process puts the pause off.
+    pub fn now(self) -> Self {
+        match self {
+            Self::Session | Self::SessionNow => Self::SessionNow,
+            Self::Turn | Self::Now => Self::Now,
+        }
+    }
+
+    pub(super) fn frame(self) -> ToEngine {
+        ToEngine::Hold {
+            hard: matches!(self, Self::SessionNow | Self::Now),
+            keep_subagents: matches!(self, Self::Session | Self::SessionNow),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[rustfmt::skip]
@@ -373,9 +411,12 @@ pub enum ToEngine {
     },
     /// Pause before the next model request and emit `held`; dropped if the turn settles first.
     /// When `hard` is true, stop immediately even while background shell processes run.
+    /// When `keep_subagents` is true, running subagents go on, and the pause comes once they have ended.
     Hold {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hard: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_subagents: bool,
     },
     /// `note` is the core's own text after the result, as a part of its own.
     /// When `gate` is true, the engine waits for `continue` (or `hold`) before its next model request.
@@ -908,12 +949,16 @@ mod tests {
             serde_json::json!({"type": "tool_result", "id": "c1", "text": "ok", "is_error": false})
         );
         assert_eq!(
-            serde_json::to_value(ToEngine::Hold { hard: false }).unwrap(),
+            serde_json::to_value(Hold::Turn.frame()).unwrap(),
             serde_json::json!({"type": "hold"})
         );
         assert_eq!(
-            serde_json::to_value(ToEngine::Hold { hard: true }).unwrap(),
+            serde_json::to_value(Hold::Now.frame()).unwrap(),
             serde_json::json!({"type": "hold", "hard": true})
+        );
+        assert_eq!(
+            serde_json::to_value(Hold::Session.frame()).unwrap(),
+            serde_json::json!({"type": "hold", "keep_subagents": true})
         );
     }
 

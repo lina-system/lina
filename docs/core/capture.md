@@ -295,7 +295,7 @@ No other domain call to or from `capture` is allowed.
 | Coverage | Capture sources have [intervals](#coverage). For messengers, `channels.passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
 | Quoted block | `core/src/platform/quoted.rs` treats only the kinds `msg`, `line` and `chan` as external. A capture kind has to be added. |
 | Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file at or below the [large-file threshold](storage.md#large-file-threshold), and a picture in a conversation is stored in its message row. |
-| Cleanup and backup | The daily sweep knows Forge pointers, run artifacts and conversation files, so it would remove an object that only a capture original names. `storage backup` does not copy the large-file store ([storage.md](storage.md)). |
+| Cleanup and backup | The daily sweep knows Forge pointers, run artifacts and conversation files, so it would remove an object that only a capture original names. `storage backup` copies the built-in large-file store into each set ([storage.md](storage.md#lina-core-storage-backup)). |
 | Forgetting | Deleting a source message removes the lines that depend on it. The store appends a `withdrawn` row for each decision that cites it ([permissions.md](permissions.md#sources-and-withdrawal)). |
 | LINA Helper | It can read messengers, return an accessibility tree and take a screenshot when its policy allows. None of these is a capture source, and it has no never-capture rules. |
 

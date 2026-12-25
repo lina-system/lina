@@ -426,6 +426,12 @@ pub async fn remove(
     Ok(Ok(tx.execute(REMOVE, &[&id]).await? == 1))
 }
 
+/// Whether approvals need a passkey and none is left, so none can be given. [`remove`] never leaves it so, but a restore
+/// can: it removes a passkey again that the person had replaced by one the backup does not have.
+pub(crate) async fn none_left(tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    Ok(settings::passkey_approvals(tx).await? && active(tx).await?.is_empty())
+}
+
 /// Whether the option may be turned `on` or off. Turning it on always needs a registered passkey that signs, so it
 /// never locks approvals behind passkeys that are lost or belong to another host name.
 pub async fn may_switch(

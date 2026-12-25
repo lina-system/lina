@@ -84,7 +84,7 @@ use crate::{
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
 pub use crate::wire::pump::end_engines;
-pub use gate::{HalfOwner, Origin, Owner};
+pub use gate::{HalfOwner, Origin, Owner, PublicUrl};
 pub use receipt::goal_receipt;
 
 pub const DEFAULT_ENGINE_LIMIT: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
@@ -115,6 +115,9 @@ pub struct Core {
     pub owner_store: OwnerStore,
     /// How long an address of a run's preview answers (docs/core/preview.md).
     pub preview_life: Duration,
+    /// Where the owner's browsers open this core. Unset, no sign-in is offered the core's callback page as its
+    /// address (docs/core/mcp.md).
+    pub public_url: Option<PublicUrl>,
     /// The program that prints another tool's screen summaries (crate::capture::outside). It runs only while the owner
     /// has its source switched on. Unset adds no source.
     pub screen_summaries: Option<PathBuf>,
@@ -141,6 +144,8 @@ pub(crate) struct App {
     lease: Duration,
     activity: Arc<Notify>,
     night: Notify,
+    /// The same nightly wake, for the self refiner.
+    self_night: Notify,
     mail_recovery: Mutex<Option<mail_recovery::Hold>>,
     mail_periods: Mutex<HashMap<Uuid, crate::scheduler::period::Binding>>,
     mail_endpoint: String,
@@ -312,6 +317,7 @@ pub async fn serve_with_routine_clock(
     let app_folder = core.app;
     let vapid = push::Vapid::from_env();
     let model = core.model.recording(core.store.clone());
+    let world_clock = crate::world::context::system_clock();
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
@@ -320,6 +326,7 @@ pub async fn serve_with_routine_clock(
             core.home.clone(),
             core.store.clone(),
             core.owner_store.clone(),
+            core.public_url.map(PublicUrl::into_origin),
         )
         .await?,
     );
@@ -339,6 +346,7 @@ pub async fn serve_with_routine_clock(
         activity: Arc::default(),
         importing: Mutex::default(),
         night: Notify::new(),
+        self_night: Notify::new(),
         mail_recovery: Mutex::default(),
         mail_periods: Mutex::default(),
         mail_endpoint: endpoints.mail.clone(),
@@ -356,17 +364,26 @@ pub async fn serve_with_routine_clock(
             home: core.home,
             learned_findings: crate::memory::learn::findings::delivery_enabled(),
             mcp_oauth: Some(mcp_oauth),
+            presend: Arc::new(crate::talk::bond_guard::BondReplyBoundary::new(
+                core.store.clone(),
+                Arc::new(model.clone()),
+                Arc::new(crate::talk::bond_guard::EmptyInner),
+                Arc::clone(&world_clock),
+            )),
             model,
-            presend: Arc::new(crate::talk::presend::Disabled),
+            inner_life: Notify::new(),
             refine: Notify::new(),
             running: Running::default(),
             secrets: core.secrets,
             shells: Shells::default(),
             steers: Steers::default(),
+            world_state: Arc::new(crate::world::context::Live::new(
+                core.store.clone(),
+                world_clock,
+            )),
             store: core.store,
             summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: core.tool_limit,
-            world_state: Arc::new(crate::world::context::Disabled),
         },
         spool: core.spool,
         stall: core.stall,
@@ -433,6 +450,7 @@ pub async fn serve_with_routine_clock(
         .route("/api/lina/pair", post(devices::pair))
         .merge(large_files::signed_routes())
         .merge(preview::page_routes())
+        .merge(oauth::page_routes())
         .with_state(Arc::clone(&app));
     if let Some(folder) = app_folder {
         router = router.merge(app::routes(folder));
@@ -446,9 +464,14 @@ pub async fn serve_with_routine_clock(
             talk::push_quiet(&app, &mut waiting, turn);
         }
     }
-    let recovered = crate::intake::recover_pending_deliveries(&app.services.store)
+    let mut recovered = crate::intake::recover_pending_deliveries(&app.services.store)
         .await
         .map_err(io::Error::other)?;
+    recovered.extend(
+        crate::talk::pending_openers(&app.services.store)
+            .await
+            .map_err(io::Error::other)?,
+    );
     if !recovered.is_empty() {
         let mut waiting = app.waiting.lock().await;
         for turn in recovered {
@@ -478,11 +501,16 @@ pub async fn serve_with_routine_clock(
         panics::spawn("Desk indexing", desk::indexing(Arc::clone(&app)));
     }
     panics::spawn("preview sweep", preview::sweeping(Arc::clone(&app)));
+    panics::spawn("quota samples", magpie::sampling_quota(Arc::clone(&app)));
     panics::spawn("node requests", node::requests_settling(Arc::clone(&app)));
     panics::spawn(
         "device sign-ins",
         devices::expire_sign_ins(Arc::clone(&app)),
     );
+    let feeling = Arc::clone(&app);
+    panics::spawn("inner life", async move {
+        crate::application::inner_life::run(&feeling.services).await
+    });
     let refining = Arc::clone(&app);
     panics::spawn("refining", async move {
         refine::run(
@@ -491,6 +519,10 @@ pub async fn serve_with_routine_clock(
             crate::world::read::served,
         )
         .await
+    });
+    let knowing = Arc::clone(&app);
+    panics::spawn("self refining", async move {
+        crate::application::self_refiner::run(&knowing.services, &knowing.self_night).await;
     });
     let reading = Arc::clone(&app);
     panics::spawn("channel readers", async move {

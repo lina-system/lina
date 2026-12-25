@@ -324,6 +324,7 @@ async fn serve_core(
         stall: lina_core::goals::STALL,
         store,
         preview_life: Duration::from_secs(1800),
+        public_url: None,
         screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
@@ -354,8 +355,11 @@ impl Ch {
         let c = Core::start_with_args(&self.db, &m, GOAL_DRIVER_ON);
         (m, c)
     }
+    /// A messenger channel switched on and never read is due a `channel_silent` notice at the driver's first pass unless
+    /// it is on hold by then, so a pass kept only after the boot races that notice for the first of `replies`.
     async fn boot_on(name: &str, replies: Vec<Reply>) -> (Self, Magpie, Core) {
         let ch = Self::start(name, Some(true)).await;
+        ch.ok("2 hours", "1").await;
         let (m, c) = ch.boot(replies);
         (ch, m, c)
     }
@@ -588,10 +592,22 @@ async fn a_refused_pass_holds_the_channel_with_one_notice_until_the_person_lifts
 }
 
 #[tokio::test]
+async fn a_channel_on_hold_that_was_never_read_is_told_as_refused_and_not_as_silent() {
+    let ch = Ch::start("channel_pass_held_unread", Some(true)).await;
+    ch.bad("0 seconds", "signed_out").await;
+    let q = "SELECT kind, data FROM channels.notices_due(now())";
+    let rows = ch.client.query(q, &[]).await.unwrap();
+    let due: Vec<(String, Value)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!(
+        due,
+        [("channel_failing".into(), failing("signed_out", true))]
+    );
+}
+
+#[tokio::test]
 async fn lift_replay_fault_escalation_and_non_hold_faults() {
     let rep1 = vec![text(HOLD_SENTENCE), text(SENTENCE)];
     let (ch1, _m1, _c1) = Ch::boot_on("channel_pass_lift_replay", rep1).await;
-    ch1.ok("2 hours", "1").await;
     let refusal = ch1.ago("1 hour").await;
     ch1.failed(&refusal, "signed_out");
     ch1.until_told(1).await;
@@ -604,7 +620,6 @@ async fn lift_replay_fault_escalation_and_non_hold_faults() {
 
     let rep2 = vec![text(SENTENCE), text(HOLD_SENTENCE)];
     let (ch2, _m2, _c2) = Ch::boot_on("channel_pass_fault_then_hold", rep2).await;
-    ch2.ok("2 hours", "1").await;
     ch2.bad("1 hour", "no_access").await;
     ch2.until_told(1).await;
     ch2.bad("0 seconds", "signed_out").await;
@@ -810,6 +825,7 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         hostname: String::new(),
         os_only: false,
         beside_server: false,
+        browser: false,
     };
     shared(s, async |tx| {
         nodes::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
@@ -2912,6 +2928,27 @@ async fn a_question_in_a_conversation_nobody_answers_in_time_goes_ahead_and_the_
         (&json!(false), &json!("Monday"), &json!("person")),
         "{corrected}"
     );
+}
+
+#[tokio::test]
+async fn a_question_that_went_ahead_is_acted_on_after_a_restart() {
+    let (db, s) = store("todo_default_restart").await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut new = new_todo(None, None, "Which wood?", &opts);
+    (new.why, new.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, new).await;
+    let at = SystemTime::now();
+    shared(&s, async |tx| goals::todo_wait(tx, todo, at).await).await;
+    assert_eq!(goals::go_ahead(&s, DateTime::from(at)).await.len(), 1);
+
+    let m = Magpie::start(vec![text("Oak it is.")]);
+    let _core = Core::launch(&db, &m, &[], GOAL_DRIVER_ON);
+    until("the recommendation was not acted on", async || {
+        asked(&m, "app").len() == 1
+    })
+    .await;
+    let said = asked(&m, "app")[0].body.to_string();
+    assert!(said.contains("your recommendation: Oak"), "{said}");
 }
 
 #[tokio::test]

@@ -42,7 +42,7 @@ export type Call =
   // Asks the person through the run's LINA services. A denial means the agent does not do `act`.
   | { action: "approve"; act: string; detail: string }
   // Reading
-  | { action: "snapshot"; tab?: string; scope?: string; interactive?: boolean; diff?: boolean }
+  | { action: "snapshot"; tab?: string; scope?: string; interactive?: boolean; diff?: boolean; base_revision?: string }
   | { action: "read_text"; ref: string }
   | { action: "wait_for_text"; text: string; timeout_ms?: number }
   // Acting
@@ -167,7 +167,7 @@ export function parseCall(raw: unknown): Call {
     case "sign_in": return { action: "sign_in", item: str(o, "item") };
     case "approve": return { action: "approve", act: str(o, "act"), detail: str(o, "detail") };
     case "snapshot":
-      return { action: "snapshot", tab: optStr(o, "tab"), scope: optStr(o, "scope"), interactive: optBool(o, "interactive"), diff: optBool(o, "diff") };
+      return { action: "snapshot", tab: optStr(o, "tab"), scope: optStr(o, "scope"), interactive: optBool(o, "interactive"), diff: optBool(o, "diff"), base_revision: optStr(o, "base_revision") };
     case "read_text": return { action: "read_text", ref: str(o, "ref") };
     case "wait_for_text": return { action: "wait_for_text", text: str(o, "text"), timeout_ms: waitMs(o) };
     case "click": return { action: "click", ...target(o, true)! };

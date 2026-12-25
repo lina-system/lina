@@ -1,8 +1,9 @@
 //! Replay harness for Issue #2163: interpreting again at question time (A) against keeping
 //! interpretations over time (B), on the same invented histories.
 //!
-//! - Events, corrections, withdrawals and `memory.world_interpretations` run through the production
-//!   routines on a migrated PostgreSQL store. The two history arms are prototypes in this file.
+//! - Events and `memory.world_interpretations` run through the production routines. Corrections, withdrawals
+//!   and recomputed interpretations run through the store functions that lina#96 later removed, so the store
+//!   is migrated only up to that migration. The two history arms are prototypes in this file.
 //! - No model is called. [`interpret`] is a pure function of the texts it is handed and never learns
 //!   which arm called it.
 //! - Measures and limits: `docs/research/2163-interpretation-history.md`, section 1.
@@ -12,11 +13,12 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::path::Path;
 
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::interpretations::{self, NewInterpretation};
-use lina_core::store::{AgentId, OwnerStore, Store};
-use lina_core::world::events::{self, EventCorrection, EventKind, NewEvent, TrustGrade};
+use lina_core::store::{AgentId, OwnerStore, Store, StoreError, Transaction};
+use lina_core::world::events::{self, EventKind, NewEvent, TrustGrade};
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -895,8 +897,111 @@ async fn connect(dsn: &str) -> Client {
     client
 }
 
+/// The migration that removed corrections and withdrawals of World events.
+const REMOVED_BY: &str = "_keep_settled_tastes.sql";
+
+/// Applies every migration but [`REMOVED_BY`] to an empty store, and turns World on.
+async fn migrate_to_the_measured_store(owner: &Client) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../storage/postgres/migrations");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".sql"))
+        .collect();
+    files.sort();
+    let removed = files.iter().position(|n| n.ends_with(REMOVED_BY)).unwrap();
+    files.remove(removed);
+    owner
+        .batch_execute(
+            "CREATE ROLE honcho LOGIN PASSWORD 'p';
+             CREATE SCHEMA ltm AUTHORIZATION honcho; GRANT CREATE ON DATABASE lina TO honcho;
+             GRANT USAGE ON SCHEMA ltm TO lina_app;",
+        )
+        .await
+        .unwrap();
+    for name in &files {
+        let sql = std::fs::read_to_string(dir.join(name)).unwrap();
+        owner
+            .batch_execute(&format!("BEGIN;\n{sql}\n;COMMIT; RESET ALL"))
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    owner
+        .batch_execute("SELECT world.set_enabled(true, '2000-01-01T00:00:00Z')")
+        .await
+        .unwrap();
+}
+
+struct Correction {
+    event_id: Uuid,
+    expected_revision: i32,
+    at: String,
+    cause: &'static str,
+    summary: &'static str,
+    made_from: Vec<String>,
+    views: BTreeMap<String, String>,
+}
+
+struct Corrected {
+    new_revision: i32,
+    new_observation_ids: Vec<Uuid>,
+    withdrawn_event_ids: Vec<Uuid>,
+}
+
+async fn correct_event(tx: &Transaction<'_>, fix: &Correction) -> Result<Corrected, StoreError> {
+    let participants: Vec<&String> = fix.views.keys().collect();
+    let views = serde_json::to_value(&fix.views).unwrap();
+    let row = tx
+        .query_one(
+            "SELECT new_revision, new_observation_ids, withdrawn_event_ids
+             FROM world.correct_event($1, $2, $3::text::timestamptz, $4, $5, $6, NULL, $7, $8, $9, $3::text::timestamptz)",
+            &[
+                &fix.event_id,
+                &fix.expected_revision,
+                &fix.at,
+                &participants,
+                &fix.cause,
+                &fix.summary,
+                &fix.made_from,
+                &TrustGrade::External.as_str(),
+                &views,
+            ],
+        )
+        .await?;
+    Ok(Corrected {
+        new_revision: row.get(0),
+        new_observation_ids: row.get(1),
+        withdrawn_event_ids: row.get(2),
+    })
+}
+
+/// The events withdrawn: this one and those built on it.
+async fn withdraw_event(
+    tx: &Transaction<'_>,
+    event: Uuid,
+    at: &str,
+) -> Result<Vec<Uuid>, StoreError> {
+    let sql =
+        "SELECT withdrawn_event_ids FROM world.withdraw_event($1, NULL, $2::text::timestamptz)";
+    Ok(tx.query_one(sql, &[&event, &at]).await?.get(0))
+}
+
+async fn recompute(
+    tx: &Transaction<'_>,
+    interpretation: Uuid,
+    expected_revision: i32,
+    text: &str,
+    at: &str,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT memory.recompute_world_interpretation($1, $2, $3, $4::text::timestamptz)";
+    let row = tx
+        .query_one(sql, &[&interpretation, &expected_revision, &text, &at])
+        .await?;
+    Ok(row.get(0))
+}
+
 struct Lab {
-    _db: support::Database,
+    _db: support::Unmigrated,
     owner: Client,
     writer: OwnerStore,
     app: Store,
@@ -905,9 +1010,10 @@ struct Lab {
 }
 
 impl Lab {
-    async fn open(name: &str) -> Self {
-        let db = support::database(name);
-        let owner = connect(&db.owner_dsn()).await;
+    async fn open() -> Self {
+        let db = support::unmigrated();
+        let owner = connect(&db.owner_dsn("lina")).await;
+        migrate_to_the_measured_store(&owner).await;
         let tables = owner
             .query(
                 "SELECT format('%I.%I', table_schema, table_name) FROM information_schema.tables
@@ -925,10 +1031,10 @@ impl Lab {
             })
             .collect::<Vec<_>>()
             .join(" UNION ALL ");
-        let writer = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
+        let writer = OwnerStore::connect(db.owner_dsn("lina").parse().unwrap(), 2)
             .await
             .unwrap();
-        let app = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let app = Store::connect(&db.app_dsn("lina"), 4).await.unwrap();
         Self {
             _db: db,
             owner,
@@ -1174,20 +1280,16 @@ impl<'a> Run<'a> {
         let views = self.views(who);
         let mut client = self.lab.writer.client().await.unwrap();
         let tx = client.transaction().await.unwrap();
-        let done = events::correct_event(
+        let done = correct_event(
             &tx,
-            &EventCorrection {
+            &Correction {
                 event_id: event,
                 expected_revision: revision,
-                occurred_at_rfc3339: stamp(self.at),
-                participants: views.keys().cloned().collect(),
-                cause: "corrected".into(),
-                summary: "An invented correction.".into(),
-                outcome: None,
+                at: stamp(self.at),
+                cause: "corrected",
+                summary: "An invented correction.",
                 made_from: Vec::new(),
-                trust_grade: TrustGrade::External,
-                participant_views: views,
-                corrected_at_rfc3339: Some(stamp(self.at)),
+                views,
             },
         )
         .await
@@ -1236,12 +1338,9 @@ impl<'a> Run<'a> {
         let (event, _) = self.ids[id];
         let mut client = self.lab.writer.client().await.unwrap();
         let tx = client.transaction().await.unwrap();
-        let done = events::withdraw_event(&tx, event, None, Some(&stamp(self.at)))
-            .await
-            .unwrap();
+        let done = withdraw_event(&tx, event, &stamp(self.at)).await.unwrap();
         tx.commit().await.unwrap();
-        self.withdrawn_from_store(done.withdrawn_event_ids, None)
-            .await;
+        self.withdrawn_from_store(done, None).await;
     }
 
     /// Follows a withdrawal in the store, also one that a correction caused for the events built on
@@ -1480,8 +1579,7 @@ impl<'a> Run<'a> {
             .scoped(&AgentId::new(&id), async |tx| {
                 if let Some(row) = overwrite {
                     let id = row.interpretation_id;
-                    let done =
-                        interpretations::recompute(tx, id, row.revision, &text, Some(&at)).await?;
+                    let done = recompute(tx, id, row.revision, &text, &at).await?;
                     assert!(done, "the stale row was read in the same step");
                     return Ok((id, row.independent_source_count));
                 }
@@ -2058,7 +2156,7 @@ async fn report(lab: &Lab, tag: &str) -> String {
 
 #[tokio::test]
 async fn the_same_histories_give_the_same_numbers_and_only_a_kept_history_meets_the_limits() {
-    let lab = Lab::open("interpretation_history").await;
+    let lab = Lab::open().await;
     let first = report(&lab, "-p").await;
     print!("{first}");
     let second = report(&lab, "-q").await;
@@ -2086,7 +2184,7 @@ async fn the_same_histories_give_the_same_numbers_and_only_a_kept_history_meets_
 /// is printed and not asserted.
 #[tokio::test]
 async fn what_the_store_does_today_around_a_kept_interpretation() {
-    let lab = Lab::open("interpretation_probes").await;
+    let lab = Lab::open().await;
     let view = |text: &str| BTreeMap::from([("probe".to_owned(), text.to_owned())]);
     let scope = AgentId::new("probe");
     let record = async |subject: &str, obs: Vec<Uuid>, text: &str, grade: &str, at: usize| {
@@ -2137,20 +2235,16 @@ async fn what_the_store_does_today_around_a_kept_interpretation() {
     .await;
     let mut client = lab.writer.client().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    let fixed = events::correct_event(
+    let fixed = correct_event(
         &tx,
-        &EventCorrection {
+        &Correction {
             event_id: s1.event_id,
             expected_revision: 1,
-            occurred_at_rfc3339: stamp(3),
-            participants: vec!["probe".into()],
-            cause: "corrected".into(),
-            summary: "Mira had moved the check-in.".into(),
-            outcome: None,
+            at: stamp(3),
+            cause: "corrected",
+            summary: "Mira had moved the check-in.",
             made_from: vec!["msg:7".into()],
-            trust_grade: TrustGrade::External,
-            participant_views: view("Mira had moved the check-in"),
-            corrected_at_rfc3339: Some(stamp(3)),
+            views: view("Mira had moved the check-in"),
         },
     )
     .await
@@ -2194,7 +2288,7 @@ async fn what_the_store_does_today_around_a_kept_interpretation() {
     )
     .await;
     let tx = client.transaction().await.unwrap();
-    events::withdraw_event(&tx, secret.event_id, None, Some(&stamp(7)))
+    withdraw_event(&tx, secret.event_id, &stamp(7))
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -2258,8 +2352,13 @@ async fn what_the_store_does_today_around_a_kept_interpretation() {
 
 /// Forgets a message through the production order while a World event and a view rest on it.
 async fn forget_a_cited_message(lab: &Lab) -> String {
-    lab._db
-        .lina_core(&["agent", "set", "probe", "--model", "test-model"]);
+    lab.owner
+        .execute(
+            "INSERT INTO world.agents (agent_id, model) VALUES ('probe', 'test-model')",
+            &[],
+        )
+        .await
+        .unwrap();
     let conversation = Uuid::new_v4();
     lab.owner
         .execute(

@@ -1,6 +1,6 @@
 use crate::permissions::mcp_oauth::{
     GrantKey, McpOAuthRuntime,
-    registration::{self, CONFLICT, FAILED, Registration},
+    registration::{self, CONFLICT, FAILED, Registration, Revoked},
     store::Source,
 };
 use crate::store::{AgentId, OwnerStore, Store, StoreError};
@@ -81,6 +81,9 @@ impl Registration {
         }
         tx.execute("INSERT INTO permissions.mcp_results (registration_id,answer_id,client) VALUES ($1,$2,$3)",
             &[&approval,&answer,&client.as_str()]).await.map_err(|_|FAILED)?;
+        registration::close_install(&tx, approval)
+            .await
+            .map_err(|_| FAILED)?;
         let Err(error) = tx.commit().await else {
             return Ok(Installation::Saved);
         };
@@ -116,6 +119,8 @@ impl McpOAuthRuntime {
     ) -> Result<(), &'static str> {
         const DENIED: &str =
             "Give a direct instruction naming the connection to remove on an owner device.";
+        const STILL_LISTED: &str = "The unsaved approval has ended. \
+            This name is still in the agent's server list, and that entry was not removed.";
         let mut db = self
             .removal
             .as_ref()
@@ -128,10 +133,18 @@ impl McpOAuthRuntime {
             .await
             .map_err(|_| FAILED)?
             .ok_or(DENIED)?;
-        let approval = registration::revoke(&tx, &key, url, &words, at)
+        let revoked = registration::revoke(&tx, &key, url, &words, at)
             .await
             .map_err(|_| FAILED)?
             .ok_or(DENIED)?;
+        let Revoked::Registration(approval) = revoked else {
+            // The approval left nothing else behind, but another connection can hold its name.
+            let listed = agent::lists_mcp_server(&tx, &key.agent, &key.route)
+                .await
+                .map_err(|_| FAILED)?;
+            tx.commit().await.map_err(|_| FAILED)?;
+            return if listed { Err(STILL_LISTED) } else { Ok(()) };
+        };
         if !agent::remove_mcp_server(&tx, &key.agent, &key.route)
             .await
             .map_err(|_| FAILED)?

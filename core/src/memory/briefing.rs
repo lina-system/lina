@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use crate::memory::trust;
+use crate::memory::{impact::LOCK_GRAPH, trust};
 use crate::permissions::floor::FLOOR;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::one_line;
@@ -300,6 +300,20 @@ async fn query_rules(
         .await?
         .iter()
         .map(rule_item)
+        .collect())
+}
+
+/// The active fixed rules the person gave this agent alone, in the order they were said.
+pub async fn agent_rules(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    Ok(tx
+        .query(
+            RULES,
+            &[&None::<&str>, &["active"].as_slice(), &None::<&str>],
+        )
+        .await?
+        .iter()
+        .filter(|row| row.get::<_, &str>(4) == "agent")
+        .map(|row| row.get(2))
         .collect())
 }
 
@@ -679,6 +693,11 @@ async fn relationship(
         return Ok(String::new());
     };
     card(tx, RELATIONSHIP_HEADING, cap, top, &[slug]).await
+}
+
+/// The card of the agent's own relationship memory with the person; empty while it holds nothing.
+pub async fn pair_card(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    relationship(tx, RELATIONSHIP_CAP, RELATIONSHIP_COMPILED_CAP).await
 }
 
 async fn agent_page_compiled(
@@ -1475,15 +1494,19 @@ pub async fn drop_voice_person_lines(
     owner: &tokio_postgres::Client,
     ids: &[i64],
 ) -> Result<(), tokio_postgres::Error> {
-    if !ids.is_empty() {
-        owner
-            .execute(
-                "DELETE FROM memory.lines WHERE line_id = ANY($1) AND page_slug = 'person:owner' AND agent_id = '*'",
-                &[&ids],
-            )
-            .await?;
+    if ids.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+    // One batch is one transaction, so the graph lock holds until the delete commits.
+    owner
+        .batch_execute(&format!(
+            "{LOCK_GRAPH};
+             DELETE FROM memory.lines
+             WHERE line_id IN ({}) AND page_slug = 'person:owner' AND agent_id = '*'",
+            ids.join(",")
+        ))
+        .await
 }
 
 #[cfg(test)]

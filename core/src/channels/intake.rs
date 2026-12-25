@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio_postgres::{Client, GenericClient, Statement, Transaction};
 
 use super::IntakeError;
+use crate::memory::impact::LOCK_GRAPH;
 use crate::permissions::redact;
 
 /// Serializes intake and roster ops so extract marks cannot skip lower ids committed after higher ones.
@@ -54,6 +55,36 @@ const LEAVE_OUT: &str =
 const LEFT_OUT_ROOMS: &str = "SELECT own.key, r.key FROM channels.rooms AS r
      JOIN channels.accounts AS own USING (account_id) WHERE own.channel = $1 AND r.left_out ORDER BY 1, 2";
 const FORGET: &str = "DELETE FROM channels.messages WHERE room_id = $1";
+/// Every room the owner left out, by the channel's own keys.
+const ALL_LEFT_OUT: &str = "SELECT own.channel, own.key, r.key FROM channels.rooms AS r
+     JOIN channels.accounts AS own USING (account_id) WHERE r.left_out ORDER BY 1, 2, 3";
+const ROOMS: &str = "SELECT own.channel, own.key, r.key, r.room_id FROM channels.rooms AS r
+     JOIN channels.accounts AS own USING (account_id) WHERE r.room_id = ANY ($1)";
+const ROOM_ID: &str = "WITH own AS (
+         INSERT INTO channels.accounts (channel, key) VALUES ($1, $2)
+         ON CONFLICT (channel, key) DO UPDATE SET key = EXCLUDED.key RETURNING account_id)
+     INSERT INTO channels.rooms (account_id, key) SELECT account_id, $3 FROM own
+     ON CONFLICT (account_id, key) DO UPDATE SET key = EXCLUDED.key RETURNING room_id, left_out";
+const STORED: &str = "SELECT 'chan:' || message_id FROM channels.messages
+     WHERE 'chan:' || message_id = $1 OR (room_id = $2 AND key = $3)";
+
+/// A room by the channel's own keys, which name the same room in every copy of the store.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct Room {
+    pub channel: String,
+    pub account: String,
+    pub room: String,
+}
+
+impl Room {
+    fn of(row: &tokio_postgres::Row) -> Self {
+        Self {
+            channel: row.get(0),
+            account: row.get(1),
+            room: row.get(2),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelAttachment {
@@ -209,6 +240,59 @@ pub async fn ingest(client: &mut Client, messages: &[ChannelMessage]) -> Result<
     Ok(wrote)
 }
 
+/// Every room the owner left out, of every account.
+pub(crate) async fn all_left_out(tx: &Transaction<'_>) -> Result<Vec<Room>, tokio_postgres::Error> {
+    let rows = tx.query(ALL_LEFT_OUT, &[]).await?;
+    Ok(rows.iter().map(Room::of).collect())
+}
+
+/// The rooms of these ids.
+pub(crate) async fn rooms(
+    tx: &Transaction<'_>,
+    ids: &[i64],
+) -> Result<HashMap<i64, Room>, tokio_postgres::Error> {
+    let rows = tx.query(ROOMS, &[&ids]).await?;
+    Ok(rows.iter().map(|r| (r.get(3), Room::of(r))).collect())
+}
+
+/// The stored messages that `target`, a `chan:<id>`, or the messenger's own `key` in a room names, each as `chan:<id>`.
+pub(crate) async fn stored(
+    tx: &Transaction<'_>,
+    target: &str,
+    room: Option<i64>,
+    key: &str,
+) -> Result<Vec<String>, tokio_postgres::Error> {
+    let rows = tx.query(STORED, &[&target, &room, &key]).await?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+async fn room(tx: &Transaction<'_>, at: &Room) -> Result<(i64, bool), tokio_postgres::Error> {
+    let row = tx
+        .query_one(ROOM_ID, &[&at.channel, &at.account, &at.room])
+        .await?;
+    Ok((row.get(0), row.get(1)))
+}
+
+/// The id a room has in this store. A room it has not read yet gets its row now.
+pub(crate) async fn room_id(tx: &Transaction<'_>, at: &Room) -> Result<i64, tokio_postgres::Error> {
+    Ok(room(tx, at).await?.0)
+}
+
+/// Leaves `at` out of a restored store whose backup predates that choice, also when the store has not read the room
+/// yet. Answers whether it was still read.
+pub(crate) async fn leave_out_again(
+    tx: &Transaction<'_>,
+    at: &Room,
+) -> Result<bool, tokio_postgres::Error> {
+    let (id, left_out) = room(tx, at).await?;
+    if !left_out {
+        tx.execute(LEAVE_OUT, &[&at.channel, &at.account, &at.room])
+            .await?;
+        tx.execute(FORGET, &[&id]).await?;
+    }
+    Ok(!left_out)
+}
+
 pub async fn leave_out(
     client: &mut Client,
     channel: &str,
@@ -217,6 +301,7 @@ pub async fn leave_out(
 ) -> Result<(), IntakeError> {
     let [channel, account, room] = [channel, account, room].map(redact::stored);
     let tx = client.transaction().await?;
+    tx.execute(LOCK_GRAPH, &[]).await?;
     let Some(left) = tx
         .query_opt(LEAVE_OUT, &[&channel, &account, &room])
         .await?

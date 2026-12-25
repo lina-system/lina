@@ -101,6 +101,7 @@ pub(crate) fn kit_with_config(
     if let Some(selected) = kit::selected(task, requested) {
         return match selected.kind.as_str() {
             "code" => kit::code(folder, requested),
+            "browser" => kit::browser::browser(folder, requested),
             "research" => {
                 let cfg = match research {
                     Some(cfg) => cfg,
@@ -407,6 +408,18 @@ mod tests {
                 requested: &[],
                 expected: &["follow-playbook"],
                 prompt_mark: "# Follow a playbook",
+            },
+            KitCase {
+                kind: "browser",
+                task: Task::Other,
+                requested: &["browser-work"],
+                expected: &[
+                    "browser-record",
+                    "browser-work",
+                    "computer-work",
+                    "principle-prove-it-works",
+                ],
+                prompt_mark: "# LINA's rules for a browser or computer run",
             },
             KitCase {
                 kind: "research",

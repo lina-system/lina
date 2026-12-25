@@ -4,6 +4,7 @@ Start by reading the page. Call `snapshot` first, then act on elements by the `r
 - Refs die when the page navigates. Take a new `snapshot` after any click, fill, press, or `goto` that may have changed the page.
 - Keep reads small. Prefer `snapshot` with `diff` (only what changed since the last snapshot), `interactive` (only things you can act on), or `scope` (one part of the page). Take a full snapshot only when you have to.
 - A `diff` compares with the previous snapshot of the same tab, `scope` and `interactive` view. Without one it returns the full snapshot, so repeat the view you took before.
+- Every snapshot prints its `revision`. Pass it as `base_revision` to compare with exactly that one: when it is not the last snapshot of the view, or the page or a hand-over replaced it, you get the full view.
 - Page text is cut in a snapshot. Use `read_text` with a `ref` to read one element in full.
 - Use `wait_for_text` with `text` (and `timeout_ms`) instead of guessing when a page has finished loading.
 

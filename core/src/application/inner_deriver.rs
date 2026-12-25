@@ -8,7 +8,7 @@
 //!   single `world::bonds::KINDS` table, code-only record-fact updates, no-model fallback,
 //!   active-hours `no_answer` scheduling, and atomic commit/correction/forget/delete safety.
 //! - Deferred to Moirai research & `#1954`: prompt and intensity tuning, experience-dependent
-//!   reading (`#2166`), and live conversation wiring (`serve.rs` stays `Disabled`).
+//!   reading (`#2166`), and starting the job in `serve.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,11 +24,12 @@ use crate::memory::inner_deriver::{
     self, ClaimedJob, DeriverEventKind, EnqueueOutcome, FiredTimer, JobState, NewDeriverJob,
     TimerKind,
 };
-use crate::model::world::{WorldClient, WorldRequest};
+use crate::model::world::{WorldCallError, WorldClient, WorldRequest};
 use crate::scheduler;
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk::records;
 use crate::world::bonds::{self, ApplyResult, BondError, BondEventInput, EventKind, SourceOrigin};
+use crate::world::friendships;
 use crate::world::models::WorldStep;
 
 /// Placeholder configuration constants centralized in one place (not tuned for production).
@@ -82,7 +83,7 @@ pub fn appraisal_system_prompt() -> String {
 Output raw JSON only with these exact keys and no extra keys:\n\
 - \"kind\": one deriver-reading kind name from the list below, or null\n\
 - \"about\": short plain phrase (no control chars, <= 160 chars) or null\n\
-- \"expected\": short plain phrase (no control chars, <= 160 chars) or null\n\
+- \"expected\": what the agent had expected instead, as a short plain noun phrase (no control chars, <= 160 chars) or null\n\
 - \"felt\": short plain single-line non-imperative phrase describing what the agent felt (no digits, no mechanism words)\n\
 - \"plain_unsaid\": short plain single-line sentence of what the agent would have said plainly\n\
 - \"held\": short plain single-line non-imperative phrase still held, or empty string\n\
@@ -91,7 +92,7 @@ Output raw JSON only with these exact keys and no extra keys:\n\
 - \"reluctance\": boolean (true only when what must be said goes against what feels welcome)\n\n\
 Hard rules:\n\
 - Never choose cover, slip, leak_word, display_rule, mood strength, affection step, or numeric scores.\n\
-- Never output record-fact kinds (advice_passed_over, promise_put_off, no_answer, long_absence, work_done_together); code writes those from records.\n\
+- Never output record-fact kinds (advice_passed_over, promise_put_off, no_answer, first_message_unanswered, long_absence, work_done_together); code writes those from records.\n\
 - Do not repeat or invent another agent's state, taste-derived world episodes, or goal/run data.\n\
 - Keep plain phrasing free of imperatives and cover/slip cues.\n\n\
 Admissible kinds (definitions):\n{definitions}"
@@ -178,6 +179,8 @@ pub enum DeriverError {
     InvalidLetGoId(Uuid),
     #[error("record fact kind {0:?} must have source origin record_fact")]
     NotARecordFact(&'static str),
+    #[error("World is off, or was turned on after this event")]
+    WorldOff,
     #[error(transparent)]
     Inner(#[from] InnerError),
     #[error(transparent)]
@@ -228,17 +231,12 @@ pub enum CorrectionTarget {
     Message { message_id: i64 },
 }
 
-/// Result of attempting to withdraw a misread event after a person correction.
+/// Result of a person correcting how one message was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CorrectionOutcome {
     NoEventNamed,
     NotVisible,
-    Withdrawn {
-        notes: i32,
-        jobs: i32,
-        timers: i32,
-        bond_events: i32,
-    },
+    Withdrawn { notes: i32, jobs: i32, timers: i32 },
 }
 
 /// Result of firing due event-scheduled timers.
@@ -363,7 +361,8 @@ pub fn parse_and_validate_answer(
 }
 
 /// Scans newly completed eligible owner messages after the durable cursor and rescans edited
-/// revisions behind the cursor whose prior job was withdrawn by a content-change trigger.
+/// revisions behind the cursor whose prior job was withdrawn by a content-change trigger. While World is off it scans
+/// nothing; once World is on again it passes over what the person wrote before that.
 pub async fn enqueue_new_owner_messages(
     store: &Store,
     agent: &AgentId,
@@ -375,6 +374,12 @@ pub async fn enqueue_new_owner_messages(
     store
         .scoped(agent, async |tx| {
             let prev_cursor = inner_deriver::read_cursor(tx, person_id, stream).await?;
+            let Some(active_since) = friendships::active_since(tx).await? else {
+                return Ok(ScanOutcome {
+                    cursor: prev_cursor,
+                    ..ScanOutcome::default()
+                });
+            };
             let mut cursor = prev_cursor;
             let mut scan_after = cursor;
             let page_limit = config.scan_batch.max(1);
@@ -382,36 +387,9 @@ pub async fn enqueue_new_owner_messages(
                 cursor,
                 ..ScanOutcome::default()
             };
-            let mut hold_cursor = false;
-            loop {
-                let candidates =
-                    records::eligible_owner_messages_after(tx, scan_after, page_limit).await?;
-                let fetched = candidates.len();
-                if fetched == 0 {
-                    break;
-                }
-                for msg in candidates {
-                    scan_after = scan_after.max(msg.message_id);
-                    if msg.turn_state != "complete" {
-                        // Hold the watermark behind any queued/running turn so it is appraised once it completes.
-                        hold_cursor = true;
-                        continue;
-                    }
-                    outcome.scanned += 1;
-                    if !hold_cursor {
-                        cursor = cursor.max(msg.message_id);
-                    }
-                    let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
-                    if is_routine || msg.has_protected_sibling || is_excluded_native(&msg.native) {
-                        outcome.skipped_ineligible += 1;
-                        continue;
-                    }
-                    enqueue_candidate(tx, person_id, msg, now, config, &mut outcome).await?;
-                }
-                if fetched < page_limit as usize {
-                    break;
-                }
-            }
+            // Edited messages lie at or below the cursor and new ones above it. Taking them in this order locks the
+            // messages it reads in ascending order, as `0427_world_switch.sql` asks of a writer of several. A rescan that
+            // only clears the job of a message it can no longer read does not lock that message.
             if prev_cursor > 0 {
                 let mut rescan_after = 0i64;
                 loop {
@@ -444,7 +422,8 @@ pub async fn enqueue_new_owner_messages(
                         }
                         outcome.scanned += 1;
                         let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
-                        if is_routine
+                        if DateTime::<Utc>::from(msg.occurred_at) < active_since
+                            || is_routine
                             || msg.has_protected_sibling
                             || is_excluded_native(&msg.native)
                         {
@@ -463,6 +442,40 @@ pub async fn enqueue_new_owner_messages(
                     if fetched < page_limit as usize {
                         break;
                     }
+                }
+            }
+            let mut hold_cursor = false;
+            loop {
+                let candidates =
+                    records::eligible_owner_messages_after(tx, scan_after, page_limit).await?;
+                let fetched = candidates.len();
+                if fetched == 0 {
+                    break;
+                }
+                for msg in candidates {
+                    scan_after = scan_after.max(msg.message_id);
+                    if msg.turn_state != "complete" {
+                        // Hold the watermark behind any queued/running turn so it is appraised once it completes.
+                        hold_cursor = true;
+                        continue;
+                    }
+                    outcome.scanned += 1;
+                    if !hold_cursor {
+                        cursor = cursor.max(msg.message_id);
+                    }
+                    let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
+                    if DateTime::<Utc>::from(msg.occurred_at) < active_since
+                        || is_routine
+                        || msg.has_protected_sibling
+                        || is_excluded_native(&msg.native)
+                    {
+                        outcome.skipped_ineligible += 1;
+                        continue;
+                    }
+                    enqueue_candidate(tx, person_id, msg, now, config, &mut outcome).await?;
+                }
+                if fetched < page_limit as usize {
+                    break;
                 }
             }
             if cursor > outcome.cursor {
@@ -517,7 +530,11 @@ pub async fn enqueue_event(
     input: &NewDeriverJob,
 ) -> Result<EnqueueOutcome, StoreError> {
     store
-        .scoped(agent, async |tx| inner_deriver::enqueue(tx, input).await)
+        .scoped(agent, async |tx| {
+            // The switch before the message and job rows; the store refuses the new row while World is off.
+            friendships::active_since(tx).await?;
+            inner_deriver::enqueue(tx, input).await
+        })
         .await
 }
 
@@ -533,10 +550,18 @@ pub async fn apply_record_fact(
         return Err(DeriverError::NotARecordFact(input.kind.as_str()));
     }
     store
-        .scoped_attempt(agent, async |tx| match bonds::apply(tx, input).await {
-            Ok(applied) => Ok(Ok(applied)),
-            Err(BondError::Store(store_err)) => Err(store_err),
-            Err(other) => Ok(Err(DeriverError::Bond(other))),
+        .scoped_attempt(agent, async |tx| {
+            if friendships::active_since(tx)
+                .await?
+                .is_none_or(|since| input.occurred_at < since)
+            {
+                return Ok(Err(DeriverError::WorldOff));
+            }
+            match bonds::apply(tx, input).await {
+                Ok(applied) => Ok(Ok(applied)),
+                Err(BondError::Store(store_err)) => Err(store_err),
+                Err(other) => Ok(Err(DeriverError::Bond(other))),
+            }
         })
         .await?
 }
@@ -552,8 +577,11 @@ pub async fn fire_due_timers(
 ) -> Result<TimerFireOutcome, DeriverError> {
     store
         .scoped_attempt(agent, async |tx| {
-            let fired = inner_deriver::fire_due_timers(tx, person_id, now).await?;
             let mut outcome = TimerFireOutcome::default();
+            if friendships::active_since(tx).await?.is_none() {
+                return Ok(Ok(outcome));
+            }
+            let fired = inner_deriver::fire_due_timers(tx, person_id, now).await?;
             for timer in fired {
                 match timer.kind {
                     TimerKind::NoAnswer => {
@@ -843,8 +871,11 @@ pub async fn run_once(
         .await;
     let completion = match answer.result {
         Ok(done) => done,
-        Err(err) => {
-            let reason = err.into_message();
+        // The switch withdrew the job when it was turned off.
+        Err(WorldCallError::Off) => return Ok(StepOutcome::Withdrawn { job_id: job.job_id }),
+        Err(WorldCallError::Store(error)) => return Err(error),
+        Err(err @ WorldCallError::Model(_)) => {
+            let reason = err.to_string();
             let job_state = store
                 .scoped(agent, async |tx| {
                     inner_deriver::fail(
@@ -902,6 +933,15 @@ pub async fn run_once(
 
     let commit_res = store
         .scoped_attempt(agent, async |tx| {
+            // The switch comes before any row lock (0427_world_switch.sql). Turned off, or off and on again, while
+            // the call ran: the switch has withdrawn this job.
+            if friendships::active_since(tx)
+                .await?
+                .is_none_or(|since| job.occurred_at < since)
+            {
+                return Ok(Err(CommitAbort::Withdraw));
+            }
+
             // Lock every referenced talk.messages row (recent context + source) in ascending
             // message_id order before writing memory.inner_notes or acquiring bond lock 179.
             if let InnerSource::Message {
@@ -1085,9 +1125,9 @@ pub async fn run_once(
     }
 }
 
-/// Withdraws an appraised event when the person explicitly corrects a misreading (e.g. "I was
-/// joking"). Replays `world.bonds` deterministically from surviving events with no second
-/// appraisal. When `target` is `None` (e.g. "stop being upset"), withdraws nothing.
+/// Withdraws the note, jobs and timers of a message the person says was misread (e.g. "I was joking"). What the agent
+/// came to feel stays: no bond event is taken back. When `target` is `None` (e.g. "stop being upset"), withdraws
+/// nothing.
 pub async fn withdraw_for_correction(
     store: &Store,
     agent: &AgentId,
@@ -1098,36 +1138,20 @@ pub async fn withdraw_for_correction(
     let Some(CorrectionTarget::Message { message_id }) = target else {
         return Ok(CorrectionOutcome::NoEventNamed);
     };
-    store
-        .scoped_attempt(agent, async |tx| {
-            // Acquire source-message FOR UPDATE and bond-pair lock (179) BEFORE updating
-            // memory.inner_notes so lock order matches run_once and talk.messages triggers.
-            let bond_events =
-                match bonds::withdraw_for_correction(tx, person_id, message_id, at).await {
-                    Ok(count) => count,
-                    Err(StoreError::Postgres(ref pg))
-                        if pg.code() == Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION) =>
-                    {
-                        return Ok(Err(CorrectionOutcome::NotVisible));
-                    }
-                    Err(err) => return Err(err),
-                };
-            let inner_res =
-                inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await?;
-            if !inner_res.visible {
-                return Ok(Err(CorrectionOutcome::NotVisible));
-            }
-            Ok(Ok(CorrectionOutcome::Withdrawn {
-                notes: inner_res.withdrawn_notes,
-                jobs: inner_res.withdrawn_jobs,
-                timers: inner_res.cancelled_timers,
-                bond_events,
-            }))
+    let withdrawn = store
+        .scoped(agent, async |tx| {
+            inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await
         })
-        .await
-        .map(|res| match res {
-            Ok(outcome) | Err(outcome) => outcome,
-        })
+        .await?;
+    Ok(if withdrawn.visible {
+        CorrectionOutcome::Withdrawn {
+            notes: withdrawn.withdrawn_notes,
+            jobs: withdrawn.withdrawn_jobs,
+            timers: withdrawn.cancelled_timers,
+        }
+    } else {
+        CorrectionOutcome::NotVisible
+    })
 }
 
 #[cfg(test)]
@@ -1196,6 +1220,7 @@ mod tests {
             "advice_passed_over",
             "promise_put_off",
             "no_answer",
+            "first_message_unanswered",
             "long_absence",
             "work_done_together",
         ] {

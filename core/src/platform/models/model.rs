@@ -9,7 +9,7 @@ use std::time::Duration;
 pub use magpie::usage_object;
 pub(crate) use magpie::{Attempt, Course, Recorded, TOO_LONG, record, record_worker};
 pub use magpie::{Embedding, Gateway, Magpie, Refused, run_models};
-pub use parts::{Image, Part, summary, text, with_images};
+pub use parts::{Image, Part, image_lines, summary, text, with_images};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -139,6 +139,10 @@ pub enum Purpose<'a> {
     Person {
         agent: &'a AgentId,
     },
+    /// What an agent's own episodes and persona say of itself (lina#96).
+    SelfRefinement {
+        agent: &'a AgentId,
+    },
     Sentence {
         agent: &'a AgentId,
     },
@@ -239,6 +243,7 @@ impl<'a> Purpose<'a> {
             Self::Promotion { .. } => "promotion",
             Self::Consolidation { .. } => "consolidation",
             Self::Person { .. } => "person",
+            Self::SelfRefinement { .. } => "self",
             Self::Sentence { .. } => "sentence",
             Self::LearningReview { .. } => "learning_review",
             Self::Intake { .. } => "intake",
@@ -267,6 +272,7 @@ impl<'a> Purpose<'a> {
             | Self::Promotion { agent }
             | Self::Consolidation { agent }
             | Self::Person { agent }
+            | Self::SelfRefinement { agent }
             | Self::Sentence { agent }
             | Self::LearningReview { agent }
             | Self::Intake { agent }

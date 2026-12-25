@@ -7,8 +7,8 @@ use lina_core::memory::inner::{
 };
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{
-    AffectionStep, BondState, DisplayReveal, DisplayRule, DisplayRuleSource, HeldMood, MoodName,
-    MoodPace, MoodStrength,
+    self, AffectionStep, BondEventInput, BondState, DisplayReveal, DisplayRule, DisplayRuleSource,
+    EventKind, HeldMood, MoodName, MoodPace, MoodStrength,
 };
 use lina_core::world::context::{self, BondSlot, PrivateFeeling, RequestKind, Snapshot};
 use lina_core::world::tastes::{
@@ -789,7 +789,8 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
     assert!(remaining_ids.contains(&note_correct));
     assert!(remaining_ids.contains(&note_timer));
 
-    // 3. An inner note is never eligible evidence for a taste (#96).
+    // 3. An inner note is never eligible evidence for a taste (#96). The gate judges it only while World is on.
+    db.world_on();
     let taste_out = store
         .scoped(&alpha, async |tx| {
             tastes::record_evidence(
@@ -815,6 +816,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
                     made_from_keys: Vec::new(),
                     whereabouts_time: None,
                     whereabouts_days: Vec::new(),
+                    visit: None,
                     note: None,
                     at_rfc3339: Some("2026-12-22T10:00:00Z".to_owned()),
                 },
@@ -973,6 +975,7 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
                         source: DisplayRuleSource::Persona,
                     }),
                     mood_pace: MoodPace::Steady,
+                    minds_unanswered_first: false,
                     last_spoke_at: None,
                     has_shared_history: true,
                     revision: 1,
@@ -996,4 +999,72 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
     ] {
         assert_eq!(context::render_slot(&snap, "alpha", req, |_| true), None);
     }
+}
+
+/// Reading the state in the morning eases the mood by the agent's pace and leaves the held line as it was written.
+#[tokio::test]
+async fn a_mood_is_weaker_by_morning_while_the_held_line_stays_held() {
+    let (db, owner) = open_world("inner_notes_overnight").await;
+    seed_agent(&owner, "alpha").await;
+    owner
+        .execute(
+            "UPDATE world.agents SET mood_pace = 'quick' WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let (message_id, revision, _) =
+        seed_app_msg(&owner, "alpha", "owner", "late", "owner", "Whatever.").await;
+    let (night, morning) = (ts("2026-12-21T23:00:00Z"), ts("2026-12-22T08:00:00Z"));
+    let (evening, next_day, notes) = store
+        .scoped(&alpha, async |tx| {
+            let hurt = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "late",
+                night.date_naive(),
+                night,
+            );
+            bonds::apply(tx, &hurt).await.unwrap();
+            inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Message {
+                        message_id,
+                        revision: revision.clone(),
+                    },
+                    felt: "stung by the short answer".to_owned(),
+                    plain_unsaid: "That was a cold way to end the day.".to_owned(),
+                    held: "kept the sting to myself".to_owned(),
+                    written_at: Some(night),
+                },
+            )
+            .await
+            .unwrap();
+            Ok((
+                bonds::read(tx, &alpha, OWNER_PERSON_ID, night).await?,
+                bonds::read(tx, &alpha, OWNER_PERSON_ID, morning).await?,
+                inner::list_for_person(tx, OWNER_PERSON_ID).await?,
+            ))
+        })
+        .await
+        .unwrap();
+    let (evening, next_day) = (evening.mood.unwrap(), next_day.mood.unwrap());
+    assert_eq!(
+        (evening.name, next_day.name),
+        (MoodName::Hurt, MoodName::Hurt)
+    );
+    assert!(
+        next_day.strength < evening.strength,
+        "{evening:?} {next_day:?}"
+    );
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].state, InnerState::Held);
+    assert!(
+        inner::render_block(&notes)
+            .unwrap()
+            .contains("kept the sting to myself")
+    );
 }
