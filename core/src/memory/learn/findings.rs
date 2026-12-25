@@ -850,7 +850,7 @@ pub async fn edit_passage(
     new_text: &str,
 ) -> Result<EditOutcome, StoreError> {
     // The new version copies the other passages, so a running forget must finish first, or wait and clean the copy.
-    forget::lock(tx).await?;
+    tx.execute(forget::LOCK, &[]).await?;
     let row = tx
         .query_one(
             EDIT_PASSAGE,
@@ -875,7 +875,7 @@ pub async fn revert_passage(
     passage_id: &str,
 ) -> Result<RevertOutcome, StoreError> {
     // As in edit_passage.
-    forget::lock(tx).await?;
+    tx.execute(forget::LOCK, &[]).await?;
     let row = tx
         .query_one(REVERT_PASSAGE, &[&finding_id, &from_version, &passage_id])
         .await?;
@@ -936,7 +936,7 @@ pub async fn restore_version(
     target_version: i32,
 ) -> Result<RestoreOutcome, StoreError> {
     // As in edit_passage.
-    forget::lock(tx).await?;
+    tx.execute(forget::LOCK, &[]).await?;
     let row = tx
         .query_one(RESTORE_VERSION, &[&finding_id, &target_version])
         .await?;

@@ -98,6 +98,15 @@ pub(super) async fn cover(services: &Services, turn: &Turn, window: i64) -> Resu
     Ok(())
 }
 
+/// Whether stored lines of the conversation were changed under the turn.
+pub(super) async fn stale(services: &Services, turn: &Turn) -> Result<bool, StoreError> {
+    turn.scoped(&services.store, async |tx| {
+        let row = tx.query_one(&conversation(), &[&turn.id]).await?;
+        Ok(row.get(1))
+    })
+    .await
+}
+
 pub(super) async fn due(services: &Services, turn: &Turn) -> Result<bool, StoreError> {
     turn.scoped(&services.store, async |tx| {
         let row = tx.query_one(&conversation(), &[&turn.id]).await?;

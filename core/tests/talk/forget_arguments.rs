@@ -293,6 +293,51 @@ async fn a_forget_beside_a_slower_call_of_the_batch_empties_the_call_in_the_next
     has! { &pair(next, "call_dock").1; "Birch oars" };
 }
 
+/// The core checks the call ahead when the forgotten line is in nothing it can compare yet: the result that names it is
+/// not stored. The check of that result must still see the forget.
+#[tokio::test]
+async fn a_forget_seen_at_the_call_ahead_still_counts_for_a_result_stored_after_it() {
+    const KEPT: &str = "Rowan keeps coral whistles in the shed.";
+    let (db, _, _) = start_agents("talk_forget_args_ahead", &["alpha", "beta"], vec![]);
+    let dock = dock(&db).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcalls! {
+                "call_dock" => open {"ref": &dock};
+                "call_keep" => remember {"text": KEPT};
+            },
+            says("Checked."),
+        },
+    );
+    let (result, line) = (owner(&db).await, owner(&db).await);
+    result.batch_execute(HOLD_RESULT).await.unwrap();
+    line.batch_execute(HOLD_DOCK).await.unwrap();
+    let said = "I keep coral whistles in the shed. Keep that and check the dock.";
+    let (mut resp, mut body) = (send(&core, "beta", said).await, String::new());
+    until("the line", || async {
+        let kept = "memory.lines WHERE text = 'Rowan keeps coral whistles in the shed.'";
+        (db_cnt(&db, kept).await > 0).then_some(())
+    })
+    .await;
+    open_waits(&db).await;
+    forget_as(&owner(&db).await, "alpha", LINE, KEPT).await;
+    line.batch_execute("COMMIT").await.unwrap();
+    // The core streams the end of a call after it checked the call's line.
+    read(&mut resp, &mut body, Some("event: tool.completed")).await;
+    until("the result to wait", || async {
+        (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+    })
+    .await;
+    result.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
+    read(&mut resp, &mut body, None).await;
+    done(&frames(&body));
+    let next = &m.requests()[1];
+    has! { &pair(next, "call_dock").1; "Birch oars" };
+    emptied(next, "call_keep");
+    gone_from_calls(&db, next, KEPT).await;
+}
+
 /// The turn stores the remember result while its own forget, in the same batch, is unfinished and holds the lock the
 /// result waits for. The order can say nothing beside the forget, or forget refuses it, so this remember keeps nothing.
 #[tokio::test]
@@ -337,8 +382,8 @@ async fn a_forget_of_the_same_batch_finishes_while_the_remember_result_waits_for
     has! { &pair(next, "call_forget").1; "forgotten" };
 }
 
-/// Something was forgotten since the engine began, so the remember result starts it again. The turn must not wait then
-/// for the row of its conversation: a forget of its own can hold it, and only the turn moves that call on. Here the test
+/// Something was forgotten since the engine began, so the core compares what the turn sends when the remember result
+/// arrives. Nothing the turn sends changed, so it goes on. It must not wait then for the row of its conversation: a forget of its own can hold it, and only the turn moves that call on. Here the test
 /// holds the row, and the other call of the batch shows whether the turn still moves.
 #[tokio::test]
 async fn a_remember_result_after_a_forget_does_not_wait_for_the_conversation() {
@@ -710,6 +755,96 @@ async fn a_forget_while_the_engine_runs_its_own_tool_reaches_the_next_request() 
     has! { &pair(next, "call_wait").1; "waited" };
 }
 
+/// A line of the person's card, which every system prompt carries.
+async fn on_the_card(db: &Database, words: &str) {
+    db_batch(db, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ('person:owner', '*', 'person', 'owner', '', 'owner')").await;
+    db_exec(db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'person:owner', '2026-11-20', 'agent', $1)", &[&words]).await;
+}
+
+/// No stored result quotes the line, so only the system prompt can still send it. A goal may not run bash, so it waits
+/// on an open.
+#[tokio::test]
+async fn a_forget_while_a_goal_waits_on_a_tool_leaves_its_system_prompt() {
+    const CARD_LINE: &str = "Rowan reviews on Mondays.";
+    let (db, _, _) = start_agents("talk_forget_args_goal_card", &["alpha", "beta"], vec![]);
+    let own = owner(&db).await;
+    on_the_card(&db, CARD_LINE).await;
+    let dock = dock(&db).await;
+    let kind = |r: &Request| match tool_names(&r.body).contains(&"plan") {
+        true => "goal",
+        false => "app",
+    };
+    let open = json!({"title": "Check shed", "purpose": "Tidy", "direction": "Look", "expected": "Shed checked.", "how": "proceed"});
+    let m = Magpie::keyed(
+        kind,
+        rs! {
+            ("app", call1("call_goal", "goal_open", open)), ("app", says("Opened.")),
+            ("goal", rcall!("call_dock", open {"ref": &dock})), ("goal", says("Checked.")),
+        },
+    );
+    let core = Core::start(&db, &m);
+    done(&post(&core, "beta", "Open the goal.").await);
+    let goal: String = db_one(&db, "SELECT goal_id::text FROM goals.goals").await;
+    let route = format!("{}/goals/items/{goal}/talk", api(&core));
+
+    own.batch_execute(HOLD_DOCK).await.unwrap();
+    let turn = async {
+        let sent = client().post(route).header("x-lina-token", TOKEN).json(&typed("Check the dock."));
+        sent.send().await.unwrap().text().await.unwrap()
+    };
+    let forgotten = async {
+        open_waits(&db).await;
+        forget_as(&owner(&db).await, "alpha", LINE, CARD_LINE).await;
+        own.batch_execute("COMMIT").await.unwrap();
+    };
+    let (body, ()) = tokio::join!(turn, forgotten);
+    has! { &body; "event: run.completed" };
+
+    let sent: Vec<_> = m.requests().into_iter().filter(|r| kind(r) == "goal").collect();
+    has! { &sent[0].body.to_string(); CARD_LINE };
+    let next = sent.last().unwrap();
+    has! { &pair(next, "call_dock").1; "Birch oars" };
+    lacks! { &next.body.to_string(); CARD_LINE };
+}
+
+#[tokio::test]
+async fn a_forget_while_the_engine_runs_its_own_tool_leaves_the_system_prompt() {
+    const CARD_LINE: &str = "Rowan reviews on Mondays.";
+    let db = alpha_db("talk_forget_args_card");
+    on_the_card(&db, CARD_LINE).await;
+    let (m, core) = run(&db, rs! { waiting_bash(), says("Checked.") });
+    let frames = say_during_bash(&core, "Wait for it.", async {
+        forget_as(&owner(&db).await, "alpha", LINE, CARD_LINE).await;
+    })
+    .await;
+    done(&frames);
+    has! { &m.requests()[0].body.to_string(); CARD_LINE };
+    let next = m.requests().pop().unwrap();
+    has! { &pair(&next, "call_wait").1; "waited" };
+    lacks! { &next.body.to_string(); CARD_LINE };
+}
+
+/// The forgotten line is in nothing the turn sends, so its engine goes on, and with it what the engine left running.
+#[tokio::test]
+async fn an_unrelated_forget_leaves_a_turns_background_command_running() {
+    let db = alpha_db("talk_forget_args_unrelated");
+    dock(&db).await;
+    let serve = r#"mkfifo "$TMPDIR/ask" "$TMPDIR/answer"; nohup sh -c 'cat "$TMPDIR/ask" && echo alive > "$TMPDIR/answer"' > /dev/null 2>&1 &"#;
+    let ask = r#"timeout 10 sh -c 'echo hello > "$TMPDIR/ask"; cat "$TMPDIR/answer"'"#;
+    let (m, core) = run(
+        &db,
+        rs! { bash("call_serve", serve), waiting_bash(), bash("call_ask", ask), says("Checked.") },
+    );
+    let frames = say_during_bash(&core, "Serve, wait, then ask.", async {
+        forget_as(&owner(&db).await, "alpha", LINE, "Birch oars hang by the dock.").await;
+    })
+    .await;
+    done(&frames);
+    let next = m.requests().pop().unwrap();
+    has! { &pair(&next, "call_wait").1; "waited" };
+    has! { &pair(&next, "call_ask").1; "alive" };
+}
+
 /// The request after a call of the engine's own tools waits for the core. It goes out however the calls of a batch end.
 #[tokio::test]
 async fn every_end_of_an_engine_tool_call_lets_the_next_request_go() {
@@ -920,17 +1055,10 @@ async fn forget_under_a_summary(name: &str, forget: &str, words: &str) {
     lacks! { &pair(&next, "call_open").1; "The person keeps zither" };
 }
 
-/// A summary made from the arguments is stored after the forget looked for summaries and before it reaches the
-/// conversation's row.
-#[tokio::test]
-async fn a_summary_stored_while_a_line_is_forgotten_does_not_stay() {
-    let (db, _, core) = start_alpha(
-        "talk_forget_args_sum_race",
-        rs! { rcall!("call_keep", remember {"text": ZITHER}), says("Kept.") },
-    );
-    say_ok(&core, "I keep zither strings in the attic.").await;
-    drop(core);
-    let writer = owner(&db).await;
+/// Forgets a line of alpha's while a summary of its first turn is stored: after the forget looked for summaries and before
+/// it reaches the conversation's row. Returns the summaries that stay.
+async fn summaries_after_a_race(db: &Database, words: &str, text: &str) -> Vec<String> {
+    let writer = owner(db).await;
     let turn = writer.query_one("SELECT conversation_id, seq FROM talk.turns ORDER BY seq LIMIT 1", &[]).await.unwrap();
     let (conv, seq): (uuid::Uuid, i64) = (turn.get(0), turn.get(1));
     writer
@@ -945,20 +1073,51 @@ async fn a_summary_stored_while_a_line_is_forgotten_does_not_stay() {
         .unwrap()
         .get(0);
     assert!(locked);
-    let own = owner(&db).await;
+    let own = owner(db).await;
     let store = async {
         until("the forget to wait for the conversation", || async {
             let waits = "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%forget_line%'";
-            (db_cnt(&db, waits).await > 0).then_some(())
+            (db_cnt(db, waits).await > 0).then_some(())
         })
         .await;
-        let text = "call remember: the person keeps zither strings in the attic";
         writer.execute("SELECT memory.store_summary($1, 0, $2, $2, $3, $4)", &[&conv, &seq, &inputs, &text]).await.unwrap();
         let kept: i64 = writer.query_one("SELECT count(*) FROM memory.summaries", &[]).await.unwrap().get(0);
         assert_eq!(kept, 1);
         writer.batch_execute("COMMIT").await.unwrap();
     };
-    tokio::join!(forget_as(&own, "alpha", LINE, ZITHER), store);
-    let left: Vec<String> = db_col(&db, "SELECT text FROM memory.summaries").await;
+    tokio::join!(forget_as(&own, "alpha", LINE, words), store);
+    db_col(db, "SELECT text FROM memory.summaries").await
+}
+
+#[tokio::test]
+async fn a_summary_stored_while_a_line_is_forgotten_does_not_stay() {
+    let (db, _, core) = start_alpha(
+        "talk_forget_args_sum_race",
+        rs! { rcall!("call_keep", remember {"text": ZITHER}), says("Kept.") },
+    );
+    say_ok(&core, "I keep zither strings in the attic.").await;
+    drop(core);
+    let text = "call remember: the person keeps zither strings in the attic";
+    let left = summaries_after_a_race(&db, ZITHER, text).await;
     assert_eq!(left, Vec::<String>::new());
+}
+
+/// The turn read the line instead of keeping it, so the summary was made from the result.
+#[tokio::test]
+async fn a_summary_of_a_result_stored_while_its_line_is_forgotten_does_not_stay() {
+    const OARS: &str = "Birch oars hang by the dock.";
+    for tool in ["open", "search"] {
+        let db = alpha_db(&format!("talk_forget_args_sum_race_{tool}"));
+        let dock = dock(&db).await;
+        let read = match tool {
+            "open" => rcall!("call_read", open {"ref": &dock}),
+            _ => rcall!("call_read", search {"query": "birch oars dock"}),
+        };
+        let (m, core) = run(&db, rs! { read, says("Read.") });
+        say_ok(&core, "What hangs by the dock?").await;
+        has! { &pair(&m.requests()[1], "call_read").1; OARS };
+        drop(core);
+        let left = summaries_after_a_race(&db, OARS, "It read: birch oars hang by the dock.").await;
+        assert_eq!(left, Vec::<String>::new(), "{tool}");
+    }
 }

@@ -1266,7 +1266,7 @@ async fn settle_review(
     now: SystemTime,
 ) -> Result<Option<ReviewRecord>, StoreError> {
     // A forget either commits first and withdraws this review, or waits and then cleans what is saved here.
-    forget::lock(tx).await?;
+    tx.execute(forget::LOCK, &[]).await?;
     if tx
         .query_opt(
             HOLD_QUEUE,
