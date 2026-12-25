@@ -10,7 +10,8 @@ use url::Url;
 
 use super::ci::Ci;
 use super::{
-    Branches, CommitError, ForgeError, GIT_LIMIT, Git, ScratchDir, cause, git, git_out, trim_lossy,
+    Branches, CommitError, ForgeError, GIT_LIMIT, Git, ScratchDir, cause, git, git_out, sign_in,
+    trim_lossy,
 };
 use crate::goals::forge_outside::{SyncRef, sync_ref_keep, sync_refs};
 use crate::store::{Store, StoreError};
@@ -50,6 +51,14 @@ pub enum BadSync {
         "--forge-ci takes <repo>=<workflow file> for repositories of --forge-sync-repos on github.com: {0}"
     )]
     Ci(String),
+    #[error(
+        "LINA_FORGE_SYNC_SIGN_IN is <user>:<password>, for an http or https address in --forge-sync"
+    )]
+    SignIn,
+    #[error(
+        "the password in --forge-sync holds a /, ? or # as it is: write it percent-encoded, or leave it out and set LINA_FORGE_SYNC_SIGN_IN=<user>:<password>"
+    )]
+    Unencoded,
 }
 
 /// Refs by full name, each with the object it names: the tag object for an annotated tag.
@@ -137,6 +146,14 @@ enum Last {
         at: Instant,
     },
     Failed(Instant, String),
+}
+
+/// Whether the address holds a password. Whoever gave it as an argument showed it to every local user.
+pub fn shows_a_password(address: &str) -> Result<bool, BadSync> {
+    if sign_in::unencoded(address) {
+        return Err(BadSync::Unencoded);
+    }
+    Ok(sign_in::shown(address))
 }
 
 pub struct OutsideSync {
@@ -363,7 +380,7 @@ impl OutsideSync {
         self.repos
             .iter()
             .filter_map(|repo| {
-                let address = self.url.replace("{repo}", repo);
+                let address = sign_in::bare(&self.url).replace("{repo}", repo);
                 let path = address
                     .strip_prefix("https://github.com/")
                     .or_else(|| address.strip_prefix("git@github.com:"))?;
@@ -402,6 +419,12 @@ impl OutsideSync {
             })),
             _ => Err(HalfSync),
         }
+    }
+
+    /// Signs in with `<user>:<password>`, whatever the address itself says.
+    pub fn with_sign_in(mut self, sign_in: &str) -> Result<Self, BadSync> {
+        self.url = sign_in::with(&self.url, sign_in).ok_or(BadSync::SignIn)?;
+        Ok(self)
     }
 
     /// Copies the branches and tags `scope` names, instead of every branch and no tag.

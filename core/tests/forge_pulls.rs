@@ -2364,6 +2364,17 @@ fn serve_refuses_outside_checks_that_could_publish_unnamed_branches() {
             [&copied[..], &["--forge-sync-refs", "main"]].concat(),
             "--forge-sync-refs takes",
         ),
+        (
+            vec![
+                "--forge",
+                "file:///nowhere/{repo}.git",
+                "--forge-sync",
+                "https://someone:pa/ss@git.example.com/{repo}.git",
+                "--forge-sync-repos",
+                "album",
+            ],
+            "percent-encoded",
+        ),
     ] {
         let mut serve = Command::new(env!("CARGO_BIN_EXE_lina-core"));
         serve.args([

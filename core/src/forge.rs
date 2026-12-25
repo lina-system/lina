@@ -27,6 +27,7 @@ use crate::talk::{self, Notice};
 pub mod ci;
 pub mod jobs;
 pub mod pulls;
+mod sign_in;
 pub mod sync;
 
 pub const INBOX: &str = "inbox";
@@ -1147,7 +1148,8 @@ async fn git_out(
 ) -> Result<Output, ForgeError> {
     let name = args[0].to_owned();
     let mut cmd = Command::new("git");
-    cmd.current_dir(dir).args(args);
+    cmd.current_dir(dir);
+    sign_in::arguments(&mut cmd, args);
     for (k, v) in [
         ("GIT_TERMINAL_PROMPT", "0"),
         // Paths from requests are literal, never pathspec magic.
