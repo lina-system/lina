@@ -11,7 +11,9 @@ import { HttpSession } from "@lina-agent-runtime/coding-agent/web/http-session";
 import * as scraperUtils from "@lina-agent-runtime/coding-agent/web/scrapers/utils";
 import { removeSyncWithRetries, Snowflake } from "@lina-agent-runtime/utils";
 import { encodeArchive } from "@lina-agent-runtime/utils/ar";
+import { ArtifactManager } from "../../src/session/artifacts";
 import { artifactSession, resultText as textOutput } from "../helpers/Ucodingagen5";
+import { each } from "../helpers/keep-text";
 import { mockFetch } from "../helpers/fetch-mock";
 
 function stubResponse(session: ToolSession, url: string, body: Uint8Array | string, contentType: string) {
@@ -74,6 +76,30 @@ describe("read URL binary dispatch", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		removeSyncWithRetries(testDir);
+	});
+
+	it("masks the table names of a remote database before it cuts them", async () => {
+		const secret = "Qz7vKx2WmR9tLp4Yc8Hd";
+		const file = path.join(testDir, "names.sqlite");
+		const db = new Database(file);
+		db.exec(`CREATE TABLE "${"n".repeat(105)}${secret}" (id INTEGER); CREATE TABLE plain (id INTEGER)`);
+		db.close();
+		const bytes = await Bun.file(file).bytes();
+		const list = async (keep?: (text: string) => Promise<string | undefined>) => {
+			const url = uniqueUrl("names", ".sqlite");
+			const manager = keep && new ArtifactManager(path.join(testDir, "kept"), null, undefined, each(keep));
+			session = {
+				...artifactSession(testDir, { "fetch.enabled": true }),
+				...(manager && { getArtifactManager: () => manager }),
+			};
+			octet(url, bytes);
+			return textOutput(await read(url)).replaceAll(url, "url");
+		};
+		const shown = await list(async text => text.replaceAll(secret, "#"));
+		expect(shown).toContain("nnn#");
+		expect(shown).not.toContain(secret.slice(0, 4));
+		expect(shown).toContain("plain (0 rows)");
+		expect(await list(async text => text)).toBe(await list());
 	});
 
 	it("lists a remote zip instead of dumping decoded bytes", async () => {

@@ -5,11 +5,13 @@
  * SearchResponse shape used by the web search tool.
  */
 import { type ApiKey, type AuthStorage, type FetchImpl, getEnvApiKey, withAuth } from "@lina-agent-runtime/ai";
+import { truncate } from "@lina-agent-runtime/utils";
+import type { MaskParts } from "../../../tools/streaming-output";
 import type { SearchResponse, SearchSource } from "../types";
 import { SearchProviderError } from "../../../web/search/types";
 import type { QuerySyntax, StructuredQuery } from "../query";
 import { formatQuery, GOOGLE_QUERY_SYNTAX, parseSearchQuery } from "../query";
-import { clampNumResults, dateToAgeSeconds } from "../utils";
+import { clampNumResults, dateToAgeSeconds, maskedTexts } from "../utils";
 import type { SearchParams } from "./base";
 import { SearchProvider } from "./base";
 import { classifyProviderHttpError, readLimitedText, withHardTimeout } from "./utils";
@@ -64,20 +66,20 @@ export interface BraveSearchParams {
 	signal?: AbortSignal;
 	timeoutMs?: number;
 	fetch?: FetchImpl;
+	maskParts?: MaskParts;
 }
 
 interface BraveSearchResponse {
 	web?: unknown;
 }
 
-function normalizeText(value: unknown, maxLength: number): string | undefined {
+function normalizeText(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const text = value
 		.replace(/<[^>]*>/g, " ")
 		.replace(/\s+/g, " ")
 		.trim();
-	if (!text) return undefined;
-	return text.length <= maxLength ? text : `${text.slice(0, maxLength - 1)}…`;
+	return text || undefined;
 }
 
 function normalizeUrl(value: unknown): string | undefined {
@@ -96,21 +98,17 @@ function webResults(response: BraveSearchResponse): readonly unknown[] {
 	return Array.isArray(response.web.results) ? response.web.results : [];
 }
 
-function buildSnippet(result: object): string | undefined {
-	const snippets = new Set<string>();
-	const description = normalizeText("description" in result ? result.description : undefined, 8_000);
-	if (description) snippets.add(description);
-
+/** The description of a result and its further snippets, whole. */
+function snippetTexts(result: object): string[] {
 	const extras = "extra_snippets" in result ? result.extra_snippets : undefined;
-	if (Array.isArray(extras)) {
-		for (const value of extras) {
-			const snippet = normalizeText(value, 8_000);
-			if (snippet) snippets.add(snippet);
-		}
-	}
+	return ["description" in result ? result.description : undefined, ...(Array.isArray(extras) ? extras : [])]
+		.map(normalizeText)
+		.filter(text => text !== undefined);
+}
 
-	const combined = [...snippets].join("\n");
-	return combined ? (combined.length <= 8_000 ? combined : `${combined.slice(0, 7_999)}…`) : undefined;
+function buildSnippet(texts: readonly string[]): string | undefined {
+	const combined = [...new Set(texts.map(text => truncate(text, 8_000)))].join("\n");
+	return combined ? truncate(combined, 8_000) : undefined;
 }
 
 async function callBraveSearch(
@@ -175,25 +173,41 @@ export async function searchBrave(params: BraveSearchParams): Promise<SearchResp
 		signal: params.signal,
 		missingKeyMessage: 'Brave credentials not found. Set BRAVE_API_KEY or configure an API key for provider "brave".',
 	});
-	const sources: SearchSource[] = [];
-
+	const results: Array<{ url: string; title: string; snippets: string[]; age: string | undefined }> = [];
 	for (const result of webResults(response)) {
+		if (results.length === numResults) break;
 		if (typeof result !== "object" || result === null) continue;
 		const url = normalizeUrl("url" in result ? result.url : undefined);
 		if (!url) continue;
-		const publishedDate = normalizeText("age" in result ? result.age : undefined, 100);
-		sources.push({
-			title: normalizeText("title" in result ? result.title : undefined, 300) ?? url,
+		results.push({
 			url,
-			snippet: buildSnippet(result),
-			publishedDate,
-			ageSeconds: dateToAgeSeconds(publishedDate),
+			title: normalizeText("title" in result ? result.title : undefined) ?? "",
+			snippets: snippetTexts(result),
+			age: normalizeText("age" in result ? result.age : undefined),
 		});
 	}
+	// Masked whole, before the limits below cut them.
+	const masked = await maskedTexts(
+		params.maskParts,
+		results.flatMap(({ title, snippets }) => [title, ...snippets]),
+	);
+	let next = 0;
+	const sources = results.map(({ url, snippets, age }): SearchSource => {
+		const title = masked[next++]!;
+		const snippet = buildSnippet(masked.slice(next, (next += snippets.length)));
+		const publishedDate = age && truncate(age, 100);
+		return {
+			title: title ? truncate(title, 300) : url,
+			url,
+			snippet,
+			publishedDate,
+			ageSeconds: dateToAgeSeconds(publishedDate),
+		};
+	});
 
 	return {
 		provider: "brave",
-		sources: sources.slice(0, numResults),
+		sources,
 		requestId,
 		authMode: "api_key",
 	};
@@ -219,6 +233,7 @@ export class BraveProvider extends SearchProvider {
 			signal: params.signal,
 			timeoutMs: params.timeoutMs,
 			fetch: params.fetch,
+			maskParts: params.maskParts,
 		});
 	}
 }

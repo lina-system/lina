@@ -1,8 +1,9 @@
 //! What the person withdrew, kept beside the backups (docs/core/storage.md). A backup cannot know what was forgotten,
 //! left out or revoked after it was taken, so the folder that holds the backups holds these ids too, and a restore
 //! applies them again before anyone can read the restored store. It holds ids, digests, the names and paths of forgotten
-//! pages, the keys of rooms and messages, the names of tool servers and of the messengers that are read, and spending
-//! limits, never the text of anything or a token, and only its owner can read it.
+//! pages, the names of the details LINA was told not to keep, the keys of rooms and messages, the names of tool servers and
+//! of the messengers that are read, and spending limits, never the text of anything or a token, and only its owner can
+//! read it.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -22,6 +23,7 @@ use super::backup;
 use crate::channels::intake::{self, Room};
 use crate::goals::browser_profiles;
 use crate::goals::spend::lowered;
+use crate::memory::exclusion::{self, Excluded};
 use crate::memory::forget::ForgetError;
 pub use crate::memory::forget::withdrawn::Brain;
 use crate::memory::forget::withdrawn::{self, Forgotten};
@@ -36,6 +38,8 @@ use crate::world::agent;
 pub const FILE: &str = "withdrawals.json";
 const LOCK: &str = ".withdrawals.lock";
 const FORMAT: u32 = 1;
+/// A list that holds exclusions. A program that knows only [`FORMAT`] would pass over them, so it has to refuse the list.
+const WITH_EXCLUSIONS: u32 = 2;
 
 const INSTALLATION: &str = "SELECT installation_id, copy_id FROM public.installation";
 /// Every sequence, so a restored store gives no new row an id that a withdrawal, or a row it lost, already had.
@@ -54,7 +58,9 @@ pub enum Error {
     File(#[from] io::Error),
     #[error("{FILE} cannot be read: {0}")]
     Unreadable(String),
-    #[error("{FILE} has format {0} and this program reads format {FORMAT}: use a newer lina-core")]
+    #[error(
+        "{FILE} has format {0} and this program reads up to format {WITH_EXCLUSIONS}: use a newer lina-core"
+    )]
     Format(u64),
     #[error("{0} holds the backups of another installation")]
     OtherInstallation(String),
@@ -90,6 +96,8 @@ pub struct Withdrawals {
     pub through: DateTime<Utc>,
     sequences: BTreeMap<String, i64>,
     pub forgotten: Vec<Forgotten>,
+    #[serde(default)]
+    pub excluded: Vec<Excluded>,
     pub left_out: Vec<Room>,
     pub revoked: Revoked,
     pub nodes: Nodes,
@@ -134,6 +142,8 @@ pub const NO_PASSKEY_LEFT: &str = "approvals need a passkey and this store has n
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     pub forgotten: usize,
+    /// Exclusions made or released.
+    pub excluded: u64,
     pub left_out: usize,
     pub revoked: u64,
     /// Approvals need a passkey and the store has none.
@@ -152,7 +162,7 @@ pub fn read(folder: &Path) -> Result<Option<Withdrawals>, Error> {
     let json: Value = serde_json::from_str(&text).map_err(unreadable)?;
     // First, because another format can lack what this one reads.
     if let Some(format) = json["format"].as_u64()
-        && format != u64::from(FORMAT)
+        && !(u64::from(FORMAT)..=u64::from(WITH_EXCLUSIONS)).contains(&format)
     {
         return Err(Error::Format(format));
     }
@@ -240,6 +250,7 @@ impl Beside {
                 .map(|r| (r.get(0), r.get(1)))
                 .collect(),
             forgotten: withdrawn::ledger(&tx, since.into()).await?,
+            excluded: exclusion::all(&tx).await?,
             left_out: intake::all_left_out(&tx).await?,
             revoked: revoked(&tx, since.into(), signed_out).await?,
             nodes: nodes::withdrawn(&tx).await?,
@@ -264,6 +275,9 @@ impl Beside {
         };
         if let Some(kept) = self.kept.clone() {
             now.keep(&tx, kept, since).await?;
+        }
+        if !now.excluded.is_empty() {
+            now.format = WITH_EXCLUSIONS;
         }
         tx.commit().await?;
         Ok(now)
@@ -293,6 +307,7 @@ impl Beside {
 /// A value that differs whenever the store has a withdrawal the last look had not.
 pub async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
     let forgotten = withdrawn::mark(tx).await?;
+    let excluded = exclusion::mark(tx).await?;
     let rooms = intake::all_left_out(tx).await?.len();
     let access = access::mark(tx).await?;
     let nodes = nodes::mark(tx).await?;
@@ -300,7 +315,7 @@ pub async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
     let spending = lowered::mark(tx).await?;
     let settings = switches::mark(tx).await?;
     Ok(format!(
-        "{forgotten} {rooms} {access} {nodes} {servers} {spending} {settings}"
+        "{forgotten} {excluded} {rooms} {access} {nodes} {servers} {spending} {settings}"
     ))
 }
 
@@ -335,6 +350,7 @@ impl Withdrawals {
                 self.forgotten.push(entry);
             }
         }
+        exclusion::keep(&mut self.excluded, kept.excluded);
         union(&mut self.left_out, kept.left_out);
         union(&mut self.revoked.pairings, kept.revoked.pairings);
         union(&mut self.revoked.passkeys, kept.revoked.passkeys);
@@ -380,6 +396,7 @@ impl Withdrawals {
         }
         browser_profiles::renumber(&tx).await?;
         let forgotten = withdrawn::replay(&tx, &self.forgotten, brain).await?;
+        let excluded = exclusion::again(&tx, &self.excluded).await?;
         let mut left_out = 0;
         for room in &self.left_out {
             left_out += usize::from(intake::leave_out_again(&tx, room).await?);
@@ -401,6 +418,7 @@ impl Withdrawals {
         tx.commit().await?;
         Ok(Applied {
             forgotten,
+            excluded,
             left_out,
             revoked,
             no_passkey_left,

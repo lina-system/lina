@@ -719,6 +719,14 @@ function resolveUserShellConfig(settings: Settings, baseConfig: ShellConfig): Sh
 
 const CSI = /\x1b\[[^@-~]*[@-~]/g;
 
+/**
+ * The forms of a raw output in which to look for a secret before a summary of it is shown. Control characters can part
+ * one, and the clean-up can drop text after an open control string that the summary keeps.
+ */
+export function summarizedForms(originalText: string): string[] {
+	return [originalText, sanitizeText(originalText), originalText.replace(CSI, "")];
+}
+
 export async function executeBash(command: string, options?: BashExecutorOptions): Promise<BashResult> {
 	const settings = await Settings.init();
 	const baseShellConfig = settings.getShellConfig();
@@ -1106,10 +1114,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 		// missed the end of them.
 		const mask = options?.mask;
 		const rewrite = winner.result.minimized;
-		// The clean-up can drop text after an open control string that the rewrite keeps, so that text counts as well.
-		const texts = rewrite
-			? [rewrite.originalText, sanitizeText(rewrite.originalText), rewrite.originalText.replace(CSI, "")]
-			: [];
+		const texts = rewrite ? summarizedForms(rewrite.originalText) : [];
 		const secret = mask?.masked || texts.some(text => mask?.finds(text));
 		const minimized = secret ? undefined : rewrite;
 		let minimizedMeta: MinimizedMeta | undefined;

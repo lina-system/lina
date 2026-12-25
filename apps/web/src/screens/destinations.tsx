@@ -1,5 +1,5 @@
 import { href } from "../router";
-import { FeedIcon, FolderIcon, GearIcon, HomeIcon, ScenarioIcon, ServerIcon } from "../ui/icons";
+import { FeedIcon, FolderIcon, GearIcon, HomeIcon, ScenarioIcon, ServerIcon, TodosIcon } from "../ui/icons";
 import { PersonMark, useApp } from "../ui/parts";
 import { usageWords as U } from "../../../client/src/usage-words";
 import { W } from "../../../client/src/words";
@@ -17,12 +17,11 @@ function MeIcon() {
   </span>;
 }
 
-export const destinations = [
-  { id: "home", label: W.home, icon: HomeIcon },
-  { id: "feed", label: W.feed, icon: FeedIcon },
-  { id: "desk", label: W.desk, icon: FolderIcon },
-  { id: "settings", label: W.me, icon: MeIcon },
-] as const;
+const home = { id: "home", label: W.home, icon: HomeIcon } as const, feed = { id: "feed", label: W.feed, icon: FeedIcon } as const;
+const desk = { id: "desk", label: W.desk, icon: FolderIcon } as const, me = { id: "settings", label: W.me, icon: MeIcon } as const;
+export const destinations = [home, feed, desk, me] as const;
+/** The phone bar. On a wide window to-dos are reached from Home's list. */
+export const phoneTabs = [home, { id: "todos", label: W.todos, icon: TodosIcon }, desk, feed, me] as const;
 
 const NAMES_SHOWN = 3;
 

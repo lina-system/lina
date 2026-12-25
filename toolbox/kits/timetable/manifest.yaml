@@ -1,0 +1,25 @@
+# The timetable kit's manifest, in the kit format of toolbox/kits/README.md (#873).
+kind: timetable
+# Agrees with `permission` in the skill's references/source.json. The evidence is in toolbox/reviews/korail-timetable.md.
+unavailable:
+  code: permission_unconfirmed
+  reason: KORAIL's official pages do not confirm that LINA may read the published KTX workbook and show rows from it.
+skills:
+  entry: [timetable-lookup]
+  listed: []
+  on_request: []
+  never: []
+tools: [bash, read]
+machine: {}
+# The lookup only reads: one GET of the pinned workbook, with no search value in it.
+outbound: []
+secrets: []
+spend_limit: none
+paid_tools: []
+ask_first: []
+checks:
+  # The rerun searches the kept timetable.xlsx again and compares it with timetable.json.
+  proof: [artifacts, {rerun: timetable-lookup/scripts/check.mjs}]
+  judged: []
+result: {artifacts: [timetable.json]}
+origin: {source: lina, commit: lina, approval: merge, sandbox: true}

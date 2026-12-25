@@ -43,7 +43,8 @@ import { parseLineRanges } from "./line-ranges";
 import { isReadableUrlPath } from "./details/read";
 import { executeJsonQuery } from "./read-json";
 import type { ParsedSelector } from "./read-selector";
-import { listTables, looksLikeSqlite, openSqliteReadConnection, renderTableList } from "./sqlite-reader";
+import { maskedTableList } from "./read-sqlite";
+import { listTables, looksLikeSqlite, openSqliteReadConnection } from "./sqlite-reader";
 import { ToolAbortError, ToolError } from "./tool-errors";
 import { toolResult } from "./tool-result";
 import { clampTimeout } from "./tool-timeouts";
@@ -296,14 +297,14 @@ async function resolveXReader(url: string, session: ToolSession, signal: AbortSi
 	return undefined;
 }
 
-async function renderSqlitePayload(bytes: Uint8Array): Promise<string> {
+async function renderSqlitePayload(session: ToolSession, bytes: Uint8Array): Promise<string> {
 	const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-url-sqlite-"));
 	let db: Database | null = null;
 	try {
 		const tempPath = path.join(tempDir, "payload.sqlite");
 		await Bun.write(tempPath, bytes);
 		db = await openSqliteReadConnection(tempPath);
-		return renderTableList(applyListLimit(listTables(db), { limit: URL_LIST_LIMIT }).items);
+		return await maskedTableList(session, applyListLimit(listTables(db), { limit: URL_LIST_LIMIT }).items);
 	} finally {
 		db?.close();
 		await fs.rm(tempDir, { recursive: true, force: true });
@@ -312,6 +313,7 @@ async function renderSqlitePayload(bytes: Uint8Array): Promise<string> {
 
 /** Render a binary body as a notebook, SQLite table list or archive listing, else a binary notice. */
 async function renderBinaryPayload(
+	session: ToolSession,
 	base: ResultBase,
 	mime: string,
 	extHint: string,
@@ -332,7 +334,7 @@ async function renderBinaryPayload(
 			},
 		};
 	} else if (SQLITE_MIMES.has(mime) || SQLITE_EXTENSIONS.has(extHint) || looksLikeSqlite(bytes)) {
-		renderer = { method: "sqlite", label: "SQLite", render: () => renderSqlitePayload(bytes) };
+		renderer = { method: "sqlite", label: "SQLite", render: () => renderSqlitePayload(session, bytes) };
 	} else {
 		const format =
 			archiveFormatHint(mime, extHint) ?? (isConvertible(mime, extHint) ? undefined : sniffArchiveFormat(bytes));
@@ -478,7 +480,7 @@ async function renderBlob(
 					: "markit conversion failed",
 		);
 	}
-	return renderBinaryPayload(base, mime, extHint, bytes);
+	return renderBinaryPayload(ctx.session, base, mime, extHint, bytes);
 }
 
 export interface ReadUrlEntry {

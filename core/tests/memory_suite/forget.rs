@@ -1250,6 +1250,14 @@ async fn forget_refuses_a_korean_sentence_that_is_no_command() {
     )
     .await;
     eq!(wrong, Vec::<String>::new());
+    // "Do not remember it" may mean the past or the future, so the core asks (lina#2323).
+    let wrong = korean_outcomes(
+        "ko_not_kept",
+        "asks",
+        &[("국화 기억하지 마", &["국화를 심었다."])],
+    )
+    .await;
+    eq!(wrong, Vec::<String>::new());
 }
 
 /// `는` is a particle and also ends names, so the page written in the message wins over a shorter one.

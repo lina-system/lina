@@ -35,6 +35,7 @@ pub mod presend;
 pub mod queries;
 pub(crate) mod queued_edit;
 pub use queued_edit::recover_interrupted_holds;
+pub use run::{change_exclusion, finish_withheld_at_start, remove_saved_at_start};
 mod questions;
 pub(crate) mod recorded;
 pub(crate) mod records;
@@ -1409,6 +1410,7 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, Sto
     }
     let started = tx.execute(START_TURN, &[&turn.id]).await? == 1;
     if started {
+        records::withhold_own(tx, turn.id, true).await?;
         crate::intake::mark_delivery_read(tx, turn.id).await?;
     }
     Ok(started)
@@ -1566,9 +1568,16 @@ pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Resul
     Ok(())
 }
 
-pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
+pub(crate) async fn fail(
+    store: &Store,
+    turn: &Turn,
+    failure: &Failure,
+    follow_up: bool,
+    files: &run::TurnFiles<'_>,
+) {
     let res = turn
         .scoped(store, async |tx| {
+            records::lock_to_erase(tx, turn.id).await?;
             if turn.routine {
                 tx.execute(events::LOCK, &[]).await?;
                 let active = tx
@@ -1603,6 +1612,7 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_u
                 .await?
                 == 1
             {
+                files.remove_late(tx, turn).await?;
                 if follow_up && !turn.routine {
                     awaiting::defer(tx, turn).await?;
                 }

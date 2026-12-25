@@ -2,6 +2,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use tokio::sync::{Mutex, watch};
+use tokio_postgres::Row;
 
 pub use lina_storage::store::{
     AgentId, EventRow, LOCK_WAIT, OwnerStore, STORE_FAILED, StoreError, Transaction, detail,
@@ -58,9 +59,22 @@ pub struct CoreLock(lina_storage::store::CoreLock);
 
 impl CoreLock {
     pub async fn take(app_dsn: &str) -> Result<CoreLock, StoreError> {
-        let lock = lina_storage::store::CoreLock::acquire(app_dsn).await?;
-        lock.execute("SELECT talk.recover_turns()").await?;
-        Ok(CoreLock(lock))
+        Self::take_after(app_dsn, async |_| Ok(())).await
+    }
+
+    /// Takes the lock and runs `first` before the turns a stopped core left open are settled.
+    pub async fn take_after(
+        app_dsn: &str,
+        first: impl AsyncFnOnce(&CoreLock) -> Result<(), StoreError>,
+    ) -> Result<CoreLock, StoreError> {
+        let lock = CoreLock(lina_storage::store::CoreLock::acquire(app_dsn).await?);
+        first(&lock).await?;
+        lock.0.execute("SELECT talk.recover_turns()").await?;
+        Ok(lock)
+    }
+
+    pub(crate) async fn query(&self, sql: &str) -> Result<Vec<Row>, StoreError> {
+        self.0.query(sql).await
     }
 
     /// Whether a core serves the store `client` is connected to.

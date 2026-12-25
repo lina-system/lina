@@ -144,6 +144,7 @@ Check the [kit directory](kits/) for the current manifests. The rows below descr
 | Transcription, existing | Speech linked to source times | Time ranges, gaps, speakers, and audio checks of unclear passages | An entire passage of speech is missing. |
 | [Operations](kits/operations/manifest.yaml), existing | A verified state change in a specified environment | Before and after state, user actions, effects on other services, and recovery | A different device changed or only the status indicator looks healthy. |
 | [Browser and computer](kits/browser/manifest.yaml), existing | A value, a choice or a filled draft; a run through a node cannot submit it yet | Complete lists, details opened, and a receipt read after the change | The click worked but nothing was saved, or a lost answer led to a second order. |
+| [Timetable](kits/timetable/manifest.yaml), existing but unavailable | Planned trains in a time window from one reviewed workbook | The kept workbook searched again, its effective period, and separate results for no train and for an unreadable file | A changed column reads as no trains. |
 | Reconciliation, candidate | Per-source lists and differences | Periods, rows, units, totals, gaps, duplicates, and offsetting errors | Comparing totals alone hides two errors that cancel out. |
 | Media production, candidate | A final video with the required sound and picture preserved | Source identities, video stream, audio quality, sync, actual playback, and file list | The file plays but contains the wrong revision. |
 

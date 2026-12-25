@@ -126,6 +126,40 @@ async fn a_numbered_reply_is_written_on_the_list_it_answers_and_on_no_other() {
     assert!(after.contains(&"Book the dentist: open, due in 1".to_owned()));
 }
 
+/// The turn erases a named "3" from its text (lina#2594), and a list it sent is still read back by its numbers.
+#[tokio::test]
+async fn a_list_of_a_turn_that_excluded_a_short_number_still_takes_a_numbered_reply() {
+    let db = alpha_db("numbered_excluded");
+    own(&db, "Kiln").await;
+    let exclude = json!({"action": "exclude", "detail": "studio room number", "values": ["3"]});
+    let (_m, core) = gated(
+        "numbered_excluded",
+        &db,
+        rs! { call1("ex", "exclude", exclude), says("Near it:\n1. Kiln\n2. Lift\n3. Sink in room 3"), says("list Near it: done.") },
+    );
+    from(
+        &core,
+        OWNER_ADDRESS,
+        typed("My studio room number is 3, don't keep it. What is near it?"),
+    )
+    .await;
+    let items: Value = db_one(
+        &db,
+        "SELECT data -> 'items' FROM talk.notices WHERE kind = 'list'",
+    )
+    .await;
+    let shown: Vec<(&Value, &Value)> = arr(&items)
+        .iter()
+        .map(|line| (&line["n"], &line["text"]))
+        .collect();
+    assert_eq!(
+        json!(shown),
+        json!([[1, "Kiln"], [2, "Lift"], [3, "Sink in room [not kept]"]])
+    );
+    from(&core, OWNER_ADDRESS, typed("1 done")).await;
+    assert_eq!(todos(&db).await, ["Kiln: done"]);
+}
+
 #[tokio::test]
 async fn only_the_owner_s_own_words_from_an_owner_device_write() {
     let db = alpha_db("numbered_owner");

@@ -8,6 +8,8 @@ mod operations;
 mod refs;
 #[path = "kits/research.rs"]
 mod research;
+#[path = "kits/timetable.rs"]
+mod timetable;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -122,6 +124,25 @@ fn a_manifest_with_a_key_the_format_lacks_is_refused() {
     for place in places {
         let extra = with(place, "extra", "1");
         assert!(matches!(parse(&extra), Err(Error::Unread(_))), "{place:?}");
+    }
+}
+
+#[test]
+fn a_kit_that_may_not_be_used_yet_names_a_code_and_a_reason() {
+    assert_eq!(parse(sample()).unwrap().unavailable, None);
+    let off = with(
+        &[],
+        "unavailable",
+        "{code: terms_open, reason: The terms are not confirmed.}",
+    );
+    let why = parse(&off).unwrap().unavailable.unwrap();
+    assert_eq!(
+        (why.code.as_str(), why.reason.as_str()),
+        ("terms_open", "The terms are not confirmed.")
+    );
+    for partial in ["{code: terms_open}", "{reason: Not confirmed.}", "true"] {
+        let off = with(&[], "unavailable", partial);
+        assert!(matches!(parse(&off), Err(Error::Unread(_))), "{partial}");
     }
 }
 

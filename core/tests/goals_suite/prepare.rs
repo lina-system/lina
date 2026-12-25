@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::magpie::Magpie;
 use crate::server::OWNER_ADDRESS;
-use crate::support::Database;
+use crate::support::{self, Database};
 use crate::{
     api_json, db_init, facts, new_task, plan, queue_with_brief, revise_settings, start_gated, store,
 };
@@ -362,4 +362,45 @@ async fn a_task_that_replaces_the_preparation_brings_its_result_to_the_same_item
     desk.hand_in(&run, HOURS, "hours.md").await;
     desk.accept(&run).await;
     eq! { desk.prepared(&decision).await["results"]["run"], json!(run.run.0) };
+}
+
+/// The core writes the request into a goal and a task, and the result on the to-do. No turn's end erases these.
+#[tokio::test]
+async fn neither_a_prepared_request_nor_its_result_keeps_an_excluded_detail() {
+    let desk = Desk::new("prepare_excluded").await;
+    let (owner, link) = tokio_postgres::connect(&desk.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let link = tokio::spawn(link);
+    owner
+        .execute(
+            "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')",
+            &[],
+        )
+        .await
+        .unwrap();
+    let decision = desk
+        .receive(from_owner(
+            "excluded",
+            "Remind me to review a one-page summary of the lease terms. My studio room number is QZ4471.",
+        ))
+        .await;
+    let task = desk.task(&decision).await;
+    let holders = async |text: &str| -> Vec<String> {
+        let rows = owner.query(support::HOLDERS, &[&text]).await.unwrap();
+        rows.iter().map(|row| row.get(0)).collect()
+    };
+    eq! { holders("QZ4471").await, Vec::<String>::new() };
+    ok! { holders("lease terms").await.contains(&"goals.tasks.brief".to_owned()) };
+
+    let run = desk.start(task).await;
+    let report = "result: done\nstands: The studio room number is QZ4471.\ntitle: Room QZ4471 is booked.\n\
+        next: Read it.\nartifacts: summary.md\nneeds: Check that QZ4471 is right.\nproof 1: summary.md\n\nOne page.";
+    desk.hand_in(&run, report, "summary.md").await;
+    desk.accept(&run).await;
+    let prepared = desk.prepared(&decision).await;
+    eq! { prepared["line"], "summary.md", "{prepared}" };
+    ok! { !prepared.to_string().contains("QZ4471"), "{prepared}" };
+    drop(owner);
+    link.await.unwrap().unwrap();
 }

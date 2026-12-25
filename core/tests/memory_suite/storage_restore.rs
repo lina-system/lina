@@ -12,6 +12,7 @@ use lina_core::artifacts;
 use lina_core::backup::{self, Disk};
 use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
+use lina_core::memory::exclusion::Change as Exclusion;
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::habits;
 use lina_core::memory::impact::{self, Input};
@@ -23,6 +24,7 @@ use lina_core::nodes::{self, INVITE_LIFE, NodeChange};
 use lina_core::permissions::mcp_oauth::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, OwnerStore, Store};
+use lina_core::talk::change_exclusion;
 use lina_core::withdrawals;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -847,6 +849,59 @@ async fn a_store_put_back_in_place_drops_what_was_forgotten_and_leaves_a_newer_p
 }
 
 #[tokio::test]
+async fn what_was_excluded_or_released_after_the_backup_is_so_in_the_restored_store() {
+    let r = Rig::new("restore_excluded").await;
+    let s = store(&r.db, 2).await;
+    let order = async |uid: &str, change: Exclusion, detail: &str, words: &str| {
+        let by = Some("person:owner");
+        let (turn, ..) =
+            insert_turn_msg(&r.c, r.conversation, "alpha", "running", uid, by, words).await;
+        let (agent, home) = (AgentId::new("alpha"), r.dir.join("home"));
+        change_exclusion(&s, &home, &agent, turn, change, detail, &[])
+            .await
+            .unwrap();
+        ex! { r.c, "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1", turn };
+    };
+    let folder = r.backups();
+    let listed = || {
+        cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+        fs::read_to_string(folder.join("withdrawals.json")).unwrap()
+    };
+    fs::create_dir_all(&folder).unwrap();
+    let list = listed();
+    ok! { list.contains("\"format\": 1,"), "an earlier program can apply it: {list}" };
+    let keep_no_code = "From now on, don't keep my door code.";
+    order("alpha:1", Exclusion::Exclude, "door code", keep_no_code).await;
+    cli_ok(&r.backup());
+    let again = "You can keep my door code again.";
+    order("alpha:2", Exclusion::Release, "door code", again).await;
+    let keep_no_room = "My studio room number is QZ4471. Don't keep my studio room number.";
+    order(
+        "alpha:3",
+        Exclusion::Exclude,
+        "studio room number",
+        keep_no_room,
+    )
+    .await;
+    let list = listed();
+    ok! { list.contains("\"format\": 2,"), "an earlier program would pass over the exclusions: {list}" };
+    ok! { list.contains("studio room number") && !list.contains("QZ4471"), "{list}" };
+
+    let said = cli_ok(&r.restore());
+    ok! { said.contains(" 2 exclusions,"), "{said}" };
+    let c = r.restored().await;
+    let active: Vec<String> =
+        rows! { c, "SELECT scope FROM memory.exclusions WHERE released_at IS NULL" };
+    eq! { active, ["studio room number"] };
+    let words = "My studio room number is KX2031.";
+    let by = Some("person:owner");
+    let (turn, ..) =
+        insert_turn_msg(&c, r.conversation, "alpha", "running", "alpha:4", by, words).await;
+    ex! { c, "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1", turn };
+    eq! { cnt!(c, "talk.messages WHERE content LIKE '%KX2031%'"), 0 };
+}
+
+#[tokio::test]
 async fn a_restore_that_leaves_no_passkey_for_approvals_says_how_to_give_them_again() {
     let r = Rig::new("restore_no_passkey").await;
     let add = "INSERT INTO permissions.passkeys (credential_id, public_key, name, registered_by) VALUES (convert_to($1, 'UTF8'), decode(repeat('00', 65), 'hex'), $1, '{}')";
@@ -1380,7 +1435,7 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     for (damaged, advice) in [
         (&b"{"[..], "move it out of the folder"),
         (b"\xff", "move it out of the folder"),
-        (b"{\"format\": 2}", "use a newer lina-core"),
+        (b"{\"format\": 3}", "use a newer lina-core"),
     ] {
         fs::write(&list, damaged).unwrap();
         let said = cli_err(&accepted());

@@ -383,8 +383,8 @@ fn sweep_files(folder: &Path, limit: i64, removed: &mut Vec<PathBuf>) {
     }
 }
 
-/// Removes an expired session file, restoring owner write permission on its folder if an interrupted engine left it locked.
-fn remove_session_file(folder: &Path, path: &Path) -> io::Result<()> {
+/// Removes a session file, restoring owner write permission on its folder if an interrupted engine left it locked.
+pub(crate) fn remove_session_file(folder: &Path, path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             make_dir_writable(folder);

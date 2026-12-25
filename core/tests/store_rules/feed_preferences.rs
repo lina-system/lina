@@ -910,3 +910,51 @@ async fn a_change_made_while_a_check_is_in_flight_stops_its_publication() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_name_that_states_an_excluded_detail_is_not_stored_and_is_told_how_to_be_used() {
+    let (db, o) = open_owner("feed_excluded_detail").await;
+    exec(&o, AGENTS).await;
+    exec(
+        &o,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')",
+    )
+    .await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let name = "my studio room number is QZ4471";
+    let agents = ["alpha".to_owned()];
+    let followed = as_person(&s, "owner", async |tx| {
+        let (topic, each) = (Subject::Topic, Interval::Default);
+        feed::follow(tx, Uuid::new_v4(), topic, name, &agents, each, &names()).await
+    })
+    .await;
+    assert_eq!(followed, Err(Refused::Excluded));
+    for signal in [Signal::Fewer, Signal::Exclude] {
+        let said = as_person(&s, "owner", async |tx| {
+            feed::signal(tx, Uuid::new_v4(), signal, Target::Topic, name).await
+        })
+        .await;
+        assert_eq!(said, Err(Refused::Excluded), "{signal:?}");
+    }
+    let told = Refused::Excluded.to_string();
+    assert!(
+        !told.contains("QZ4471") && !told.contains("studio"),
+        "{told}"
+    );
+    let stored: i64 = o
+        .query_one(
+            "SELECT (SELECT count(*) FROM memory.feed_follows) + (SELECT count(*) FROM memory.feed_feedback)
+                + (SELECT count(*) FROM memory.feed_requests)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, 0);
+
+    // A name that gives no value of the detail, and the same one once the person lets LINA keep the detail again.
+    follow(&s, Subject::Topic, "Studio lighting", &["alpha"]).await;
+    follow(&s, Subject::Topic, "Studio room number signs", &["alpha"]).await;
+    exec(&o, "UPDATE memory.exclusions SET released_at = now()").await;
+    follow(&s, Subject::Topic, name, &["alpha"]).await;
+}

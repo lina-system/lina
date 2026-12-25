@@ -297,8 +297,8 @@ export const en: WordFile = {
   LIST_WORD: { lacking: (name = "items") => `No ${name}`, matching: (value) => `items for ${value}` },
   THREAD_WORD: {
     list: "Goal list", showList: "Show goal list", hideList: "Hide goal list", expand: "Expand menu", collapse: "Collapse menu",
-    decision: "My to-dos", all: "All", agents: "All agents", clear: "Clear filter", filter: "Goals only",
-    related: "Show connections", hidden: (names, n) => `${count(n, "goal")} of ${names.join(", ")} hidden`, solo: "Show related work", unsolo: "Close related work", results: "Progress and results", earlier: "Earlier goal", later: "Later goal", fold: "Collapse", unfold: "Expand", ordinary: "Regular chat",
+    decision: "My to-dos", checkLeft: "Checks left", all: "All", agents: "All agents", clear: "Clear filter", filter: "Goals only",
+    related: "Show connections", relatedWork: "Related work", linked: "Linked goals", unanswered: "Unanswered", quoteInChat: "Quote in chat", renameRow: "Rename", hidden: (names, n) => `${count(n, "goal")} of ${names.join(", ")} hidden`, solo: "Show related work", unsolo: "Close related work", results: "Progress and results", earlier: "Earlier goal", later: "Later goal", fold: "Collapse", unfold: "Expand", ordinary: "Regular chat",
     noGoal: "No goals in progress", unavailable: "Messages cannot be sent to this goal",
     rename: "Rename goal", menu: "Goal menu", asked: "Question waiting for an answer",
     child: "Subgoal", unattainable: "Out of reach", alternatives: (all) => `Alternatives: ${all.join(", ")}`, until: (at) => `until ${at}`,

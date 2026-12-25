@@ -241,7 +241,7 @@ test("the rail marks Home with its pill and leaves the count to the list", async
       await expect(page.locator(".split .app-sidebar")).toBeVisible();
       const home = page.getByTestId("nav-home");
       await expect(home).toHaveAttribute("aria-current", "page");
-      await expect(page.getByTestId("home-count")).toHaveCount(0);
+      await expect(page.getByTestId("todos-dot")).toHaveCount(0);
       await expect(page.locator(".home-todos small")).toBeVisible();
       const pill = (await home.boundingBox())!;
       const mark = await home.evaluate(el => {

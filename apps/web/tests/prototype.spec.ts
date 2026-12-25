@@ -261,6 +261,27 @@ test("desktop keeps the goal list through agent switches; its own button folds i
   await expect(page).toHaveURL(origin + "#goal/1");
 });
 
+test("an icon in the rail or the folded list says its name beside itself while the keyboard is on it", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
+  await page.goto(origin + "#talk/0");
+  await button(page, "목표 목록 접기").click();
+  await button(page, "LINA 홈").focus();
+  await page.keyboard.press("Tab");
+  for (const name of ["LINA 홈", "피드", "김서연 프로필", "이든 대화 · 목표 1"]) {
+    const control = button(page, name);
+    await control.focus();
+    const at = await control.evaluate((el) => {
+      const label = getComputedStyle(el, "::before");
+      return { content: label.content, position: label.position, left: parseFloat(label.left), right: el.getBoundingClientRect().right };
+    });
+    expect(at.content).toBe(`"${name}"`);
+    expect(at.position, "outside the strip's clip").toBe("fixed");
+    expect(at.left).toBeGreaterThanOrEqual(at.right);
+    await control.blur();
+    expect(await control.evaluate((el) => getComputedStyle(el, "::before").content)).toBe("none");
+  }
+});
+
 test("desktop rail holds five destinations; the Feed holds its timeline, Nodes and Scenarios open from Me", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#desk");
@@ -283,6 +304,16 @@ test("desktop rail holds five destinations; the Feed holds its timeline, Nodes a
     await row.click();
     await expect(page).toHaveURL(`${origin}#${route}`);
   }
+});
+
+test("desktop opens a goal's menu with a right-click", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
+  await page.goto(origin + "#talk/0");
+  const row = page.locator('#goal-board [data-goal="0"] button').first(), menu = page.getByRole("menu");
+  await row.click({ button: "right" });
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
 });
 
 test("phone navigates one page at a time and restores the filtered visit", async ({ page }) => {

@@ -17,10 +17,11 @@ use crate::support::Database;
 use crate::{db_init, new_task, open_goal, plan, store};
 
 const LEASE: Duration = Duration::from_secs(600);
-const KINDS: [PlannedKind; 4] = [
+const KINDS: [PlannedKind; 5] = [
     PlannedKind::Code,
     PlannedKind::Research,
     PlannedKind::Operations,
+    PlannedKind::Timetable,
     PlannedKind::Other,
 ];
 
@@ -352,7 +353,7 @@ async fn a_step_whose_kind_changed_after_the_start_never_runs_and_independent_st
         }
     }
     let held = g.waits("held").await;
-    eq! { held.len(), 12 };
+    eq! { held.len(), 20 };
     ok! { held.iter().any(|(t, why)| t == "Research to Operations"
     && why == "its kind changed from research to operations after the work had started"), "{held:?}" };
     ok! { g.ready(*steps.last().unwrap()).await };

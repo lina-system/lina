@@ -1075,6 +1075,76 @@ async fn knowledge_refinement_applies_at_once_reverts_via_forge_and_protects_own
     eq!(search_hits, 0);
 }
 
+/// A review answer that states what the person excluded leaves no finding, line, proposal or reason (lina#2323).
+#[tokio::test]
+async fn a_review_that_states_an_excluded_detail_keeps_nothing_of_it() {
+    let db = db_init("learn_excluded", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&o, "alpha", "app").await;
+    batch!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('shared-kb', '*', 'concept', 'Shared KB', '');
+         INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')"
+    );
+    let (_, _, sp1, key1) = seed_source_span(&o, &s, "alpha", conv, "x-m1", "Note A", 0, 6).await;
+    let (_, _, sp2, key2) = seed_source_span(&o, &s, "alpha", conv, "x-m2", "Note B", 0, 6).await;
+    let finding = |summary: &str, line: &str| {
+        json!({
+            "title": "Studio directions",
+            "summary": summary,
+            "spans": [sp1, sp2],
+            "knowledge": {"page_slug": "shared-kb", "at": "2026-02-01", "text": line}
+        })
+    };
+    let states = "The studio room number is QZ4471.";
+    let magpie = Magpie::start(vec![
+        reply(
+            "kept",
+            "pattern_kept",
+            "Both notes agree.",
+            Some(finding("The lift is slow.", states)),
+        ),
+        reply("deferred", "no_reusable_pattern", states, None),
+        reply(
+            "kept",
+            "pattern_kept",
+            "Both notes agree.",
+            Some(finding("The lift is slow.", "The lift is slow.")),
+        ),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let agent = AgentId::new("alpha");
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_783_000_000);
+    let mut reasons = Vec::new();
+    for i in 0..3 {
+        let other = open_conv(&o, "alpha", "goal").await;
+        for (session, key, span) in [(conv, &key1, sp1), (other, &key2, sp2)] {
+            let event = format!("x-{i}-{span}");
+            let session = session.to_string();
+            add_ev_with_spans(&s, "alpha", &event, &session, key, &event, "Note", &[span]).await;
+        }
+        let StepOutcome::Settled(rec) = learn::step_at(&s, &gateway, &agent, t).await.unwrap()
+        else {
+            panic!("expected settle {i}");
+        };
+        reasons.push(rec.reason_code);
+        eq!(
+            crate::exclusions::holders(&o, "QZ4471").await,
+            Vec::<String>::new()
+        );
+        t += COOLDOWN;
+    }
+    eq!(
+        reasons,
+        ["excluded_detail", "excluded_detail", "pattern_kept"]
+    );
+    eq!(cnt!(o, "memory.lines WHERE text = 'The lift is slow.'"), 1);
+}
+
 #[tokio::test]
 async fn a_review_writes_no_line_from_a_result_whose_line_a_restore_replayed_as_forgotten() {
     let db = db_init("learn_replayed", &["alpha"]);

@@ -1,4 +1,5 @@
 import type { Api, AuthStorage, FetchImpl, Model } from "@lina-agent-runtime/ai";
+import type { MaskParts } from "../../../tools/streaming-output";
 import type { ConfiguredThinkingLevel } from "../../../utils/render-utils";
 import type { ModelRegistry } from "../../../config/model-registry";
 import type { StructuredQuery } from "../query";
@@ -79,6 +80,8 @@ export interface SearchParams {
 	 * caller's agent session when available; otherwise omit.
 	 */
 	sessionId?: string;
+	/** Masks text as the session's host does; a provider that shortens text asks it first. Absent without a session. */
+	maskParts?: MaskParts;
 }
 
 /** Base class for web search providers. */

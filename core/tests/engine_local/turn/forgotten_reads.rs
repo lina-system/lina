@@ -53,7 +53,7 @@ async fn forget(by: &Client) -> String {
 }
 
 /// Waits until another session waits for a lock that `holder` has.
-async fn blocks(c: &TurnCtx, holder: i32) {
+pub(super) async fn blocks(c: &TurnCtx, holder: i32) {
     wait_until("nothing waits for the held lock", async || {
         let sql = "SELECT EXISTS (SELECT FROM pg_stat_activity
             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))";
@@ -62,7 +62,7 @@ async fn blocks(c: &TurnCtx, holder: i32) {
     .await;
 }
 
-async fn pid(client: &Client) -> i32 {
+pub(super) async fn pid(client: &Client) -> i32 {
     scalar(client, "SELECT pg_backend_pid()", &[]).await
 }
 

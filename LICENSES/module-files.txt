@@ -60,6 +60,7 @@ excluded core/src/memory/admission/answers.rs: text checks on what may enter mem
 excluded core/src/memory/admission/senses.rs: text checks on what may enter memory
 excluded core/src/memory/briefing.rs: assembles the stored system prompt
 excluded core/src/memory/corrections.rs: the person's corrections, stored as records
+excluded core/src/memory/exclusion.rs: what the person asked not to keep, and its checks
 excluded core/src/memory/feed.rs: news items agents propose, stored as records
 excluded core/src/memory/feed/preferences.rs: what a person follows in their feed and their feedback, stored as records
 excluded core/src/memory/forget.rs: forgetting and its access checks

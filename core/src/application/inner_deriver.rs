@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::goals;
+use crate::memory::exclusion;
 use crate::memory::inner::{
     self, InnerError, InnerNoteRecord, InnerSource, InnerState, NewInnerNote,
 };
@@ -232,6 +233,27 @@ struct AppraisalPayload {
     earlier_readings: Vec<EarlierReadingInput>,
     recent_messages: Vec<LabelledMessageInput>,
     event: EventInput,
+}
+
+impl AppraisalPayload {
+    /// Every text of the request that someone worded, without its refs, times and kinds. The empty line between two keeps
+    /// them from being read as one sentence.
+    fn words(&self) -> String {
+        let notes = self.held_notes.iter().chain(&self.let_go_notes);
+        let earlier = self.earlier_readings.iter();
+        let texts: Vec<&str> = self
+            .persona_summary
+            .iter()
+            .chain(&self.bond_state)
+            .chain(notes.map(|note| &note.held))
+            .chain(earlier.flat_map(|reading| [&reading.said, &reading.felt]))
+            .chain(self.recent_messages.iter().map(|message| &message.text))
+            .chain([&self.event.text])
+            .chain(&self.event.reply)
+            .map(String::as_str)
+            .collect();
+        texts.join("\n\n")
+    }
 }
 
 /// Errors produced when validating an appraisal answer or invoking the deriver. They reach the log and the job's
@@ -774,6 +796,8 @@ struct Prepared {
     source_turn_id: Option<Uuid>,
     named: Named,
     input_json: String,
+    /// The words the request carries.
+    carried: String,
 }
 
 enum CommitAbort {
@@ -1064,6 +1088,7 @@ async fn prepare_context(
                 source_turn_id,
                 named,
                 input_json,
+                carried: payload.words(),
             }))
         })
         .await
@@ -1253,6 +1278,19 @@ pub async fn run_once(
                 return Ok(Err(CommitAbort::Retry {
                     reason: "earlier inner notes changed during appraisal".to_owned(),
                 }));
+            }
+            // The words the request carried can be older than an exclusion, and no turn's end erases a note or a mood.
+            let texts = [
+                Some(&validated.felt),
+                Some(&validated.plain_unsaid),
+                Some(&validated.held),
+                validated.about.as_ref(),
+                validated.expected.as_ref(),
+            ];
+            for text in texts.into_iter().flatten() {
+                if exclusion::without(tx, text, Some(&prepared.carried)).await? != *text {
+                    return Ok(Err(CommitAbort::Withdraw));
+                }
             }
             // One pass has one clock, and the latest note is the one with the latest time.
             let written_at = notes.first().map_or(now, |latest| {
