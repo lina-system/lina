@@ -191,7 +191,6 @@ function scrollerOf(element: Element): HTMLElement {
   }
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
 }
-const atBottom = (scroller: HTMLElement, grown = 0) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX + grown;
 const scrollerEdge = (scroller: HTMLElement) => (scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top);
 
 // The kind of request the agent took on, above what it committed to; display only (docs/design/cards.md, Kind label).
@@ -265,18 +264,31 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
   // Stands at the end until the full history brings the saved reading place.
   const waiting = useRef(false);
   const lastPad = useRef<number | null>(null), padOf = () => parseFloat(getComputedStyle(list.current!.parentElement!).paddingBottom) || 0;
-  const noteSize = (scroller: HTMLElement) => { sized.current = { height: scroller.scrollHeight, view: scroller.clientHeight, thread: list.current!.offsetHeight }; };
-  const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; lastPad.current = padOf(); noteSize(scroller); };
+  // Report and file cards can stand below the thread's rows inside `.agent-talk-turns`; the thread's end is above them.
+  const cardsBelow = () => {
+    const cards = list.current?.parentElement?.querySelector<HTMLElement>(":scope > .thread-context > .output-cards");
+    if (!cards) return 0;
+    const prev = cards.previousElementSibling;
+    return Math.max(0, Math.round(prev ? cards.getBoundingClientRect().bottom - prev.getBoundingClientRect().bottom : cards.offsetHeight));
+  };
+  const endHeight = (scroller: HTMLElement) => scroller.scrollHeight - cardsBelow();
+  const endTop = (scroller: HTMLElement) => Math.max(0, endHeight(scroller) - scroller.clientHeight);
+  const atEndOf = (scroller: HTMLElement, grown = 0) => {
+    const gap = endTop(scroller) - scroller.scrollTop;
+    return gap <= END_PX + grown && gap >= -1;
+  };
+  const noteSize = (scroller: HTMLElement) => { sized.current = { height: endHeight(scroller), view: scroller.clientHeight, thread: list.current!.offsetHeight }; };
+  const pin = (scroller: HTMLElement) => { scroller.scrollTop = endTop(scroller); lastTop.current = scroller.scrollTop; lastPad.current = padOf(); noteSize(scroller); };
   // A thread that gets shorter, or a window that gets taller, makes the browser lower a window that stood at its end. The
   // sizes before and after say how far that can go, but for a pixel of rounding; further up counts as the owner's.
   const loweredByLayout = (scroller: HTMLElement) => {
     const was = sized.current;
-    return atEnd.current && was !== null && scroller.scrollTop < lastTop.current && scroller.scrollTop + 1 >= Math.min(was.height, scroller.scrollHeight) - Math.max(was.view, scroller.clientHeight);
+    return atEnd.current && was !== null && scroller.scrollTop < lastTop.current && scroller.scrollTop + 1 >= Math.min(was.height, endHeight(scroller)) - Math.max(was.view, scroller.clientHeight);
   };
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
   // chat, the owner's own message, a card and the button back to the latest move at once.
-  const follow = useStickToBottom({ initial: "instant", resize: "smooth", followResize: false }), springing = useRef(false);
+  const follow = useStickToBottom({ initial: "instant", resize: "smooth", followResize: false, targetScrollTop: (_target, { scrollElement }) => endTop(scrollElement) }), springing = useRef(false);
   useLayoutEffect(() => {
     if (!list.current) return;
     follow.scrollRef(scrollerOf(list.current)); follow.contentRef(list.current);
@@ -312,7 +324,7 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     scroller.scrollTop += off();
     // The scroll event can arrive after the panel changes width again. Keep the same message through both reflows.
     lastTop.current = scroller.scrollTop; noteSize(scroller);
-    if (off() > 1 && !restoring.current) { atEnd.current = true; lastPad.current = padOf(); setAway(false); setUnseen(0); }
+    if (off() > 1 && !restoring.current && atEndOf(scroller)) { atEnd.current = true; lastPad.current = padOf(); setAway(false); setUnseen(0); }
   };
   // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
   // that moved it, and must not take the old place for the owner's (lina#745).
@@ -326,15 +338,16 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     if (!atEnd.current && furthest < lastTop.current && scroller.scrollTop + 1 >= furthest) { keepPlace(scroller); return; }
     if (!topMessage.current || changed) noteTop();
     // The offer of a new build makes room below the chat, which is no distance the owner scrolled from its end.
-    const pad = padOf(), end = atBottom(scroller, atEnd.current && lastPad.current !== null ? Math.max(0, pad - lastPad.current) : 0);
+    const pad = padOf(), end = atEndOf(scroller, atEnd.current && lastPad.current !== null ? Math.max(0, pad - lastPad.current) : 0);
     lastPad.current = pad;
     if (pending && !(waiting.current && end)) { waiting.current = false; box.reading = end ? undefined : readingPosition(); }
     const up = !loweredByLayout(scroller) && (scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0));
+    const past = !end && scroller.scrollTop > endTop(scroller) && scroller.scrollTop > lastTop.current;
     lastTop.current = scroller.scrollTop; noteSize(scroller);
-    if (up) { follow.stopScroll(); springing.current = false; }
+    if (up || past) { follow.stopScroll(); springing.current = false; }
     // Only a move reaches the end: an event for a place already set can find the end nearer in the middle of a reflow.
-    if (end ? !changed : !up && !pending) return;
-    atEnd.current = end; setAway(!end); if (end) setUnseen(0);
+    if (end ? !changed : !up && !past && !pending) return;
+    atEnd.current = end; setAway(!end && scroller.scrollTop < endTop(scroller)); if (end || past) setUnseen(0);
   };
   useLayoutEffect(() => {
     const scrolled = (event: Event) => {
@@ -375,17 +388,19 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     // scrolling up. When a DOM change in the chat shrinks it and a separate, later one grows it, the lowered place is noted
     // here in between, while it is still the end. Following the end stays with the size observer above (lina#2043).
     const observer = new MutationObserver(() => {
-      if (!wide && resize) {
+      if (!wide) {
         const next = chat.querySelector(".talk-waiting");
         if (next !== waitingBar) {
-          if (waitingBar) resize.unobserve(waitingBar);
-          if (next) resize.observe(next);
+          if (waitingBar) resize?.unobserve(waitingBar);
+          if (next) resize?.observe(next);
           waitingBar = next;
+          onResize();
+          return;
         }
       }
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || !(seen.current.lines.length || waiting.current) || !atEnd.current) return;
-      if (scroller.scrollTop < lastTop.current && atBottom(scroller)) moved(scroller);
+      if (scroller.scrollTop < lastTop.current && atEndOf(scroller)) moved(scroller);
     });
     observer.observe(chat, { subtree: true, childList: true, characterData: true, attributes: true });
     return () => { resize?.disconnect(); observer.disconnect(); };
@@ -465,7 +480,7 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     follow.stopScroll();
     element.scrollIntoView?.({ block: "center" });
     lastTop.current = scroller.scrollTop; noteSize(scroller);
-    atEnd.current = atBottom(scroller); setAway(!atEnd.current); noteTop();
+    atEnd.current = atEndOf(scroller); setAway(!atEnd.current && scroller.scrollTop < endTop(scroller)); noteTop();
     element.classList.remove("is-marked"); void element.offsetWidth; element.classList.add("is-marked");
   }, [mark, message, lines.length, markDrawn, again]);
   const jump = away ? <button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button> : null;
