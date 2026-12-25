@@ -2595,12 +2595,18 @@ mod tests {
         let host = browser::hold_for_test(dir.path(), closing.profile);
 
         let idle = Duration::from_secs(30);
-        assert_eq!(drain_poll(&mut runner).await.0, idle, "the host still has it");
-        assert_eq!(drain_poll(&mut runner).await.0, idle);
+        // The wait counts from when the poll was sent.
+        let idles = async |runner: &mut Runner| {
+            let before = std::time::Instant::now();
+            let wait = drain_poll(runner).await.0;
+            wait <= idle && wait + before.elapsed() >= idle
+        };
+        assert!(idles(&mut runner).await, "the host still has it");
+        assert!(idles(&mut runner).await);
         // An unlock frees every copy: a process that another test starts holds one from its fork to its exec.
         host.unlock().unwrap();
         assert_eq!(drain_poll(&mut runner).await.0, Duration::ZERO);
-        assert_eq!(drain_poll(&mut runner).await.0, idle);
+        assert!(idles(&mut runner).await);
         let said: Vec<_> = polls
             .lock()
             .unwrap()
