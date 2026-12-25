@@ -26,7 +26,7 @@ use serde::Serialize;
 use tokio_postgres::types::ToSql;
 
 use crate::events;
-use crate::goals;
+use crate::goals::{self, activity::privacy};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{Notice, incident_known, incident_open, incident_over, notice_add};
 
@@ -274,6 +274,11 @@ pub struct Failure {
     pub exit_code: Option<i32>,
     #[serde(default)]
     pub tail: String,
+}
+
+impl Failure {
+    /// The most bytes a node keeps of what the tool printed. A node of an older version keeps one to four more.
+    pub const TAIL_MAX: usize = 1996;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -655,6 +660,12 @@ pub async fn machine_tools(
     failing: &[FailingTool],
 ) -> Result<(), StoreError> {
     lock(tx).await?;
+    let mut failing = failing.to_vec();
+    for tail in failing.iter_mut().map(|tool| &mut tool.failure.tail) {
+        // A node of an older version sends the end of the output as it was printed.
+        let cut = tail.len() > Failure::TAIL_MAX;
+        *tail = privacy::masked_end(tail, cut, Failure::TAIL_MAX);
+    }
     let failing = serde_json::to_value(failing).expect("failures are strings and numbers");
     let Some(row) = tx.query_opt(FAILING, &[&machine.0, &failing]).await? else {
         return Ok(());

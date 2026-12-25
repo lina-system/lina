@@ -2857,7 +2857,9 @@ async fn runtime652_start_once_and_protect() {
         .await
         .unwrap();
     assert_eq!(progress.status(), StatusCode::CONFLICT);
-    let start = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"setup":p["setup"],"kit":p["kit"]}}});
+    // A node of an older version sends the version line as its tool printed it, and earlier cores stored it so.
+    let line = format!("2.1.4 ghp_{}", "aB3d".repeat(9));
+    let start = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"setup":p["setup"],"kit":p["kit"],"tool_version":line}}});
     let mut stale = start.clone();
     stale["start"]["claim"] = json!(Uuid::new_v4());
     assert!(post(stale).await["run"].is_null());
@@ -2870,6 +2872,20 @@ async fn runtime652_start_once_and_protect() {
             .unwrap()
             .contains("marker652")
     );
+    let stored = async |sql: &str| -> Option<String> {
+        h.shared(async |tx| Ok(tx.query_one(sql, &[&id.0]).await?.get(0)))
+            .await
+    };
+    let read = "SELECT started_runtime->>'tool_version' FROM goals.runs WHERE run_id=$1";
+    assert_eq!(
+        stored(read).await.as_deref(),
+        Some("2.1.4 «redacted:ghp_…»")
+    );
+    let earlier = format!(
+        "UPDATE goals.runs SET started_runtime=started_runtime||'{{\"tool_version\":\"{line}\"}}' WHERE run_id=$1 RETURNING started_runtime->>'tool_version'"
+    );
+    assert_eq!(stored(&earlier).await, Some(line.clone()));
+    assert_eq!(post(start.clone()).await["run"], first["run"]);
     let mut mismatch = start.clone();
     mismatch["start"]["observed"]["node"] = json!("other");
     assert!(post(mismatch).await["run"].is_null());

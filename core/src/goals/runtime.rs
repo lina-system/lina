@@ -1,4 +1,5 @@
 //! A lease reserves a slot. Only a matching observation of that slot authorizes a start.
+use super::activity::privacy;
 use super::{Claimed, RunId, TaskId, answers, lock, resume, run};
 use crate::permissions::write_grant;
 use crate::store::{StoreError, Transaction};
@@ -293,13 +294,20 @@ pub(crate) async fn accept(
         branch.as_deref(),
         start.observed.kit.as_deref(),
     );
-    let observation = json!(&start.observed);
+    // A node of an older version sends the version line as its tool printed it, and a run may have been stored with it.
+    let masked = |mut runtime: Value| {
+        if let Some(Value::String(line)) = runtime.get_mut("tool_version") {
+            *line = privacy::masked(line);
+        }
+        runtime
+    };
+    let observation = masked(json!(&start.observed));
     let engine = row.get::<_, Option<&str>>(4) == Some("lina-engine");
     if !start
         .observed
         .compatible(&offer, engine, row.get::<_, Option<&str>>(6).is_some())
         || current != start.observed.setup
-        || expected.is_some_and(|v| v != observation)
+        || expected.is_some_and(|v| masked(v) != observation)
     {
         release(tx, start.run, start.claim, machine).await?;
         return Ok(None);
