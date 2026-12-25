@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::SystemTime;
 
@@ -9,6 +9,7 @@ use lina_core::goals::{self, GoalId};
 use lina_core::store::AgentId;
 use uuid::Uuid;
 
+use crate::git_host::guarded;
 use crate::{
     cli_err, cli_ok, git_cfg, lina_cli, owner, owner_cli, set_agents, store, support, tmp_dir,
 };
@@ -527,4 +528,117 @@ async fn a_backup_with_no_pg_dump_here_says_to_name_the_store_container() {
         ],
     ));
     eq! { said.trim_end(), "lina-core: pg_dump is not on this machine: pass --store-container <the store's container> to take the dump there" };
+}
+
+/// What a backup from a Git host that asks for a sign-in needs.
+struct Hosted {
+    db: support::Database,
+    forge: PathBuf,
+    backups: PathBuf,
+    heads: [(&'static str, String); 3],
+    // Its goal names the area `album`.
+    _store: lina_core::store::Store,
+}
+
+impl Hosted {
+    async fn setup(name: &str) -> Self {
+        let db = support::database(name);
+        let store = open_album(&db).await;
+        let forge = tmp_dir(&format!("{name}_forge"));
+        let heads = [
+            ("album.bundle", "album"),
+            ("brain.bundle", "brain"),
+            ("inbox.bundle", "inbox"),
+        ];
+        Self {
+            heads: heads.map(|(bundle, name)| (bundle, repo(&forge, name))),
+            backups: tmp_dir(&format!("{name}_folder")),
+            db,
+            forge,
+            _store: store,
+        }
+    }
+
+    fn backup(&self, address: &str, sign_in: &str) -> Output {
+        let folder = self.backups.to_str().unwrap();
+        lina_cli(
+            &[
+                ("LINA_STORE_OWNER_DSN", &self.db.owner_dsn()),
+                ("LINA_FORGE_SIGN_IN", sign_in),
+            ],
+            &["storage", "backup", folder, "--forge", address],
+        )
+    }
+
+    /// The files under the backup folder that hold `text`.
+    fn on_disk(&self, text: &str) -> String {
+        let found = Command::new("grep")
+            .args(["-rlF", "--", text])
+            .arg(&self.backups)
+            .output()
+            .unwrap();
+        // 1 is none found, 2 a folder that could not be read.
+        assert_ne!(found.status.code(), Some(2), "{found:?}");
+        String::from_utf8(found.stdout).unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_gives_git_the_address_of_the_forge_without_its_sign_in() {
+    let h = Hosted::setup("storage_backup_address").await;
+    let (host, guard) = guarded(&h.forge).await;
+    let address = format!("http://{}@{host}", guard.encoded());
+    let out = h.backup(&address, "");
+    cli_ok(&out);
+    assert_bundles(&h.backups.join(made(&h.backups)), &h.heads);
+    ok! { guard.signed_in() > 0 };
+    // The person's own command shows what they wrote into it.
+    let by_git = |line: &String| !line.contains(" --forge ");
+    let showed: Vec<_> = guard.showed().into_iter().filter(by_git).collect();
+    assert_eq!(showed, [""; 0]);
+    let said = String::from_utf8(out.stderr).unwrap();
+    ok! { said.contains("LINA_FORGE_SIGN_IN") && !said.contains(&guard.mark), "{said}" };
+    eq! { h.on_disk(&guard.mark), "" };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_that_was_cut_off_leaves_no_sign_in_in_its_folder() {
+    let h = Hosted::setup("storage_backup_left").await;
+    let (host, guard) = guarded(&h.forge).await;
+    // The area comes first, so its clone is there when the inbox fails.
+    fs::remove_dir_all(h.forge.join("inbox.git")).unwrap();
+    let said = cli_err(&h.backup(&format!("http://{}@{host}", guard.encoded()), ""));
+    ok! { said.contains("git clone of inbox failed") && !said.contains(&guard.mark), "{said}" };
+    let left = h.backups.join(&names(&h.backups)[0]);
+    ok! { left.join("clones/album.git/config").is_file() };
+    eq! { h.on_disk(&guard.mark), "" };
+}
+
+/// Some hosts take a token as the user name, so a name alone can be the secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_repeats_no_token_that_stands_alone_in_the_address() {
+    let h = Hosted::setup("storage_backup_token").await;
+    let (host, guard) = guarded(&h.forge).await;
+    let said = cli_err(&h.backup(&format!("http://{}@{host}", guard.mark), ""));
+    ok! { said.contains("LINA_FORGE_SIGN_IN") && !said.contains(&guard.mark), "{said}" };
+    eq! { h.on_disk(&guard.mark), "" };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_takes_the_sign_in_from_its_environment_and_shows_it_nowhere() {
+    let h = Hosted::setup("storage_backup_sign_in").await;
+    let (host, guard) = guarded(&h.forge).await;
+    let address = format!("http://{host}");
+    let refused = cli_err(&h.backup(&address, &format!("some one:{}", guard.mark)));
+    eq! { guard.signed_in(), 0 };
+    let out = h.backup(&address, &guard.sign_in());
+    cli_ok(&out);
+    assert_bundles(&h.backups.join(made(&h.backups)), &h.heads);
+    assert_eq!(guard.showed(), [""; 0]);
+    let said = refused + &String::from_utf8(out.stderr).unwrap();
+    ok! { !said.contains(&guard.mark), "{said}" };
+    eq! { h.on_disk(&guard.mark), "" };
+    // A folder of this machine takes no sign-in, so one that is set for another address does not stop it.
+    let here = format!("file://{}/{{repo}}.git", h.forge.display());
+    cli_ok(&h.backup(&here, &guard.sign_in()));
 }

@@ -6,6 +6,8 @@ use lina_mock_magpie as magpie;
 mod candidate;
 #[path = "forge_pulls/checks.rs"]
 mod checks;
+#[path = "support/git_host.rs"]
+mod git_host;
 #[path = "forge_pulls/outside.rs"]
 mod outside;
 #[path = "support/releases.rs"]

@@ -107,6 +107,29 @@ async fn backups_are_off_until_a_target_is_set_and_then_daily_for_30_days() {
     eq! { cli_ok(&schedule(&t.db, &["off"])), "backups are off\n" };
 }
 
+/// The arguments of a program are open to every local user, its environment is not.
+#[tokio::test]
+async fn a_scheduled_backup_gets_the_sign_in_of_the_forge_through_its_environment() {
+    let t = set("schedule_sign_in").await;
+    let target = t.target.to_str().unwrap();
+    cli_ok(&schedule(&t.db, &[target]));
+    let since = t.s.shared(settings::backup).await.unwrap().unwrap().since;
+    let got = t.dir.join("sign-in");
+    let mut launch = program(
+        &t.dir,
+        &format!(
+            "printf %s \"$LINA_FORGE_SIGN_IN\" > '{}'\n{WORKS}",
+            got.display()
+        ),
+    );
+    launch.forge = Some("https://some%20one:synthetic%3A%25@git.example.com/{repo}.git".to_owned());
+    backup::pass(&t.s, &launch, &mut Disk::default(), since)
+        .await
+        .unwrap();
+    eq! { fs::read_to_string(t.dir.join("calls")).unwrap(), format!("storage backup {target} --forge https://git.example.com/{{repo}}.git --keep 30\n") };
+    eq! { fs::read_to_string(got).unwrap(), "some one:synthetic:%" };
+}
+
 #[tokio::test]
 async fn a_failing_backup_opens_one_notice_that_a_good_one_closes() {
     let t = set("schedule_failing").await;
