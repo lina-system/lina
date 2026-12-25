@@ -869,7 +869,6 @@ where
     let mut any_runtime = !runtimes.records_decide;
     // Value is (run_id, claim_generation, expires, runtime of a warm layer).
     let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64, i64, Option<PathBuf>)> = BTreeMap::new();
-    let mut live_ids: HashSet<(ObjectKind, String)> = HashSet::new();
     let mut processes: BTreeMap<String, (Uuid, i64, i64, Option<ProcessIdentity>)> =
         BTreeMap::new();
 
@@ -897,7 +896,6 @@ where
                     is_active_assignment,
                     now,
                 ) {
-                    live_ids.insert((entry.kind, entry.id));
                     continue;
                 }
                 match entry.kind {
@@ -1012,14 +1010,10 @@ where
             (ObjectKind::Network, query_labelled_networks(rt, &node_id)),
             (ObjectKind::Image, query_labelled_images(rt, &node_id)),
         ] {
-            // A failed listing is reported and skipped: the ledger still names what this node recorded.
-            // It cannot show who owns a name now, so the stale entry and its object stay until no live
-            // assignment has recorded that name.
+            // A failed listing is reported and skipped: the ledger is re-read right before each removal,
+            // so any name recorded by a live assignment stays until no live assignment holds it.
             let rows = rows.unwrap_or_else(|err| {
                 report.listing_errors.push(format!("list {kind}s: {err}"));
-                objects.retain(|(of, binary, name), _| {
-                    *of != kind || *binary != rt.binary || !live_ids.contains(&(kind, name.clone()))
-                });
                 Vec::new()
             });
             for (name, run, expires, claim_gen) in rows {
@@ -1195,6 +1189,42 @@ where
         if !should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
             continue;
         }
+        let key = (run, claim_gen);
+        if matches!(
+            kind,
+            ObjectKind::Container | ObjectKind::Volume | ObjectKind::Network
+        ) {
+            // Re-read the ledger right before removal so a live run that reused or recorded this
+            // name since discovery (or a volume carrying an ended attempt's labels) stays intact.
+            match ledger.has_live_entry(kind, &name, |owner| {
+                !should_reclaim_assignment(
+                    owner.run,
+                    owner.claim_generation,
+                    owner.expires,
+                    is_active_assignment,
+                    now,
+                )
+            }) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(err) => {
+                    touched_keys.insert((kind, name.clone(), run, claim_gen, Some(binary)));
+                    if kind != ObjectKind::Network {
+                        blocked.insert(key);
+                    }
+                    let msg = format!("check {kind} {name}: {err}");
+                    record_remaining(
+                        &mut outcomes,
+                        &mut report.remaining_ids,
+                        &mut report.errors,
+                        key,
+                        name,
+                        Some(msg),
+                    );
+                    continue;
+                }
+            }
+        }
         let rt = Runtime::new(&binary);
         let removed = match kind {
             ObjectKind::Container => remove_container_counted(&rt, &name),
@@ -1209,7 +1239,6 @@ where
             }
             ObjectKind::TempDir | ObjectKind::Account | ObjectKind::Process => continue,
         };
-        let key = (run, claim_gen);
         let entry_key = (kind, name.clone(), run, claim_gen, Some(binary));
         touched_keys.insert(entry_key.clone());
         let outcome = outcomes.entry(key).or_default();
@@ -3128,5 +3157,449 @@ esac
             )
             .errors
         });
+    }
+
+    #[test]
+    fn sweep_once_keeps_reused_volume_labelled_for_ended_attempt() {
+        for (order, named) in [
+            ([1, 2], true),
+            ([2, 1], true),
+            ([1, 2], false),
+            ([2, 1], false),
+        ] {
+            let temp = TestDir::new("slot_reused_volume");
+            let (dir, run, now) = (temp.path(), Uuid::new_v4(), unix_now());
+            let state = dir.join("state");
+            let log = dir.join("log");
+            let docker = fake_slot_runtime(dir, &state, &log);
+            let node_id = node_id_for_folder(dir);
+            let ledger = Ledger::in_folder(dir);
+            for claim_gen in order {
+                let owner = Owner::new(run, Some(run), now + 3600)
+                    .unwrap()
+                    .with_node(node_id.clone())
+                    .with_claim_generation(claim_gen);
+                if named {
+                    ledger
+                        .record_in_runtime(ObjectKind::Volume, "work", &owner, &docker)
+                        .unwrap();
+                } else {
+                    ledger
+                        .record_with_size(ObjectKind::Volume, "work", &owner, 1)
+                        .unwrap();
+                }
+            }
+            // The reused volume keeps attempt 1's labels while listing succeeds.
+            fs::write(
+                state.join("work.volume"),
+                format!("work\t{run}\t{}\t{node_id}\t1\n", now + 3600),
+            )
+            .unwrap();
+
+            let sweep = |live: Option<i64>| {
+                let _ = fs::remove_file(&log);
+                let report = sweep_once_with_assignments(
+                    dir,
+                    &OciRuntimes::only(&Runtime::new(&docker)),
+                    &|r, g| r == run && Some(g) == live,
+                    &OsProcessTable,
+                    now,
+                );
+                let removals: Vec<String> = fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|call| call.split(' ').any(|word| word == "rm"))
+                    .map(str::to_owned)
+                    .collect();
+                (report, removals)
+            };
+
+            let (report, removals) = sweep(Some(2));
+            assert!(
+                report.errors.is_empty(),
+                "order {order:?}, named {named}: {:?}",
+                report.errors
+            );
+            assert!(
+                removals.is_empty(),
+                "order {order:?}, named {named}: sweep removed reused volume: {removals:?}"
+            );
+            assert!(
+                state.join("work.volume").exists(),
+                "order {order:?}, named {named}: volume state missing"
+            );
+            assert_eq!(report.total_removed(), 0);
+            assert!(report.reports.is_empty(), "{:?}", report.reports);
+
+            let (report, removals) = sweep(None);
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+            assert_eq!(removals, ["volume rm -f work"]);
+            assert!(!state.join("work.volume").exists());
+
+            // One sweep retires one entry per name, so the other attempt's entry goes in the next.
+            sweep(None);
+            assert!(ledger.read_all().unwrap().is_empty());
+        }
+    }
+
+    struct SignalGate {
+        ready: fs::File,
+        go: fs::File,
+        released: bool,
+    }
+
+    impl SignalGate {
+        fn new(dir: &Path) -> (Self, PathBuf, PathBuf) {
+            let ready_path = dir.join("ready.fifo");
+            let go_path = dir.join("go.fifo");
+            for path in [&ready_path, &go_path] {
+                assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+            }
+            let open = |path: &Path| {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+            };
+            (
+                Self {
+                    ready: open(&ready_path),
+                    go: open(&go_path),
+                    released: false,
+                },
+                ready_path,
+                go_path,
+            )
+        }
+
+        fn wait_ready(&mut self) {
+            use std::io::Read as _;
+            use std::os::fd::AsRawFd as _;
+
+            let mut pfd = libc::pollfd {
+                fd: self.ready.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: pfd references a valid open fd held by self.ready for the call duration.
+            let ready = unsafe { libc::poll(&mut pfd, 1, 10_000) };
+            assert!(
+                ready > 0 && (pfd.revents & libc::POLLIN) != 0,
+                "timed out waiting for sweep signal (poll={ready}, revents={})",
+                pfd.revents
+            );
+            let mut buf = [0u8; 6];
+            self.ready.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"ready\n");
+        }
+
+        fn release(&mut self) {
+            use std::io::Write as _;
+
+            if !self.released {
+                self.released = true;
+                let _ = self.go.write_all(b"go\n");
+            }
+        }
+    }
+
+    impl Drop for SignalGate {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    fn signaling_docker(
+        dir: &Path,
+        state: &Path,
+        log: &Path,
+        ready: &Path,
+        go: &Path,
+        down: Option<&Path>,
+    ) -> PathBuf {
+        let inner = fake_slot_runtime(dir, state, log);
+        let once = dir.join("signaled");
+        let docker = dir.join("docker");
+        let fail_clause = down.map_or_else(String::new, |p| {
+            format!(
+                "case \"$*\" in 'ps '*|*' ls '*) [ ! -f '{}' ] || {{ echo 'listing refused' >&2; exit 1; }} ;; esac\n",
+                p.display()
+            )
+        });
+        write_exec(
+            &docker,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n  'image ls '*)\n    if [ ! -f '{}' ]; then\n      : > '{}'\n      printf 'ready\\n' > '{}'\n      IFS= read -r _ < '{}'\n    fi\n    ;;\nesac\n{fail_clause}exec '{}' \"$@\"\n",
+                once.display(),
+                once.display(),
+                ready.display(),
+                go.display(),
+                inner.display()
+            ),
+        );
+        docker
+    }
+
+    fn removals_from_log(log: &Path) -> Vec<String> {
+        fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|call| call.split(' ').any(|word| word == "rm"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn sweep_once_keeps_names_recorded_after_first_look_when_listing_fails() {
+        for named in [true, false] {
+            let temp = TestDir::new("slot_race_fail");
+            let (dir, run, now) = (temp.path(), Uuid::new_v4(), unix_now());
+            let state = dir.join("state");
+            let log = dir.join("log");
+            let down = dir.join("down");
+            fs::write(&down, "").unwrap();
+            let (mut gate, ready, go) = SignalGate::new(dir);
+            let docker = signaling_docker(dir, &state, &log, &ready, &go, Some(&down));
+            let node_id = node_id_for_folder(dir);
+            let ledger = Ledger::in_folder(dir);
+            let record = |kind, name, claim_gen| {
+                let owner = Owner::new(run, Some(run), now + 3600)
+                    .unwrap()
+                    .with_node(node_id.clone())
+                    .with_claim_generation(claim_gen);
+                if named {
+                    ledger.record_in_runtime(kind, name, &owner, &docker)
+                } else {
+                    ledger.record_with_size(kind, name, &owner, 1)
+                }
+                .unwrap();
+            };
+            for (kind, name) in SHARED {
+                record(kind, name, 1);
+            }
+
+            let report = std::thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    gate.wait_ready();
+                    for (kind, name) in SHARED {
+                        record(kind, name, 2);
+                        fs::write(
+                            state.join(format!("{name}.{kind}")),
+                            format!("{name}\t{run}\t{}\t{node_id}\t2\n", now + 3600),
+                        )
+                        .unwrap();
+                    }
+                    gate.release();
+                });
+                let report = sweep_once_with_assignments(
+                    dir,
+                    &OciRuntimes::only(&Runtime::new(&docker)),
+                    &|r, g| r == run && g == 2,
+                    &OsProcessTable,
+                    now,
+                );
+                writer.join().unwrap();
+                report
+            });
+
+            assert_eq!(
+                removals_from_log(&log),
+                [""; 0],
+                "named {named}: sweep removed objects recorded after first ledger read"
+            );
+            assert_eq!(report.total_removed(), 0);
+            assert_eq!(report.errors, report.listing_errors);
+            for (kind, name) in SHARED {
+                assert!(
+                    state.join(format!("{name}.{kind}")).exists(),
+                    "named {named}: missing {name}.{kind}"
+                );
+            }
+
+            fs::remove_file(&down).unwrap();
+            let _ = fs::remove_file(&log);
+            let report = sweep_once_with_assignments(
+                dir,
+                &OciRuntimes::only(&Runtime::new(&docker)),
+                &|_, _| false,
+                &OsProcessTable,
+                now,
+            );
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+            assert_eq!(
+                removals_from_log(&log),
+                [
+                    "rm -f custom-c",
+                    "volume rm -f custom-v",
+                    "network rm custom-n"
+                ]
+            );
+            sweep_once_with_assignments(
+                dir,
+                &OciRuntimes::only(&Runtime::new(&docker)),
+                &|_, _| false,
+                &OsProcessTable,
+                now,
+            );
+            assert!(ledger.read_all().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn sweep_once_keeps_names_recorded_after_first_look_when_listing_misses_them() {
+        for named in [true, false] {
+            let temp = TestDir::new("slot_race_miss");
+            let (dir, run, now) = (temp.path(), Uuid::new_v4(), unix_now());
+            let state = dir.join("state");
+            let log = dir.join("log");
+            let (mut gate, ready, go) = SignalGate::new(dir);
+            let docker = signaling_docker(dir, &state, &log, &ready, &go, None);
+            let node_id = node_id_for_folder(dir);
+            let ledger = Ledger::in_folder(dir);
+            let record = |kind, name, claim_gen| {
+                let owner = Owner::new(run, Some(run), now + 3600)
+                    .unwrap()
+                    .with_node(node_id.clone())
+                    .with_claim_generation(claim_gen);
+                if named {
+                    ledger.record_in_runtime(kind, name, &owner, &docker)
+                } else {
+                    ledger.record_with_size(kind, name, &owner, 1)
+                }
+                .unwrap();
+            };
+            for (kind, name) in SHARED {
+                record(kind, name, 1);
+            }
+
+            let report = std::thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    gate.wait_ready();
+                    for (kind, name) in SHARED {
+                        record(kind, name, 2);
+                        fs::write(
+                            state.join(format!("{name}.{kind}")),
+                            format!("{name}\t{run}\t{}\t{node_id}\t2\n", now + 3600),
+                        )
+                        .unwrap();
+                    }
+                    gate.release();
+                });
+                let report = sweep_once_with_assignments(
+                    dir,
+                    &OciRuntimes::only(&Runtime::new(&docker)),
+                    &|r, g| r == run && g == 2,
+                    &OsProcessTable,
+                    now,
+                );
+                writer.join().unwrap();
+                report
+            });
+
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+            assert_eq!(
+                removals_from_log(&log),
+                [""; 0],
+                "named {named}: sweep removed objects recorded after listing missed them"
+            );
+            assert_eq!(report.total_removed(), 0);
+            for (kind, name) in SHARED {
+                assert!(
+                    state.join(format!("{name}.{kind}")).exists(),
+                    "named {named}: missing {name}.{kind}"
+                );
+            }
+
+            let _ = fs::remove_file(&log);
+            let report = sweep_once_with_assignments(
+                dir,
+                &OciRuntimes::only(&Runtime::new(&docker)),
+                &|_, _| false,
+                &OsProcessTable,
+                now,
+            );
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+            assert_eq!(
+                removals_from_log(&log),
+                [
+                    "rm -f custom-c",
+                    "volume rm -f custom-v",
+                    "network rm custom-n"
+                ]
+            );
+            sweep_once_with_assignments(
+                dir,
+                &OciRuntimes::only(&Runtime::new(&docker)),
+                &|_, _| false,
+                &OsProcessTable,
+                now,
+            );
+            assert!(ledger.read_all().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn sweep_once_keeps_objects_when_second_ledger_look_fails() {
+        use std::io::Write as _;
+
+        let temp = TestDir::new("slot_race_ledger_err");
+        let (dir, run, now) = (temp.path(), Uuid::new_v4(), unix_now());
+        let state = dir.join("state");
+        let log = dir.join("log");
+        let (mut gate, ready, go) = SignalGate::new(dir);
+        let docker = signaling_docker(dir, &state, &log, &ready, &go, None);
+        let node_id = node_id_for_folder(dir);
+        let ledger = Ledger::in_folder(dir);
+        let owner = Owner::new(run, Some(run), now + 3600)
+            .unwrap()
+            .with_node(node_id.clone())
+            .with_claim_generation(1);
+        for (kind, name) in SHARED {
+            ledger
+                .record_in_runtime(kind, name, &owner, &docker)
+                .unwrap();
+            fs::write(
+                state.join(format!("{name}.{kind}")),
+                format!("{name}\t{run}\t{}\t{node_id}\t1\n", now + 3600),
+            )
+            .unwrap();
+        }
+
+        let report = std::thread::scope(|scope| {
+            let corrupter = scope.spawn(|| {
+                gate.wait_ready();
+                let mut f = fs::OpenOptions::new()
+                    .append(true)
+                    .open(ledger.path())
+                    .unwrap();
+                f.write_all(b"not valid json\n").unwrap();
+                gate.release();
+            });
+            let report = sweep_once_with_assignments(
+                dir,
+                &OciRuntimes::only(&Runtime::new(&docker)),
+                &|_, _| false,
+                &OsProcessTable,
+                now,
+            );
+            corrupter.join().unwrap();
+            report
+        });
+
+        assert_eq!(removals_from_log(&log), [""; 0]);
+        assert_eq!(report.total_removed(), 0);
+        for (kind, name) in SHARED {
+            assert!(state.join(format!("{name}.{kind}")).exists());
+            assert!(
+                report.remaining_ids.iter().any(|id| id == name),
+                "{name} missing from remaining_ids: {:?}",
+                report.remaining_ids
+            );
+        }
+        assert!(
+            !report.errors.is_empty(),
+            "expected ledger check errors in report"
+        );
     }
 }
