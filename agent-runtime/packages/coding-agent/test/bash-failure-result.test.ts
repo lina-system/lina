@@ -265,11 +265,18 @@ describe("BashTool execution results", () => {
 	);
 
 	it.each([
-		["finds a secret in the original output", async (text: string) => text.replaceAll(/tok_\w+/g, "#"), false],
-		["does not answer", async () => undefined, false],
-		["finds none", async (text: string) => text, true],
-	] as const)("uses a summary only as the core allows: it %s", async (_name, keep, summarized) => {
-		const originalText = `first\nkey ${summarized ? "plain" : "tok_\x1b[0mQz7vKx2WmR9t"}\nlast\n`;
+		["finds a secret in the original output", async (text: string) => text.replaceAll(/tok_\w+/g, "#"), false, ""],
+		// The clean-up drops the rest of the line here; only without its colour codes does the output show the whole.
+		[
+			"finds one behind an open title",
+			async (text: string) => text.replaceAll("tok_Qz7vKx2WmR9t", "#"),
+			false,
+			"\x1b]0;open ",
+		],
+		["does not answer", async () => undefined, false, ""],
+		["finds none", async (text: string) => text, true, ""],
+	] as const)("uses a summary only as the core allows: it %s", async (_name, keep, summarized, open) => {
+		const originalText = `first\n${open}key ${summarized ? "plain" : "tok_\x1b[0mQz7vKx2WmR9t"}\nlast\n`;
 		const text = "key tok_Qz7v…\n";
 		spyOn(Shell.prototype, "run").mockImplementation(async (_options, onChunk) => {
 			onChunk?.(null, originalText);

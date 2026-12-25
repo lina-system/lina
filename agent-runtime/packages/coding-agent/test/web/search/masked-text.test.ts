@@ -238,7 +238,9 @@ describe("an engine masks text before it is shortened", () => {
 		expect(sources.at(-1)).toMatchObject({ title: "none", snippet: undefined });
 		expect(leaks(sources)).toBe(false);
 		expect(await search(same)).toEqual(await search());
-		expect((await search(silent)).sources[0]!.snippet).toBe(NOT_SHOWN);
+		const unanswered = (await search(silent)).sources;
+		expect(unanswered[0]!.snippet).toBe(NOT_SHOWN);
+		expect(unanswered.at(-1)!.snippet).toBeUndefined();
 	});
 
 	it("openai: cited text that begins or ends within a secret", async () => {
