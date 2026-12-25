@@ -45,7 +45,9 @@ static IBAN: LazyLock<Regex> =
 static CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d(?:[ -]?\d){12,18}\b").unwrap());
 
 pub fn masked(text: &str) -> String {
-    once(redact::stored(&mask_credentials_and_numbers(text)))
+    // Key blocks first: the patterns for named values would take a block's first marker for a value.
+    let text = redact::key_blocks(text);
+    once(redact::stored(&mask_credentials_and_numbers(&text)))
 }
 
 /// The end of what a program printed, at most `most` bytes: the whole of `text` is masked first. `cut` says that its
@@ -114,4 +116,24 @@ fn mask_credentials_and_numbers(text: &str) -> String {
             }
         })
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_block_right_after_its_name_is_masked_whole() {
+        let begin = "PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\nQk9sQk9s";
+        let closed = format!("before\n{begin}\n-----END PRIVATE KEY-----\nafter");
+        let mask = "[REDACTED PRIVATE KEY]";
+        let shown = format!("before\n{mask}\n{mask}\n{mask}\nafter");
+        assert_eq!(masked(&closed), shown);
+        assert_eq!(masked(&shown), shown);
+        for text in [closed.as_str(), begin] {
+            let end = masked_end(text, false, 4096);
+            assert!(!end.contains("Qk9s"), "{end}");
+            assert_eq!(masked_end(&end, false, 4096), end);
+        }
+    }
 }
