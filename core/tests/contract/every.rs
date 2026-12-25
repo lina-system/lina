@@ -11,7 +11,9 @@ use std::{
 
 use lina_core::{
     goals::{self, EndedBy, NewRun, NewTask, StartedBy, TaskKind},
-    nodes, permissions,
+    nodes,
+    outgoing::{self, NewRisk, Purpose},
+    permissions,
     scheduler::{RoutineChange, cron},
     store::{AgentId, Store},
     talk,
@@ -458,6 +460,16 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         .await
         .unwrap();
     let push_key = get(&core, "GET /push/key", "/push/key").await.json();
+    // A notice released now, so the new device is given its push. Nothing listens at the endpoint, so the sender
+    // reaches no push service.
+    let wake: String = sh! { store, |tx| {
+        let now = outgoing::now_utc();
+        let risk = NewRisk { agent: "alpha", purpose: Purpose::Answer, item_kind: Some("storage"), item_id: Some("push"), title: "The disk is nearly full", body: "", attention: None, once_key: Some("push") };
+        outgoing::record_risk(tx, risk, now).await.unwrap();
+        outgoing::dispatch_due(tx, now, "UTC").await?;
+        lina_core::push::push_subscribe(tx, "http://127.0.0.1:9/synthetic", &[4; 65], &[7; 16], None, None).await?;
+        Ok(tx.query_one("SELECT wake_id FROM public.pushes WHERE tag = 'storage:push'", &[]).await?.get(0))
+    } };
     // The node lens waits for its run's preview requests for as long as the rows run, which is what offers it.
     let offering = {
         let (next, claim) = (
@@ -773,6 +785,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "world" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");
         "world" "GET /person/avatar" => to("/person/avatar");
         "platform" "GET /push/key" => to("/push/key");
+        "platform" "GET /push/messages/{wake}" => to(format!("/push/messages/{wake}")), to("/push/messages/none");
         "talk" "POST /agents/{agent}/talk" => with("/agents/alpha/talk", hi.clone()), with("/agents/nobody/talk", hi.clone());
         "talk" "GET /agents/{agent}/talk" => to("/agents/alpha/talk"), to("/agents/nobody/talk");
         "talk" "POST /goals/items/{item_id}/talk" => with(format!("/goals/items/{g}/talk"), hi.clone()), with(format!("/goals/items/{z}/talk"), hi);

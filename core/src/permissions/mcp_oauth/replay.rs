@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use aes_gcm::{
     Aes256Gcm, KeyInit,
-    aead::{Aead, Nonce},
+    aead::{Aead, Nonce, Payload},
 };
 use axum::{
     body::{Body, Bytes},
@@ -16,6 +16,8 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     task::spawn_blocking,
 };
+
+use crate::crypto::domain::Domain;
 
 const BLOCK: usize = 256 * 1024;
 const SEALED: usize = BLOCK + 16;
@@ -172,6 +174,13 @@ impl Spill {
         nonce
     }
 
+    fn payload(msg: &[u8]) -> Payload<'_, '_> {
+        Payload {
+            msg,
+            aad: Domain::McpReplay.as_bytes(),
+        }
+    }
+
     async fn append(
         previous: Option<Self>,
         data: Vec<u8>,
@@ -201,7 +210,7 @@ impl Spill {
             }
             let sealed = spool
                 .cipher
-                .encrypt(&Self::nonce(spool.len), data.as_slice())
+                .encrypt(&Self::nonce(spool.len), Self::payload(&data))
                 .map_err(|_| io::Error::other("temporary encryption failed"))?;
             spool.file.write_all(&sealed)?;
             spool.len += data.len() as u64;
@@ -218,7 +227,7 @@ impl Spill {
         self.file
             .read_exact_at(&mut sealed, offset / BLOCK as u64 * SEALED as u64)?;
         self.cipher
-            .decrypt(&Self::nonce(offset), sealed.as_slice())
+            .decrypt(&Self::nonce(offset), Self::payload(&sealed))
             .map(Bytes::from)
             .map_err(|_| io::Error::other("temporary decryption failed"))
     }
@@ -228,6 +237,23 @@ impl Spill {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    #[tokio::test]
+    async fn a_block_sealed_for_another_purpose_is_refused() {
+        let budget = Budget::with_capacity(2);
+        let body = Body::from(vec![b'x'; BLOCK * 2]);
+        let held = Replay::receive(body, &budget).await.unwrap();
+        let spill = held.tail.as_ref().unwrap();
+        for (domain, read) in [(Domain::McpReplay, true), (Domain::EnvelopeBody, false)] {
+            let payload = Payload {
+                msg: &[b'y'; BLOCK],
+                aad: domain.as_bytes(),
+            };
+            let sealed = spill.cipher.encrypt(&Spill::nonce(0), payload).unwrap();
+            spill.file.write_all_at(&sealed, 0).unwrap();
+            assert_eq!(spill.read(0).is_ok(), read, "{domain:?}");
+        }
+    }
 
     #[tokio::test]
     async fn cancellation_and_storage_pressure_release_private_replay_space() {

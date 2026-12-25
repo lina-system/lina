@@ -2,6 +2,7 @@ import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
 import type { ImageContent, TSchema } from "@lina-agent-runtime/ai";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import browserDescription from "../prompts/tools/browser-host.md" with { type: "text" };
+import { NOT_SHOWN } from "./streaming-output";
 
 /** The browser host a session drives: its base URL and the id of this session's run on it. */
 export interface BrowserHost {
@@ -153,8 +154,14 @@ function timeoutFor(params: Record<string, unknown>): number {
 	return asked === undefined ? WAIT_FOR_TEXT_DEFAULT_MS : asked + WAIT_FOR_TEXT_MARGIN_MS;
 }
 
-/** The `browser` tool of a session: each call is sent to the host as the JSON the model wrote. */
-export function createBrowserTool(host: BrowserHost): CustomTool {
+/**
+ * The `browser` tool of a session: each call is sent to the host as the JSON the model wrote. `keep` masks a text the
+ * tool shortens.
+ */
+export function createBrowserTool(
+	host: BrowserHost,
+	keep: (text: string) => Promise<string | undefined> = async text => text,
+): CustomTool {
 	// A run id may hold "/", so it travels as one encoded path segment.
 	const base = new URL(host.url);
 	if (!base.pathname.endsWith("/")) base.pathname += "/";
@@ -204,7 +211,8 @@ export function createBrowserTool(host: BrowserHost): CustomTool {
 					typeof error === "string" ? error : "The browser host failed: its refusal was not readable.",
 				);
 			}
-			return failure(`The browser host failed with status ${status}: ${text.slice(0, 500)}`);
+			const said = (await keep(text).catch(() => undefined)) ?? NOT_SHOWN;
+			return failure(`The browser host failed with status ${status}: ${said.slice(0, 500)}`);
 		},
 	};
 }

@@ -3857,15 +3857,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	async #formatAsyncResultForFollowUp(result: string, meta?: OutputMeta): Promise<string> {
-		if (result.length <= ASYNC_INLINE_RESULT_MAX_CHARS) {
-			return result;
-		}
 		// A folder that keeps text only as its host answers it: the reply reaches the model outside any tool result, so
 		// it is masked whole and then cut, and no file holds it.
 		const artifacts = this.sessionManager.getArtifactManager();
+		if (artifacts.streams && result.length <= ASYNC_INLINE_RESULT_MAX_CHARS) return result;
 		if (!artifacts.streams) {
 			const masked = await artifacts.keep(result);
 			if (masked === undefined) return "The reply is not shown: the core did not redact it.";
+			if (masked.length <= ASYNC_INLINE_RESULT_MAX_CHARS) return masked;
 			return `${masked.slice(0, ASYNC_PREVIEW_MAX_CHARS)}\n\n[Output truncated. Showing first ${ASYNC_PREVIEW_MAX_CHARS.toLocaleString()} characters.]`;
 		}
 		// Strip the already-rendered source notice before taking the smaller preview,
