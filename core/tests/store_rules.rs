@@ -26,6 +26,8 @@ mod decision_feedback;
 mod display_rule;
 #[path = "store_rules/feed.rs"]
 mod feed;
+#[path = "store_rules/feed_preferences.rs"]
+mod feed_preferences;
 #[path = "store_rules/figure_checks.rs"]
 mod figure_checks;
 #[path = "store_rules/grants.rs"]

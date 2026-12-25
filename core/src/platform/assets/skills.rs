@@ -316,6 +316,13 @@ pub(crate) fn frontmatter_yaml(text: &str) -> Option<String> {
     None
 }
 
+/// The text of a page below its front matter.
+pub(crate) fn page_body(text: &str) -> &str {
+    text.strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .map_or(text, |(_, body)| body)
+}
+
 pub(crate) fn related_skills_in(front: &serde_norway::Value) -> Vec<String> {
     front["metadata"]["hermes"]["related_skills"]
         .as_sequence()
