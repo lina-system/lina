@@ -134,8 +134,8 @@ class KernelProcess {
 	readonly #events: KernelEvents;
 	readonly #token = `lina-kernel-${crypto.randomUUID()}`;
 	/**
-	 * Ends a cell's part of the process's output. The kernel writes it on a line of its own, because an unfinished
-	 * control sequence takes the end of its line.
+	 * Ends a cell's part of the process's output. The kernel writes it on a line of its own, behind a CAN
+	 * character: that ends a control sequence the cell left unfinished, which would take the mark along.
 	 */
 	readonly #mark = `${this.#token}:`;
 	/** Cells whose `done` came and whose mark did not, or the other way round. */

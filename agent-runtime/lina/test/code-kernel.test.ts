@@ -570,17 +570,24 @@ test("a program's word without a newline stays whole before what the cell prints
 	expect(printed!.text).toStartWith("total: 5\n");
 }, 90_000);
 
-test("a cell that leaves a control sequence unfinished ends, and keeps its kernel", async () => {
+test.each([
+	["python", (sequence: string) => `import os, subprocess\nkept = 5\nsubprocess.Popen(['sh', '-c', f'sleep 1; kill -CONT {os.getppid()}'])\nos.kill(os.getppid(), 19)\n_ = os.write(1, b'abc${sequence}')`],
+	["javascript", (sequence: string) => `var kept = 5;\nBun.spawn(['sh', '-c', \`sleep 1; kill -CONT \${process.ppid}\`]);\nprocess.kill(process.ppid, 'SIGSTOP');\nrequire('fs').writeSync(1, 'abc${sequence}');\nundefined`],
+] as const)("a %s cell that leaves a control sequence unfinished ends, and keeps its kernel", async (language, code) => {
 	const engine = await h.open(await makeLayout(), { code_kernel });
-	const [unfinished, kept] = await turn(
+	// The cell halts the engine, so that the sequence and the end of the cell reach it in one piece.
+	const sequences = ["\\x1b[31", "\\x1b]0;t", "\\x1bPx", "\\x1b("];
+	const answers = await turn(
 		engine,
-		cell("python", "import os\nkept = 5\n_ = os.write(1, b'abc\\x1b[31')", { timeout: 20 }),
-		cell("python", "kept"),
+		...sequences.map(sequence => cell(language, code(sequence), { timeout: 15 })),
+		cell(language, "kept"),
 	);
-	expect(unfinished).toMatchObject({ isError: false, details: { cells: [{ execution: "completed" }] } });
-	expect(unfinished!.text).toContain("abc");
-	expect(unfinished!.text).not.toContain("kernel-");
-	expect(kept).toMatchObject({ first: "5", details: { cells: [{ generation: 1 }] } });
+	for (const unfinished of answers.slice(0, -1)) {
+		expect(unfinished).toMatchObject({ isError: false, details: { cells: [{ execution: "completed" }] } });
+		expect(unfinished.text).toContain("abc");
+		expect(unfinished.text).not.toContain("kernel-");
+	}
+	expect(answers.at(-1)).toMatchObject({ first: "5", details: { cells: [{ generation: 1 }] } });
 }, 90_000);
 
 test("a subagent is sent to bash instead of a kernel of its own", async () => {
