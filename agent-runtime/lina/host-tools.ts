@@ -279,7 +279,9 @@ export function createSearchGate(verdicts: Replies<VerdictFrame>, searched: Map<
 
 // Shorter than the 30s tool_result handler timeout so unredacted results are suppressed instead of leaked.
 const MASK_WAIT_MS = 20_000,
-	SAVED_MAX_BYTES = 24 << 20;
+	SAVED_MAX_BYTES = 24 << 20,
+	// Below the 64 MiB the core reads as one frame.
+	REQUEST_MAX_BYTES = 56 << 20;
 export const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
 const NOT_SAVED = "This output is not kept: the core did not redact it.\n";
 const NOT_WRITTEN = "This file is not written: the core did not redact its text.";
@@ -290,17 +292,41 @@ export async function maskText(
 	text: string,
 	wait: AbortSignal = AbortSignal.timeout(MASK_WAIT_MS),
 ): Promise<string> {
-	const answer = await masks.request(id => ({ type: "mask", id, texts: [text] }), wait);
-	if (answer.texts.length !== 1) throw new Error("masked does not answer the text");
-	return answer.texts[0]!;
+	return (await maskTexts(masks, [text], [], wait))[0]!;
+}
+
+/** Each text as the core masks it alone; `files` are the files they come from. */
+async function maskTexts(
+	masks: Replies<MaskedFrame>,
+	texts: readonly string[],
+	files: readonly string[],
+	wait: AbortSignal,
+): Promise<string[]> {
+	const answer = await masks.request(
+		id => ({ type: "mask", id, texts: [...texts], ...(files.length > 0 && { files: [...files] }) }),
+		wait,
+	);
+	if (answer.texts.length !== texts.length) throw new Error("masked does not answer every text");
+	return answer.texts;
 }
 
 /** The session's way to keep text in its folder: masked by the core, or not kept when the core does not answer in time. */
 export function keepMasked(masks: Replies<MaskedFrame>, kept: Set<string>): KeepText {
-	return async text => {
-		if (Buffer.byteLength(text) > SAVED_MAX_BYTES) return undefined;
-		const masked = await maskText(masks, text);
-		kept.add(digest(masked));
+	return async (texts, files = []) => {
+		if (texts.some(text => Buffer.byteLength(text) > SAVED_MAX_BYTES)) return undefined;
+		// As the request writes them: JSON takes up to six bytes for a control character.
+		const sizes = texts.map(text => Buffer.byteLength(JSON.stringify(text)));
+		if (sizes.some(size => size > REQUEST_MAX_BYTES)) return undefined;
+		const wait = AbortSignal.timeout(MASK_WAIT_MS);
+		const masked: string[] = [];
+		// Many texts go in several requests, so that none is over the limit of one.
+		for (let from = 0; from < texts.length;) {
+			let to = from + 1;
+			for (let sum = sizes[from]!; to < texts.length && sum + sizes[to]! <= SAVED_MAX_BYTES; to++) sum += sizes[to]!;
+			masked.push(...(await maskTexts(masks, texts.slice(from, to), files, wait)));
+			from = to;
+		}
+		for (const text of masked) kept.add(digest(text));
 		return masked;
 	};
 }
@@ -577,9 +603,16 @@ function touchesFolder(agent: string, toolName: string, input: unknown, folder: 
 /** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */
 function outsideSource(toolName: string, details: unknown): string | undefined {
 	if (toolName === "web_search" || toolName === "browser") return toolName;
-	const d = details as (WithReadOriginals & WithMcpOriginal & Partial<Discovery> & { serverName?: string; mcpToolName?: string }) | undefined;
+	const d = details as
+		| (WithReadOriginals & WithMcpOriginal & Partial<Discovery> & { serverName?: string; mcpToolName?: string })
+		| undefined;
 	const server = d?.mcpToolName && typeof d.serverName === "string" ? d.serverName : undefined;
-	return d?.[kDiscovery]?.server ?? d?.[kMcpOriginal]?.source ?? server ?? d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source;
+	return (
+		d?.[kDiscovery]?.server ??
+		d?.[kMcpOriginal]?.source ??
+		server ??
+		d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source
+	);
 }
 
 function strings(value: unknown, found: string[] = []): string[] {
@@ -641,10 +674,7 @@ export function createScratchNoteExtension(write?: string): ExtensionFactory {
 			if (!event.content.some(p => p.type === "text" && p.text.includes("Permission denied"))) {
 				return undefined;
 			}
-			const details =
-				typeof event.details === "object" && event.details !== null
-					? event.details
-					: undefined;
+			const details = typeof event.details === "object" && event.details !== null ? event.details : undefined;
 			const exitCode = details && "exitCode" in details ? details.exitCode : undefined;
 			const failed = event.isError || (typeof exitCode === "number" && exitCode !== 0);
 			return {
