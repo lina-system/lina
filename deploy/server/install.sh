@@ -594,7 +594,7 @@ fi
 rm "$folder/.going-back" "$folder/.outdated"
 trap - EXIT
 echo "restored: lina-server $installed with the store of $backup"
-echo "Settings are those of that backup: what you changed since is not in this store. Look again at routines, goals, World, each agent's self refiner, capture sources, rules for outside messages, notices, nodes with --os-only and the passkey check: one you switched off, stopped or restricted is as it was"
+echo "Settings are those of that backup: what you changed since is not in this store. Look again at routines, goals, World, each agent's self refiner, habits you ended, capture sources, rules for outside messages, notices, nodes with --os-only and the passkey check: one you switched off, stopped or restricted is as it was"
 EOF
     } >"$restore"
     echo "backup: taken before the upgrade from $installed, in $backup"

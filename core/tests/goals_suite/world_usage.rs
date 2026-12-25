@@ -108,6 +108,7 @@ async fn every_world_step_routes_through_table_and_matches_gateway_request_ids()
         WorldModels {
             cheap: "cheap-world".into(),
             strong: "strong-world".into(),
+            cheap_effort: None,
         },
         store(&db, 2).await,
     );

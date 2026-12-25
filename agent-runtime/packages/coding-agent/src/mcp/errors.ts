@@ -25,6 +25,8 @@ interface MCPTransportErrorOptions {
 	stage: MCPFailureStage;
 	failure: MCPFailureClass;
 	message: string;
+	/** {@link MCPTransportError.answer}, when `message` is already masked. */
+	answer?: string;
 	retryable: boolean;
 	code?: string | number;
 	data?: string;
@@ -34,6 +36,7 @@ interface MCPTransportErrorOptions {
 }
 
 const MAX_MESSAGE_CHARS = 1_000;
+const MAX_ANSWER_CHARS = 4_000;
 const MAX_DATA_CHARS = 2_000;
 const MAX_TRACE_ID_CHARS = 128;
 const MAX_DATA_STRING_CHARS = 256;
@@ -75,6 +78,7 @@ export class MCPTransportError extends Error {
 	 * redacted {@link data} string cannot.
 	 */
 	readonly rpc: JsonRpcError | undefined;
+	readonly #answer: string;
 
 	constructor(options: MCPTransportErrorOptions) {
 		super(
@@ -82,6 +86,12 @@ export class MCPTransportError extends Error {
 			options.cause === undefined ? undefined : { cause: options.cause },
 		);
 		this.name = "MCPTransportError";
+		const answer = options.answer ?? options.message;
+		// Its end holds the sign-in challenge.
+		this.#answer =
+			answer.length <= MAX_ANSWER_CHARS
+				? answer
+				: answer.slice(0, MAX_ANSWER_CHARS / 2) + answer.slice(-MAX_ANSWER_CHARS / 2);
 		this.transport = options.transport;
 		this.stage = options.stage;
 		this.failure = options.failure;
@@ -91,6 +101,37 @@ export class MCPTransportError extends Error {
 		this.traceId = options.traceId;
 		this.rpc = options.rpc;
 	}
+
+	/**
+	 * The message before secrets were masked. The client reads sign-in addresses, the challenge and an expired session
+	 * from it, which masking may hide. Never show it, log it or send it to an agent.
+	 */
+	get answer(): string {
+		return this.#answer;
+	}
+}
+
+/** What the server said, for a decision; see {@link MCPTransportError.answer}. */
+export function serverAnswer(error: Error): string {
+	return error instanceof MCPTransportError ? error.answer : error.message;
+}
+
+/**
+ * What a plain value holds is no wording: `token=req-401` asks for no sign-in. These run one after the other, so that
+ * `Invalid bearer token: unauthorized` keeps its last word. They decide only; {@link sanitizeDiagnosticText} masks.
+ */
+const PLAIN_VALUES = [
+	/\b((?:Bearer|Basic)\s+)(?![\w.~+/-]+\s*=\s*")[^\s,;]+/gi,
+	/([?&](?:access[-_]?token|api[-_]?key|key|token|secret|password)=)[^&#\s]+/gi,
+	/((?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credential)\s*[:=]\s*)[^\s,;}]+/gi,
+];
+
+/** What the server said, for a decision by its words: without its plain values, and no more than a message is long. */
+export function serverWording(error: MCPTransportError): string {
+	return PLAIN_VALUES.reduce((text, value) => text.replace(value, `$1${MASKED}`), error.answer).slice(
+		0,
+		MAX_MESSAGE_CHARS,
+	);
 }
 
 /**
@@ -110,7 +151,7 @@ export const LOST_SESSION =
  * session can tell, and says so with {@link MCPTransportError.retryable}.
  */
 export function reportsLostSession(error: MCPTransportError): boolean {
-	return (error.failure === "http_status" || error.failure === "json_rpc") && LOST_SESSION.test(error.message);
+	return (error.failure === "http_status" || error.failure === "json_rpc") && LOST_SESSION.test(error.answer);
 }
 
 /** Prevent replay once a request may have reached the server, `redirected` when that server sent us elsewhere. */
@@ -121,6 +162,7 @@ export function nonRetryableMCPTransportError(error: MCPTransportError, redirect
 		stage: redirected ? "redirect" : error.stage === "connect" ? "receive" : error.stage,
 		failure: error.failure,
 		message: error.message,
+		answer: error.answer,
 		retryable: false,
 		code: error.code,
 		data: error.data,
@@ -136,22 +178,116 @@ function errorCode(error: unknown): string | number | undefined {
 	return error.cause === undefined ? undefined : errorCode(error.cause);
 }
 
-function sanitizeDiagnosticText(value: string, maxChars: number): string {
-	return (
-		value
-			.replace(FETCH_VERBOSE_ADVICE, "")
-			// A credential is token68 and never contains `"`; `Bearer name="…"` is a
-			// WWW-Authenticate challenge whose params (resource_metadata, scope, error)
-			// drive OAuth discovery, so leave it intact.
-			.replace(/\b(Bearer|Basic)\s+(?![\w.~+/-]+\s*=\s*")[^\s,;]+/gi, "$1 [redacted]")
-			.replace(/([?&](?:access[-_]?token|api[-_]?key|key|token|secret|password)=)[^&#\s]+/gi, "$1[redacted]")
-			.replace(
-				/((?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credential)\s*[:=]\s*)[^\s,;}]+/gi,
-				"$1[redacted]",
-			)
-			.slice(0, maxChars)
-			.trim()
-	);
+const MASKED = "[redacted]";
+// Every rule marks ranges of the text as the server sent it, and all of them are masked: no rule can undo another.
+// Each pattern matches what stands before a secret.
+/** A credential is token68; `Bearer name="…"` is a WWW-Authenticate challenge, which stays readable. */
+const SCHEME = /\b(?:Bearer|Basic)\s+(?![\w.~+/-]+\s*=\s*")/gi;
+const QUERY_NAME = /[?&](?:access[-_]?token|api[-_]?key|key|token|secret|password)=/gi;
+const PLAIN_NAME =
+	/(?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credentials?)\s*[:=]\s*/gi;
+/** The one word that is masked after each, at least. */
+const WORD_AFTER = [
+	[SCHEME, String.raw`[^\s,;]+`],
+	[QUERY_NAME, String.raw`[^&#\s]+`],
+	[PLAIN_NAME, String.raw`[^\s,;}]+`],
+] as const;
+// A quote inside quoted JSON has backslashes before it, or is written `\u0022`.
+const QUOTE = String.raw`\\*["']|\\+u002[27]`;
+const QUOTED_NAME = new RegExp(
+	String.raw`(${QUOTE})((?:[^"'\\]|\\+(?:/|u(?!002[27])[0-9a-f]{4}))+?)\1\s*(?::|=>?)\s*`,
+	"gi",
+);
+/** Names an address, not a secret: `token_url`, `authorization_endpoint`. */
+const ADDRESS_KEY = /(?:url|uri|endpoint)$/i;
+
+type Range = [start: number, end: number];
+
+/** What `pattern` matches exactly at `at`. */
+function matchAt(pattern: string, text: string, at: number): string | undefined {
+	const sticky = new RegExp(pattern, "iy");
+	sticky.lastIndex = at;
+	return sticky.exec(text)?.[0];
+}
+
+/** Where the text ends that `quote` opened before `at`: at its closing quote, else at the end of `text`. */
+function quotedEnd(text: string, quote: string, at: number): number {
+	const sign = quote.replace(/^\\+/, "");
+	const depth = quote.length - sign.length;
+	const quotes = new RegExp(QUOTE, "gi");
+	quotes.lastIndex = at;
+	for (let found = quotes.exec(text); found; found = quotes.exec(text)) {
+		if (!found[0].endsWith(sign)) continue;
+		const more = found[0].length - quote.length;
+		// Fewer backslashes: the text around this one ends here.
+		if (more < 0) return found.index;
+		// Backslashes that come in pairs at this depth belong to the text; any other number escapes the quote.
+		if (more % (2 * (depth + 1)) !== 0) continue;
+		// SQL and CSV write a quote twice.
+		if (depth === 0 && text[quotes.lastIndex] === sign) quotes.lastIndex++;
+		else return quotes.lastIndex - quote.length;
+	}
+	return text.length;
+}
+
+/** Where the list or object that opens at `at` ends: after its last bracket, else at the end of `text`. */
+function bracketsEnd(text: string, at: number): number {
+	const signs = new RegExp(String.raw`[[\]{}]|${QUOTE}`, "gi");
+	signs.lastIndex = at;
+	let open = 0;
+	for (let found = signs.exec(text); found; found = signs.exec(text)) {
+		const sign = found[0];
+		if (sign === "[" || sign === "{") open++;
+		else if (sign !== "]" && sign !== "}") signs.lastIndex = quotedEnd(text, sign, signs.lastIndex) + sign.length;
+		else if (--open === 0) return signs.lastIndex;
+	}
+	return text.length;
+}
+
+/** The value that starts at `at`: a quoted text without its quotes, a whole list or object, or one word. */
+function valueAt(text: string, at: number): Range {
+	const start = at + (matchAt(String.raw`[bru]{1,2}(?=["'])`, text, at)?.length ?? 0);
+	const quote = matchAt(QUOTE, text, start);
+	if (quote !== undefined) return [start + quote.length, quotedEnd(text, quote, start + quote.length)];
+	if (text[start] === "[" || text[start] === "{") return [start, bracketsEnd(text, start)];
+	return [start, start + (matchAt(String.raw`[^\s,}\]]+`, text, start)?.length ?? 0)];
+}
+
+function secretRanges(text: string): Range[] {
+	const ranges: Range[] = [];
+	for (const [name, word] of WORD_AFTER) {
+		for (const { 0: found, index } of text.matchAll(name)) {
+			const at = index + found.length;
+			ranges.push([at, at + (matchAt(word, text, at)?.length ?? 0)]);
+			if (name !== QUERY_NAME) ranges.push(valueAt(text, at));
+		}
+	}
+	for (const found of text.matchAll(QUOTED_NAME)) {
+		const name = found[2].replace(/\\+u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(Number.parseInt(code, 16)));
+		const at = found.index + found[0].length;
+		if (!SECRET_KEY.test(name) || ADDRESS_KEY.test(name)) continue;
+		if (matchAt(String.raw`(?:null|true|false)(?![^\s,;}\]"'])`, text, at) === undefined)
+			ranges.push(valueAt(text, at));
+	}
+	return ranges.filter(([start, end]) => end > start).sort((a, b) => a[0] - b[0]);
+}
+
+function maskSecrets(text: string): string {
+	let masked = "";
+	let shown = -1;
+	for (const [start, end] of secretRanges(text)) {
+		if (start > shown) masked += text.slice(Math.max(shown, 0), start) + MASKED;
+		shown = Math.max(shown, end);
+	}
+	return masked + text.slice(Math.max(shown, 0));
+}
+
+/** `value` as a person or an agent may read it: its secrets masked, and at most `maxChars` long. */
+export function sanitizeDiagnosticText(value: string, maxChars = MAX_MESSAGE_CHARS): string {
+	// A server chooses the length. A secret follows its name, so one that this cuts is still masked.
+	return maskSecrets(value.slice(0, maxChars * 4).replace(FETCH_VERBOSE_ADVICE, ""))
+		.slice(0, maxChars)
+		.trim();
 }
 
 function sanitizeData(value: unknown, depth: number, seen: WeakSet<object>): unknown {
@@ -324,6 +460,7 @@ export function normalizeMCPTransportError(
 			failure === "connect" && retryable ? "connect" : failure === "malformed_response" ? "decode" : options.stage,
 		failure,
 		message: message || "Unknown MCP transport failure",
+		answer: error instanceof Error ? error.message : String(error),
 		retryable,
 		code,
 		traceId: safeTraceId(options.traceId),

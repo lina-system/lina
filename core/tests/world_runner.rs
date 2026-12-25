@@ -104,6 +104,7 @@ fn runner_for(owner_store: OwnerStore, app_store: Store, magpie: &Magpie) -> Wor
         WorldModels {
             cheap: "cheap-world".into(),
             strong: "strong-world".into(),
+            cheap_effort: None,
         },
         app_store.clone(),
     ));

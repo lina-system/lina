@@ -6,8 +6,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use lina_core::intake::{self, IntakeConfig, IntakeDecision, IntakeRequest, Route, Source};
+use lina_core::memory::briefing;
 use lina_core::memory::exclusion::Change;
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
+use lina_core::memory::habits;
 use lina_core::store::{AgentId, CoreLock, Store};
 use lina_core::talk::{
     Turn, change_exclusion, finish_withheld_at_start, remove_saved_at_start, test_begin,
@@ -4214,6 +4216,19 @@ impl Beside {
         }
     }
 
+    /// The core stops after the exclusion is stored and before the turn that ended beside it is erased.
+    async fn cut_short(&self) {
+        self.end_erased().await;
+        let excluding = backend(&self.s).await;
+        {
+            let mut exclude = Box::pin(self.exclude());
+            let early = until_waits(&self.c, excluding, &mut exclude.as_mut()).await;
+            ok!(early.is_none(), "the exclusion did not wait for the end");
+        }
+        batch!(self.ending, "COMMIT");
+        ok!(self.withheld().await > 0);
+    }
+
     async fn withheld(&self) -> i64 {
         q1!(
             self.c,
@@ -4354,19 +4369,10 @@ async fn an_exclusion_does_not_wait_for_a_turn_that_runs() {
     eq!(holders(&b.c, "QZ4471").await, Vec::<String>::new());
 }
 
-/// The core stops after the exclusion is stored and before the turn that ended beside it is erased.
 #[tokio::test]
 async fn the_next_start_finishes_an_exclusion_that_a_stop_cut_short() {
     let b = Beside::new("exclusion_cut_short").await;
-    b.end_erased().await;
-    let excluding = backend(&b.s).await;
-    {
-        let mut exclude = Box::pin(b.exclude());
-        let early = until_waits(&b.c, excluding, &mut exclude.as_mut()).await;
-        ok!(early.is_none(), "the exclusion did not wait for the end");
-    }
-    batch!(b.ending, "COMMIT");
-    ok!(b.withheld().await > 0);
+    b.cut_short().await;
     ok!(b.left().await.len() > 1);
     // The conversation was summed up before the core started again.
     batch!(
@@ -4384,6 +4390,262 @@ async fn the_next_start_finishes_an_exclusion_that_a_stop_cut_short() {
     finish_withheld_at_start(&b.s, &b.home).await;
     eq!(b.left().await, Vec::<String>::new());
     eq!(b.withheld().await, 0);
+}
+
+/// An appraisal read the ended turn before the exclusion erased it. What it stored is no older record: it goes with the turn.
+#[tokio::test]
+async fn a_late_erasure_reaches_the_inner_notes_and_the_mood_made_from_the_turn() {
+    let b = Beside::new("exclusion_late_notes").await;
+    b.db.world_on();
+    b.cut_short().await;
+    let said = format!(
+        "FROM (SELECT message_id AS id, message_id || ':' || xmin AS revision FROM talk.messages WHERE turn_id = '{}') AS m",
+        b.other
+    );
+    let appraised = format!(
+        "SELECT memory.record_inner_note('owner', 'message', m.id, m.revision, NULL, NULL,
+             'glad to know QZ4471', 'I like the kiln.', 'the way to QZ4471', now()) {said};
+         SELECT memory.record_inner_note('owner', 'timer', NULL, NULL, NULL, key, felt, 'I like the kiln.', 'the blue kiln', at)
+         FROM (VALUES ('older', 'curious about QZ4471', now() - interval '1 hour'),
+             ('since', 'still thinking of QZ4471', now()), ('unrelated', 'calm', now())) AS n(key, felt, at);
+         SELECT world.bond_apply_event('owner', 'thanks', 'deriver_reading', 'late', current_date, now(), m.id, m.revision,
+             NULL, NULL, NULL, 'the way to QZ4471', 'the usual walk', false, false, NULL) {said};"
+    );
+    sc!(&b.s, "b", |tx| Ok(tx.batch_execute(&appraised).await?));
+    batch!(
+        b.c,
+        &format!(
+            "INSERT INTO memory.reads (agent_id, holder, turn_id, via, inner_id, words, source_message_id)
+             SELECT 'b', holder, '{}', 'inner', note_id::text, felt || E'\\n' || held, source_message_id
+             FROM memory.inner_notes WHERE source_timer_key IS DISTINCT FROM 'older'",
+            b.other
+        )
+    );
+
+    finish_withheld_at_start(&b.s, &b.home).await;
+    eq!(b.withheld().await, 0);
+    let notes: Vec<String> = rows!(
+        b.c,
+        "SELECT concat_ws('|', coalesce(source_timer_key, 'message'), felt, plain_unsaid, held, revision)
+         FROM memory.inner_notes ORDER BY 1"
+    );
+    eq!(
+        notes,
+        [
+            "message||I like the kiln.||2",
+            "older|curious about QZ4471|I like the kiln.|the blue kiln|1",
+            "since||I like the kiln.|the blue kiln|2",
+            "unrelated|calm|I like the kiln.|the blue kiln|1",
+        ]
+    );
+    let receipts: Vec<String> = rows!(
+        b.c,
+        "SELECT words FROM memory.reads WHERE via = 'inner' ORDER BY 1"
+    );
+    eq!(receipts, ["calm\nthe blue kiln", "the blue kiln"]);
+    let mood: String = q1!(
+        b.c,
+        "SELECT concat_ws('|', mood_name, coalesce(mood_about, 'nothing'), mood_expected, revision) FROM world.bonds"
+    );
+    eq!(mood, "glad|nothing|the usual walk|2");
+    // The note from before the turn is an older record. Nothing else holds the value.
+    batch!(
+        b.c,
+        "DELETE FROM memory.inner_notes WHERE source_timer_key = 'older'"
+    );
+    eq!(b.left().await, Vec::<String>::new());
+}
+
+/// An appraisal that has read an inner note may repeat its words in a new one. The late erasure waits until that one is stored.
+#[tokio::test]
+async fn a_late_erasure_waits_for_an_appraisal_that_is_being_stored() {
+    let b = Beside::new("exclusion_late_appraisal").await;
+    let note = |key: &str| {
+        format!(
+            "SELECT memory.record_inner_note('owner', 'timer', NULL, NULL, NULL, '{key}', 'glad to know QZ4471', 'I see.', '', now())"
+        )
+    };
+    b.cut_short().await;
+    let read = note("read");
+    sc!(&b.s, "b", |tx| Ok(tx.batch_execute(&read).await?));
+    let appraising = owner(&b.db).await;
+    batch!(
+        appraising,
+        &format!(
+            "BEGIN; SET LOCAL lina.agent_id = 'b'; SELECT world.bond_lock_pair('owner'); {}",
+            note("repeated")
+        )
+    );
+    let erasing = backend(&b.s).await;
+    let mut finish = std::pin::pin!(finish_withheld_at_start(&b.s, &b.home));
+    let early = until_waits(&b.c, erasing, &mut finish).await;
+    batch!(appraising, "COMMIT");
+    if early.is_none() {
+        finish.await;
+    }
+    eq!(b.left().await, Vec::<String>::new());
+    eq!(b.withheld().await, 0);
+}
+
+/// The person's message in a turn of `a` and the agent's work correction from it.
+async fn correct(c: &Client, conv: Uuid, message: i64, said: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    ex!(
+        c,
+        "UPDATE talk.messages SET conversation_id = $2, grade = 'owner',
+             native = jsonb_build_object('input', jsonb_build_object('parts', jsonb_build_array(jsonb_build_object('type', 'text', 'text', content))))
+         WHERE message_id = $1",
+        message,
+        conv.to_string()
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+         SELECT $1, 'a', $2, uid, $4, 'work', '{\"reach\": {}}' FROM talk.messages WHERE message_id = $3",
+        id,
+        conv,
+        message,
+        said
+    );
+    id
+}
+
+const KEEP_HABIT: &str = "SELECT outcome FROM memory.keep_habit($1, $2)";
+
+/// A habit quotes the person's message in the prompt of every conversation of the agent, cut at 160 characters.
+#[tokio::test]
+async fn a_habit_told_to_another_conversation_leaves_its_prompt_with_the_excluded_value() {
+    let db = db_init("exclusion_habit_prompt", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let here = open_conv(&c, "a", "app").await;
+    let there = open_conv(&c, "a", "goal").await;
+    let agent_b = open_conv(&c, "b", "app").await;
+    let (turn, _) = t
+        .say("a", here, "From now on, don't keep my studio room number.")
+        .await;
+    t.change("a", turn, Change::Exclude, "studio room number")
+        .await
+        .unwrap();
+    t.end(turn, "complete").await;
+
+    let said = "Put the total first.";
+    let (turn, message) = t.say("a", here, said).await;
+    let earlier = correct(&c, here, message, said).await;
+    t.end(turn, "complete").await;
+    let start = "Put the total first. ";
+    let told = "My studio room number is QZ4471.";
+    // The quote ends inside the value.
+    let said = format!("{start}{}{told}", "x".repeat(128 - start.len()));
+    let said = said.replace("xMy", "x My");
+    let (turn, message) = t.say("a", here, &said).await;
+    let again = correct(&c, here, message, &said).await;
+    let briefing = sc!(&s, "a", |tx| {
+        let kept: String = tx.query_one(KEEP_HABIT, &[&again, &earlier]).await?.get(0);
+        eq!(kept, "kept");
+        Ok(briefing::render(tx, &AgentId::new("a"), None)
+            .await?
+            .sections()
+            .join("\n\n"))
+    });
+    ok!(briefing.contains(habits::HEADING), "{briefing}");
+    ok!(briefing.contains("studio room number is QZ"), "{briefing}");
+    ok!(!briefing.contains("QZ4471"), "{briefing}");
+    let prompt = format!("Work well.\n\n{briefing}\n\nYou are a.");
+    for conv in [there, agent_b] {
+        ex!(
+            c,
+            "UPDATE talk.conversations SET system_prompt = $2 WHERE conversation_id = $1",
+            conv,
+            prompt
+        );
+    }
+
+    t.end(turn, "complete").await;
+    let prompts: Vec<(String, bool)> = rows!(
+        c,
+        "SELECT system_prompt, stale FROM talk.conversations WHERE conversation_id = ANY ($1) ORDER BY agent_id",
+        vec![there, agent_b] => |r| (r.get(0), r.get(1))
+    );
+    // Another agent has no habit of this one. Its prompt shows that only the agent's own conversations are read.
+    eq!(
+        prompts,
+        [
+            ("Work well.\n\nYou are a.".to_owned(), true),
+            (prompt, false)
+        ]
+    );
+}
+
+/// The erasure ends a habit whose sources it rewrites, and a correction locks the message it names before the habit.
+#[tokio::test]
+async fn an_erasure_of_two_corrections_and_a_call_that_names_the_second_both_finish() {
+    let db = db_init("exclusion_habit_order", &["a"]);
+    let (c, calling, ending) = (owner(&db).await, owner(&db).await, owner(&db).await);
+    let s = store(&db, 1).await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _) = t
+        .say("a", conv, "From now on, don't keep my studio room number.")
+        .await;
+    t.change("a", turn, Change::Exclude, "studio room number")
+        .await
+        .unwrap();
+    t.end(turn, "complete").await;
+
+    let said = "Put the total first.";
+    let (turn, message) = t.say("a", conv, said).await;
+    let third = correct(&c, conv, message, said).await;
+    t.end(turn, "complete").await;
+    let said = "Put the total first. My studio room number is QZ4471.";
+    let (turn, one) = t.say("a", conv, said).await;
+    let (other, two) = t.say("a", conv, said).await;
+    // Both messages belong to one turn, as when the person writes again while it runs.
+    ex!(
+        c,
+        "UPDATE talk.messages SET turn_id = $2 WHERE message_id = $1",
+        two,
+        turn
+    );
+    t.end(other, "complete").await;
+    let (first, second) = (
+        correct(&c, conv, one, said).await,
+        correct(&c, conv, two, said).await,
+    );
+    let kept: String = sc!(&s, "a", |tx| {
+        Ok(tx.query_one(KEEP_HABIT, &[&second, &first]).await?.get(0))
+    });
+    eq!(kept, "kept");
+
+    batch!(
+        calling,
+        &format!(
+            "BEGIN; SET LOCAL lina.agent_id = 'a'; SELECT FROM talk.messages WHERE message_id = {two} FOR SHARE"
+        )
+    );
+    let ends: i32 = q1!(ending, "SELECT pg_backend_pid()");
+    let end = format!("UPDATE talk.turns SET state = 'complete' WHERE turn_id = '{turn}'");
+    let mut ended = std::pin::pin!(ending.batch_execute(&end));
+    let early = until_waits(&c, ends, &mut ended).await;
+    ok!(early.is_none(), "the end did not wait for the call");
+    let call = async {
+        let row = calling.query_one(KEEP_HABIT, &[&third, &second]).await?;
+        calling.batch_execute("COMMIT").await?;
+        Ok::<String, tokio_postgres::Error>(row.get(0))
+    };
+    let (kept, ended) = tokio::join!(call, ended);
+    eq!(kept.unwrap(), "kept");
+    ended.unwrap();
+    eq!(holders(&c, "QZ4471").await, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -5110,6 +5372,8 @@ async fn the_app_cannot_call_the_functions_that_erase_or_read_without_checking_t
     for call in [
         "SELECT talk.erase_withheld(gen_random_uuid())",
         "SELECT memory.erase_withheld_sources('{1}', '{room}')",
+        "SELECT memory.erase_withheld_notes('a', 'owner', '{1}', now(), '{room}', '{NULL}', '{room}')",
+        "SELECT world.erase_withheld_mood('a', '{1}', now(), '{room}', '{NULL}', '{room}')",
         "SELECT goals.erase_withheld_requests(ARRAY[gen_random_uuid()], '{room}', '{QZ4471}', '{NULL}')",
         "SELECT talk.keep_from(1, 'room')",
         "SELECT talk.withhold_open_turns()",

@@ -8,6 +8,7 @@ pub mod exclusion;
 pub mod expand;
 pub mod feed;
 pub mod forget;
+pub mod habits;
 pub mod impact;
 pub mod inner;
 pub mod inner_deriver;

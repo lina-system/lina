@@ -6,6 +6,8 @@ use lina_mock_magpie as magpie;
 mod candidate;
 #[path = "forge_pulls/checks.rs"]
 mod checks;
+#[path = "support/git_host.rs"]
+mod git_host;
 #[path = "forge_pulls/outside.rs"]
 mod outside;
 #[path = "support/releases.rs"]
@@ -2363,6 +2365,17 @@ fn serve_refuses_outside_checks_that_could_publish_unnamed_branches() {
         (
             [&copied[..], &["--forge-sync-refs", "main"]].concat(),
             "--forge-sync-refs takes",
+        ),
+        (
+            vec![
+                "--forge",
+                "file:///nowhere/{repo}.git",
+                "--forge-sync",
+                "https://someone:pa/ss@git.example.com/{repo}.git",
+                "--forge-sync-repos",
+                "album",
+            ],
+            "holds an @ after its host",
         ),
     ] {
         let mut serve = Command::new(env!("CARGO_BIN_EXE_lina-core"));

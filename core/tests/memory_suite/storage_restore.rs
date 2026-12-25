@@ -14,6 +14,7 @@ use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
 use lina_core::memory::exclusion::Change as Exclusion;
 use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::memory::habits;
 use lina_core::memory::impact::{self, Input};
 use lina_core::memory::milestones::MilestoneId;
 use lina_core::memory::ontology::Consumer;
@@ -1521,6 +1522,50 @@ async fn forgetting_again_withdraws_the_milestones_and_feed_items_that_rested_on
 
     cli_ok(&r.restore());
     eq! { resting(&r.restored().await).await, [0, 0, 0, 1], "restored" };
+}
+
+/// The list beside the sets holds no ended habit, so one the person objected to after the backup applies again until the
+/// next objection (docs/core/storage.md). One that ended before it stays ended.
+#[tokio::test]
+async fn a_habit_ended_after_the_backup_applies_again_until_the_next_objection() {
+    let r = Rig::new("restore_habits").await;
+    let s = store(&r.db, 2).await;
+    let correct = async |uid: &str, said: &str| -> Uuid {
+        let by = Some("person:owner");
+        insert_turn_msg(&r.c, r.conversation, "alpha", "complete", uid, by, said).await;
+        // A habit is only kept from the owner's own words in the conversation of the correction.
+        let native = serde_json::json!({"input": {"parts": [{"type": "text", "text": said}]}});
+        ex! { r.c, "UPDATE talk.messages SET conversation_id = $2, native = $3 WHERE uid = $1", uid, r.conversation.to_string(), native };
+        sc! { &s, "alpha", |tx| Ok(tx.query_one("INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+        VALUES (gen_random_uuid(), 'alpha', $1, $2, $3, 'work', '{\"reach\": {\"kind\": \"general\"}}') RETURNING correction_id",
+        &[&r.conversation, &uid, &said]).await?.get(0)) }
+    };
+    let habit = async |name: &str, said: &str| -> Uuid {
+        let first = correct(&format!("alpha:{name}-1"), said).await;
+        let second = correct(&format!("alpha:{name}-2"), said).await;
+        sc! { &s, "alpha", |tx| Ok(tx.query_one("SELECT habit FROM memory.keep_habit($1, $2)", &[&second, &first]).await?.get(0)) }
+    };
+    let active = async |s: &Store| -> Vec<Uuid> {
+        let found = sc! { s, "alpha", |tx| habits::active(tx).await };
+        found.iter().map(|habit| habit.id).collect()
+    };
+    let end = async |s: &Store, habit: Uuid| -> bool {
+        sc! { s, "alpha", |tx| habits::end(tx, habit, "alpha:enough").await }
+    };
+    let before = habit("total", "Put the total first.").await;
+    let after = habit("title", "Leave the title out.").await;
+    ok! { end(&s, before).await };
+    eq! { active(&s).await, [after] };
+    cli_ok(&r.backup());
+
+    ok! { end(&s, after).await };
+    ok! { active(&s).await.is_empty() };
+    cli_ok(&r.storage(&["storage", "withdrawals", r.backups().to_str().unwrap()]));
+    cli_ok(&r.restore());
+    let restored = Store::connect(&r.target.app_dsn("lina"), 2).await.unwrap();
+    eq! { active(&restored).await, [after] };
+    ok! { end(&restored, after).await };
+    ok! { active(&restored).await.is_empty() };
 }
 
 /// The forget of a message takes its words out of what the agent feels and likes, and the forget of a fixed rule ends

@@ -17,15 +17,16 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
+use lina_core::application::inner_layer::{LiveInner, StoredInner};
 use lina_core::outgoing::{self, Kind, NewOutgoing, Purpose};
 use lina_core::store::{AgentId, Store};
-use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
+use lina_core::talk::bond_guard::BondReplyBoundary;
 use lina_core::talk::presend::{
     self, Boundary, CheckOutcome, DraftReply, NeedsCheck, SafePath, TurnContext,
 };
 use lina_core::world::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
 use lina_core::world::context::{
-    self, BondSlot, Live, PrivateFeeling, Provider, Snapshot, SnapshotFuture, system_clock,
+    self, BondSlot, PrivateFeeling, Provider, Snapshot, SnapshotFuture, system_clock,
 };
 use lina_core::world::friendships;
 use serde_json::json;
@@ -103,6 +104,7 @@ async fn world_rows(place: &Place<'_>) -> Snapshot {
                 mood: None,
                 held_lines: vec!["Still thinks about the last talk.".to_owned()],
                 inner_text: Some("It went differently than hoped.".to_owned()),
+                inner_uses: Vec::new(),
                 sources: Vec::new(),
                 bond: Some(BondSlot {
                     state,
@@ -122,7 +124,7 @@ fn bond_reply(place: &Place<'_>) -> Arc<BondReplyBoundary> {
     Arc::new(BondReplyBoundary::new(
         place.store.clone(),
         Arc::clone(&place.judge),
-        Arc::new(EmptyInner),
+        Arc::new(StoredInner(place.store.clone())),
         system_clock(),
     ))
 }
@@ -135,7 +137,7 @@ impl Producer for Today {
         async move {
             world_rows(place).await;
             Wiring {
-                world: Arc::new(Live::new(place.store.clone(), system_clock())),
+                world: Arc::new(LiveInner::new(place.store.clone(), system_clock())),
                 boundary: bond_reply(place),
             }
         }

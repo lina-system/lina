@@ -1,0 +1,48 @@
+{
+  "input": {
+    "said": [
+      {
+        "id": "W1",
+        "kind": "request",
+        "text": "At every tea morning somebody pours the wrong pot. Make me a little sign that says which one is decaf. Colours, shape, whatever you fancy, surprise me. Just don't fix it to the pot, it gets too hot."
+      }
+    ],
+    "references": [{ "id": "F1", "what": "A green cafe label with a leaf on it" }],
+    "attempt": { "what": "A sticker on the pot.", "failed": "The heat peeled it off before the second cup." },
+    "material": [{ "id": "M1", "what": "The size of the tea table", "available": true }]
+  },
+  "brief": {
+    "title": "A sign for the decaf pot",
+    "said": [
+      {
+        "id": "W1",
+        "kind": "request",
+        "text": "At every tea morning somebody pours the wrong pot. Make me a little sign that says which one is decaf. Colours, shape, whatever you fancy, surprise me. Just don't fix it to the pot, it gets too hot."
+      }
+    ],
+    "attempt": { "what": "A sticker on the pot.", "failed": "The heat peeled it off before the second cup." },
+    "action": { "what": "Pick the right pot", "who": "Guests pouring their own tea", "when": "At every tea morning" },
+    "success": "A guest picks up the decaf pot on purpose and never by accident.",
+    "wants": "finished",
+    "opens": "production",
+    "required": [
+      { "id": "R1", "text": "A small sign says which pot is decaf.", "from": { "id": "W1", "quote": "a little sign that says which one is decaf" } }
+    ],
+    "exceptions": [
+      { "id": "E1", "text": "Nothing is fixed to the pot.", "from": { "id": "W1", "quote": "don't fix it to the pot" } }
+    ],
+    "references": [{ "id": "F1", "what": "A green cafe label with a leaf on it", "use": "One look that reads as decaf to some people. Green is not chosen." }],
+    "techniques": [{ "id": "T1", "text": "A folded card that stands in front of the pot.", "by": "the person writing this brief" }],
+    "open": [
+      { "id": "O1", "text": "The colours and the shape.", "from": { "id": "W1", "quote": "Colours, shape, whatever you fancy, surprise me" } }
+    ],
+    "unknown": [],
+    "checked": [
+      { "kind": "example", "what": "The cafe label", "found": "The word is what people read. The leaf alone is missed." },
+      { "kind": "failure", "what": "A sign standing between two pots", "found": "It is not clear which pot it means." },
+      { "kind": "earlier", "what": "The sticker", "found": "Heat peeled it off." }
+    ],
+    "terms": [],
+    "questions": []
+  }
+}

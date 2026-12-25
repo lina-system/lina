@@ -26,6 +26,8 @@ mod exclusions;
 mod feed;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
+#[path = "turn/forget_page.rs"]
+mod forget_page;
 #[path = "turn/forgotten_reads.rs"]
 mod forgotten_reads;
 #[path = "turn/kept_approval.rs"]

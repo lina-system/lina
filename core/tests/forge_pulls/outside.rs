@@ -1,14 +1,12 @@
 //! The copy of a repository's branches and tags to an outside host (lina#1139).
 
+use super::git_host::{git_over_http, guarded};
 use super::*;
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{Uri, header::CONTENT_TYPE};
+use axum::extract::DefaultBodyLimit;
+use axum::http::{StatusCode as Answer, Uri, header};
 use lina_core::forge::sync::Scope;
-use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::process::Stdio;
 
 struct Hosts {
     root: PathBuf,
@@ -467,45 +465,6 @@ async fn a_branch_the_host_takes_too_long_over_holds_back_no_other() {
     assert_eq!(h.refused().await, [("refs/heads/zbad".to_owned(), why)]);
 }
 
-/// Serves the repositories under a folder over git's HTTP protocol. The router's body limit answers 413, as a reverse
-/// proxy in front of a git host does.
-async fn git_over_http(
-    State(root): State<PathBuf>,
-    uri: Uri,
-    body: Bytes,
-) -> impl axum::response::IntoResponse {
-    let (dir, asked) = uri.path()[1..].split_once('/').unwrap();
-    let listing = uri.query().and_then(|q| q.strip_prefix("service="));
-    let service = listing.unwrap_or(asked);
-    let mut serve = Command::new("git");
-    serve
-        .arg(service.strip_prefix("git-").unwrap())
-        .arg("--stateless-rpc");
-    let mut answer = Vec::new();
-    if listing.is_some() {
-        serve.arg("--advertise-refs");
-        let line = format!("# service={service}\n");
-        answer = format!("{:04x}{line}0000", line.len() + 4).into_bytes();
-    }
-    let mut child = serve
-        .arg(root.join(dir))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(&body).unwrap();
-    answer.extend(child.wait_with_output().unwrap().stdout);
-    let kind = if listing.is_some() {
-        "advertisement"
-    } else {
-        "result"
-    };
-    (
-        [(CONTENT_TYPE, format!("application/x-{service}-{kind}"))],
-        answer,
-    )
-}
-
 /// Text that stays over the limit of [`Hosts::sync_over_http`] however well git packs it.
 fn big() -> String {
     (0..6000).map(|_| Uuid::new_v4().to_string()).collect()
@@ -712,4 +671,149 @@ async fn a_served_core_copies_only_the_refs_it_was_started_with() {
         refs(&outside) == copied
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_in_the_address_is_in_no_argument_of_git() {
+    let h = Hosts::setup("sync_sign_in").await;
+    let (to, guard) = guarded(&h.outside).await;
+    // curl finds every name under `localhost` on this machine. git binds no helper to a name with an underscore.
+    let to = to.replace("127.0.0.1", "git_host.localhost");
+    let copy = |sign_in: &str| {
+        let url = format!("http://{sign_in}@{to}");
+        OutsideSync::new(Some(&url), vec!["album".to_owned()], true)
+            .unwrap()
+            .unwrap()
+    };
+    let encoded = guard.encoded();
+    push(&h.album, "work", "b.txt", "two\n");
+    copy(&encoded).drive(&h.store, &h.forge).await;
+    assert!(h.copied("main") && h.copied("work"));
+    // A deletion asks for the default branch first, which is a listing of its own.
+    h.delete("work");
+    copy(&encoded).drive(&h.store, &h.forge).await;
+    assert_eq!(h.at("work"), None);
+    let through = guard.signed_in();
+    assert!(through > 0);
+
+    // A sign-in the host refuses copies nothing, and shows as little.
+    let next = push(&h.album, "main", "c.txt", "three\n");
+    copy(&format!("other:{}", guard.mark))
+        .drive(&h.store, &h.forge)
+        .await;
+    assert_ne!(h.at("main"), Some(next));
+    assert_eq!(guard.signed_in(), through);
+    assert_eq!(guard.showed(), [""; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_sends_the_copy_elsewhere_does_not_send_the_sign_in_along() {
+    let h = Hosts::setup("sync_sign_in_moved").await;
+    let (elsewhere, guard) = guarded(&h.outside).await;
+    let elsewhere = elsewhere.split_once('/').unwrap().0.to_owned();
+    let moved = Router::new().fallback(async move |uri: Uri| {
+        let to = format!("http://{elsewhere}{}", uri.path_and_query().unwrap());
+        (Answer::FOUND, [(header::LOCATION, to)])
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, moved).await.unwrap() });
+    let url = format!("http://{}@{host}/{{repo}}.git", guard.encoded());
+    let sync = OutsideSync::new(Some(&url), vec!["album".to_owned()], true);
+    let mut sync = sync.unwrap().unwrap();
+    sync.drive(&h.store, &h.forge).await;
+    // It was asked, and got no sign-in.
+    assert_eq!(guard.showed(), [""; 0]);
+    assert_eq!(guard.signed_in(), 0);
+    assert_eq!(h.at("main"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_served_core_takes_the_sign_in_from_its_environment_and_shows_it_nowhere() {
+    let c = Ctx::setup("sync_sign_in_served").await;
+    let outside = c.forge_dir.parent().unwrap().join("outside");
+    bare(&outside, "album", "sha1");
+    let (to, guard) = guarded(&outside).await;
+    let magpie = Magpie::start(Vec::new());
+    let (from, to) = (forge_url(&c.forge_dir), format!("http://{to}"));
+    let args = [
+        "--forge",
+        &from,
+        "--forge-sync",
+        &to,
+        "--forge-sync-repos",
+        "album",
+    ];
+    let home = c.home.to_str().unwrap();
+    let launch = |sign_in: &str| {
+        let vars = [("LINA_HOME", home), ("LINA_FORGE_SYNC_SIGN_IN", sign_in)];
+        Core::launch(&c.database, &magpie, &vars, &args)
+    };
+    let mut refused = launch(&format!("some one:{}", guard.mark));
+    refused
+        .logged("lina-core: copying album to the outside host: git ls-remote: sign-in refused")
+        .await;
+    refused.terminate();
+    let core = launch(&guard.sign_in());
+    until("the core copied the branch", async || {
+        tip(&outside, "album", "main") == Some(c.main_tip())
+    })
+    .await;
+    assert_eq!(guard.showed(), [""; 0]);
+    let said = [refused.stderr(), core.stderr()].concat();
+    assert!(
+        !said.iter().any(|line| line.contains(&guard.mark)),
+        "{said:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_served_core_signs_in_to_its_forge_and_shows_the_sign_in_nowhere() {
+    let c = Ctx::setup("forge_sign_in_served").await;
+    let outside = c.forge_dir.parent().unwrap().join("outside");
+    bare(&outside, "album", "sha1");
+    let (from, guard) = guarded(&c.forge_dir).await;
+    let magpie = Magpie::start(Vec::new());
+    let (from, to) = (format!("http://{from}"), forge_url(&outside));
+    let args = [
+        "--forge",
+        &from,
+        "--forge-sync",
+        &to,
+        "--forge-sync-repos",
+        "album",
+    ];
+    let vars = [
+        ("LINA_HOME", c.home.to_str().unwrap()),
+        ("LINA_FORGE_SIGN_IN", &guard.sign_in()),
+    ];
+    let core = Core::launch(&c.database, &magpie, &vars, &args);
+    until("the core copied the branch", async || {
+        tip(&outside, "album", "main") == Some(c.main_tip())
+    })
+    .await;
+    assert_eq!(guard.showed(), [""; 0]);
+    let said = core.stderr();
+    assert!(
+        !said.iter().any(|line| line.contains(&guard.mark)),
+        "{said:?}"
+    );
+}
+
+/// The address of a task may hold no sign-in, so it never equals one of the Forge that does.
+#[test]
+fn a_forge_with_a_sign_in_knows_its_repositories_by_the_address_without_it() {
+    let there = "https://git.example.com/{repo}.git";
+    for own in [
+        there,
+        "https://someone:synthetic@git.example.com/{repo}.git",
+    ] {
+        let forge = Git::new(own, Path::new("/nowhere"));
+        let named = |url| forge.repo_named(url);
+        assert_eq!(
+            named("https://git.example.com/album.git").as_deref(),
+            Some("album")
+        );
+        assert_eq!(named("https://other.example.com/album.git"), None);
+    }
 }

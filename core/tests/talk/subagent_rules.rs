@@ -1,11 +1,9 @@
 //! A subagent of a conversation turn runs on the turn's prompt and tools, and the core answers its calls by the turn's
 //! rules, never wider (lina#582).
 
-use lina_core::world::bonds::{self, BondEventInput, EventKind};
-use lina_core::world::context::system_clock;
-
 use super::*;
-use crate::awaiting::{FEELING_LIVE, judged};
+use crate::awaiting::judged;
+use crate::reads::{PRIVATE, feel};
 
 /// The lead hands one look to a subagent and answers when it is back. The subagent makes `steps` calls, one per
 /// request, then answers.
@@ -65,20 +63,7 @@ async fn a_subagent_sends_the_leads_prompt_and_tools_as_its_prefix() {
 #[tokio::test]
 async fn a_subagent_of_a_social_turn_gets_nothing_of_what_the_agent_feels() {
     let db = alpha_db("subagent_rules_feeling");
-    db_batch(&db, FEELING_LIVE).await;
-    let now = system_clock()();
-    let mut event =
-        BondEventInput::deriver_reading(EventKind::RoughWords, "helper-ep", now.date_naive(), now);
-    event.about_phrase = Some("a sentinelmood remark".to_owned());
-    event.expected_phrase = Some("calm feedback".to_owned());
-    store(&db)
-        .await
-        .scoped(&AgentId::new("alpha"), async |tx| {
-            bonds::apply(tx, &event).await.unwrap();
-            Ok(())
-        })
-        .await
-        .unwrap();
+    feel(&db).await;
     let m = Magpie::answering(|request| {
         if let Some((point, _)) = judged(request) {
             let answer = if point == "more_owed" {
@@ -117,12 +102,14 @@ async fn a_subagent_of_a_social_turn_gets_nothing_of_what_the_agent_feels() {
         |r: &&Request| judged(r).is_none() && !subagent(r) && sys(r).contains("How LINA works");
     let leads: Vec<&Request> = sent.iter().filter(of_lead).collect();
     assert_eq!(leads.len(), 2);
-    has! { sys(leads[0]); "## Private state", "sentinelmood" };
+    has! { sys(leads[0]); "## Private state", "sentinelmood", "sentinelfelt", "sentinelheld" };
     // The tool call made the turn work, so what follows is written without the feeling (lina#1955).
-    lacks! { &leads[1].body.to_string(); "sentinelmood", "calm feedback", "## Private state" };
+    lacks! { &leads[1].body.to_string(); "sentinelmood", "sentinelfelt", "sentinelheld", "calm feedback", "## Private state" };
     let subs: Vec<&Request> = sent.iter().filter(|r| subagent(r)).collect();
     assert_eq!(subs.len(), 1);
-    lacks! { &subs[0].body.to_string(); "sentinelmood", "calm feedback", "## Private state" };
+    let sub = subs[0].body.to_string();
+    lacks(&sub, &PRIVATE);
+    lacks! { &sub; "calm feedback", "## Private state" };
     let prompt: String = db_one(
         &db,
         "SELECT system_prompt FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",

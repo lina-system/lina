@@ -106,7 +106,7 @@ split at 8 MiB, so upgrade every `lina-node` and `lina-telegram` before you chan
 Turn daily backups on, with a folder on another disk if you can:
 
 ```sh
-(export $(grep -E '^LINA_' ~/lina-server/env | grep -v LINA_SERVE_FLAGS); ./lina-core storage schedule /mnt/backup/lina)
+(export $(grep -E '^LINA_STORE_DSN=' ~/lina-server/env); ./lina-core storage schedule /mnt/backup/lina)
 ```
 
 The store of an install made by the install command runs in Docker, so also add `--store-container lina-server-db-1` to
@@ -287,7 +287,7 @@ server that was running is started again. That happens when:
 Finish a restore that was cut short before you start one with another backup: that one refuses and names the command.
 
 **All other settings are those of the backup, and no change to them stops the way back.** A routine you paused, a goal you
-stopped, World or an agent's self refiner you switched off, a capture source, a rule for outside messages, notices, a node
+stopped, World or an agent's self refiner you switched off, a habit you ended, a capture source, a rule for outside messages, notices, a node
 you restricted with `--os-only` and the passkey check are as they were at the backup. The script ends with this list, so look
 at them again.
 
