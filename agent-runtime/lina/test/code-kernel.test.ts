@@ -571,8 +571,8 @@ test("a program's word without a newline stays whole before what the cell prints
 }, 90_000);
 
 test.each([
-	["python", (sequence: string) => `import os, subprocess\nkept = 5\nsubprocess.Popen(['sh', '-c', f'sleep 1; kill -CONT {os.getppid()}'])\nos.kill(os.getppid(), 19)\n_ = os.write(1, b'abc${sequence}')`],
-	["javascript", (sequence: string) => `var kept = 5;\nBun.spawn(['sh', '-c', \`sleep 1; kill -CONT \${process.ppid}\`]);\nprocess.kill(process.ppid, 'SIGSTOP');\nrequire('fs').writeSync(1, 'abc${sequence}');\nundefined`],
+	["python", (sequence: string) => `import os, subprocess\nkept = 5\nsubprocess.Popen(['sh', '-c', f'sleep 1; kill -CONT {os.getppid()}'])\nos.kill(os.getppid(), 19)\nwhile open(f'/proc/{os.getppid()}/stat').read().rpartition(')')[2].split()[0] != 'T': pass\n_ = os.write(1, b'abc${sequence}')`],
+	["javascript", (sequence: string) => `var kept = 5;\nBun.spawn(['sh', '-c', \`sleep 1; kill -CONT \${process.ppid}\`]);\nprocess.kill(process.ppid, 'SIGSTOP');\nwhile (require('fs').readFileSync(\`/proc/\${process.ppid}/stat\`, 'utf8').split(') ').at(-1)[0] !== 'T');\nrequire('fs').writeSync(1, 'abc${sequence}');\nundefined`],
 ] as const)("a %s cell that leaves a control sequence unfinished ends, and keeps its kernel", async (language, code) => {
 	const engine = await h.open(await makeLayout(), { code_kernel });
 	// The cell halts the engine, so that the sequence and the end of the cell reach it in one piece.
