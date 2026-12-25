@@ -3,7 +3,9 @@
 //! The ground is the person's own words on that goal: their decision on the newest message, by when it was said,
 //! that names the item as a word of its own, not inside another word like `email` for `mail`. Words that say not to use it (`don't use mail`,
 //! `mail 쓰지 마`) hold the task, however it was allowed before. An earlier use of the item, by this goal or any
-//! other, is not a ground. Archiving or deleting the item after those words were said withdraws them. Without a ground only
+//! other, is not a ground. Text the person did not write is none either: a file, a fetched page, or the question of a
+//! card. The question only tells which item the card was about: when the answer to it does not itself name that item,
+//! the task is held, a bare yes included, and a word of refusal anywhere in an answer holds it too. Archiving or deleting the item after those words were said withdraws them. Without a ground only
 //! that task waits: nothing is read from the vault, no card opens, and the goal's other tasks go on. Goals reads the
 //! words and records each verdict (crate::goals::run_queue); this says what they come to.
 
@@ -19,12 +21,15 @@ pub const NO_WORDS: &str =
     "held before it runs: no words of the person on this goal name this vault item";
 pub const WITHDRAWN: &str = "held before it runs: this vault item was archived or deleted after the person's words named it";
 pub const REFUSED: &str = "held before it runs: the person's latest words on this goal that name this vault item say not to use it";
+pub const NO_YES: &str = "held before it runs: the person's answer to a card about this vault item does not name it; ask again with answers that name the item, such as 'Use mail' and 'Do not use mail' for the item mail, or let the person write its name";
 
-/// A decision of the person on the goal, and the text of the message they said it in and when they said it.
+/// A decision of the person on the goal, what they typed in the message they said it in, and when they said it.
 #[derive(Clone, Copy, Debug)]
 pub struct Words<'a> {
     pub decision: i64,
     pub text: &'a str,
+    /// The question of the card that `text` answers, which the agent wrote.
+    pub asked: Option<&'a str>,
     pub at: SystemTime,
 }
 
@@ -49,7 +54,7 @@ pub fn ground<'a>(
 ) -> Ground {
     let latest = words
         .into_iter()
-        .find_map(|w| named(w.text, item).map(|said| (w, said)));
+        .find_map(|w| said_of(&w, item).map(|said| (w, said)));
     match latest {
         None => Ground::Held {
             why: NO_WORDS,
@@ -57,6 +62,10 @@ pub fn ground<'a>(
         },
         Some((w, Said::Refuse)) => Ground::Held {
             why: REFUSED,
+            words: Some(w.decision),
+        },
+        Some((w, Said::Unnamed)) => Ground::Held {
+            why: NO_YES,
             words: Some(w.decision),
         },
         Some((w, Said::Use)) if withdrawn.is_some_and(|at| at > w.at) => Ground::Held {
@@ -75,11 +84,13 @@ pub async fn withdrawn_at(
     Ok(tx.query_one(WITHDRAWN_AT, &[&title]).await?.get(0))
 }
 
-/// What a message of the person says of an item it names.
+/// What a message of the person says of an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Said {
     Use,
     Refuse,
+    /// It answers a card about the item without naming it.
+    Unnamed,
 }
 
 /// Stands for each mention of the item, so no word of its title is read as a word of the message.
@@ -133,18 +144,62 @@ const NOT_WORDS: &[&str] = &[
     "refuse",
 ];
 const NOT_KO: &[&str] = &[
-    "지 마", "지마", "지 말", "지말", "금지", "대신", "안 돼", "안돼", "안 되", "안되", "말고",
-    "빼", "제외", "않", "못 ", "못쓰", "못하", "그만", "멈춰", "안 써", "안 쓰", "안 열",
+    "지 마",
+    "지마",
+    "지 말",
+    "지말",
+    "금지",
+    "대신",
+    "안 돼",
+    "안돼",
+    "안 되",
+    "안되",
+    "말고",
+    "빼",
+    "제외",
+    "않",
+    "못 ",
+    "못쓰",
+    "못하",
+    "그만",
+    "멈춰",
+    "안 써",
+    "안 쓰",
+    "안 열",
+    "안 됩",
+    "안됩",
+    "아니요",
+    "아뇨",
 ];
 
-/// Whether `text` names `item` and, if it does, whether a clause that names it says not to use it. A mention counts
-/// only as a word of its own: the characters next to it are not ASCII letters or digits, `_` or `-`, so `email`,
-/// `mailchimp` and `mail-2` do not name `mail`, while `mail을` and `"mail"` do. Case is ignored. A message that both
-/// allows and refuses the item refuses it, and so does a clause that reads as a refusal only by chance (`no need to`):
-/// a held task costs one question to the person, a wrong use costs a secret.
-fn named(text: &str, item: &str) -> Option<Said> {
-    let text = text.to_lowercase().replace('\u{2019}', "'");
-    let item = item.to_lowercase();
+/// What the person says of the item. An answer to a card must name it itself, and is short enough that a word of refusal
+/// anywhere in it refuses: `No, mail is private`.
+fn said_of(words: &Words<'_>, item: &str) -> Option<Said> {
+    let said = named(words.text, item);
+    let Some(asked) = words.asked else {
+        return said;
+    };
+    match said {
+        Some(_) if mark(words.text, item).is_some_and(|answer| refuses(&answer)) => {
+            Some(Said::Refuse)
+        }
+        None if named(asked, item).is_some() => Some(Said::Unnamed),
+        said => said,
+    }
+}
+
+/// Whether `text`, in small letters, holds a word that refuses.
+fn refuses(text: &str) -> bool {
+    let mut words = text.split(|c: char| !(c.is_alphanumeric() || c == '\''));
+    words.any(|w| NOT_WORDS.contains(&w)) || NOT_KO.iter().any(|k| text.contains(k))
+}
+
+/// `text` in small letters with [`MARK`] for each mention of `item`, if it names it. A mention counts only as a word of
+/// its own: the characters next to it are not ASCII letters or digits, `_` or `-`, so `email`, `mailchimp` and `mail-2`
+/// do not name `mail`, while `mail을` and `"mail"` do. Case is ignored.
+fn mark(text: &str, item: &str) -> Option<String> {
+    let plain = |s: &str| s.to_lowercase().replace('\u{2019}', "'");
+    let (text, item) = (plain(text), plain(item));
     let word =
         |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     let (mut marked, mut last, mut found) = (String::new(), 0, false);
@@ -156,20 +211,21 @@ fn named(text: &str, item: &str) -> Option<Said> {
             (last, found) = (end, true);
         }
     }
-    if !found {
-        return None;
-    }
     marked.push_str(&text[last..]);
+    found.then_some(marked)
+}
+
+/// Whether `text` names `item` and, if it does, whether a clause that names it says not to use it. A message that both
+/// allows and refuses the item refuses it, and so does a clause that reads as a refusal only by chance (`no need to`):
+/// a held task costs one question to the person, a wrong use costs a secret.
+fn named(text: &str, item: &str) -> Option<Said> {
+    let mut marked = mark(text, item)?;
     for w in BEFORE {
         marked = marked.replace(w, &format!("\n{w}"));
     }
     for w in AFTER {
         marked = marked.replace(w, &format!("{w}\n"));
     }
-    let refuses = |clause: &str| {
-        let mut words = clause.split(|c: char| !(c.is_alphanumeric() || c == '\''));
-        words.any(|w| NOT_WORDS.contains(&w)) || NOT_KO.iter().any(|k| clause.contains(k))
-    };
     let mut clauses = marked.split(ENDS).filter(|c| c.contains(MARK));
     Some(if clauses.any(refuses) {
         Said::Refuse
@@ -182,7 +238,7 @@ fn named(text: &str, item: &str) -> Option<Said> {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{Ground, NO_WORDS, REFUSED, Said, WITHDRAWN, Words, ground, named};
+    use super::{Ground, NO_WORDS, NO_YES, REFUSED, Said, WITHDRAWN, Words, ground, named};
 
     #[test]
     fn the_item_inside_another_word_is_not_named() {
@@ -245,6 +301,10 @@ mod tests {
             "mail은 제외해",
             "mail 말고 다른 걸로 해",
             "Use mail. Actually, don't use mail.",
+            "mail은 안 됩니다",
+            "mail은 안됩니다",
+            "아니요 mail은 개인 계정이에요",
+            "아뇨 mail은 개인 계정이에요",
         ] {
             assert_eq!(named(text, "mail"), Some(Said::Refuse), "{text}");
         }
@@ -256,6 +316,7 @@ mod tests {
         let w = |decision, text, s| Words {
             decision,
             text,
+            asked: None,
             at: at(s),
         };
         let newest_first = [
@@ -287,6 +348,70 @@ mod tests {
                 why: NO_WORDS,
                 words: None
             }
+        );
+    }
+
+    #[test]
+    fn an_apostrophe_in_the_items_name_is_the_same_curly_or_straight() {
+        for (text, item) in [
+            ("Don\u{2019}t use Jun\u{2019}s mail", "Jun's mail"),
+            ("Don't use Jun's mail", "Jun\u{2019}s mail"),
+        ] {
+            assert_eq!(named(text, item), Some(Said::Refuse), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_answer_to_a_card_allows_only_an_item_it_names_and_refuses_with_any_word_of_refusal() {
+        let after_typed = |typed, answer, asked| {
+            let words = |decision, text, asked| Words {
+                decision,
+                text,
+                asked,
+                at: SystemTime::UNIX_EPOCH,
+            };
+            ground(
+                "mail",
+                [words(2, answer, Some(asked)), words(1, typed, None)],
+                None,
+            )
+        };
+        let held = |why| Ground::Held {
+            why,
+            words: Some(2),
+        };
+        let may = "May I sign in with mail?";
+        for (asked, answer) in [
+            (may, "Use mail"),
+            (may, "mail을 써"),
+            ("Which account?", "mail"),
+        ] {
+            assert_eq!(
+                after_typed("Order chairs", answer, asked),
+                Ground::Allowed { words: 2 },
+                "{answer}"
+            );
+        }
+        for no in [
+            "Do not use mail",
+            "No, mail is private",
+            "아니요, mail은 개인 계정이에요",
+            "Use mail. Actually, no.",
+        ] {
+            assert_eq!(after_typed("Use mail", no, may), held(REFUSED), "{no}");
+        }
+        // Without the item's name nothing allows it, whatever was said before. An answer taken back is empty.
+        for unnamed in ["Yes", "네", "Go ahead", "No", "허용 안 함", "Later", ""] {
+            assert_eq!(
+                after_typed("Use mail", unnamed, may),
+                held(NO_YES),
+                "{unnamed}"
+            );
+        }
+        // A card about something else says nothing of the item.
+        assert_eq!(
+            after_typed("Use mail", "No", "Shall I order green ones?"),
+            Ground::Allowed { words: 1 }
         );
     }
 

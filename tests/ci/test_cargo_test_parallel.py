@@ -207,6 +207,12 @@ def test_the_run_that_writes_an_archive_runs_the_doc_tests_and_no_part_repeats_t
         assert (tmp_path / "target/tmp").is_dir()
 
 
+def test_only_the_last_partition_runs_the_doc_tests(monkeypatch) -> None:
+    ran = [part for part in ("hash:1/4", "hash:2/4", "hash:3/4", "hash:4/4")
+           if any("--doc" in call for call in _calls(monkeypatch, "--workspace", partition=part))]
+    assert ran == ["hash:4/4"]
+
+
 def test_an_archive_is_never_written_for_one_partition(monkeypatch) -> None:
     with pytest.raises(SystemExit):
         _calls(monkeypatch, "--write-archive", "a.tar.zst", "--workspace", partition="hash:2/2")

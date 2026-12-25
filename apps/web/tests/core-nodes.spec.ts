@@ -100,7 +100,10 @@ async function openDevice(page: Page, name: string): Promise<void> {
 
 async function startAction(page: Page, trigger: string, step: string): Promise<void> {
   await page.getByTestId(trigger).click();
-  await expect(page.getByRole("dialog").and(actionSheet(page))).toHaveAttribute("data-step", step);
+  const sheet = actionSheet(page);
+  if (page.viewportSize()!.width <= 900) await expect(sheet).toHaveAttribute("data-frame", "page");
+  else await expect(sheet).toHaveAttribute("role", "dialog");
+  await expect(sheet).toHaveAttribute("data-step", step);
 }
 
 async function rename(page: Page, from: string, to: string): Promise<Response> {

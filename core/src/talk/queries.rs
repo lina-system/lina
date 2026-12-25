@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
 use crate::talk::Turn;
+use crate::talk::said::{self, Said, said};
 
 const FIRST_QUEUED: &str = "SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'queued' ORDER BY seq LIMIT 1";
 
@@ -147,12 +148,14 @@ const CITED_OWNER_MESSAGE: &str = "SELECT message_id FROM talk.messages
           ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END
     ORDER BY message_id DESC LIMIT 1";
 
-const REMEMBER_SOURCE: &str = "SELECT m.message_id,
-        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $2::text, 'YYYY-MM-DD'), coalesce(m.content, '')
-    FROM talk.messages AS m
+const REMEMBER_SOURCE: &str = concat!(
+    "SELECT m.message_id, to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $2::text, 'YYYY-MM-DD'), ",
+    said!(),
+    " FROM talk.messages AS m
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
-    ORDER BY m.message_id DESC LIMIT 1";
+    ORDER BY m.message_id DESC"
+);
 
 /// When the person last wrote message `m`: when the core received it, or saved its last edit. A row can be stored later.
 macro_rules! written_at {
@@ -525,15 +528,35 @@ pub(crate) async fn cited_owner_message(
         .map(|r| r.get(0)))
 }
 
+/// The person's newest message of a turn, which a kept line comes from.
+pub(crate) struct RememberSource {
+    pub message_id: i64,
+    pub date: String,
+    /// What the model read of it: the words, then what the core put beside them.
+    pub content: String,
+    /// What the person says in it.
+    pub said: Said,
+    /// What the person says in their other messages of the turn, newest first.
+    pub earlier: Vec<Said>,
+}
+
 pub(crate) async fn remember_source_message(
     tx: &Transaction<'_>,
     turn: Uuid,
     timezone: &str,
-) -> Result<Option<(i64, String, String)>, StoreError> {
-    Ok(tx
-        .query_opt(REMEMBER_SOURCE, &[&turn, &timezone])
-        .await?
-        .map(|r| (r.get(0), r.get(1), r.get(2))))
+) -> Result<Option<RememberSource>, StoreError> {
+    let rows = tx.query(REMEMBER_SOURCE, &[&turn, &timezone]).await?;
+    let mut said = said::read(tx, &rows).await?.into_iter();
+    let (Some(newest), Some(own)) = (rows.first(), said.next()) else {
+        return Ok(None);
+    };
+    Ok(Some(RememberSource {
+        message_id: newest.get(0),
+        date: newest.get(1),
+        content: super::words(newest.get("content")).to_owned(),
+        said: own,
+        earlier: said.collect(),
+    }))
 }
 
 pub(crate) async fn rule_source_message(

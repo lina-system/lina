@@ -169,13 +169,25 @@ test.describe("goal-held", () => {
   test("a goal held at the judgement ceiling reads 결정 대기 on its row and in its detail, and leads to the to-dos", async ({ page }, info) => {
     const width = page.viewportSize()?.width;
     console.log(`CORE ${info.project.name}: ${runSql(store!, `SELECT state || ' ' || detail::text FROM goals.items WHERE item_id = '${GOAL}'`)}`);
-    await page.goto("/app/#/todos");
-    const row = page.getByTestId("goal-row").filter({ hasText: "환불 문의 답장 정리" });
-    await expect(row.locator(".goal-status")).toHaveText("결정 대기", { timeout: 30_000 });
-    seen(info, "row", await row.innerText());
-    await row.scrollIntoViewIfNeeded();
-    await coreShot(page, info, `511-row-${width}.png`);
-    await row.locator("button").click();
+    if (phoneViewport(page)) {
+      await page.goto("/app/#/talk");
+      const row = page.getByTestId("goal-list").locator(`.goal-row[data-goal="${GOAL}"]`);
+      await expect(row).toContainText("환불 문의 답장 정리", { timeout: 30_000 });
+      await expect(row.locator(".state-pill")).toHaveText("예정", { timeout: 30_000 });
+      seen(info, "row", await row.innerText());
+      await row.scrollIntoViewIfNeeded();
+      await coreShot(page, info, `511-row-${width}.png`);
+      await row.locator("a").click();
+      await page.getByTestId("thread-detail").click();
+    } else {
+      await page.goto("/app/#/todos");
+      const row = page.getByTestId("goal-row").filter({ hasText: "환불 문의 답장 정리" });
+      await expect(row.locator(".goal-status")).toHaveText("결정 대기", { timeout: 30_000 });
+      seen(info, "row", await row.innerText());
+      await row.scrollIntoViewIfNeeded();
+      await coreShot(page, info, `511-row-${width}.png`);
+      await row.locator("button").click();
+    }
     const state = page.locator("article.detail [data-testid=state]");
     await expect(state).toHaveText("결정 대기", { timeout: 30_000 });
     await expect(page.locator("article.detail")).not.toContainText("ceiling");
@@ -216,19 +228,27 @@ test.describe("goal-limit", () => {
     await page.goto("/app/#/todos");
     await expect(row.locator(".title")).toHaveText(SENTENCE);
     await shot(row, "todos sentence", "goal-limit-todos-sentence");
+    if (phoneViewport(page)) {
+      await page.goto("/app/#/talk");
+      const homeRow = page.getByTestId("goal-list").locator(".goal-row").filter({ hasText: TITLE });
+      await expect(homeRow.locator(".state-pill")).toHaveText("내 할 일", { timeout: 15_000 });
+      seen(info, "home before", await homeRow.innerText());
+    }
 
     await page.goto("/app/#/talk/mock");
     await title.click();
-    const [detail, beside] = [page.getByTestId("screen-item"), !phoneViewport(page)];
+    const detail = page.getByTestId("screen-item");
     await expectTexts([[detail.locator(".detail-title"), `${TITLE} › ${SENTENCE}`], [detail.getByTestId("item-keeper"), "mock 챙김"]]);
-    await expectCounts([[detail.getByTestId("item-chat"), beside ? 0 : 1], [page.getByTestId("decision-answer"), 0], [detail.locator(".choice"), 0], [detail.getByTestId("talk"), 0]]);
-    if (!beside) await expect(detail.getByTestId("item-chat")).toHaveText("mock와 대화 ›");
+    await expectCounts([[detail.getByTestId("item-chat"), 0], [page.getByTestId("decision-answer"), 0], [detail.locator(".choice"), 0], [detail.getByTestId("talk"), 0]]);
     await shot(detail, "detail", "goal-limit-detail");
     const region = page.locator("[aria-label]").filter({ has: detail });
     await expect(region).not.toHaveCount(0);
     const names = await region.evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label") ?? ""));
     seen(info, "detail region", names.join(" | "));
     for (const name of names) expect.soft(name).not.toMatch(CODES);
+    await page.getByTestId("side-close").click();
+    await expect(page).toHaveURL(/#\/talk\/mock$/);
+    await expectCounts([[detail, 0]]);
 
     await page.goto("/app/#/talk/mock");
     await page.reload();
@@ -240,6 +260,12 @@ test.describe("goal-limit", () => {
     await fold("fold before reload", "goal-limit-fold");
     await page.reload();
     await fold("fold after reload", "goal-limit-fold-reload");
+    if (phoneViewport(page)) {
+      await page.goto("/app/#/talk");
+      const homeRow = page.getByTestId("goal-list").locator(".goal-row").filter({ hasText: TITLE });
+      await expect(homeRow.locator(".state-pill")).toHaveText("중단됨", { timeout: 15_000 });
+      seen(info, "home after", await homeRow.innerText());
+    }
   });
 });
 
@@ -313,7 +339,7 @@ test.describe("state-word-once", () => {
 
 test.describe("stored-title", () => {
   test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
-  test.beforeAll(() => seedSql(store!, "stored-title.sql", import.meta.url));
+  test.beforeAll(() => seedSql(store!, "stored-title.sql", import.meta.url, "SELECT count(*) FROM goals.goals WHERE goal_id = '00000000-0000-4000-8000-000000000011'"));
 
   test("a goal's and a task's stored title is drawn as stored, before and after a reload", async ({ page }, info) => {
     test.setTimeout(240_000);
@@ -325,9 +351,18 @@ test.describe("stored-title", () => {
     await twice("todos", async (s) => {
       for (const each of GOALS) {
         const row = page.locator(`[data-testid="todo-row"][data-id="${each.todo}"]`);
-        for (const [label, el, txt] of [[`${s} row title`, row.locator(".title"), each.ask], [`${s} row goal tag`, row.locator(".todo-goal"), each.title], [`${s} goal row`, page.locator(`[data-testid="goal-row"][data-id="${each.goal}"] .title`), each.title]] as const) await reads(label, el, txt);
+        const checks: readonly (readonly [string, Locator, string])[] = phoneViewport(page)
+          ? [[`${s} row title`, row.locator(".title"), each.ask], [`${s} row goal tag`, row.locator(".todo-goal"), each.title]]
+          : [[`${s} row title`, row.locator(".title"), each.ask], [`${s} row goal tag`, row.locator(".todo-goal"), each.title], [`${s} goal row`, page.locator(`[data-testid="goal-row"][data-id="${each.goal}"] .title`), each.title]];
+        for (const [label, el, txt] of checks) await reads(label, el, txt);
       }
     });
+    if (phoneViewport(page)) {
+      await page.goto("/app/#/talk");
+      await twice("home", async (s) => {
+        for (const each of GOALS) await reads(`${s} goal row`, page.locator(`[data-testid="goal-list"] [data-goal="${each.goal}"] .wrap-line`), each.title);
+      });
+    }
     const cardTitle = (item: string) => page.locator(`[data-testid="item-card"][data-item="${item}"] .item-card-title`);
     await page.goto("/app/#/talk/mock");
     await twice("chat", async (s) => { for (const each of GOALS) { await reads(`${s} goal card`, cardTitle(each.goal), each.title); await reads(`${s} task card`, cardTitle(each.task), each.title); await reads(`${s} to-do card`, cardTitle(each.todo), each.ask); } });
@@ -339,7 +374,7 @@ test.describe("stored-title", () => {
       await open(each.task);
       await twice(`task-detail-${n}`, async (s) => reads(`${s} head`, page.getByTestId("screen-item").locator(".detail-title"), `${each.title} › ${each.title}`));
       await open(each.todo);
-      await twice(`todo-detail-${n}`, async (s) => reads(`${s} head`, page.getByTestId("screen-item").locator(".detail-title"), `${each.title} › ${each.ask}`));
+      await twice(`todo-detail-${n}`, async (s) => reads(`${s} head`, page.getByTestId("screen-item").locator(".detail-title"), `${each.title} › 문제 생김`));
     }
   });
 });
@@ -349,6 +384,38 @@ test.describe("stuck-card", () => {
   test.beforeAll(() => seedSql(store!, "stuck-card.sql", import.meta.url, "SELECT count(*) FROM goals.goals WHERE agent = 'mock'"));
 
   test("a stuck goal's row reads the agent's line after the stuck word, or the stuck word alone", async ({ page }, info) => {
+    if (phoneViewport(page)) {
+      await withToken(page, token, "/app/#/talk");
+      const home = page.getByTestId("goal-list");
+      const homeRow = (title: string) => home.locator(".goal-row").filter({ hasText: title });
+      await expect(homeRow("가계부 자동 정리").locator(".state-pill")).toHaveText("중단됨", { timeout: 30_000 });
+      await expect(homeRow("이름 짓기").locator(".state-pill")).toHaveText("중단됨", { timeout: 30_000 });
+      seen(info, "home", await home.innerText());
+      await expect(home).not.toContainText(/plan|decide what is next|person:/);
+      await page.screenshot({ path: info.outputPath(`stuck-card-${info.project.name}.png`) });
+
+      const checkStuck = async (title: string, line: string | null) => {
+        await page.goto("/app/#/talk");
+        await homeRow(title).locator("a").click();
+        const thread = page.getByTestId("goal-thread");
+        const progress = thread.getByTestId("thread-progress");
+        await expect(progress.locator("strong")).toHaveText("중단됨", { timeout: 30_000 });
+        if (line) await expect(progress.locator("small")).toHaveText(line);
+        else await expect(progress.locator("small")).toHaveCount(0);
+        seen(info, `${title} thread-progress`, await progress.innerText());
+        await expect(thread).not.toContainText(/plan|decide what is next|person:/);
+        await progress.click();
+        const detail = page.getByTestId("screen-goal");
+        await expect(detail.getByTestId("state")).toHaveText("중단됨", { timeout: 30_000 });
+        if (line) await expect(detail.getByTestId("goal-line")).toHaveText(line);
+        else await expect(detail.getByTestId("goal-line")).toHaveCount(0);
+        seen(info, `${title} detail`, await detail.innerText());
+        await expect(detail).not.toContainText(/plan|decide what is next|person:/);
+      };
+      await checkStuck("가계부 자동 정리", "은행 파일이 안 열려 다른 내보내기를 찾는 중");
+      await checkStuck("이름 짓기", null);
+      return;
+    }
     await withToken(page, token, "/app/#/todos");
     const status = (title: string) => page.getByTestId("goal-row").filter({ hasText: title }).locator(".goal-status");
     await expect(status("가계부 자동 정리")).toHaveText("문제 생김 · 은행 파일이 안 열려 다른 내보내기를 찾는 중", { timeout: 30_000 });
@@ -403,14 +470,14 @@ test.describe("todo-detail-core", () => {
   test("each kind of to-do is opened and answered with one text box on screen", async ({ page, request }, info) => {
     test.skip(info.project.name === "wide-dark", "1280 and 390 only");
     test.setTimeout(240_000);
-    const [tag, wide, width] = [info.project.name, !phoneViewport(page), page.viewportSize()?.width] as const;
+    const [tag, width] = [info.project.name, page.viewportSize()?.width] as const;
     const fresh = async (url: string) => { await page.goto("about:blank"); await page.goto(url); };
     const titles = { choices: `${tag} 점심 고르기`, open: `${tag} 모임 날짜 알려 주기`, ask: `${tag} 파일 이름을 무엇으로 할까요?`, own: `${tag} 우산 챙기기` };
     for (const msg of [`${tag}: 점심`, `${tag}: 모임`, `${tag}: 파일`]) { const res = await request.post("/api/lina/agents/mock/talk", { headers: { ...headers, "X-Lina-Client": "web" }, data: { parts: [{ type: "text", text: msg }] }, timeout: 60_000 }); expect(res.ok(), `talk ${msg}: ${res.status()}`).toBe(true); await res.text(); }
     expect((await request.post("/api/lina/goals/items", { headers: { ...headers, "X-Lina-Client": "web" }, data: { text: titles.own, agent: "mock", due: new Date().toLocaleDateString("en-CA") } })).status()).toBe(201);
     const seeded = ((await (await request.get("/api/lina/goals/items", { headers })).json()) as { items: Row[] }).items;
     const idOf = (t: string) => { const found = seeded.find((r) => r.title === t); expect(found, `seeded ${t}`).toBeTruthy(); return found!.id; };
-    const cases = [{ name: "choices", id: idOf(titles.choices), carded: true, own: false, question: true }, { name: "open", id: idOf(titles.open), carded: true, own: false, question: false }, { name: "ask", id: idOf(titles.ask), carded: true, own: false, question: false }, { name: "own", id: idOf(titles.own), carded: false, own: true, question: false }];
+    const cases = [{ name: "choices", id: idOf(titles.choices), carded: true, own: false, question: true }, { name: "open", id: idOf(titles.open), carded: true, own: false, question: true }, { name: "ask", id: idOf(titles.ask), carded: true, own: false, question: true }, { name: "own", id: idOf(titles.own), carded: false, own: true, question: false }];
     await withToken(page, token);
 
     for (const each of cases) {
@@ -419,7 +486,10 @@ test.describe("todo-detail-core", () => {
       await boxes(page, info, `${each.name} chat`);
       if (each.carded) {
         await cardOf(page, each.id).locator("button.item-card-title").click();
-        await detailStep(page, info, each, wide, `${each.name}-${width}.png`, `${each.name} chat>detail`, wide ? undefined : `#/talk/mock?card=${each.id}`);
+        await detailStep(page, info, each, true, `${each.name}-${width}.png`, `${each.name} chat>detail`);
+        await page.getByTestId("side-close").click();
+        await expect(page).toHaveURL(/#\/talk\/mock$/);
+        await expectCounts([[detailOf(page), 0]]);
       } else { await expectCounts([[cardOf(page, each.id), 0]]); note(info, `${each.name} chat\tno card in the chat`); }
 
       await fresh(`/app/#/items/${each.id}`);

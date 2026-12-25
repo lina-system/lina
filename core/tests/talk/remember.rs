@@ -921,3 +921,177 @@ async fn remember_about_another_agent_shares_page_protects_sources_and_withdraws
         .await
     );
 }
+
+const FILED: &str = "Collects walnut spoons in Tromso.";
+
+/// The person says `words` beside a text file that holds [`FILED`], and the agent calls remember with `args`.
+async fn remember_beside_file(db: &Database, words: &str, args: Value) -> Value {
+    let (m, core) = run(
+        db,
+        rs! { call1("call_filed", "remember", args), says("Done.") },
+    );
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, FILED);
+    let body = json!({"parts": [
+        {"type": "text", "text": words},
+        {"type": "file", "name": "ann.txt", "media_type": "text/plain", "data": data},
+    ]});
+    done(&frames(&whole(talk(&core, "alpha", body).await).await));
+    res(m.requests().last().unwrap(), "call_filed")
+}
+
+#[tokio::test]
+async fn remember_refuses_what_only_an_attached_file_states() {
+    const SAID: &str = "Rowan lives in Lisbon.";
+    let (db, _, _) = start_agents("talk_remember_file", &["alpha"], vec![]);
+    page(&db, PAGE, "*").await;
+    let old = line(&db, PAGE, "owner", SAID).await;
+    for args in [
+        json!({"text": FILED}),
+        json!({"text": FILED, "replaces": format!("line:{old}")}),
+    ] {
+        let result = remember_beside_file(&db, "Look at this.", args).await;
+        assert_eq!(result["reason"], "forwarded", "{result}");
+    }
+    let lines: Vec<String> =
+        db_col(&db, "SELECT state || ': ' || text FROM memory.lines").await;
+    assert_eq!(lines, [format!("current: {SAID}")]);
+}
+
+/// The block that quotes the file has a note and a dated label; neither counts as text of the file.
+#[tokio::test]
+async fn remember_keeps_what_the_person_says_beside_a_file() {
+    let year = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).format("%Y");
+    let dated = format!("Prefers the {year} calendar.");
+    let (db, _, _) = start_agents("talk_remember_file_said", &["alpha"], vec![]);
+    for (words, fact) in [
+        ("I collect walnut spoons in Tromso.", FILED),
+        ("I like this year's calendar more.", dated.as_str()),
+    ] {
+        let result = remember_beside_file(&db, words, json!({"text": fact})).await;
+        assert!(result.get("kept").is_some(), "{result}");
+    }
+}
+
+/// The agent asks `question` on a card, the person picks `answer`, and the agent then calls remember with `fact`.
+/// Returns the texts of the lines that are stored, and the result of the call.
+async fn remember_after_card(
+    name: &str, question: &str, answer: &str, fact: &str,
+) -> (Vec<String>, Value) {
+    let ask = json!({"question": question, "choices": [answer, "Something else"], "recommend": "Something else",
+        "reason": "It is not clear."});
+    let r = rs! {
+        call1("call_ask", "clarify", ask), says("I asked."),
+        rcall!("call_carded", remember {"text": fact}), says("Done."),
+    };
+    let (db, m, core) = start_alpha(name, r);
+    say_ok(&core, "Look at this.").await;
+    let card = on_person(&core).await.remove(0);
+    ans_ok(&core, vs(&card, "id"), json!({"option": answer})).await;
+    let sent = until_requests(&m, 4).await;
+    let kept = db_col(&db, "SELECT text FROM memory.lines").await;
+    (kept, res(&sent[3], "call_carded"))
+}
+
+#[tokio::test]
+async fn remember_takes_no_fact_from_the_agents_question_on_a_card() {
+    const FACT: &str = "The person collects walnut spoons.";
+    let (kept, _) = remember_after_card("talk_remember_card_question", "Do you collect walnut spoons yourself?", "No", FACT).await;
+    assert_eq!(kept, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn remember_keeps_the_persons_answer_on_a_card() {
+    const FACT: &str = "The person collects walnut spoons.";
+    let (kept, _) = remember_after_card("talk_remember_card_answer", "What do you collect?", "Walnut spoons", FACT).await;
+    assert_eq!(kept, [FACT]);
+}
+
+/// A number that is no option of the card says nothing, also when the file beside it states the fact.
+#[tokio::test]
+async fn remember_takes_no_fact_from_a_file_beside_a_number_on_a_card() {
+    let ask = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "It is free."});
+    let r = rs! {
+        call1("call_ask", "clarify", ask), says("I asked."),
+        rcall!("call_carded", remember {"text": FILED}), says("Done.")
+    };
+    let (db, m, core) = start_alpha("talk_remember_card_number", r);
+    say_ok(&core, "Plan the visit.").await;
+    let card = on_person(&core).await.remove(0);
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, FILED);
+    let body = json!({"parts": [
+        {"type": "text", "text": "9"},
+        {"type": "file", "name": "list.txt", "media_type": "text/plain", "data": data},
+    ]});
+    let url = format!("{}/goals/items/{}/talk", api(&core), vs(&card, "id"));
+    whole(go(client().post(url).json(&body)).await).await;
+    assert_eq!(res(&m.requests()[3], "call_carded")["kept"], Value::Null);
+    assert_eq!(db_cnt(&db, "memory.lines").await, 0);
+}
+
+/// More than a bare "No", and still nothing of what the question says.
+#[tokio::test]
+async fn remember_takes_no_part_of_the_question_the_person_corrects_on_a_card() {
+    const FACT: &str = "The person collects walnut spoons.";
+    let (kept, _) = remember_after_card("talk_remember_card_corrected", "Do you collect walnut spoons yourself?", "No, my neighbour does", FACT).await;
+    assert_eq!(kept, Vec::<String>::new());
+}
+
+/// A bare yes states no fact, as in the chat. The agent is told so and what to ask, or it would claim to have kept it.
+#[tokio::test]
+async fn remember_asks_for_the_fact_after_a_bare_yes_on_a_card() {
+    const FACT: &str = "The person collects walnut spoons.";
+    let (kept, result) = remember_after_card("talk_remember_card_yes", "Do you collect walnut spoons yourself?", "Yes", FACT).await;
+    assert_eq!(kept, Vec::<String>::new());
+    assert_eq!(result["reason"], "acknowledgement", "{result}");
+    has! { vs(&result, "error"); "Nothing was written", "ask them to say it in their own words", "Do not tell them that it was remembered" };
+}
+
+/// A plain fact asked for on a card is kept after a yes, as in the chat.
+#[tokio::test]
+async fn remember_keeps_a_plain_fact_after_a_yes_on_a_card_and_not_after_a_no() {
+    const FACT: &str = "The person has a dog.";
+    let (kept, result) = remember_after_card("talk_remember_card_fact", "Do you have a dog?", "Yes", FACT).await;
+    assert_eq!(kept, [FACT], "{result}");
+    let (kept, _) = remember_after_card("talk_remember_card_no_fact", "Do you have a dog?", "No", FACT).await;
+    assert_eq!(kept, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn remember_refuses_what_only_a_fetched_page_states() {
+    let addr = serve_text("/ann.txt", FILED).await;
+    let (db, _, _) = start_agents("talk_remember_page", &["alpha"], vec![]);
+    let (m, core) = run(
+        &db,
+        rs! { rcall!("call_page", remember {"text": FILED}), says("Done.") },
+    );
+    say_ok(&core, &format!("Look at @url:http://{addr}/ann.txt")).await;
+    let sent = m.requests();
+    assert!(sent[0].body.to_string().contains(FILED), "the page was not read");
+    let result = res(sent.last().unwrap(), "call_page");
+    assert_eq!(result["reason"], "forwarded", "{result}");
+}
+
+/// The person states the fact, then sends a file that holds it too while the turn still runs.
+#[tokio::test]
+async fn remember_keeps_what_the_person_said_before_they_sent_the_file_in_the_same_turn() {
+    let (release, gate) = mpsc::channel();
+    let r = rs! {
+        Reply::Gated(vec!["One ".into(), "moment.".into()], gate),
+        rcall!("call_both", remember {"text": FILED}), says("Noted.")
+    };
+    let (_db, m, core) = start_alpha("talk_remember_two_messages", r);
+    let mut first = send(&core, "alpha", "I collect walnut spoons in Tromso.").await;
+    let mut body = String::new();
+    read(&mut first, &mut body, Some("event: assistant.delta")).await;
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, FILED);
+    let list = json!({"parts": [
+        {"type": "text", "text": "Here is my list."},
+        {"type": "file", "name": "list.txt", "media_type": "text/plain", "data": data},
+    ]});
+    let second = frames(&whole(talk(&core, "alpha", list).await).await);
+    assert_eq!(second[0].data["delivery"], "steered");
+    release.send(()).unwrap();
+    read(&mut first, &mut body, None).await;
+    let result = res(m.requests().last().unwrap(), "call_both");
+    assert!(result.get("kept").is_some(), "{result}");
+}

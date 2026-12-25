@@ -135,6 +135,12 @@ def engine_only() -> list[Run]:
         runs.append((*binary, ["--exact", *names]))
     return runs
 
+def last_part(partition: str) -> bool:
+    """The last part runs the doc tests, since the first already takes the longest."""
+    part, _, parts = partition.removeprefix("hash:").partition("/")
+    return part == parts
+
+
 def partitioned(source: list[str], partition: str) -> tuple[list[Run], list[Run]]:
     # A separate process per case would bootstrap Postgres hundreds of times.
     # Let nextest assign cases, then run each binary's exact batch in one process.
@@ -187,7 +193,7 @@ def main() -> int:
     if args.write_archive and partition:
         parser.error("--write-archive takes no TEST_PARTITION: the archive holds every test")
     # An archive holds no doc tests: the run that writes it runs them.
-    if not engine_batch and "--test" not in selection and not args.from_archive and (not partition or partition.startswith("hash:1/")):
+    if not engine_batch and "--test" not in selection and not args.from_archive and (not partition or last_part(partition)):
         docs = subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True, stdout=subprocess.PIPE)
         sys.stdout.buffer.write(docs.stdout)
         sys.stdout.buffer.flush()

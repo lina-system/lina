@@ -95,6 +95,22 @@ export function useHarness() {
 	return { get recorder() { return recorder; }, start, open };
 }
 
+/** Wraps `command` so stdin/stdout are real OS pipes and no descriptor >= 3 leaks past `exec` (e.g. bash's process-substitution fds on macOS). */
+export function realPipesCommand(command: readonly string[]): string[] {
+	const script = [
+		"exec < <(cat) > >(cat)",
+		"dir=/dev/fd",
+		'[ -d "$dir" ] || dir=/proc/self/fd',
+		'for p in "$dir"/*; do',
+		'	fd=${p##*/}',
+		"	case $fd in ''|*[!0-9]*) continue ;; esac",
+		'	[ "$fd" -ge 3 ] && eval "exec ${fd}>&-" 2>/dev/null || true',
+		"done",
+		'exec "$@"',
+	].join("\n");
+	return ["bash", "-c", script, "bash", ...command];
+}
+
 export class EngineProcess {
 	readonly seen: Frame[] = [];
 	/** The core's answer to a `mask` frame; undefined leaves it unanswered, as a core that never answers. */
@@ -115,7 +131,7 @@ export class EngineProcess {
 		};
 		const command = ["bun", ...(options.preload ? ["--preload", options.preload] : []), CLI, "lina"];
 		// Bun's own pipes are sockets, which /proc does not reopen; the core gives the engine real pipes.
-		this.#child = Bun.spawn(options.realPipes ? ["bash", "-c", 'exec "$@" < <(cat) > >(cat)', "bash", ...command] : command, {
+		this.#child = Bun.spawn(options.realPipes ? realPipesCommand(command) : command, {
 			cwd: layout.project,
 			env: Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== undefined)) as Record<string, string>,
 			stdin: "pipe", stdout: "pipe", stderr: "pipe",
