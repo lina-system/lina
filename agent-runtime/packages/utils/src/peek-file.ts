@@ -47,19 +47,20 @@ export function peekFileSync<T>(filePath: string, maxBytes: number, op: (header:
 	}
 }
 
+async function readWindow(fileHandle: fs.promises.FileHandle, length: number, position: number): Promise<Uint8Array> {
+	const buffer = allocateWindow(length);
+	const { bytesRead } = await fileHandle.read(buffer, 0, buffer.byteLength, position);
+	return buffer.subarray(0, bytesRead);
+}
+
 /**
  * Like {@link peekFileSync} but uses async I/O.
  */
 export async function peekFile<T>(filePath: string, maxBytes: number, op: (header: Uint8Array) => T): Promise<T> {
-	if (maxBytes <= 0) {
-		return op(EMPTY_BUFFER);
-	}
-
+	if (maxBytes <= 0) return op(EMPTY_BUFFER);
 	const fileHandle = await fs.promises.open(filePath, "r");
 	try {
-		const buffer = allocateWindow(maxBytes);
-		const { bytesRead } = await fileHandle.read(buffer, 0, buffer.byteLength, 0);
-		return op(buffer.subarray(0, bytesRead));
+		return op(await readWindow(fileHandle, maxBytes, 0));
 	} finally {
 		await fileHandle.close();
 	}
@@ -75,20 +76,12 @@ export async function peekFile<T>(filePath: string, maxBytes: number, op: (heade
  * leading line anyway.
  */
 export async function peekFileTail<T>(filePath: string, maxBytes: number, op: (tail: Uint8Array) => T): Promise<T> {
-	if (maxBytes <= 0) {
-		return op(EMPTY_BUFFER);
-	}
-
+	if (maxBytes <= 0) return op(EMPTY_BUFFER);
 	const fileHandle = await fs.promises.open(filePath, "r");
 	try {
 		const { size } = await fileHandle.stat();
 		const len = Math.min(maxBytes, size);
-		if (len <= 0) {
-			return op(EMPTY_BUFFER);
-		}
-		const buffer = allocateWindow(len);
-		const { bytesRead } = await fileHandle.read(buffer, 0, buffer.byteLength, size - len);
-		return op(buffer.subarray(0, bytesRead));
+		return op(len <= 0 ? EMPTY_BUFFER : await readWindow(fileHandle, len, size - len));
 	} finally {
 		await fileHandle.close();
 	}
@@ -108,30 +101,16 @@ export async function peekFileEnds<T>(
 	suffixBytes: number,
 	op: (head: Uint8Array, tail: Uint8Array) => T,
 ): Promise<T> {
-	if (prefixBytes <= 0 && suffixBytes <= 0) {
-		return op(EMPTY_BUFFER, EMPTY_BUFFER);
-	}
-
+	if (prefixBytes <= 0 && suffixBytes <= 0) return op(EMPTY_BUFFER, EMPTY_BUFFER);
 	const fileHandle = await fs.promises.open(filePath, "r");
 	try {
 		const { size } = await fileHandle.stat();
 		const headLen = prefixBytes > 0 ? Math.min(prefixBytes, size) : 0;
 		const tailLen = suffixBytes > 0 ? Math.min(suffixBytes, size) : 0;
-
-		const head = headLen > 0 ? allocateWindow(headLen) : EMPTY_BUFFER;
-		const headBytesRead = headLen > 0 ? (await fileHandle.read(head, 0, head.byteLength, 0)).bytesRead : 0;
-		const headSlice = head.subarray(0, headBytesRead);
-
-		if (tailLen <= 0) {
-			return op(headSlice, EMPTY_BUFFER);
-		}
-		if (size <= headLen) {
-			return op(headSlice, headSlice.subarray(Math.max(0, headBytesRead - tailLen)));
-		}
-
-		const tail = allocateWindow(tailLen);
-		const { bytesRead: tailBytesRead } = await fileHandle.read(tail, 0, tail.byteLength, size - tailLen);
-		return op(headSlice, tail.subarray(0, tailBytesRead));
+		const headSlice = headLen > 0 ? await readWindow(fileHandle, headLen, 0) : EMPTY_BUFFER;
+		if (tailLen <= 0) return op(headSlice, EMPTY_BUFFER);
+		if (size <= headLen) return op(headSlice, headSlice.subarray(Math.max(0, headSlice.byteLength - tailLen)));
+		return op(headSlice, await readWindow(fileHandle, tailLen, size - tailLen));
 	} finally {
 		await fileHandle.close();
 	}

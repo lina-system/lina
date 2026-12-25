@@ -105,7 +105,7 @@ export class FrontmatterError extends SourceParseError {
 	}
 }
 
-export interface FrontmatterOptions {
+interface FrontmatterOptions {
 	/** Source of the content (alias: source) */
 	location?: unknown;
 	/** Source of the content (alias for location) */

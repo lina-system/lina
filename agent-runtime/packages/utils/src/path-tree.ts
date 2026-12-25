@@ -13,11 +13,11 @@
 const URL_LIKE_PATH_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /** True for `scheme://…` entries that have no meaningful directory structure. */
-export function isUrlLikePath(filePath: string): boolean {
+function isUrlLikePath(filePath: string): boolean {
 	return URL_LIKE_PATH_RE.test(filePath);
 }
 
-export interface PathTreeNode {
+interface PathTreeNode {
 	/** Direct file leaves, in first-seen order. */
 	files: Array<{ name: string; key: string }>;
 	/** Dedup set for `files` (a glob can surface the same path twice on retry). */
@@ -38,7 +38,7 @@ export interface PathTreeInput {
 }
 
 /** One node emitted while walking the tree: a folded directory or a file leaf. */
-export interface GroupedTreeEvent {
+interface GroupedTreeEvent {
 	kind: "dir" | "file";
 	/** 0-based nesting depth (root children are depth 0). */
 	depth: number;

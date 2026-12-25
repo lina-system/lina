@@ -1,42 +1,20 @@
 /** Behavior-compatible reimplementation of fast-xml-parser's used surface. */
 
-/** Context supplied to an array-selection callback. */
-export type XMLArraySelector = (
-	tagName: string,
-	jPath: string,
-	isLeafNode: boolean,
-	isAttribute: boolean | null,
-) => boolean;
+type XMLArraySelector = (tagName: string, jPath: string, isLeafNode: boolean, isAttribute: boolean | null) => boolean;
 
-/** Options supported by {@link XMLParser}. */
-export interface XMLParserOptions {
-	/** Omits attributes when true (default). */
+interface XMLParserOptions {
 	ignoreAttributes?: boolean;
-	/** Prefix applied to attribute property names. */
 	attributeNamePrefix?: string;
-	/** Property used for text alongside children or attributes. */
 	textNodeName?: string;
-	/** Trims ordinary text and attribute values. */
 	trimValues?: boolean;
-	/** Coerces numeric and boolean element text. */
 	parseTagValue?: boolean;
-	/** Coerces numeric and boolean attribute values. */
 	parseAttributeValue?: boolean;
-	/** Controls entity processing and its expansion ceiling. */
 	processEntities?: boolean | { maxTotalExpansions?: number };
-	/** Selects element or attribute properties that must always be arrays. */
 	isArray?: XMLArraySelector;
 }
 
 type XmlObject = Record<string, unknown>;
-
-const STANDARD_ENTITIES: Record<string, string> = { amp: "&", apos: "'", gt: ">", lt: "<", quot: '"' };
-
-interface ParsedElement {
-	name: string;
-	value: unknown;
-	leaf: boolean;
-}
+type ParsedElement = { name: string; value: unknown; leaf: boolean };
 
 interface ParserSettings {
 	ignoreAttributes: boolean;
@@ -49,6 +27,14 @@ interface ParserSettings {
 	maxTotalExpansions: number;
 	isArray?: XMLArraySelector;
 }
+
+const STANDARD_ENTITIES: Record<string, string> = Object.assign(Object.create(null), {
+	amp: "&",
+	apos: "'",
+	gt: ">",
+	lt: "<",
+	quot: '"',
+});
 
 /** Parses XML into the object shape used by the document converters. */
 export class XMLParser {
@@ -71,7 +57,6 @@ export class XMLParser {
 		};
 	}
 
-	/** Parses one XML document. */
 	parse(xml: string): unknown {
 		return new XmlReader(xml, this.#settings).parseDocument();
 	}
@@ -92,30 +77,16 @@ class XmlReader {
 	parseDocument(): XmlObject {
 		const document: XmlObject = {};
 		while (this.#position < this.#xml.length) {
-			if (this.#xml.startsWith("<!--", this.#position)) {
-				this.#skipThrough("-->");
-				continue;
-			}
-			if (this.#xml.startsWith("<!DOCTYPE", this.#position)) {
-				this.#readDoctype();
-				continue;
-			}
-			if (this.#xml.startsWith("<?", this.#position)) {
-				this.#readProcessingInstruction(document);
-				continue;
-			}
-			if (this.#xml.startsWith("</", this.#position)) {
-				// Stray end tag with no element open: skip it instead of parsing it as a new element,
-				// whose empty name would leave #readElement stuck on the `/`.
+			if (this.#xml.startsWith("<!--", this.#position)) this.#skipThrough("-->");
+			else if (this.#xml.startsWith("<!DOCTYPE", this.#position)) this.#readDoctype();
+			else if (this.#xml.startsWith("<?", this.#position)) this.#readProcessingInstruction(document);
+			else if (this.#xml.startsWith("</", this.#position)) {
+				// Stray end tag with no open element: skip past `>` so #readElement never stalls on `/`.
 				this.#skipThrough(">");
-				continue;
-			}
-			if (this.#xml[this.#position] === "<") {
+			} else if (this.#xml[this.#position] === "<") {
 				const element = this.#readElement("");
 				this.#addValue(document, element.name, element.name, element.value, element.leaf, null);
-				continue;
-			}
-			this.#position++;
+			} else this.#position++;
 		}
 		return document;
 	}
@@ -145,8 +116,7 @@ class XmlReader {
 				this.#skipWhitespace();
 				value = this.#readAttributeValue();
 			} else if (attributeName === "") {
-				// Markup #readName cannot consume (the stray `/` in `<a / >`): skip the character
-				// so the loop always makes progress.
+				// Unconsumable stray markup (e.g. `/` in `<a / >`): advance one char so the loop always progresses.
 				this.#position++;
 				continue;
 			}
@@ -164,38 +134,26 @@ class XmlReader {
 					this.#position = close < 0 ? this.#xml.length : close + 1;
 					break;
 				}
-				if (this.#xml.startsWith("</", this.#position)) {
-					// End tag for an ancestor (an unclosed `<br>` inside `<p>`, or plain mismatched
-					// markup): close this element implicitly and leave the tag to its owner.
-					break;
-				}
+				// End tag for an ancestor (unclosed `<br>` or mismatched markup): close implicitly for its owner.
+				if (this.#xml.startsWith("</", this.#position)) break;
 				if (this.#xml.startsWith("<![CDATA[", this.#position)) {
 					const end = this.#xml.indexOf("]]>", this.#position + 9);
 					const raw = this.#xml.slice(this.#position + 9, end < 0 ? this.#xml.length : end);
-					const normalized = raw;
-					text += this.#settings.parseTagValue ? String(coerceValue(normalized)) : normalized;
+					text += this.#settings.parseTagValue ? String(coerceValue(raw)) : raw;
 					this.#position = end < 0 ? this.#xml.length : end + 3;
-					continue;
-				}
-				if (this.#xml.startsWith("<!--", this.#position)) {
-					this.#skipThrough("-->");
-					continue;
-				}
-				if (this.#xml.startsWith("<?", this.#position)) {
-					this.#skipThrough("?>");
-					continue;
-				}
-				if (this.#xml[this.#position] === "<") {
+				} else if (this.#xml.startsWith("<!--", this.#position)) this.#skipThrough("-->");
+				else if (this.#xml.startsWith("<?", this.#position)) this.#skipThrough("?>");
+				else if (this.#xml[this.#position] === "<") {
 					const child = this.#readElement(path);
 					hasChildren = true;
 					this.#addValue(children, child.name, `${path}.${child.name}`, child.value, child.leaf, null);
-					continue;
+				} else {
+					const next = this.#xml.indexOf("<", this.#position);
+					const end = next < 0 ? this.#xml.length : next;
+					const normalized = this.#normalizeText(this.#xml.slice(this.#position, end));
+					text += this.#settings.parseTagValue ? String(coerceValue(normalized)) : normalized;
+					this.#position = end;
 				}
-				const next = this.#xml.indexOf("<", this.#position);
-				const end = next < 0 ? this.#xml.length : next;
-				const normalized = this.#normalizeText(this.#xml.slice(this.#position, end), true);
-				text += this.#settings.parseTagValue ? String(coerceValue(normalized)) : normalized;
-				this.#position = end;
 			}
 		}
 
@@ -219,26 +177,24 @@ class XmlReader {
 			const start = ++this.#position;
 			const end = this.#xml.indexOf(quote, start);
 			this.#position = end < 0 ? this.#xml.length : end + 1;
-			return this.#normalizeText(this.#xml.slice(start, end < 0 ? this.#xml.length : end), true);
+			return this.#normalizeText(this.#xml.slice(start, end < 0 ? this.#xml.length : end));
 		}
 		const start = this.#position;
 		while (this.#position < this.#xml.length && !/[\s>]/.test(this.#xml[this.#position])) this.#position++;
-		return this.#normalizeText(this.#xml.slice(start, this.#position), true);
+		return this.#normalizeText(this.#xml.slice(start, this.#position));
 	}
 
 	#readProcessingInstruction(target: XmlObject): void {
 		this.#position += 2;
 		const name = this.#readName();
-		const bodyStart = this.#position;
-		const end = this.#xml.indexOf("?>", bodyStart);
-		const body = this.#xml.slice(bodyStart, end < 0 ? this.#xml.length : end);
+		const end = this.#xml.indexOf("?>", this.#position);
+		const body = this.#xml.slice(this.#position, end < 0 ? this.#xml.length : end);
 		this.#position = end < 0 ? this.#xml.length : end + 2;
 		const value: XmlObject = {};
 		let hasAttribute = false;
-		const attributePattern = /([^\s=]+)\s*=\s*(["'])(.*?)\2/g;
-		for (const match of body.matchAll(attributePattern)) {
-			if (!this.#settings.ignoreAttributes) {
-				value[`${this.#settings.attributeNamePrefix}${match[1]}`] = this.#normalizeText(match[3]!, true);
+		if (!this.#settings.ignoreAttributes) {
+			for (const match of body.matchAll(/([^\s=]+)\s*=\s*(["'])(.*?)\2/g)) {
+				value[`${this.#settings.attributeNamePrefix}${match[1]}`] = this.#normalizeText(match[3]!);
 				hasAttribute = true;
 			}
 		}
@@ -247,40 +203,37 @@ class XmlReader {
 
 	#readDoctype(): void {
 		const start = this.#position;
-		let bracketDepth = 0;
+		let depth = 0;
 		let quote = "";
 		while (this.#position < this.#xml.length) {
 			const char = this.#xml[this.#position++];
 			if (quote) {
 				if (char === quote) quote = "";
 			} else if (char === '"' || char === "'") quote = char;
-			else if (char === "[") bracketDepth++;
-			else if (char === "]") bracketDepth--;
-			else if (char === ">" && bracketDepth === 0) break;
+			else if (char === "[") depth++;
+			else if (char === "]") depth--;
+			else if (char === ">" && depth === 0) break;
 		}
-		const declaration = this.#xml.slice(start, this.#position);
-		const entityPattern = /<!ENTITY\s+([^\s]+)\s+(["'])(.*?)\2\s*>/gs;
-		for (const match of declaration.matchAll(entityPattern)) this.#entities.set(match[1]!, match[3]!);
+		for (const match of this.#xml
+			.slice(start, this.#position)
+			.matchAll(/<!ENTITY\s+([^\s]+)\s+(["'])(.*?)\2\s*>/gs)) {
+			this.#entities.set(match[1]!, match[3]!);
+		}
 	}
 
-	#normalizeText(value: string, entities: boolean): string {
+	#normalizeText(value: string): string {
 		let normalized = this.#settings.trimValues ? value.trim() : value;
-		if (entities && this.#settings.processEntities && normalized.includes("&"))
-			normalized = this.#expandEntities(normalized);
+		if (this.#settings.processEntities && normalized.includes("&")) normalized = this.#expandEntities(normalized);
 		return normalized;
 	}
 
 	#expandEntities(value: string, stack?: ReadonlySet<string>): string {
 		return value.replace(/&([A-Za-z_:][\w.:-]*);/g, (whole, name: string) => {
-			const standard = STANDARD_ENTITIES[name];
-			if (standard !== undefined) return standard;
+			if (STANDARD_ENTITIES[name] !== undefined) return STANDARD_ENTITIES[name];
 			const replacement = this.#entities.get(name);
 			if (replacement === undefined || stack?.has(name)) return whole;
-			this.#expansions++;
-			if (this.#expansions > this.#settings.maxTotalExpansions) throw new Error("Entity expansion limit exceeded");
-			const nextStack = new Set(stack);
-			nextStack.add(name);
-			return this.#expandEntities(replacement, nextStack);
+			if (++this.#expansions > this.#settings.maxTotalExpansions) throw new Error("Entity expansion limit exceeded");
+			return this.#expandEntities(replacement, new Set(stack).add(name));
 		});
 	}
 
@@ -292,15 +245,13 @@ class XmlReader {
 		leaf: boolean,
 		attribute: boolean | null,
 	): void {
-		const present = Object.hasOwn(target, name);
-		if (present) {
+		if (Object.hasOwn(target, name)) {
 			const current = target[name];
 			if (Array.isArray(current)) current.push(value);
 			else target[name] = [current, value];
 			return;
 		}
-		const forceArray = this.#settings.isArray?.(name, path, leaf, attribute) ?? false;
-		target[name] = forceArray ? [value] : value;
+		target[name] = this.#settings.isArray?.(name, path, leaf, attribute) ? [value] : value;
 	}
 
 	#readName(): string {

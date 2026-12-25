@@ -1,4 +1,4 @@
-import { insideSurrogatePair } from "./alphabet";
+import { insideSurrogatePair } from "./parse";
 
 /** Steps over a code point from a boundary, possibly one position past the text. */
 export function stepCodePoint(text: string, position: number, backward: boolean): number {

@@ -25,7 +25,8 @@
 import { OmpErrors } from "./errors";
 import { type EmbeddableSchema, type IR, IR_BRAND } from "./ir";
 import type { Issue } from "./jsonschema/interpret";
-import { Validator, type ValidatorOptions } from "./jsonschema/validator";
+import type * as ValidatorMod from "./jsonschema/validator";
+import type { ValidatorOptions } from "./jsonschema/validator";
 import { type BaseType, type } from "./type";
 
 /** Options for {@link fromJsonSchema}. */
@@ -41,10 +42,10 @@ export type FromJsonSchemaOptions = ValidatorOptions;
  * boolean nor an object.
  */
 export function fromJsonSchema(schema: unknown, options?: FromJsonSchemaOptions): BaseType {
-	// Runs after 64 checks, long after `imported` below exists.
-	const validator = new Validator(schema, options, compiled => {
-		imported.allows = compiled;
-	});
+	// Lazy load the JSON Schema validator subsystem so importing `@lina-agent-runtime/schema`
+	// never parses or evaluates `jsonschema/*` unless `fromJsonSchema` is actually called.
+	const { Validator } = require("./jsonschema/validator") as typeof ValidatorMod;
+	const validator = new Validator(schema, options);
 	const check = validator.check;
 	const node = typeof schema === "object" && schema !== null ? (schema as Record<string, unknown>) : undefined;
 	const refine: IR = {

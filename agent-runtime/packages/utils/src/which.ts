@@ -17,66 +17,16 @@ import { isFullyQualifiedPath } from "./path";
 // Keeps the set small so darwinWhich can fast-reject non-Xcode commands without
 // touching the filesystem.  Only needs entries for binaries that live *exclusively*
 // in toolchain dirs (not on a typical $PATH).
-const XCODE_BINS = new Set([
-	// Compilers & driver aliases
-	"clang",
-	"clang++",
-	"gcc",
-	"g++",
-	"cc",
-	"c++",
-	"cpp",
-	"c89",
-	"c99",
-	"swift",
-	"swiftc",
-	"swift-frontend",
-	// Language servers (LSP)
-	"clangd",
-	"sourcekit-lsp",
-	// Linker & archive tools
-	"ld",
-	"ld-classic",
-	"ar",
-	"ranlib",
-	"libtool",
-	"as",
-	"lipo",
-	"install_name_tool",
-	"codesign_allocate",
-	// Build utilities
-	"make",
-	"gnumake",
-	"m4",
-	"flex",
-	"bison",
-	"yacc",
-	"lex",
-	// VCS (CLT ships git)
-	"git",
-	"git-receive-pack",
-	"git-upload-pack",
-	"git-upload-archive",
-	"git-shell",
-	"scalar",
-	// Debugger
-	"lldb",
-	"lldb-dap",
-	// Binary inspection
-	"nm",
-	"otool",
-	"objdump",
-	"strings",
-	"strip",
-	"size",
-	"dsymutil",
-	"dwarfdump",
-	"lipo",
-	"vtool",
-	// Clang tooling
-	"clang-format",
-	"swift-format",
-]);
+const XCODE_BINS = new Set(
+	(
+		"clang clang++ gcc g++ cc c++ cpp c89 c99 swift swiftc swift-frontend " +
+		"clangd sourcekit-lsp ld ld-classic ar ranlib libtool as lipo " +
+		"install_name_tool codesign_allocate make gnumake m4 flex bison yacc lex " +
+		"git git-receive-pack git-upload-pack git-upload-archive git-shell scalar " +
+		"lldb lldb-dap nm otool objdump strings strip size dsymutil dwarfdump " +
+		"vtool clang-format swift-format"
+	).split(" "),
+);
 
 // Prefixes for versioned binaries (e.g. python3.9, pip3.12, pydoc3.9, 2to3-3.9)
 const XCODE_BIN_PREFIXES = ["python", "pip", "pydoc", "2to3"];
@@ -209,7 +159,7 @@ function filterAbsoluteSearchPath(rawPath: string | undefined): string | null {
 // Which function that incorporates Darwin Xcode logic if platform reports as 'darwin'.
 // Look `Bun.which` up per call rather than capturing it at import, so a `Bun.which`
 // stub installed later (the per-test seam) is honoured on every platform.
-export const whichFresh =
+const whichFresh =
 	os.platform() === "darwin"
 		? darwinWhich
 		: (command: string, options?: Bun.WhichOptions): string | null => Bun.which(command, options);

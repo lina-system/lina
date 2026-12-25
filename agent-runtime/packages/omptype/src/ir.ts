@@ -1,17 +1,19 @@
 /**
  * Schema IR and the ArkType-compatible definition parser.
  *
- * `parseDef` turns the definition subset this repo uses — string DSL
- * (primitives, literals, unions, arrays, bounds, `number.integer`,
- * `string.url`, inline `= literal` defaults), object literals (optional `?`
- * keys, `"+"` undeclared-key policy, `"[string]"` index signatures), tuple
- * `[def, "[]"]` arrays, and embedded `Type` instances — into a small IR tree
- * consumed by the interpreter (`interp.ts`), the JIT compiler (`compile.ts`),
- * and the JSON Schema emitter (`json-schema.ts`).
+ * `parseDef` lowers string DSL, object literals, tuple expressions, and embedded
+ * `Type` instances into a small IR tree consumed by `interp.ts`, `compile.ts`,
+ * and `json-schema.ts`. Core primitive keywords are inlined here so plain `type()`
+ * never loads `keywords.ts`.
  */
-
+import type * as ArkExtrasMod from "./ark-extras";
 import { type ErrorConfig, OmpErrors, OmpTypeError } from "./errors";
-import { keywordIR, patternIR, templateIR } from "./keywords";
+import type * as KeywordsMod from "./keywords";
+
+let keywordsMod: typeof KeywordsMod | undefined;
+const loadKeywords = (): typeof KeywordsMod => (keywordsMod ??= require("./keywords") as typeof KeywordsMod);
+const patternIR = (regex: RegExp): IR => loadKeywords().patternIR(regex);
+const templateIR = (source: string): IR => loadKeywords().templateIR(source);
 
 /** Brand carried by `Type` instances so the parser can embed them in defs. */
 export const IR_BRAND: unique symbol = Symbol("omptype.schema");
@@ -23,6 +25,49 @@ const kAliasOwner: unique symbol = Symbol("omptype.hasAliasOwner");
 const kSimple: unique symbol = Symbol("omptype.simple");
 const kSimpleOwner: unique symbol = Symbol("omptype.simpleOwner");
 
+const simpleIR = <T extends IR>(ir: T): T => {
+	ir[kSimple] = true;
+	ir[kSimpleOwner] = ir;
+	ir[kMorph] = false;
+	ir[kMorphOwner] = ir;
+	ir[kAlias] = false;
+	ir[kAliasOwner] = ir;
+	return ir;
+};
+
+const IR_STRING: IR = simpleIR({ k: "string" });
+const IR_NUMBER: IR = simpleIR({ k: "number" });
+const IR_INTEGER: IR = simpleIR({ k: "number", int: true });
+const IR_BOOLEAN: IR = simpleIR({ k: "boolean" });
+const IR_SYMBOL: IR = simpleIR({ k: "symbol" });
+const IR_UNKNOWN: IR = simpleIR({ k: "unknown" });
+
+const CORE_KEYWORDS: Record<string, IR> = Object.assign(Object.create(null), {
+	string: IR_STRING,
+	number: IR_NUMBER,
+	"number.integer": IR_INTEGER,
+	boolean: IR_BOOLEAN,
+	bigint: simpleIR({ k: "bigint" }),
+	symbol: IR_SYMBOL,
+	never: simpleIR({ k: "never" }),
+	null: simpleIR({ k: "null" }),
+	undefined: simpleIR({ k: "undefined" }),
+	unknown: IR_UNKNOWN,
+	any: IR_UNKNOWN,
+	"unknown.any": IR_UNKNOWN,
+	object: simpleIR({ k: "anyobject" }),
+	true: simpleIR({ k: "lit", v: true }),
+	false: simpleIR({ k: "lit", v: false }),
+	"string.url": simpleIR({ k: "string", url: true }),
+	Date: simpleIR({ k: "instance", ctor: Date, expected: "a Date" }),
+	Array: simpleIR({ k: "array", el: IR_UNKNOWN }),
+	Key: simpleIR({ k: "union", members: [IR_STRING, IR_SYMBOL] }),
+});
+
+export function keywordIR(name: string): IR | undefined {
+	return CORE_KEYWORDS[name] ?? loadKeywords().keywordIR(name);
+}
+
 interface IRAnalysis {
 	[kMorph]?: boolean;
 	[kMorphOwner]?: object;
@@ -30,67 +75,43 @@ interface IRAnalysis {
 	[kAliasOwner]?: object;
 	[kSimple]?: boolean;
 	[kSimpleOwner]?: object;
-	/** Node-local metadata used for shallow error formatting. */
 	cfg?: ErrorConfig;
-	/** True when `desc` was derived from the node itself rather than authored via `.describe()`. */
 	descAuto?: boolean;
 }
 
-/**
- * The parser-facing surface of an embedded `Type` instance.
- * `type.ts` implements this on every schema it creates.
- */
 export interface EmbeddableSchema {
 	[IR_BRAND]: true;
-	/** Structural IR of the schema (base type when runtime steps exist). */
 	ir: IR;
-	/** True when the schema carries `.pipe()`/`.narrow()` steps. */
 	hasSteps: boolean;
-	/** Output IR of the last `.to(target)` step, when statically known. */
 	stepOut?: IR;
-	/** True when the last pipe step is bare — output shape statically unknown. */
 	opaqueOutput?: boolean;
-	/** `.default()` payload; a function is a factory invoked per fill. */
 	defaultValue?: unknown;
 	hasDefault: boolean;
-	/** Precomputed output for a non-factory default after validation and morphs. */
 	defaultOutput?: unknown;
 	hasDefaultOutput?: boolean;
-	/** `.describe()` annotation, emitted into JSON Schema. */
 	description?: string;
-	/** Full validate+morph pipeline (identical to calling the schema). */
 	run(value: unknown, path?: readonly PropertyKey[]): unknown;
 }
 
-/** Policy for undeclared object keys. */
 export type Extras = "keep" | "reject" | "delete";
-
-/** Constructor accepted by `type.instanceOf` and tuple `instanceof` expressions. */
 export type Constructor = abstract new (...args: never[]) => object;
 
-/** Context available to in-definition morph callbacks. */
 export interface MorphContext {
-	/** Return a validation error at the current path. */
 	error(expectation: string): OmpErrors;
-	/** Alias of `error` matching ArkType's rejection vocabulary. */
 	reject(expectation: string): OmpErrors;
 }
 
-/** One fixed tuple position, optionally absent or defaulted. */
 export interface TupleItemIR {
 	val: IR;
 	opt: boolean;
 	def?: unknown;
 	defFactory?: boolean;
 	hasDefault?: boolean;
-	/** True once the default has been validated and static morph output precomputed. */
 	defValidated?: boolean;
 }
 
-/** IR of an object schema. */
 export type ObjectIR = Extract<IR, { k: "object" }>;
 
-/** Fixed, optional, variadic, and postfix tuple sequence. */
 export interface TupleIR {
 	k: "tuple";
 	prefix: TupleItemIR[];
@@ -101,15 +122,7 @@ export interface TupleIR {
 
 export type IR = IRAnalysis &
 	(
-		| { k: "unknown"; desc?: string }
-		| { k: "null"; desc?: string }
-		| { k: "undefined"; desc?: string }
-		| { k: "boolean"; desc?: string }
-		| { k: "bigint"; desc?: string }
-		| { k: "symbol"; desc?: string }
-		| { k: "never"; desc?: string }
-		/** Any non-null object (the bare `object` keyword). */
-		| { k: "anyobject"; desc?: string }
+		| { k: "unknown" | "null" | "undefined" | "boolean" | "bigint" | "symbol" | "never" | "anyobject"; desc?: string }
 		| { k: "string"; min?: number; max?: number; url?: boolean; desc?: string }
 		| {
 				k: "number";
@@ -139,22 +152,14 @@ export type IR = IRAnalysis &
 				k: "refine";
 				base: IR;
 				pred: (value: unknown) => boolean | OmpErrors;
-				/** Allocation-free equivalent of `pred(value) === true` for boolean-only paths (`allows`, unions). */
 				check?: (value: unknown) => boolean;
 				expected: string;
 				json?: Record<string, unknown>;
 				desc?: string;
 		  }
-		| {
-				k: "morph";
-				input: IR;
-				fn: (value: unknown, context: MorphContext) => unknown;
-				out?: IR;
-				desc?: string;
-		  }
+		| { k: "morph"; input: IR; fn: (value: unknown, context: MorphContext) => unknown; out?: IR; desc?: string }
 		| { k: "instance"; ctor: Constructor; expected: string; desc?: string }
 		| { k: "alias"; name: string; resolve: () => IR; desc?: string }
-		/** Embedded schema with runtime steps; validated by calling `run`. */
 		| { k: "sub"; schema: EmbeddableSchema; desc?: string }
 	);
 
@@ -162,44 +167,34 @@ export interface PropIR {
 	key: PropertyKey;
 	opt: boolean;
 	val: IR;
-	/** Default payload (value, or factory when `defFactory`); missing key is filled. */
 	def?: unknown;
 	defFactory?: boolean;
 	hasDefault?: boolean;
-	/** True once the default has been validated and static morph output precomputed. */
 	defValidated?: boolean;
 }
 
-/** Definition input accepted by `type()` and object property values. */
 export type Def = string | RegExp | Date | EmbeddableSchema | readonly unknown[] | { readonly [k: string]: unknown };
 
 // ── tokenizer ────────────────────────────────────────────────────────────────
 
 type Tok =
-	| { t: "id"; v: string }
+	| { t: "id" | "str" | "op"; v: string }
 	| { t: "num"; v: number }
 	| { t: "bigint"; v: bigint }
 	| { t: "date"; v: Date }
-	| { t: "regex"; v: RegExp }
-	| { t: "str"; v: string }
-	| { t: "op"; v: string };
+	| { t: "regex"; v: RegExp };
 
-// Tokens are never mutated. Use one token per operator instead of allocating
-// one for every bracket, pipe and comparator in every compound definition.
 const operators: Record<string, Tok> = Object.create(null);
-for (const v of ["|", "&", "(", ")", "[", "]", "=", "?", "%", ",", "#", "<", ">", "<=", ">=", "=="]) {
+for (const v of ["|", "&", "(", ")", "[", "]", "=", "?", "%", ",", "#", "<", ">", "<=", ">=", "=="])
 	operators[v] = { t: "op", v };
-}
 
-function isIdentifierStart(code: number): boolean {
-	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
-}
+const isIdentStart = (code: number): boolean =>
+	(code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
 
 function tokenize(src: string): Tok[] {
 	const toks: Tok[] = [];
-	let i = 0;
 	const n = src.length;
-	while (i < n) {
+	for (let i = 0; i < n;) {
 		const c = src[i];
 		if (c === " " || c === "\t" || c === "\n" || c === "\r") {
 			i++;
@@ -217,11 +212,10 @@ function tokenize(src: string): Tok[] {
 			continue;
 		}
 		if (c === "d" && (src[i + 1] === "'" || src[i + 1] === '"')) {
-			const quote = src[i + 1];
-			const end = src.indexOf(quote, i + 2);
+			const end = src.indexOf(src[i + 1], i + 2);
 			if (end < 0) throw new OmpTypeError(`unterminated date literal in "${src}"`);
-			const source = src.slice(i + 2, end).trim();
-			const value = /^\d+$/.test(source) ? new Date(Number(source)) : new Date(source);
+			const raw = src.slice(i + 2, end).trim();
+			const value = /^\d+$/.test(raw) ? new Date(Number(raw)) : new Date(raw);
 			if (Number.isNaN(value.valueOf())) throw new OmpTypeError(`invalid date literal in "${src}"`);
 			toks.push({ t: "date", v: value });
 			i = end + 1;
@@ -231,10 +225,7 @@ function tokenize(src: string): Tok[] {
 			let j = i + 1;
 			let value = "";
 			for (; j < n && src[j] !== c; j++) {
-				if (src[j] === "\\") {
-					j++;
-					if (j >= n) break;
-				}
+				if (src[j] === "\\" && ++j >= n) break;
 				value += src[j];
 			}
 			if (j >= n) throw new OmpTypeError(`unterminated string literal in "${src}"`);
@@ -251,10 +242,8 @@ function tokenize(src: string): Tok[] {
 			if (j >= n) throw new OmpTypeError(`unterminated regular expression in "${src}"`);
 			let end = j + 1;
 			while (end < n && /[dgimsuvy]/.test(src[end])) end++;
-			const source = src.slice(i + 1, j);
-			const flags = src.slice(j + 1, end);
 			try {
-				toks.push({ t: "regex", v: new RegExp(source, flags) });
+				toks.push({ t: "regex", v: new RegExp(src.slice(i + 1, j), src.slice(j + 1, end)) });
 			} catch {
 				throw new OmpTypeError(`invalid regular expression "${src.slice(i, end)}"`);
 			}
@@ -269,18 +258,18 @@ function tokenize(src: string): Tok[] {
 				toks.push({ t: "bigint", v: BigInt(raw.slice(0, -1)) });
 			} else {
 				const value = Number(raw);
-				const valid = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(raw) && !Object.is(value, -0) && String(value) === raw;
-				if (!valid) throw new OmpTypeError(`Malformed number literal '${raw}'`);
+				if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(raw) || Object.is(value, -0) || String(value) !== raw)
+					throw new OmpTypeError(`Malformed number literal '${raw}'`);
 				toks.push({ t: "num", v: value });
 			}
 			i = j;
 			continue;
 		}
-		if (isIdentifierStart(src.charCodeAt(i))) {
+		if (isIdentStart(src.charCodeAt(i))) {
 			let j = i + 1;
 			for (; j < n; j++) {
 				const code = src.charCodeAt(j);
-				if (!isIdentifierStart(code) && (code < 48 || code > 57) && code !== 46) break;
+				if (!isIdentStart(code) && (code < 48 || code > 57) && code !== 46) break;
 			}
 			toks.push({ t: "id", v: src.slice(i, j) });
 			i = j;
@@ -295,24 +284,17 @@ function tokenize(src: string): Tok[] {
 
 const CMP: Record<string, true> = { "<": true, "<=": true, ">": true, ">=": true };
 
-/** Resolve named scope aliases and, when present, scoped generic invocations. */
 export interface AliasResolver {
 	(name: string): IR | undefined;
 	hasGeneric?(name: string): boolean;
 	generic?(name: string, arguments_: readonly IR[]): IR | undefined;
 }
 
-/**
- * Resolvers that only intercept the `this` self-reference. A parse under such
- * a resolver of a source with no `this` token is identical to a resolver-free
- * parse, so it may read and populate the string-definition cache.
- */
+/** Resolvers that only intercept `this` may still share the global string-def cache for `this`-free inputs. */
 const THIS_ONLY_RESOLVERS = new WeakSet<AliasResolver>();
-
-/** Declare that `resolve` only intercepts `this` (see THIS_ONLY_RESOLVERS). */
-export function markThisOnlyResolver(resolve: AliasResolver): void {
+export const markThisOnlyResolver = (resolve: AliasResolver): void => {
 	THIS_ONLY_RESOLVERS.add(resolve);
-}
+};
 
 function resolveIdentifier(name: string, src: string, resolve?: AliasResolver): IR {
 	const ir = resolve?.(name) ?? keywordIR(name);
@@ -324,7 +306,7 @@ interface ParsedTop {
 	ir: IR;
 	def?: unknown;
 	hasDefault: boolean;
-	/** Trailing `?` marker — only legal on object property values. */
+	defValidated?: boolean;
 	optional: boolean;
 }
 
@@ -352,14 +334,11 @@ class StrParser {
 
 	#eatOp(v: string): boolean {
 		const t = this.#peek();
-		if (t?.t === "op" && t.v === v) {
-			this.#pos++;
-			return true;
-		}
-		return false;
+		if (t?.t !== "op" || t.v !== v) return false;
+		this.#pos++;
+		return true;
 	}
 
-	/** Full definition with optional trailing `= literal` default and/or `?` optional marker. */
 	parseTop(): ParsedTop {
 		const ir = this.parseUnion();
 		let def: unknown;
@@ -374,14 +353,8 @@ class StrParser {
 			hasDefault = true;
 		}
 		const optional = this.#eatOp("?");
-		this.#expectEnd();
+		if (this.#pos < this.#toks.length) throw new OmpTypeError(`trailing tokens in definition "${this.#src}"`);
 		return { ir, def, hasDefault, optional };
-	}
-
-	#expectEnd(): void {
-		if (this.#pos < this.#toks.length) {
-			throw new OmpTypeError(`trailing tokens in definition "${this.#src}"`);
-		}
 	}
 
 	parseUnion(): IR {
@@ -397,126 +370,97 @@ class StrParser {
 		if (!this.#eatOp("&")) return first;
 		const members = [first, this.parseBounded()];
 		while (this.#eatOp("&")) members.push(this.parseBounded());
-		const literal = members.find((member): member is Extract<IR, { k: "lit" }> => member.k === "lit");
+		const literal = members.find((m): m is Extract<IR, { k: "lit" }> => m.k === "lit");
 		if (literal && typeof literal.v === "number") {
-			for (const member of members) {
+			for (const m of members) {
 				if (
-					member.k === "number" &&
-					((member.int && !Number.isInteger(literal.v)) ||
-						(member.divisor !== undefined && literal.v % member.divisor !== 0) ||
-						(member.min !== undefined && (member.xmin ? literal.v <= member.min : literal.v < member.min)) ||
-						(member.max !== undefined && (member.xmax ? literal.v >= member.max : literal.v > member.max)))
-				) {
+					m.k === "number" &&
+					((m.int && !Number.isInteger(literal.v)) ||
+						(m.divisor !== undefined && literal.v % m.divisor !== 0) ||
+						(m.min !== undefined && (m.xmin ? literal.v <= m.min : literal.v < m.min)) ||
+						(m.max !== undefined && (m.xmax ? literal.v >= m.max : literal.v > m.max)))
+				)
 					throw new OmpTypeError("literal is excluded by intersection");
-				}
 			}
 			return literal;
 		}
 		return { k: "intersection", members };
 	}
 
-	/**
-	 * `NUM CMP base (CMP NUM)?` or `base (CMP NUM)?`, with `[]*` postfix on the
-	 * base AND after a trailing bound — `string>0[]` is an array of bounded
-	 * strings, matching ArkType precedence (bounds bind tighter than `[]`).
-	 */
 	parseBounded(): IR {
 		const t = this.#peek();
 		const t1 = this.#peek(1);
 		if ((t?.t === "num" || t?.t === "date") && t1?.t === "op" && (t1.v === "<" || t1.v === "<=")) {
-			const lo = t.v;
 			this.#pos += 2;
-			let node = this.#eatDivisor(this.parsePostfix());
-			node = applyBound(node, flip(t1.v), lo, this.#src);
+			const node = applyBound(this.#eatDivisor(this.parsePostfix()), flip(t1.v), t.v, this.#src);
 			const t2 = this.#peek();
-			if (!(t2?.t === "op" && CMP[t2.v])) {
+			if (!(t2?.t === "op" && CMP[t2.v]))
 				throw new OmpTypeError(`left bound requires a corresponding right bound in "${this.#src}"`);
-			}
-			if (t2.v === ">" || t2.v === ">=") {
-				throw new OmpTypeError(`right bound must use < or <= in "${this.#src}"`);
-			}
+			if (t2.v === ">" || t2.v === ">=") throw new OmpTypeError(`right bound must use < or <= in "${this.#src}"`);
 			this.#pos++;
 			const hi = this.#next();
-			if (hi.t !== "num" && hi.t !== "date") {
+			if (hi.t !== "num" && hi.t !== "date")
 				throw new OmpTypeError(`expected bound after comparator in "${this.#src}"`);
-			}
-			node = applyBound(node, t2.v, hi.v, this.#src);
-			return this.#eatArraySuffixes(node);
+			return this.#eatArrays(applyBound(node, t2.v, hi.v, this.#src));
 		}
-		let node = this.#eatDivisor(this.parsePostfix());
+		const node = this.#eatDivisor(this.parsePostfix());
 		const t2 = this.#peek();
 		if (t2?.t === "op" && t2.v === "==") {
 			this.#pos++;
 			const limit = this.#next();
-			if (limit.t !== "num" && limit.t !== "bigint" && limit.t !== "date") {
+			if (limit.t !== "num" && limit.t !== "bigint" && limit.t !== "date")
 				throw new OmpTypeError(`expected literal after == in "${this.#src}"`);
-			}
-			node = applyEquality(node, limit.v, this.#src);
-		} else if (t2?.t === "op" && CMP[t2.v] && (this.#peek(1)?.t === "num" || this.#peek(1)?.t === "date")) {
+			return applyEquality(node, limit.v, this.#src);
+		}
+		if (t2?.t === "op" && CMP[t2.v] && (this.#peek(1)?.t === "num" || this.#peek(1)?.t === "date")) {
 			this.#pos++;
 			const limit = this.#next() as Extract<Tok, { t: "num" | "date" }>;
-			node = applyBound(node, t2.v, limit.v, this.#src);
-			node = this.#eatArraySuffixes(node);
+			return this.#eatArrays(applyBound(node, t2.v, limit.v, this.#src));
 		}
 		return node;
 	}
 
 	#eatDivisor(node: IR): IR {
 		if (!this.#eatOp("%")) return node;
-		const divisor = this.#next();
-		if (divisor.t !== "num") throw new OmpTypeError(`expected number after % in "${this.#src}"`);
+		const d = this.#next();
+		if (d.t !== "num") throw new OmpTypeError(`expected number after % in "${this.#src}"`);
 		if (node.k !== "number") throw new OmpTypeError(`% requires number in "${this.#src}"`);
-		if (!Number.isFinite(divisor.v) || !Number.isInteger(divisor.v) || divisor.v === 0)
+		if (!Number.isFinite(d.v) || !Number.isInteger(d.v) || d.v === 0)
 			throw new OmpTypeError(`divisor must be a non-zero integer in "${this.#src}"`);
-		// Copy-on-write: the primary may be a shared node (string-def cache,
-		// generic arguments); stamping it in place would leak into other schemas.
-		return { ...node, divisor: Math.abs(divisor.v) };
+		return { ...node, divisor: Math.abs(d.v) };
 	}
 
-	/** Wrap `node` in array IR for each `[]` pair at the cursor. */
-	#eatArraySuffixes(node: IR): IR {
-		for (;;) {
-			const t = this.#peek();
-			if (!(t?.t === "op" && t.v === "[")) return node;
-			this.#pos++;
+	#eatArrays(node: IR): IR {
+		while (this.#eatOp("[")) {
 			if (!this.#eatOp("]")) throw new OmpTypeError(`expected ']' in "${this.#src}"`);
 			node = { k: "array", el: node };
 		}
+		return node;
 	}
 
 	parsePostfix(): IR {
 		let node = this.parsePrimary();
 		for (;;) {
-			const t = this.#peek();
-			if (t?.t === "op" && t.v === "[") {
-				this.#pos++;
+			if (this.#eatOp("[")) {
 				if (!this.#eatOp("]")) throw new OmpTypeError(`expected ']' in "${this.#src}"`);
 				node = { k: "array", el: node };
-				continue;
-			}
-			if (t?.t === "op" && t.v === "#") {
-				this.#pos++;
-				const name = this.#next();
-				if (name.t !== "id") throw new OmpTypeError(`expected brand name after # in "${this.#src}"`);
-				continue;
-			}
-			break;
+			} else if (this.#eatOp("#")) {
+				if (this.#next().t !== "id") throw new OmpTypeError(`expected brand name after # in "${this.#src}"`);
+			} else return node;
 		}
-		return node;
 	}
 
 	#parseGenericArguments(): IR[] {
 		this.#eatOp("<");
-		const arguments_: IR[] = [];
-		if (this.#eatOp(">")) return arguments_;
+		const args: IR[] = [];
+		if (this.#eatOp(">")) return args;
 		for (;;) {
-			arguments_.push(this.parseUnion());
-			if (this.#eatOp(">")) return arguments_;
+			args.push(this.parseUnion());
+			if (this.#eatOp(">")) return args;
 			if (!this.#eatOp(",")) throw new OmpTypeError(`expected ',' or '>' in "${this.#src}"`);
 			const next = this.#peek();
-			if (next?.t === "op" && (next.v === "," || next.v === ">")) {
+			if (next?.t === "op" && (next.v === "," || next.v === ">"))
 				throw new OmpTypeError(`generic arguments cannot be empty in "${this.#src}"`);
-			}
 		}
 	}
 
@@ -538,22 +482,23 @@ class StrParser {
 					throw error;
 				}
 			}
-			if (t.v === "Array.liftFrom" && this.#peek()?.t === "op" && this.#peek()?.v === "<") {
-				this.#pos++;
-				const element = this.parsePrimary();
-				if (!this.#eatOp(">")) throw new OmpTypeError(`expected '>' in "${this.#src}"`);
-				return liftFromIR(element);
-			}
-			if (t.v === "Record" && this.#peek()?.t === "op" && this.#peek()?.v === "<") {
-				const arguments_ = this.#parseGenericArguments();
-				if (arguments_.length !== 2) throw new OmpTypeError("Record requires two arguments");
-				return { k: "object", props: [], index: arguments_[1], extras: "keep" };
-			}
-			if (this.#peek()?.t === "op" && this.#peek()?.v === "<" && this.#resolve?.hasGeneric?.(t.v)) {
-				const arguments_ = this.#parseGenericArguments();
-				const instantiated = this.#resolve.generic?.(t.v, arguments_);
-				if (!instantiated) throw new OmpTypeError(`unknown generic "${t.v}" in "${this.#src}"`);
-				return instantiated;
+			if (this.#peek()?.t === "op" && this.#peek()?.v === "<") {
+				if (t.v === "Array.liftFrom") {
+					this.#pos++;
+					const el = this.parsePrimary();
+					if (!this.#eatOp(">")) throw new OmpTypeError(`expected '>' in "${this.#src}"`);
+					return liftFromIR(el);
+				}
+				if (t.v === "Record") {
+					const args = this.#parseGenericArguments();
+					if (args.length !== 2) throw new OmpTypeError("Record requires two arguments");
+					return { k: "object", props: [], index: args[1], extras: "keep" };
+				}
+				if (this.#resolve?.hasGeneric?.(t.v)) {
+					const instantiated = this.#resolve.generic?.(t.v, this.#parseGenericArguments());
+					if (!instantiated) throw new OmpTypeError(`unknown generic "${t.v}" in "${this.#src}"`);
+					return instantiated;
+				}
 			}
 			return resolveIdentifier(t.v, this.#src, this.#resolve);
 		}
@@ -564,39 +509,237 @@ class StrParser {
 const STRING_DEF_CACHE_MAX = 1_024;
 const stringDefCache = new Map<string, ParsedTop>();
 
-function isWhitespaceAt(src: string, index: number): boolean {
+const isWsAt = (src: string, index: number): boolean => {
 	const code = src.charCodeAt(index);
 	return code === 32 || (code >= 9 && code <= 13) || (code > 127 && /\s/.test(src[index]));
+};
+
+const CORE_PARSED: Record<string, ParsedTop> = Object.create(null);
+for (const name in CORE_KEYWORDS) CORE_PARSED[name] = { ir: CORE_KEYWORDS[name], hasDefault: false, optional: false };
+for (const name of ["string", "number", "boolean"])
+	CORE_PARSED[`${name}[]`] = {
+		ir: simpleIR({ k: "array", el: CORE_KEYWORDS[name] }),
+		hasDefault: false,
+		optional: false,
+	};
+
+function isSimpleIdent(src: string): boolean {
+	let end = src.length;
+	if (end === 0 || !isIdentStart(src.charCodeAt(0))) return false;
+	if (end >= 3 && src.charCodeAt(end - 2) === 91 && src.charCodeAt(end - 1) === 93) end -= 2;
+	for (let i = 1; i < end; i++) {
+		const c = src.charCodeAt(i);
+		if (!isIdentStart(c) && (c < 48 || c > 57) && c !== 46) return false;
+	}
+	return true;
 }
 
-/** Fast path for the literal unions pervasive in command schemas. */
-function parseLiteralUnion(src: string): IR | undefined {
-	let members: Extract<IR, { k: "lit" }>[] | undefined;
-	let index = 0;
-	while (index < src.length && isWhitespaceAt(src, index)) index++;
+function parseStrictNumber(src: string, start: number, end: number): number | undefined {
+	if (start >= end) return undefined;
+	let i = start;
+	if (src.charCodeAt(i) === 45) i++;
+	if (i >= end) return undefined;
+	let seenDot = false;
+	for (let j = i; j < end; j++) {
+		const c = src.charCodeAt(j);
+		if (c >= 48 && c <= 57) continue;
+		if (c === 46 && !seenDot && j > i && j + 1 < end) {
+			seenDot = true;
+			continue;
+		}
+		return undefined;
+	}
+	const raw = start === 0 && end === src.length ? src : src.slice(start, end);
+	const val = Number(raw);
+	return Object.is(val, -0) || String(val) !== raw ? undefined : val;
+}
+
+function readIdentEnd(src: string, start: number, limit: number): number {
+	let i = start;
+	while (i < limit) {
+		const c = src.charCodeAt(i);
+		if (!isIdentStart(c) && (c < 48 || c > 57) && c !== 46) break;
+		i++;
+	}
+	return i;
+}
+
+function makeBoundIR(
+	kind: string,
+	min: number | undefined,
+	xmin: boolean,
+	max: number | undefined,
+	xmax: boolean,
+): IR | undefined {
+	if (kind === "string") {
+		if (
+			(min !== undefined && (!Number.isInteger(min) || min < 0)) ||
+			(max !== undefined && (!Number.isInteger(max) || max < 0))
+		)
+			return undefined;
+		const lo = min === undefined ? undefined : xmin ? min + 1 : min;
+		const hi = max === undefined ? undefined : xmax ? max - 1 : max;
+		if ((lo !== undefined && hi !== undefined && lo > hi) || (hi !== undefined && hi < 0)) return undefined;
+		const ir: Extract<IR, { k: "string" }> = { k: "string" };
+		if (lo !== undefined) ir.min = lo;
+		if (hi !== undefined) ir.max = hi;
+		return simpleIR(ir);
+	}
+	if (min !== undefined && max !== undefined && (min > max || (min === max && (xmin || xmax)))) return undefined;
+	const ir: Extract<IR, { k: "number" }> = kind === "number.integer" ? { k: "number", int: true } : { k: "number" };
+	if (min !== undefined) {
+		ir.min = min;
+		ir.xmin = xmin;
+	}
+	if (max !== undefined) {
+		ir.max = max;
+		ir.xmax = xmax;
+	}
+	return simpleIR(ir);
+}
+
+/** Fast path for literal/keyword unions and `(a | b)[]` pervasive in tool schemas. */
+function parseSimpleUnion(src: string, allowKeywords: boolean): IR | undefined {
+	let i = 0;
+	let endLimit = src.length;
+	let wrapArray = false;
+	while (i < endLimit && isWsAt(src, i)) i++;
+	if (src[i] === "(" && endLimit >= i + 4 && src.endsWith(")[]")) {
+		wrapArray = true;
+		i++;
+		endLimit -= 3;
+		while (i < endLimit && isWsAt(src, i)) i++;
+	}
+	let first: IR | undefined;
+	let members: IR[] | undefined;
 	for (;;) {
-		const quote = src[index];
-		if (quote !== "'" && quote !== '"') return undefined;
-		const end = src.indexOf(quote, index + 1);
-		if (end < 0) return undefined;
-		const value = src.slice(index + 1, end);
-		if (value.includes("\\")) return undefined; // Let the tokenizer decode escapes.
-		const member = { k: "lit", v: value } as const;
-		members?.push(member);
-		index = end + 1;
-		while (index < src.length && isWhitespaceAt(src, index)) index++;
-		if (index === src.length) {
-			if (!members) return member;
-			const ir: IR = { k: "union", members };
-			ir[kSimple] = isSimpleUnion(members);
-			ir[kSimpleOwner] = ir;
+		if (i >= endLimit) return undefined;
+		const ch = src[i];
+		let member: IR | undefined;
+		if (ch === "'" || ch === '"') {
+			const end = src.indexOf(ch, i + 1);
+			if (end < 0 || end >= endLimit) return undefined;
+			const value = src.slice(i + 1, end);
+			if (value.includes("\\")) return undefined;
+			member = simpleIR({ k: "lit", v: value });
+			i = end + 1;
+		} else if (allowKeywords && isIdentStart(src.charCodeAt(i))) {
+			const j = readIdentEnd(src, i + 1, endLimit);
+			member = CORE_KEYWORDS[src.slice(i, j)];
+			if (member === undefined) return undefined;
+			i = j;
+		} else {
+			return undefined;
+		}
+		if (members !== undefined) members.push(member);
+		else if (first === undefined) first = member;
+		else members = [first, member];
+		while (i < endLimit && isWsAt(src, i)) i++;
+		if (i === endLimit) {
+			let ir: IR = first!;
+			if (members !== undefined) {
+				ir = { k: "union", members };
+				if (isSimpleUnion(members)) simpleIR(ir);
+				else {
+					ir[kSimple] = false;
+					ir[kSimpleOwner] = ir;
+				}
+			}
+			if (wrapArray) {
+				const arr: IR = { k: "array", el: ir };
+				if (isSimpleIR(ir)) simpleIR(arr);
+				else {
+					arr[kSimple] = false;
+					arr[kSimpleOwner] = arr;
+				}
+				return arr;
+			}
 			return ir;
 		}
-		if (src[index] !== "|") return undefined;
-		members ??= [member];
-		index++;
-		while (index < src.length && isWhitespaceAt(src, index)) index++;
+		if (src[i] !== "|") return undefined;
+		i++;
+		while (i < endLimit && isWsAt(src, i)) i++;
 	}
+}
+
+/** Zero-regex fast path for bounded primitives (`number >= 0`, `0 < number <= 3600`) and primitive defaults. */
+function parseSimpleBoundOrDefault(src: string): ParsedTop | undefined {
+	const len = src.length;
+	const c0 = src.charCodeAt(0);
+	if (c0 === 110 || c0 === 115 || c0 === 98) {
+		let i = readIdentEnd(src, 1, len);
+		const kind = src.slice(0, i);
+		if (kind !== "number" && kind !== "number.integer" && kind !== "string" && kind !== "boolean") return undefined;
+		while (i < len && isWsAt(src, i)) i++;
+		if (i >= len) return undefined;
+		const op0 = src.charCodeAt(i);
+		if (op0 === 61 && src.charCodeAt(i + 1) !== 61) {
+			i++;
+			while (i < len && isWsAt(src, i)) i++;
+			if (i >= len) return undefined;
+			let def: unknown;
+			let defValidated = false;
+			const ch = src.charCodeAt(i);
+			if (ch === 39 || ch === 34) {
+				if (src.charCodeAt(len - 1) !== ch || len - 1 === i) return undefined;
+				const raw = src.slice(i + 1, len - 1);
+				if (raw.includes("\\") || raw.includes(src[i])) return undefined;
+				def = raw;
+				defValidated = kind === "string";
+			} else {
+				const raw = src.slice(i);
+				if (raw === "true" || raw === "false") {
+					def = raw === "true";
+					defValidated = kind === "boolean";
+				} else if (raw === "null") def = null;
+				else if (raw === "undefined") def = undefined;
+				else {
+					const num = parseStrictNumber(src, i, len);
+					if (num === undefined) return undefined;
+					def = num;
+					defValidated =
+						(kind === "number" && Number.isFinite(num)) || (kind === "number.integer" && Number.isInteger(num));
+				}
+			}
+			return { ir: CORE_KEYWORDS[kind], def, hasDefault: true, defValidated, optional: false };
+		}
+		if ((op0 === 60 || op0 === 62) && kind !== "boolean") {
+			const eq = src.charCodeAt(i + 1) === 61;
+			i += eq ? 2 : 1;
+			while (i < len && isWsAt(src, i)) i++;
+			const val = parseStrictNumber(src, i, len);
+			if (val === undefined) return undefined;
+			const ir =
+				op0 === 62 ? makeBoundIR(kind, val, !eq, undefined, false) : makeBoundIR(kind, undefined, false, val, !eq);
+			return ir === undefined ? undefined : { ir, hasDefault: false, optional: false };
+		}
+		return undefined;
+	}
+	if ((c0 >= 48 && c0 <= 57) || c0 === 45) {
+		let i = 1;
+		while (i < len && ((src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) || src.charCodeAt(i) === 46)) i++;
+		const lo = parseStrictNumber(src, 0, i);
+		if (lo === undefined) return undefined;
+		while (i < len && isWsAt(src, i)) i++;
+		if (src.charCodeAt(i) !== 60) return undefined;
+		const xmin = src.charCodeAt(i + 1) !== 61;
+		i += xmin ? 1 : 2;
+		while (i < len && isWsAt(src, i)) i++;
+		const kindStart = i;
+		i = readIdentEnd(src, i, len);
+		const kind = src.slice(kindStart, i);
+		if (kind !== "number" && kind !== "number.integer" && kind !== "string") return undefined;
+		while (i < len && isWsAt(src, i)) i++;
+		if (src.charCodeAt(i) !== 60) return undefined;
+		const xmax = src.charCodeAt(i + 1) !== 61;
+		i += xmax ? 1 : 2;
+		while (i < len && isWsAt(src, i)) i++;
+		const hi = parseStrictNumber(src, i, len);
+		if (hi === undefined) return undefined;
+		const ir = makeBoundIR(kind, lo, xmin, hi, xmax);
+		return ir === undefined ? undefined : { ir, hasDefault: false, optional: false };
+	}
+	return undefined;
 }
 
 function genericArguments(src: string): { name: string; args: string[] } | undefined {
@@ -608,34 +751,25 @@ function genericArguments(src: string): { name: string; args: string[] } | undef
 	let depth = 0;
 	let quote = "";
 	let start = 0;
-	for (let index = 0; index < body.length; index++) {
-		const char = body[index];
+	for (let i = 0; i < body.length; i++) {
+		const ch = body[i];
 		if (quote !== "") {
-			if (char === quote && body[index - 1] !== "\\") quote = "";
-			continue;
-		}
-		if (char === "'" || char === '"' || char === "`") {
-			quote = char;
-		} else if (char === "<" || char === "(" || char === "[") {
-			depth++;
-		} else if (char === ">" || char === ")" || char === "]") {
-			depth--;
-		} else if (char === "," && depth === 0) {
-			args.push(body.slice(start, index).trim());
-			start = index + 1;
+			if (ch === quote && body[i - 1] !== "\\") quote = "";
+		} else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
+		else if (ch === "<" || ch === "(" || ch === "[") depth++;
+		else if (ch === ">" || ch === ")" || ch === "]") depth--;
+		else if (ch === "," && depth === 0) {
+			args.push(body.slice(start, i).trim());
+			start = i + 1;
 		}
 	}
 	args.push(body.slice(start).trim());
 	return { name, args };
 }
 
-function genericKeys(ir: IR): Set<PropertyKey> {
-	const keys = new Set<PropertyKey>();
-	const visit = (node: IR): void => {
-		if (node.k === "lit" && typeof node.v === "string") keys.add(node.v);
-		else if (node.k === "union") for (const member of node.members) visit(member);
-	};
-	visit(ir);
+function genericKeys(ir: IR, keys = new Set<PropertyKey>()): Set<PropertyKey> {
+	if (ir.k === "lit" && typeof ir.v === "string") keys.add(ir.v);
+	else if (ir.k === "union") for (const m of ir.members) genericKeys(m, keys);
 	return keys;
 }
 
@@ -652,19 +786,16 @@ function resolveStructuralIR(ir: IR): IR {
 function mergeObjectIR(left: IR, right: IR): ObjectIR {
 	left = resolveStructuralIR(left);
 	right = resolveStructuralIR(right);
-	if (left.k !== "object" || right.k !== "object") {
-		throw new OmpTypeError("Merge requires object arguments");
-	}
+	if (left.k !== "object" || right.k !== "object") throw new OmpTypeError("Merge requires object arguments");
 	return mergeObjects(left, right);
 }
 
-/** Merge two object IRs: `right`'s props, index signatures and extras win, as in TypeScript's `Merge`. */
 export function mergeObjects(left: ObjectIR, right: ObjectIR): ObjectIR {
 	const props = [...left.props];
 	for (const prop of right.props) {
-		const index = props.findIndex(candidate => candidate.key === prop.key);
-		if (index < 0) props.push(prop);
-		else props[index] = prop;
+		const idx = props.findIndex(c => c.key === prop.key);
+		if (idx < 0) props.push(prop);
+		else props[idx] = prop;
 	}
 	return {
 		k: "object",
@@ -679,73 +810,55 @@ export function mergeObjects(left: ObjectIR, right: ObjectIR): ObjectIR {
 	};
 }
 
-/** `Array.liftFrom<T>`: accepts `T` or `T[]`, always yields an array. */
 function liftFromIR(element: IR): IR {
 	const array: IR = { k: "array", el: element, desc: "an object" };
 	return {
 		k: "morph",
 		input: { k: "union", members: [element, array] },
-		fn: value => (Array.isArray(value) ? value : [value]),
+		fn: v => (Array.isArray(v) ? v : [v]),
 		out: array,
 	};
 }
 
 function parseGeneric(src: string, resolve?: AliasResolver): IR | undefined {
-	const generic = genericArguments(src);
-	if (generic === undefined) return undefined;
-	if (generic.name === "Array.liftFrom" && generic.args.length === 1) {
-		return liftFromIR(parseDef(generic.args[0], resolve));
+	const g = genericArguments(src);
+	if (g === undefined) return undefined;
+	if (g.name === "Array.liftFrom" && g.args.length === 1) return liftFromIR(parseDef(g.args[0], resolve));
+	if (g.name === "Record" && g.args.length === 2)
+		return { k: "object", props: [], index: parseDef(g.args[1], resolve), extras: "keep" };
+	if ((g.name === "Extract" || g.name === "Exclude") && g.args.length === 2)
+		return distributeFilter(parseDef(g.args[0], resolve), parseDef(g.args[1], resolve), g.name === "Extract");
+	if ((g.name === "Partial" || g.name === "Required") && g.args.length === 1) {
+		const obj = resolveStructuralIR(parseDef(g.args[0], resolve));
+		if (obj.k !== "object") throw new OmpTypeError(`${g.name} requires an object`);
+		return { ...obj, props: obj.props.map(p => ({ ...p, opt: g.name === "Partial" })) };
 	}
-	if (generic.name === "Record" && generic.args.length === 2) {
-		return { k: "object", props: [], index: parseDef(generic.args[1], resolve), extras: "keep" };
+	if ((g.name === "Pick" || g.name === "Omit") && g.args.length === 2) {
+		const obj = resolveStructuralIR(parseDef(g.args[0], resolve));
+		if (obj.k !== "object") throw new OmpTypeError(`${g.name} requires an object`);
+		const keys = genericKeys(parseDef(g.args[1], resolve));
+		return { ...obj, props: obj.props.filter(p => keys.has(p.key) === (g.name === "Pick")) };
 	}
-	if ((generic.name === "Extract" || generic.name === "Exclude") && generic.args.length === 2) {
-		return distributeFilter(
-			parseDef(generic.args[0], resolve),
-			parseDef(generic.args[1], resolve),
-			generic.name === "Extract",
-		);
-	}
-	if ((generic.name === "Partial" || generic.name === "Required") && generic.args.length === 1) {
-		const object = resolveStructuralIR(parseDef(generic.args[0], resolve));
-		if (object.k !== "object") throw new OmpTypeError(`${generic.name} requires an object`);
-		const optional = generic.name === "Partial";
-		return { ...object, props: object.props.map(prop => ({ ...prop, opt: optional })) };
-	}
-	if ((generic.name === "Pick" || generic.name === "Omit") && generic.args.length === 2) {
-		const object = resolveStructuralIR(parseDef(generic.args[0], resolve));
-		if (object.k !== "object") throw new OmpTypeError(`${generic.name} requires an object`);
-		const keys = genericKeys(parseDef(generic.args[1], resolve));
-		const pick = generic.name === "Pick";
-		return { ...object, props: object.props.filter(prop => keys.has(prop.key) === pick) };
-	}
-	if (generic.name === "Merge" && generic.args.length === 2) {
-		return mergeObjectIR(parseDef(generic.args[0], resolve), parseDef(generic.args[1], resolve));
-	}
+	if (g.name === "Merge" && g.args.length === 2)
+		return mergeObjectIR(parseDef(g.args[0], resolve), parseDef(g.args[1], resolve));
 	return undefined;
 }
 
-/**
- * Subtype comparison lives in `type.ts` (it needs full traversal), so it is
- * installed here at module load for the parser's `Extract`/`Exclude` support.
- */
-let isAssignable: (source: IR, target: IR) => boolean = () => false;
-
-/** Install the assignability comparator used by `Extract`/`Exclude`. */
-export function useAssignability(compare: (source: IR, target: IR) => boolean): void {
+let isAssignable: ((source: IR, target: IR) => boolean) | undefined;
+export const useAssignability = (compare: (source: IR, target: IR) => boolean): void => {
 	isAssignable = compare;
-}
+};
 
-/**
- * Distribute `base` over its union members, keeping those assignable to
- * `target` (`keepAssignable`) or those that are not (`Exclude`).
- */
 export function distributeFilter(base: IR, target: IR, keepAssignable: boolean): IR {
+	const compare = (isAssignable ??= (require("./ark-extras") as typeof ArkExtrasMod).isSubtype);
 	const resolved = base.k === "alias" ? base.resolve() : base;
 	const members = resolved.k === "union" ? resolved.members : [resolved];
-	const retained = members.filter(member => isAssignable(member, target) === keepAssignable);
-	if (retained.length === 0) return { k: "never" };
-	return retained.length === 1 ? retained[0] : { k: "union", members: retained };
+	const retained = members.filter(m => compare(m, target) === keepAssignable);
+	return retained.length === 0
+		? { k: "never" }
+		: retained.length === 1
+			? retained[0]
+			: { k: "union", members: retained };
 }
 
 function parseRegexExec(src: string): IR {
@@ -760,236 +873,164 @@ function parseRegexExec(src: string): IR {
 	return {
 		k: "morph",
 		input: patternIR(regex),
-		fn: (value, context) => {
+		fn: (value, ctx) => {
 			regex.lastIndex = 0;
-			return regex.exec(value as string) ?? context.error(`a string matching ${regex}`);
+			return regex.exec(value as string) ?? ctx.error(`a string matching ${regex}`);
 		},
 	};
 }
 
-/** Parse recurring global DSL fragments once; scoped aliases bypass the cache. */
 function parseStringDef(src: string, resolve?: AliasResolver): ParsedTop {
 	const cacheable = resolve === undefined || (!src.includes("this") && THIS_ONLY_RESOLVERS.has(resolve));
 	if (cacheable) {
+		const core = CORE_PARSED[src];
+		if (core !== undefined) return core;
 		const cached = stringDefCache.get(src);
 		if (cached) return cached;
 	}
-	if (/^[A-Za-z_$][\w.$]*(?:\[\])?$/.test(src)) {
+	let parsed: ParsedTop | undefined;
+	const c0 = src.charCodeAt(0);
+	if (isSimpleIdent(src)) {
 		const array = src.endsWith("]");
 		const name = array ? src.slice(0, -2) : src;
 		if (name !== "keyof") {
-			const element = resolveIdentifier(name, src, resolve);
-			const parsed: ParsedTop = {
-				ir: array ? { k: "array", el: element } : element,
+			const el = resolveIdentifier(name, src, resolve);
+			parsed = { ir: array ? { k: "array", el } : el, hasDefault: false, optional: false };
+		}
+	}
+	if (parsed === undefined) {
+		const pipeIndex = src.indexOf("|>");
+		if (pipeIndex >= 0) {
+			const input = src.slice(0, pipeIndex).trim();
+			const output = src.slice(pipeIndex + 2).trim();
+			if (input.length === 0 || output.length === 0)
+				throw new OmpTypeError(`pipe expression requires operands in "${src}"`);
+			const parsedIn = parseStringDef(input, resolve);
+			if (parsedIn.hasDefault) throw new OmpTypeError(`unexpected pipe expression after default in "${src}"`);
+			parsed = {
+				ir: { k: "morph", input: parsedIn.ir, fn: v => v, out: parseStringDef(output, resolve).ir },
 				hasDefault: false,
 				optional: false,
 			};
-			if (cacheable && stringDefCache.size < STRING_DEF_CACHE_MAX) stringDefCache.set(src, parsed);
-			return parsed;
+		} else {
+			let ir: IR | undefined;
+			if (c0 === 39 || c0 === 34 || c0 === 40 || isWsAt(src, 0) || (cacheable && src.includes("|")))
+				ir = parseSimpleUnion(src, cacheable);
+			if (ir !== undefined) {
+				parsed = { ir, hasDefault: false, optional: false };
+			} else {
+				if (cacheable) parsed = parseSimpleBoundOrDefault(src);
+				if (parsed === undefined) {
+					if (src.startsWith("x/")) ir = parseRegexExec(src);
+					else if (src.endsWith(">")) ir = parseGeneric(src, resolve);
+					else if (c0 === 96 && src.endsWith("`")) ir = templateIR(src.slice(1, -1));
+					parsed =
+						ir === undefined
+							? new StrParser(src, resolve).parseTop()
+							: { ir, hasDefault: false, optional: false };
+				}
+			}
 		}
 	}
-	const pipeIndex = src.indexOf("|>");
-	if (pipeIndex >= 0) {
-		const input = src.slice(0, pipeIndex).trim();
-		const output = src.slice(pipeIndex + 2).trim();
-		if (input.length === 0 || output.length === 0) {
-			throw new OmpTypeError(`pipe expression requires operands in "${src}"`);
-		}
-		const parsedInput = parseStringDef(input, resolve);
-		if (parsedInput.hasDefault) {
-			throw new OmpTypeError(`unexpected pipe expression after default in "${src}"`);
-		}
-		const parsed: ParsedTop = {
-			ir: {
-				k: "morph",
-				input: parsedInput.ir,
-				fn: value => value,
-				out: parseStringDef(output, resolve).ir,
-			},
-			hasDefault: false,
-			optional: false,
-		};
-		if (cacheable && stringDefCache.size < STRING_DEF_CACHE_MAX) stringDefCache.set(src, parsed);
-		return parsed;
-	}
-	const first = src[0];
-	let ir: IR | undefined;
-	if (first === "'" || first === '"' || isWhitespaceAt(src, 0)) ir = parseLiteralUnion(src);
-	if (ir === undefined) {
-		if (src.startsWith("x/")) ir = parseRegexExec(src);
-		else if (src.endsWith(">")) ir = parseGeneric(src, resolve);
-		else if (first === "`" && src.endsWith("`")) ir = templateIR(src.slice(1, -1));
-	}
-
-	const parsed: ParsedTop =
-		ir === undefined ? new StrParser(src, resolve).parseTop() : { ir, hasDefault: false, optional: false };
 	if (cacheable && stringDefCache.size < STRING_DEF_CACHE_MAX) stringDefCache.set(src, parsed);
 	return parsed;
 }
 
-function flip(op: string): string {
-	switch (op) {
-		case "<":
-			return ">";
-		case "<=":
-			return ">=";
-		case ">":
-			return "<";
-		default:
-			return "<=";
-	}
-}
+const flip = (op: string): string => (op === "<" ? ">" : op === "<=" ? ">=" : op === ">" ? "<" : "<=");
+const acceptsDate = (node: IR): boolean =>
+	(node.k === "instance" && node.ctor === Date) || (node.k === "refine" && acceptsDate(node.base));
+const boundKind = (node: IR): "number" | "length" | "date" | undefined =>
+	node.k === "number"
+		? "number"
+		: node.k === "string" || node.k === "array"
+			? "length"
+			: acceptsDate(node)
+				? "date"
+				: undefined;
 
 function applyEquality(node: IR, value: number | bigint | Date, src: string): IR {
-	if (node.k === "union") {
-		return { k: "union", members: node.members.map(member => applyEquality(member, value, src)) };
-	}
+	if (node.k === "union") return { k: "union", members: node.members.map(m => applyEquality(m, value, src)) };
 	if (value instanceof Date) {
 		if (!acceptsDate(node)) throw new OmpTypeError(`Date equality requires Date in "${src}"`);
 		return { k: "lit", v: value };
 	}
-	if (node.k === "number" && typeof value === "number") return { k: "lit", v: value };
-	if (node.k === "bigint" && typeof value === "bigint") return { k: "lit", v: value };
+	if ((node.k === "number" && typeof value === "number") || (node.k === "bigint" && typeof value === "bigint"))
+		return { k: "lit", v: value };
 	if ((node.k === "string" || node.k === "array") && typeof value === "number") {
-		if (!Number.isInteger(value) || value < 0) {
+		if (!Number.isInteger(value) || value < 0)
 			throw new OmpTypeError(`exact length must be a non-negative integer in "${src}"`);
-		}
 		return { ...node, min: value, max: value };
 	}
 	throw new OmpTypeError(`equality literal is incompatible with ${node.k} in "${src}"`);
 }
 
-/**
- * Apply `node CMP value` — numeric/string/array ranges or Date bounds.
- * Copy-on-write: `node` may be shared (string-def cache, generic arguments,
- * resolved aliases), so bounds land on a fresh node, never in place.
- */
 function applyBound(node: IR, op: string, value: number | Date, src: string): IR {
 	if (node.k === "alias") return applyBound(node.resolve(), op, value, src);
-	if (node.k === "refine" && !(value instanceof Date)) {
-		return { ...node, base: applyBound(node.base, op, value, src) };
-	}
+	if (node.k === "refine" && !(value instanceof Date)) return { ...node, base: applyBound(node.base, op, value, src) };
 	if (node.k === "union") {
-		const kinds = new Set(node.members.map(boundKind));
-		if (kinds.size !== 1) throw new OmpTypeError(`cannot apply one bound to multiple bound kinds in "${src}"`);
-		return { k: "union", members: node.members.map(member => applyBound(member, op, value, src)) };
+		if (new Set(node.members.map(boundKind)).size !== 1)
+			throw new OmpTypeError(`cannot apply one bound to multiple bound kinds in "${src}"`);
+		return { k: "union", members: node.members.map(m => applyBound(m, op, value, src)) };
 	}
-	if (!(value instanceof Date) && acceptsDate(node)) {
-		return applyBound(node, op, new Date(value), src);
-	}
+	if (!(value instanceof Date) && acceptsDate(node)) return applyBound(node, op, new Date(value), src);
 	if (value instanceof Date) {
 		if (!acceptsDate(node)) throw new OmpTypeError(`date bound requires Date in "${src}"`);
 		const limit = value.valueOf();
-		const relation =
+		const rel =
 			op === ">=" ? "on or after" : op === ">" ? "later than" : op === "<=" ? "on or before" : "earlier than";
 		return {
 			k: "refine",
 			base: node,
 			pred: input => {
 				if (!(input instanceof Date)) return false;
-				const time = input.valueOf();
-				return op === ">=" ? time >= limit : op === ">" ? time > limit : op === "<=" ? time <= limit : time < limit;
+				const t = input.valueOf();
+				return op === ">=" ? t >= limit : op === ">" ? t > limit : op === "<=" ? t <= limit : t < limit;
 			},
-			expected: `a Date ${relation} ${value.toISOString()}`,
+			expected: `a Date ${rel} ${value.toISOString()}`,
 		};
 	}
 	if (node.k === "number") {
-		const bounded = { ...node };
-		switch (op) {
-			case ">=":
-				bounded.min = value;
-				bounded.xmin = false;
-				break;
-			case ">":
-				bounded.min = value;
-				bounded.xmin = true;
-				break;
-			case "<=":
-				bounded.max = value;
-				bounded.xmax = false;
-				break;
-			case "<":
-				bounded.max = value;
-				bounded.xmax = true;
-				break;
-		}
-		if (
-			bounded.min !== undefined &&
-			bounded.max !== undefined &&
-			(bounded.min > bounded.max || (bounded.min === bounded.max && (bounded.xmin || bounded.xmax)))
-		) {
+		const b =
+			op === ">=" || op === ">"
+				? { ...node, min: value, xmin: op === ">" }
+				: { ...node, max: value, xmax: op === "<" };
+		if (b.min !== undefined && b.max !== undefined && (b.min > b.max || (b.min === b.max && (b.xmin || b.xmax))))
 			throw new OmpTypeError(`numeric range is unsatisfiable in "${src}"`);
-		}
-		return bounded;
+		return b;
 	}
 	if (node.k === "string" || node.k === "array") {
-		if (!Number.isInteger(value) || value < 0) {
+		if (!Number.isInteger(value) || value < 0)
 			throw new OmpTypeError(`length bound must be a non-negative integer in "${src}"`);
-		}
-		const bounded = { ...node };
-		switch (op) {
-			case ">=":
-				bounded.min = value;
-				break;
-			case ">":
-				bounded.min = value + 1;
-				break;
-			case "<=":
-				bounded.max = value;
-				break;
-			case "<":
-				bounded.max = value - 1;
-				break;
-		}
-		if (
-			(bounded.min !== undefined && bounded.max !== undefined && bounded.min > bounded.max) ||
-			(bounded.max ?? 0) < 0
-		) {
+		const b =
+			op === ">="
+				? { ...node, min: value }
+				: op === ">"
+					? { ...node, min: value + 1 }
+					: op === "<="
+						? { ...node, max: value }
+						: { ...node, max: value - 1 };
+		if ((b.min !== undefined && b.max !== undefined && b.min > b.max) || (b.max ?? 0) < 0)
 			throw new OmpTypeError(`length range is unsatisfiable in "${src}"`);
-		}
-		return bounded;
+		return b;
 	}
 	throw new OmpTypeError(`cannot bound ${node.k} in "${src}"`);
 }
 
-function acceptsDate(node: IR): boolean {
-	return (node.k === "instance" && node.ctor === Date) || (node.k === "refine" && acceptsDate(node.base));
-}
-
 // ── definition parser ────────────────────────────────────────────────────────
 
-function isEmbedded(def: unknown): def is EmbeddableSchema {
-	return (typeof def === "function" || (typeof def === "object" && def !== null)) && IR_BRAND in def;
-}
+const isEmbedded = (def: unknown): def is EmbeddableSchema =>
+	(typeof def === "function" || (typeof def === "object" && def !== null)) && IR_BRAND in def;
 
-/** Embed a schema value: inline pure structure, keep `sub` nodes for stepped schemas. */
 export function embed(schema: EmbeddableSchema): IR {
 	if (schema.hasSteps) return { k: "sub", schema, desc: schema.description, descAuto: schema.ir.desc === undefined };
-	if (schema.description !== undefined && schema.ir.desc === undefined) {
+	if (schema.description !== undefined && schema.ir.desc === undefined)
 		return { ...schema.ir, desc: schema.description, descAuto: true };
-	}
 	return schema.ir;
-}
-function boundKind(node: IR): "number" | "length" | "date" | undefined {
-	if (node.k === "number") return "number";
-	if (node.k === "string" || node.k === "array") return "length";
-	if (acceptsDate(node)) return "date";
-	return undefined;
-}
-
-function isCallback(value: unknown): value is (input: unknown, context: MorphContext) => unknown {
-	return typeof value === "function";
-}
-
-function isConstructor(value: unknown): value is Constructor {
-	return typeof value === "function" && value.prototype !== undefined;
 }
 
 function parseTupleItem(def: unknown, resolve?: AliasResolver): TupleItemIR {
-	if (Array.isArray(def) && def.length === 2 && def[1] === "?") {
-		return { val: parseDef(def[0], resolve), opt: true };
-	}
-	if (Array.isArray(def) && def.length === 3 && def[1] === "=") {
+	if (Array.isArray(def) && def.length === 2 && def[1] === "?") return { val: parseDef(def[0], resolve), opt: true };
+	if (Array.isArray(def) && def.length === 3 && def[1] === "=")
 		return {
 			val: parseDef(def[0], resolve),
 			opt: true,
@@ -997,60 +1038,26 @@ function parseTupleItem(def: unknown, resolve?: AliasResolver): TupleItemIR {
 			defFactory: typeof def[2] === "function",
 			hasDefault: true,
 		};
-	}
 	if (typeof def === "string") {
-		const parsed = parseStringDef(def, resolve);
-		return {
-			val: parsed.ir,
-			opt: parsed.optional || parsed.hasDefault,
-			def: parsed.def,
-			hasDefault: parsed.hasDefault,
-		};
+		const p = parseStringDef(def, resolve);
+		return { val: p.ir, opt: p.optional || p.hasDefault, def: p.def, hasDefault: p.hasDefault };
 	}
 	return { val: parseDef(def, resolve), opt: false };
 }
 
-function cloneTuple(tuple: TupleIR): TupleIR {
-	return {
-		...tuple,
-		prefix: tuple.prefix.map(item => ({ ...item })),
-		postfix: [...tuple.postfix],
-	};
-}
-
-function hasOptionalPrefix(tuple: TupleIR): boolean {
-	return tuple.prefix.some(item => item.opt || item.hasDefault === true);
-}
-
 function appendTupleItem(tuple: TupleIR, item: TupleItemIR): void {
+	const hasOptPrefix = tuple.prefix.some(i => i.opt || i.hasDefault === true);
 	if (tuple.variadic !== undefined) {
-		if (item.opt || item.hasDefault) {
-			throw new OmpTypeError("An optional element may not follow a variadic element");
-		}
-		if (hasOptionalPrefix(tuple)) {
+		if (item.opt || item.hasDefault) throw new OmpTypeError("An optional element may not follow a variadic element");
+		if (hasOptPrefix)
 			throw new OmpTypeError("A postfix required element cannot follow an optional or defaultable element");
-		}
 		tuple.postfix.push(item.val);
 		return;
 	}
-	if (item.hasDefault && tuple.prefix.some(prefixItem => prefixItem.opt && !prefixItem.hasDefault)) {
+	if (item.hasDefault && tuple.prefix.some(i => i.opt && !i.hasDefault))
 		throw new OmpTypeError("A defaultable element may not follow an optional element without a default");
-	}
-	if (hasOptionalPrefix(tuple) && !item.opt) {
-		throw new OmpTypeError("required tuple elements cannot follow optional elements");
-	}
+	if (hasOptPrefix && !item.opt) throw new OmpTypeError("required tuple elements cannot follow optional elements");
 	tuple.prefix.push(item);
-}
-
-function appendTuple(target: TupleIR, spread: TupleIR): void {
-	if (target.variadic !== undefined && spread.variadic !== undefined) {
-		throw new OmpTypeError("a tuple may have one spread followed by an array definition");
-	}
-	for (const item of spread.prefix) appendTupleItem(target, { ...item });
-	if (spread.variadic !== undefined) {
-		target.variadic = spread.variadic;
-	}
-	for (const item of spread.postfix) appendTupleItem(target, { val: item, opt: false });
 }
 
 function spreadAlternatives(spread: IR): TupleIR[] {
@@ -1064,68 +1071,60 @@ function spreadAlternatives(spread: IR): TupleIR[] {
 
 function parseTuple(def: readonly unknown[], resolve?: AliasResolver): IR {
 	let branches: TupleIR[] = [{ k: "tuple", prefix: [], postfix: [] }];
-	for (let index = 0; index < def.length; index++) {
-		if (def[index] === "...") {
-			if (index + 1 >= def.length) {
-				throw new OmpTypeError("a tuple may have one spread followed by an array definition");
-			}
-			const alternatives = spreadAlternatives(parseDef(def[++index], resolve));
-			const distributed: TupleIR[] = [];
-			for (const branch of branches) {
-				for (const alternative of alternatives) {
-					const next = cloneTuple(branch);
-					appendTuple(next, alternative);
-					distributed.push(next);
-				}
-			}
-			branches = distributed;
+	for (let i = 0; i < def.length; i++) {
+		if (def[i] === "...") {
+			if (i + 1 >= def.length) throw new OmpTypeError("a tuple may have one spread followed by an array definition");
+			const alts = spreadAlternatives(parseDef(def[++i], resolve));
+			branches = branches.flatMap(b =>
+				alts.map(alt => {
+					const next: TupleIR = { ...b, prefix: b.prefix.map(x => ({ ...x })), postfix: [...b.postfix] };
+					if (next.variadic !== undefined && alt.variadic !== undefined)
+						throw new OmpTypeError("a tuple may have one spread followed by an array definition");
+					for (const x of alt.prefix) appendTupleItem(next, { ...x });
+					if (alt.variadic !== undefined) next.variadic = alt.variadic;
+					for (const x of alt.postfix) appendTupleItem(next, { val: x, opt: false });
+					return next;
+				}),
+			);
 			continue;
 		}
-		const item = parseTupleItem(def[index], resolve);
-		for (const branch of branches) appendTupleItem(branch, { ...item });
+		const item = parseTupleItem(def[i], resolve);
+		for (const b of branches) appendTupleItem(b, { ...item });
 	}
 	return branches.length === 1 ? branches[0] : { k: "union", members: branches };
 }
 
-/** Build the runtime schema for an object's or tuple's keys. */
 export function keyOf(node: IR): IR {
 	if (node.k === "alias") return keyOf(node.resolve());
 	if (node.k === "sub") return keyOf(node.schema.ir);
 	if (node.k === "refine") return keyOf(node.base);
 	if (node.k === "intersection") {
-		const members = node.members.flatMap(member => {
-			const keys = keyOf(member);
+		const members = node.members.flatMap(m => {
+			const keys = keyOf(m);
 			return keys.k === "union" ? keys.members : [keys];
 		});
 		return members.length === 1 ? members[0] : { k: "union", members };
 	}
 	if (node.k === "object") {
-		const members: IR[] = node.props.map(prop => ({ k: "lit", v: prop.key }));
+		const members: IR[] = node.props.map(p => ({ k: "lit", v: p.key }));
 		if (node.index !== undefined || (node.patternIndexes?.length ?? 0) > 0) members.push({ k: "string" });
 		if (node.symbolIndex !== undefined) members.push({ k: "symbol" });
-		if (members.length === 0) return { k: "never" };
-		return members.length === 1 ? members[0] : { k: "union", members };
+		return members.length === 0 ? { k: "never" } : members.length === 1 ? members[0] : { k: "union", members };
 	}
 	if (node.k === "tuple") return { k: "number", int: true, min: 0 };
 	if (node.k === "union") {
 		if (node.members.length === 0) return { k: "never" };
-		const literalSets = node.members.map(member => {
-			const keyed = keyOf(member);
-			const literals = keyed.k === "union" ? keyed.members : [keyed];
+		const sets = node.members.map(m => {
+			const keyed = keyOf(m);
 			const keys = new Set<PropertyKey>();
-			for (const literal of literals) {
-				if (
-					literal.k === "lit" &&
-					(typeof literal.v === "string" || typeof literal.v === "number" || typeof literal.v === "symbol")
-				) {
-					keys.add(literal.v);
-				}
-			}
+			for (const l of keyed.k === "union" ? keyed.members : [keyed])
+				if (l.k === "lit" && (typeof l.v === "string" || typeof l.v === "number" || typeof l.v === "symbol"))
+					keys.add(l.v);
 			return keys;
 		});
-		const common = [...literalSets[0]].filter(key => literalSets.slice(1).every(keys => keys.has(key)));
+		const common = [...sets[0]].filter(k => sets.slice(1).every(s => s.has(k)));
 		if (common.length === 0) throw new OmpTypeError("keyof operand must be an object");
-		const members = common.map(value => ({ k: "lit", v: value }) satisfies IR);
+		const members = common.map(v => ({ k: "lit", v }) satisfies IR);
 		return members.length === 1 ? members[0] : { k: "union", members };
 	}
 	throw new OmpTypeError("keyof operand must be an object");
@@ -1135,41 +1134,35 @@ function parseArrayExpression(def: readonly unknown[], resolve?: AliasResolver):
 	if (def.length === 2 && def[1] === "[]") return { k: "array", el: parseDef(def[0], resolve) };
 	if (def.length === 2 && def[0] === "keyof") return keyOf(parseDef(def[1], resolve));
 	if (def[0] === "instanceof") {
-		const members: IR[] = [];
-		for (let index = 1; index < def.length; index++) {
-			const ctor = def[index];
-			if (!isConstructor(ctor)) throw new OmpTypeError("instanceof operands must be constructors");
-			members.push({
+		const members: IR[] = def.slice(1).map(ctor => {
+			if (typeof ctor !== "function" || ctor.prototype === undefined)
+				throw new OmpTypeError("instanceof operands must be constructors");
+			return {
 				k: "instance",
-				ctor,
+				ctor: ctor as Constructor,
 				expected: ctor === Error ? "an Error" : `an instance of ${ctor.name || "the constructor"}`,
-			});
-		}
+			};
+		});
 		return members.length === 1 ? members[0] : { k: "union", members };
 	}
 	if (def[0] === "===") {
-		const members = def.slice(1).map(value => ({ k: "lit", v: value }) satisfies IR);
-		if (members.length === 0) return { k: "never" };
-		return members.length === 1 ? members[0] : { k: "union", members };
+		const members = def.slice(1).map(v => ({ k: "lit", v }) satisfies IR);
+		return members.length === 0 ? { k: "never" } : members.length === 1 ? members[0] : { k: "union", members };
 	}
-	if (def.length >= 3 && def[1] === "|") {
-		return { k: "union", members: [parseDef(def[0], resolve), parseDef(def[2], resolve)] };
-	}
-	if (def.length >= 3 && def[1] === "&") {
-		return { k: "intersection", members: [parseDef(def[0], resolve), parseDef(def[2], resolve)] };
-	}
+	if (def.length >= 3 && (def[1] === "|" || def[1] === "&"))
+		return {
+			k: def[1] === "|" ? "union" : "intersection",
+			members: [parseDef(def[0], resolve), parseDef(def[2], resolve)],
+		};
 	if (def.length === 3 && def[1] === "=>") {
-		if (!isCallback(def[2])) throw new OmpTypeError("morph operator requires a function");
-		return { k: "morph", input: parseDef(def[0], resolve), fn: def[2] };
+		if (typeof def[2] !== "function") throw new OmpTypeError("morph operator requires a function");
+		return { k: "morph", input: parseDef(def[0], resolve), fn: def[2] as (v: unknown, c: MorphContext) => unknown };
 	}
-	if (def.length === 3 && def[1] === "|>") {
-		return { k: "morph", input: parseDef(def[0], resolve), fn: value => value, out: parseDef(def[2], resolve) };
-	}
+	if (def.length === 3 && def[1] === "|>")
+		return { k: "morph", input: parseDef(def[0], resolve), fn: v => v, out: parseDef(def[2], resolve) };
 	if (def.length === 3 && def[1] === ":") {
-		if (!isCallback(def[2])) throw new OmpTypeError("narrow operator requires a predicate");
-		const predicate = def[2];
-		const name = predicate.name;
-		const expected = name.length === 0 ? "valid according to an anonymous predicate" : `valid according to ${name}`;
+		if (typeof def[2] !== "function") throw new OmpTypeError("narrow operator requires a predicate");
+		const predicate = def[2] as (v: unknown, c: { error: unknown; reject: unknown }) => unknown;
 		return {
 			k: "refine",
 			base: parseDef(def[0], resolve),
@@ -1185,19 +1178,21 @@ function parseArrayExpression(def: readonly unknown[], resolve?: AliasResolver):
 								relativePath?: readonly PropertyKey[];
 						  },
 				): OmpErrors => {
-					const detail = typeof input === "string" ? { expected: input } : input;
-					const next = OmpErrors.single([...(detail.path ?? detail.relativePath ?? [])], detail.expected, value, {
+					const d = typeof input === "string" ? { expected: input } : input;
+					const next = OmpErrors.single([...(d.path ?? d.relativePath ?? [])], d.expected, value, {
 						preserveActual: true,
-						...(Object.hasOwn(detail, "actual") ? { actual: String(detail.actual) } : {}),
+						...(Object.hasOwn(d, "actual") ? { actual: String(d.actual) } : {}),
 					});
-					if (errors) errors.append(next);
-					else errors = next;
+					errors = errors ? errors.append(next) : next;
 					return next;
 				};
-				const result = predicate(value, { error, reject: error });
-				return errors ?? (result instanceof OmpErrors ? result : result === true);
+				const res = predicate(value, { error, reject: error });
+				return errors ?? (res instanceof OmpErrors ? res : res === true);
 			},
-			expected,
+			expected:
+				predicate.name.length === 0
+					? "valid according to an anonymous predicate"
+					: `valid according to ${predicate.name}`,
 		};
 	}
 	if (def.length >= 3 && def[1] === "@") {
@@ -1205,14 +1200,11 @@ function parseArrayExpression(def: readonly unknown[], resolve?: AliasResolver):
 		const meta = def[2];
 		if (typeof meta === "string") return { ...base, desc: meta, cfg: { ...base.cfg, expected: meta } };
 		if (typeof meta === "object" && meta !== null) {
-			const config = meta as ErrorConfig & { description?: string };
+			const cfg = meta as ErrorConfig & { description?: string };
 			return {
 				...base,
-				cfg: {
-					...(typeof config.description === "string" ? { expected: config.description } : {}),
-					...config,
-				},
-				...(typeof config.description === "string" ? { desc: config.description } : {}),
+				cfg: { ...(typeof cfg.description === "string" ? { expected: cfg.description } : {}), ...cfg },
+				...(typeof cfg.description === "string" ? { desc: cfg.description } : {}),
 			};
 		}
 		return base;
@@ -1220,64 +1212,42 @@ function parseArrayExpression(def: readonly unknown[], resolve?: AliasResolver):
 	return parseTuple(def, resolve);
 }
 
-function isObjectDefinition(def: unknown): def is Record<PropertyKey, unknown> {
-	return (
-		typeof def === "object" &&
-		def !== null &&
-		!Array.isArray(def) &&
-		!(def instanceof RegExp) &&
-		!(def instanceof Date)
-	);
-}
+const isObjectDefinition = (def: unknown): def is Record<PropertyKey, unknown> =>
+	typeof def === "object" && def !== null && !Array.isArray(def) && !(def instanceof RegExp) && !(def instanceof Date);
 
-function spreadObjectOf(ir: IR): Extract<IR, { k: "object" }> | undefined {
+function spreadObjectOf(ir: IR): ObjectIR | undefined {
 	if (ir.k === "alias") return spreadObjectOf(ir.resolve());
 	if (ir.k === "sub") return spreadObjectOf(ir.schema.ir);
 	if (ir.k === "refine") return spreadObjectOf(ir.base);
 	if (ir.k === "anyobject") return { k: "object", props: [], extras: "keep" };
 	if (ir.k === "object") return ir;
 	if (ir.k !== "intersection") return undefined;
-	let result: Extract<IR, { k: "object" }> = { k: "object", props: [], extras: "keep" };
-	for (const member of ir.members) {
-		const object = spreadObjectOf(member);
-		if (object === undefined) return undefined;
-		result = mergeObjectIR(result, object);
+	let res: ObjectIR = { k: "object", props: [], extras: "keep" };
+	for (const m of ir.members) {
+		const obj = spreadObjectOf(m);
+		if (obj === undefined) return undefined;
+		res = mergeObjectIR(res, obj);
 	}
-	return result;
+	return res;
 }
 
 function indexKeyKind(
 	key: IR,
 	value: IR,
 	props: PropIR[],
-	indexes: {
-		string?: IR;
-		symbol?: IR;
-		patterns: { key: IR; val: IR }[];
-	},
+	indexes: { string?: IR; symbol?: IR; patterns: { key: IR; val: IR }[] },
 ): void {
 	if (key.k === "alias") return indexKeyKind(key.resolve(), value, props, indexes);
 	if (key.k === "union") {
-		for (const member of key.members) indexKeyKind(member, value, props, indexes);
+		for (const m of key.members) indexKeyKind(m, value, props, indexes);
 		return;
 	}
-	if (key.k === "lit" && (typeof key.v === "string" || typeof key.v === "symbol")) {
+	if (key.k === "lit" && (typeof key.v === "string" || typeof key.v === "symbol"))
 		props.push({ key: key.v, opt: false, val: value });
-		return;
-	}
-	if (key.k === "string") {
-		indexes.string = value;
-		return;
-	}
-	if (key.k === "symbol") {
-		indexes.symbol = value;
-		return;
-	}
-	if (key.k === "refine" && key.base.k === "string") {
-		indexes.patterns.push({ key, val: value });
-		return;
-	}
-	throw new OmpTypeError(`indexed key definition must resolve to a string or symbol (was ${expectedOf(key)})`);
+	else if (key.k === "string") indexes.string = value;
+	else if (key.k === "symbol") indexes.symbol = value;
+	else if (key.k === "refine" && key.base.k === "string") indexes.patterns.push({ key, val: value });
+	else throw new OmpTypeError(`indexed key definition must resolve to a string or symbol (was ${expectedOf(key)})`);
 }
 
 function addObjectProp(props: PropIR[], spreadKeys: Set<PropertyKey> | undefined, prop: PropIR): void {
@@ -1285,34 +1255,24 @@ function addObjectProp(props: PropIR[], spreadKeys: Set<PropertyKey> | undefined
 		props.push(prop);
 		return;
 	}
-	const previous = props.findIndex(candidate => candidate.key === prop.key);
-	if (previous < 0) {
-		props.push(prop);
-		return;
+	const prev = props.findIndex(c => c.key === prop.key);
+	if (prev < 0) props.push(prop);
+	else {
+		if (!spreadKeys.delete(prop.key)) throw new OmpTypeError(`duplicate object key ${String(prop.key)}`);
+		props[prev] = prop;
 	}
-	if (!spreadKeys.delete(prop.key)) throw new OmpTypeError(`duplicate object key ${String(prop.key)}`);
-	props[previous] = prop;
 }
 
-/**
- * One object property from its definition value: a string def (`"T?"`, `"T = d"`), a `[T, "?"]` /
- * `[T, "=", d]` tuple, an embedded schema, a nested object definition, or any other def. `opt` is
- * the key's own optional marker.
- */
 function parseProp(key: PropertyKey, opt: boolean, val: unknown, resolve: AliasResolver | undefined): PropIR {
 	if (typeof val === "string") {
-		const parsed = parseStringDef(val, resolve);
-		const prop: PropIR = { key, opt: opt || parsed.optional, val: parsed.ir };
-		if (parsed.hasDefault) {
-			prop.def = parsed.def;
-			prop.hasDefault = true;
-		}
-		return prop;
+		const p = parseStringDef(val, resolve);
+		return p.hasDefault
+			? { key, opt: opt || p.optional, val: p.ir, def: p.def, hasDefault: true, defValidated: p.defValidated }
+			: { key, opt: opt || p.optional, val: p.ir };
 	}
-	if (Array.isArray(val) && val.length === 2 && val[1] === "?") {
+	if (Array.isArray(val) && val.length === 2 && val[1] === "?")
 		return { key, opt: true, val: parseDef(val[0], resolve) };
-	}
-	if (Array.isArray(val) && val.length === 3 && val[1] === "=") {
+	if (Array.isArray(val) && val.length === 3 && val[1] === "=")
 		return {
 			key,
 			opt,
@@ -1321,7 +1281,6 @@ function parseProp(key: PropertyKey, opt: boolean, val: unknown, resolve: AliasR
 			defFactory: typeof val[2] === "function",
 			hasDefault: true,
 		};
-	}
 	if (isEmbedded(val)) {
 		return val.hasDefault
 			? {
@@ -1335,11 +1294,7 @@ function parseProp(key: PropertyKey, opt: boolean, val: unknown, resolve: AliasR
 				}
 			: { key, opt, val: embed(val) };
 	}
-	return {
-		key,
-		opt,
-		val: isObjectDefinition(val) ? parseObjectDefinition(val, resolve) : parseDef(val, resolve),
-	};
+	return { key, opt, val: isObjectDefinition(val) ? parseObjectDefinition(val, resolve) : parseDef(val, resolve) };
 }
 
 function parseObjectDefinition(def: Record<PropertyKey, unknown>, resolve?: AliasResolver): IR {
@@ -1347,21 +1302,25 @@ function parseObjectDefinition(def: Record<PropertyKey, unknown>, resolve?: Alia
 	let spreadKeys: Set<PropertyKey> | undefined;
 	let normalizedKey: PropertyKey | undefined;
 	let normalizedKeys: PropertyKey[] | undefined;
-	// Distinct unescaped "key?" names remain distinct when the suffix is
-	// stripped. A run of them need only check against the preceding properties.
 	let optionalRunStart = 0;
-	let indexes:
-		| {
-				string?: IR;
-				symbol?: IR;
-				patterns: { key: IR; val: IR }[];
-		  }
-		| undefined;
+	let indexes: { string?: IR; symbol?: IR; patterns: { key: IR; val: IR }[] } | undefined;
 	let extras: Extras = "keep";
 	let simple = true;
 	for (const originalKey in def) {
 		if (!Object.hasOwn(def, originalKey)) continue;
 		const val = def[originalKey];
+		const c0 = originalKey.charCodeAt(0);
+		const cLast = originalKey.charCodeAt(originalKey.length - 1);
+		// Fast path for plain property keys (no +, ..., [index], \escape, or trailing ?).
+		if (c0 !== 43 && c0 !== 46 && c0 !== 91 && c0 !== 92 && cLast !== 63) {
+			const prop = parseProp(originalKey, false, val, resolve);
+			if (!spreadKeys?.has(originalKey) && (originalKey === normalizedKey || normalizedKeys?.includes(originalKey)))
+				throw new OmpTypeError(`duplicate object key ${originalKey}`);
+			if (simple && (prop.hasDefault || !isSimpleIR(prop.val))) simple = false;
+			addObjectProp(props, spreadKeys, prop);
+			optionalRunStart = props.length;
+			continue;
+		}
 		if (originalKey === "+") {
 			if (val === "reject" || val === "delete") {
 				extras = val;
@@ -1373,70 +1332,61 @@ function parseObjectDefinition(def: Record<PropertyKey, unknown>, resolve?: Alia
 		if (originalKey === "...") {
 			const parsed = parseDef(val, resolve);
 			const spread = spreadObjectOf(parsed);
-			if (spread === undefined) {
+			if (spread === undefined)
 				throw new OmpTypeError(`object spread must resolve to an object literal (was ${expectedOf(parsed)})`);
-			}
 			if (simple && !isSimpleIR(spread)) simple = false;
 			spreadKeys ??= new Set();
 			for (const prop of spread.props) {
-				const previous = props.findIndex(candidate => candidate.key === prop.key);
-				if (previous < 0) props.push(prop);
-				else props[previous] = prop;
+				const prev = props.findIndex(c => c.key === prop.key);
+				if (prev < 0) props.push(prop);
+				else props[prev] = prop;
 				spreadKeys.add(prop.key);
 			}
 			if (spread.index !== undefined || spread.symbolIndex !== undefined || spread.patternIndexes !== undefined) {
-				const objectIndexes = indexes ?? { patterns: [] };
-				indexes = objectIndexes;
-				objectIndexes.string ??= spread.index;
-				objectIndexes.symbol ??= spread.symbolIndex;
-				if (spread.patternIndexes !== undefined) objectIndexes.patterns.push(...spread.patternIndexes);
+				const idx = (indexes ??= { patterns: [] });
+				idx.string ??= spread.index;
+				idx.symbol ??= spread.symbolIndex;
+				if (spread.patternIndexes !== undefined) idx.patterns.push(...spread.patternIndexes);
 			}
 			if (spread.extras !== "keep") extras = spread.extras;
 			optionalRunStart = props.length;
 			continue;
 		}
-		if (originalKey[0] === "[" && originalKey.endsWith("]")) {
+		if (c0 === 91 && cLast === 93) {
 			let value: IR;
 			if (typeof val === "string") {
-				const parsed = parseStringDef(val, resolve);
-				if (parsed.hasDefault) throw new OmpTypeError("index signatures cannot specify a default");
-				value = parsed.ir;
+				const p = parseStringDef(val, resolve);
+				if (p.hasDefault) throw new OmpTypeError("index signatures cannot specify a default");
+				value = p.ir;
 			} else {
-				if (Array.isArray(val) && val.length === 3 && val[1] === "=") {
+				if ((Array.isArray(val) && val.length === 3 && val[1] === "=") || (isEmbedded(val) && val.hasDefault))
 					throw new OmpTypeError("index signatures cannot specify a default");
-				}
 				value = parseDef(val, resolve);
-				if (isEmbedded(val) && val.hasDefault) {
-					throw new OmpTypeError("index signatures cannot specify a default");
-				}
 			}
-			const keyDefinition = originalKey.slice(1, -1);
-			const regex = /^\/((?:\\.|[^\\/])*)\/([dgimsuvy]*)$/.exec(keyDefinition);
+			const keyDef = originalKey.slice(1, -1);
+			const regex = keyDef.charCodeAt(0) === 47 ? /^\/((?:\\.|[^\\/])*)\/([dgimsuvy]*)$/.exec(keyDef) : null;
 			let key: IR;
-			if (regex === null) {
-				key = parseDef(keyDefinition, resolve);
-			} else {
+			if (regex === null) key = parseDef(keyDef, resolve);
+			else {
 				try {
 					key = patternIR(new RegExp(regex[1], regex[2]));
 				} catch {
-					throw new OmpTypeError(`invalid index signature pattern ${keyDefinition}`);
+					throw new OmpTypeError(`invalid index signature pattern ${keyDef}`);
 				}
 			}
-			const objectIndexes = indexes ?? { patterns: [] };
-			indexes = objectIndexes;
-			indexKeyKind(key, value, props, objectIndexes);
+			indexKeyKind(key, value, props, (indexes ??= { patterns: [] }));
 			optionalRunStart = props.length;
 			if (simple && (!isSimpleIR(key) || !isSimpleIR(value))) simple = false;
 			continue;
 		}
-		const question = originalKey.endsWith("?");
-		const escapedOptional = question && originalKey.endsWith("\\?");
+		const question = cLast === 63;
+		const escapedOpt = question && originalKey.endsWith("\\?");
 		const escapedMeta =
-			originalKey[0] === "\\" && (originalKey === "\\+" || originalKey === "\\..." || originalKey.startsWith("\\["));
-		const opt = question && !escapedOptional && !escapedMeta;
+			c0 === 92 && (originalKey === "\\+" || originalKey === "\\..." || originalKey.startsWith("\\["));
+		const opt = question && !escapedOpt && !escapedMeta;
 		const key = opt
 			? originalKey.slice(0, -1)
-			: escapedOptional
+			: escapedOpt
 				? `${originalKey.slice(0, -2)}?`
 				: escapedMeta
 					? originalKey.slice(1)
@@ -1445,15 +1395,11 @@ function parseObjectDefinition(def: Record<PropertyKey, unknown>, resolve?: Alia
 		if (key !== originalKey) {
 			if (!spreadKeys?.has(key)) {
 				const end = opt ? optionalRunStart : props.length;
-				for (let i = 0; i < end; i++) {
+				for (let i = 0; i < end; i++)
 					if (props[i].key === key) throw new OmpTypeError(`duplicate object key ${String(key)}`);
-				}
 			}
 			if (normalizedKey === undefined) normalizedKey = key;
-			else {
-				normalizedKeys ??= [normalizedKey];
-				normalizedKeys.push(key);
-			}
+			else (normalizedKeys ??= [normalizedKey]).push(key);
 		} else if (!spreadKeys?.has(key) && (key === normalizedKey || normalizedKeys?.includes(key))) {
 			throw new OmpTypeError(`duplicate object key ${String(key)}`);
 		}
@@ -1464,8 +1410,7 @@ function parseObjectDefinition(def: Record<PropertyKey, unknown>, resolve?: Alia
 	}
 	for (const key of Object.getOwnPropertySymbols(def)) {
 		if (!Object.prototype.propertyIsEnumerable.call(def, key)) continue;
-		const val = def[key];
-		const prop = parseProp(key, false, val, resolve);
+		const prop = parseProp(key, false, def[key], resolve);
 		if (simple && (prop.hasDefault || !isSimpleIR(prop.val))) simple = false;
 		addObjectProp(props, spreadKeys, prop);
 	}
@@ -1482,22 +1427,17 @@ function parseObjectDefinition(def: Record<PropertyKey, unknown>, resolve?: Alia
 	return object;
 }
 
-/** Parse a definition, optionally resolving names from an enclosing scope. */
 export function parseDef(def: unknown, resolve?: AliasResolver): IR {
 	if (typeof def === "string") {
-		const parsed = parseStringDef(def, resolve);
-		if (parsed.hasDefault) {
+		const p = parseStringDef(def, resolve);
+		if (p.hasDefault)
 			throw new OmpTypeError("A default may only be specified for an object property or tuple element");
-		}
-		if (parsed.optional) {
-			throw new OmpTypeError(`optional "?" marker is only valid on object property values`);
-		}
-		return parsed.ir;
+		if (p.optional) throw new OmpTypeError(`optional "?" marker is only valid on object property values`);
+		return p.ir;
 	}
 	if (Array.isArray(def)) {
-		if (def.length === 3 && def[1] === "=") {
+		if (def.length === 3 && def[1] === "=")
 			throw new OmpTypeError("A default may only be specified for an object property or tuple element");
-		}
 		return parseArrayExpression(def, resolve);
 	}
 	if (def instanceof RegExp) return patternIR(def);
@@ -1505,252 +1445,262 @@ export function parseDef(def: unknown, resolve?: AliasResolver): IR {
 	if (isEmbedded(def)) return embed(def);
 	if (typeof def === "function") {
 		const resolved = Reflect.apply(def, undefined, []);
-		if (!isEmbedded(resolved)) {
-			throw new OmpTypeError(`thunk must return a Type (was ${typeof resolved})`);
-		}
+		if (!isEmbedded(resolved)) throw new OmpTypeError(`thunk must return a Type (was ${typeof resolved})`);
 		return embed(resolved);
 	}
 	if (isObjectDefinition(def)) return parseObjectDefinition(def, resolve);
 	throw new OmpTypeError(`unsupported definition ${String(def)} (was ${typeof def})`);
 }
 
-/** Whether `ir` needs no construction-time normalization or morph analysis. */
-export function isSimpleIR(ir: IR): boolean {
-	const cached = ir[kSimpleOwner] === ir ? ir[kSimple] : undefined;
-	if (cached !== undefined) return cached;
-	const simple = scanSimpleIR(ir);
-	ir[kSimple] = simple;
-	ir[kSimpleOwner] = ir;
-	return simple;
+// ── IR analyses ──────────────────────────────────────────────────────────────
+
+function someChild(ir: IR, pred: (child: IR) => boolean, includePatternKeys = true): boolean {
+	switch (ir.k) {
+		case "array":
+			return pred(ir.el);
+		case "refine":
+			return pred(ir.base);
+		case "morph":
+			return pred(ir.input) || (ir.out !== undefined && pred(ir.out));
+		case "union":
+		case "intersection":
+			return ir.members.some(pred);
+		case "tuple":
+			return (
+				ir.prefix.some(item => pred(item.val)) ||
+				(ir.variadic !== undefined && pred(ir.variadic)) ||
+				ir.postfix.some(pred)
+			);
+		case "object":
+			return (
+				ir.props.some(p => pred(p.val)) ||
+				(ir.index !== undefined && pred(ir.index)) ||
+				(ir.symbolIndex !== undefined && pred(ir.symbolIndex)) ||
+				(ir.patternIndexes?.some(p => (includePatternKeys && pred(p.key)) || pred(p.val)) ?? false)
+			);
+		default:
+			return false;
+	}
 }
+
+/** Whether `ir` requires algebraic normalization or morph-union determinacy checks in `ark-extras`. */
+export function needsNormalizeIR(ir: IR): boolean {
+	if (ir[kSimpleOwner] === ir && ir[kSimple]) return false;
+	if (ir.k === "intersection" || ir.k === "alias") return true;
+	if (ir.k === "union") return !isSimpleUnion(ir.members);
+	return someChild(ir, needsNormalizeIR);
+}
+
+function cachedFlag(
+	ir: IR,
+	valKey: typeof kSimple | typeof kMorph | typeof kAlias,
+	ownerKey: typeof kSimpleOwner | typeof kMorphOwner | typeof kAliasOwner,
+	scan: (node: IR) => boolean,
+): boolean {
+	if (ir[ownerKey] === ir) return ir[valKey]!;
+	const res = scan(ir);
+	ir[valKey] = res;
+	ir[ownerKey] = ir;
+	return res;
+}
+
+export const isSimpleIR = (ir: IR): boolean => cachedFlag(ir, kSimple, kSimpleOwner, scanSimpleIR);
+export const hasMorph = (ir: IR): boolean => cachedFlag(ir, kMorph, kMorphOwner, scanMorph);
+export const hasAlias = (ir: IR): boolean => cachedFlag(ir, kAlias, kAliasOwner, scanAlias);
 
 const nonUnit = Symbol("non-primitive-unit");
 
-function primitiveUnit(ir: IR): unknown {
-	if (ir.k === "null") return null;
-	if (ir.k === "undefined") return undefined;
-	if (ir.k === "lit" && (ir.v === null || (typeof ir.v !== "object" && typeof ir.v !== "function"))) return ir.v;
-	return nonUnit;
+const primitiveUnit = (ir: IR): unknown =>
+	ir.k === "null"
+		? null
+		: ir.k === "undefined"
+			? undefined
+			: ir.k === "lit" && (ir.v === null || (typeof ir.v !== "object" && typeof ir.v !== "function"))
+				? ir.v
+				: nonUnit;
+
+export function withLengthBound(ir: IR, side: "min" | "max", bound: number): IR {
+	if (ir.k === "array" || ir.k === "string") return side === "min" ? { ...ir, min: bound } : { ...ir, max: bound };
+	throw new OmpTypeError(`cannot apply length bound to ${ir.k}`);
 }
 
-/** Distinct primitive units cannot prune each other. Also recognize nullable
- * primitive domains, without allocating a set for the common binary unions. */
-function isSimpleUnion(members: IR[]): boolean {
-	if (members.length < 2) return false;
-	if (members.length === 2) {
-		const a = primitiveUnit(members[0]);
-		const b = primitiveUnit(members[1]);
-		if (a !== nonUnit && b !== nonUnit) return a !== b && !(typeof a === "boolean" && typeof b === "boolean");
-		const other = a === null || a === undefined ? members[1] : b === null || b === undefined ? members[0] : undefined;
-		return (
-			other?.k === "string" ||
-			other?.k === "number" ||
-			other?.k === "boolean" ||
-			other?.k === "bigint" ||
-			other?.k === "symbol"
-		);
+export function withNumericBound(ir: IR, side: "min" | "max", bound: number, exclusive = false): IR {
+	if (!Number.isFinite(bound)) throw new OmpTypeError("numeric bound must be finite");
+	if (ir.k === "number")
+		return side === "min" ? { ...ir, min: bound, xmin: exclusive } : { ...ir, max: bound, xmax: exclusive };
+	if (ir.k === "union") return { ...ir, members: ir.members.map(m => withNumericBound(m, side, bound, exclusive)) };
+	throw new OmpTypeError(`cannot apply numeric bound to ${ir.k}`);
+}
+
+function primitiveDomain(ir: IR): string | undefined {
+	if (
+		ir.k === "string" ||
+		ir.k === "number" ||
+		ir.k === "boolean" ||
+		ir.k === "bigint" ||
+		ir.k === "symbol" ||
+		ir.k === "null" ||
+		ir.k === "undefined"
+	)
+		return ir.k;
+	if (ir.k === "array" || ir.k === "tuple") return "array";
+	if (ir.k === "lit") return ir.v === null ? "null" : Array.isArray(ir.v) ? "array" : typeof ir.v;
+	return undefined;
+}
+
+function hasDisjointRequiredProp(a: ObjectIR, b: ObjectIR): boolean {
+	for (const pa of a.props) {
+		if (pa.opt) continue;
+		const da = primitiveDomain(pa.val);
+		if (da === undefined) continue;
+		const pb = b.props.find(p => p.key === pa.key && !p.opt);
+		if (!pb) continue;
+		const db = primitiveDomain(pb.val);
+		if (db === undefined) continue;
+		if (da !== db || (pa.val.k === "lit" && pb.val.k === "lit" && pa.val.v !== pb.val.v)) return true;
 	}
-	const first = primitiveUnit(members[0]);
-	if (first === nonUnit) return false;
-	const values = new Set<unknown>();
-	values.add(first);
-	for (let i = 1; i < members.length; i++) {
-		const value = primitiveUnit(members[i]);
-		if (value === nonUnit || values.has(value)) return false;
-		values.add(value);
+	return false;
+}
+
+const DOMAIN_BITS: Record<string, number> = Object.assign(Object.create(null), {
+	string: 1,
+	number: 2,
+	boolean: 4,
+	bigint: 8,
+	symbol: 16,
+	array: 32,
+	null: 64,
+	undefined: 128,
+});
+
+function isSimpleUnion(members: IR[]): boolean {
+	const count = members.length;
+	if (count < 2) return false;
+	// Disjoint primitive domains and non-overlapping primitive literals need no ark-extras normalization.
+	let domainMask = 0;
+	let litDomainMask = 0;
+	let litSet: Set<unknown> | undefined;
+	let boolLits = 0;
+	let allSimplePrims = true;
+	for (let i = 0; i < count; i++) {
+		const m = members[i];
+		const u = primitiveUnit(m);
+		if (u !== nonUnit) {
+			const bit = u === null ? 64 : (DOMAIN_BITS[typeof u] ?? 0);
+			if ((domainMask & bit) !== 0 || (typeof u === "boolean" && ++boolLits === 2)) {
+				allSimplePrims = false;
+				break;
+			}
+			if (count <= 8) {
+				if ((litDomainMask & bit) !== 0) {
+					for (let j = 0; j < i; j++) {
+						const prev = primitiveUnit(members[j]);
+						if (prev === u || (prev !== prev && u !== u)) {
+							allSimplePrims = false;
+							break;
+						}
+					}
+					if (!allSimplePrims) break;
+				}
+			} else {
+				if (litSet?.has(u)) {
+					allSimplePrims = false;
+					break;
+				}
+				(litSet ??= new Set()).add(u);
+			}
+			litDomainMask |= bit;
+			continue;
+		}
+		const bit = m.k === "null" || m.k === "undefined" ? 0 : (DOMAIN_BITS[m.k] ?? 0);
+		if (bit !== 0 && ((domainMask | litDomainMask) & bit) === 0 && isSimpleIR(m)) {
+			domainMask |= bit;
+			continue;
+		}
+		allSimplePrims = false;
+		break;
+	}
+	if (allSimplePrims) return true;
+	// Disjoint string-tagged or disjoint-required-domain simple objects need no ark-extras normalization.
+	const m0 = members[0];
+	if (m0.k !== "object" || m0.props.length === 0) return false;
+	if (
+		count === 2 &&
+		members[1].k === "object" &&
+		isSimpleIR(m0) &&
+		isSimpleIR(members[1]) &&
+		hasDisjointRequiredProp(m0, members[1])
+	)
+		return true;
+	const tagKey = m0.props[0].key;
+	const tags = new Set<string>();
+	for (const m of members) {
+		if (m.k !== "object" || !isSimpleIR(m)) return false;
+		const p0 = m.props[0];
+		if (
+			!p0 ||
+			p0.key !== tagKey ||
+			p0.opt ||
+			p0.val.k !== "lit" ||
+			typeof p0.val.v !== "string" ||
+			tags.has(p0.val.v)
+		)
+			return false;
+		tags.add(p0.val.v);
 	}
 	return true;
 }
 
 function scanSimpleIR(ir: IR): boolean {
-	switch (ir.k) {
-		case "intersection":
-		case "morph":
-		case "sub":
-		case "alias":
-			return false;
-		case "refine":
-			return scanSimpleIR(ir.base);
-		case "union":
-			return isSimpleUnion(ir.members);
-		case "array":
-			return scanSimpleIR(ir.el);
-		case "tuple":
-			for (const item of ir.prefix) {
-				if (item.hasDefault || !scanSimpleIR(item.val)) return false;
-			}
-			if (ir.variadic !== undefined && !scanSimpleIR(ir.variadic)) return false;
-			for (const item of ir.postfix) if (!scanSimpleIR(item)) return false;
-			return true;
-		case "object":
-			if (ir.extras === "delete") return false;
-			for (const prop of ir.props) {
-				if (prop.hasDefault || !scanSimpleIR(prop.val)) return false;
-			}
-			if (ir.index !== undefined && !scanSimpleIR(ir.index)) return false;
-			if (ir.symbolIndex !== undefined && !scanSimpleIR(ir.symbolIndex)) return false;
-			if (ir.patternIndexes !== undefined) {
-				for (const pattern of ir.patternIndexes) {
-					if (!scanSimpleIR(pattern.key) || !scanSimpleIR(pattern.val)) return false;
-				}
-			}
-			return true;
-		default:
-			return true;
-	}
+	if (ir[kSimpleOwner] === ir) return ir[kSimple]!;
+	if (ir.k === "intersection" || ir.k === "morph" || ir.k === "sub" || ir.k === "alias") return false;
+	if (ir.k === "union") return isSimpleUnion(ir.members);
+	if (ir.k === "object" && (ir.extras === "delete" || ir.props.some(p => p.hasDefault))) return false;
+	if (ir.k === "tuple" && ir.prefix.some(i => i.hasDefault)) return false;
+	return !someChild(ir, scanSimpleIRFalse);
 }
 
-/** True when validating `ir` can produce an output different from its input. */
-export function hasMorph(ir: IR): boolean {
-	const cached = ir[kMorphOwner] === ir ? ir[kMorph] : undefined;
-	if (cached !== undefined) return cached;
-	const result = scanMorph(ir);
-	ir[kMorph] = result;
-	ir[kMorphOwner] = ir;
-	return result;
-}
+const scanSimpleIRFalse = (child: IR): boolean => !scanSimpleIR(child);
 
 function scanMorph(ir: IR, activeAliases?: Set<IR>): boolean {
-	const cached = ir[kMorphOwner] === ir ? ir[kMorph] : undefined;
-	if (cached !== undefined) return cached;
-
-	let result = false;
-	switch (ir.k) {
-		case "sub":
-		case "morph":
-			result = true;
-			break;
-		case "alias": {
-			if (activeAliases?.has(ir)) return false;
-			const aliases = activeAliases ?? new Set<IR>();
-			aliases.add(ir);
-			result = scanMorph(ir.resolve(), aliases);
-			aliases.delete(ir);
-			return result;
-		}
-		case "object":
-			result = ir.extras === "delete";
-			for (let index = 0; !result && index < ir.props.length; index++) {
-				const prop = ir.props[index];
-				result = prop.hasDefault === true || scanMorph(prop.val, activeAliases);
-			}
-			if (!result && ir.index !== undefined) result = scanMorph(ir.index, activeAliases);
-			if (!result && ir.symbolIndex !== undefined) result = scanMorph(ir.symbolIndex, activeAliases);
-			if (!result && ir.patternIndexes !== undefined) {
-				for (const pattern of ir.patternIndexes) {
-					if (scanMorph(pattern.val, activeAliases)) {
-						result = true;
-						break;
-					}
-				}
-			}
-			break;
-		case "array":
-			result = scanMorph(ir.el, activeAliases);
-			break;
-		case "union":
-		case "intersection":
-			for (const member of ir.members) {
-				if (scanMorph(member, activeAliases)) {
-					result = true;
-					break;
-				}
-			}
-			break;
-		case "refine":
-			result = scanMorph(ir.base, activeAliases);
-			break;
-		case "tuple":
-			for (const item of ir.prefix) {
-				if (item.hasDefault === true || scanMorph(item.val, activeAliases)) {
-					result = true;
-					break;
-				}
-			}
-			if (!result && ir.variadic !== undefined) result = scanMorph(ir.variadic, activeAliases);
-			if (!result) {
-				for (const item of ir.postfix) {
-					if (scanMorph(item, activeAliases)) {
-						result = true;
-						break;
-					}
-				}
-			}
-			break;
+	if (ir[kMorphOwner] === ir) return ir[kMorph]!;
+	if (ir[kSimpleOwner] === ir && ir[kSimple]) return false;
+	if (ir.k === "sub" || ir.k === "morph") return true;
+	if (ir.k === "alias") {
+		if (activeAliases?.has(ir)) return false;
+		const aliases = activeAliases ?? new Set<IR>();
+		aliases.add(ir);
+		const result = scanMorph(ir.resolve(), aliases);
+		aliases.delete(ir);
+		return result;
 	}
-	return result;
+	if (ir.k === "object" && (ir.extras === "delete" || ir.props.some(p => p.hasDefault === true))) return true;
+	if (ir.k === "tuple" && ir.prefix.some(i => i.hasDefault === true)) return true;
+	return someChild(ir, child => scanMorph(child, activeAliases), false);
 }
 
-/**
- * True when a traversal of `ir` can revisit nodes through recursive aliases,
- * requiring cycle guards in the interpreter. Embedded sub-schemas run their
- * own guarded traversal and are intentionally not inspected.
- */
-export function hasAlias(ir: IR): boolean {
-	const cached = ir[kAliasOwner] === ir ? ir[kAlias] : undefined;
-	if (cached !== undefined) return cached;
-	const result = scanAlias(ir);
-	ir[kAlias] = result;
-	ir[kAliasOwner] = ir;
-	return result;
-}
+const scanAlias = (ir: IR): boolean =>
+	ir[kAliasOwner] === ir ? ir[kAlias]! : ir.k === "alias" || someChild(ir, scanAlias);
 
-function scanAlias(ir: IR): boolean {
-	const cached = ir[kAliasOwner] === ir ? ir[kAlias] : undefined;
-	if (cached !== undefined) return cached;
-	switch (ir.k) {
-		case "alias":
-			return true;
-		case "object":
-			for (const prop of ir.props) if (scanAlias(prop.val)) return true;
-			if (ir.index !== undefined && scanAlias(ir.index)) return true;
-			if (ir.symbolIndex !== undefined && scanAlias(ir.symbolIndex)) return true;
-			if (ir.patternIndexes !== undefined) {
-				for (const pattern of ir.patternIndexes) {
-					if (scanAlias(pattern.key) || scanAlias(pattern.val)) return true;
-				}
-			}
-			return false;
-		case "array":
-			return scanAlias(ir.el);
-		case "tuple":
-			for (const item of ir.prefix) if (scanAlias(item.val)) return true;
-			if (ir.variadic !== undefined && scanAlias(ir.variadic)) return true;
-			for (const item of ir.postfix) if (scanAlias(item)) return true;
-			return false;
-		case "union":
-		case "intersection":
-			for (const member of ir.members) if (scanAlias(member)) return true;
-			return false;
-		case "refine":
-			return scanAlias(ir.base);
-		case "morph":
-			return scanAlias(ir.input) || (ir.out !== undefined && scanAlias(ir.out));
-		default:
-			return false;
-	}
-}
+const SIMPLE_EXPECTED: Partial<Record<IR["k"], string>> = {
+	unknown: "unknown",
+	null: "null",
+	undefined: "undefined",
+	boolean: "boolean",
+	bigint: "a bigint",
+	symbol: "a symbol",
+	never: "never",
+	anyobject: "an object",
+	array: "an array",
+	tuple: "a tuple",
+	object: "an object",
+};
 
-/** Human-readable expectation for error messages, e.g. `"a string"`. */
 export function expectedOf(ir: IR): string {
 	if (ir.desc !== undefined) return ir.desc;
+	const fixed = SIMPLE_EXPECTED[ir.k];
+	if (fixed !== undefined) return fixed;
 	switch (ir.k) {
-		case "unknown":
-			return "unknown";
-		case "null":
-			return "null";
-		case "undefined":
-			return "undefined";
-		case "boolean":
-			return "boolean";
-		case "bigint":
-			return "a bigint";
-		case "symbol":
-			return "a symbol";
-		case "never":
-			return "never";
-		case "anyobject":
-			return "an object";
 		case "string": {
 			let out = ir.url ? "a URL string" : "a string";
 			if (ir.min !== undefined && ir.max !== undefined) out += ` (length ${ir.min} to ${ir.max})`;
@@ -1774,27 +1724,16 @@ export function expectedOf(ir: IR): string {
 					: String(ir.v);
 		case "union": {
 			if (ir.members.length === 0) return "";
-			const first = expectedOf(ir.members[0]);
-			if (ir.members.length === 1) return first;
-			const second = expectedOf(ir.members[1]);
-			if (ir.members.length === 2) return first === second ? first : `${first} or ${second}`;
-			const expectations = first === second ? [first] : [first, second];
-			for (let i = 2; i < ir.members.length; i++) {
-				const expected = expectedOf(ir.members[i]);
-				if (!expectations.includes(expected)) expectations.push(expected);
+			const list: string[] = [];
+			for (const m of ir.members) {
+				const exp = expectedOf(m);
+				if (!list.includes(exp)) list.push(exp);
 			}
-			return expectations.join(" or ");
+			return list.join(" or ");
 		}
 		case "intersection":
 			return ir.members.map(expectedOf).join(" and ");
-		case "array":
-			return "an array";
-		case "tuple":
-			return "a tuple";
-		case "object":
-			return "an object";
 		case "instance":
-			return ir.expected;
 		case "refine":
 			return ir.expected;
 		case "morph":
@@ -1803,5 +1742,7 @@ export function expectedOf(ir: IR): string {
 			return ir.name === "this" ? expectedOf(ir.resolve()) : ir.name;
 		case "sub":
 			return ir.desc ?? ir.schema.description ?? expectedOf(ir.schema.ir);
+		default:
+			return "";
 	}
 }

@@ -1,4 +1,4 @@
-import { peekFile, peekFileSync } from "./peek-file";
+import { peekFile } from "./peek-file";
 
 export const IMAGE_METADATA_HEADER_BYTES = 256 * 1024;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -28,21 +28,21 @@ function magicEquals(header: Uint8Array, offset: number, magic: Buffer): boolean
 	return magic.equals(header.subarray(offset, offset + magic.length));
 }
 
+const PNG_COLOR_META: Readonly<Record<number, { channels: number; hasAlpha?: boolean }>> = {
+	0: { channels: 1, hasAlpha: false },
+	2: { channels: 3, hasAlpha: false },
+	3: { channels: 3 },
+	4: { channels: 2, hasAlpha: true },
+	6: { channels: 4, hasAlpha: true },
+};
+
 function parsePngMetadata(header: Uint8Array): ImageMetadata | null {
 	if (!magicEquals(header, 0, PNG_MAGIC)) return null;
-	if (!magicEquals(header, 12, PNG_IHDR)) return { mimeType: "image/png" };
-	if (header.length < 26) return { mimeType: "image/png" };
-
+	if (!magicEquals(header, 12, PNG_IHDR) || header.length < 26) return { mimeType: "image/png" };
 	const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
 	const width = view.getUint32(16, false);
 	const height = view.getUint32(20, false);
-	const colorType = view.getUint8(25);
-	if (colorType === 0) return { mimeType: "image/png", width, height, channels: 1, hasAlpha: false };
-	if (colorType === 2) return { mimeType: "image/png", width, height, channels: 3, hasAlpha: false };
-	if (colorType === 3) return { mimeType: "image/png", width, height, channels: 3 };
-	if (colorType === 4) return { mimeType: "image/png", width, height, channels: 2, hasAlpha: true };
-	if (colorType === 6) return { mimeType: "image/png", width, height, channels: 4, hasAlpha: true };
-	return { mimeType: "image/png", width, height };
+	return { mimeType: "image/png", width, height, ...PNG_COLOR_META[view.getUint8(25)] };
 }
 
 function parseJpegMetadata(header: Uint8Array): ImageMetadata | null {
@@ -146,7 +146,7 @@ export function parseImageMetadata(header: Uint8Array): ImageMetadata | null {
 }
 
 /** Still images in a HEIF (ISO BMFF) container, which the image pipeline cannot decode itself. */
-export type HeifImageMimeType = "image/heic" | "image/heif" | "image/avif";
+type HeifImageMimeType = "image/heic" | "image/heif" | "image/avif";
 
 const HEIF_BRAND_MIME_TYPES: Readonly<Record<string, HeifImageMimeType>> = {
 	heic: "image/heic",
@@ -180,24 +180,13 @@ export function parseHeifImageMimeType(header: Uint8Array): HeifImageMimeType | 
 }
 
 /** Why base64 image data is unusable; `undefined` when it is canonical and non-empty. */
-export type Base64ImageDataFailure = "invalid base64 image data" | "empty image data";
+type Base64ImageDataFailure = "invalid base64 image data" | "empty image data";
 
-/**
- * Non-empty decoded bytes on success, or a validation failure reason, never both.
- * Check `reason` before using `bytes`; successful base64 decoding does not establish
- * that the bytes represent a supported or decodable image.
- */
-export type Base64ImageDecodeResult =
-	| { bytes: Buffer; reason?: never }
-	| { bytes?: never; reason: Base64ImageDataFailure };
+type Base64ImageDecodeResult = { bytes: Buffer; reason?: never } | { bytes?: never; reason: Base64ImageDataFailure };
 
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/**
- * Validate standard base64 image data without decoding it. Padding may be omitted, but
- * present padding must be canonical, the trailing bits must be zero, and the data non-empty.
- */
-export function base64ImageDataFailureReason(data: string): Base64ImageDataFailure | undefined {
+function base64ImageDataFailureReason(data: string): Base64ImageDataFailure | undefined {
 	if (data.length === 0) return "empty image data";
 
 	const match = /^([A-Za-z0-9+/]+)(={0,2})$/.exec(data);
@@ -221,10 +210,6 @@ export function decodeBase64ImageData(data: string): Base64ImageDecodeResult {
 	const reason = base64ImageDataFailureReason(data);
 	if (reason) return { reason };
 	return { bytes: Buffer.from(data, "base64") };
-}
-
-export function readImageMetadataSync(filePath: string, maxBytes = IMAGE_METADATA_HEADER_BYTES): ImageMetadata | null {
-	return peekFileSync(filePath, maxBytes, parseImageMetadata);
 }
 
 export function readImageMetadata(

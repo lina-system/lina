@@ -59,39 +59,36 @@ function corruptHandleKey(dbPath: string): string {
 	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
+function addSetEntry<T>(map: Map<string, Set<T>>, dbPath: string, entry: T): string {
+	const key = corruptHandleKey(dbPath);
+	let set = map.get(key);
+	if (!set) {
+		set = new Set();
+		map.set(key, set);
+	}
+	set.add(entry);
+	return key;
+}
+
+function deleteSetEntry<T>(map: Map<string, Set<T>>, key: string, entry: T): void {
+	const set = map.get(key);
+	if (!set) return;
+	set.delete(entry);
+	if (set.size === 0) map.delete(key);
+}
+
 /** Release a cached connection after its corrupt files have been copied and before they are removed. */
 export function registerSqliteQuarantineRelease(dbPath: string, release: () => void): () => void {
-	const key = corruptHandleKey(dbPath);
-	let releases = quarantineReleases.get(key);
-	if (!releases) {
-		releases = new Set();
-		quarantineReleases.set(key, releases);
-	}
-	releases.add(release);
-	return () => {
-		releases.delete(release);
-		if (releases.size === 0) quarantineReleases.delete(key);
-	};
+	const key = addSetEntry(quarantineReleases, dbPath, release);
+	return () => deleteSetEntry(quarantineReleases, key, release);
 }
 
 function registerCorruptHandle(dbPath: string, db: Database | undefined): void {
-	if (!db) return;
-	const key = corruptHandleKey(dbPath);
-	let handles = pendingCorruptHandles.get(key);
-	if (!handles) {
-		handles = new Set();
-		pendingCorruptHandles.set(key, handles);
-	}
-	handles.add(db);
+	if (db) addSetEntry(pendingCorruptHandles, dbPath, db);
 }
 
 function unregisterCorruptHandle(dbPath: string, db: Database | undefined): void {
-	if (!db) return;
-	const key = corruptHandleKey(dbPath);
-	const handles = pendingCorruptHandles.get(key);
-	if (!handles) return;
-	handles.delete(db);
-	if (handles.size === 0) pendingCorruptHandles.delete(key);
+	if (db) deleteSetEntry(pendingCorruptHandles, corruptHandleKey(dbPath), db);
 }
 
 /** Closes peers' failed handles on the store; each peer still closes (idempotently) and adopts on its own path. */
@@ -153,7 +150,7 @@ function closeFailedDatabase(db: Database | undefined, error: unknown, identity:
 }
 
 /** Controls opt-in replacement of an unrecoverably corrupt SQLite store. */
-export interface SqliteOpenOptions {
+interface SqliteOpenOptions {
 	/**
 	 * Preserve a corrupt store and its sidecars, recreate it, and run the
 	 * initializer once more. Disabled by default.
@@ -188,6 +185,22 @@ function revealHiddenCorruption(db: Database | undefined, error: unknown): unkno
 	return Object.assign(new Error(`${detail}; initialization failed: ${original}`, { cause: error }), { code, errno });
 }
 
+function handleOpenFailure(
+	dbPath: string,
+	db: Database | undefined,
+	identity: SqliteFileIdentity,
+	caught: unknown,
+	options: SqliteOpenOptions,
+): SqliteAttemptFailure {
+	const error = options.recoverCorruption ? revealHiddenCorruption(db, caught) : caught;
+	if (options.recoverCorruption && isSqliteCorruptionError(error)) {
+		registerCorruptHandle(dbPath, db);
+		return new SqliteAttemptFailure(error, identity, { db });
+	}
+	closeFailedDatabase(db, error, identity);
+	return new SqliteAttemptFailure(error, identity);
+}
+
 async function openWithBusyRetries<T>(
 	dbPath: string,
 	initialize: (db: Database) => T | Promise<T>,
@@ -203,14 +216,13 @@ async function openWithBusyRetries<T>(
 			db.run(`PRAGMA busy_timeout = ${getDbBusyTimeoutMs()}`);
 			return await initialize(db);
 		} catch (caught) {
-			const error = options.recoverCorruption ? revealHiddenCorruption(db, caught) : caught;
-			if (options.recoverCorruption && isSqliteCorruptionError(error)) {
-				registerCorruptHandle(dbPath, db);
-				throw new SqliteAttemptFailure(error, identity, { db });
-			}
-			closeFailedDatabase(db, error, identity);
-			if (!isSqliteBusyError(error) || attempt + 1 >= BUSY_MAX_ATTEMPTS) {
-				throw new SqliteAttemptFailure(error, identity);
+			const failure = handleOpenFailure(dbPath, db, identity, caught, options);
+			if (
+				(options.recoverCorruption && isSqliteCorruptionError(failure.original)) ||
+				!isSqliteBusyError(failure.original) ||
+				attempt + 1 >= BUSY_MAX_ATTEMPTS
+			) {
+				throw failure;
 			}
 			await Bun.sleep(BUSY_BASE_DELAY_MS * 2 ** attempt);
 		}
@@ -226,13 +238,7 @@ function openOnce<T>(dbPath: string, initialize: (db: Database) => T, options: S
 		db.run(`PRAGMA busy_timeout = ${getDbBusyTimeoutMs()}`);
 		return initialize(db);
 	} catch (caught) {
-		const error = options.recoverCorruption ? revealHiddenCorruption(db, caught) : caught;
-		if (options.recoverCorruption && isSqliteCorruptionError(error)) {
-			registerCorruptHandle(dbPath, db);
-			throw new SqliteAttemptFailure(error, identity, { db });
-		}
-		closeFailedDatabase(db, error, identity);
-		throw new SqliteAttemptFailure(error, identity);
+		throw handleOpenFailure(dbPath, db, identity, caught, options);
 	}
 }
 
@@ -426,7 +432,7 @@ export function openSqliteDatabaseSync<T>(
 }
 
 /** Adds the failing store's path to an error without losing SQLite result codes or its original stack. */
-export function annotateSqliteError(error: unknown, dbPath: string): Error {
+function annotateSqliteError(error: unknown, dbPath: string): Error {
 	const annotated = toError(error);
 	annotated.message = `Database "${dbPath}": ${annotated.message}`;
 	if (isSqliteBusyError(annotated)) {
@@ -485,7 +491,7 @@ function runInTransaction(db: Database, begin: string, body: () => void): void {
 }
 
 /** A scratch copy of a quarantined store, opened for salvage reads. */
-export interface SalvageSource extends Disposable {
+interface SalvageSource extends Disposable {
 	db: Database;
 	/** True when the copy's header page count had to be lowered to open it. */
 	headerRepaired: boolean;
@@ -583,6 +589,19 @@ export const SALVAGE_MAX_IMAGE_BYTES = 128 * 1024 * 1024;
  * A readable child page outside the interval its ancestors' separators establish proves a
  * redirected link, which voids every bound the same way.
  */
+function readVarintRowid(image: Buffer, offset: number, end: number): number | undefined {
+	let key = 0n;
+	for (let byteIndex = 0; byteIndex < 9 && offset < end; byteIndex++, offset++) {
+		const byte = image[offset]!;
+		key = (key << BigInt(byteIndex === 8 ? 8 : 7)) | BigInt(byteIndex === 8 ? byte : byte & 0x7f);
+		if (byteIndex === 8 || byte < 0x80) {
+			const rowid = Number(BigInt.asIntN(64, key));
+			return Number.isSafeInteger(rowid) ? rowid : undefined;
+		}
+	}
+	return undefined;
+}
+
 function readSalvageRowidStarts(db: Database, table: string): number[] {
 	const root = db
 		.query<{ rootpage: number }, [string]>("SELECT rootpage FROM sqlite_schema WHERE name = ?")
@@ -638,19 +657,8 @@ function readSalvageRowidStarts(db: Database, table: string): number[] {
 						break;
 					}
 				}
-				let key = 0n;
-				let readable = false;
-				for (let byteIndex = 0; offset < end; byteIndex++, offset++) {
-					const byte = image[offset]!;
-					key = (key << BigInt(byteIndex === 8 ? 8 : 7)) | BigInt(byteIndex === 8 ? byte : byte & 0x7f);
-					if (byteIndex === 8 || byte < 0x80) {
-						readable = true;
-						break;
-					}
-				}
-				if (!readable) continue;
-				const rowid = Number(BigInt.asIntN(64, key));
-				if (Number.isSafeInteger(rowid)) {
+				const rowid = readVarintRowid(image, offset, end);
+				if (rowid !== undefined) {
 					min = Math.min(min, rowid);
 					max = Math.max(max, rowid);
 				}
@@ -674,24 +682,14 @@ function readSalvageRowidStarts(db: Database, table: string): number[] {
 				high,
 			};
 			children.push(child);
-			let key = 0n;
-			for (let byteIndex = 0, offset = cell + 4; byteIndex < 9 && offset < end; byteIndex++, offset++) {
-				const byte = image[offset]!;
-				key = (key << BigInt(byteIndex === 8 ? 8 : 7)) | BigInt(byteIndex === 8 ? byte : byte & 0x7f);
-				if (byteIndex === 8 || byte < 0x80) {
-					const rowid = Number(BigInt.asIntN(64, key));
-					if (Number.isSafeInteger(rowid)) {
-						// The separator bounds this child from above and the next child
-						// from below; a key outside this page's own parent range proves
-						// a redirection above it.
-						if (rowid <= low || rowid > high) trusted = false;
-						if (rowid < Number.MAX_SAFE_INTEGER) {
-							child.high = rowid;
-							previous = rowid;
-							pageStarts.push(rowid + 1);
-						}
-					}
-					break;
+			const rowid = readVarintRowid(image, cell + 4, end);
+			if (rowid !== undefined) {
+				// Separator bounds this child above and next below; outside parent range proves redirection.
+				if (rowid <= low || rowid > high) trusted = false;
+				if (rowid < Number.MAX_SAFE_INTEGER) {
+					child.high = rowid;
+					previous = rowid;
+					pageStarts.push(rowid + 1);
 				}
 			}
 		}
@@ -800,20 +798,23 @@ export function readSalvageableRows<T extends object>(db: Database, table: strin
 	return rows;
 }
 
+function sqliteErrorCode(err: unknown): string | undefined {
+	if (err === null || typeof err !== "object" || !("code" in err)) return undefined;
+	return typeof err.code === "string" ? err.code : undefined;
+}
+
 /**
  * SQLite's busy result-code family — base `SQLITE_BUSY` plus the extended
  * variants `SQLITE_BUSY_RECOVERY` (concurrent WAL recovery), `SQLITE_BUSY_SNAPSHOT`,
  * and `SQLITE_BUSY_TIMEOUT`. All warrant the same backoff-and-retry treatment.
  */
 export function isSqliteBusyError(err: unknown): boolean {
-	if (err === null || typeof err !== "object" || !("code" in err)) return false;
-	const code = err.code;
-	return typeof code === "string" && code.startsWith("SQLITE_BUSY");
+	return sqliteErrorCode(err)?.startsWith("SQLITE_BUSY") === true;
 }
 
 /** The base `SQLITE_READONLY` that `PRAGMA query_only` gives a statement that would write. */
 function isSqliteReadOnlyError(err: unknown): boolean {
-	return err !== null && typeof err === "object" && "code" in err && err.code === "SQLITE_READONLY";
+	return sqliteErrorCode(err) === "SQLITE_READONLY";
 }
 
 /**
@@ -824,7 +825,6 @@ function isSqliteReadOnlyError(err: unknown): boolean {
  * repaired or replaced, so callers latch, quarantine, or recreate the file.
  */
 export function isSqliteCorruptionError(err: unknown): boolean {
-	if (err === null || typeof err !== "object" || !("code" in err)) return false;
-	const code = err.code;
-	return typeof code === "string" && (code.startsWith("SQLITE_CORRUPT") || code === "SQLITE_NOTADB");
+	const code = sqliteErrorCode(err);
+	return code !== undefined && (code.startsWith("SQLITE_CORRUPT") || code === "SQLITE_NOTADB");
 }

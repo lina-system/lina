@@ -77,40 +77,26 @@ export function repairJson(json: string): string {
 		}
 
 		if (cp === BACKSLASH) {
-			// Need at least one char after the backslash; treat EOI as invalid escape.
-			if (i + 1 >= len) {
-				parts.push(json.slice(lastEmit, i), "\\\\");
-				lastEmit = i + 1;
-				i++;
-				continue;
-			}
-
-			const nextCp = json.charCodeAt(i + 1);
-
-			if (nextCp === U) {
-				// Need full \uXXXX, all four digits, all hex.
-				if (
-					i + 5 < len &&
-					isHexDigit(json.charCodeAt(i + 2)) &&
-					isHexDigit(json.charCodeAt(i + 3)) &&
-					isHexDigit(json.charCodeAt(i + 4)) &&
-					isHexDigit(json.charCodeAt(i + 5))
-				) {
-					i += 6;
+			if (i + 1 < len) {
+				const nextCp = json.charCodeAt(i + 1);
+				if (nextCp === U) {
+					// Need full \uXXXX, all four digits, all hex.
+					if (
+						i + 5 < len &&
+						isHexDigit(json.charCodeAt(i + 2)) &&
+						isHexDigit(json.charCodeAt(i + 3)) &&
+						isHexDigit(json.charCodeAt(i + 4)) &&
+						isHexDigit(json.charCodeAt(i + 5))
+					) {
+						i += 6;
+						continue;
+					}
+				} else if (nextCp < 128 && VALID_ESCAPE_CHAR[nextCp] === 1) {
+					i += 2;
 					continue;
 				}
-				// Truncated or non-hex \u — escape the backslash, re-process the rest.
-				parts.push(json.slice(lastEmit, i), "\\\\");
-				lastEmit = i + 1;
-				i++;
-				continue;
 			}
-
-			if (nextCp < 128 && VALID_ESCAPE_CHAR[nextCp] === 1) {
-				i += 2;
-				continue;
-			}
-
+			// Invalid, truncated, or non-hex escape — escape the backslash, re-process the rest.
 			parts.push(json.slice(lastEmit, i), "\\\\");
 			lastEmit = i + 1;
 			i++;
@@ -187,18 +173,17 @@ class RelaxedJson {
 		throw new SyntaxError(`Unexpected token at position ${lex.pos}`);
 	}
 
-	#object(): Record<string, unknown> {
+	#container<T>(closer: number, label: string, closerChar: string, out: T, readEntry: () => boolean): T {
 		const lex = this.#lex;
-		lex.pos++; // consume {
-		const out: Record<string, unknown> = {};
+		lex.pos++;
 		for (;;) {
 			lex.ws();
 			if (lex.atEnd) {
 				if (this.#partial) return out;
-				throw new SyntaxError("Unterminated object");
+				throw new SyntaxError(`Unterminated ${label}`);
 			}
 			const c = lex.peek();
-			if (c === RBRACE) {
+			if (c === closer) {
 				lex.pos++;
 				return out;
 			}
@@ -207,80 +192,56 @@ class RelaxedJson {
 				lex.pos++;
 				continue;
 			}
+			if (!readEntry()) return out;
+			lex.ws();
+			const d = lex.peek();
+			if (d === COMMA) {
+				lex.pos++;
+				continue;
+			}
+			if (d === closer) {
+				lex.pos++;
+				return out;
+			}
+			if (this.#partial) return out;
+			throw new SyntaxError(`Expected ',' or '${closerChar}' in ${label}`);
+		}
+	}
+
+	#object(): Record<string, unknown> {
+		const lex = this.#lex;
+		const out: Record<string, unknown> = {};
+		return this.#container(RBRACE, "object", "}", out, () => {
 			const key = this.#key();
 			lex.ws();
-			if (lex.peek() === COLON) {
-				lex.pos++;
-			} else if (this.#partial) {
-				return out;
-			} else {
-				throw new SyntaxError("Expected ':' in object");
-			}
+			if (lex.peek() === COLON) lex.pos++;
+			else if (this.#partial) return false;
+			else throw new SyntaxError("Expected ':' in object");
 			lex.ws();
 			if (lex.atEnd) {
-				if (this.#partial) return out;
+				if (this.#partial) return false;
 				throw new SyntaxError("Expected value after ':'");
 			}
 			const value = this.#value(true);
-			if (value === INCOMPLETE) return out;
+			if (value === INCOMPLETE) return false;
 			// A decoded __proto__ key must become an own property, not invoke
 			// the legacy prototype setter on the result object (same guard as
 			// schema/normalize.ts and validation.ts).
 			if (key === "__proto__") {
 				Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
-			} else {
-				out[key] = value;
-			}
-			lex.ws();
-			const d = lex.peek();
-			if (d === COMMA) {
-				lex.pos++;
-				continue;
-			}
-			if (d === RBRACE) {
-				lex.pos++;
-				return out;
-			}
-			if (this.#partial) return out;
-			throw new SyntaxError("Expected ',' or '}' in object");
-		}
+			} else out[key] = value;
+			return true;
+		});
 	}
 
 	#array(): unknown[] {
-		const lex = this.#lex;
-		lex.pos++; // consume [
 		const out: unknown[] = [];
-		for (;;) {
-			lex.ws();
-			if (lex.atEnd) {
-				if (this.#partial) return out;
-				throw new SyntaxError("Unterminated array");
-			}
-			const c = lex.peek();
-			if (c === RBRACKET) {
-				lex.pos++;
-				return out;
-			}
-			if (c === COMMA) {
-				lex.pos++;
-				continue;
-			}
+		return this.#container(RBRACKET, "array", "]", out, () => {
 			const value = this.#value(true);
-			if (value === INCOMPLETE) return out;
+			if (value === INCOMPLETE) return false;
 			out.push(value);
-			lex.ws();
-			const d = lex.peek();
-			if (d === COMMA) {
-				lex.pos++;
-				continue;
-			}
-			if (d === RBRACKET) {
-				lex.pos++;
-				return out;
-			}
-			if (this.#partial) return out;
-			throw new SyntaxError("Expected ',' or ']' in array");
-		}
+			return true;
+		});
 	}
 
 	#key(): string {
@@ -395,7 +356,7 @@ export function parseStreamingJsonThrottled<T = Record<string, unknown>>(
  * - `"invalid"`: no suffix can ever make it valid strict JSON (e.g. a raw
  *   control character inside a string, or a second top-level value).
  */
-export type JsonPrefixState = "complete" | "prefix" | "invalid";
+type JsonPrefixState = "complete" | "prefix" | "invalid";
 
 /** What the strict-prefix scanner expects at the current position. */
 const enum JsonExpect {
@@ -461,31 +422,32 @@ export function classifyJsonPrefix(text: string): JsonPrefixState {
 		return 0;
 	};
 
+	const scanDigits = (): boolean => {
+		if (i >= n) return false;
+		if (text.charCodeAt(i) < 0x30 || text.charCodeAt(i) > 0x39) return false;
+		while (i < n && text.charCodeAt(i) >= 0x30 && text.charCodeAt(i) <= 0x39) i++;
+		return true;
+	};
+
 	/** Consume a number starting at `-` or a digit. 1 = token done, 0 = prefix, -1 = invalid. */
 	const scanNumber = (): 1 | 0 | -1 => {
 		if (text.charCodeAt(i) === 0x2d) i++; // -
 		if (i >= n) return 0;
 		let c = text.charCodeAt(i);
-		if (c === 0x30) {
-			i++; // 0: no further integer digits allowed
-		} else if (c >= 0x31 && c <= 0x39) {
-			while (i < n && text.charCodeAt(i) >= 0x30 && text.charCodeAt(i) <= 0x39) i++;
-		} else {
-			return -1;
-		}
+		if (c === 0x30) i++; // 0: no further integer digits allowed
+		else if (c >= 0x31 && c <= 0x39) scanDigits();
+		else return -1;
 		if (i < n && text.charCodeAt(i) === 0x2e) {
 			i++; // .
 			if (i >= n) return 0;
-			if (text.charCodeAt(i) < 0x30 || text.charCodeAt(i) > 0x39) return -1;
-			while (i < n && text.charCodeAt(i) >= 0x30 && text.charCodeAt(i) <= 0x39) i++;
+			if (!scanDigits()) return -1;
 		}
 		c = i < n ? text.charCodeAt(i) : 0;
 		if (c === 0x65 || c === 0x45) {
 			i++; // e | E
 			if (i < n && (text.charCodeAt(i) === 0x2b || text.charCodeAt(i) === 0x2d)) i++;
 			if (i >= n) return 0;
-			if (text.charCodeAt(i) < 0x30 || text.charCodeAt(i) > 0x39) return -1;
-			while (i < n && text.charCodeAt(i) >= 0x30 && text.charCodeAt(i) <= 0x39) i++;
+			if (!scanDigits()) return -1;
 		}
 		return 1;
 	};

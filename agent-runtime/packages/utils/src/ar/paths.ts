@@ -8,15 +8,12 @@ const PATH_ERROR_PREVIEW_BYTES = 256;
  */
 export function normalizeArchiveLookupPath(rawPath?: string): string | undefined {
 	if (!rawPath) return "";
-
-	const parts = rawPath.replace(/\\/g, "/").split("/");
 	const normalizedParts: string[] = [];
-	for (const part of parts) {
+	for (const part of rawPath.replace(/\\/g, "/").split("/")) {
 		if (!part || part === ".") continue;
 		if (part === "..") return undefined;
 		normalizedParts.push(part);
 	}
-
 	return normalizedParts.join("/");
 }
 
@@ -25,16 +22,7 @@ export function normalizeArchiveLookupPath(rawPath?: string): string | undefined
  * `undefined` for empty paths and paths that escape the root via `..`.
  */
 export function normalizeArchiveEntryPath(rawPath: string): string | undefined {
-	const parts = rawPath.replace(/\\/g, "/").split("/");
-	const normalizedParts: string[] = [];
-	for (const part of parts) {
-		if (!part || part === ".") continue;
-		if (part === "..") return undefined;
-		normalizedParts.push(part);
-	}
-
-	if (normalizedParts.length === 0) return undefined;
-	return normalizedParts.join("/");
+	return normalizeArchiveLookupPath(rawPath) || undefined;
 }
 
 /** Whether raw container metadata spells a directory via a trailing separator. */

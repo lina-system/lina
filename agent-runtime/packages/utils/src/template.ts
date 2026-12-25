@@ -52,12 +52,12 @@ export type PromptTemplate<Params, Blocks extends string = never> = string & {
 };
 
 /** Override the top heading level of a fragment at its placement. */
-export interface PlacementOptions {
+interface PlacementOptions {
 	level?: number;
 }
 
 /** Content that may be placed into an anchor, in insertion order. */
-export type PromptPart = string | Fragment;
+type PromptPart = string | Fragment;
 
 class Verbatim {
 	constructor(readonly text: string) {}
@@ -79,7 +79,7 @@ export interface RenderOptions {
 }
 
 /** UTF-16 range of the lines one `for` iteration rendered for a tracked item. */
-export interface TemplateMark {
+interface TemplateMark {
 	readonly item: unknown;
 	readonly start: number;
 	readonly end: number;
@@ -209,8 +209,8 @@ type ExprToken = { type: "number" | "name" | "string" | "op"; value: string; at:
 
 const EXPR_TOKEN =
 	/\s*(?:(\d+(?:\.\d+)?)|([A-Za-z_][A-Za-z0-9_]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\?\?|==|!=|<=|>=|[()[\]{},:.|~+\-<>=]))/y;
-const COMPARISONS: Record<string, true> = { "==": true, "!=": true, "<": true, "<=": true, ">": true, ">=": true };
-const KEYWORDS: Record<string, true> = { and: true, or: true, not: true, in: true, is: true, if: true, else: true };
+const COMPARISONS = new Set(["==", "!=", "<", "<=", ">", ">="]);
+const KEYWORDS = new Set(["and", "or", "not", "in", "is", "if", "else"]);
 const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r" };
 
 /** Recursive-descent parser over the code of one tag. */
@@ -276,7 +276,7 @@ class TagParser {
 	/** Consume an identifier that is not an operator keyword. */
 	name(): string {
 		const token = this.#peek();
-		if (token?.type !== "name" || Object.hasOwn(KEYWORDS, token.value)) this.fail("Expected a name");
+		if (token?.type !== "name" || KEYWORDS.has(token.value)) this.fail("Expected a name");
 		this.#position++;
 		return token.value;
 	}
@@ -299,68 +299,59 @@ class TagParser {
 
 	/** Expression without a trailing `x if c else y`, as a `for` iterable needs. */
 	coalesce(): Expr {
-		const left = this.or();
-		return this.eatOp("??") ? { t: "binary", op: "??", left, right: this.coalesce(), at: left.at } : left;
+		return this.#expr(0);
 	}
 
-	or(): Expr {
-		let left = this.#and();
-		while (this.eatName("or")) left = { t: "binary", op: "or", left, right: this.#and(), at: left.at };
-		return left;
-	}
-
-	#and(): Expr {
-		let left = this.#not();
-		while (this.eatName("and")) left = { t: "binary", op: "and", left, right: this.#not(), at: left.at };
-		return left;
-	}
-
-	#not(): Expr {
+	/** Pratt expression parser: `??` (10R) < `or` (20) < `and` (30) < `not` (40P) < cmp/`in`/`is` (50) < `~` (60) < `+-` (70) < unary `-` (80P). */
+	#expr(minBp: number): Expr {
 		const at = this.#peek()?.at ?? this.base;
-		if (this.eatName("not")) return { t: "not", operand: this.#not(), at };
-		return this.#compare();
-	}
-
-	#compare(): Expr {
-		let left = this.#concat();
+		let left: Expr =
+			minBp <= 40 && this.eatName("not")
+				? { t: "not", operand: this.#expr(40), at }
+				: this.eatOp("-")
+					? { t: "negate", operand: this.#expr(80), at }
+					: this.#postfix();
+		let afterDefined = false;
 		for (;;) {
 			const token = this.#peek();
-			if (token?.type === "op" && COMPARISONS[token.value]) {
+			if (!token) break;
+			if (minBp <= 50 && token.type === "name" && token.value === "is") {
 				this.#position++;
-				left = { t: "binary", op: token.value as BinaryOp, left, right: this.#concat(), at: left.at };
-			} else if (this.eatName("in")) {
-				left = { t: "binary", op: "in", left, right: this.#concat(), at: left.at };
-			} else if (this.#is("name", "not") && this.#is("name", "in", 1)) {
-				this.#position += 2;
-				const operand: Expr = { t: "binary", op: "in", left, right: this.#concat(), at: left.at };
-				left = { t: "not", operand, at: left.at };
-			} else if (this.eatName("is")) {
 				const negated = this.eatName("not");
 				if (!this.eatName("defined")) this.fail("Only the `defined` test is supported");
 				left = { t: "defined", operand: left, negated, at: left.at };
-			} else return left;
+				afterDefined = true;
+				continue;
+			}
+			if (minBp <= 50 && token.value === "not" && token.type === "name" && this.#is("name", "in", 1)) {
+				this.#position += 2;
+				left = {
+					t: "not",
+					operand: { t: "binary", op: "in", left, right: this.#expr(51), at: left.at },
+					at: left.at,
+				};
+				afterDefined = false;
+				continue;
+			}
+			let op: BinaryOp | undefined;
+			let lbp = 0;
+			let rbp = 0;
+			if (token.type === "op") {
+				if (token.value === "??") [op, lbp, rbp] = ["??", 10, 10];
+				else if (COMPARISONS.has(token.value)) [op, lbp, rbp] = [token.value as BinaryOp, 50, 51];
+				else if (token.value === "~") [op, lbp, rbp] = ["~", 60, 61];
+				else if (token.value === "+" || token.value === "-") [op, lbp, rbp] = [token.value, 70, 71];
+			} else if (token.type === "name") {
+				if (token.value === "or") [op, lbp, rbp] = ["or", 20, 21];
+				else if (token.value === "and") [op, lbp, rbp] = ["and", 30, 31];
+				else if (token.value === "in") [op, lbp, rbp] = ["in", 50, 51];
+			}
+			if (!op || lbp < minBp || (afterDefined && lbp > 50)) break;
+			this.#position++;
+			left = { t: "binary", op, left, right: this.#expr(rbp), at: left.at };
+			afterDefined = false;
 		}
-	}
-
-	#concat(): Expr {
-		let left = this.#additive();
-		while (this.eatOp("~")) left = { t: "binary", op: "~", left, right: this.#additive(), at: left.at };
 		return left;
-	}
-
-	#additive(): Expr {
-		let left = this.#unary();
-		for (;;) {
-			if (this.eatOp("+")) left = { t: "binary", op: "+", left, right: this.#unary(), at: left.at };
-			else if (this.eatOp("-")) left = { t: "binary", op: "-", left, right: this.#unary(), at: left.at };
-			else return left;
-		}
-	}
-
-	#unary(): Expr {
-		const at = this.#peek()?.at ?? this.base;
-		if (this.eatOp("-")) return { t: "negate", operand: this.#unary(), at };
-		return this.#postfix();
 	}
 
 	#postfix(): Expr {
@@ -378,13 +369,16 @@ class TagParser {
 
 	/** Optional parenthesised argument list. */
 	args(): Expr[] {
-		const args: Expr[] = [];
-		if (!this.eatOp("(")) return args;
-		while (!this.eatOp(")")) {
-			if (args.length > 0) this.expectOp(",");
-			args.push(this.expression());
+		return this.eatOp("(") ? this.#exprList(")") : [];
+	}
+
+	#exprList(closer: string): Expr[] {
+		const items: Expr[] = [];
+		while (!this.eatOp(closer)) {
+			if (items.length > 0) this.expectOp(",");
+			items.push(this.expression());
 		}
-		return args;
+		return items;
 	}
 
 	#primary(): Expr {
@@ -401,7 +395,7 @@ class TagParser {
 			if (token.value === "true" || token.value === "false")
 				return { t: "literal", value: token.value === "true", at };
 			if (token.value === "none") return { t: "literal", value: null, at };
-			if (Object.hasOwn(KEYWORDS, token.value)) this.fail(`Unexpected \`${token.value}\``, at);
+			if (KEYWORDS.has(token.value)) this.fail(`Unexpected \`${token.value}\``, at);
 			return { t: "name", name: token.value, at };
 		}
 		if (token.value === "(") {
@@ -409,14 +403,7 @@ class TagParser {
 			this.expectOp(")");
 			return value;
 		}
-		if (token.value === "[") {
-			const items: Expr[] = [];
-			while (!this.eatOp("]")) {
-				if (items.length > 0) this.expectOp(",");
-				items.push(this.expression());
-			}
-			return { t: "list", items, at };
-		}
+		if (token.value === "[") return { t: "list", items: this.#exprList("]"), at };
 		if (token.value === "{") {
 			const entries: [Expr, Expr][] = [];
 			while (!this.eatOp("}")) {
@@ -634,6 +621,12 @@ class Writer {
 		this.lines.push("");
 	}
 
+	#flushBlank(): void {
+		this.#emptyHeading = undefined;
+		if (this.#pendingBlank && this.lines.length > 0) this.#separate();
+		this.#pendingBlank = false;
+	}
+
 	/** End the current line at a newline that is template text. */
 	#endLine(): void {
 		const line =
@@ -673,45 +666,36 @@ class Writer {
 
 	/** End the current line at a newline inside a value: kept verbatim. */
 	#endValueLine(): void {
-		this.#emptyHeading = undefined;
-		if (this.#pendingBlank && this.lines.length > 0) this.#separate();
-		this.#pendingBlank = false;
+		this.#flushBlank();
 		this.lines.push(this.#line);
 		this.#reset();
 		this.#valueEndsLine = true;
 	}
 
-	/** Append template text. */
-	text(text: string): void {
-		if (!text) return;
+	#writeChunks(content: string, literal: boolean): void {
 		this.#placed = false;
 		let start = 0;
 		for (;;) {
-			const newline = text.indexOf("\n", start);
+			const newline = content.indexOf("\n", start);
 			if (newline < 0) {
-				if (start < text.length) this.#append(text.slice(start), true);
+				if (start < content.length) this.#append(content.slice(start), literal);
 				return;
 			}
-			if (newline > start) this.#append(text.slice(start, newline), true);
-			this.#endLine();
+			if (newline > start) this.#append(content.slice(start, newline), literal);
+			if (literal) this.#endLine();
+			else this.#endValueLine();
 			start = newline + 1;
 		}
 	}
 
+	/** Append template text. */
+	text(text: string): void {
+		if (text) this.#writeChunks(text, true);
+	}
+
 	/** Append an interpolated value inline. */
 	value(value: string): void {
-		this.#placed = false;
-		let start = 0;
-		for (;;) {
-			const newline = value.indexOf("\n", start);
-			if (newline < 0) {
-				if (start < value.length) this.#append(value.slice(start), false);
-				return;
-			}
-			if (newline > start) this.#append(value.slice(start, newline), false);
-			this.#endValueLine();
-			start = newline + 1;
-		}
+		this.#writeChunks(value, false);
 	}
 
 	/** A placed block already ended its last line; its first separator newline joins the next line. */
@@ -760,12 +744,16 @@ class Writer {
 		if (this.lines.length) this.#pendingBlank = true;
 	}
 
+	#endPlacement(): void {
+		this.#pendingBlank = true;
+		this.#valueEndsLine = false;
+		this.#placed = true;
+	}
+
 	/** Insert authored blocks without interpreting their opaque values. */
 	place(layout: Layout, level: number | undefined, marks: LineMark[]): void {
 		if (!layout.lines.length) return;
-		this.#emptyHeading = undefined;
-		if (this.#pendingBlank && this.lines.length) this.#separate();
-		this.#pendingBlank = false;
+		this.#flushBlank();
 		const start = this.lines.length;
 		let top = 7;
 		let bottom = 0;
@@ -793,21 +781,15 @@ class Writer {
 		for (const mark of layout.marks) {
 			marks.push({ item: mark.item, start: start + mark.start, end: start + mark.end });
 		}
-		this.#pendingBlank = true;
-		this.#valueEndsLine = false;
-		this.#placed = true;
+		this.#endPlacement();
 	}
 
 	/** Insert uninterpreted text as a block; it cannot change heading or fence state. */
 	placeText(text: string): void {
 		if (!text) return;
-		this.#emptyHeading = undefined;
-		if (this.#pendingBlank && this.lines.length) this.#separate();
-		this.#pendingBlank = false;
+		this.#flushBlank();
 		for (const line of text.split("\n")) this.lines.push(line);
-		this.#pendingBlank = true;
-		this.#valueEndsLine = false;
-		this.#placed = true;
+		this.#endPlacement();
 	}
 
 	/** Flush the final line and rebase layout metadata when a section disappears. */
@@ -858,34 +840,12 @@ export function registerFilter(name: string, filter: Filter): void {
 }
 
 /** Jinja truthiness as this engine defines it: `false`, nullish, `0`, `""` and `[]` are false. */
-export function isTruthy(value: unknown): boolean {
+function isTruthy(value: unknown): boolean {
 	return Array.isArray(value) ? value.length > 0 : Boolean(value);
 }
 
-registerFilter("join", (value, separator = ", ") => {
-	if (!Array.isArray(value)) throw new TypeError("join expects an array");
-	return value.join(String(separator));
-});
-registerFilter("length", value => {
-	if (value == null) return 0;
-	if (typeof value === "string" || Array.isArray(value)) return value.length;
-	if (value instanceof Set || value instanceof Map) return value.size;
-	throw new TypeError("length expects a string or collection");
-});
-registerFilter("default", (value, fallback) => (isTruthy(value) ? value : fallback));
-registerFilter("tojson", value => {
-	if (value === undefined) throw new TypeError("tojson got undefined");
-	return JSON.stringify(value);
-});
-registerFilter("plural", (count, one, many) => `${count} ${count === 1 ? one : many}`);
-registerFilter("wrap", (value, prefix = "", suffix = "") => (isTruthy(value) ? `${prefix}${value}${suffix}` : ""));
-registerFilter("trim", value => (value == null ? "" : String(value).trim()));
-registerFilter("verbatim", value => {
-	if (typeof value !== "string") throw new TypeError("verbatim expects text");
-	return new Verbatim(value);
-});
 /** Choose a backtick run that cannot appear in the payload. */
-export function markdownFenceFor(value: string): string {
+function markdownFenceFor(value: string): string {
 	let width = 3;
 	let run = 0;
 	for (let i = 0; i < value.length; i++) {
@@ -895,36 +855,10 @@ export function markdownFenceFor(value: string): string {
 	return "`".repeat(width);
 }
 
-registerFilter("fence", (value, language = "") => {
-	if (typeof value !== "string" || typeof language !== "string" || !/^[\w+-]*$/.test(language)) {
-		throw new TypeError("fence expects text and a language identifier");
-	}
-	const marker = markdownFenceFor(value);
-	return `${marker}${language}\n${value}\n${marker}`;
-});
-registerFilter("tagged", (value, label, nonce = Bun.randomUUIDv7().slice(-12)) => {
-	if (
-		typeof value !== "string" ||
-		typeof label !== "string" ||
-		typeof nonce !== "string" ||
-		!/^[a-z][a-z0-9-]*$/.test(label) ||
-		!/^[a-z0-9-]+$/.test(nonce)
-	) {
-		throw new TypeError("tagged expects text, a tag name and an optional nonce");
-	}
-	let tag = `${label}-${nonce}`;
-	while (value.includes(`</${tag}>`)) tag += "-x";
-	return `<${tag}>\n${value}\n</${tag}>`;
-});
-registerFilter("indent", (value, width = 2) => {
-	const pad = " ".repeat(Number(width));
-	return String(value ?? "").replace(/\n(?=[^\n])/g, `\n${pad}`);
-});
-
 /** Lexical scope: loop and `set` variables shadow the scopes above them. */
 class Scope {
 	constructor(
-		readonly vars: Record<string, unknown>,
+		readonly vars: object,
 		readonly parent?: Scope,
 	) {}
 
@@ -1248,9 +1182,11 @@ function renderNodes(nodes: Node[], scope: Scope, writer: Writer, context: Rende
 			}
 			case "set":
 				writer.statement();
-				scope.vars[node.name] = node.expr
-					? evaluate(node.expr, scope, context)
-					: capture(node.body, scope, context);
+				Reflect.set(
+					scope.vars,
+					node.name,
+					node.expr ? evaluate(node.expr, scope, context) : capture(node.body, scope, context),
+				);
 				break;
 			case "filter": {
 				writer.statement();
@@ -1282,6 +1218,14 @@ type Signature = { parameters: Map<string, boolean>; blocks: Set<string> };
 function signature(nodes: readonly Node[]): Signature {
 	const parameters = new Map<string, boolean>();
 	const blocks = new Set<string>();
+	const visitAll = (
+		exprs: readonly Expr[],
+		locals: ReadonlySet<string>,
+		guarded: ReadonlySet<string>,
+		required: boolean,
+	) => {
+		for (const expr of exprs) visit(expr, locals, guarded, required);
+	};
 	function visit(expr: Expr, locals: ReadonlySet<string>, guarded: ReadonlySet<string>, required: boolean): void {
 		switch (expr.t) {
 			case "name":
@@ -1289,7 +1233,8 @@ function signature(nodes: readonly Node[]): Signature {
 					parameters.set(expr.name, parameters.get(expr.name) === true || (required && !guarded.has(expr.name)));
 				break;
 			case "attr":
-				visit(expr.object, locals, guarded, required);
+			case "negate":
+				visit("object" in expr ? expr.object : expr.operand, locals, guarded, required);
 				break;
 			case "index":
 				visit(expr.object, locals, guarded, required);
@@ -1302,14 +1247,11 @@ function signature(nodes: readonly Node[]): Signature {
 					guarded,
 					required && expr.name !== "default" && expr.name !== "wrap" && expr.name !== "length",
 				);
-				for (const argument of expr.args) visit(argument, locals, guarded, required);
+				visitAll(expr.args, locals, guarded, required);
 				break;
 			case "defined":
 			case "not":
 				visit(expr.operand, locals, guarded, false);
-				break;
-			case "negate":
-				visit(expr.operand, locals, guarded, required);
 				break;
 			case "conditional":
 				visit(expr.test, locals, guarded, false);
@@ -1330,13 +1272,10 @@ function signature(nodes: readonly Node[]): Signature {
 				}
 				break;
 			case "list":
-				for (const item of expr.items) visit(item, locals, guarded, required);
+				visitAll(expr.items, locals, guarded, required);
 				break;
 			case "dict":
-				for (const [key, value] of expr.entries) {
-					visit(key, locals, guarded, required);
-					visit(value, locals, guarded, required);
-				}
+				for (const entry of expr.entries) visitAll(entry, locals, guarded, required);
 				break;
 		}
 	}
@@ -1379,7 +1318,7 @@ function signature(nodes: readonly Node[]): Signature {
 					walk(node.body, locals, guarded, required);
 					break;
 				case "filter":
-					for (const argument of node.args) visit(argument, locals, guarded, required);
+					visitAll(node.args, locals, guarded, required);
 					walk(node.body, locals, guarded, required);
 					break;
 			}
@@ -1425,11 +1364,7 @@ export class Template {
 	 * @throws {TemplateError} when a value is output or iterated while `undefined`/`null` (unless
 	 * `lenient`), when a structured value is output without a filter, or when a filter is unknown.
 	 */
-	render(
-		params: Record<string, unknown> = {},
-		options: RenderOptions = {},
-		slots?: ReadonlyMap<string, Slot>,
-	): Rendered {
+	render(params: object = {}, options: RenderOptions = {}, slots?: ReadonlyMap<string, Slot>): Rendered {
 		const layout = this.layout(params, options, slots);
 		const { lines } = layout;
 		const marks: TemplateMark[] = [];
@@ -1453,7 +1388,7 @@ export class Template {
 	}
 
 	/** Render lines and structural metadata without flattening them to a string. */
-	layout(params: Record<string, unknown>, options: RenderOptions = {}, slots?: ReadonlyMap<string, Slot>): Layout {
+	layout(params: object, options: RenderOptions = {}, slots?: ReadonlyMap<string, Slot>): Layout {
 		const context: RenderContext = {
 			source: this.source,
 			lenient: options.lenient === true,
@@ -1478,7 +1413,7 @@ export class Template {
 export class Fragment {
 	constructor(
 		readonly template: Template,
-		readonly context: Record<string, unknown>,
+		readonly context: object,
 		readonly options?: RenderOptions,
 		readonly level?: number,
 	) {}
@@ -1489,28 +1424,10 @@ export class Fragment {
 	}
 }
 
-/** Mutable anchor contents for a single document, independent of the cached template. */
-export class PromptAnchor {
-	readonly #slot: Slot;
-
-	constructor(slot: Slot) {
-		this.#slot = slot;
-	}
-
-	/** Add content after the anchor's default or replacement body. */
-	append(part: PromptPart, options?: PlacementOptions): void {
-		this.#slot.after.push({ part, level: options?.level });
-	}
-
-	/** Add content before the anchor's default or replacement body. */
-	prepend(part: PromptPart, options?: PlacementOptions): void {
-		this.#slot.before.unshift({ part, level: options?.level });
-	}
-
-	/** Replace the default body, leaving prepended and appended content intact. */
-	replace(part: PromptPart, options?: PlacementOptions): void {
-		this.#slot.replacement = [{ part, level: options?.level }];
-	}
+interface PromptAnchor {
+	append(part: PromptPart, options?: PlacementOptions): void;
+	prepend(part: PromptPart, options?: PlacementOptions): void;
+	replace(part: PromptPart, options?: PlacementOptions): void;
 }
 
 /** A template with named insertion points and a separate set of contributions per render. */
@@ -1519,7 +1436,7 @@ export class PromptDocument<Blocks extends string = string> {
 
 	constructor(
 		readonly template: Template,
-		readonly context: Record<string, unknown>,
+		readonly context: object,
 		readonly options?: RenderOptions,
 	) {}
 
@@ -1527,11 +1444,19 @@ export class PromptDocument<Blocks extends string = string> {
 	block(name: Blocks): PromptAnchor {
 		if (!this.template.blocks.has(name)) throw new Error(`Unknown prompt block: ${name}`);
 		let slot = this.#slots.get(name);
-		if (!slot) {
-			slot = { before: [], after: [] };
-			this.#slots.set(name, slot);
-		}
-		return new PromptAnchor(slot);
+		if (!slot) this.#slots.set(name, (slot = { before: [], after: [] }));
+		const current = slot;
+		return {
+			append: (part, options) => {
+				current.after.push({ part, level: options?.level });
+			},
+			prepend: (part, options) => {
+				current.before.unshift({ part, level: options?.level });
+			},
+			replace: (part, options) => {
+				current.replacement = [{ part, level: options?.level }];
+			},
+		};
 	}
 
 	/** Render Markdown with the current anchor contents. */
@@ -1545,13 +1470,63 @@ export class PromptDocument<Blocks extends string = string> {
 	}
 }
 
-registerFilter("level", (value, level) => {
-	if (!(value instanceof Fragment)) throw new TypeError("level expects a fragment");
-	if (typeof level !== "number" || !Number.isInteger(level) || level < 1 || level > 6) {
-		throw new TypeError("heading level must be between 1 and 6");
-	}
-	return new Fragment(value.template, value.context, value.options, level);
-});
+const BUILTIN_FILTERS: Record<string, Filter> = {
+	join: (value, separator = ", ") => {
+		if (!Array.isArray(value)) throw new TypeError("join expects an array");
+		return value.join(String(separator));
+	},
+	length: value => {
+		if (value == null) return 0;
+		if (typeof value === "string" || Array.isArray(value)) return value.length;
+		if (value instanceof Set || value instanceof Map) return value.size;
+		throw new TypeError("length expects a string or collection");
+	},
+	default: (value, fallback) => (isTruthy(value) ? value : fallback),
+	tojson: value => {
+		if (value === undefined) throw new TypeError("tojson got undefined");
+		return JSON.stringify(value);
+	},
+	plural: (count, one, many) => `${count} ${count === 1 ? one : many}`,
+	wrap: (value, prefix = "", suffix = "") => (isTruthy(value) ? `${prefix}${value}${suffix}` : ""),
+	trim: value => (value == null ? "" : String(value).trim()),
+	verbatim: value => {
+		if (typeof value !== "string") throw new TypeError("verbatim expects text");
+		return new Verbatim(value);
+	},
+	fence: (value, language = "") => {
+		if (typeof value !== "string" || typeof language !== "string" || !/^[\w+-]*$/.test(language)) {
+			throw new TypeError("fence expects text and a language identifier");
+		}
+		const marker = markdownFenceFor(value);
+		return `${marker}${language}\n${value}\n${marker}`;
+	},
+	tagged: (value, label, nonce = Bun.randomUUIDv7().slice(-12)) => {
+		if (
+			typeof value !== "string" ||
+			typeof label !== "string" ||
+			typeof nonce !== "string" ||
+			!/^[a-z][a-z0-9-]*$/.test(label) ||
+			!/^[a-z0-9-]+$/.test(nonce)
+		) {
+			throw new TypeError("tagged expects text, a tag name and an optional nonce");
+		}
+		let tag = `${label}-${nonce}`;
+		while (value.includes(`</${tag}>`)) tag += "-x";
+		return `<${tag}>\n${value}\n</${tag}>`;
+	},
+	indent: (value, width = 2) => {
+		const pad = " ".repeat(Number(width));
+		return String(value ?? "").replace(/\n(?=[^\n])/g, `\n${pad}`);
+	},
+	level: (value, level) => {
+		if (!(value instanceof Fragment)) throw new TypeError("level expects a fragment");
+		if (typeof level !== "number" || !Number.isInteger(level) || level < 1 || level > 6) {
+			throw new TypeError("heading level must be between 1 and 6");
+		}
+		return new Fragment(value.template, value.context, value.options, level);
+	},
+};
+for (const [name, filter] of Object.entries(BUILTIN_FILTERS)) registerFilter(name, filter);
 
 /**
  * Parse `source` into a reusable {@link Template}.

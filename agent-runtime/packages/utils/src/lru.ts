@@ -1,10 +1,9 @@
 /** Behavior-compatible reimplementation of lru-cache's used surface. */
 
 /** Why an entry left the cache. */
-export type DisposeReason = "evict" | "set" | "delete" | "expire";
+type DisposeReason = "evict" | "set" | "delete" | "expire";
 
-/** Options supported by {@link LRUCache}. */
-export interface LRUCacheOptions<K, V> {
+interface LRUCacheOptions<K, V> {
 	/** Maximum number of retained entries. */
 	max?: number;
 	/** Maximum aggregate calculated size. */
@@ -160,19 +159,19 @@ export class LRUCache<K, V> {
 
 	/** Iterates fresh keys from most to least recently used. */
 	*keys(): Generator<K, void, unknown> {
-		const entries = [...this.#entries.entries()];
-		for (let index = entries.length - 1; index >= 0; index--) {
-			const [key, entry] = entries[index]!;
-			if (!this.#isStale(entry)) yield key;
-		}
+		for (const [key] of this.#freshEntriesReverse()) yield key;
 	}
 
 	/** Iterates fresh values from most to least recently used. */
 	*values(): Generator<V, void, unknown> {
-		const entries = [...this.#entries.values()];
+		for (const [, entry] of this.#freshEntriesReverse()) yield entry.value;
+	}
+
+	*#freshEntriesReverse(): Generator<[K, Entry<V>], void, unknown> {
+		const entries = [...this.#entries.entries()];
 		for (let index = entries.length - 1; index >= 0; index--) {
-			const entry = entries[index]!;
-			if (!this.#isStale(entry)) yield entry.value;
+			const pair = entries[index]!;
+			if (!this.#isStale(pair[1])) yield pair;
 		}
 	}
 

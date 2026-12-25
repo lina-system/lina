@@ -5,12 +5,10 @@ import { type NarrowContext, type Type, type } from "./type";
 interface OptionalSchemaMarker {
 	readonly _optional: true;
 }
-
 interface RefineOptions {
 	message?: string;
 	error?: string;
 }
-
 interface Decoratable<out Out> extends EmbeddableSchema {
 	(value: unknown): Out | OmpErrors;
 	narrow(predicate: (value: Out, context: NarrowContext) => unknown): Decoratable<Out>;
@@ -26,16 +24,13 @@ export interface SuperRefineIssue {
 	message: string;
 	actual?: unknown;
 }
-
 export interface SuperRefineContext {
 	addIssue(issue: SuperRefineIssue): void;
 }
-
 export interface ZodLikeIssue {
 	path: PropertyKey[];
 	message: string;
 }
-
 export type ZodLikeSafeParseResult<Out> =
 	| { success: true; data: Out }
 	| { success: false; error: { message: string; issues: ZodLikeIssue[] } };
@@ -70,19 +65,13 @@ export interface ZodLikeSchema<out Out> extends Type<Out, unknown> {
 }
 
 function schemaFromIR<Out>(ir: IR): Decoratable<Out> {
-	const embedded: EmbeddableSchema = {
-		[IR_BRAND]: true,
-		ir,
-		hasSteps: false,
-		hasDefault: false,
-		run: value => value,
-	};
+	const embedded: EmbeddableSchema = { [IR_BRAND]: true, ir, hasSteps: false, hasDefault: false, run: v => v };
 	return type.raw(embedded) as unknown as Decoratable<Out>;
 }
 
 function restrictBase<Out>(source: Decoratable<Out>, ir: IR): Decoratable<Out> {
 	let next = source.hasSteps
-		? schemaFromIR<Out>({ k: "morph", input: ir, fn: value => source(value) })
+		? schemaFromIR<Out>({ k: "morph", input: ir, fn: v => source(v) })
 		: schemaFromIR<Out>(ir);
 	if (source.ir.desc !== undefined) next = next.describe(source.ir.desc);
 	if (source.hasDefault) next = next.default(source.defaultValue as Out | (() => Out));
@@ -90,57 +79,54 @@ function restrictBase<Out>(source: Decoratable<Out>, ir: IR): Decoratable<Out> {
 }
 
 /**
- * Apply a `min`/`max` length bound: tightens a string/array schema or a step-free morph's
- * string/array output, else checks length at runtime after the morph's steps. Undefined when the
- * schema has no length to bound.
+ * Apply a `min`/`max` length or numeric bound: tightens a string/array/number schema or
+ * step-free morph's string/array output, else checks length at runtime after morph steps.
  */
-function lengthLimit<Out>(schema: Decoratable<Out>, kind: "min" | "max", bound: number): Decoratable<Out> | undefined {
+function applyBound<Out>(schema: Decoratable<Out>, kind: "min" | "max", bound: number): Decoratable<Out> {
 	const ir = schema.ir;
+	if (ir.k === "number") {
+		if (Number.isNaN(bound)) throw new OmpTypeError(`number ${kind} must not be NaN`);
+		const tight =
+			kind === "min"
+				? ir.min !== undefined && ir.min >= bound
+					? ir
+					: { ...ir, min: bound, xmin: false }
+				: ir.max !== undefined && ir.max <= bound
+					? ir
+					: { ...ir, max: bound, xmax: false };
+		return restrictBase(schema, tight);
+	}
 	const out = ir.k === "morph" && !schema.hasSteps ? ir.out : undefined;
 	const morphOut = out?.k === "string" || out?.k === "array" ? out : undefined;
 	const checkAfterSteps = ir.k === "morph" && (schema.hasSteps || ir.out === undefined);
-	if (ir.k !== "string" && ir.k !== "array" && !morphOut && !checkAfterSteps) return undefined;
-	if (!Number.isSafeInteger(bound) || bound < 0) {
+	if (ir.k !== "string" && ir.k !== "array" && !morphOut && !checkAfterSteps)
+		throw new OmpTypeError(`cannot apply ${kind} to ${ir.k}`);
+	if (!Number.isSafeInteger(bound) || bound < 0)
 		throw new OmpTypeError(`${kind} length must be a nonnegative safe integer`);
-	}
-	const tighten = <T extends { min?: number; max?: number }>(target: T): T => {
-		if (kind === "min") return { ...target, min: target.min === undefined ? bound : Math.max(target.min, bound) };
-		return { ...target, max: target.max === undefined ? bound : Math.min(target.max, bound) };
-	};
+	const tighten = <T extends { min?: number; max?: number }>(target: T): T =>
+		kind === "min"
+			? { ...target, min: target.min === undefined ? bound : Math.max(target.min, bound) }
+			: { ...target, max: target.max === undefined ? bound : Math.min(target.max, bound) };
 	if (ir.k === "string" || ir.k === "array") return restrictBase(schema, tighten(ir));
 	if (ir.k === "morph" && morphOut) return restrictBase(schema, { ...ir, out: tighten(morphOut) });
-	return schema.narrow((value, ctx) => {
-		if (typeof value === "string" || Array.isArray(value)) {
-			return kind === "min"
+	return schema.narrow((value, ctx) =>
+		typeof value === "string" || Array.isArray(value)
+			? kind === "min"
 				? value.length >= bound || ctx.mustBe(`at least ${bound} characters`)
-				: value.length <= bound || ctx.mustBe(`at most ${bound} characters`);
-		}
-		return ctx.mustBe("a string or array");
-	});
-}
-
-function refinementMessage(messageOrOptions: string | RefineOptions | undefined): string {
-	if (typeof messageOrOptions === "string") return messageOrOptions;
-	return messageOrOptions?.message ?? messageOrOptions?.error ?? "valid (refinement failed)";
+				: value.length <= bound || ctx.mustBe(`at most ${bound} characters`)
+			: ctx.mustBe("a string or array"),
+	);
 }
 
 function isStringKeyIR(ir: IR): boolean {
-	switch (ir.k) {
-		case "string":
-			return true;
-		case "lit":
-			return typeof ir.v === "string";
-		case "union":
-			return ir.members.length > 0 && ir.members.every(isStringKeyIR);
-		case "sub":
-			return isStringKeyIR(ir.schema.ir);
-		default:
-			return false;
-	}
+	if (ir.k === "string") return true;
+	if (ir.k === "lit") return typeof ir.v === "string";
+	if (ir.k === "union") return ir.members.length > 0 && ir.members.every(isStringKeyIR);
+	return ir.k === "sub" && isStringKeyIR(ir.schema.ir);
 }
 
 function decorate<Out>(schema: Decoratable<Out>, optional = false): ZodLikeSchema<Out> {
-	const next = (inner: Decoratable<Out>, nextOptional = optional): ZodLikeSchema<Out> => decorate(inner, nextOptional);
+	const next = (inner: Decoratable<Out>, opt = optional): ZodLikeSchema<Out> => decorate(inner, opt);
 	const withObjectExtras = (extras: "keep" | "reject" | "delete"): ZodLikeSchema<Out> => {
 		if (schema.ir.k !== "object") throw new OmpTypeError("object mode requires an object schema");
 		return next(restrictBase(schema, { ...schema.ir, extras }));
@@ -149,43 +135,21 @@ function decorate<Out>(schema: Decoratable<Out>, optional = false): ZodLikeSchem
 
 	return Object.assign(schema, {
 		parse(value: unknown): Out {
-			const result = schema(value);
-			if (result instanceof type.errors) throw new Error(result.summary);
-			return result;
+			const r = schema(value);
+			if (r instanceof type.errors) throw new Error(r.summary);
+			return r;
 		},
 		safeParse(value: unknown): ZodLikeSafeParseResult<Out> {
-			const result = schema(value);
-			if (!(result instanceof type.errors)) return { success: true, data: result };
-			return {
-				success: false,
-				error: {
-					message: result.summary,
-					issues: result.map(issue => ({ path: [...issue.path], message: issue.problem })),
-				},
-			};
+			const r = schema(value);
+			return r instanceof type.errors
+				? {
+						success: false,
+						error: { message: r.summary, issues: r.map(i => ({ path: [...i.path], message: i.problem })) },
+					}
+				: { success: true, data: r };
 		},
-		min(bound: number): ZodLikeSchema<Out> {
-			const ir = schema.ir;
-			if (ir.k === "number") {
-				if (Number.isNaN(bound)) throw new OmpTypeError("number min must not be NaN");
-				if (ir.min !== undefined && ir.min >= bound) return next(restrictBase(schema, ir));
-				return next(restrictBase(schema, { ...ir, min: bound, xmin: false }));
-			}
-			const limited = lengthLimit(schema, "min", bound);
-			if (limited) return next(limited);
-			throw new OmpTypeError(`cannot apply min to ${ir.k}`);
-		},
-		max(bound: number): ZodLikeSchema<Out> {
-			const ir = schema.ir;
-			if (ir.k === "number") {
-				if (Number.isNaN(bound)) throw new OmpTypeError("number max must not be NaN");
-				if (ir.max !== undefined && ir.max <= bound) return next(restrictBase(schema, ir));
-				return next(restrictBase(schema, { ...ir, max: bound, xmax: false }));
-			}
-			const limited = lengthLimit(schema, "max", bound);
-			if (limited) return next(limited);
-			throw new OmpTypeError(`cannot apply max to ${ir.k}`);
-		},
+		min: (bound: number): ZodLikeSchema<Out> => next(applyBound(schema, "min", bound)),
+		max: (bound: number): ZodLikeSchema<Out> => next(applyBound(schema, "max", bound)),
 		int(): ZodLikeSchema<Out> {
 			if (schema.ir.k !== "number") throw new OmpTypeError(`cannot apply int to ${schema.ir.k}`);
 			return next(restrictBase(schema, { ...schema.ir, int: true }));
@@ -193,8 +157,7 @@ function decorate<Out>(schema: Decoratable<Out>, optional = false): ZodLikeSchem
 		positive(): ZodLikeSchema<Out> {
 			if (schema.ir.k !== "number") throw new OmpTypeError(`cannot apply positive to ${schema.ir.k}`);
 			const ir = schema.ir;
-			if (ir.min !== undefined && ir.min > 0) return next(restrictBase(schema, ir));
-			return next(restrictBase(schema, { ...ir, min: 0, xmin: true }));
+			return next(restrictBase(schema, ir.min !== undefined && ir.min > 0 ? ir : { ...ir, min: 0, xmin: true }));
 		},
 		nonnegative(): ZodLikeSchema<Out> {
 			if (schema.ir.k !== "number") throw new OmpTypeError(`cannot apply nonnegative to ${schema.ir.k}`);
@@ -202,70 +165,68 @@ function decorate<Out>(schema: Decoratable<Out>, optional = false): ZodLikeSchem
 		},
 		regex(expression: RegExp, message?: string): ZodLikeSchema<Out> {
 			const ir = schema.ir;
-			const isStringLike =
+			const ok =
 				ir.k === "string" ||
 				(ir.k === "morph" && (ir.out?.k === "string" || (ir.out === undefined && ir.input.k === "string")));
-			if (!isStringLike) throw new OmpTypeError(`cannot apply regex to ${ir.k}`);
+			if (!ok) throw new OmpTypeError(`cannot apply regex to ${ir.k}`);
 			const expectation = message ?? `matching ${expression}`;
-			const narrowed = schema.narrow((value, ctx) => {
-				if (typeof value !== "string") return ctx.mustBe("a string");
-				expression.lastIndex = 0;
-				const matches = expression.test(value);
-				expression.lastIndex = 0;
-				return matches || ctx.mustBe(expectation);
-			});
-			return next(narrowed);
+			return next(
+				schema.narrow((value, ctx) => {
+					if (typeof value !== "string") return ctx.mustBe("a string");
+					expression.lastIndex = 0;
+					const matches = expression.test(value);
+					expression.lastIndex = 0;
+					return matches || ctx.mustBe(expectation);
+				}),
+			);
 		},
 		url(): ZodLikeSchema<Out> {
 			const ir = schema.ir;
 			if (ir.k === "string") return next(restrictBase(schema, { ...ir, url: true }));
-			if (ir.k === "morph" && !schema.hasSteps && ir.out !== undefined && ir.out.k === "string") {
+			if (ir.k === "morph" && !schema.hasSteps && ir.out?.k === "string")
 				return next(restrictBase(schema, { ...ir, out: { ...ir.out, url: true } }));
-			}
 			if (ir.k === "morph" && (schema.hasSteps || ir.out === undefined)) {
 				return next(
-					schema.narrow((value, ctx) => {
-						if (typeof value !== "string") return ctx.mustBe("a string");
-						try {
-							new URL(value);
-							return true;
-						} catch {
-							return ctx.mustBe("a valid URL");
-						}
-					}),
+					schema.narrow((v, ctx) =>
+						typeof v !== "string" ? ctx.mustBe("a string") : URL.canParse(v) || ctx.mustBe("a valid URL"),
+					),
 				);
 			}
 			throw new OmpTypeError(`cannot apply url to ${ir.k}`);
 		},
-		optional(): ZodLikeSchema<Out | undefined> & OptionalSchemaMarker {
-			const widened = schema.or(type.raw("undefined")) as Decoratable<Out | undefined>;
-			return decorate(widened, true) as ZodLikeSchema<Out | undefined> & OptionalSchemaMarker;
-		},
-		nullable(): ZodLikeSchema<Out | null> {
-			return decorate(schema.or(type.raw("null")) as Decoratable<Out | null>, optional);
-		},
+		optional: (): ZodLikeSchema<Out | undefined> & OptionalSchemaMarker =>
+			decorate(schema.or(type.raw("undefined")) as Decoratable<Out | undefined>, true) as ZodLikeSchema<
+				Out | undefined
+			> &
+				OptionalSchemaMarker,
+		nullable: (): ZodLikeSchema<Out | null> =>
+			decorate(schema.or(type.raw("null")) as Decoratable<Out | null>, optional),
 		default(
 			value: Exclude<Out, undefined> | (() => Exclude<Out, undefined>),
 		): ZodLikeSchema<Exclude<Out, undefined>> {
 			type DefaultOut = Exclude<Out, undefined>;
-			const widened = schema.or(type.raw("undefined")) as Decoratable<Out | undefined>;
-			const piped = widened.pipe(output => {
-				if (output !== undefined) return output as DefaultOut;
-				return typeof value === "function" ? (value as () => DefaultOut)() : value;
-			}) as Decoratable<DefaultOut>;
+			const piped = (schema.or(type.raw("undefined")) as Decoratable<Out | undefined>).pipe(out =>
+				out !== undefined
+					? (out as DefaultOut)
+					: typeof value === "function"
+						? (value as () => DefaultOut)()
+						: value,
+			) as Decoratable<DefaultOut>;
 			return decorate(piped.default(value as DefaultOut | (() => DefaultOut)));
 		},
-		describe(description: string): ZodLikeSchema<Out> {
-			return next(restrictBase(schema, { ...schema.ir, desc: description }).describe(description));
-		},
+		describe: (description: string): ZodLikeSchema<Out> =>
+			next(restrictBase(schema, { ...schema.ir, desc: description }).describe(description)),
 		refine(predicate: (value: Out) => unknown, messageOrOptions?: string | RefineOptions): ZodLikeSchema<Out> {
-			const expectation = refinementMessage(messageOrOptions);
-			return next(schema.narrow((value, ctx) => Boolean(predicate(value)) || ctx.mustBe(expectation)));
+			const exp =
+				typeof messageOrOptions === "string"
+					? messageOrOptions
+					: (messageOrOptions?.message ?? messageOrOptions?.error ?? "valid (refinement failed)");
+			return next(schema.narrow((value, ctx) => Boolean(predicate(value)) || ctx.mustBe(exp)));
 		},
-		superRefine(refinement: (value: Out, ctx: SuperRefineContext) => void): ZodLikeSchema<Out> {
-			return next(
+		superRefine: (refinement: (value: Out, ctx: SuperRefineContext) => void): ZodLikeSchema<Out> =>
+			next(
 				schema.narrow((value, ctx) => {
-					const proxy: SuperRefineContext = {
+					refinement(value, {
 						addIssue(issue) {
 							ctx.error({
 								expected: issue.message,
@@ -273,26 +234,17 @@ function decorate<Out>(schema: Decoratable<Out>, optional = false): ZodLikeSchem
 								...(issue.actual !== undefined ? { actual: issue.actual } : {}),
 							});
 						},
-					};
-					refinement(value, proxy);
+					});
 					return true;
 				}),
-			);
-		},
+			),
 		trim(): ZodLikeSchema<Out> {
 			const ir = schema.ir;
+			let trimmed: Decoratable<Out>;
 			if (ir.k === "string" && !schema.hasSteps) {
-				let trimmed = schemaFromIR<Out>({
-					k: "morph",
-					input: { k: "string" },
-					fn: v => (v as string).trim(),
-					out: ir,
-				});
-				if (schema.hasDefault) trimmed = trimmed.default(schema.defaultValue as Out | (() => Out));
-				return next(trimmed);
-			}
-			if (ir.k === "morph" || schema.hasSteps) {
-				let trimmed = schemaFromIR<Out>({
+				trimmed = schemaFromIR<Out>({ k: "morph", input: { k: "string" }, fn: v => (v as string).trim(), out: ir });
+			} else if (ir.k === "morph" || schema.hasSteps) {
+				trimmed = schemaFromIR<Out>({
 					k: "morph",
 					input: { k: "unknown" },
 					fn: v => {
@@ -303,17 +255,13 @@ function decorate<Out>(schema: Decoratable<Out>, optional = false): ZodLikeSchem
 					},
 					out: { k: "string" },
 				});
-				if (schema.hasDefault) trimmed = trimmed.default(schema.defaultValue as Out | (() => Out));
-				return next(trimmed);
+			} else {
+				throw new OmpTypeError(`cannot apply trim to ${ir.k}`);
 			}
-			throw new OmpTypeError(`cannot apply trim to ${ir.k}`);
+			return next(schema.hasDefault ? trimmed.default(schema.defaultValue as Out | (() => Out)) : trimmed);
 		},
-		transform<Next>(transformer: (value: Out) => Next): ZodLikeSchema<Next> {
-			return decorate(
-				schema.pipe(value => transformer(value)),
-				optional,
-			);
-		},
+		transform: <Next>(transformer: (value: Out) => Next): ZodLikeSchema<Next> =>
+			decorate(schema.pipe(transformer), optional),
 		catch(fallback: Out | (() => Out)): ZodLikeSchema<Out> {
 			const caught = type.unknown.pipe(input => {
 				try {
@@ -326,31 +274,20 @@ function decorate<Out>(schema: Decoratable<Out>, optional = false): ZodLikeSchem
 			});
 			return decorate(caught as Decoratable<Out>, optional);
 		},
-		strict(): ZodLikeSchema<Out> {
-			return withObjectExtras("reject");
-		},
-		passthrough(): ZodLikeSchema<Out & Record<string, unknown>> {
-			return withObjectExtras("keep") as ZodLikeSchema<Out & Record<string, unknown>>;
-		},
-		strip(): ZodLikeSchema<Out> {
-			return withObjectExtras("delete");
-		},
+		strict: (): ZodLikeSchema<Out> => withObjectExtras("reject"),
+		passthrough: (): ZodLikeSchema<Out & Record<string, unknown>> =>
+			withObjectExtras("keep") as ZodLikeSchema<Out & Record<string, unknown>>,
+		strip: (): ZodLikeSchema<Out> => withObjectExtras("delete"),
 		partial(): Out extends object ? ZodLikeSchema<Partial<Out>> : ZodLikeSchema<Out> {
 			if (schema.ir.k !== "object") throw new OmpTypeError(`cannot apply partial to ${schema.ir.k}`);
-			const props = schema.ir.props.map(prop => ({ ...prop, opt: true }));
-			return next(restrictBase(schema, { ...schema.ir, props })) as Out extends object
-				? ZodLikeSchema<Partial<Out>>
-				: ZodLikeSchema<Out>;
+			return next(
+				restrictBase(schema, { ...schema.ir, props: schema.ir.props.map(p => ({ ...p, opt: true })) }),
+			) as Out extends object ? ZodLikeSchema<Partial<Out>> : ZodLikeSchema<Out>;
 		},
 	}) as unknown as ZodLikeSchema<Out>;
 }
 
-function decorateUnknown(schema: Decoratable<unknown>): ZodLikeSchema<unknown> {
-	return decorate(schema);
-}
-
 export type infer<T> = T extends { readonly _output: infer Out } ? Out : never;
-
 type SchemaOutput<Schema> = Schema extends { readonly _output: infer Out } ? Out : never;
 type Shape = Readonly<Record<string, ZodLikeSchema<unknown>>>;
 type ObjectOutput<S extends Shape> = {
@@ -360,23 +297,6 @@ type ObjectOutput<S extends Shape> = {
 };
 type Simplify<T> = { [K in keyof T]: T[K] };
 type UnionOutput<Schemas extends readonly ZodLikeSchema<unknown>[]> = SchemaOutput<Schemas[number]>;
-
-function objectSchema<const S extends Shape>(shape: S): ZodLikeSchema<ObjectOutput<S>> {
-	const props: PropIR[] = [];
-	for (const key in shape) {
-		const member = shape[key];
-		const prop: PropIR = { key, opt: member.isOptional, val: embed(member) };
-		if (member.hasDefault) {
-			prop.hasDefault = true;
-			prop.def = member.defaultValue;
-			prop.defFactory = typeof member.defaultValue === "function";
-		}
-		props.push(prop);
-	}
-	return decorateUnknown(schemaFromIR<unknown>({ k: "object", props, extras: "delete" })) as unknown as ZodLikeSchema<
-		ObjectOutput<S>
-	>;
-}
 
 export const string = (): ZodLikeSchema<string> => decorate(schemaFromIR(type.string.ir));
 export const number = (): ZodLikeSchema<number> => decorate(schemaFromIR(type.number.ir));
@@ -389,18 +309,27 @@ const enumSchema = <const Values extends readonly [string, ...string[]]>(
 	if (values.length === 0) throw new OmpTypeError("enum requires at least one value");
 	return decorate(schemaFromIR<Values[number]>(type.enumerated(...values).ir));
 };
-
 export { enumSchema as enum };
 export const union = <
 	const Schemas extends readonly [ZodLikeSchema<unknown>, ZodLikeSchema<unknown>, ...ZodLikeSchema<unknown>[]],
 >(
 	schemas: Schemas,
-): ZodLikeSchema<UnionOutput<Schemas>> =>
-	decorate(schemaFromIR({ k: "union", members: schemas.map(schema => embed(schema)) }));
+): ZodLikeSchema<UnionOutput<Schemas>> => decorate(schemaFromIR({ k: "union", members: schemas.map(embed) }));
 export const array = <Element>(element: ZodLikeSchema<Element>): ZodLikeSchema<Element[]> =>
 	decorate(schemaFromIR({ k: "array", el: embed(element) }));
-export const object = <const S extends Shape>(shape: S): ZodLikeSchema<Simplify<ObjectOutput<S>>> =>
-	objectSchema(shape);
+export function object<const S extends Shape>(shape: S): ZodLikeSchema<Simplify<ObjectOutput<S>>> {
+	const props: PropIR[] = Object.entries(shape).map(([key, member]) => ({
+		key,
+		opt: member.isOptional,
+		val: embed(member),
+		...(member.hasDefault
+			? { hasDefault: true, def: member.defaultValue, defFactory: typeof member.defaultValue === "function" }
+			: {}),
+	}));
+	return decorate(schemaFromIR<unknown>({ k: "object", props, extras: "delete" })) as unknown as ZodLikeSchema<
+		Simplify<ObjectOutput<S>>
+	>;
+}
 export function record<Key extends string, Value>(
 	keySchema: ZodLikeSchema<Key>,
 	valueSchema: ZodLikeSchema<Value>,
@@ -419,20 +348,19 @@ export function record<Key extends string, Value>(
 		index: embed(valSchema),
 		extras: "keep",
 	});
-	const checked = base.narrow((value, ctx: NarrowContext) => {
-		for (const key in value) {
-			if (keySchema(key) instanceof type.errors) return ctx.mustBe("a record with valid string keys");
-		}
-		return true;
-	});
-	return decorate(checked);
+	return decorate(
+		base.narrow((value, ctx: NarrowContext) => {
+			for (const key in value)
+				if (keySchema(key) instanceof type.errors) return ctx.mustBe("a record with valid string keys");
+			return true;
+		}),
+	);
 }
 export const unknown = (): ZodLikeSchema<unknown> => decorate(schemaFromIR(type.unknown.ir));
 export const any = (): ZodLikeSchema<unknown> => decorate(schemaFromIR(type.unknown.ir));
 const nullSchema = (): ZodLikeSchema<null> => decorate(type.raw("null") as unknown as Decoratable<null>);
 const undefinedSchema = (): ZodLikeSchema<undefined> =>
 	decorate(type.raw("undefined") as unknown as Decoratable<undefined>);
-
 export { nullSchema as null, undefinedSchema as undefined };
 
 /** Runtime `z.*` facade, merged with the `z.infer` type namespace below. */

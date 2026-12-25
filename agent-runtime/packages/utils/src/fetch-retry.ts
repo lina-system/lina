@@ -63,35 +63,12 @@ function stickyMatch(pattern: RegExp, text: string, at: number): RegExpExecArray
 // probe — success proves skew, a fresh 429 re-anchors with live timing.
 
 /** Provider-specific interpretation for timezone-naive retry timestamps. */
-export interface RetryHintOptions {
+interface RetryHintOptions {
 	/** UTC offset appended to an absolute reset stamp that omits its timezone. */
 	naiveResetTimezoneOffset?: string;
 }
 
-/**
- * Server-suggested retry delay extraction. Merges the patterns historically used
- *
- * Header sources (checked in order):
- *  - `retry-after-ms` (milliseconds)
- *  - `Retry-After` (numeric seconds, or HTTP date)
- *  - `x-ratelimit-reset-ms` (delta ms, or Unix epoch ms/s for large values)
- *  - `x-ratelimit-reset` (Unix epoch seconds)
- *  - `x-ratelimit-reset-after` (seconds)
- *
- * Body patterns:
- *  - `Your quota will reset after 18h31m10s` / `10m15s` / `39s` / `Resets in 71h48m47s`
- *  - `Please retry in 250ms` / `Please retry in 12s`
- *  - `"retryDelay": "34.074824224s"` / `"quotaResetDelay": "17h48m25.5s"` (JSON error detail fields)
- *  - `try again in 250ms` / `try again in 12s` / `try again in 5 min` / `try again in ~158 min`
- *  - `retry-after-ms=98497000` / `retry-after-ms: 7200000` / `retry-after-ms = 7200000`
- *  - `Your limit will reset at 2026-09-01 09:44:51` / `rests until 2026-11-25T14:30:00Z` / `将在 2026-09-01 09:44:51 重置`
- *    (a provider offset makes a naive wall clock authoritative; otherwise it
- *    resolves only when no relative signal is present)
- *
- * Returns `undefined` if no signal is found, or `0` when the provider
- * explicitly asks for an immediate retry (`retry-after…=0`, or an absolute
- * reset timestamp that has already elapsed).
- */
+/** Extract server-suggested retry delay (ms) from headers/body; `0` means retry now, `undefined` means no hint. */
 export function extractRetryHint(
 	source: Response | Headers | null | undefined,
 	body?: string,
@@ -219,14 +196,15 @@ export function extractRetryHint(
 		const totalMs = (hours * 60 + minutes) * 60_000;
 		if (Number.isFinite(totalMs) && hours >= 0 && minutes >= 0 && totalMs > 0) consider(totalMs);
 	}
-	const accountResetMatch = hasStructuredQuotaDelay ? null : WILL_RESET_IN_PATTERN.exec(body);
-	if (accountResetMatch?.[1]) {
-		const value = Number.parseFloat(accountResetMatch[1]);
+	const considerUnitMatch = (match: RegExpExecArray | null): void => {
+		if (!match?.[1]) return;
+		const value = Number.parseFloat(match[1]);
 		if (Number.isFinite(value) && value > 0) {
-			const unitMs = unitToMs(accountResetMatch[2]!);
+			const unitMs = unitToMs(match[2]!);
 			if (unitMs !== undefined) consider(value * unitMs);
 		}
-	}
+	};
+	if (!hasStructuredQuotaDelay) considerUnitMatch(WILL_RESET_IN_PATTERN.exec(body));
 
 	const retryAfterMsMatch = RETRY_AFTER_MS_BODY_PATTERN.exec(body);
 	if (retryAfterMsMatch?.[1]) {
@@ -235,14 +213,7 @@ export function extractRetryHint(
 	}
 
 	for (const pattern of [PLEASE_RETRY_PATTERN, RETRY_DELAY_FIELD_PATTERN, TRY_AGAIN_PATTERN]) {
-		const match = pattern.exec(body);
-		if (match?.[1]) {
-			const value = Number.parseFloat(match[1]);
-			if (Number.isFinite(value) && value > 0) {
-				const unitMs = unitToMs(match[2]!);
-				if (unitMs !== undefined) consider(value * unitMs);
-			}
-		}
+		considerUnitMatch(pattern.exec(body));
 	}
 
 	// Legacy text forms (also honored by older local parsers): a plain
@@ -258,19 +229,15 @@ export function extractRetryHint(
 		else considerClamped(parsed.delayMs);
 	}
 
-	const resetMsMatch = /x-ratelimit-reset-ms\s*[:=]\s*(\d+)/i.exec(body);
-	if (resetMsMatch) {
-		const resetMs = Number(resetMsMatch[1]);
-		if (!Number.isNaN(resetMs)) {
-			considerClamped(resetMs > 1_000_000_000_000 ? resetMs - Date.now() : resetMs);
-		}
-	}
-
-	const resetMatch = /x-ratelimit-reset\s*[:=]\s*(\d+)/i.exec(body);
-	if (resetMatch) {
-		const resetSeconds = Number(resetMatch[1]);
-		if (!Number.isNaN(resetSeconds)) {
-			considerClamped(resetSeconds > 1_000_000_000 ? resetSeconds * 1000 - Date.now() : resetSeconds * 1000);
+	for (const [regex, scale] of [
+		[/x-ratelimit-reset-ms\s*[:=]\s*(\d+)/i, 1],
+		[/x-ratelimit-reset\s*[:=]\s*(\d+)/i, 1000],
+	] as const) {
+		const resetMatch = regex.exec(body);
+		if (!resetMatch) continue;
+		const value = Number(resetMatch[1]);
+		if (!Number.isNaN(value)) {
+			considerClamped(value > 1_000_000_000_000 / scale ? value * scale - Date.now() : value * scale);
 		}
 	}
 	// Elapsed naive stamps were ignored before this change and stay ignored:
@@ -313,32 +280,19 @@ function parseRetryAfterBodyValue(
 	return Number.isNaN(dateMs) ? undefined : { delayMs: dateMs - Date.now(), naive };
 }
 
+const UNIT_MS: Record<string, number> = Object.create(null);
+for (const [ms, units] of [
+	[1, ["ms"]],
+	[1000, ["s", "sec"]],
+	[60_000, ["m", "min", "mins", "minute", "minutes"]],
+	[3_600_000, ["h", "hr", "hrs", "hour", "hours"]],
+	[86_400_000, ["d", "day", "days"]],
+] as const) {
+	for (const unit of units) UNIT_MS[unit] = ms;
+}
+
 function unitToMs(unit: string): number | undefined {
-	switch (unit.toLowerCase()) {
-		case "ms":
-			return 1;
-		case "s":
-		case "sec":
-			return 1000;
-		case "m":
-		case "min":
-		case "mins":
-		case "minute":
-		case "minutes":
-			return 60_000;
-		case "h":
-		case "hr":
-		case "hrs":
-		case "hour":
-		case "hours":
-			return 60 * 60_000;
-		case "d":
-		case "day":
-		case "days":
-			return 24 * 60 * 60_000;
-		default:
-			return undefined;
-	}
+	return UNIT_MS[unit.toLowerCase()];
 }
 
 export interface FetchWithRetryOptions extends RequestInit {

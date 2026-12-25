@@ -21,9 +21,9 @@ export {
 	TemplateError,
 } from "./template";
 
-export type PromptRenderPhase = "pre-render" | "post-render";
+type PromptRenderPhase = "pre-render" | "post-render";
 
-export interface PromptFormatOptions {
+interface PromptFormatOptions {
 	renderPhase?: PromptRenderPhase;
 	replaceAsciiSymbols?: boolean;
 	normalizeRfc2119?: boolean;
@@ -31,53 +31,8 @@ export interface PromptFormatOptions {
 
 // Only an ordered list starting at 1 can interrupt a paragraph in Markdown.
 const LIST_START = /^[ \t]*(?:[-+*]|1[.)])[ \t]+\S/;
-
-// Opening XML tag (not self-closing, not closing)
-const OPENING_XML = /^<([a-z_-]+)(?:\s+[^>]*)?>$/;
-
-/**
- * Closing XML tag matcher, manual equivalent of `/^<\/([a-z_-]+)>$/` — avoids a
- * RegExp exec (and match array allocation) per `<`-prefixed line. Caller
- * guarantees `s` starts `</`.
- */
-function closingTagName(s: string): string | null {
-	const n = s.length;
-	if (n < 4 || s.charCodeAt(n - 1) !== 62 /* > */) return null;
-	for (let j = 2; j < n - 1; j++) {
-		const c = s.charCodeAt(j);
-		if (!((c >= 97 /* a */ && c <= 122) /* z */ || c === 45 /* - */ || c === 95) /* _ */) return null;
-	}
-	return s.slice(2, n - 1);
-}
-
-/**
- * Manual equivalent of {@link OPENING_XML}. Caller guarantees `s` starts with
- * `<` but not `</`. Falls back to the regex when the char after the tag name
- * is non-ASCII (possible unicode whitespace).
- */
-function openingTagName(s: string): string | null {
-	const n = s.length;
-	if (n < 3 || s.charCodeAt(n - 1) !== 62 /* > */) return null;
-	let j = 1;
-	while (j < n - 1) {
-		const c = s.charCodeAt(j);
-		if ((c >= 97 /* a */ && c <= 122) /* z */ || c === 45 /* - */ || c === 95 /* _ */) j++;
-		else break;
-	}
-	if (j === 1) return null;
-	if (j === n - 1) return s.slice(1, j); // `<tag>`
-	const c = s.charCodeAt(j);
-	if (c !== 32 /* space */ && c !== 9 /* tab */) {
-		if (c < 128) return null;
-		const match = OPENING_XML.exec(s);
-		return match ? match[1] : null;
-	}
-	// `\s+[^>]*>$` ⇔ no further `>` before the final char.
-	return s.indexOf(">", j + 1) === n - 1 ? s.slice(1, j) : null;
-}
-// Table row
+const CLOSING_XML = /^<\/[a-z_-]+>$/;
 const TABLE_ROW = /^\|.*\|$/;
-// Table separator (|---|---|)
 const TABLE_SEP = /^\|[-:\s|]+\|$/;
 // Any non-whitespace char — blank-line check without allocating a trimmed copy
 const NON_BLANK = /\S/;
@@ -117,24 +72,19 @@ function normalizeRfc2119(line: string): string {
 	return segments.join("`");
 }
 
-/** Compact a table row by trimming cell padding */
 function compactTableRow(line: string): string {
-	const cells = line.split("|");
-	return cells.map(c => c.trim()).join("|");
+	return line
+		.split("|")
+		.map(cell => cell.trim())
+		.join("|");
 }
 
-/** Compact a table separator row */
 function compactTableSep(line: string): string {
-	const cells = line.split("|").filter(c => c.trim());
-	const normalized = cells.map(c => {
-		const trimmed = c.trim();
-		const left = trimmed.startsWith(":");
-		const right = trimmed.endsWith(":");
-		if (left && right) return ":---:";
-		if (left) return ":---";
-		if (right) return "---:";
-		return "---";
-	});
+	const normalized = line
+		.split("|")
+		.map(cell => cell.trim())
+		.filter(Boolean)
+		.map(cell => `${cell.startsWith(":") ? ":" : ""}---${cell.endsWith(":") ? ":" : ""}`);
 	return `|${normalized.join("|")}|`;
 }
 
@@ -175,37 +125,26 @@ function replaceCommonAsciiSymbolsOutsideHtmlComments(line: string, state: HtmlC
 
 	let result = "";
 	let cursor = 0;
-
 	while (cursor < line.length) {
 		if (state.inHtmlComment) {
 			const closeIndex = line.indexOf(HTML_COMMENT_CLOSE, cursor);
-			if (closeIndex === -1) {
-				return result + line.slice(cursor);
-			}
+			if (closeIndex === -1) return result + line.slice(cursor);
 			result += line.slice(cursor, closeIndex + HTML_COMMENT_CLOSE.length);
 			cursor = closeIndex + HTML_COMMENT_CLOSE.length;
 			state.inHtmlComment = false;
 			continue;
 		}
-
 		const openIndex = line.indexOf(HTML_COMMENT_OPEN, cursor);
-		if (openIndex === -1) {
-			result += replaceCommonAsciiSymbols(line.slice(cursor));
-			return result;
-		}
-
+		if (openIndex === -1) return result + replaceCommonAsciiSymbols(line.slice(cursor));
 		result += replaceCommonAsciiSymbols(line.slice(cursor, openIndex));
 		const closeIndex = line.indexOf(HTML_COMMENT_CLOSE, openIndex + HTML_COMMENT_OPEN.length);
 		if (closeIndex === -1) {
-			result += line.slice(openIndex);
 			state.inHtmlComment = true;
-			return result;
+			return result + line.slice(openIndex);
 		}
-
 		result += line.slice(openIndex, closeIndex + HTML_COMMENT_CLOSE.length);
 		cursor = closeIndex + HTML_COMMENT_CLOSE.length;
 	}
-
 	return result;
 }
 
@@ -262,7 +201,6 @@ export function format(content: string, options: PromptFormatOptions = {}): stri
 	let inCodeBlock = false;
 
 	const htmlCommentState: HtmlCommentState = { inHtmlComment: false };
-	const topLevelTags: string[] = [];
 
 	for (let i = 0; i < lines.length; i++) {
 		const raw = lines[i];
@@ -319,18 +257,7 @@ export function format(content: string, options: PromptFormatOptions = {}): stri
 		let isClosingLine = false;
 		if (first === 60 /* < */) {
 			const trimmedStart = s === 0 ? line : line.slice(s);
-			if (trimmedStart.charCodeAt(1) === 47 /* / */) {
-				const tagName = closingTagName(trimmedStart);
-				if (tagName !== null) {
-					isClosingLine = true;
-					if (topLevelTags.length > 0 && topLevelTags[topLevelTags.length - 1] === tagName) {
-						topLevelTags.pop();
-					}
-				}
-			} else if (s === 0 && !trimmedStart.endsWith("/>")) {
-				const tagName = openingTagName(trimmedStart);
-				if (tagName !== null) topLevelTags.push(tagName);
-			}
+			isClosingLine = trimmedStart.charCodeAt(1) === 47 /* / */ && CLOSING_XML.test(trimmedStart);
 		} else if (!templateLine && first === 124 /* | */) {
 			const trimmedStart = s === 0 ? line : line.slice(s);
 			if (TABLE_SEP.test(trimmedStart)) {
@@ -411,7 +338,7 @@ function compiled(template: string, name?: string): Template {
  * @throws {TemplateError} on a syntax error, or when the template outputs or iterates a value that
  * is `undefined`/`null` (pass `lenient` for user-authored templates).
  */
-type Params<T extends string> = T extends PromptTemplate<infer P extends TemplateContext, string> ? P : TemplateContext;
+type Params<T extends string> = T extends PromptTemplate<infer P extends object, string> ? P : object;
 type Blocks<T extends string> = T extends PromptTemplate<unknown, infer B> ? B : string;
 type RenderArgs<T extends string> =
 	{} extends Params<T>
@@ -436,7 +363,7 @@ export function doc<T extends string>(
 }
 
 /** UTF-16 range of a tracked item's text in rendered output. */
-export interface ItemRange {
+interface ItemRange {
 	readonly start: number;
 	readonly end: number;
 }

@@ -8,79 +8,28 @@ import type {
 	TurndownRule,
 } from "./types";
 
-const BLOCK_ELEMENTS: Readonly<Record<string, true>> = {
-	ADDRESS: true,
-	ARTICLE: true,
-	ASIDE: true,
-	BLOCKQUOTE: true,
-	BODY: true,
-	CANVAS: true,
-	CENTER: true,
-	DD: true,
-	DETAILS: true,
-	DIR: true,
-	DIV: true,
-	DL: true,
-	DT: true,
-	FIELDSET: true,
-	FIGCAPTION: true,
-	FIGURE: true,
-	FOOTER: true,
-	FORM: true,
-	FRAMESET: true,
-	H1: true,
-	H2: true,
-	H3: true,
-	H4: true,
-	H5: true,
-	H6: true,
-	HEADER: true,
-	HGROUP: true,
-	HR: true,
-	HTML: true,
-	ISINDEX: true,
-	LI: true,
-	MAIN: true,
-	MENU: true,
-	NAV: true,
-	NOFRAMES: true,
-	NOSCRIPT: true,
-	OL: true,
-	OUTPUT: true,
-	P: true,
-	PRE: true,
-	SECTION: true,
-	SUMMARY: true,
-	TABLE: true,
-	TBODY: true,
-	TD: true,
-	TFOOT: true,
-	TH: true,
-	THEAD: true,
-	TR: true,
-	UL: true,
-};
-const NONBLANK_EMPTY_ELEMENTS: Readonly<Record<string, true>> = {
-	A: true,
-	AUDIO: true,
-	BR: true,
-	HR: true,
-	IFRAME: true,
-	IMG: true,
-	INPUT: true,
-	SCRIPT: true,
-	SOURCE: true,
-	TD: true,
-	TH: true,
-	VIDEO: true,
-};
-
+const BLOCK_ELEMENTS = new Set(
+	"ADDRESS ARTICLE ASIDE BLOCKQUOTE BODY CANVAS CENTER DD DETAILS DIR DIV DL DT FIELDSET FIGCAPTION FIGURE FOOTER FORM FRAMESET H1 H2 H3 H4 H5 H6 HEADER HGROUP HR HTML ISINDEX LI MAIN MENU NAV NOFRAMES NOSCRIPT OL OUTPUT P PRE SECTION SUMMARY TABLE TBODY TD TFOOT TH THEAD TR UL".split(
+		" ",
+	),
+);
+const NONBLANK_EMPTY_ELEMENTS = new Set("A AUDIO BR HR IFRAME IMG INPUT SCRIPT SOURCE TD TH VIDEO".split(" "));
 /** Void elements that are inline content: the whitespace after one is kept, as after text. */
-const INLINE_VOID_ELEMENTS: Readonly<Record<string, true>> = {
-	EMBED: true,
-	IMG: true,
-	INPUT: true,
-};
+const INLINE_VOID_ELEMENTS = new Set(["EMBED", "IMG", "INPUT"]);
+
+function longestCharRun(text: string, target: string): number {
+	let longest = 0;
+	let run = 0;
+	for (const character of text) {
+		run = character === target ? run + 1 : 0;
+		if (run > longest) longest = run;
+	}
+	return longest;
+}
+
+function formatDestination(url: string, title: string | null): string {
+	return `${url.replace(/([()<>])/g, "\\$1")}${title ? ` "${title.replace(/"/g, '\\"')}"` : ""}`;
+}
 
 /** `filter` is `rule.filter` with string tag names lowercased once at registration. */
 type RuleEntry = { key: string; rule: TurndownRule; filter: RuleFilter };
@@ -154,7 +103,7 @@ function listItemPrefix(node: TurndownNode, options: ResolvedTurndownOptions): s
 }
 function hasNonblankDescendant(node: TurndownNode): boolean {
 	for (const child of Array.from(node.children)) {
-		if (NONBLANK_EMPTY_ELEMENTS[child.nodeName] || hasNonblankDescendant(child)) return true;
+		if (NONBLANK_EMPTY_ELEMENTS.has(child.nodeName) || hasNonblankDescendant(child)) return true;
 	}
 	return false;
 }
@@ -251,11 +200,11 @@ export default class TurndownService {
 			return node.parentNode?.nodeName === "CODE" ? collapsed : this.escape(collapsed);
 		}
 		if (node.nodeType !== 1) return this.#convertChildren(node);
-		const block = Boolean(BLOCK_ELEMENTS[node.nodeName]);
+		const block = BLOCK_ELEMENTS.has(node.nodeName);
 		// Text after a block drops its leading space.
 		if (block) this.#previousSourceWhitespace = true;
 		const name = node.nodeName.toLowerCase();
-		if (!hasNonWhitespaceText(node) && !NONBLANK_EMPTY_ELEMENTS[node.nodeName] && !hasNonblankDescendant(node)) {
+		if (!hasNonWhitespaceText(node) && !NONBLANK_EMPTY_ELEMENTS.has(node.nodeName) && !hasNonblankDescendant(node)) {
 			// Blank inline elements still separate words (and indent code inside `<pre>`) unless keep() or remove() claims them.
 			const filtered =
 				this.#keepFilters.some(filter => matchesFilter(filter, node, name, this.options)) ||
@@ -269,7 +218,7 @@ export default class TurndownService {
 		const custom = this.#rules.find(entry => matchesFilter(entry.filter, node, name, this.options));
 		const content = custom?.rule.skipContent ? "" : this.#convertChildren(node);
 		if (block) this.#previousSourceWhitespace = true;
-		if (node.nodeName === "CODE" || INLINE_VOID_ELEMENTS[node.nodeName]) this.#previousSourceWhitespace = false;
+		if (node.nodeName === "CODE" || INLINE_VOID_ELEMENTS.has(node.nodeName)) this.#previousSourceWhitespace = false;
 		if (custom) return custom.rule.replacement(content, node, this.options);
 		if (this.#keepFilters.some(filter => matchesFilter(filter, node, name, this.options))) {
 			return this.options.keepReplacement?.(content, node, this.options) ?? serializeNode(node);
@@ -282,12 +231,11 @@ export default class TurndownService {
 		const name = node.nodeName;
 		if (name === "P") return content.trim() ? `\n\n${content.trim()}\n\n` : "";
 		if (/^H[1-6]$/.test(name)) {
-			const level = Number(name.charAt(1));
+			const level = Number(name[1]);
 			const body = content.trim();
-			if (this.options.headingStyle === "setext" && level < 3) {
-				return `\n\n${body}\n${(level === 1 ? "=" : "-").repeat(body.length)}\n\n`;
-			}
-			return `\n\n${"#".repeat(level)} ${body}\n\n`;
+			return this.options.headingStyle === "setext" && level < 3
+				? `\n\n${body}\n${(level === 1 ? "=" : "-").repeat(body.length)}\n\n`
+				: `\n\n${"#".repeat(level)} ${body}\n\n`;
 		}
 		if (name === "BR") return "  \n";
 		if (name === "HR") return `\n\n${this.options.hr}\n\n`;
@@ -303,59 +251,41 @@ export default class TurndownService {
 			return node.parentNode?.nodeName === "LI" ? `\n${body}` : `\n\n${body}\n\n`;
 		}
 		if (name === "LI") {
-			const body = content.replace(/^\n+/, "").replace(/\n+$/, "\n").replace(/\n/gm, "\n    ");
-			return `${listItemPrefix(node, this.options)}${body}${node.nextSibling ? "\n" : ""}`;
+			return `${listItemPrefix(node, this.options)}${content.replace(/^\n+/, "").replace(/\n+$/, "\n").replace(/\n/gm, "\n    ")}${node.nextSibling ? "\n" : ""}`;
 		}
 		if (name === "PRE" && Array.from(node.children).some(child => child.nodeName === "CODE")) {
 			return this.#replacePre(node);
 		}
 		if (name === "EM" || name === "I") return contentWithFlankingWhitespace(content, this.options.emDelimiter);
-		if (name === "STRONG" || name === "B") {
+		if (name === "STRONG" || name === "B")
 			return contentWithFlankingWhitespace(content, this.options.strongDelimiter);
-		}
 		if (name === "CODE") return this.#replaceInlineCode(content);
 		if (name === "A") return this.#replaceLink(content, node);
 		if (name === "IMG") return this.#replaceImage(node);
 		if (this.options.defaultReplacement) return this.options.defaultReplacement(content, node, this.options);
-		if (BLOCK_ELEMENTS[name]) return content.trim() ? `\n\n${content.trim()}\n\n` : "";
-		return content;
+		return BLOCK_ELEMENTS.has(name) ? (content.trim() ? `\n\n${content.trim()}\n\n` : "") : content;
 	}
 
 	#replacePre(node: TurndownNode): string {
 		const text = node.textContent ?? "";
-		if (this.options.codeBlockStyle === "indented") {
-			return `\n\n${text.replace(/^/gm, "    ")}\n\n`;
-		}
+		if (this.options.codeBlockStyle === "indented") return `\n\n${text.replace(/^/gm, "    ")}\n\n`;
 		const fenceCharacter = this.options.fence.charAt(0);
-		let longestFence = this.options.fence.length;
-		let run = 0;
-		for (const character of text) {
-			run = character === fenceCharacter ? run + 1 : 0;
-			longestFence = Math.max(longestFence, run + 1);
-		}
-		const fence = fenceCharacter.repeat(longestFence);
-		const body = text.replace(/\n$/, "");
-		return `\n\n${fence}${languageFromCode(node)}\n${body}\n${fence}\n\n`;
+		const fence = fenceCharacter.repeat(
+			Math.max(this.options.fence.length, longestCharRun(text, fenceCharacter) + 1),
+		);
+		return `\n\n${fence}${languageFromCode(node)}\n${text.replace(/\n$/, "")}\n${fence}\n\n`;
 	}
 
 	#replaceInlineCode(text: string): string {
 		const body = text.trim();
 		if (!body) return "";
-		let longestRun = 0;
-		let run = 0;
-		for (const character of body) {
-			run = character === "`" ? run + 1 : 0;
-			longestRun = Math.max(longestRun, run);
-		}
-		const delimiter = "`".repeat(longestRun + 1);
+		const delimiter = "`".repeat(longestCharRun(body, "`") + 1);
 		const padding = /^`|`$/.test(body) ? " " : "";
 		return `${delimiter}${padding}${body}${padding}${delimiter}`;
 	}
 
 	#replaceLink(content: string, node: TurndownNode): string {
-		const href = (node.getAttribute("href") ?? "").replace(/([()<>])/g, "\\$1");
-		const title = node.getAttribute("title");
-		const destination = `${href}${title ? ` "${title.replace(/"/g, '\\"')}"` : ""}`;
+		const destination = formatDestination(node.getAttribute("href") ?? "", node.getAttribute("title"));
 		if (this.options.linkStyle !== "referenced") return `[${content}](${destination})`;
 		const referenceNumber = this.#references.length + 1;
 		let label = String(referenceNumber);
@@ -367,10 +297,8 @@ export default class TurndownService {
 	}
 
 	#replaceImage(node: TurndownNode): string {
-		const source = (node.getAttribute("src") ?? "").replace(/([()<>])/g, "\\$1");
+		const source = node.getAttribute("src");
 		if (!source) return "";
-		const alternative = this.escape(node.getAttribute("alt") ?? "");
-		const title = node.getAttribute("title");
-		return `![${alternative}](${source}${title ? ` "${title.replace(/"/g, '\\"')}"` : ""})`;
+		return `![${this.escape(node.getAttribute("alt") ?? "")}](${formatDestination(source, node.getAttribute("title"))})`;
 	}
 }

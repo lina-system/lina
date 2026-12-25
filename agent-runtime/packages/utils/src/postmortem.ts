@@ -7,10 +7,22 @@
  */
 
 import * as fs from "node:fs";
-import { APP_NAME } from "./dirs";
-import * as logger from "./logger";
-import { isTerminalOutputGuarded, releaseTerminalOutput } from "./terminal-output-guard";
-import { toError } from "./type-guards";
+import type * as DirsMod from "./dirs";
+import type * as LoggerMod from "./logger";
+import type * as TermGuardMod from "./terminal-output-guard";
+import type * as TypeGuardsMod from "./type-guards";
+
+let cachedLogger: typeof LoggerMod | undefined;
+let cachedTermGuard: typeof TermGuardMod | undefined;
+let cachedDirs: typeof DirsMod | undefined;
+let cachedTypeGuards: typeof TypeGuardsMod | undefined;
+// Lazy-load cold dependencies so importing postmortem at startup skips dirs/logger/terminal-output-guard/type-guards.
+const getLogger = (): typeof LoggerMod => (cachedLogger ??= require("./logger") as typeof LoggerMod);
+const getTermGuard = (): typeof TermGuardMod =>
+	(cachedTermGuard ??= require("./terminal-output-guard") as typeof TermGuardMod);
+const getAppName = (): string => (cachedDirs ??= require("./dirs") as typeof DirsMod).APP_NAME;
+const toError = (value: unknown): Error =>
+	(cachedTypeGuards ??= require("./type-guards") as typeof TypeGuardsMod).toError(value);
 
 // Cleanup reasons, in order of priority/meaning.
 export enum Reason {
@@ -123,7 +135,7 @@ function nativeHardExit(fn: HardExitFn | undefined): HardExitFn | undefined {
  * signal and fatal exit.
  */
 export function exitProcess(code: number, options?: { emitExitEvent: boolean }): never {
-	logger.flush();
+	getLogger().flush();
 	const reallyExit = nativeHardExit(typeof process.reallyExit === "function" ? process.reallyExit : undefined);
 	const exit = nativeHardExit(process.exit as HardExitFn);
 	if (reallyExit) process.reallyExit = reallyExit as typeof process.reallyExit;
@@ -143,7 +155,7 @@ let cleanupPromise: Promise<void> | undefined;
 let stdioDisconnectRegistrations = 0;
 
 /** User-facing command printed after fatal or SIGTERM cleanup so interrupted work can be resumed. */
-export interface FatalRecoveryHint {
+interface FatalRecoveryHint {
 	/** Stable label identifying the recoverable session or process. */
 	label: string;
 	/** Complete shell command the user can execute to resume the interrupted work. */
@@ -152,6 +164,14 @@ export interface FatalRecoveryHint {
 
 type FatalRecoveryHintProvider = () => FatalRecoveryHint | undefined;
 const fatalRecoveryHintProviders = new Set<FatalRecoveryHintProvider>();
+
+function logCleanupFailure(error: unknown, id?: string): void {
+	const err = toError(error);
+	getLogger().error(
+		"Cleanup callback failed",
+		id === undefined ? { err, stack: err.stack } : { err, id, stack: err.stack },
+	);
+}
 
 function invokeCleanup(
 	registration: CleanupRegistration,
@@ -214,7 +234,7 @@ function runCleanup(reason: Reason, keepAlive = false): Promise<void> {
 	const expireIfDue = (): void => {
 		if (passDone || !baseDeadlineElapsed || openExtensions > 0) return;
 		passDone = true;
-		logger.error("Cleanup deadline exceeded; proceeding with exit", { reason });
+		getLogger().error("Cleanup deadline exceeded; proceeding with exit", { reason });
 		settle();
 		deadline.resolve();
 	};
@@ -277,10 +297,7 @@ function runCleanup(reason: Reason, keepAlive = false): Promise<void> {
 
 	const cleanupSettled = Promise.allSettled(promises).then(async results => {
 		for (const result of results) {
-			if (result.status === "rejected") {
-				const err = toError(result.reason);
-				logger.error("Cleanup callback failed", { err, stack: err.stack });
-			}
+			if (result.status === "rejected") logCleanupFailure(result.reason);
 		}
 		// Join callbacks registered while this pass ran (already error-caught);
 		// each batch may register more. The deadline race still bounds the pass.
@@ -311,18 +328,8 @@ function runCleanup(reason: Reason, keepAlive = false): Promise<void> {
 
 // CLI-owned main threads handle signals and fatal errors; workers handle exit only.
 let inspectorOpened = false;
-let debugSignalHandler: (() => Promise<void>) | undefined;
 
-/**
- * Set what SIGUSR2 runs on a CLI-owned main thread (out-of-band debug actions such as
- * `omp debug`); `undefined` clears it. A rejection is logged, never fatal.
- */
-export function setDebugSignalHandler(handler: (() => Promise<void>) | undefined): void {
-	debugSignalHandler = handler;
-}
-
-/** Origin of an EPIPE raised by a process communication channel. */
-export type BrokenPipeSource = "ipc-send" | "stdio-write";
+type BrokenPipeSource = "ipc-send" | "stdio-write";
 
 /**
  * Classify EPIPE errors from worker IPC and stdio without treating unrelated
@@ -422,7 +429,7 @@ function faultWorkerIpcChannels(err: Error): void {
 		try {
 			handler(err);
 		} catch (handlerErr) {
-			logger.warn("Worker IPC fault handler threw", { err: handlerErr });
+			getLogger().warn("Worker IPC fault handler threw", { err: handlerErr });
 		}
 	}
 }
@@ -445,7 +452,7 @@ function faultWorkerIpcChannels(err: Error): void {
  */
 function onStdoutDisconnect(err: Error): void {
 	if (classifyBrokenPipe(err) !== "stdio-write") return;
-	logger.warn("Stdout peer disconnected; shutting down gracefully", { err });
+	getLogger().warn("Stdout peer disconnected; shutting down gracefully", { err });
 	void runQuit(0, "native", { drainStdout: false });
 }
 
@@ -518,12 +525,13 @@ export function reportUnsettledEntry(work: Promise<unknown>, describe?: () => st
 		// "ended before completing" line only obscures the real error.
 		if (code !== 0) return;
 		const command = describe?.();
-		const subject = command ? `\`${APP_NAME} ${command}\`` : "command";
+		const appName = getAppName();
+		const subject = command ? `\`${appName} ${command}\`` : "command";
 		const message = `${subject} ended before completing: the event loop drained while it was still pending (rerun with PI_DEBUG_STARTUP=1 to see the last phase reached)`;
 		try {
-			fs.writeSync(2, `${APP_NAME}: ${message}\n`);
+			fs.writeSync(2, `${appName}: ${message}\n`);
 		} catch {}
-		logger.error(message, { command });
+		getLogger().error(message, { command });
 		process.exitCode = 1;
 	});
 }
@@ -564,52 +572,6 @@ export function isExpectedCleanupError(reason: unknown): boolean {
 	return hasExpectedCleanupMarker(reason);
 }
 
-/** Interceptors consulted by the global `unhandledRejection` handler before the fatal path. */
-const rejectionInterceptors = new Set<(reason: unknown) => boolean>();
-
-function interceptRejection(reason: unknown): boolean {
-	for (const interceptor of rejectionInterceptors) {
-		try {
-			if (interceptor(reason)) return true;
-		} catch (interceptorErr) {
-			logger.warn("Unhandled-rejection interceptor threw; continuing with fatal path", { err: interceptorErr });
-		}
-	}
-	return false;
-}
-
-/**
- * Without the CLI's handlers (SDK embedding), interceptors still need a listener. It exists only while
- * interceptors do, and rethrows what none consumes unless the host listens too, keeping Bun's default.
- */
-let embeddedRejectionListener: ((reason: unknown) => void) | undefined;
-
-/**
- * Register an interceptor consulted before an unhandled rejection tears the
- * process down. A consuming interceptor owns reporting and keeps the process alive.
- */
-export function interceptUnhandledRejections(interceptor: (reason: unknown) => boolean): () => void {
-	rejectionInterceptors.add(interceptor);
-	if (!processHandlersInstalled && Bun.isMainThread && !embeddedRejectionListener) {
-		const listener = (reason: unknown) => {
-			if (interceptRejection(reason) || process.listenerCount("unhandledRejection") > 1) return;
-			throw reason;
-		};
-		embeddedRejectionListener = listener;
-		process.on("unhandledRejection", listener);
-	}
-	return () => {
-		rejectionInterceptors.delete(interceptor);
-		if (rejectionInterceptors.size === 0) removeEmbeddedRejectionListener();
-	};
-}
-
-function removeEmbeddedRejectionListener(): void {
-	if (!embeddedRejectionListener) return;
-	process.off("unhandledRejection", embeddedRejectionListener);
-	embeddedRejectionListener = undefined;
-}
-
 /**
  * Register a synchronous recovery command to print when the process exits
  * through an uncaught exception, an unhandled rejection, SIGTERM, or SIGHUP.
@@ -639,7 +601,7 @@ function formatFatalRecoveryHints(providers: Iterable<FatalRecoveryHintProvider>
 			seenCommands.add(hint.command);
 			lines.push(`  ${escapeFatalHintText(hint.label)}: ${escapeFatalHintText(hint.command)}`);
 		} catch (err) {
-			logger.warn("Fatal recovery hint provider failed", { err });
+			getLogger().warn("Fatal recovery hint provider failed", { err });
 		}
 	}
 	return lines.length > 0 ? `\n[Recovery]\n${lines.join("\n")}\n` : "";
@@ -681,15 +643,10 @@ export function declareTerminalDead(): void {
 	terminalDeclaredDead = true;
 }
 
-/** Whether a terminal owner has already declared the terminal gone. */
-export function isTerminalDeclaredDead(): boolean {
-	return terminalDeclaredDead;
-}
-
 /** Write a final report to stderr once terminal owners have handed the terminal back. */
 function writeTerminalReport(output: string): void {
 	if (terminalDeclaredDead) return;
-	releaseTerminalOutput();
+	getTermGuard().releaseTerminalOutput();
 	// A revoked terminal can make stream writes raise another fatal error. Use
 	// the descriptor directly so failure stays synchronous and contained.
 	try {
@@ -723,12 +680,14 @@ async function exitAfterFatal(
 	const hintProviders = [...fatalRecoveryHintProviders];
 	// Persist the cause even when teardown hangs. Terminal output, unlike the log,
 	// must wait for an asynchronous owner to close its surface and restore echo.
-	logger.error(logMessage, { err });
+	getLogger().error(logMessage, { err });
 	// Capture the actual file that received the stack (including a rotation suffix).
 	// A pipe or redirected stderr retains the detailed report for its consumer.
 	const interactive =
-		process.stdin.isTTY && process.stdout.isTTY && (isTerminalOutputGuarded("stderr") || process.stderr.isTTY);
-	const file = interactive ? logger.currentLogFile() : undefined;
+		process.stdin.isTTY &&
+		process.stdout.isTTY &&
+		(getTermGuard().isTerminalOutputGuarded("stderr") || process.stderr.isTTY);
+	const file = interactive ? getLogger().currentLogFile() : undefined;
 	const output = file
 		? formatTerminalFatalError(label, err, file)
 		: (detailedReport?.() ?? formatFatalError(label, err));
@@ -758,7 +717,7 @@ async function exitAfterFatal(
 /** Contain an EPIPE from an optional worker IPC `send()` (#2997, #9158). */
 function handleWorkerSendEpipe(err: Error): boolean {
 	if (!isIpcSendEpipe(err)) return false;
-	logger.warn("Ignoring EPIPE from worker IPC send; optional subsystem will self-recover", { err });
+	getLogger().warn("Ignoring EPIPE from worker IPC send; optional subsystem will self-recover", { err });
 	return true;
 }
 
@@ -784,17 +743,6 @@ process.on("exit", () => {
 });
 
 let processHandlersInstalled = false;
-/** Set by {@link exitCleanlyOnStopSignals}: SIGINT/SIGTERM exit 0 after cleanup. */
-let stopSignalsAreRequests = false;
-
-/**
- * For a long-running service, SIGINT and SIGTERM are how a supervisor asks it to stop
- * (a restart, `systemctl stop`, `docker stop`), not a failure: after the usual cleanup
- * pass the process exits 0 instead of 128 + the signal number. SIGHUP keeps its code.
- */
-export function exitCleanlyOnStopSignals(): void {
-	stopSignalsAreRequests = true;
-}
 
 /**
  * Exit through a termination signal: clean up, print the recovery hints, exit.
@@ -815,14 +763,13 @@ async function exitAfterSignal(reason: Reason, heading: string, exitCode: number
 export function installProcessHandlers(): void {
 	if (processHandlersInstalled) return;
 	processHandlersInstalled = true;
-	removeEmbeddedRejectionListener();
 	// Workers report failures through their own error listeners to the parent.
 	if (!Bun.isMainThread) return;
 
 	process
 		.on("SIGINT", async () => {
 			await runCleanup(Reason.SIGINT);
-			exitProcess(stopSignalsAreRequests ? 0 : 130); // 128 + SIGINT (2)
+			exitProcess(130); // 128 + SIGINT (2)
 		})
 		.on("SIGUSR1", async () => {
 			if (inspectorOpened) return;
@@ -834,17 +781,12 @@ export function installProcessHandlers(): void {
 			process.stderr.write(`Inspector opened: ${url}\n`);
 		})
 		.on("SIGUSR2", () => {
-			const handler = debugSignalHandler;
-			if (!handler) {
-				logger.warn("SIGUSR2 received but no debug signal handler is registered");
-				return;
-			}
-			handler().catch(err => logger.error("Debug signal handler failed", { err }));
+			getLogger().warn("SIGUSR2 received but no debug signal handler is registered");
 		})
 		.on("uncaughtException", async thrown => {
 			// Expected cleanup is safe globally; unrelated synchronous errors stay fatal.
 			if (hasExpectedCleanupMarker(thrown)) {
-				logger.warn("Ignoring expected cleanup exception", { err: thrown });
+				getLogger().warn("Ignoring expected cleanup exception", { err: thrown });
 				return;
 			}
 			const err = toError(thrown);
@@ -862,12 +804,12 @@ export function installProcessHandlers(): void {
 			// otherwise never fire onExit and leave callers awaiting forever.
 			// See the analogous worker IPC containment in handleBrokenPipe (#9158, #2997).
 			if (isWorkerIpcDeserializeError(err)) {
-				logger.warn("Malformed worker IPC frame; faulting active worker subsystems", { err });
+				getLogger().warn("Malformed worker IPC frame; faulting active worker subsystems", { err });
 				faultWorkerIpcChannels(err);
 				return;
 			}
 			if (isInternalSocketClosedError(err)) {
-				logger.warn("Ignoring async ERR_SOCKET_CLOSED from node:net internals; socket owner recovers itself", {
+				getLogger().warn("Ignoring async ERR_SOCKET_CLOSED from node:net internals; socket owner recovers itself", {
 					err,
 				});
 				return;
@@ -878,16 +820,15 @@ export function installProcessHandlers(): void {
 			const err = toError(reason);
 			if (handleWorkerSendEpipe(err)) return;
 			if (isExpectedCleanupError(reason)) {
-				logger.warn("Ignoring expected cleanup rejection", { err });
+				getLogger().warn("Ignoring expected cleanup rejection", { err });
 				return;
 			}
-			if (interceptRejection(reason)) return;
 			await exitAfterFatal("Unhandled Rejection", "Unhandled rejection", err, Reason.UNHANDLED_REJECTION);
 		})
 		.on("SIGTERM", async () => {
 			// A stopped session otherwise leaves its last frame above the shell prompt,
 			// which reads as a crash.
-			await exitAfterSignal(Reason.SIGTERM, "\n[Stopped by SIGTERM]", stopSignalsAreRequests ? 0 : 143); // 128 + SIGTERM (15)
+			await exitAfterSignal(Reason.SIGTERM, "\n[Stopped by SIGTERM]", 143); // 128 + SIGTERM (15)
 		})
 		.on("SIGHUP", async () => {
 			// Same report as SIGTERM: a runtime that stops the program with a hangup
@@ -897,7 +838,7 @@ export function installProcessHandlers(): void {
 }
 
 /** Controls when a registered cleanup callback participates in cleanup passes. */
-export interface CleanupRegistrationOptions {
+interface CleanupRegistrationOptions {
 	/**
 	 * Run only on a real exit, never during a manual keep-alive cleanup.
 	 * The registration remains armed when a keep-alive pass skips it.
@@ -956,10 +897,7 @@ export function register(
 		try {
 			const pending = invokeCleanup(registration, reason, keepAlive, cleanupPass);
 			if (!pending) return;
-			const tracked = pending.catch(error => {
-				const err = toError(error);
-				logger.error("Cleanup callback failed", { err, id, stack: err.stack });
-			});
+			const tracked = pending.catch(error => logCleanupFailure(error, id));
 			// Join the active pass so cleanup()/signal exits await it; after a
 			// completed exit pass there is nothing left to join.
 			activeLatePromises?.push(tracked);
@@ -967,8 +905,7 @@ export function register(
 				activePassDeadline?.extend(tracked, registration.deadlineMs, registration.waitMessage);
 			}
 		} catch (error) {
-			const err = toError(error);
-			logger.error("Cleanup callback failed", { err, id, stack: err.stack });
+			logCleanupFailure(error, id);
 		}
 	};
 
@@ -988,7 +925,7 @@ export function register(
 
 	// A real exit is running or complete. There is no later pass to arm for, so
 	// invoke every late registration now, including exit-only callbacks.
-	logger.debug("Cleanup already started; running late callback once", { id });
+	getLogger().debug("Cleanup already started; running late callback once", { id });
 	invokeLate(reason, false);
 	return cancel;
 }
@@ -1003,7 +940,7 @@ export function cleanup(): Promise<void> {
 }
 
 /** Controls how manual process shutdown handles terminal output. */
-export interface QuitOptions {
+interface QuitOptions {
 	/** Wait for buffered stdout before exiting; disable after the terminal has disconnected. */
 	drainStdout?: boolean;
 }
@@ -1013,7 +950,7 @@ export interface QuitOptions {
  * process exit and before an exec-replace, where unflushed output would be
  * lost with the process image.
  */
-export async function drainStdout(): Promise<void> {
+async function drainStdout(): Promise<void> {
 	if (process.stdout.writableLength === 0) return;
 	const { promise, resolve } = Promise.withResolvers<void>();
 	process.stdout.once("drain", resolve);

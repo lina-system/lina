@@ -60,7 +60,7 @@ export type RuleFilter =
 	| ((node: TurndownNode, options: ResolvedTurndownOptions) => boolean);
 
 /** Produces Markdown for a matched node and its already-converted children. */
-export type ReplacementFunction = (content: string, node: TurndownNode, options: ResolvedTurndownOptions) => string;
+type ReplacementFunction = (content: string, node: TurndownNode, options: ResolvedTurndownOptions) => string;
 
 /** A named conversion rule accepted by `addRule`. */
 export interface TurndownRule {

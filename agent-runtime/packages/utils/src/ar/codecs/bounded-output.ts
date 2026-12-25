@@ -1,9 +1,6 @@
 import { ArchiveError } from "../error";
 
-/**
- * Growable decoder output that refuses to pass `limit` bytes, so a decompression bomb fails with an
- * `ArchiveError` naming `format` instead of exhausting memory.
- */
+/** Growable decoder output that refuses to pass `limit` bytes to stop decompression bombs. */
 export class BoundedOutput {
 	readonly #limit: number;
 	readonly #format: string;
@@ -30,9 +27,7 @@ export class BoundedOutput {
 	/** Appends the first `length` bytes of `stack` in reverse order (LZW emits string suffixes first). */
 	appendReversed(stack: Uint8Array, length: number): void {
 		this.#ensure(length);
-		for (let index = length - 1; index >= 0; index--) {
-			this.#bytes[this.#length++] = stack[index]!;
-		}
+		for (let index = length - 1; index >= 0; index--) this.#bytes[this.#length++] = stack[index]!;
 	}
 
 	finish(): Uint8Array {
@@ -44,13 +39,8 @@ export class BoundedOutput {
 		if (!Number.isSafeInteger(needed) || needed > this.#limit) {
 			throw new ArchiveError(`${this.#format} output exceeds the ${this.#limit}-byte limit`);
 		}
-		if (needed <= this.#bytes.byteLength) {
-			return;
-		}
-		let capacity = Math.max(needed, Math.min(this.#limit, Math.max(64, this.#bytes.byteLength * 2)));
-		if (capacity > this.#limit) {
-			capacity = this.#limit;
-		}
+		if (needed <= this.#bytes.byteLength) return;
+		const capacity = Math.min(this.#limit, Math.max(needed, 64, this.#bytes.byteLength * 2));
 		const grown = new Uint8Array(capacity);
 		grown.set(this.#bytes.subarray(0, this.#length));
 		this.#bytes = grown;
