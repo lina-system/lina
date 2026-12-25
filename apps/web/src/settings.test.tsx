@@ -598,3 +598,16 @@ test("a lost change discarded while the settings are read again stays discarded,
   await edits["sending"];
   expect(edits["lost"]?.edits.map(({ key }) => key)).toEqual(["device:b:off"]);
 });
+
+test("choosing the saved values takes the reasons of the refused ones with them", async () => {
+  const view = { writable: true, revision: { id: "r0" }, settings: { devices: { nodes: { a: {}, b: {} } } } } as unknown as SettingsView, statuses = [412, 500];
+  const edits = new SettingsEdits({ get: () => view, status: () => "ok", write: async () => ({ ok: false, status: statuses.shift()!, detail: null }), invalidate: async () => {} } as unknown as Store, { note() {} }, () => {});
+  const keys = ["device:a:off", "device:b:off"], reasons = () => keys.map((key) => edits.error(key) !== undefined);
+  for (const node of ["a", "b"]) edits.change(`device:${node}:off`, { devices: { nodes: { [node]: { off: true } } } });
+  await edits["sending"];
+  edits.saveHeld();
+  await edits["sending"];
+  expect([edits.held?.mine.length, reasons()]).toEqual([2, [true, true]]);
+  edits.dropHeld();
+  expect([edits.held, reasons()]).toEqual([null, [false, false]]);
+});

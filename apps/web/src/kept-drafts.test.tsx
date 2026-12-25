@@ -9,6 +9,7 @@ import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
 import { clearKeptDrafts, reloadKeepingDrafts, restoreDrafts, type KeptDrafts } from "./kept-drafts";
 import { PairEntry } from "./pair-entry";
+import { setPairCode } from "./pair-link";
 import { navigate } from "./router";
 import { DeskVersions } from "./screens/desk-versions";
 import { keptGoalDrafts } from "./screens/goal-thread";
@@ -284,6 +285,44 @@ test("a paired token asks about the sign-in another window stored while the olde
   await act(async () => { answer(); await settle(); });
   expect(await screen.findByTestId("pair-replace")).toBeTruthy();
   expect([readToken(), onKept.mock.calls.length, pair.mock.calls.length]).toEqual(["token-c", 0, 1]);
+});
+
+test.each([[null], ["token-a"]])("a QR opened while the one before it is still signing in stays, and leaving it goes on with that sign-in (before: %s)", async (former) => {
+  if (former) writeToken(former);
+  const answer = heldClearing(), core = new SyntheticSource(), restart = vi.fn();
+  vi.spyOn(core, "pair").mockImplementation(async (code) => ({ ok: true, data: { token: `token-of-${code}`, id: "00000000-0000-4000-8000-000000000001", name: "b" } }));
+  render(<App store={new Store(signedIn(core))} restart={restart} />);
+  await act(async () => setPairCode("FIRST"));
+  if (former) fireEvent.click(screen.getByTestId("pair-replace"));
+  await act(settle);
+  expect(readToken()).toBe("token-of-FIRST");
+  // The token stands, so leaving could no longer keep it out.
+  expect(screen.queryByTestId("pair-leave")).toBeNull();
+  await act(async () => setPairCode("SECOND"));
+  await act(async () => { answer(); await settle(); });
+  expect(screen.getByTestId("pair-replace")).toBeTruthy();
+  expect(restart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("pair-leave"));
+  await act(settle);
+  // Where the app starts again, the screen stands until the new page does.
+  expect([screen.queryByTestId("pair-entry") !== null, readToken(), restart.mock.calls.length]).toEqual([former !== null, "token-of-FIRST", former ? 1 : 0]);
+});
+
+test("another person's token takes the pins of the one before off the device, and the same token keeps them", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const pins = ["lina-app:desk-pins", "lina-app:tool-pins"], left = () => pins.map((key) => localStorage.getItem(key));
+  writeToken("token-a");
+  for (const key of pins) localStorage.setItem(key, '["one"]');
+  sessionStorage.setItem("lina-app:paths", '{"active":"desk","paths":{}}');
+  const onKept = vi.fn();
+  render(<TokenEntry store={new Store(new HttpSource("web"))} onKept={onKept} />);
+  await enter("token-a");
+  await waitFor(() => expect(onKept).toHaveBeenCalledTimes(1));
+  expect(left()).toEqual(['["one"]', '["one"]']);
+  expect(sessionStorage.getItem("lina-app:paths")).not.toBeNull();
+  await enter("token-b");
+  await waitFor(() => expect(onKept).toHaveBeenCalledTimes(2));
+  expect([...left(), sessionStorage.getItem("lina-app:paths")]).toEqual([null, null, null]);
 });
 
 test.each([["stays the one stored", "token-b", 1], ["is replaced by another window's", "token-c", 0]] as const)("a token entered goes on only once the older drafts are cleared, and if it %s", async (_, stored, times) => {

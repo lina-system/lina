@@ -14,6 +14,9 @@ export function setPairCode(next: string | null): void {
   for (const watcher of watchers) watcher();
 }
 
+/** The code of the QR opened last, for an answer that comes after its own screen went. */
+export const currentPairCode = () => code;
+
 function takeCode(dropAddress: () => void): void {
   if (!window.location.hash.startsWith(MARK)) return;
   const taken = window.location.hash.slice(MARK.length);

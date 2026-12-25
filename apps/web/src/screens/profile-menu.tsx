@@ -39,7 +39,7 @@ function ProfileRows({ onRead, onLeave, onClose }: { onRead: () => void; onLeave
     <NotificationSwitch />
     <SchemeRow />
     <a class="profile-row" href={href({ name: "settings" })} onClick={(e) => { onLeave(); linkClick(e); }} data-testid="profile-settings"><GearIcon /><span>{W.settings}</span><ChevronIcon /></a>
-    {onClose ? <button type="button" class="profile-row" aria-label={`${W.profile} ${W.close}`} onClick={onClose} data-testid="profile-close"><span>{W.profile} {W.close}</span><small aria-hidden="true">{W.escKey}</small></button> : null}
+    {onClose ? <button type="button" class="profile-row" aria-label={W.act(W.profile, W.close)} onClick={onClose} data-testid="profile-close"><span>{W.act(W.profile, W.close)}</span><small aria-hidden="true">{W.escKey}</small></button> : null}
   </>;
 }
 

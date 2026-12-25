@@ -63,6 +63,13 @@ test.describe("in English", () => {
     }
   });
 
+  test("the profile menu names its way out in English word order", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoSynthetic(page, "#/me");
+    await page.getByTestId("person").click();
+    await expect(page.getByTestId("profile-close")).toHaveAccessibleName("Close Profile");
+  });
+
   test("a goal's tabs and an agent's name fit the narrowest wide window", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await gotoSynthetic(page, "#/goals/G5");

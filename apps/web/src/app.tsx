@@ -10,7 +10,7 @@ import { forgetToken, readToken } from "../../client/src/data/token";
 import { clearKeptDrafts, reloadKeepingDrafts } from "./kept-drafts";
 import { WORK_ONLY } from "./mode";
 import { PairEntry } from "./pair-entry";
-import { usePairCode } from "./pair-link";
+import { currentPairCode, usePairCode } from "./pair-link";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
 import { sideToUpdate } from "../../client/src/model/core-version";
 import { itemAgent } from "../../client/src/model/items";
@@ -442,7 +442,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     claimKeptWords();
     return token;
   }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
-  const [pairCode, dropPairCode] = usePairCode(), pairing = useRef(false);
+  const [pairCode, dropPairCode] = usePairCode(), pairing = useRef(false), pairedBefore = useRef<string | null>(null);
   useEffect(() => { if (pairing.current && pairCode === null) focusHeading(); pairing.current = pairCode !== null; }, [pairCode]);
   const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); clearFileEdits(store.source); actions.forget(); settingsEdits.forget(); };
   /** False when the app starts again for this token. */
@@ -509,7 +509,18 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
   // Another window may sign in at any time, and nothing redraws this one then. A refusal of its former token says nothing about that.
   const connected = () => (store.source instanceof HttpSource && (!store.denied || store.source.replaced) ? readToken() : null);
-  if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={connected} onKept={(token) => { if (signIn(token)) dropPairCode(); }} onLeave={dropPairCode} />;
+  // A QR opened while the one before it was still signing in stays, and leaving it goes on with that sign-in.
+  const paired = (token: string) => {
+    const now = currentPairCode();
+    if (now !== null && now !== pairCode) pairedBefore.current = token;
+    else if (signIn(token)) dropPairCode();
+  };
+  const leavePairing = () => {
+    const token = pairedBefore.current;
+    pairedBefore.current = null;
+    if (token === null || token !== readToken() || signIn(token)) dropPairCode();
+  };
+  if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={connected} onKept={paired} onLeave={leavePairing} />;
   if (entry) return <TokenEntry store={store} onKept={signIn} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><OutgoingCtx.Provider value={outgoing}><GoalNavigation.Provider value={goals}>

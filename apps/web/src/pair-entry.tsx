@@ -16,7 +16,7 @@ export function PairEntry({ store, code, connected, onKept, onLeave }: { store: 
   const agreed = useRef<string | null>(null), mustAsk = () => { const token = connected(); return token !== null && token !== agreed.current; };
   // A code counts once, so its answer is held while the person is asked about a sign-in stored meanwhile.
   const redeemed = useRef<PairResult | null>(null);
-  const [asking, setAsking] = useState(mustAsk), [tries, setTries] = useState(0), [failed, setFailed] = useState<PairCheck | null>(null), [unkept, setUnkept] = useState(false);
+  const [asking, setAsking] = useState(mustAsk), [tries, setTries] = useState(0), [failed, setFailed] = useState<PairCheck | null>(null), [unkept, setUnkept] = useState(false), [storing, setStoring] = useState(false);
   useEffect(() => {
     if (asking) return;
     let current = true;
@@ -26,15 +26,16 @@ export function PairEntry({ store, code, connected, onKept, onLeave }: { store: 
       if (!result.ok) return setFailed(result.check);
       redeemed.current = result;
       if (mustAsk()) return setAsking(true);
+      setStoring(true);
       // A paired token is a new one, so no chat held here is its own.
       // The answer still holds, and the next try asks about a sign-in that came between.
-      void keepToken(store, result.data.token, null, onKept, (problem) => { if (problem === "overtaken") setTries((count) => count + 1); else setUnkept(true); });
+      void keepToken(store, result.data.token, null, onKept, (problem) => { setStoring(false); if (problem === "overtaken") setTries((count) => count + 1); else setUnkept(true); });
     });
     return () => { current = false; };
   }, [asking, tries]);
   const heading = useRef<HTMLHeadingElement>(null);
   // Each answer takes the pressed button away, and focus with it.
-  useEffect(() => heading.current?.focus(), [asking, failed, unkept]);
+  useEffect(() => heading.current?.focus(), [asking, failed, unkept, storing]);
   const leave = <button type="button" class="settings-plain" onClick={onLeave} data-testid="pair-leave">{connected() === null ? P.typeToken : asking ? W.cancel : W.close}</button>;
   if (asking) return (
     <section class="token-entry" data-testid="pair-entry">
@@ -62,7 +63,8 @@ export function PairEntry({ store, code, connected, onKept, onLeave }: { store: 
           </div>
         </>
       ) : unkept ? <><p class="write-error" role="alert">{W.appTokenUnkept}</p><div class="pair-actions">{leave}</div></>
-        : <><p role="status">{P.pairing}</p><div class="pair-actions">{leave}</div></>}
+        // Once the token is being stored, leaving could no longer keep it out.
+        : <><p role="status">{P.pairing}</p>{storing ? null : <div class="pair-actions">{leave}</div>}</>}
     </section>
   );
 }

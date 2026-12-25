@@ -51,7 +51,6 @@ export class SettingsEdits {
   get writable() { return this.view?.writable === true; }
   /** A change that lost to another window leaves `edits` before it is offered, so a turn counts until it ends. An undo is a turn too. */
   get busy() { return this.edits.length > 0 || this.pending > 0; }
-  get rollingBack() { return this.rolling; }
 
   get held(): HeldEdits | null {
     const saved = this.view?.settings;
@@ -70,7 +69,7 @@ export class SettingsEdits {
     this.dropHeld();
     for (const { key, patch } of edits) this.change(key, patch, true);
   }
-  dropHeld(): void { this.lost = null; this.notify(); }
+  dropHeld(): void { for (const { key } of this.lost?.edits ?? []) this.errors.delete(key); this.lost = null; this.notify(); }
 
   settings(): Settings { return withEdits(this.view?.settings ?? {}, this.edits); }
   /** A change made elsewhere is a newer state, so an older refusal says nothing about it. */
