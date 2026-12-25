@@ -714,3 +714,48 @@ async fn a_proposal_whose_redirect_led_to_an_excluded_value_goes_with_it() {
     let left: Vec<String> = c.col(support::HOLDERS, &[&"QZ4471"]).await;
     assert_eq!(left, Vec::<String>::new());
 }
+
+/// What a read leaves beside its text: the address of a failed one, where a page landed, and a feed's name for an entry.
+#[tokio::test]
+async fn a_read_that_shows_an_excluded_value_only_in_an_address_or_an_entry_s_key_goes_with_it() {
+    let c = TurnCtx::new("feed-addresses-excluded").await;
+    let (feed, asked) = ("https://example.com/feed", "https://example.com/old");
+    let today: String = c
+        .scalar("SELECT (now() AT TIME ZONE 'UTC')::date::text", &[])
+        .await;
+    let entry = [
+        "urn:room:QZ4471",
+        "Harbor Festival",
+        today.as_str(),
+        "Harbor Festival opens on 5 March 2027.",
+        "https://example.com/harbor",
+    ];
+    let mut moved = read("moved", "read", "web_page", asked, PAGE);
+    moved[1]["final_url"] = json!("https://example.com/QZ4471");
+    let steps = vec![
+        failed_read("down", "https://example.com/QZ4471/down", "timeout"),
+        feed_read("entries", feed, &[entry]),
+        propose("from-entry", feed),
+        moved,
+        propose("from-moved", asked),
+        vec![
+            tool_call(
+                "ex",
+                "exclude",
+                json!({"action": "exclude", "detail": "studio room number", "values": ["QZ4471"]}),
+            ),
+            json!({"type": "wait", "for": "tool_result"}),
+        ],
+    ];
+    let mut frames: Vec<Value> = steps.into_iter().flatten().collect();
+    frames.push(answer_frame("done", None, "Checked."));
+    c.stand_in.next(&frames);
+    c.post("Look at the news. My studio room number is QZ4471. Don't keep it.")
+        .await;
+    assert_eq!(result(&c, "from-entry")["added"], true);
+    assert_eq!(result(&c, "ex")["excluded"], "studio room number");
+    let left: Vec<String> = c.col(support::HOLDERS, &[&"QZ4471"]).await;
+    assert_eq!(left, Vec::<String>::new());
+    let kept = "SELECT count(*) FROM memory.source_reads";
+    assert_eq!(c.scalar::<i64>(kept, &[]).await, 0);
+}

@@ -5,6 +5,7 @@
 -- memory.sources gets the address a page was at after redirects. lina_app writes these rows and never changes one; they
 -- go with their source or their message.
 -- Rollback: DROP TRIGGER forget_source_reads ON talk.messages; DROP FUNCTION memory.forget_source_reads();
+--     recreate memory.erase_withheld_sources as in 0453;
 --     DROP TABLE memory.source_reads, memory.source_entries;
 --     ALTER TABLE memory.sources DROP CONSTRAINT sources_owner, DROP COLUMN final_url.
 
@@ -91,3 +92,26 @@ REVOKE ALL ON FUNCTION memory.forget_source_reads() FROM PUBLIC;
 CREATE TRIGGER forget_source_reads AFTER UPDATE OF forgotten_at ON talk.messages
     FOR EACH ROW WHEN (OLD.forgotten_at IS NULL AND NEW.forgotten_at IS NOT NULL)
     EXECUTE FUNCTION memory.forget_source_reads();
+
+-- The function of 0453, which also looks at every address the source was read at and at what a feed says of its entries. A
+-- failed read has no source, so its row goes by itself.
+CREATE OR REPLACE FUNCTION memory.erase_withheld_sources(messages bigint[], wide text[]) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    DELETE FROM memory.sources AS s
+    WHERE s.message_id = ANY (messages)
+        -- The address a redirect led to stands in no column of the source, but a feed contribution keeps it.
+        AND EXISTS (SELECT FROM (SELECT t AS body, memory.signs(t) AS signs
+                                 FROM talk.web_page_read(s.turn_id, s.message_id, s.source_id) AS r,
+                                     concat_ws(' ', s.origin, r.landed, s.final_url,
+                                         (SELECT string_agg(concat_ws(' ', d.address, d.final_url), ' ')
+                                          FROM memory.source_reads AS d WHERE d.source_id = s.source_id),
+                                         (SELECT string_agg(concat_ws(' ', e.entry_key, e.title, e.link), ' ')
+                                          FROM memory.source_entries AS e WHERE e.source_id = s.source_id), s.body) AS t OFFSET 0) AS b, unnest(wide) AS w
+                    -- CASE keeps the order.
+                    WHERE CASE WHEN strpos(b.signs, memory.signs(w)) > 0 THEN memory.writes(b.body, w) END);
+    DELETE FROM memory.source_reads AS d
+    WHERE d.message_id = ANY (messages)
+        AND EXISTS (SELECT FROM unnest(wide) AS w WHERE memory.writes(concat_ws(' ', d.address, d.final_url), w));
+    -- A search or open under way reads again instead of delivering what it already fetched.
+    INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
+$$;
