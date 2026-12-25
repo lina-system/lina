@@ -4,12 +4,12 @@
 --     memory.forgotten; DROP TRIGGER forget_quoting_findings ON memory.sources; DROP FUNCTION
 --     memory.forget_withdrawn_finding(), memory.forget_quoting_findings(); restore memory.forget_channel from
 --     0384_channel_records.sql, memory.forget_message_results from 0383_forget_expand_ask_results.sql and
---     talk.forget_quoted_results from 0439_forget_call_arguments.sql; then DROP FUNCTION memory.source_quotes(bigint, bigint),
+--     talk.forget_quoted_results from 0454_forget_call_arguments.sql; then DROP FUNCTION memory.source_quotes(bigint, bigint),
 --     talk.message_said(bigint), talk.message_forgotten(bigint), channels.message_said(bigint), talk.quoted_findings(text),
 --     memory.clean_quoting_findings(text, text, text, bigint[], bigint[]),
 --     memory.quote_marks(text[], text[]).
 
--- From 0439: p_gone_refs now also count for search and open results.
+-- From 0454: p_gone_refs now also count for search and open results.
 CREATE OR REPLACE FUNCTION talk.forget_quoted_results(
     p_line_ids bigint[],
     p_span_ids bigint[],
