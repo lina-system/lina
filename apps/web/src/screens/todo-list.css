@@ -44,7 +44,7 @@
 .todos .todo-line > .item-card-ring, .todos .todo-line > .item-card-mark { width: 20px; margin-inline: 0 calc(var(--mark-column) - 20px); }
 .todos .todo-line > .is-checkbox { display: grid; place-items: center; width: var(--touch-min); height: var(--touch-min); margin: 0 0 0 calc(-1 * var(--gap)); border: 0; background: none; }
 .todos .quick-add-form .note::before, .todos .todo-line > .is-checkbox::before { content: ""; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }
-.todos .todo-line > .is-checkbox.is-done::before { border-color: var(--accent-fill); background: var(--accent-fill) var(--check) center / 11px no-repeat; }
+.todos .todo-line > .is-checkbox.is-done::before { border-color: var(--done-fill); background: var(--done-fill) var(--check) center / 11px no-repeat; }
 /* A decision's mark opens it in place: a dashed circle with a question mark, or a bare lock for an approval. Its kind is a word at the row's end. */
 .todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); margin-left: calc(-1 * var(--gap)); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-decision > .icon { width: 17px; height: 17px; }

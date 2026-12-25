@@ -13,7 +13,7 @@
 /* Unknown progress stays a dash. Give it the same ink and span as the neighbouring goal marks. */
 .agent-work .item-card-ring-dash { stroke: var(--accent); transform-origin: center; transform: scaleX(1.75); }
 .agent-work .item-card-ring-fill { stroke: var(--accent); }
-.agent-work .item-card-mark.is-done { background: var(--accent); border: 0; mask: var(--check) center / contain no-repeat; }
+.agent-work .item-card-mark.is-done { background: var(--done); border: 0; mask: var(--check) center / contain no-repeat; }
 .side-body .agent-work .disclosure { color: var(--label-2); }
 .agent-work .disclosure > .icon { width: 18px; height: 18px; }
 .agent-work > p:only-child, .agent-work > section > p { margin: 0; padding: 12px 10px; }

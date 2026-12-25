@@ -34,10 +34,10 @@
 .activity-records li { position: relative; display: grid; grid-template-columns: 52px 20px minmax(0, 1fr); gap: var(--gap); padding-bottom: 20px; }
 .activity-records li:last-child { padding-bottom: 0; }
 .activity-records li:not(:last-child)::before { content: ""; position: absolute; top: 20px; bottom: 0; left: calc(61px + var(--gap)); width: 2px; background: var(--separator); }
-.activity-records li.is-done::before { background: var(--accent-fill); }
+.activity-records li.is-done::before { background: var(--done-fill); }
 .activity-clock { padding-top: 2px; text-align: right; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .activity-mark { display: grid; box-sizing: border-box; place-items: center; width: 20px; height: 20px; border: 2px solid var(--field-line); border-radius: var(--r-round); background: var(--card-raised); }
-.is-done > .activity-mark { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
+.is-done > .activity-mark { border-color: var(--done-fill); background: var(--done-fill); color: var(--on-fill); }
 .activity-mark > .icon { width: 12px; height: 12px; stroke-width: 3; }
 .is-active > .activity-mark { border-color: var(--accent-fill); }
 .is-active > .activity-mark::after { content: ""; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--accent-fill); }

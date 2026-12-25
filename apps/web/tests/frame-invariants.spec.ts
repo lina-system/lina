@@ -23,7 +23,7 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       const sections = page.locator(selector);
       await expect(sections.first(), route).toBeVisible();
       for (const section of await sections.all()) {
-        await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(35, 37, 48)" : "rgb(255, 255, 255)");
+        await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(39, 39, 41)" : "rgb(255, 255, 255)");
         await expect(section).toHaveCSS("border-radius", "16px");
         await expect(section).toHaveCSS("box-shadow", colorScheme === "dark" ? /inset.*0px 2px 8px|0px 2px 8px.*inset/ : /0px 1px 2px.*0px 3px 10px/);
       }
@@ -57,7 +57,7 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
     });
     expect(surface.edge).toBeCloseTo(0.10, 2);
     expect(surface.frameEdge).toBeCloseTo(colorScheme === "dark" ? 0.22 : 0.10, 2);
-    const separator = colorScheme === "dark" ? "rgb(52, 56, 72)" : "rgb(221, 226, 238)";
+    const separator = colorScheme === "dark" ? "rgb(59, 59, 63)" : "rgb(223, 223, 225)";
     expect(surface.divider).toBeCloseTo(0.08, 2);
     expect(surface.guide).toBe(separator);
     expect(surface.shadow).toContain("0px 1px 2px");
