@@ -562,6 +562,27 @@ test("Back keeps the message being read when the full history puts older ones ab
   await expect(page.locator('[data-thread-key="p0"]')).toHaveCount(1);
   await settled();
   await expect.poll(async () => Math.abs((await offset()) - place)).toBeLessThanOrEqual(1);
+
+  // The same holds for somebody who scrolls up in the copy, before the full history is there.
+  await page.getByTestId("talk-jump").click();
+  await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+  await page.getByTestId("thread-linked").first().dispatchEvent("click");
+  await expect(page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]')).toBeVisible();
+  let give = () => {};
+  const held = new Promise<void>((resolve) => (give = resolve));
+  await page.route((url) => url.pathname === talkPath("G1"), async (route) => { await held; await route.fallback(); });
+  await page.goBack();
+  await expect(page.getByTestId("talk-copy")).toBeVisible();
+  await expect(page.locator('[data-thread-key="p0"]')).toHaveCount(0);
+  await settled();
+  await scroller.evaluate((el) => { el.scrollTop += el.querySelector('[data-thread-key="m25"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 240; });
+  await expect(page.getByTestId("talk-jump")).toBeVisible();
+  await settled();
+  const read = await offset();
+  give();
+  await expect(page.locator('[data-thread-key="p0"]')).toHaveCount(1);
+  await settled();
+  await expect.poll(async () => Math.abs((await offset()) - read)).toBeLessThanOrEqual(1);
 });
 
 test("the item endpoint receives the same id after lost transport and a fresh id for the next instruction", async ({ page }) => {
