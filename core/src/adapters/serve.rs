@@ -171,6 +171,11 @@ pub(crate) struct App {
 }
 
 impl App {
+    /// How long a node goes unheard before it counts as silent, for the alert (lina#2557) and for the app alike.
+    fn silence(&self) -> Duration {
+        self.lease + self.hold
+    }
+
     pub(crate) async fn shared<R>(
         &self,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,

@@ -249,8 +249,9 @@ async fn a_core_that_restarted_tells_of_a_node_only_once_it_has_missed_it_for_th
     .await;
     assert_eq!(told, [(key.clone(), true)]);
     assert_eq!(contact(&h, id).await.1, key);
+    // The person reads the time of the newest report that is stored, as on the node's page.
     let shown = "SELECT count(*) FROM public.outgoing o, public.nodes n WHERE o.kind = 'risk'
-        AND o.title LIKE '%' || to_char(n.seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC%'";
+        AND o.title LIKE '%' || to_char(greatest(n.seen_at, n.contact_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC%'";
     assert_eq!(count(&h, shown).await, 1);
 }
 

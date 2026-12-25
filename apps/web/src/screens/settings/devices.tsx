@@ -1,15 +1,14 @@
 import type { RecordNode, SettingsPatch } from "../../../../client/src/api/client";
-import { CAP_MAX, CAP_MIN, capField, capOf, connectionWord, devicesOf, type DeviceRow } from "../../../../client/src/model/settings";
+import { CAP_MAX, CAP_MIN, capField, capOf, connectionWord, devicesOf, freeGib, grantWord, hasFacts, lacksSpace, lastSeen, lastValue, nodeStatus, reportOf, reportsNow, toolAccess, type DeviceRow } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
-import { ago } from "../../../../client/src/time";
 import { SEP, W } from "../../../../client/src/words";
 import { DriveIcon, FileIcon, LaptopIcon, NodeIcon, RetryIcon, ServerIcon } from "../../ui/icons";
 import { ErrorLine, Link, useApp } from "../../ui/parts";
-import { NodeActions, nodeCap, roomParts, roomState } from "../nodes";
-import { Group, Lines, pageHref, Pill, SettingRow, SwitchRow } from "../settings-parts";
+import { NodeActions, nodeCap, roomParts, roomPill, shortage, useFreshNodes } from "../nodes";
+import { Group, Lines, pageHref, Parts, Pill, type PillState, SettingRow, SwitchRow } from "../settings-parts";
 import { MachineToolRow } from "./machine-tools";
 import { Columns, Facts, Notice } from "./parts";
-import { useSettings } from "./state";
+import { useCoreNow, useSettings } from "./state";
 
 const failingTools = (row: DeviceRow) => row.tools.filter((tool) => tool.state === "failing").map((tool) => tool.name);
 const deviceLink = (name: string) => <Link key={name} href={pageHref(`device/${name}`)}>{name}</Link>;
@@ -34,6 +33,7 @@ function Summary({ rows }: { rows: readonly DeviceRow[] }) {
 
 export function DevicesPage() {
   const { settings, store } = useSettings(), devices = store.get("devices"), rows = devicesOf(settings, devices);
+  useFreshNodes(store);
   const groups = [{ title: W.workMachines, role: "work", testid: "devices-work" }, { title: W.fileMachines, role: "files", testid: "devices-files" }, { title: W.myDevices, role: "person", testid: "devices-mine" }];
   return (
     <>
@@ -57,18 +57,58 @@ export const ThisDeviceGroup = () => {
   return forgetDevice ? <Group title={W.thisDevice} testid="settings-this-device"><li class="row settings-row"><button type="button" class="row-button settings-danger" onClick={forgetDevice} data-testid="forget-device"><Lines title={W.forgetDevice} /></button></li></Group> : null;
 };
 
-function Room({ name, live }: { name: string; live: NonNullable<RecordNode["live"]> }) {
+type NodeProps = { row: DeviceRow | undefined; node: RecordNode };
+
+function Room({ row, node }: NodeProps) {
+  const now = useCoreNow(), live = reportOf(row, node);
   return (
-    <section class="settings-group settings-card settings-room" aria-label={S.room} data-testid="device-room">
+    <section class="settings-group settings-card settings-room" aria-label={S.health} data-testid="device-room">
       <span class="settings-room-icon"><ServerIcon /></span>
-      <Lines title={name} sub={roomParts(live)} />
-      <Pill text={roomState(live)} tone={live.disk_mib === 0 || live.pressure !== "ok" ? "waiting" : "done"} />
+      <span class="lines">
+        <span class="title wrap-line">{node.name}</span>
+        <span class="sub wrap-line" data-testid="node-status"><Parts parts={nodeStatus(row, node, now)} /></span>
+        <span class="sub wrap-line">{live ? <Parts parts={roomParts(live)} /> : `${S.room} ${S.notMeasured}`}</span>
+      </span>
+      {row?.connected ? <Pill {...(live && reportsNow(row, node) ? roomPill(live) : { text: W.connected, tone: "done" })} /> : null}
     </section>
   );
 }
 
+function FreeSpace({ row, node }: NodeProps) {
+  const live = reportOf(row, node), present = reportsNow(row, node);
+  if (live?.disk_mib === undefined) return <SettingRow title={S.freeSpace} value={S.notMeasured} />;
+  const pill: PillState | undefined = lacksSpace(live) ? { text: present ? shortage(live) : W.nodeDisk, tone: "waiting" } : present ? { text: W.nodePressure.ok, tone: "done" } : undefined;
+  return <SettingRow title={S.freeSpace} value={live.disk_mib === 0 ? undefined : `${freeGib(live.disk_mib)} GB`} pill={pill} />;
+}
+
+function NodeFacts({ row, node }: NodeProps) {
+  const now = useCoreNow(), os = node.os && W.osWord[node.os];
+  return (
+    <Group title={S.measuredValues} aside={lastValue(row, node, now)} testid="node-facts">
+      <SettingRow title={S.os} value={os ?? S.notChecked} />
+      <SettingRow title={S.arch} value={node.arch ?? S.notChecked} />
+      <SettingRow title={S.allocation} value={node.allocation ? S.allocationWord[node.allocation] : S.notChecked} />
+      <SettingRow title={S.accepts} value={!os ? S.notChecked : node.osOnly ? S.onlyWork(os) : W.empty} />
+      <FreeSpace row={row} node={node} />
+    </Group>
+  );
+}
+
+function NodePermissions({ row, node }: NodeProps) {
+  const now = useCoreNow(), measured = hasFacts(node);
+  return (
+    <Group title={S.permissions} aside={lastValue(row, node, now)} testid="node-permissions">
+      <SettingRow title={S.screenRecording} value={grantWord(node.grants?.screenRecording)} />
+      <SettingRow title={S.screenControl} value={grantWord(node.grants?.accessibility)} />
+      <SettingRow title={S.browser} value={grantWord(node.grants?.browser)} />
+      <SettingRow title={S.toolAccess} sub={measured ? toolAccess(node) : undefined} value={measured ? undefined : S.notChecked} />
+    </Group>
+  );
+}
+
 export function DevicePage({ name }: { name: string }) {
-  const { settings, store, locked, now, wide } = useSettings(), devices = store.get("devices"), row = devicesOf(settings, devices).find((e) => e.name === name), node = devices?.nodes.find((e) => e.name === name);
+  const { settings, store, locked, wide } = useSettings(), now = useCoreNow(), devices = store.get("devices"), row = devicesOf(settings, devices).find((e) => e.name === name), node = devices?.nodes.find((e) => e.name === name);
+  useFreshNodes(store);
   if (row?.role === "person") return <Group label={name}><SettingRow title={name} sub={W.statusOnly} /></Group>;
   if (!row && !node) {
     if (store.status("devices") !== "ok") return <p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p>;
@@ -83,19 +123,25 @@ export function DevicePage({ name }: { name: string }) {
       </section>
     );
   }
-  const offline = row?.connected === false && <Notice tone="error" title={`${name} ${W.offline}`} detail={[node?.seenAt && S.lastSeen(ago(Math.max(0, now - node.seenAt))), S.noNewWork].filter(Boolean).join(SEP)} testid="device-offline" />;
+  const offline = row?.connected === false && <Notice tone="error" title={`${name} ${W.offline}`} detail={[node && lastSeen(node, now), S.noNewWork].filter(Boolean).join(SEP)} testid="device-offline" />;
   // A renewed node turns pending: the actions keep their place so the new code's sheet stays open.
-  return <>{wide ? null : offline}<Columns
-    main={row ? <MachineSettings row={row} live={node?.live} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
+  // A phone has no second column, so the node's state stands over its settings.
+  const room = node && <Room row={row} node={node} />;
+  return <>{wide ? null : <>{offline}{room}</>}<Columns
+    main={<>
+      {row ? <MachineSettings row={row} live={reportOf(row, node)} lastValue={node && lastValue(row, node, now)} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
+      {node ? <NodePermissions row={row} node={node} /> : null}
+    </>}
     aside={<>
       {wide ? offline : null}
       {node ? <NodeActions node={node} locked={locked} /> : null}
-      {row?.connected && node?.live ? <Room name={name} live={node.live} /> : null}
+      {wide ? room : null}
+      {node ? <NodeFacts row={row} node={node} /> : null}
     </>}
   /></>;
 }
 
-function MachineSettings({ row, live }: { row: DeviceRow; live: RecordNode["live"] }) {
+function MachineSettings({ row, live, lastValue }: { row: DeviceRow; live: RecordNode["live"]; lastValue?: string | null }) {
   const { edits, locked } = useSettings(), name = row.name;
   const key = (f: string) => `device:${name}:${f}`, save = (f: string, fields: SettingsPatch) => edits.change(key(f), { devices: { nodes: { [name]: fields } } }), device = row.device;
   const flag = (f: "off" | "no_repo" | "fast", title: string, on: boolean, patch: (next: boolean) => SettingsPatch) => <SwitchRow title={title} on={on} disabled={locked} onChange={(next) => save(f, patch(next))} error={edits.error(key(f))} />;
@@ -113,7 +159,7 @@ function MachineSettings({ row, live }: { row: DeviceRow; live: RecordNode["live
         {flag("no_repo", W.repoWork, device.no_repo !== true, (on) => ({ no_repo: on ? null : true }))}
         {flag("fast", W.fastMachine, device.fast === true, (on) => ({ fast: on ? true : null }))}
       </Group>
-      {row.tools.length ? <Group title={W.tools}>{row.tools.map((tool) => <MachineToolRow key={`${name}/${tool.name}`} machine={name} tool={tool} />)}</Group> : null}
+      {row.tools.length ? <Group title={W.tools} aside={lastValue}>{row.tools.map((tool) => <MachineToolRow key={`${name}/${tool.name}`} machine={name} tool={tool} />)}</Group> : null}
     </>
   );
 }
