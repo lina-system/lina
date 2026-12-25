@@ -165,14 +165,23 @@ fn is_bare_acknowledgement(words: &str) -> bool {
     true
 }
 
-pub(crate) fn borrowed_from_context(text: &str, own_words: &str, context: &[&str]) -> bool {
+pub(crate) fn borrowed_from_context(text: &str, own_words: &[&str], context: &[&str]) -> bool {
     let context_tokens: Vec<String> = context.iter().flat_map(|s| content_tokens(s)).collect();
     if context_tokens.is_empty() {
         return false;
     }
+    let own: Vec<String> = own_words
+        .iter()
+        .flat_map(|own| own_tokens(text, own))
+        .collect();
+    borrowed(text, &context_tokens, &own)
+}
+
+/// The words of `own_words`, and those of `text` that paraphrase them.
+fn own_tokens(text: &str, own_words: &str) -> Vec<String> {
     let mut own = content_tokens(own_words);
     own.extend(paraphrase_tokens(text, own_words));
-    borrowed(text, &context_tokens, &own)
+    own
 }
 
 fn paraphrase_tokens(text: &str, own_words: &str) -> Vec<String> {
@@ -201,11 +210,7 @@ pub(crate) fn borrowed_from_replies(text: &str, messages: &[(&str, &str)]) -> bo
     }
     let mut allowed: Vec<String> = messages
         .iter()
-        .flat_map(|(own, _)| {
-            let mut words = content_tokens(own);
-            words.extend(paraphrase_tokens(text, own));
-            words
-        })
+        .flat_map(|(own, _)| own_tokens(text, own))
         .collect();
     for (own, reply) in messages {
         if !reply.is_empty() {
@@ -317,30 +322,37 @@ fn extract_options(reply: &str) -> Vec<(usize, String)> {
     }
 }
 
+/// Why the person's `own_words` do not state `text`, if they do not. `replies` are the agent's texts before those words, and
+/// the first is the one they answer. `earlier` is what the person said before in the same turn, each with the card's
+/// question it answers or an empty text: it is theirs too, while only `own_words` can be a bare yes to a reply.
 pub(crate) fn ground(
     text: &str,
     own_words: &str,
     outside: &[&str],
-    prev_reply: Option<&str>,
+    replies: &[&str],
+    earlier: &[(&str, &str)],
 ) -> Option<Value> {
-    let Some(own_words) = stated_words(text, own_words, prev_reply.unwrap_or_default()) else {
+    let answered = replies.first().copied().unwrap_or_default();
+    let Some(own_words) = stated_words(text, own_words, answered) else {
         return Some(json!({
             "status": "refused",
             "reason": "acknowledgement",
-            "error": "A bare acknowledgement states no fact of the person's to keep. A yes to your direct question about a plain fact of the person's life keeps that whole question as a statement, in its own words and tense, and nothing more."
+            "error": "Nothing was written: a bare acknowledgement states no fact of the person's. A yes to your direct question about a plain fact of the person's life keeps that whole question as a statement, in its own words and tense, and nothing more. To keep any other fact, ask them to say it in their own words. Do not tell them that it was remembered."
         }));
     };
-    if !outside.is_empty() && borrowed_from_context(text, &own_words, outside) {
+    let own: Vec<&str> = std::iter::once(&*own_words)
+        .chain(earlier.iter().map(|e| e.0))
+        .collect();
+    if borrowed_from_context(text, &own, outside) {
         return Some(json!({
             "status": "refused",
             "reason": "forwarded",
-            "error": "Nothing was written: that detail appears only in forwarded or pasted text, not in the person's own words."
+            "error": "Nothing was written: that detail appears only in forwarded or pasted text, a file or a page, not in the person's own words."
         }));
     }
-    if let Some(reply) = prev_reply
-        && !reply.is_empty()
-        && borrowed_from_replies(text, &[(&*own_words, reply)])
-    {
+    let mut replies: Vec<(&str, &str)> = replies.iter().map(|r| (&*own_words, *r)).collect();
+    replies.extend(earlier);
+    if borrowed_from_replies(text, &replies) {
         return Some(json!({
             "status": "refused",
             "reason": "suggestion",
@@ -512,7 +524,8 @@ mod tests {
                 "Ann's cat is named Biscuit.",
                 "I like Ann's cat.",
                 &fwd,
-                None
+                &[],
+                &[]
             )
             .and_then(|v| v["reason"].as_str().map(str::to_owned)),
             Some("forwarded".to_owned())
@@ -522,13 +535,20 @@ mod tests {
                 "Rowan likes Ann's cat Biscuit.",
                 "I like Ann's cat.",
                 &fwd,
-                None
+                &[],
+                &[]
             )
             .and_then(|v| v["reason"].as_str().map(str::to_owned)),
             Some("forwarded".to_owned())
         );
         assert_eq!(
-            ground("Rowan likes Ann's cat.", "I like Ann's cat.", &fwd, None),
+            ground(
+                "Rowan likes Ann's cat.",
+                "I like Ann's cat.",
+                &fwd,
+                &[],
+                &[]
+            ),
             None
         );
         assert_eq!(
@@ -536,7 +556,8 @@ mod tests {
                 "앤의 고양이 이름은 비스킷이다.",
                 "앤의 고양이를 좋아해요.",
                 &["앤의 고양이 이름은 비스킷이다."],
-                None,
+                &[],
+                &[],
             )
             .and_then(|v| v["reason"].as_str().map(str::to_owned)),
             Some("forwarded".to_owned())
@@ -546,7 +567,8 @@ mod tests {
                 "주인은 앤의 고양이를 좋아한다.",
                 "앤의 고양이를 좋아해요.",
                 &["앤의 고양이 이름은 비스킷이다."],
-                None,
+                &[],
+                &[],
             ),
             None
         );
@@ -559,7 +581,8 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
                 "Rowan chose Saturday morning at Clayworks.",
                 partial,
                 &[],
-                Some(suggestion)
+                &[suggestion],
+                &[]
             ),
             None
         );
@@ -568,7 +591,8 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
                 "Rowan wants a single session only.",
                 partial,
                 &[],
-                Some(suggestion)
+                &[suggestion],
+                &[]
             ),
             None
         );
@@ -578,7 +602,7 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
             "Rowan approved emailing the studio.",
         ] {
             assert_eq!(
-                ground(unagreed, partial, &[], Some(suggestion))
+                ground(unagreed, partial, &[], &[suggestion], &[])
                     .and_then(|v| v["reason"].as_str().map(str::to_owned)),
                 Some("suggestion".to_owned()),
                 "{unagreed}"
@@ -589,7 +613,8 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
                 "Rowan chose Saturday morning at Clayworks.",
                 "Okay, thanks.",
                 &[],
-                Some(suggestion)
+                &[suggestion],
+                &[]
             )
             .and_then(|v| v["reason"].as_str().map(str::to_owned)),
             Some("acknowledgement".to_owned())
@@ -600,7 +625,8 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
                 "Rowan wants Sunday afternoon instead of Saturday morning.",
                 correction,
                 &[],
-                Some(suggestion)
+                &[suggestion],
+                &[]
             ),
             None
         );
@@ -610,7 +636,7 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
             "Rowan approved emailing the studio for Sunday afternoon.",
         ] {
             assert_eq!(
-                ground(unagreed, correction, &[], Some(suggestion))
+                ground(unagreed, correction, &[], &[suggestion], &[])
                     .and_then(|v| v["reason"].as_str().map(str::to_owned)),
                 Some("suggestion".to_owned()),
                 "{unagreed}"
@@ -620,7 +646,13 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
         // Question-answer referent resolution keeps standalone answers while still rejecting trailing offers.
         let qa_reply = "What city do you live in? Shall I email the studio and note that pottery is your favorite hobby?";
         assert_eq!(
-            ground("The person lives in Paris.", "Paris.", &[], Some(qa_reply)),
+            ground(
+                "The person lives in Paris.",
+                "Paris.",
+                &[],
+                &[qa_reply],
+                &[]
+            ),
             None
         );
         for unagreed in [
@@ -628,7 +660,7 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
             "Pottery is the person's favorite hobby.",
         ] {
             assert_eq!(
-                ground(unagreed, "Paris.", &[], Some(qa_reply))
+                ground(unagreed, "Paris.", &[], &[qa_reply], &[])
                     .and_then(|v| v["reason"].as_str().map(str::to_owned)),
                 Some("suggestion".to_owned()),
                 "{unagreed}"
@@ -644,7 +676,8 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                 "The person chose Saturday morning at Clayworks.",
                 picked,
                 &[],
-                Some(options_reply),
+                &[options_reply],
+                &[],
             ),
             None
         );
@@ -653,7 +686,8 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                 "The person wants a single session only.",
                 picked,
                 &[],
-                Some(options_reply),
+                &[options_reply],
+                &[],
             ),
             None
         );
@@ -664,7 +698,7 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
             "The person approved emailing the studio.",
         ] {
             assert_eq!(
-                ground(unagreed, picked, &[], Some(options_reply))
+                ground(unagreed, picked, &[], &[options_reply], &[])
                     .and_then(|v| v["reason"].as_str().map(str::to_owned)),
                 Some("suggestion".to_owned()),
                 "{unagreed}"
@@ -1011,7 +1045,7 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                 "I live in Lyon.",
             ),
         ] {
-            if !borrowed_from_context(text, own, &[outside])
+            if !borrowed_from_context(text, &[own], &[outside])
                 || !borrowed_from_replies(text, &[(own, outside)])
             {
                 taken.push(format!("{text} / {own}"));
@@ -1099,7 +1133,7 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                 "Ann bought a boat.",
             ),
         ] {
-            assert!(!borrowed_from_context(text, own, &[outside]), "{text}");
+            assert!(!borrowed_from_context(text, &[own], &[outside]), "{text}");
             assert!(!borrowed_from_replies(text, &[(own, outside)]), "{text}");
         }
         for (text, own, outside) in [
@@ -1147,7 +1181,7 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
             ),
         ] {
             assert!(
-                borrowed_from_context(text, own, &[outside]),
+                borrowed_from_context(text, &[own], &[outside]),
                 "{text} / {own}"
             );
             assert!(

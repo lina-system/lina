@@ -454,7 +454,7 @@ fn request(goal: Uuid, ids: &[i64], mode: Case) -> String {
 async fn blocked_by(admin: &Client, pid: i32) -> i32 {
     tokio::time::timeout(Duration::from_secs(8),async {
         loop {
-            if let Some(row)=admin.query_opt("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)) AND wait_event_type='Lock' LIMIT 1", &[&pid]).await.unwrap(){return row.get(0);}
+            if let Some(row)=admin.query_opt("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)) AND wait_event_type='Lock' AND query NOT LIKE '%/* dispatch */%' AND query NOT LIKE '%/* activity */%' LIMIT 1", &[&pid]).await.unwrap(){return row.get(0);}
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.expect("the second writer must overlap the first")

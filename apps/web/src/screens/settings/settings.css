@@ -244,6 +244,9 @@ body:has(.settings-side) > .settings-scrim { background: none; }
 body:has(> .settings-scrim) .settings-side + .content::after { content: ""; position: absolute; inset: 0; z-index: 5; background: var(--scrim); }
 body:has(.settings-side) > .settings-sheet { left: calc(50vw + 171px); top: 130px; max-height: calc(100dvh - 160px); transform: translateX(-50%); }
 body:has(.settings-side) > .settings-sheet.settings-ask { width: 540px; max-width: calc(100vw - 384px); }
+@media (max-height: 420px) {
+  body:has(.settings-side) > .settings-sheet { top: 50%; max-height: calc(100dvh - 8px); padding-block: 8px; transform: translate(-50%, -50%); }
+}
 .settings-ask { gap: var(--control-gap); }
 .settings .row > .row-body.settings-ask { flex-direction: column; align-items: stretch; }
 .settings-ask > .lines > .title { font-weight: var(--w-strong); }

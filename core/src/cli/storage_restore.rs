@@ -275,9 +275,14 @@ impl Restore<'_> {
 
     async fn run(&self) -> Result<(), Error> {
         let (server, _) = pg_connect(self.at("postgres")).await?;
-        let alone = "SELECT pg_try_advisory_lock(hashtextextended('lina.restore', 0))";
-        if !server.query_one(alone, &[]).await?.get::<_, bool>(0) {
-            return Err(refused("another restore into this cluster is running"));
+        // The server can take a moment to close the session of a restore that has just ended, and it holds the lock until then.
+        let alone = "BEGIN; SET LOCAL lock_timeout = '5s';
+            SELECT pg_advisory_lock(hashtextextended('lina.restore', 0)); COMMIT";
+        if let Err(error) = server.batch_execute(alone).await {
+            if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) {
+                return Err(refused("another restore into this cluster is running"));
+            }
+            return Err(error.into());
         }
         self.check_store(&server).await?;
         self.clear(&server).await?;

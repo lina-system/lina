@@ -394,7 +394,10 @@ pub async fn hold(own: &Client, when: &str) {
 }
 
 pub async fn held(own: &Client) {
-    let q = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted)";
+    let q = "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+        AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+        AND pid NOT IN (SELECT pid FROM pg_stat_activity
+            WHERE query LIKE '%/* dispatch */%' OR query LIKE '%/* activity */%'))";
     until("held lock", || async {
         own.query_one(q, &[])
             .await

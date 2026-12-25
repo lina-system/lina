@@ -55,6 +55,31 @@ pub struct WorkVolume<'a> {
     pub floor: u64,
 }
 
+impl WorkVolume<'_> {
+    fn disk_with(
+        &self,
+        charges: &[Charge],
+        volume_free: impl Fn() -> io::Result<u64>,
+    ) -> io::Result<(disk::Held, u64)> {
+        const BY: &str = "disk capacity check";
+        let gate = disk::Lock::Gate.try_hold(self.folder, BY)??;
+        // Fetch releases the gate while streaming bytes already admitted by its sweep.
+        // Never wait here: the downloader needs the gate again to publish the file.
+        let _downloads = disk::Lock::Downloads.try_hold(self.folder, BY)??;
+        let mut budget =
+            disk::Budget::load(self.folder, self.limit, self.floor.saturating_mul(MIB))?;
+        for charge in charges {
+            budget.reserve(
+                charge.task,
+                charge.baseline,
+                charge.size.disk_mib.saturating_mul(MIB),
+            )?;
+        }
+        let free = budget.workspace_with(WORKSPACE_MIB * MIB, volume_free)?;
+        Ok((gate, free / MIB))
+    }
+}
+
 impl Host for WorkVolume<'_> {
     #[cfg(not(target_os = "macos"))]
     fn available(&self) -> Option<u64> {
@@ -94,22 +119,8 @@ impl Host for WorkVolume<'_> {
     }
 
     fn disk(&self, charges: &[Charge]) -> io::Result<(disk::Held, u64)> {
-        const BY: &str = "disk capacity check";
-        let gate = disk::Lock::Gate.try_hold(self.folder, BY)??;
-        // Fetch releases the gate while streaming bytes already admitted by its sweep.
-        // Never wait here: the downloader needs the gate again to publish the file.
-        let _downloads = disk::Lock::Downloads.try_hold(self.folder, BY)??;
-        let mut budget =
-            disk::Budget::load(self.folder, self.limit, self.floor.saturating_mul(MIB))?;
-        for charge in charges {
-            budget.reserve(
-                charge.task,
-                charge.baseline,
-                charge.size.disk_mib.saturating_mul(MIB),
-            )?;
-        }
-        let free = budget.workspace(WORKSPACE_MIB * MIB)?;
-        Ok((gate, free / MIB))
+        let tasks = self.folder.join("tasks");
+        self.disk_with(charges, || disk::free(&tasks))
     }
 }
 

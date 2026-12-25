@@ -348,7 +348,7 @@ pub use read::{
     Filter, Item, Reading, Stand, Told, decision_belongs, goal_belongs, item, items,
     question_todo_in, stand, todo_belongs, todo_keeper, todo_told, todo_went, todos_raised,
 };
-pub(crate) use read::{has_running_goal, item_for_board, items_with_contacts};
+pub(crate) use read::{has_running_goal, item_for_board, items_with_contacts, person_answers};
 pub use recheck::{
     CloseOutcome, ConfirmedDelivery, DeliveryCheck, DeliveryStatus, Evaluated as RecheckEvaluated,
     ReadResult as DeliveryReadResult, Target as DeliveryTarget, TaskOutcome as DeliveryTaskOutcome,

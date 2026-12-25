@@ -2201,7 +2201,7 @@ pub async fn drive(
         let (kind, binary, _) = tool
             .as_ref()
             .ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-        let workspace = folder.checkout(&given).await?;
+        let workspace = folder.checkout(&given, core.repository(&given)).await?;
         let runtime = observed(
             &given,
             &folder,
@@ -2231,6 +2231,8 @@ pub async fn drive(
                     if kit != runtime.kit.as_ref() {
                         return Err(SetUp::NotGiven);
                     }
+                    // The delivery does not say so again, and a restored run is cloned after it.
+                    delivery.repo_from_core = given.repo_from_core;
                     delivery.reservation = given.reservation;
                     delivery.samples = given.samples.clone();
                     delivery.pinned = Some(runtime);
@@ -3129,7 +3131,7 @@ esac
         )
         .unwrap();
         let first = Folder::open(root, task).unwrap();
-        first.checkout(&given).await.unwrap();
+        first.checkout(&given, None).await.unwrap();
         let commit = first.revision().unwrap();
         assert_eq!(commit, git(&["rev-parse", "HEAD"]));
         given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
@@ -3145,20 +3147,20 @@ esac
         update(&b, "after");
         let empty = TempDir::new("runtime652_empty");
         let resumed = Folder::open(empty.path(), task).unwrap();
-        resumed.checkout(&given).await.unwrap();
+        resumed.checkout(&given, None).await.unwrap();
         assert_eq!(resumed.revision().unwrap(), commit);
         assert_eq!(
             fs::read_to_string(resumed.work.join("input")).unwrap(),
             "before"
         );
         given.workspace_head = Some(git(&["rev-parse", "HEAD"]));
-        assert!(resumed.checkout(&given).await.is_err());
+        assert!(resumed.checkout(&given, None).await.is_err());
         // Only a folder where this very run opened its session may be past the recorded head.
         let opened = |run| fs::write(resumed.root.join(crate::folder::holder(run)), "1").unwrap();
         opened(Uuid::new_v4());
-        assert!(resumed.checkout(&given).await.is_err());
+        assert!(resumed.checkout(&given, None).await.is_err());
         opened(given.run);
-        resumed.checkout(&given).await.unwrap();
+        resumed.checkout(&given, None).await.unwrap();
         let mut next = config();
         pin_image(&mut next, None).await.unwrap();
         assert_eq!(next.image, b);
@@ -3306,7 +3308,7 @@ esac
         }
         let other = Folder::open(&node, Uuid::new_v4()).unwrap();
         let folder = Folder::open(&node, given.task).unwrap();
-        let checkout = folder.checkout(&given).await.unwrap().1;
+        let checkout = folder.checkout(&given, None).await.unwrap().1;
         assert_eq!(checkout.is_some(), repository);
         fs::create_dir_all(&other.work).unwrap();
         for (work, whose) in [(&other.work, "another task's"), (&folder.work, "own")] {
@@ -3485,7 +3487,7 @@ esac
         )
         .await
         .unwrap();
-        let workspace = folder.checkout(&given).await.unwrap();
+        let workspace = folder.checkout(&given, None).await.unwrap();
         let dirs = RunDirs {
             volume: None, samples: None, wall: Instant::now() + Duration::from_secs(90), disk: 1 << 30, node_root: root,
             folder: &folder, temp: &run_temp, ledger: &ledger, fetch: None, outbound: &outbound, owner: &owner,
@@ -3867,7 +3869,7 @@ esac
         }))
         .unwrap();
         let folder = Folder::open(&node, given.task).unwrap();
-        folder.checkout(&given).await.unwrap();
+        folder.checkout(&given, None).await.unwrap();
         let work = placed(&folder.root).unwrap().join("work");
         assert!(work.starts_with(&volume));
         let mut held = held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[&work], None, &[]).unwrap();

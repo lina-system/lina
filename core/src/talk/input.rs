@@ -184,10 +184,14 @@ impl Input {
             && self.words == self.typed()
     }
 
+    /// The typed words of a message whose only attachment is a Desk view, which the core only names beside them.
     pub(super) fn view_reply(&self) -> Option<String> {
-        self.parts
+        let mut attached = self
+            .parts
             .iter()
-            .any(|part| part["type"] == "reference" && part["kind"] == "view")
+            .filter(|part| part["type"] == "reference" || part["type"] == "file")
+            .peekable();
+        (attached.peek().is_some() && attached.all(|part| part["kind"] == "view"))
             .then(|| self.typed())
             .filter(|text| !text.trim().is_empty())
     }

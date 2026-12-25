@@ -290,6 +290,31 @@ async fn a_pushed_branch_is_reviewed_by_its_forge_record_though_the_memo_says_it
     assert_eq!(states, ["rejected", "accepted"]);
 }
 
+/// Only a Forge on the core's own machine is served to nodes, so an area's name leads a node nowhere on another one.
+#[tokio::test]
+async fn an_area_s_name_is_no_repository_when_its_forge_is_on_another_machine() {
+    let (db, s) = store("forge_elsewhere").await;
+    let home = temp_dir("forge_elsewhere");
+    let (goal, ..) = open_goal(&s, "alpha", "Totals", "Fix the totals", &[]).await;
+    assert!(shared(&s, async |tx| goals::goal_area(tx, goal, "chairs").await).await);
+    let plan = json!({"add": [{"kind": "code", "repo": "chairs", "title": "Fix", "purpose": "Fix totals",
+        "brief": "Fix totals.txt", "done_when": r#"{"command":{"argv":["make","test"],"timeout_secs":30}}"#,
+        "proof": [{"kind": "test", "what": "the totals"}]}]});
+    let m = keyed(vec![
+        ("goal", call("plan", plan)),
+        ("goal", text("It is refused.")),
+    ]);
+    let env = [("LINA_HOME", home.to_str().unwrap())];
+    let forge = ["--forge", "http://127.0.0.1:1/{repo}.git"];
+    let _core = Core::launch(&db, &m, &env, &[GOAL_DRIVER_ON, &forge].concat());
+    wait_asked(&m, "goal", 2).await;
+    let refusal = content(&tool_refusal(&asked(&m, "goal")[1]));
+    assert!(
+        refusal.contains("give the repository's address"),
+        "{refusal}"
+    );
+}
+
 #[tokio::test]
 async fn a_replacement_reviews_the_accepted_diff_even_after_the_base_advances() {
     let (db, s) = store("review_diff").await;

@@ -21,3 +21,26 @@ Starts a throwaway PostgreSQL (`pgvector`) instance, runs migrations, and launch
 ```sh
 scripts/mock-core.sh -- npm --prefix app run dev
 ```
+
+### Browser specs that need a core
+
+The specs in `apps/web/tests/` listed below skip themselves unless given a live core. Build the web app first (`npm --prefix apps run build`), build `lina-agent-runtime` (or set `LINA_AGENT_RUNTIME`), and pass `--workers=1` because Playwright projects share the core. Specs that mutate rows or consume a mock script in order (`goal-limit`, `goal-plan`, `notice-reply-core`, `core-report`) should run against a fresh core per run or project; `todo-detail-core` consumes `todo-detail-core.mock.json` across `--project=wide --project=phone` in order on one core.
+
+```sh
+scripts/mock-core.sh apps/web/tests/todo-detail-core.mock.json -- \
+  sh -c 'cd apps && npx playwright test -c web/playwright.config.ts --project=wide --project=phone --workers=1 core-work.spec.ts -g todo-detail-core'
+```
+
+| Spec | Mock script | Extra requirements |
+| --- | --- | --- |
+| `core-talk.spec.ts` | matching script in `apps/web/tests/`: `reload-steer.mock.json`, `reload-stream.mock.json`, `attach-reply.mock.json`, `safe-retry.mock.json` | `scripts/mock-core.sh` (`LINA_CORE_URL`, `LINA_APP_TOKEN`, `LINA_STORE`) |
+| `core-talk-goal.spec.ts` | `safe-retry.mock.json` | `scripts/mock-core.sh` (without a core, runs on HTTP fixtures) |
+| `core-work.spec.ts` | default script; `todo-detail-core.mock.json`, `goal-limit.mock.json`, `state-word-once.mock.json`, or `stuck-card.mock.json` for those groups | `scripts/mock-core.sh` |
+| `goal-plan.spec.ts` | default script | `scripts/mock-core.sh` |
+| `core-activity.spec.ts` | default script | `scripts/mock-core.sh` |
+| `core-report.spec.ts` | `report.mock.json` | `scripts/mock-core.sh` |
+| `notice-reply-core.spec.ts` | `notice-reply-core.mock.json` | `scripts/mock-core.sh` |
+| `core-settings.spec.ts` | default script | **owner's device** (`--owner-login`, `--owner-devices`, `--tailscale` whois stand-in); `LINA_DISPOSABLE_SETTINGS=1` (sends `X-Forwarded-For: 100.64.0.1`) |
+| `core-nodes.spec.ts` | default script | **owner's device** (`--owner-login`, `--owner-devices`, `--tailscale` whois stand-in); `LINA_NODE_BIN` (built `lina-node`), `LINA_OWNER_DEVICE_FILE`, `LINA_KEEPERS=first,second` (two agents with `person.lina_agent` set to the first) |
+| `numbered-reply.spec.ts` | none (`owner-core.ts`) | **Docker**; runs `cargo test --locked -p lina-core --test goals_suite` directly, which starts its own Postgres container and owner-device core |
+| `oauth.spec.ts` | none (`owner-core.ts`) | **Docker**; runs `cargo test --locked -p lina-core --test goals_suite` directly, which starts its own Postgres container and owner-device core |

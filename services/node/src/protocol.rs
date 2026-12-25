@@ -137,6 +137,9 @@ pub struct Given {
     pub answers: Vec<lina_core::goals::contract::RunAnswer>,
     pub worker: Option<lina_core::goals::contract::worker::Worker>,
     pub repo: Option<String>,
+    /// The core serves the repository itself, and `repo` is only its name (lina#2084).
+    #[serde(default)]
+    pub repo_from_core: bool,
     pub base: Option<String>,
     #[serde(default)]
     pub skills: Option<lina_core::goals::contract::run_skills::Skills>,
@@ -406,6 +409,13 @@ pub struct MachineReport {
     pub line: String,
 }
 
+/// The repository of a run as the core serves it to git over HTTP, to the node that holds the run (lina#2084).
+pub struct ServedRepository {
+    pub url: String,
+    /// The headers that say so. Both are credentials, for git alone.
+    pub headers: [String; 2],
+}
+
 #[derive(Clone)]
 pub struct Core {
     client: reqwest::Client,
@@ -433,6 +443,17 @@ impl Core {
 
     pub fn base_url(&self) -> &str {
         &self.base
+    }
+
+    /// The run's repository when the core serves it.
+    pub fn repository(&self, given: &Given) -> Option<ServedRepository> {
+        given.repo_from_core.then(|| ServedRepository {
+            url: format!("{}/runs/{}/repository", self.base, given.run),
+            headers: [
+                format!("Authorization: Bearer {}", self.token),
+                format!("x-lina-claim: {}", given.claim),
+            ],
+        })
     }
 
     pub async fn ask_send(
@@ -557,6 +578,7 @@ impl Core {
             "accepts_wait": room > 0,
             "tools": tools, "failing": failing, "claims": claims, "exited": exited,
             "accepts_sign_in": true, "accepts_device_sign_in":true,
+            "accepts_core_repository": true,
         });
         if !reclaims.is_empty() {
             body["reclaims"] = json!(reclaims);

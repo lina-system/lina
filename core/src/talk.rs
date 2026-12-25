@@ -46,6 +46,7 @@ pub(crate) mod routes;
 pub mod routing;
 pub(crate) mod run;
 pub(crate) mod running;
+pub(crate) mod said;
 pub(crate) mod shells;
 pub(crate) mod source_quote;
 pub(crate) mod speech;
@@ -425,19 +426,22 @@ pub(crate) fn pointed(
     );
 }
 
-/// The owner's own messages among `ids` whose text holds `holding`, case ignored: their id, text and when they were
-/// said.
+/// The owner's own messages among `ids`: their id, what the owner says in them and when they were said.
 pub(crate) async fn owner_words(
     tx: &Transaction<'_>,
     ids: &[i64],
-    holding: &str,
-) -> Result<Vec<(i64, String, std::time::SystemTime)>, StoreError> {
-    let q = "SELECT message_id, content, coalesce(ts, observed_at) FROM talk.messages
-        WHERE message_id = ANY($1) AND role = 'user' AND speaker = 'owner' AND strpos(lower(content), lower($2)) > 0";
-    let rows = tx.query(q, &[&ids, &holding]).await?;
+) -> Result<Vec<(i64, said::Said, std::time::SystemTime)>, StoreError> {
+    const SQL: &str = concat!(
+        "SELECT m.message_id, coalesce(m.ts, m.observed_at), ",
+        said::said!(),
+        " FROM talk.messages AS m WHERE m.message_id = ANY($1) AND m.role = 'user' AND m.speaker = 'owner'"
+    );
+    let rows = tx.query(SQL, &[&ids]).await?;
+    let said = said::read(tx, &rows).await?;
     Ok(rows
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .zip(said)
+        .map(|(r, said)| (r.get(0), said, r.get(1)))
         .collect())
 }
 
@@ -1283,18 +1287,28 @@ pub(crate) async fn admit_owner_turn(
     let questions::Heard {
         went,
         answered,
+        card,
         held,
     } = questions::heard(
         tx,
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
+        &input.typed(),
         plain,
     )
     .await?;
     let mut native = native;
     if held || !answered.is_empty() {
         native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
+    }
+    if let Some(card) = card {
+        // The turn can be older than the answer when the message joins a running one, so the time is kept with it.
+        let at: String = tx
+            .query_one("SELECT clock_timestamp()::text", &[])
+            .await?
+            .get(0);
+        native.get_or_insert_with(|| json!({}))["answered_card"] = json!({"id": card, "at": at});
     }
     for (keeper, key, answer) in answered {
         let act = tool_calls::named_act(tx, key.as_ref()).await?;

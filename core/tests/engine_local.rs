@@ -131,7 +131,14 @@ impl StandIn {
         let whole = raw.rfind('\n').map_or("", |end| &raw[..end]);
         whole
             .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
+            .map(|l| {
+                serde_json::from_str(l).unwrap_or_else(|err| {
+                    panic!(
+                        "unreadable line in {}.sent: {err}: {l}",
+                        self.record.display()
+                    )
+                })
+            })
             .collect()
     }
 

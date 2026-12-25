@@ -651,7 +651,8 @@ impl SecondNight {
             held(&self.own).await;
             let waits = until("the second to wait for the first", || async {
                 let q = "SELECT EXISTS (SELECT FROM pg_stat_activity AS second, unnest(pg_blocking_pids(second.pid)) AS first (pid)
-                    WHERE pg_backend_pid() = ANY (pg_blocking_pids(first.pid)))";
+                    WHERE pg_backend_pid() = ANY (pg_blocking_pids(first.pid))
+                      AND second.query NOT LIKE '%/* dispatch */%' AND second.query NOT LIKE '%/* activity */%')";
                 let waiting: bool = self.own.query_one(q, &[]).await.unwrap().get(0);
                 waiting.then_some(())
             });

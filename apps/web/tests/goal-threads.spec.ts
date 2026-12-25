@@ -199,6 +199,19 @@ test("on a phone a goal's text keeps clear of its related-work button while that
   expect(room).toBeGreaterThanOrEqual(0);
 });
 
+test("on a phone the revealed related-work button stays clickable even if focus is dropped", async ({ page }) => {
+  test.skip(!phoneViewport(page), "phone layout only");
+  await page.goto(`${APP}#/talk/ag-1`);
+  await openList(page);
+  const button = await related(page, "G1");
+  // On macOS WebKit and iOS Safari (which skips :active on touch without touchstart), dropping focus must not hide the button before click.
+  await button.evaluate((el: HTMLElement) => el.blur());
+  await expect(button).toHaveCSS("pointer-events", "auto");
+  await expect(button).toHaveCSS("opacity", "1");
+  await button.click();
+  await expect(page.getByTestId("goal-related")).toContainText("릴리스 노트 정리");
+});
+
 test("goal filter, independent menu, solo, private drafts and return", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   const field = page.locator(".agent-talk-form textarea");

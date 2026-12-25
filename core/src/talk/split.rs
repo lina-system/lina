@@ -200,8 +200,8 @@ pub struct Splitter {
     /// Backtick count of the open inline code span, or 0 outside one.
     span: usize,
     ticks: usize,
-    /// Prefix of [`MARKER`] read outside code while it could still complete the marker.
-    mark: String,
+    /// Length of the prefix of [`MARKER`] matched outside code so far.
+    mark: usize,
     block: Block,
     /// Text after a blank line below a list or table, held until it shows whether it continues that block.
     after: Option<String>,
@@ -223,7 +223,36 @@ impl Splitter {
     }
 
     pub fn push(&mut self, delta: &str) -> Vec<Piece> {
-        for ch in delta.chars() {
+        let bytes = delta.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.bare.is_none() && self.after.is_none() && self.ticks == 0 && self.mark == 0 {
+                let start = i;
+                while i < bytes.len()
+                    && bytes[i].is_ascii_graphic()
+                    && bytes[i] != b'`'
+                    && bytes[i] != b'['
+                {
+                    i += 1;
+                }
+                if i > start {
+                    let run = &delta[start..i];
+                    self.line.push_str(run);
+                    if !self.open {
+                        self.open = true;
+                        self.flush();
+                        self.pieces.push(Piece::Start);
+                    }
+                    if !self.gap.is_empty() {
+                        self.text.push_str(&self.gap);
+                        self.gap.clear();
+                    }
+                    self.text.push_str(run);
+                    continue;
+                }
+            }
+            let ch = delta[i..].chars().next().expect("non-empty tail");
+            i += ch.len_utf8();
             match &mut self.bare {
                 Some(held) => {
                     held.push(ch);
@@ -263,7 +292,7 @@ impl Splitter {
             }
         }
         let mark = std::mem::take(&mut self.mark);
-        self.pass(&mark);
+        self.pass(&MARKER[..mark]);
         self.flush();
         let Some(language) = self.language else {
             return self.pieces;
@@ -305,7 +334,7 @@ impl Splitter {
             self.settle_ticks();
             self.span = 0;
             let mark = std::mem::take(&mut self.mark);
-            self.pass(&mark);
+            self.pass(&MARKER[..mark]);
             self.pass("\n");
             let line = std::mem::take(&mut self.line);
             self.end_line(&line);
@@ -317,27 +346,28 @@ impl Splitter {
         }
         if ch == '`' {
             let mark = std::mem::take(&mut self.mark);
-            self.pass(&mark);
+            self.pass(&MARKER[..mark]);
             self.ticks += 1;
             return self.pass("`");
         }
         self.settle_ticks();
         if self.span == 0 {
-            let mut mark = std::mem::take(&mut self.mark);
-            mark.push(ch);
-            if mark == MARKER {
-                self.line.clear();
-                return self.end();
-            }
-            if MARKER.starts_with(&mark) {
-                self.mark = mark;
+            if ch.is_ascii() && MARKER.as_bytes().get(self.mark) == Some(&(ch as u8)) {
+                self.mark += 1;
+                if self.mark == MARKER.len() {
+                    self.mark = 0;
+                    self.line.clear();
+                    return self.end();
+                }
                 return;
             }
-            mark.pop();
-            self.pass(&mark);
-            if MARKER.starts_with(ch) {
-                self.mark.push(ch);
-                return;
+            if self.mark > 0 {
+                let mark = std::mem::take(&mut self.mark);
+                self.pass(&MARKER[..mark]);
+                if ch == '[' {
+                    self.mark = 1;
+                    return;
+                }
             }
         }
         self.pass(ch.encode_utf8(&mut [0; 4]));
