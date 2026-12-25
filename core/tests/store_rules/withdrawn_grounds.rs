@@ -226,6 +226,60 @@ async fn each_kind_of_request_to_forget_is_noted() {
     assert_eq!(count_of(&o, named, &[]).await, 0, "a note names its source");
 }
 
+/// The forget of a channel message and of a rule clean the earlier results themselves (lina#2505). A summary that goes
+/// with such a result is noted like that of a forgotten line.
+#[tokio::test]
+async fn a_summary_of_a_result_that_showed_a_channel_message_or_a_rule_is_noted() {
+    let (db, o) = open_owner("grounds_results").await;
+    exec(&o, WORK).await;
+    exec(&o, include_str!("../fixtures/channels/confirmation.sql")).await;
+    let a = agent(&db, "a").await;
+    let order = message(&o, "order").await;
+    let mut seen = 0;
+    let shown = "INSERT INTO talk.messages(uid, source, agent_id, session_id, role, tool_name, tool_call_id, content, content_sha256, ts, turn_id, conversation_id)
+        SELECT $1, 'agent', 'a', 's', 'tool', $1, $1, $2, 'x7', now(), turn_id, conversation_id
+        FROM talk.turns WHERE turn_id = '00000000-0000-0000-0000-0000000000d1'";
+    let summary = async || {
+        let summary: i64 = one(&o, LEAF, &[]).await;
+        read(&a, RUN, "summary", "summary_id", summary).await;
+    };
+
+    let ferry = channel_line(&o, &a, "3", "First sailing").await;
+    let result = json!({"ref": format!("line:{ferry}"), "kind": "line", "text": "First sailing"});
+    run(&o, shown, &[&"open", &result.to_string()]).await;
+    summary().await;
+    let third = "SELECT message_id FROM channels.messages WHERE key = '3'";
+    let third: i64 = one(&o, third, &[]).await;
+    let forget = "SELECT outcome FROM memory.forget_channel($1, $2, 'owner')";
+    let outcome: String = one(&a, forget, &[&third, &order]).await;
+    assert_eq!(outcome, "forgotten");
+    assert_eq!(
+        noted(&o, &mut seen).await,
+        ["run 1"],
+        "a summary that quotes a forgotten channel message was not noted"
+    );
+
+    let rule = "00000000-0000-0000-0000-0000000000e1";
+    let add = "INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
+        VALUES ('00000000-0000-0000-0000-0000000000e1', 1, 'conduct', 'agent', 'agent:a', 'Always count twice.', 'turn', now(), 'agent:a', 'active')";
+    exec(&o, add).await;
+    let result = json!([{"id": rule, "version": 1, "text": "Always count twice."}]);
+    run(&o, shown, &[&"rule", &result.to_string()]).await;
+    summary().await;
+    exec(&a, "BEGIN").await;
+    exec(&a, &format!("SELECT talk.forget_rule_calls('{rule}')")).await;
+    let forget = format!("SELECT memory.forget_rule('{rule}', $1, 'owner')");
+    let outcome: String = one(&a, &forget, &[&order]).await;
+    exec(&a, "COMMIT").await;
+    assert_eq!(outcome, "forgotten");
+    assert_eq!(
+        noted(&o, &mut seen).await,
+        ["run 1"],
+        "a summary that quotes a forgotten rule was not noted"
+    );
+    assert_eq!(receipts(&o).await, 0);
+}
+
 #[tokio::test]
 async fn a_line_that_another_source_keeps_is_still_a_ground() {
     let (db, o) = open_owner("grounds_kept").await;
