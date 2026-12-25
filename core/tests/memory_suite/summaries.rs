@@ -220,6 +220,27 @@ fn collect_index_scans(plan: &serde_json::Value, out: &mut Vec<(String, String, 
     }
 }
 
+async fn wait_until_no_older_xact(o: &Client) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let active: i64 = q1! {
+            o,
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND pid <> pg_backend_pid()
+               AND (backend_xid IS NOT NULL OR backend_xmin IS NOT NULL)"
+        };
+        if active == 0 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "older transaction still open in database before VACUUM ({active})"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn summary_input_rows(
     c: &Client,
     summary_id: i64,
@@ -399,6 +420,7 @@ async fn new_summaries_record_stream_and_ordered_input_revisions_atomically() {
     };
 
     // Reverse lookup via index-only scan matches the range query at every depth.
+    wait_until_no_older_xact(&o).await;
     ex! { o, "VACUUM (ANALYZE) memory.summary_inputs" };
     let range_ids: Vec<i64> = rows! {
         o,
@@ -581,6 +603,67 @@ async fn new_summaries_record_stream_and_ordered_input_revisions_atomically() {
     ex! { o, "DELETE FROM talk.messages WHERE message_id = $1", m0 };
     eq! { cnt!(o, "memory.summary_inputs WHERE summary_id = ANY($1)", vec![leaf1, parent.0]), 0 };
     eq! { summary_input_rows(&o, leaf2).await.len(), 2 };
+}
+
+#[tokio::test]
+async fn vacuum_wait_waits_for_an_older_transaction_before_index_only_check() {
+    let db = support::database("summaries_vacuum_older_xact");
+    set_agents(&db, &["a"]);
+    let o = owner(&db).await;
+    let conv = open_conv(&o, "a", "app").await;
+    let (s0, m0, r0) = turn_for(&o, "a", conv, "owner", "first").await;
+    let s = store(&db, 1).await;
+
+    let (older, older_conn) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(older_conn);
+    older
+        .batch_execute(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM memory.summary_inputs",
+        )
+        .await
+        .unwrap();
+    let closer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        older.batch_execute("COMMIT").await.unwrap();
+    });
+
+    sc! { &s, "a", |tx| {
+        tx.execute(
+            "SELECT memory.store_summary($1, 0, $2, $2, $3, 'leaf')",
+            &[&conv, &s0, &vec![r0]],
+        )
+        .await?;
+        Ok(())
+    }};
+
+    wait_until_no_older_xact(&o).await;
+    ex! { o, "VACUUM (ANALYZE) memory.summary_inputs" };
+    closer.await.unwrap();
+
+    let plan: serde_json::Value = sc! { &s, "a", |tx| {
+        tx.batch_execute("SET LOCAL enable_seqscan = off").await?;
+        let plan: serde_json::Value = tx
+            .query_one(
+                "EXPLAIN (ANALYZE, FORMAT JSON)
+                 SELECT summary_id FROM memory.summary_inputs
+                 WHERE source_kind = 'message' AND source_id = $1::bigint::text",
+                &[&m0],
+            )
+            .await?
+            .get(0);
+        Ok(plan)
+    }};
+    let mut scans = Vec::new();
+    collect_index_scans(&plan[0]["Plan"], &mut scans);
+    assert!(!scans.is_empty(), "expected index scans in {plan}");
+    for (node, rel, idx, heap) in scans {
+        eq! { rel, "summary_inputs", "plan touched unexpected table: {plan}" };
+        eq! { idx, "summary_inputs_source", "plan used wrong index: {plan}" };
+        eq! { node, "Index Only Scan", "plan was not index-only: {plan}" };
+        eq! { heap, 0, "index-only scan fetched heap pages: {plan}" };
+    }
 }
 
 #[tokio::test]
