@@ -33,7 +33,7 @@ static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)(?:(?:계좌|카드|주민(?:등록)?|외국인\s?등록)\s?번호",
         r"|(?-u:\b)(?:(?:account|acct|card|routing)\s?(?:number|no\.?|#)|ssn|social security(?:\s?number)?)",
         r"|(?P<bank>계좌|[가-힣]*(?:은행|뱅크)|국민|신한|우리|하나|기업|농협|카카오|토스|(?-u:\b)(?:account|acct)))",
-        r"(?:은|는|이|가|로|으로)?\s*(?:[:=：]\s*|is\s+)?(?P<value>\d+(?:-\d+)+|\d{8,})",
+        r"(?:은|는|이|가|로|으로)?[\x22']?\s*(?:[:=：]\s*|is\s+)?[\x22'“‘]?(?P<value>\d+(?:-\d+)+|\d{8,})",
     ))
     .unwrap()
 });
@@ -182,6 +182,29 @@ mod tests {
         ];
         for (text, masked) in cases {
             assert_eq!(captured(text), masked.replace("{S}", SECRET), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_number_in_quotes_is_masked_by_its_label() {
+        for (text, masked) in [
+            ("계좌번호: \"110-234-567890\"", "계좌번호: \"{S}\""),
+            (
+                "{\"계좌번호\": \"110234567890\"}",
+                "{\"계좌번호\": \"{S}\"}",
+            ),
+            ("account number is '12345678'", "account number is '{S}'"),
+            ("국민은행 \"12345678901234\"", "국민은행 \"{S}\""),
+        ] {
+            assert_eq!(captured(text), masked.replace("{S}", SECRET), "{text}");
+        }
+        for text in [
+            "계좌번호: \"010-1234-5678\"",
+            "{\"주문번호\": \"20261224000123\"}",
+            "\"카드\" 12345678",
+            "신한 \"2026-12-24\"",
+        ] {
+            assert_eq!(captured(text), text);
         }
     }
 

@@ -396,6 +396,8 @@ fn looks_secret(value: &str) -> bool {
     (len >= 8 && letters && digits) || (len >= 16 && flips >= 3)
 }
 const FIELD_NAME: &str = r"[A-Za-z_][A-Za-z0-9_.\-]*";
+/// A field name in quotes that ends in Korean.
+const KOREAN_NAME: &str = r"[A-Za-z0-9_ \p{Hangul}]*\p{Hangul}";
 /// The anchor and the tag YAML allows before a value: `&name`, `!!str`. A value without quotes is not looked for behind
 /// them: `!secret name` and `&str` are no secrets.
 const YAML_MARKS: &str = r"(?:(?:[&!][A-Za-z0-9_./!-]*|!<[^\s<>]*>)[ \t]+){0,2}";
@@ -412,8 +414,16 @@ static FIELD_PATTERNS: LazyLock<(Vec<Quoted>, Regex)> = LazyLock::new(|| {
     let f = FIELD_NAME;
     let plain = format!(r"(?P<name>{f})[ \t]*:(?:[ \t]*\r?\n)?[ \t]*{YAML_MARKS}");
     let quoted = [
-        (format!(r#""(?P<name>{f})"\s*:\s*"#), '"', false),
-        (format!(r"'(?P<name>{f})'\s*:\s*"), '\'', false),
+        (
+            format!(r#""(?P<name>{f}|{KOREAN_NAME})"\s*:\s*"#),
+            '"',
+            false,
+        ),
+        (
+            format!(r"'(?P<name>{f}|{KOREAN_NAME})'\s*:\s*"),
+            '\'',
+            false,
+        ),
         (format!(r"(?P<name>{f})\s*=\s*"), '"', false),
         (format!(r"(?P<name>{f})\s*=\s*"), '\'', false),
         (plain.clone(), '"', true),
@@ -950,11 +960,54 @@ fn masks(label: Option<Label>, value: &str, password: bool) -> bool {
 }
 
 fn conceal(name: &str, value: &str, reject_clock: bool) -> bool {
-    masks(
-        label(&name_words(name), false),
-        value,
-        named(name, PASSWORD_PARTS),
-    ) && !(reject_clock && clock(value))
+    Field::of(name).is_some_and(|field| field.hides(value)) && !(reject_clock && clock(value))
+}
+
+/// A field whose name marks its values as secrets.
+#[derive(Clone, Copy)]
+struct Field {
+    label: Label,
+    password: bool,
+    /// Named in Korean as in [`KOREAN_LABEL`], which reads values in ASCII only: `"비밀번호": "필수"` stays.
+    korean: bool,
+}
+
+impl Field {
+    fn of(name: &str) -> Option<Self> {
+        static KOREAN: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(&format!(
+                r"(?i)(?:(?P<secret>{KOREAN_SECRET})|(?P<code>{KOREAN_CODE})|(?:{KOREAN_HINT}))\z"
+            ))
+            .unwrap()
+        });
+        if let Some(label) = label(&name_words(name), false) {
+            return Some(Self {
+                label,
+                password: named(name, PASSWORD_PARTS),
+                korean: false,
+            });
+        }
+        if name.is_ascii() {
+            return None;
+        }
+        KOREAN.captures(name).map(|caps| {
+            let password = caps.name("secret").is_some();
+            let label = match caps.name("code") {
+                _ if password => Label::Secret,
+                Some(_) => Label::Code,
+                None => Label::Hint,
+            };
+            Self {
+                label,
+                password,
+                korean: true,
+            }
+        })
+    }
+
+    fn hides(self, value: &str) -> bool {
+        (!self.korean || value.is_ascii()) && masks(Some(self.label), value, self.password)
+    }
 }
 
 /// Upper-case words of a field name, split at `_`, `-`, `.` and lower-to-upper case changes in the last one (`accessToken`).
@@ -1057,13 +1110,12 @@ fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &Value) -> bo
     fn walk(
         content: &Value,
         field: &str,
-        above: &mut Vec<(Label, bool)>,
+        above: &mut Vec<Field>,
         mask: fn(&str) -> String,
         hides: fn(&str, &Value) -> bool,
     ) -> Value {
-        let concealed = |text: &str| {
-            above.iter().any(|&(l, pw)| masks(Some(l), text, pw)) || hides(field, content)
-        };
+        let concealed =
+            |text: &str| above.iter().any(|above| above.hides(text)) || hides(field, content);
         match content {
             Value::String(text) if concealed(&text.replace('\0', "")) => {
                 Value::String(SECRET.into())
@@ -1081,9 +1133,7 @@ fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &Value) -> bo
                 for (name, value) in map {
                     let name = name.replace('\0', "");
                     let outer = above.len();
-                    if let Some(l) = label(&name_words(&name), false) {
-                        above.push((l, named(&name, PASSWORD_PARTS)));
-                    }
+                    above.extend(Field::of(&name));
                     let value = walk(value, &name, above, mask, hides);
                     above.truncate(outer);
                     let mut name = mask(&name);
@@ -1659,6 +1709,44 @@ mod tests {
         for text in kept {
             assert_eq!(file_content(text, false), text);
         }
+    }
+
+    #[test]
+    fn a_korean_name_in_quotes_is_a_field_name() {
+        let masked = [
+            ("{\"비밀번호\": \"hunter2\"}", "{\"비밀번호\": \"{S}\"}"),
+            ("{'새 비번': 'two words'}", "{'새 비번': '{S}'}"),
+            ("{\"user\": \"kim\", \"암호\": \"/hunt2\", \"role\": \"admin\"}", "{\"user\": \"kim\", \"암호\": \"{S}\", \"role\": \"admin\"}"),
+            ("\"패스워드\" : \"hunter2\"", "\"패스워드\" : \"{S}\""),
+            ("{\"인증번호\": \"482913\"}", "{\"인증번호\": \"{S}\"}"),
+            ("{\"토큰\": \"abc123xyz\"}", "{\"토큰\": \"{S}\"}"),
+            ("{\"API 키\": \"abc123xyz\"}", "{\"API 키\": \"{S}\"}"),
+            ("{\"비밀번호\": \"hunter2", "{\"비밀번호\": \"{S}"),
+        ];
+        for (text, masked) in masked {
+            assert_eq!(file_content(text, false), masked.replace("{S}", SECRET), "{text}");
+        }
+        let kept = [
+            "{\"이름\": \"김하나\", \"제목\": \"비밀번호 규칙\"}",
+            "{\"비밀번호 규칙\": \"8 characters\"}",
+            "{\"비밀번호 변경일\": \"2026-12-25\"}",
+            "{\"비밀번호\": \"필수\"}",
+            "{\"비번\": \"김하나\"}",
+            "{\"토큰\": \"3000개\"}",
+            "{\"스키\": \"resort2026\"}",
+            "{\"키\": \"173cm\"}",
+            "{\"인증번호\": \"없음\"}",
+            "{\"확인번호\": \"482913\"}",
+            "\"암호\"라는 말은 \"code\"와 다르다.",
+            "그는 \"비밀번호\"를 \"잊었다\"고 말했다.",
+        ];
+        for text in kept {
+            assert_eq!(file_content(text, false), text);
+        }
+        assert_eq!(
+            stored_json(&serde_json::json!({"비밀번호": "hunter2", "회원_password": "가나", "계정": {"비번": ["abc", 1234, "필수"]}, "이름": "김하나", "토큰": "3000개"})),
+            serde_json::json!({"비밀번호": SECRET, "회원_password": SECRET, "계정": {"비번": [SECRET, SECRET, "필수"]}, "이름": "김하나", "토큰": "3000개"})
+        );
     }
 
     #[test]
