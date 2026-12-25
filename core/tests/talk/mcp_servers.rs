@@ -387,6 +387,36 @@ async fn an_unreadable_grant_of_a_chat_connection_does_not_stop_the_core() {
     assert_eq!(left["active"], false);
 }
 
+#[tokio::test]
+async fn an_approved_connection_is_saved_after_a_stop_before_its_registration() {
+    registration_chat("mcp_stopped", RegistrationCase::Stopped).await;
+}
+
+#[tokio::test]
+async fn an_approved_connection_whose_name_is_taken_after_a_stop_is_reported_not_saved() {
+    registration_chat("mcp_stopped_taken", RegistrationCase::StoppedThenTaken).await;
+}
+
+#[tokio::test]
+async fn a_removed_connection_does_not_come_back_from_an_earlier_approval() {
+    registration_chat("mcp_stopped_removed", RegistrationCase::StoppedThenRemoved).await;
+}
+
+#[tokio::test]
+async fn an_approval_removed_before_its_registration_is_not_saved_by_a_later_start() {
+    registration_chat("mcp_unsaved_removed", RegistrationCase::RemovedUnsaved).await;
+}
+
+#[tokio::test]
+async fn ending_an_unsaved_approval_does_not_claim_to_remove_another_connection_of_that_name() {
+    registration_chat("mcp_unsaved_shared", RegistrationCase::RemovedUnsavedNameInUse).await;
+}
+
+#[tokio::test]
+async fn an_approved_connection_is_saved_when_the_device_disconnects() {
+    registration_chat("mcp_disconnected", RegistrationCase::Disconnected).await;
+}
+
 // The deferred trigger marks just the registration transaction. Drop its COMMIT reply
 // after PostgreSQL reports success, leaving every other owner connection untouched.
 async fn lose_commit(dsn: &str) -> (String, tokio::sync::oneshot::Receiver<()>) {
@@ -449,6 +479,12 @@ enum RegistrationCase {
     Normal,
     Lost,
     AccountChanged,
+    Stopped,
+    StoppedThenTaken,
+    StoppedThenRemoved,
+    RemovedUnsaved,
+    RemovedUnsavedNameInUse,
+    Disconnected,
     SecondDevice,
 }
 
@@ -614,6 +650,23 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         says("Waiting."),
         says("New registration."),
     ]);
+    if matches!(reply, RegistrationCase::StoppedThenRemoved) {
+        replies.truncate(16);
+        replies.extend([
+            connect("again17"),
+            says("Waiting."),
+            says("Approved."),
+            remove("remove17"),
+            says("Removed."),
+        ]);
+    }
+    if matches!(
+        reply,
+        RegistrationCase::RemovedUnsaved | RegistrationCase::RemovedUnsavedNameInUse
+    ) {
+        replies.truncate(16);
+        replies.extend([remove("remove17"), says("Removed.")]);
+    }
     let background = |req: &Request| {
         source_facts(req).or_else(|| {
             sys(req)
@@ -1053,6 +1106,153 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             for secret in ["fixture-grant-16", "sample-code-16", &state] {
                 assert!(!shown.contains(secret), "{secret}");
             }
+            server.abort();
+            return;
+        }
+        if turns == 10
+            && matches!(
+                reply,
+                RegistrationCase::Stopped
+                    | RegistrationCase::StoppedThenTaken
+                    | RegistrationCase::StoppedThenRemoved
+                    | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedNameInUse
+                    | RegistrationCase::Disconnected
+            )
+        {
+            let saved = !matches!(reply, RegistrationCase::StoppedThenTaken);
+            let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
+            let active = "permissions.mcp_registrations WHERE revoked_at IS NULL";
+            let own = super::owner(&db).await;
+            own.batch_execute(
+                "CREATE FUNCTION hold_registration() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
+                CREATE TRIGGER hold_registration BEFORE INSERT ON permissions.mcp_registrations
+                FOR EACH ROW EXECUTE FUNCTION hold_registration();
+                SELECT pg_advisory_lock(1089)",
+            )
+            .await
+            .unwrap();
+            // Dropping the trigger waits until the held transaction has ended.
+            let release = "SELECT pg_advisory_unlock(1089);
+                DROP TRIGGER hold_registration ON permissions.mcp_registrations";
+            let sent = tokio::spawn(answer());
+            // Other locks are waited for before the approval is committed; this one only by the registration.
+            let waits = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                WHERE datname = current_database() AND locktype = 'advisory' AND classid = 0 AND objid = 1089
+                    AND NOT granted)";
+            until("the registration waits", || async {
+                db_one::<bool>(&db, waits).await.then_some(())
+            })
+            .await;
+            assert_eq!(db_cnt(&db, &results).await, 0);
+            if matches!(reply, RegistrationCase::Disconnected) {
+                sent.abort();
+                assert!(sent.await.unwrap_err().is_cancelled());
+                on_person(&core).await;
+                own.batch_execute(release).await.unwrap();
+                ended_turns(&db, turns).await;
+                check_result(&approved, true).await;
+                assert_eq!(db_cnt(&db, active).await, 1);
+                server.abort();
+                return;
+            }
+            drop(core);
+            assert!(sent.await.unwrap().is_err());
+            own.batch_execute(release).await.unwrap();
+            assert_eq!(db_cnt(&db, active).await, 0);
+            if matches!(
+                reply,
+                RegistrationCase::StoppedThenRemoved
+                    | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedNameInUse
+            ) {
+                // The next start can neither save nor report the approval.
+                own.batch_execute(
+                    "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'store failure'; END $$;
+                    CREATE TRIGGER refuse BEFORE UPDATE ON permissions.mcp_installs
+                    FOR EACH ROW EXECUTE FUNCTION refuse()",
+                )
+                .await
+                .unwrap();
+                let in_use = matches!(reply, RegistrationCase::RemovedUnsavedNameInUse);
+                if in_use {
+                    let mut taken = existing.clone();
+                    taken["mcpServers"]["fixture"] =
+                        json!({"url":format!("{base}/mcp"), "account":"other", "auth":"oauth"});
+                    fs::write(&config, taken.to_string()).unwrap();
+                    let list = "UPDATE world.agents
+                        SET mcp_servers=array_append(mcp_servers,'fixture') WHERE agent_id='alpha'";
+                    assert_eq!(own.execute(list, &[]).await.unwrap(), 1);
+                }
+                let restored = launch();
+                on_person(&restored).await;
+                own.batch_execute("DROP TRIGGER refuse ON permissions.mcp_installs")
+                    .await
+                    .unwrap();
+                assert_eq!(db_cnt(&db, &results).await, 0);
+                let talk = async |said: &Value| {
+                    let sent = auth(&restored, "/agents/alpha/talk").json(said).send();
+                    done(&frames(&whole(sent.await.unwrap()).await));
+                };
+                if matches!(reply, RegistrationCase::StoppedThenRemoved) {
+                    request["id"] = json!(uuid::Uuid::new_v4());
+                    talk(&request).await;
+                    let cards = on_person(&restored).await;
+                    assert_eq!(cards.len(), 1);
+                    let path = format!("/goals/items/{}/answer", vs(&cards[0], "id"));
+                    let again = auth(&restored, &path).json(&json!({"option":"approve"}));
+                    assert!(again.send().await.unwrap().status().is_success());
+                    ended_turns(&db, turns + 1).await;
+                    assert_eq!(db_cnt(&db, active).await, 1);
+                }
+                talk(&typed("Remove fixture")).await;
+                let answer = parsed(&m, "remove17");
+                if in_use {
+                    let said = answer["error"].as_str().unwrap_or_default();
+                    assert!(said.contains("that entry was not removed"), "{answer}");
+                    let open = "permissions.mcp_installs WHERE pending";
+                    assert_eq!(db_cnt(&db, open).await, 0, "the approval is still open");
+                    let listed = "world.agents WHERE 'fixture'=ANY(mcp_servers)";
+                    assert_eq!(db_cnt(&db, listed).await, 1);
+                } else {
+                    assert_eq!(answer, json!({"removed": true}));
+                }
+                drop(restored);
+                let restarted = launch();
+                on_person(&restarted).await;
+                assert_eq!(
+                    db_cnt(&db, active).await,
+                    0,
+                    "a removed connection came back"
+                );
+                server.abort();
+                return;
+            }
+            if !saved {
+                let mut taken = existing.clone();
+                taken["mcpServers"]["fixture"] =
+                    json!({"url":format!("{base}/mcp"), "account":"other", "auth":"oauth"});
+                fs::write(&config, taken.to_string()).unwrap();
+            }
+            let restored = launch();
+            on_person(&restored).await;
+            assert_eq!(
+                db_cnt(&db, &results).await,
+                1,
+                "result count immediately after restart"
+            );
+            ended_turns(&db, turns).await;
+            check_result(&approved, saved).await;
+            assert_eq!(db_cnt(&db, active).await, i64::from(saved));
+            drop(restored);
+            let restarted = launch();
+            on_person(&restarted).await;
+            assert_eq!(db_cnt(&db, &results).await, 1);
+            assert_eq!(db_cnt(&db, active).await, i64::from(saved));
+            assert_eq!(registered.load(SeqCst), 0);
+            drop(restarted);
             server.abort();
             return;
         }

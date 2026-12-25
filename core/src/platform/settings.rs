@@ -1,6 +1,7 @@
 //! Settings revisions and ETag-guarded merge/rollback writes.
 
 mod check;
+pub(crate) mod switches;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
