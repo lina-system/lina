@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lina_core::goals::contract::browser::{Closing, Lease};
 use lina_core::wire::frame::Browser;
@@ -37,6 +37,9 @@ const LEAVE_LIMIT: Duration = Duration::from_secs(10);
 /// How long after fork a live process with an empty `/proc/<pid>/cmdline` can still be starting.
 /// Empty command lines lasted 0.15-0.31 ms in local measurements; 5 s leaves room for slow starts under load.
 const JUST_STARTED: Duration = Duration::from_secs(5);
+/// Maximum time a scan waits for young empty-`cmdline` processes to finish `exec`, exit, or age out.
+const START_WAIT: Duration = Duration::from_millis(100);
+const START_POLL: Duration = Duration::from_millis(1);
 const PF_EXITING: u64 = 0x0000_0004;
 const PF_KTHREAD: u64 = 0x0020_0000;
 /// What the host reads of this node's own environment. No display is among them: a window goes to one of the host's own.
@@ -107,38 +110,26 @@ fn proc_uptime(proc: &Path) -> Option<Duration> {
     Duration::try_from_secs_f64(secs).ok()
 }
 
-fn may_be_starting(process: &Path, uid: u32, uptime: Duration, hz: u64) -> bool {
-    let Ok(meta) = fs::metadata(process) else {
-        return false;
-    };
+fn starting_ticks(process: &Path, uid: u32, uptime: Duration, hz: u64) -> Option<u64> {
+    let meta = fs::metadata(process).ok()?;
     if meta.uid() != uid {
-        return false;
+        return None;
     }
-    let Ok(stat) = fs::read_to_string(process.join("stat")) else {
-        return false;
-    };
-    let Some((_, rest)) = stat.rsplit_once(')') else {
-        return false;
-    };
+    let stat = fs::read_to_string(process.join("stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
     let fields: Vec<&str> = rest.split_whitespace().collect();
-    let Some(&state) = fields.first() else {
-        return false;
-    };
+    let &state = fields.first()?;
     if matches!(state, "Z" | "X" | "x") {
-        return false;
+        return None;
     }
-    let Some(flags) = fields.get(6).and_then(|value| value.parse::<u64>().ok()) else {
-        return false;
-    };
+    let flags = fields.get(6)?.parse::<u64>().ok()?;
     if flags & (PF_EXITING | PF_KTHREAD) != 0 {
-        return false;
+        return None;
     }
-    let Some(start_ticks) = fields.get(19).and_then(|value| value.parse::<u64>().ok()) else {
-        return false;
-    };
+    let start_ticks = fields.get(19)?.parse::<u64>().ok()?;
     let nanos = (u128::from(start_ticks % hz) * 1_000_000_000) / u128::from(hz);
     let started = Duration::new(start_ticks / hz, nanos as u32);
-    uptime.saturating_sub(started) <= JUST_STARTED
+    (uptime.saturating_sub(started) <= JUST_STARTED).then_some(start_ticks)
 }
 
 fn browsers_in(proc: &Path, folder: &Path) -> Vec<Pid> {
@@ -155,14 +146,15 @@ fn browsers_in(proc: &Path, folder: &Path) -> Vec<Pid> {
 }
 
 fn in_use(folder: &Path) -> bool {
-    in_use_in(Path::new("/proc"), folder)
+    in_use_in(Path::new("/proc"), folder, || {})
 }
 
-fn in_use_in(proc: &Path, folder: &Path) -> bool {
+fn in_use_in(proc: &Path, folder: &Path, mut on_scan: impl FnMut()) -> bool {
     let flag = flag_for(folder);
     let uid = rustix::process::geteuid().as_raw();
     let hz = clock_ticks_per_second();
     let mut uptime: Option<Option<Duration>> = None;
+    let mut pending = Vec::new();
     let Ok(entries) = fs::read_dir(proc) else {
         return false;
     };
@@ -182,19 +174,59 @@ fn in_use_in(proc: &Path, folder: &Path) -> bool {
         if line.is_empty() {
             let now = *uptime.get_or_insert_with(|| proc_uptime(proc));
             if let Some(now) = now
-                && may_be_starting(&path, uid, now, hz)
+                && let Some(start_ticks) = starting_ticks(&path, uid, now, hz)
             {
-                return true;
+                pending.push((path, start_ticks));
             }
         } else if has_folder(&line, &flag) {
             return true;
         }
     }
-    false
+    if pending.is_empty() {
+        return false;
+    }
+    let deadline = Instant::now() + START_WAIT;
+    on_scan();
+    loop {
+        let Some(now) = proc_uptime(proc) else {
+            return false;
+        };
+        let mut next = Vec::new();
+        for (path, expected_start) in pending {
+            let Ok(line) = fs::read(path.join("cmdline")) else {
+                continue;
+            };
+            if !line.is_empty() {
+                if has_folder(&line, &flag) {
+                    return true;
+                }
+            } else if starting_ticks(&path, uid, now, hz) == Some(expected_start) {
+                next.push((path, expected_start));
+            }
+        }
+        if next.is_empty() {
+            return false;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return true;
+        };
+        if remaining.is_zero() {
+            return true;
+        }
+        pending = next;
+        std::thread::sleep(START_POLL.min(remaining));
+    }
 }
 
 async fn left(folder: &Path) {
-    while in_use(folder) {
+    loop {
+        let path = folder.to_owned();
+        let busy = tokio::task::spawn_blocking(move || in_use(&path))
+            .await
+            .unwrap_or(true);
+        if !busy {
+            break;
+        }
         time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -206,6 +238,15 @@ impl Profile {
     }
 
     fn take_in(node: &Path, profile: Uuid, proc: &Path) -> io::Result<Option<Self>> {
+        Self::take_in_with(node, profile, proc, || {})
+    }
+
+    fn take_in_with(
+        node: &Path,
+        profile: Uuid,
+        proc: &Path,
+        on_scan: impl FnMut(),
+    ) -> io::Result<Option<Self>> {
         let dir = node.join(PROFILES);
         private(&dir)?;
         let log = OpenOptions::new()
@@ -217,7 +258,7 @@ impl Profile {
         if !crate::try_lock(&log)? {
             return Ok(None);
         }
-        if in_use_in(proc, &folder) {
+        if in_use_in(proc, &folder, on_scan) {
             log.unlock()?;
             return Ok(None);
         }
@@ -243,7 +284,16 @@ impl Profile {
     }
 
     fn open_in(node: &Path, lease: &Lease, proc: &Path) -> io::Result<Self> {
-        let profile = Self::take_in(node, lease.profile, proc)?.ok_or_else(|| {
+        Self::open_in_with(node, lease, proc, || {})
+    }
+
+    fn open_in_with(
+        node: &Path,
+        lease: &Lease,
+        proc: &Path,
+        on_scan: impl FnMut(),
+    ) -> io::Result<Self> {
+        let profile = Self::take_in_with(node, lease.profile, proc, on_scan)?.ok_or_else(|| {
             io::Error::other("the browser of an earlier run still has the profile")
         })?;
         if profile.closed_generation()? >= lease.profile_generation {
@@ -261,7 +311,16 @@ pub fn closed(node: &Path, closing: &Closing) -> io::Result<bool> {
 }
 
 fn closed_in(node: &Path, closing: &Closing, proc: &Path) -> io::Result<bool> {
-    let Some(profile) = Profile::take_in(node, closing.profile, proc)? else {
+    closed_in_with(node, closing, proc, || {})
+}
+
+fn closed_in_with(
+    node: &Path,
+    closing: &Closing,
+    proc: &Path,
+    on_scan: impl FnMut(),
+) -> io::Result<bool> {
+    let Some(profile) = Profile::take_in_with(node, closing.profile, proc, on_scan)? else {
         return Ok(false);
     };
     // A late ask for an earlier generation opens none of the later ones again.
@@ -286,7 +345,11 @@ impl Host {
         run_dir: &Path,
         gate: impl IntoIterator<Item = (impl AsRef<OsStr>, impl AsRef<OsStr>)>,
     ) -> io::Result<Self> {
-        let profile = Profile::open(node, lease)?;
+        let node_dir = node.to_owned();
+        let opened = lease.clone();
+        let profile = tokio::task::spawn_blocking(move || Profile::open(&node_dir, &opened))
+            .await
+            .map_err(io::Error::other)??;
         let mut child = Command::new("node")
             .arg(program)
             .args(["--port", "0", "--leased"])
@@ -419,7 +482,13 @@ pub async fn serve_for_test(node: &Path, program: &Path) -> io::Result<()> {
                 });
                 json!({"closing": profile})
             }
-            Ask::Closed(closing) => json!({"closed": closed(node, &closing)?}),
+            Ask::Closed(closing) => {
+                let node_dir = node.to_owned();
+                let is_closed = tokio::task::spawn_blocking(move || closed(&node_dir, &closing))
+                    .await
+                    .map_err(io::Error::other)??;
+                json!({"closed": is_closed})
+            }
         };
         println!("{answer}");
     }
@@ -677,5 +746,87 @@ mod tests {
         };
         assert!(closed_in(dir.path(), &closing(1), &proc).unwrap());
         assert!(Profile::open_in(dir.path(), &lease(id, 2), &proc).is_ok());
+    }
+
+    #[test]
+    fn a_starting_process_that_becomes_another_program_does_not_hold_a_profile() {
+        let dir = TempDir::new("browser-profile-other-exec");
+        let proc = dir.path().join("proc");
+        let entry = proc.join("4242");
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(proc.join("uptime"), "1000.00 2000.00\n").unwrap();
+        let hz = clock_ticks_per_second();
+        fs::write(entry.join("cmdline"), b"").unwrap();
+        fs::write(
+            entry.join("stat"),
+            format!(
+                "4242 (sh) R 1 1 1 0 -1 4194304 5 0 0 0 0 0 0 0 20 0 1 0 {} 57344\n",
+                999 * hz
+            ),
+        )
+        .unwrap();
+
+        let id = Uuid::new_v4();
+        let closing = Closing {
+            profile: id,
+            profile_generation: 1,
+        };
+        assert!(
+            Profile::open_in_with(dir.path(), &lease(id, 1), &proc, || {
+                fs::write(entry.join("cmdline"), b"/bin/true\0").unwrap();
+            })
+            .is_ok()
+        );
+        fs::write(entry.join("cmdline"), b"").unwrap();
+        assert!(
+            closed_in_with(dir.path(), &closing, &proc, || {
+                fs::write(entry.join("cmdline"), b"/bin/true\0").unwrap();
+            })
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_starting_process_that_becomes_a_browser_on_this_folder_holds_the_profile() {
+        let dir = TempDir::new("browser-profile-becomes-ours");
+        let proc = dir.path().join("proc");
+        let entry = proc.join("4242");
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(proc.join("uptime"), "1000.00 2000.00\n").unwrap();
+        let hz = clock_ticks_per_second();
+        fs::write(entry.join("cmdline"), b"").unwrap();
+        fs::write(
+            entry.join("stat"),
+            format!(
+                "4242 (chromium) R 1 1 1 0 -1 4194304 5 0 0 0 0 0 0 0 20 0 1 0 {} 57344\n",
+                999 * hz
+            ),
+        )
+        .unwrap();
+
+        let id = Uuid::new_v4();
+        let folder = dir.path().join(PROFILES).join(id.to_string());
+        let cmdline = format!("chromium\0--user-data-dir={}\0", folder.display());
+        let closing = Closing {
+            profile: id,
+            profile_generation: 1,
+        };
+        assert!(
+            Profile::open_in_with(dir.path(), &lease(id, 1), &proc, || {
+                fs::write(entry.join("cmdline"), &cmdline).unwrap();
+            })
+            .is_err()
+        );
+        fs::write(entry.join("cmdline"), b"").unwrap();
+        assert!(
+            !closed_in_with(dir.path(), &closing, &proc, || {
+                fs::write(entry.join("cmdline"), &cmdline).unwrap();
+            })
+            .unwrap()
+        );
+        assert_eq!(
+            browsers_in(&proc, &folder),
+            vec![Pid::from_raw(4242).unwrap()]
+        );
     }
 }

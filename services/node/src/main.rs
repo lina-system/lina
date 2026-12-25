@@ -1200,7 +1200,12 @@ impl PollDriver for Runner {
         }
         self.closed_profiles.clear();
         for closing in answer.close_profiles {
-            match browser::closed(&self.folder, &closing) {
+            let folder = self.folder.clone();
+            let result = tokio::task::spawn_blocking(move || browser::closed(&folder, &closing))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|res| res);
+            match result {
                 Ok(true) => self.closed_profiles.push(closing),
                 Ok(false) => {}
                 Err(e) => eprintln!("lina-node: profile {}: {e}", closing.profile),
