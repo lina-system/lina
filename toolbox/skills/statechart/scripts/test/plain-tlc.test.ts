@@ -335,41 +335,106 @@ setInterval(() => {}, 10_000);`,
   assert.match(combined, /hung-plain-stderr/);
 });
 
-test("spawnBounded kills a child that ignores SIGTERM before rejecting on timeout", async (t) => {
+const waitForFile = (dir: string, file: string, limitMs: number): Promise<void> =>
+  new Promise((resolve, reject) => {
+    let done = false;
+    let watcher: fs.FSWatcher | undefined;
+    const finish = (error?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      watcher?.close();
+      if (error) reject(error);
+      else resolve();
+    };
+    const check = () => {
+      if (fs.existsSync(file)) finish();
+    };
+    const timer = setTimeout(
+      () => finish(new Error(`timed out after ${limitMs} ms waiting for ${path.basename(file)}`)),
+      limitMs,
+    );
+    try {
+      watcher = fs.watch(dir, () => check());
+      watcher.on("error", (error) => finish(error));
+      check();
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+
+test("spawnBounded kills a child that ignores SIGTERM before settling on abort", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-sigkill-"));
   const pidFile = path.join(dir, "child.pid");
+  const tmpFile = path.join(dir, "child.pid.tmp");
   const script = `import fs from "node:fs";
-process.on("SIGTERM", () => process.stdout.write("saw-sigterm\\n"));
-fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-process.stdout.write("ready\\n");
+process.on("SIGTERM", () => {});
+fs.writeFileSync(${JSON.stringify(tmpFile)}, String(process.pid));
+fs.renameSync(${JSON.stringify(tmpFile)}, ${JSON.stringify(pidFile)});
 setInterval(() => {}, 10_000);`;
-  const escapedName = t.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const controller = new AbortController();
+  const run = spawnBounded(process.execPath, ["--input-type=module", "-e", script], {
+    testName: t.name,
+    phase: "ignore-sigterm",
+    timeoutMs: 15_000,
+    signal: controller.signal,
+  });
+  let pid: number | undefined;
   try {
-    await assert.rejects(
-      spawnBounded(process.execPath, ["--input-type=module", "-e", script], {
-        testName: t.name,
-        phase: "ignore-sigterm",
-        timeoutMs: 300,
-      }),
-      (error: Error) => {
-        assert.match(error.message, new RegExp(escapedName));
-        assert.match(error.message, /ignore-sigterm timed out after 300 ms/);
-        assert.match(error.message, /ready/);
-        assert.match(error.message, /saw-sigterm/);
-        return true;
-      },
-    );
-    const pid = Number(fs.readFileSync(pidFile, "utf8"));
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    await waitForFile(dir, pidFile, 10_000);
+    pid = Number(fs.readFileSync(pidFile, "utf8"));
+    controller.abort();
+    const result = await run;
+    assert.equal(result.status, null);
+    assert.throws(() => process.kill(pid!, 0), { code: "ESRCH" });
   } finally {
-    if (fs.existsSync(pidFile)) {
-      const pid = Number(fs.readFileSync(pidFile, "utf8"));
-      if (Number.isInteger(pid) && pid > 0) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {}
-      }
+    controller.abort();
+    await run.catch(() => {});
+    const target =
+      pid ?? (fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : undefined);
+    if (target !== undefined && Number.isInteger(target) && target > 0) {
+      try {
+        process.kill(target, "SIGKILL");
+      } catch {}
     }
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("spawnBounded stops the child and settles when given an already-aborted signal", async (t) => {
+  const marker = `statechart-preaborted-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const findPids = () => {
+    const ps = spawnSync("ps", ["-ww", "-eo", "pid=,args="], { encoding: "utf8" });
+    assert.equal(ps.status, 0, ps.stderr || "ps failed");
+    const pids: number[] = [];
+    for (const line of ps.stdout.split("\n")) {
+      const m = line.match(/^\s*(\d+)\s+(.*)$/);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      if (pid !== process.pid && m[2].includes(marker)) pids.push(pid);
+    }
+    return pids;
+  };
+  const controller = new AbortController();
+  controller.abort();
+  try {
+    const result = await spawnBounded(
+      process.execPath,
+      ["-e", "setInterval(() => {}, 10_000)", "--", marker],
+      {
+        testName: t.name,
+        phase: "pre-aborted",
+        timeoutMs: 15_000,
+        signal: controller.signal,
+      },
+    );
+    assert.equal(result.status, null);
+    assert.deepEqual(findPids(), []);
+  } finally {
+    for (const pid of findPids()) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
   }
 });

@@ -145,10 +145,6 @@ export function spawnBounded(
         const { stdout: o, stderr: e } = output();
         finish(() => resolve({ status: null, stdout: o, stderr: e }));
       });
-    if (signal) {
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
-    }
     const timer = setTimeout(() => {
       timedOut = true;
       stopChild(rejectTimeout);
@@ -173,6 +169,10 @@ export function spawnBounded(
         else resolve({ status, stdout: o, stderr: e });
       });
     });
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
   });
 }
 
