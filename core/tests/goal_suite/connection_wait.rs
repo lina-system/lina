@@ -406,10 +406,20 @@ async fn a_read_that_ends_after_a_stop_or_a_changed_connection_starts_nothing() 
     sign_in(&core, "alpha", "work").await;
 
     // The goal stops while the read is on its way. The read worked, and the step still waits once the goal resumes.
+    // The core tells the stop in a turn of the same conversation, behind the read. It ends before the next message
+    // comes, or that message would join it.
     let stop = async {
         assert!(shared(&s, async |tx| goals::goal_stop(tx, goal, "enough").await).await);
+        until("the stop is not told", async || {
+            app_turns(&s).await == ["running", "queued"]
+        })
+        .await;
     };
     mail.read_during(&core, &script, "work", stop).await;
+    until("the turn that tells the stop does not end", async || {
+        app_turns(&s).await == ["complete", "complete"]
+    })
+    .await;
     assert_eq!(read_ok(&core, "alpha", "work").await, true);
     assert_eq!(todo_state(&s, work).await, "open");
     assert!(shared(&s, async |tx| goals::goal_resume(tx, goal).await).await);
