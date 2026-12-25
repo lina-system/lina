@@ -65,6 +65,19 @@ Each agent can keep up to 20 active routines, monitors, or follow-ups, including
 
 It remains open when voluntary activity becomes a registered routine, who may change a user-defined routine and which pending runs or related goals a stop affects beyond the [scheduled pre-check](#scheduled-pre-checks).
 
+## Contact rhythm of a room (lina#62)
+
+`lina-core messages rhythm <room> [--weeks 12] [--session-gap-hours 6]` prints JSON for a routine that compares a relationship with its usual rhythm. It reads the store with `LINA_STORE_OWNER_DSN` (`core/src/memory/rhythm.rs`). `<room>` is `room:<id>`, the room's key, `<channel>:<key>` or its name. A room held with one person is summed with that person's other such rooms only when the owner confirmed the accounts as one person ([roster](channels.md#identity-linking-roster)).
+
+- The latest seven days are compared with blocks of seven days counted back from seven days ago. Only whole weeks since the first message count when fewer than `--weeks` have passed.
+- `p25`, `median` and `p75` are linearly interpolated. `latest_flag` is `low` below `p25` and `high` above `p75 + 5`. It is `not_judged` with fewer than 8 weeks or a `p75` of 0.
+- A message more than `--session-gap-hours` after the one before it opens a conversation. `openers` counts who sent it. The last message before the window is looked at too, so a conversation already running there is not opened again. The messages of a person's summed rooms are merged by time before they are split into conversations.
+- A week that overlaps a recorded stop of a day or more has the coverage `gap`. An outside channel is stopped while none of its machines has a good pass. Passes do not name the account they read, so one good machine counts for the whole outside channel. `gaps_left_out` leaves those weeks out and does not judge a latest week with a gap. `gaps_counted` counts every week as it is stored.
+
+`channels.passes` and `channels.silences` hold the latest stop and the last told silence only. Every other week has the coverage `not_known`, which is no proof that the outside channel was read. Of a silence that has ended, only the first day is known to have had no good pass, so the later weeks of a long one are `not_known` and stay in `gaps_left_out`. A stop that has ended is marked only when its silence was told, and none is told while any machine of the outside channel is held. A hold that was lifted and read again leaves no record of its length. When no machine ever had a good pass, a stop starts at the oldest failure still stored, and each machine keeps only its latest. A gap says that no good pass was recorded, not that messages are missing: a reader can fetch them later.
+
+The numbers have not been compared with those of the routine's earlier script, which is not in the repository.
+
 ## Run history
 
 `GET /agents/{agent}/automations` returns the ten most recent runs of each routine in `fires`. Each entry keeps `slot`, `missed` and `at`. Only a run that queued a turn includes `turn`. A reported result or a skipped check adds `outcome`. Only `failed` adds `reason`. If a turn queued after a pre-check fails without a report or quiet request, its history shows a generic failure. Older runs and runs with no result omit both fields. A missing result does not establish success.

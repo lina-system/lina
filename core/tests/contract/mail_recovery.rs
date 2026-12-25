@@ -15,7 +15,7 @@ use lina_core::{
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::watch};
 
 const GET: &str = "GET /notices/{id}/mail-recovery";
 const POST: &str = "POST /notices/{id}/mail-recovery";
@@ -37,6 +37,9 @@ struct Source {
     gate_query: String,
 }
 
+const PASS_LIMIT: Duration = Duration::from_secs(30);
+// The scheduler can take ten seconds to start a turn, and many tests run turns side by side.
+const TURN_LIMIT: Duration = Duration::from_secs(120);
 const CREDENTIAL: &str = "fixture-mail-recovery-value";
 const SIGN_IN: &str = "https://identity.example.test/authorize";
 const CODE: &str = "fixture-mail-recovery-code";
@@ -52,6 +55,7 @@ fn refused() -> axum::response::Response {
 struct Fixture {
     _model: Magpie,
     source: Arc<Mutex<Source>>,
+    reader_passes: watch::Receiver<u64>,
     store: OwnerStore,
     root: String,
     id: String,
@@ -231,6 +235,7 @@ async fn launch_with_model(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}/api/lina/notices", listener.local_addr().unwrap());
     let clock_source = source.clone();
+    let (finished, mut reader_passes) = watch::channel(0);
     tokio::spawn(serve::serve_with_routine_clock(
         listener,
         core,
@@ -245,6 +250,7 @@ async fn launch_with_model(
                 .routine_now
                 .unwrap_or_else(SystemTime::now)
         },
+        finished,
     ));
     let notice = "SELECT notice_id::text FROM talk.notices
         WHERE kind = 'channel_failing' AND data->>'machine' = 'core'";
@@ -267,9 +273,15 @@ async fn launch_with_model(
     })
     .await
     .unwrap();
+    // The messages or the notice above can appear while the first pass still runs.
+    tokio::time::timeout(PASS_LIMIT, reader_passes.wait_for(|passes| *passes > 0))
+        .await
+        .unwrap()
+        .unwrap();
     Fixture {
         _model: model,
         source,
+        reader_passes,
         store: owner_store,
         root,
         id,
@@ -371,6 +383,7 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
         store,
         root,
         id,
+        ..
     } = launch(&db, home(), "a@example.test", true).await;
     let c = store.client().await.unwrap();
     let other: String = c
@@ -461,6 +474,19 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
 }
 
 impl Fixture {
+    /// Runs the next reader pass to its end, backfills included. The reader must be idle.
+    async fn reader_pass(&self) {
+        let mut passes = self.reader_passes.clone();
+        passes.mark_unchanged();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(605)).await;
+        tokio::time::resume();
+        tokio::time::timeout(PASS_LIMIT, passes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     async fn call(&self, answer: Option<&Value>) -> crate::Answer {
         let url = format!("{}/{}/mail-recovery", self.root, self.id);
         let client = lina_core::http_client::new();
@@ -689,7 +715,7 @@ async fn scheduled_mail_output_requires_live_account_and_turn() {
         status == 204
     };
     let wait = async |id: uuid::Uuid| {
-        tokio::time::timeout(Duration::from_secs(24),async{
+        tokio::time::timeout(TURN_LIMIT,async{
         loop {
             if let Some(row)=client.query_opt("SELECT t.state FROM talk.turns t JOIN public.fires f USING(turn_id) WHERE f.routine_id=$1 AND f.dispatch='ended'",&[&id]).await.unwrap(){assert_eq!(row.get::<_,String>(0),"complete"); break;}
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -709,17 +735,12 @@ async fn scheduled_mail_output_requires_live_account_and_turn() {
     let counts = summary(id).await;
     println!("PERIOD scheduled {counts:?}");
     assert_eq!(counts, [3, 1, 2, 1]);
-    let advance = async |secs| {
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(secs)).await;
-        tokio::time::resume();
-    };
     let replay = async || {
         let row=client.query_one("SELECT count(*),count(*) FILTER (WHERE o.backfilled AND o.value=0 AND s.body='0' AND memory.source_is_live(o.source_id) AND t.state='complete' AND m.native->>'mail_period'=p.id::text),count(DISTINCT o.turn_id) FROM memory.routine_records o JOIN memory.routine_periods p ON p.id=o.period_id JOIN memory.routine_bindings b ON b.id=p.binding_id JOIN memory.sources s ON s.source_id=o.source_id JOIN talk.messages m ON m.message_id=s.message_id JOIN talk.turns t ON t.turn_id=o.turn_id WHERE b.routine_id=$1",&[&id]).await.unwrap();
         [0, 1, 2].map(|n| row.get::<_, i64>(n))
     };
     f.source.lock().unwrap().readable = false;
-    advance(605).await;
+    f.reader_pass().await;
     f.id=tokio::time::timeout(Duration::from_secs(8),async {
         loop {
             lina_core::upkeep::channel_notices(&store,DateTime::from(SystemTime::now())).await;
@@ -735,27 +756,12 @@ async fn scheduled_mail_output_requires_live_account_and_turn() {
     assert!(matches!((one.status, two.status), (200, 409) | (409, 200)));
     assert_eq!(replay().await, [1, 0, 1]);
     println!("PERIOD provider refused, concurrent owner retry 200/409, immediate +0");
-    advance(605).await;
-    tokio::time::timeout(Duration::from_secs(8), async {
-        while replay().await[0] != 3 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .unwrap();
+    f.reader_pass().await;
     let filled = replay().await;
     println!("PERIOD backfilled {filled:?}");
     assert_eq!(filled, [3, 2, 3]);
     let before = f.source.lock().unwrap().lists;
-    advance(605).await;
-    tokio::time::timeout(Duration::from_secs(8), async {
-        while f.source.lock().unwrap().lists < before + 2 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    f.reader_pass().await;
     assert_eq!(f.source.lock().unwrap().lists, before + 2);
     assert_eq!(replay().await, filled);
     println!("PERIOD second pass +0 records, +0 range calls");

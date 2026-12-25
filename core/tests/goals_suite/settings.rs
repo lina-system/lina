@@ -648,7 +648,7 @@ pub(crate) fn conforms_world(op: &str, status: u16, body: &Value) {
     }
 }
 
-fn conforms_goals(op: &str, status: u16, body: &Value) {
+pub(super) fn conforms_goals(op: &str, status: u16, body: &Value) {
     static C: OnceLock<Value> = OnceLock::new();
     let c = C.get_or_init(|| {
         schema(

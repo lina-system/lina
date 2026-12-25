@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use tokio_postgres::{Client, GenericClient, Statement, Transaction};
 
 use super::IntakeError;
+use crate::events;
+use crate::memory::forget;
 use crate::memory::impact::LOCK_GRAPH;
 use crate::permissions::redact;
 
@@ -54,6 +56,10 @@ const LEAVE_OUT: &str =
      RETURNING r.room_id";
 const LEFT_OUT_ROOMS: &str = "SELECT own.key, r.key FROM channels.rooms AS r
      JOIN channels.accounts AS own USING (account_id) WHERE own.channel = $1 AND r.left_out ORDER BY 1, 2";
+const LOCK_ROOM: &str =
+    "SELECT FROM channels.messages AS m JOIN channels.rooms AS r USING (room_id)
+     JOIN channels.accounts AS own USING (account_id)
+     WHERE own.channel = $1 AND own.key = $2 AND r.key = $3 ORDER BY m.message_id FOR UPDATE OF m";
 const FORGET: &str = "DELETE FROM channels.messages WHERE room_id = $1";
 /// Every room the owner left out, by the channel's own keys.
 const ALL_LEFT_OUT: &str = "SELECT own.channel, own.key, r.key FROM channels.rooms AS r
@@ -301,6 +307,12 @@ pub async fn leave_out(
 ) -> Result<(), IntakeError> {
     let [channel, account, room] = [channel, account, room].map(redact::stored);
     let tx = client.transaction().await?;
+    // The order of a forget: its own lock, intake, the messages, events, the graph. A message that goes can take a line along,
+    // which asks for the forget lock, and the replies linked to it, whose event needs the events lock (lina#1595).
+    tx.execute(forget::LOCK, &[]).await?;
+    tx.execute(LOCK, &[]).await?;
+    tx.execute(LOCK_ROOM, &[&channel, &account, &room]).await?;
+    tx.execute(events::LOCK, &[]).await?;
     tx.execute(LOCK_GRAPH, &[]).await?;
     let Some(left) = tx
         .query_opt(LEAVE_OUT, &[&channel, &account, &room])

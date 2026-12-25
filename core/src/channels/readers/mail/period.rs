@@ -11,7 +11,7 @@ type Interval = (DateTime<Utc>, DateTime<Utc>);
 #[derive(Clone, Default)]
 pub(crate) struct Progress(Arc<Mutex<HashMap<Interval, Cursor>>>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Cursor {
     excluded: HashSet<String>,
     label: usize,
@@ -91,17 +91,23 @@ impl<'a> Mailbox<'a> {
             .0
             .lock()
             .await
-            .remove(&key)
+            .get(&key)
+            .cloned()
             .filter(|c| c.excluded == *excluded)
             .unwrap_or_else(|| Cursor {
                 excluded: excluded.clone(),
                 ..Default::default()
             });
+        // The stored cursor stays until this read is confirmed, so a cancelled read resumes from it.
         let result = self.range(start, end, &mut cursor).await;
-        self.confirm().await.ok()?;
-        if matches!(result, Ok(Count::Pending)) {
-            progress.0.lock().await.insert(key, cursor);
+        let confirmed = self.confirm().await;
+        let mut stored = progress.0.lock().await;
+        if confirmed.is_ok() && matches!(result, Ok(Count::Pending)) {
+            stored.insert(key, cursor);
+        } else {
+            stored.remove(&key);
         }
+        confirmed.ok()?;
         Some(result)
     }
 
