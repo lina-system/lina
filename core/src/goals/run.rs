@@ -613,6 +613,8 @@ struct Move<'a> {
     review_window_secs: Option<f64>,
     verification_outcome: Option<&'a str>,
     verification_reason: Option<&'a str>,
+    /// Handing the branch back again does not mend the cause, so a run of a hand-back keeps it.
+    keeps_cause: bool,
 }
 
 impl<'a> Move<'a> {
@@ -629,6 +631,7 @@ impl<'a> Move<'a> {
             review_window_secs: None,
             verification_outcome: None,
             verification_reason: None,
+            keeps_cause: false,
         }
     }
     fn cause(mut self, cause: Option<&'a str>) -> Self {
@@ -746,9 +749,9 @@ async fn move_run(
         State::Checking | State::Unverified | State::Rejected
     ) && tx.query_opt(HELD_BACK, &[&run.0]).await?.is_some()
     {
-        // Handing back again does not mend a refused address, so that cause stays.
+        // Handing back again does not mend a refused address either, so that cause stays too.
         let refused = super::branch::SIGN_IN_REFUSED;
-        let cause = m.cause.filter(|cause| *cause == refused);
+        let cause = m.cause.filter(|cause| m.keeps_cause || *cause == refused);
         (
             m.enters,
             m.cause,
@@ -1648,6 +1651,20 @@ pub async fn run_unstarted(
             .claim(claim),
     )
     .await
+}
+
+/// Ends a run whose tool is not at its pinned version where the run gets it (lina#2036).
+pub(super) async fn run_off_pin(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    cause: &str,
+) -> Result<bool, StoreError> {
+    let ended = Move {
+        keeps_cause: true,
+        ..Move::to(&[State::Running], State::Unverified)
+    };
+    move_locked(tx, run, ended.cause(Some(cause)).claim(claim)).await
 }
 
 pub async fn runs_with_skills(tx: &Transaction<'_>) -> Result<Vec<WithSkills>, StoreError> {
