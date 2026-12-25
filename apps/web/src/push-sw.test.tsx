@@ -1018,13 +1018,13 @@ describe("push notifications and bell notices", () => {
       return result;
     }) as typeof source.read;
     const store = new Store(source);
-    store.want([["notices"]]);
+    const stale = store.invalidate([["notices"]]);
     await staleStarted.promise;
     const added = sameSecondBurst(source.scene, exact, at, 105);
-    await store.refresh();
-    expect(store.get("notices")!.notices[0].id).toBe(added[0].id);
+    store.want([["notices"]]);
+    await waitFor(() => expect(store.get("notices")?.notices[0].id).toBe(added[0].id));
     staleGate.open();
-    await new Promise((r) => setTimeout(r, 20));
+    await stale;
     expect(store.get("notices")!.notices[0].id).toBe(added[0].id);
     await store.markNoticesRead(notices[0]);
     const first = store.get("notices")!;

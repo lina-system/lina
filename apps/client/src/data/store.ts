@@ -441,8 +441,9 @@ export class Store {
   retryOlderNotices(): void { for (const read of this.olderNotices.values()) read.again = true; }
 
   private linkNotice(newer: string, older: string): void {
-    if (newer === older || this.olderFrom(older).has(newer)) return;
+    if (newer === older) return;
     let next = this.noticeAfter.get(newer);
+    if (next?.has(older) || this.olderFrom(older).has(newer)) return;
     if (!next) this.noticeAfter.set(newer, (next = new Set()));
     next.add(older);
   }
