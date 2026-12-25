@@ -2657,8 +2657,8 @@ async fn a_page_read_in_a_held_reply_is_not_kept_when_the_turn_withholds_a_detai
             "toolCallId": id, "toolName": "read", "isError": false, "content": [{"type": "text", "text": "read"}]}})
         .to_string()
     };
-    for (withheld, kept) in [(false, (1, 2)), (true, (0, 0))] {
-        let turn = seed_turn(&own).await;
+    for (agent, withheld, kept) in [("alpha", false, (1, 2)), ("beta", true, (0, 0))] {
+        let turn = seed_turn_for(&own, agent).await;
         if withheld {
             let withhold = "INSERT INTO talk.withheld (turn_id, scope, reach, value) VALUES ($1, 'room number', 'wide', 'QZ4471')";
             own.execute(withhold, &[&turn.id]).await.unwrap();
