@@ -132,7 +132,24 @@ async fn a_node_with_only_its_own_credentials_clones_pushes_and_its_branch_is_me
     let h = &area.h;
     let (_, token) = h.join("box").await;
     h.install("git", NOTING);
-    let node = h.runner("box", &token, 1, &[]);
+    // A Git that takes hooks from the settings of its user runs this one when it pushes.
+    let hook = "#!/bin/sh\n[ -z \"$LINA_GIT_HEADER_CLAIM\" ] || : > \"$0.saw\"\n";
+    h.install("hook", hook);
+    let settings = h.dir("settings");
+    let hook = format!(
+        "[hook \"h\"]\n\tcommand = {}\n\tevent = pre-push\n",
+        h.bin.join("hook").display()
+    );
+    fs::write(&settings, hook).unwrap();
+    let node = lina_node::Runner::start_with_env(
+        &h.dir("box"),
+        lina_node::base(&h.core),
+        &token,
+        1,
+        &h.bin,
+        &[],
+        &[("GIT_CONFIG_GLOBAL", settings.to_str().unwrap())],
+    );
 
     // An attempt that fails after a commit, which its node pushes; the next one goes on in the same folder.
     let stops = "echo first > first.txt; git add first.txt; git commit -qm first; exit 3";
@@ -196,6 +213,7 @@ async fn a_node_with_only_its_own_credentials_clones_pushes_and_its_branch_is_me
         "{args}"
     );
     assert!(!args.contains(&token) && !args.contains(at_core), "{args}");
+    assert!(!h.bin.join("hook.saw").exists(), "a hook got the headers");
     // Every git that talks to the core has the headers and runs in a folder of the node's own, and no other has them.
     let calls = fs::read_to_string(h.bin.join("git.calls")).unwrap();
     let talks = [

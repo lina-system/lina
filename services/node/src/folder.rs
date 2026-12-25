@@ -489,21 +489,25 @@ impl Remote {
 
     /// [`command`] for the git commands that talk to origin, and for no other. The core's headers go to git in its
     /// environment, so that they are in no argument list, file or log. They are bound to the repository's address: git
-    /// sends them to no other, wherever its configuration or an answer would lead it. What git starts inherits them, so
-    /// it may start no program of the node's user here: none that knows or asks for a sign-in, signs a push or reaches
-    /// another kind of address. No such command may write files of the repository, because that starts filters.
+    /// sends them to no other, wherever an answer would lead it. What git starts inherits them, so it reads no settings of
+    /// the node's user or the machine here, which can name programs, a proxy and a log, and takes none of those from its
+    /// environment either. No such command may write files of the repository: that needs the user's settings, for filters.
     fn command(&self, seal: &Seal) -> Command {
         const HEADERS: [&str; 2] = ["LINA_GIT_HEADER_NODE", "LINA_GIT_HEADER_CLAIM"];
         let mut cmd = command(seal);
         if let Self::Core(served) = self {
             let http = format!("http.{}", served.url);
             cmd.args(["-c", &format!("{http}.followRedirects=false")])
-                .args(["-c", "credential.helper=", "-c", "push.gpgSign=false"])
+                .args(["-c", "push.gpgSign=false"])
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_CONFIG_SYSTEM")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS")
                 .env("GIT_ASKPASS", "")
                 .env("GIT_ALLOW_PROTOCOL", "http:https")
                 .env_remove("GIT_CURL_VERBOSE")
                 .env_remove("GIT_TRACE_CURL")
-                // The settings of the node's user can turn these on too, with the settings git was given in them.
                 .envs(["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"].map(|log| (log, "0")));
             for (name, header) in HEADERS.iter().zip(&served.headers) {
                 cmd.arg(format!("--config-env={http}.extraHeader={name}"))
@@ -3139,8 +3143,19 @@ exec "$REAL_GIT" "$@"
         let settings = "[filter \"f\"]\n\tsmudge = DIR/program smudge\n\tclean = DIR/program clean\n\
             [credential]\n\thelper = DIR/program helper\n[core]\n\taskPass = DIR/askpass\n\tfsmonitor = DIR/program fsmonitor\n\
             [push]\n\tgpgSign = if-asked\n[gpg]\n\tprogram = DIR/gpg\n\
+            [hook \"h\"]\n\tcommand = DIR/program hook\n\tevent = reference-transaction\n\tevent = pre-push\n\
             [trace2]\n\tnormalTarget = DIR/trace\n\teventTarget = DIR/trace\n\tperfTarget = DIR/trace\n\tconfigParams = http.*\n";
         let Some(dir) = with_git_settings(test, settings) else { return };
+        // What the node's own environment can hold beside the person's settings.
+        let at = |name: &str| dir.join(name).into_os_string();
+        for (name, value) in [
+            ("GIT_ASKPASS", at("askpass")), ("GIT_TRACE_CURL", at("trace")), ("GIT_TRACE2_EVENT", at("trace")),
+            ("GIT_TRACE2_CONFIG_PARAMS", "http.*".into()), ("GIT_CONFIG_COUNT", "1".into()),
+            ("GIT_CONFIG_KEY_0", "credential.helper".into()), ("GIT_CONFIG_VALUE_0", format!("{} helper", dir.join("program").display()).into()),
+        ] {
+            // SAFETY: this process runs only this test, which has started no thread yet.
+            unsafe { std::env::set_var(name, value) };
+        }
         let (seed, bare, given) = area_and_run(&dir);
         let claim = given.claim.to_string();
         // The update lets a filter write beside the work folder only in the log.
@@ -3193,6 +3208,28 @@ exec "$REAL_GIT" "$@"
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_settings() {
+        let test = "a_repository_the_core_serves_is_reached_past_a_proxy_of_the_persons_settings";
+        let Some(dir) = with_git_settings(test, "[http]\n\tsslVerify = false\n") else { return };
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let settings = format!("[http]\n\tproxy = http://{}\n", proxy.local_addr().unwrap());
+        write(&dir.join("settings"), settings);
+        let (asked, met) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            for stream in proxy.incoming().flatten() {
+                asked.send(io::BufReader::new(&stream).lines().next().and_then(Result::ok)).unwrap();
+            }
+        });
+        let (_, bare, given) = area_and_run(&dir);
+        let core = serve(&bare, given.claim);
+        let folder = Folder::open(&dir.join("node"), given.task).unwrap();
+        let made = folder.checkout(&given, core.repository(&given)).await;
+        assert_eq!(met.try_iter().collect::<Vec<_>>(), [], "requests for the core that went to the proxy");
+        assert!(made.is_ok(), "{:?}", made.err());
     }
 
     #[tokio::test]
