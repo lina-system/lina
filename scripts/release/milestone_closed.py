@@ -10,8 +10,8 @@ contain the tagged commit and --tags the repository's tags, one per line, --issu
 each epic the notes name, as one JSON list, and --declared `.github/release-milestones.json`: for each version the titles
 of all its milestones, in order. --epics-of prints the epic numbers the notes name, for the workflow to read.
 
-A version's milestones are either one titled exactly with it (`0.1.1`) or topics numbered from 01 without a gap, titled
-`NN. <Topic> (<version>)`. A milestone of any other title (`Upkeep (rolling)`, `<Topic> (later)`) is no version's.
+A version's milestones are either one titled exactly with it (`0.1.1`) or topics titled `<Topic> (<version>)`, each
+declared once. A milestone of any other title (`Upkeep (rolling)`, `<Topic> (later)`) is no version's.
 
 - `0.1.0-alpha.N` (N >= 1) is tagged on the trunk after `v0.1.0-alpha.(N-1)`. Its notes' `## Epics` table names at least
   one epic issue of a milestone of `0.1.0`, each closed, with a `Done: <evidence>` row, and named by no earlier alpha's
@@ -38,9 +38,9 @@ ALPHA = re.compile(r"^0\.1\.0-alpha\.([1-9][0-9]*)$")
 RELEASE = re.compile(r"^0\.([1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 # The trunk is main. Until the rename it was named dev, and a commit tagged across the rename may name either.
 TRUNK = {"main", "dev"}
-# The version a milestone's title carries: all of it (`0.2.0`) or its last words (`01. Icarus | Sessions (0.1.0)`).
+# The version a milestone's title carries: all of it (`0.2.0`) or its last words (`Icarus | Sessions (0.1.0)`).
 CARRIED = re.compile(r"^(?:(?P<whole>0\.[0-9]+\.[0-9]+)|.*\((?P<suffix>0\.[0-9]+\.[0-9]+)\))$")
-TOPIC = re.compile(r"^(?P<place>[0-9]{2})\. \S.* \((?P<version>0\.[0-9]+\.[0-9]+)\)$")
+TOPIC = re.compile(r"^\S.* \((?P<version>0\.[0-9]+\.[0-9]+)\)$")
 # A row names a milestone by its whole first cell, an epic by the issue number it starts with (`#2059 World`). A `|`
 # inside a cell is written `\|`.
 EPIC_CELL = re.compile(r"^#([1-9][0-9]*)\b")
@@ -110,18 +110,18 @@ def carried_version(title: str) -> str | None:
 
 
 def declaration_problem(version: str, declared: dict[str, list[str]]) -> str | None:
-    """Why the titles declared for `version` are not its one milestone or its topics numbered from 01, or None."""
+    """Why the titles declared for `version` are not its one milestone or its topics, each once, or None."""
     titles = declared.get(version)
     if not titles:
         return f".github/release-milestones.json declares no milestones for {version}"
     if titles == [version]:
         return None
-    for place, title in enumerate(titles, 1):
+    for place, title in enumerate(titles):
         topic = TOPIC.match(title)
         if not topic or topic["version"] != version:
-            return f"{version} declares {title!r}, which is not a numbered topic of {version}"
-        if int(topic["place"]) != place:
-            return f"{version} declares {title!r} in place {place}: a topic is left out, repeated or out of order"
+            return f"{version} declares {title!r}, which is not a topic of {version}"
+        if title in titles[:place]:
+            return f"{version} declares {title!r} twice"
     return None
 
 
