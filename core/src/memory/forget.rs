@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::channels::records as channels;
+use crate::channels::{intake::LOCK as INTAKE_LOCK, records as channels};
 use crate::events;
 use crate::forge::Git;
 use crate::memory::{impact, pages};
@@ -445,7 +445,8 @@ async fn run_tx(
     if let Some(uid) = records::lock_to_forget(tx, &uids).await? {
         return Err(not_permitted(&TargetRef::Message(uid)));
     }
-    // Storing a changed outside message holds its row and takes the events lock when it commits (lina#1595).
+    // Storing a changed outside message holds its row and takes the events lock when it commits (lina#1595). A batch stores
+    // its messages in the order they came, so the intake lock keeps it out while these rows are taken by id.
     let outside: Vec<i64> = refs
         .iter()
         .filter_map(|target| match target {
@@ -454,6 +455,7 @@ async fn run_tx(
         })
         .collect();
     if !outside.is_empty() {
+        tx.execute(INTAKE_LOCK, &[]).await?;
         tx.execute(channels::LOCK_NAMED, &[&outside]).await?;
     }
     tx.execute(events::LOCK, &[]).await?;

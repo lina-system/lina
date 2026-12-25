@@ -13,6 +13,7 @@ use tokio_postgres::{Client, GenericClient, Statement, Transaction};
 
 use super::IntakeError;
 use crate::events;
+use crate::memory::forget;
 use crate::memory::impact::LOCK_GRAPH;
 use crate::permissions::redact;
 
@@ -306,8 +307,9 @@ pub async fn leave_out(
 ) -> Result<(), IntakeError> {
     let [channel, account, room] = [channel, account, room].map(redact::stored);
     let tx = client.transaction().await?;
-    // The order of every writer: intake, the messages, events, the graph. A message that goes takes the replies linked to
-    // it along, and that event needs the events lock at the latest when this commits (lina#1595).
+    // The order of a forget: its own lock, intake, the messages, events, the graph. A message that goes can take a line along,
+    // which asks for the forget lock, and the replies linked to it, whose event needs the events lock (lina#1595).
+    tx.execute(forget::LOCK, &[]).await?;
     tx.execute(LOCK, &[]).await?;
     tx.execute(LOCK_ROOM, &[&channel, &account, &room]).await?;
     tx.execute(events::LOCK, &[]).await?;
