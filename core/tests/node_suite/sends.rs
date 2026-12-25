@@ -361,6 +361,11 @@ async fn a_blocked_send_of_a_run_that_only_prepares_asks_the_person_nothing() {
         given["run"]["run"].as_str().unwrap(),
         given["run"]["claim"].as_str().unwrap(),
     );
+    assert_eq!(
+        given["run"]["outbound"]["writes"],
+        json!([]),
+        "no write its kit declares passes without a question"
+    );
     let send = json!({"host": "https://other.example.com:443", "size": 1234});
     let questions = async || -> i64 {
         h.shared(async |tx| {

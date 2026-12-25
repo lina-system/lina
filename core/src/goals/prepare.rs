@@ -164,7 +164,7 @@ pub(super) async fn hand_over(
 }
 
 /// Whether a run of `goal` only prepares, so no outward act of it is put to the person.
-pub(super) async fn only_prepares(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+pub(crate) async fn only_prepares(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
     query_col(tx, ONLY_PREPARES, &[&goal.0]).await
 }
 
