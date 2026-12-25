@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { OutgoingBadge, PushMessage, PushShowMessage, PushSubscriptionRequest, PushSubscriptionResult, Routes } from "../../client/src/api/client";
 import { App } from "./app";
-import { BOARD_BASE } from "../../client/src/api/client";
+import { BOARD_BASE, noticesBefore } from "../../client/src/api/client";
 import { HttpSource } from "../../client/src/data/http-source";
 import type { ReadResult, WriteResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
@@ -864,6 +864,97 @@ describe("push notifications and bell notices", () => {
       expect(view.queryByTestId("notices-mark-all")).toBeNull();
     });
   }
+
+  /** `length` notices in one displayed second, ordered by an exact core time outside the JSON payload. */
+  const sameSecondList = (length: number, options: { itemAt?: number; swapAtBoundary?: boolean } = {}) => {
+    const at = Math.floor(Date.now() / 1000), source = new SyntheticSource({ now: at }), exact = new Map<string, number>();
+    const notices = Array.from({ length }, (_, i) => {
+      const id = options.swapAtBoundary && i === 99 ? `6f1d2c3a-0000-4000-8000-${String(100).padStart(12, "0")}`
+        : options.swapAtBoundary && i === 100 ? `6f1d2c3a-0000-4000-8000-${String(200).padStart(12, "0")}`
+        : `6f1d2c3a-0000-4000-8000-${String(900 - i).padStart(12, "0")}`;
+      exact.set(id, at + (length - i) / (length + 10));
+      return { ...arrival(String(i)), id, at, sentence: `같은 초 알림 ${i}`, item_id: i === options.itemAt ? "G1" : null, read: false };
+    });
+    source.scene.notices.splice(0, source.scene.notices.length, ...notices);
+    const ordered = () => [...source.scene.notices].sort((a, b) => (exact.get(b.id) ?? b.at) - (exact.get(a.id) ?? a.at));
+    const read = source.read.bind(source);
+    source.read = (async (name, id) => {
+      if (name !== "notices") return read(name, id);
+      const list = ordered(), unread = list.filter((n) => !n.read).length;
+      if (id === undefined) return { kind: "data", at, data: { notices: list.slice(0, 100).map((n) => ({ ...n })), unread } };
+      const cursor = id.startsWith("before:") ? exact.get(id.slice("before:".length)) : undefined;
+      if (cursor === undefined) return { kind: "missing", at };
+      return { kind: "data", at, data: { notices: list.filter((n) => (exact.get(n.id) ?? n.at) < cursor).slice(0, 100).map((n) => ({ ...n })), unread } };
+    }) as typeof source.read;
+    const marked = vi.spyOn(source, "markNoticesRead").mockImplementation(async (through) => {
+      const limit = exact.get(through) ?? -Infinity;
+      for (const n of source.scene.notices) if ((exact.get(n.id) ?? n.at) <= limit) n.read = true;
+      return { ok: true, data: { unread: source.scene.notices.filter((n) => !n.read).length } };
+    });
+    return { source, at, exact, marked, notices };
+  };
+
+  test("pressing the last notice of a page clears a notice of the same second on the next loaded page", async () => {
+    const { source, marked, notices } = sameSecondList(102, { itemAt: 99, swapAtBoundary: true });
+    // Let opening's automatic mark-all fail so all rows stay unread until the owner presses row 99.
+    marked.mockResolvedValueOnce({ ok: false, status: 500, detail: "" } as Awaited<ReturnType<typeof source.markNoticesRead>>);
+    const view = await openList(source);
+    await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
+    fireEvent.scroll(view.getByTestId("notices"));
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(102));
+    act(() => { source.setStreamDown(true); source.dropStreams(); });
+    const row = view.getAllByTestId("notice").find((el) => el.textContent?.includes("같은 초 알림 99"))!;
+    fireEvent.click(within(row).getByRole("link"));
+    await act(async () => { await marked.mock.results[1].value; });
+    const older = view.store.get("notices", noticesBefore(notices[99].id))!;
+    expect(source.scene.notices.filter((n) => !n.read)).toHaveLength(99);
+    expect([older.notices.map((n) => n.read), older.unread]).toEqual([[true, true], 99]);
+  });
+
+  test("mark all clears over 100 notices of the same second across two loaded pages and matches the core count", async () => {
+    const { source, marked, notices } = sameSecondList(120);
+    marked.mockResolvedValueOnce({ ok: false, status: 500, detail: "" } as Awaited<ReturnType<typeof source.markNoticesRead>>);
+    const view = await openList(source);
+    await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
+    fireEvent.scroll(view.getByTestId("notices"));
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(120));
+    act(() => { source.setStreamDown(true); source.dropStreams(); });
+    fireEvent.click(view.getByTestId("notices-mark-all"));
+    await act(async () => { await marked.mock.results[1].value; });
+    const first = view.store.get("notices")!, older = view.store.get("notices", noticesBefore(notices[99].id))!;
+    expect(source.scene.notices.filter((n) => !n.read)).toHaveLength(0);
+    expect([first.notices.every((n) => n.read), first.unread, older.notices.every((n) => n.read), older.unread]).toEqual([true, 0, true, 0]);
+    expect(unreadTab(view).textContent).toBe(`${W.noticesUnread}0`);
+    expect(view.queryByTestId("notices-mark-all")).toBeNull();
+  });
+
+  test("marking through the newest loaded notice leaves notices that arrived later unread", async () => {
+    const { source, at, exact, marked, notices } = sameSecondList(120);
+    marked.mockResolvedValueOnce({ ok: false, status: 500, detail: "" } as Awaited<ReturnType<typeof source.markNoticesRead>>);
+    const view = await openList(source);
+    await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
+    fireEvent.scroll(view.getByTestId("notices"));
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(120));
+    const originalNewest = notices[0];
+    const laterSameSecond = { ...arrival("fe"), id: "6f1d2c3a-0000-4000-8000-000000000001", at, sentence: "같은 초 나중 알림", read: false };
+    const laterNextSecond = { ...arrival("ff"), id: "6f1d2c3a-0000-4000-8000-000000000002", at: at + 1, sentence: "다음 초 나중 알림", read: false };
+    exact.set(laterSameSecond.id, at + 0.99);
+    exact.set(laterNextSecond.id, at + 1);
+    act(() => {
+      source.setStreamDown(true);
+      source.dropStreams();
+      source.scene.notices.unshift(laterNextSecond, laterSameSecond);
+    });
+    await act(async () => { await view.store.markNoticesRead(originalNewest); });
+    const first = view.store.get("notices")!, older = view.store.get("notices", noticesBefore(notices[99].id))!;
+    expect(source.scene.notices.filter((n) => !n.read).map((n) => n.id).sort()).toEqual([laterSameSecond.id, laterNextSecond.id].sort());
+    expect([first.notices.every((n) => n.read), first.unread, older.notices.every((n) => n.read), older.unread]).toEqual([true, 2, true, 2]);
+    await act(async () => { await view.store.invalidate([["notices"]]); });
+    const reloaded = view.store.get("notices")!;
+    expect(reloaded.notices.slice(0, 2).map((n) => [n.id, n.read])).toEqual([[laterNextSecond.id, false], [laterSameSecond.id, false]]);
+    expect(reloaded.notices.slice(2).every((n) => n.read)).toBe(true);
+    expect(reloaded.unread).toBe(2);
+  });
 
   /** `count` notices that arrive between two reads of the list. */
   const burst = (source: SyntheticSource, count: number) => {
