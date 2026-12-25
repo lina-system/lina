@@ -1,7 +1,7 @@
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { agentTalkPath, conversationItems, routePath, sentMessageId, talkPath, talkText, titlePath, type AgentTalkHistory, type Automation, type GoalItem, type RouteName, type TaskItem, type TalkRequest } from "../../client/src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
-import { APP, findClippedText, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
+import { APP, eventSocket, findClippedText, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
 import { longTalk } from "./long-talk";
 
 test.use({ serviceWorkers: "block" });
@@ -338,7 +338,8 @@ const rowOf = <K extends "goal" | "task">(source: SyntheticSource, kind: K, id: 
 async function servePlannedGoal(page: Page, messages: AgentTalkHistory["messages"] = [{ role: "assistant", content: "변경 목록은 모았어요.", id: "a", timestamp: 1 }]) {
   const routes: readonly (readonly [RouteName, string?])[] = [...LIST_ROUTES, ["item", "G1"], ["item", "G4"], ["item", "G5"], ["items", conversationItems("conv-G1")]];
   const checks: { status: number; automations: Automation[]; held?: Promise<void> } = { status: 200, automations: [] };
-  let socket!: WebSocketRoute, scene!: SyntheticSource, served!: Map<string, unknown>;
+  const { socket, onSocket } = eventSocket();
+  let scene!: SyntheticSource, served!: Map<string, unknown>;
   await serveCore(page, {
     routes,
     prepare: (source) => {
@@ -351,7 +352,7 @@ async function servePlannedGoal(page: Page, messages: AgentTalkHistory["messages
       );
     },
     mutate: (source, bodies) => { scene = source; served = bodies; },
-    onSocket: (opened) => { socket = opened; },
+    onSocket,
     onApi: async (route, url) => {
       if (url.pathname === routePath("automations", "ag-1")) {
         await checks.held;
@@ -366,6 +367,7 @@ async function servePlannedGoal(page: Page, messages: AgentTalkHistory["messages
   });
   /** Changes the scene, serves it from then on and tells the open page through the event stream alone. */
   const change = async (edit: (source: SyntheticSource) => void, event: object) => {
+    const opened = await socket();
     edit(scene);
     // A source answers `unchanged` for rows edited in place, so one that has served nothing reads them.
     const source = new SyntheticSource({ scene: scene.scene });
@@ -373,9 +375,9 @@ async function servePlannedGoal(page: Page, messages: AgentTalkHistory["messages
       const result = await source.read(name, id);
       if (result.kind === "data") served.set(routePath(name, id), result.data);
     }
-    socket.send(JSON.stringify({ cursor: "c2", events: [event] }));
+    opened.send(JSON.stringify({ cursor: "c2", events: [event] }));
   };
-  return { change, checks };
+  return { change, checks, socket };
 }
 
 test("a goal's progress and its linked goals are rows of one card that follow the event stream, and an unreadable goal leaves no trace", async ({ page }) => {
@@ -458,10 +460,10 @@ test("a goal's own follow-ups tell a delay from an outcome out of reach, follow 
 
 for (const [kind, address] of [["an agent's chat", "#/talk/ag-1"], ["a goal thread", "#/threads/ag-1/G1"]] as const) test(`${kind} read just above its end follows replies again once a taller window reaches the end`, async ({ page }) => {
   const now = Math.floor(Date.now() / 1000), messages: AgentTalkHistory["messages"] = longTalk("ag-1", now).messages.map((message, i) => ({ ...message, id: `m${i}` }));
-  let socket!: WebSocketRoute;
+  const { socket, onSocket } = eventSocket();
   await serveCore(page, {
     routes: [...LIST_ROUTES, ["item", "G1"], ["items", conversationItems("conv-G1")]],
-    onSocket: (opened) => { socket = opened; },
+    onSocket,
     onApi: async (route, url) => {
       if (url.pathname !== talkPath("G1") && url.pathname !== agentTalkPath("ag-1")) return false;
       await route.fulfill({ json: { agent: "ag-1", session_id: url.pathname === talkPath("G1") ? "conv-G1" : "app-ag-1", messages } });
@@ -476,8 +478,9 @@ for (const [kind, address] of [["an agent's chat", "#/talk/ag-1"], ["a goal thre
   const size = page.viewportSize()!;
   await page.setViewportSize({ ...size, height: size.height + 200 });
   await expect(jump).toHaveCount(0);
+  const opened = await socket();
   messages.push({ role: "assistant", content: "마지막 확인도 끝났어요.\n\n- 목록\n- 검토\n- 결과", id: "later", timestamp: now });
-  socket.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at: now }] }));
+  opened.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at: now }] }));
   await expect(page.getByTestId("talk-reply").last()).toContainText("마지막 확인도 끝났어요.");
   await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThanOrEqual(1);
   await expect(jump).toHaveCount(0);
@@ -590,11 +593,12 @@ test("a reply that arrives while a scroll down is not told yet leaves the window
   const now = Math.floor(Date.now() / 1000), messages: AgentTalkHistory["messages"] = longTalk("ag-1", now).messages.map((message, i) => ({ ...message, id: `m${i}` }));
   // Holds the browser's scroll events back from the app, as when a reply is drawn before the event of the same frame.
   await page.addInitScript(() => window.addEventListener("scroll", (event) => { if ((window as unknown as { holdScroll?: boolean }).holdScroll) event.stopImmediatePropagation(); }, true));
-  const { change } = await servePlannedGoal(page, messages);
+  const { change, socket } = await servePlannedGoal(page, messages);
   await page.goto("/app/#/threads/ag-1/G1");
   const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), top = () => scroller.evaluate((el) => el.scrollTop);
   const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await socket();
   await expect.poll(top).toBeGreaterThan(2000);
   await scroller.evaluate((el) => { el.scrollTop = Math.round(el.scrollHeight / 2); });
   await expect(page.getByTestId("talk-jump")).toBeVisible();

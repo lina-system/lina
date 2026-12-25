@@ -102,6 +102,21 @@ export interface ServeCoreOptions {
   onSocket?: (socket: WebSocketRoute) => void;
 }
 
+/** The app opens its event socket some time after its first screen: `socket` waits until it is open and gives the one opened last.
+ * Take it before changing what the core serves: as it opens, the app reads everything again without an event. */
+export function eventSocket() {
+  let first!: (socket: WebSocketRoute) => void;
+  let newest = new Promise<WebSocketRoute>((resolve) => { first = resolve; });
+  return {
+    onSocket: (socket: WebSocketRoute) => { first(socket); newest = Promise.resolve(socket); },
+    socket: () => {
+      let limit: NodeJS.Timeout | undefined;
+      const late = new Promise<never>((_, reject) => { limit = setTimeout(() => reject(new Error("the app opened no event socket within 15 s")), 15_000); });
+      return Promise.race([newest, late]).finally(() => clearTimeout(limit));
+    },
+  };
+}
+
 /** A core whose settings read itself warns of two values. */
 export const settingsWarned: ServeCoreOptions = {
   routes: [...LIST_ROUTES, ["settings"]],
