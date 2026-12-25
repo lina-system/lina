@@ -1708,7 +1708,7 @@ fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_m
     let tools = tool_names(&open["tools"]);
     assert_eq!(
         tools,
-        "area_page,ask,calculate,clarify,expand,forget,goal_open,kind,open,remember,rule,search,todo_open"
+        "area_page,ask,calculate,clarify,exclude,expand,forget,goal_open,kind,open,remember,rule,search,todo_open"
     );
     let a1 = sent.iter().find(|f| f["id"] == "a1").unwrap();
     assert_eq!(a1["verdict"], "block");
