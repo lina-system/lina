@@ -23,10 +23,13 @@ const ALIGN_MARKERS: Record<string, string> = Object.assign(Object.create(null),
 });
 
 function alignmentMarker(cell: TurndownNode): string {
-	const raw =
-		cell.getAttribute("align") ??
-		/(?:^|;)\s*text-align\s*:\s*(left|center|right)\s*(?:;|$)/i.exec(cell.getAttribute("style") ?? "")?.[1];
-	return (raw && ALIGN_MARKERS[raw.toLowerCase()]) || "---";
+	const marker = (value: string | null | undefined): string | undefined => ALIGN_MARKERS[value?.toLowerCase() ?? ""];
+	const style = cell.getAttribute("style") ?? "";
+	return (
+		marker(cell.getAttribute("align")) ??
+		marker(/(?:^|;)\s*text-align\s*:\s*(left|center|right)\s*(?:;|$)/i.exec(style)?.[1]) ??
+		"---"
+	);
 }
 
 function renderTable(service: TurndownServiceLike, table: TurndownNode): string {

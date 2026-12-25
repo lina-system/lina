@@ -486,7 +486,10 @@ function emitLocally(
 		if (metadata) {
 			if (copyLogFields(metadata, entry)) needsReplacer = true;
 			// Non-enumerable Error fields when an Error is passed directly as metadata.
-			if (metadata.stack) entry.stack = metadata.stack;
+			if (metadata.stack) {
+				if (!needsReplacer && typeof metadata.stack === "object") needsReplacer = hasErrorValue(metadata.stack);
+				entry.stack = metadata.stack;
+			}
 			if (metadata.cause) {
 				if (!needsReplacer && typeof metadata.cause === "object") {
 					needsReplacer = hasErrorValue(metadata.cause);
