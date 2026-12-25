@@ -3591,6 +3591,87 @@ async fn a_cancelled_job_of_a_stopped_turn_records_nothing_once_the_values_are_g
     );
 }
 
+/// A request not to keep one detail is no request about another one the same message names.
+#[tokio::test]
+async fn a_request_excludes_the_detail_it_asks_about_and_no_other() {
+    let db = db_init("exclusion_other_detail", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let mut wrong = Vec::new();
+    for (words, detail, asked) in [
+        (
+            "From now on, don't keep my room number. Don't forget my phone number.",
+            "room number",
+            true,
+        ),
+        (
+            "From now on, don't keep my room number. Don't forget my phone number.",
+            "phone number",
+            false,
+        ),
+        (
+            "My phone number is 5550199. From now on, don't keep my room number.",
+            "phone number",
+            false,
+        ),
+        (
+            "My phone number is 5550199. Don't keep my room number.",
+            "phone number",
+            false,
+        ),
+        (
+            "My room number is QZ4471, don't keep it. My phone number is 5550199.",
+            "phone number",
+            false,
+        ),
+        (
+            "My room number is QZ4471, don't keep it. My phone number is 5550199.",
+            "room number",
+            true,
+        ),
+        (
+            "My room number is QZ4471. From now on, don't keep it.",
+            "room number",
+            true,
+        ),
+        (
+            "My room number is QZ4471. Look up the way there, but don't keep it.",
+            "room number",
+            true,
+        ),
+        (
+            "앞으로 방 번호는 기억하지 마. 전화번호는 잊지 마.",
+            "방 번호",
+            true,
+        ),
+        (
+            "앞으로 방 번호는 기억하지 마. 전화번호는 잊지 마.",
+            "전화번호",
+            false,
+        ),
+        (
+            "전화번호는 5550199야. 앞으로 방 번호는 기억하지 마.",
+            "전화번호",
+            false,
+        ),
+    ] {
+        let (turn, _) = t.say("a", conv, words).await;
+        let done = t.change("a", turn, Change::Exclude, detail).await;
+        if done.is_ok() != asked {
+            wrong.push(format!("{detail}: {words}: {done:?}"));
+        }
+        t.end(turn, "complete").await;
+        ex!(c, "DELETE FROM memory.exclusions");
+    }
+    ok!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Nothing is left to tell what a stale job of an ended turn writes, so its calls are withheld. An open turn still has its
 /// own values to go by.
 #[tokio::test]
@@ -3637,7 +3718,7 @@ async fn a_named_value_that_cannot_be_withheld_is_reported() {
         store: &s,
         said: 0,
     };
-    let asks = "My room number is QZ4471, my friend is Dana O’Brien. Don't keep it.";
+    let asks = "My room number is QZ4471, my friend is Dana O’Brien. Don't keep them.";
     let (turn, _) = t.say("a", conv, asks).await;
     let named = ["4471", "number", "QZ4471", "Dana O'Brien"].map(str::to_owned);
     let agent = AgentId::new("a");

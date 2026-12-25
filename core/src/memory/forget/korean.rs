@@ -10,6 +10,8 @@ use regex::Regex;
 use super::TargetRef;
 
 const NOT_KEPT: &str = r"(?:(?:기억|저장|기록|보관)\s*하|남기)지\s*(?:마(?:요|세요|십시오|라)?|말아(?:\s*(?:줘요?|주세요|주십시오)|요|라)?)";
+static NOT_KEPT_LAST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?:^|\s){NOT_KEPT}$")).unwrap());
 static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         &r"(?x)^(?:제발\s+)?(?P<object>.+?)\s+(?:좀\s+)?(?:
@@ -45,9 +47,14 @@ static PREVIOUS: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Whether the sentence ends in "do not remember it", with or without an object.
 pub(in crate::memory) fn is_not_kept(sentence: &str) -> bool {
-    static ENDING: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(&format!(r"(?:^|\s){NOT_KEPT}$")).unwrap());
-    ENDING.is_match(sentence)
+    NOT_KEPT_LAST.is_match(sentence)
+}
+
+/// What a sentence says before "do not remember it".
+pub(in crate::memory) fn before_not_kept(sentence: &str) -> &str {
+    NOT_KEPT_LAST
+        .find(sentence)
+        .map_or(sentence, |found| &sentence[..found.start()])
 }
 
 pub(super) struct Command<'a> {
