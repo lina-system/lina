@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lina_core::goals::contract::browser::{Closing, Lease};
 use lina_core::wire::frame::Browser;
@@ -34,6 +34,10 @@ const START_LIMIT: Duration = Duration::from_secs(60);
 pub const SAVE_LIMIT: Duration = Duration::from_secs(60);
 /// How long a Chromium may take to end once its host is killed.
 const LEAVE_LIMIT: Duration = Duration::from_secs(10);
+/// How long to re-check a live process whose `/proc/<pid>/cmdline` is still empty.
+const START_SETTLE: Duration = Duration::from_millis(20);
+const PF_EXITING: u64 = 0x0000_0004;
+const PF_KTHREAD: u64 = 0x0020_0000;
 /// What the host reads of this node's own environment. No display is among them: a window goes to one of the host's own.
 const PASSED: [&str; 4] = ["PATH", "HOME", "LANG", "PLAYWRIGHT_BROWSERS_PATH"];
 
@@ -79,22 +83,126 @@ fn private(dir: &Path) -> io::Result<()> {
 /// leaves it behind, and its pid can then belong to another browser, such as the person's. `/proc` is there on Linux,
 /// the only system where a node keeps profiles.
 fn browsers(folder: &Path) -> Vec<Pid> {
-    let flag = [b"--user-data-dir=", folder.as_os_str().as_bytes()].concat();
-    let on_folder = |process: fs::DirEntry| {
-        let pid = process.file_name().to_str()?.parse().ok()?;
-        let line = fs::read(process.path().join("cmdline")).ok()?;
-        line.split(|byte| *byte == 0)
-            .any(|arg| arg == flag)
-            .then(|| Pid::from_raw(pid))?
+    browsers_in(Path::new("/proc"), folder)
+}
+
+fn flag_for(folder: &Path) -> Vec<u8> {
+    [b"--user-data-dir=", folder.as_os_str().as_bytes()].concat()
+}
+
+fn has_folder(cmdline: &[u8], flag: &[u8]) -> bool {
+    cmdline.split(|byte| *byte == 0).any(|arg| arg == flag)
+}
+
+fn may_be_starting(process: &Path, uid: u32) -> bool {
+    let Ok(meta) = fs::metadata(process) else {
+        return false;
     };
-    fs::read_dir("/proc").map_or_else(
-        |_| Vec::new(),
-        |all| all.flatten().filter_map(on_folder).collect(),
-    )
+    if meta.uid() != uid {
+        return false;
+    }
+    let Ok(stat) = fs::read_to_string(process.join("stat")) else {
+        return false;
+    };
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let mut fields = rest.split_whitespace();
+    let Some(state) = fields.next() else {
+        return false;
+    };
+    if matches!(state, "Z" | "X" | "x") {
+        return false;
+    }
+    let Some(flags) = fields.nth(5).and_then(|value| value.parse::<u64>().ok()) else {
+        return false;
+    };
+    flags & (PF_EXITING | PF_KTHREAD) == 0
+}
+
+struct ProcScan {
+    browsers: Vec<Pid>,
+    starting: Vec<PathBuf>,
+}
+
+fn scan_proc(proc: &Path, folder: &Path) -> ProcScan {
+    let flag = flag_for(folder);
+    let uid = rustix::process::geteuid().as_raw();
+    let mut scan = ProcScan {
+        browsers: Vec::new(),
+        starting: Vec::new(),
+    };
+    let Ok(entries) = fs::read_dir(proc) else {
+        return scan;
+    };
+    for process in entries.flatten() {
+        let Some(pid) = process.file_name().to_str().and_then(|s| s.parse().ok()) else {
+            continue;
+        };
+        let path = process.path();
+        let Ok(line) = fs::read(path.join("cmdline")) else {
+            continue;
+        };
+        if line.is_empty() {
+            if may_be_starting(&path, uid) {
+                scan.starting.push(path);
+            }
+        } else if has_folder(&line, &flag)
+            && let Some(pid) = Pid::from_raw(pid)
+        {
+            scan.browsers.push(pid);
+        }
+    }
+    scan
+}
+
+fn browsers_in(proc: &Path, folder: &Path) -> Vec<Pid> {
+    scan_proc(proc, folder).browsers
+}
+
+fn in_use(folder: &Path) -> bool {
+    in_use_in(Path::new("/proc"), folder)
+}
+
+fn in_use_in(proc: &Path, folder: &Path) -> bool {
+    let scan = scan_proc(proc, folder);
+    if !scan.browsers.is_empty() {
+        return true;
+    }
+    if scan.starting.is_empty() {
+        return false;
+    }
+    let flag = flag_for(folder);
+    let uid = rustix::process::geteuid().as_raw();
+    let deadline = Instant::now() + START_SETTLE;
+    let mut pending = scan.starting;
+    loop {
+        let mut next = Vec::new();
+        for path in pending {
+            let Ok(line) = fs::read(path.join("cmdline")) else {
+                continue;
+            };
+            if line.is_empty() {
+                if may_be_starting(&path, uid) {
+                    next.push(path);
+                }
+            } else if has_folder(&line, &flag) {
+                return true;
+            }
+        }
+        if next.is_empty() {
+            return false;
+        }
+        if Instant::now() >= deadline {
+            return true;
+        }
+        pending = next;
+        std::thread::yield_now();
+    }
 }
 
 async fn left(folder: &Path) {
-    while !browsers(folder).is_empty() {
+    while in_use(folder) {
         time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -102,6 +210,10 @@ async fn left(folder: &Path) {
 impl Profile {
     /// Locks the profile, or says `None` while a host or a browser still has it.
     fn take(node: &Path, profile: Uuid) -> io::Result<Option<Self>> {
+        Self::take_in(node, profile, Path::new("/proc"))
+    }
+
+    fn take_in(node: &Path, profile: Uuid, proc: &Path) -> io::Result<Option<Self>> {
         let dir = node.join(PROFILES);
         private(&dir)?;
         let log = OpenOptions::new()
@@ -113,7 +225,7 @@ impl Profile {
         if !crate::try_lock(&log)? {
             return Ok(None);
         }
-        if !browsers(&folder).is_empty() {
+        if in_use_in(proc, &folder) {
             log.unlock()?;
             return Ok(None);
         }
@@ -135,7 +247,11 @@ impl Profile {
     /// The profile's own folder for this lease. A set-up that outlived its claim can come here after its generation was
     /// confirmed closed, and must not open the profile under the next run.
     fn open(node: &Path, lease: &Lease) -> io::Result<Self> {
-        let profile = Self::take(node, lease.profile)?.ok_or_else(|| {
+        Self::open_in(node, lease, Path::new("/proc"))
+    }
+
+    fn open_in(node: &Path, lease: &Lease, proc: &Path) -> io::Result<Self> {
+        let profile = Self::take_in(node, lease.profile, proc)?.ok_or_else(|| {
             io::Error::other("the browser of an earlier run still has the profile")
         })?;
         if profile.closed_generation()? >= lease.profile_generation {
@@ -149,7 +265,11 @@ impl Profile {
 
 /// Whether this generation is closed for good: no browser is left on the profile, and none starts for it any more.
 pub fn closed(node: &Path, closing: &Closing) -> io::Result<bool> {
-    let Some(profile) = Profile::take(node, closing.profile)? else {
+    closed_in(node, closing, Path::new("/proc"))
+}
+
+fn closed_in(node: &Path, closing: &Closing, proc: &Path) -> io::Result<bool> {
+    let Some(profile) = Profile::take_in(node, closing.profile, proc)? else {
         return Ok(false);
     };
     // A late ask for an earlier generation opens none of the later ones again.
@@ -455,5 +575,87 @@ mod tests {
         assert!(close(2));
         drop(persons.stdin.take());
         persons.wait().unwrap();
+    }
+
+    #[test]
+    fn a_profile_stays_busy_while_a_starting_process_has_no_command_line_yet() {
+        let dir = TempDir::new("browser-profile-starting");
+        let proc = dir.path().join("proc");
+        let entry = proc.join("4242");
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(entry.join("cmdline"), b"").unwrap();
+        fs::write(
+            entry.join("stat"),
+            "4242 (chromium) R 1 1 1 0 -1 4194304 5 0 0 0 0 0 0 0 20 0 1 0 100 57344\n",
+        )
+        .unwrap();
+
+        let id = Uuid::new_v4();
+        let folder = dir.path().join(PROFILES).join(id.to_string());
+        let closing = |profile_generation| Closing {
+            profile: id,
+            profile_generation,
+        };
+        assert!(!closed_in(dir.path(), &closing(1), &proc).unwrap());
+        assert!(Profile::open_in(dir.path(), &lease(id, 1), &proc).is_err());
+        assert!(browsers_in(&proc, &folder).is_empty());
+
+        fs::write(
+            entry.join("cmdline"),
+            format!("chromium\0--user-data-dir={}\0", folder.display()),
+        )
+        .unwrap();
+        assert!(!closed_in(dir.path(), &closing(1), &proc).unwrap());
+        assert!(Profile::open_in(dir.path(), &lease(id, 1), &proc).is_err());
+        assert_eq!(
+            browsers_in(&proc, &folder),
+            vec![Pid::from_raw(4242).unwrap()]
+        );
+
+        fs::remove_dir_all(&entry).unwrap();
+        assert!(closed_in(dir.path(), &closing(1), &proc).unwrap());
+        assert!(Profile::open_in(dir.path(), &lease(id, 2), &proc).is_ok());
+    }
+
+    #[test]
+    fn a_zombie_or_kernel_thread_with_empty_command_line_does_not_hold_a_profile() {
+        let dir = TempDir::new("browser-profile-ignored-empty");
+        let proc = dir.path().join("proc");
+        let write_entry = |pid: &str, cmdline: &[u8], stat: &str| {
+            let entry = proc.join(pid);
+            fs::create_dir_all(&entry).unwrap();
+            fs::write(entry.join("cmdline"), cmdline).unwrap();
+            fs::write(entry.join("stat"), stat).unwrap();
+        };
+
+        write_entry(
+            "4243",
+            b"",
+            "4243 (gsettings) Z 1 1 1 0 -1 4227084 219 0 0 0 0 0 0 0 20 0 1 0 731 0\n",
+        );
+        write_entry(
+            "4244",
+            b"",
+            "4244 (kworker/0:1) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 10 0\n",
+        );
+        write_entry(
+            "4245",
+            b"",
+            "4245 (sh (1)) R 1 1 1 0 -1 4194308 5 0 0 0 0 0 0 0 20 0 1 0 100 0\n",
+        );
+        let person = dir.path().join("person");
+        write_entry(
+            "4246",
+            format!("chromium\0--user-data-dir={}\0", person.display()).as_bytes(),
+            "4246 (chromium) S 1 1 1 0 -1 4194304 5 0 0 0 0 0 0 0 20 0 1 0 100 0\n",
+        );
+
+        let id = Uuid::new_v4();
+        let closing = |profile_generation| Closing {
+            profile: id,
+            profile_generation,
+        };
+        assert!(closed_in(dir.path(), &closing(1), &proc).unwrap());
+        assert!(Profile::open_in(dir.path(), &lease(id, 2), &proc).is_ok());
     }
 }
