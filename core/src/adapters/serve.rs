@@ -132,6 +132,7 @@ pub struct Core {
 }
 
 pub(crate) struct App {
+    pub(crate) clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     prompts: device_sign_in::Prompts,
     engine: Engine,
     edit_released: watch::Sender<u64>,
@@ -171,6 +172,13 @@ pub(crate) struct App {
 }
 
 impl App {
+    pub(crate) fn now(&self) -> f64 {
+        (self.clock)()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64()
+    }
+
     /// How long a node goes unheard before it counts as silent, for the alert (lina#2557) and for the app alike.
     fn silence(&self) -> Duration {
         self.lease + self.hold
@@ -345,7 +353,9 @@ pub async fn serve_with_routine_clock(
         .await?,
     );
     mcp_oauth.proxy.start().await?;
+    let clock: Arc<dyn Fn() -> SystemTime + Send + Sync> = Arc::new(routine_now);
     let app = Arc::new(App {
+        clock: Arc::clone(&clock),
         prompts: Default::default(),
         engine: Engine {
             engines: crate::wire::engines::Engines::new(usize::from(core.engine_limit.get())),
@@ -610,7 +620,7 @@ pub async fn serve_with_routine_clock(
         "goal activity",
         crate::goals::activity::notifications(app.services.store.clone(), app.activity.clone()),
     );
-    panics::spawn("routines", talk::routines(app, routine_now));
+    panics::spawn("routines", talk::routines(app, move || clock()));
     // The gate checks the direct peer, so each request carries the address it came from.
     axum::serve(
         listener,

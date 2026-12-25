@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
-use super::{App, AppState, Refusal, Res, now, query, tagged_stamped};
+use super::{App, AppState, Refusal, Res, query, tagged_stamped};
 use crate::goals;
 use crate::goals::drive::person_zone;
 use crate::model::ModelError;
@@ -162,17 +162,47 @@ async fn models_state(State(app): AppState, headers: HeaderMap) -> Response {
     tagged_stamped(&headers, fields)
 }
 
+async fn attach_sights(
+    tx: &Transaction<'_>,
+    now: f64,
+    accounts: &mut [Account],
+) -> Result<(), StoreError> {
+    let mut indices = Vec::new();
+    let mut pairs = Vec::new();
+    for (idx, account) in accounts.iter().enumerate() {
+        if let Some(read_at) = account.read_at {
+            indices.push(idx);
+            pairs.push((account.id.as_str(), read_at));
+        }
+    }
+    let seen = quota::observe_readings(tx, now, &pairs).await?;
+    for (idx, first_seen_at) in indices.into_iter().zip(seen) {
+        accounts[idx].first_seen_at = first_seen_at;
+    }
+    Ok(())
+}
+
 async fn quota(State(app): AppState, headers: HeaderMap) -> Res {
-    let (cards, accounts) = tokio::join!(fetch(&app, QUOTAS), fetch(&app, ACCOUNTS));
+    let (cards, accounts_data) = tokio::join!(fetch(&app, QUOTAS), fetch(&app, ACCOUNTS));
     let fields = match cards {
         Ok(data) => {
-            let history = app.shared(async |tx| History::read(tx).await).await?;
+            let mut accounts = quota_accounts(&data, false);
+            let now = app.now();
+            let history = app
+                .services
+                .store
+                .shared_quiet(async |tx| {
+                    attach_sights(tx, now, &mut accounts).await?;
+                    History::read(tx).await
+                })
+                .await
+                .map_err(Refusal::store)?;
             // The quotas stand without the accounts: what only those would tell is then `unknown`.
-            let accounts = accounts.unwrap_or_else(|message| {
+            let accounts_data = accounts_data.unwrap_or_else(|message| {
                 eprintln!("lina-core: no account states: {message}");
                 Value::Null
             });
-            quota_view(&data, &switches(&accounts), &history, now())
+            quota_view(accounts, &switches(&accounts_data), &history, now)
         }
         Err(message) => json!({"quota": null, "missing": null, "errors": unread(message)}),
     };
@@ -184,7 +214,7 @@ async fn quota(State(app): AppState, headers: HeaderMap) -> Res {
 pub(super) async fn sampling_quota(app: Arc<App>) {
     let store = &app.services.store;
     let due = store
-        .shared_quiet(async |tx| quota::next_due(tx, now()).await)
+        .shared_quiet(async |tx| quota::next_due(tx, app.now()).await)
         .await
         .unwrap_or_else(|error| {
             crate::store::report(&error);
@@ -192,43 +222,45 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
         });
     let mut every = interval_at(Instant::now() + due, quota::EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut dates = Dates::default();
     loop {
         every.tick().await;
-        let accounts = match fetch(&app, QUOTAS).await {
+        let mut accounts = match fetch(&app, QUOTAS).await {
             Ok(data) => quota_accounts(&data, false),
             Err(message) => {
                 eprintln!("lina-core: no quota sample: {message}");
                 Vec::new()
             }
         };
-        let now = now();
-        let twins: Vec<&str> = accounts
-            .iter()
-            .filter(|account| account.twin)
-            .map(|account| account.id.as_str())
-            .collect();
-        let readings: Vec<Reading> = accounts
-            .iter()
-            .filter(|account| !account.twin)
-            .flat_map(|account| {
-                let at = dates.of(account, now);
-                account
-                    .windows
-                    .iter()
-                    // The store refuses a NUL, and with it every sample of the round.
-                    .filter(|w| w.not_read_since.is_none() && !w.key.contains('\0'))
-                    .map(move |w| Reading {
-                        account: &account.id,
-                        window: &w.key,
-                        at,
-                        percent: w.percent,
-                        reset: w.reset,
-                    })
-            })
-            .collect();
+        let now = app.now();
         if let Err(error) = store
-            .shared_quiet(async |tx| quota::record(tx, now, &twins, &readings).await)
+            .shared_quiet(async |tx| {
+                attach_sights(tx, now, &mut accounts).await?;
+                let twins: Vec<&str> = accounts
+                    .iter()
+                    .filter(|account| account.twin)
+                    .map(|account| account.id.as_str())
+                    .collect();
+                let readings: Vec<Reading> = accounts
+                    .iter()
+                    .filter(|account| !account.twin)
+                    .flat_map(|account| {
+                        let at = sample_at(account.read_at, account.first_seen_at, now);
+                        account
+                            .windows
+                            .iter()
+                            // The store refuses a NUL, and with it every sample of the round.
+                            .filter(|w| w.not_read_since.is_none() && !w.key.contains('\0'))
+                            .map(move |w| Reading {
+                                account: &account.id,
+                                window: &w.key,
+                                at,
+                                percent: w.percent,
+                                reset: w.reset,
+                            })
+                    })
+                    .collect();
+                quota::record(tx, now, &twins, &readings).await
+            })
             .await
         {
             crate::store::report(&error);
@@ -236,25 +268,12 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
     }
 }
 
-/// By account, the time the gateway gave its last reading and the time the samples of that reading are stored at.
-#[derive(Default)]
-struct Dates(HashMap<String, (f64, f64)>);
-
-impl Dates {
-    /// When the samples of `account` were taken. A gateway whose clock is ahead names a time still to come: that reading
-    /// is dated at the core's read, and keeps this date while the gateway serves it, so it stays one sample.
-    fn of(&mut self, account: &Account, now: f64) -> f64 {
-        let Some(read_at) = account.read_at else {
-            return now;
-        };
-        match self.0.get(&account.id) {
-            Some(&(read, at)) if read == read_at => at,
-            _ => {
-                let at = read_at.min(now);
-                self.0.insert(account.id.clone(), (read_at, at));
-                at
-            }
-        }
+/// When the samples of an account reading are stored. A gateway whose clock is ahead names a time still to come:
+/// that reading is dated at the core's first sight of it, so it stays one sample even across restarts.
+fn sample_at(read_at: Option<f64>, first_seen_at: Option<f64>, now: f64) -> f64 {
+    match read_at {
+        None => now,
+        Some(read_at) => first_seen_at.map_or(read_at.min(now), |seen| read_at.min(seen)),
     }
 }
 
@@ -333,6 +352,8 @@ struct Account {
     plan: String,
     /// When the gateway read the windows, if it says so.
     read_at: Option<f64>,
+    /// When the core first saw `read_at`, if it was dated ahead of the core's clock.
+    first_seen_at: Option<f64>,
     /// The name [`ACCOUNTS`] lists the account by.
     pin: Option<String>,
     /// When the sign-in ends. The gateway says it of a Claude account only, from a week before.
@@ -344,6 +365,12 @@ struct Account {
 }
 
 impl Account {
+    fn saw_far_ahead(&self) -> bool {
+        self.read_at
+            .zip(self.first_seen_at)
+            .is_some_and(|(at, seen)| at - seen > CLOCKS_APART)
+    }
+
     /// The first that holds. The gateway has no field for an account that is signed out: apart from `signInEnds` it is
     /// only words in `error`, whose meaning is never read. Such an account is `unknown` once a reading
     /// fails or is too old for a 5-hour rate: the gateway may keep an old reading and never try again.
@@ -351,9 +378,11 @@ impl Account {
         if self.sign_in_ends.is_some_and(|end| end <= now) {
             return "reauth";
         }
-        // A reading dated further ahead could be of any age.
-        let fresh =
-            |at: f64| (-CLOCKS_APART..=quota::FIVE_HOURS.as_secs_f64()).contains(&(now - at));
+        // A reading dated further ahead when first seen could be of any age even after that date arrives.
+        let fresh = |at: f64| {
+            !self.saw_far_ahead()
+                && (-CLOCKS_APART..=quota::FIVE_HOURS.as_secs_f64()).contains(&(now - at))
+        };
         match on {
             Some(false) => "paused",
             Some(true) if !self.failed && self.read_at.is_some_and(fresh) => "ok",
@@ -462,6 +491,7 @@ fn account(card: &Value) -> Account {
         plan: nonempty(&card["plan"]).unwrap_or_default().to_owned(),
         // An older reading served in place of a new one may be dated by `asOf` alone.
         read_at: unix_time(&card["readAt"]).or_else(|| unix_time(&card["asOf"])),
+        first_seen_at: None,
         pin: nonempty(&card["pin"]).map(str::to_owned),
         sign_in_ends: unix_time(&card["signInEnds"]),
         failed: truthy(&card["error"]) || truthy(&card["readError"]) || !card["asOf"].is_null(),
@@ -520,9 +550,14 @@ fn mean(values: &[f64]) -> Option<f64> {
     (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
 }
 
-fn quota_view(data: &Value, on: &HashMap<&str, bool>, history: &History, now: f64) -> Value {
+fn quota_view(
+    accounts: Vec<Account>,
+    on: &HashMap<&str, bool>,
+    history: &History,
+    now: f64,
+) -> Value {
     let mut groups: Vec<(String, Vec<Account>)> = Vec::new();
-    for account in quota_accounts(data, false) {
+    for account in accounts {
         let service = service_of(&account.provider);
         match groups.iter_mut().find(|(name, _)| *name == service) {
             Some((_, group)) => group.push(account),
@@ -563,8 +598,10 @@ fn quota_view(data: &Value, on: &HashMap<&str, bool>, history: &History, now: f6
                 .iter()
                 .enumerate()
                 .map(|(index, account)| {
-                    // A time still to come, from a gateway whose clock is ahead, says nothing about the age.
-                    let read_at = account.read_at.filter(|at| *at <= now);
+                    // A time still to come, or dated far ahead when first seen, says nothing about the age.
+                    let read_at = account
+                        .read_at
+                        .filter(|at| *at <= now && !account.saw_far_ahead());
                     let on = account.pin.as_deref().and_then(|pin| on.get(pin).copied());
                     let windows = |short: bool| -> Vec<Value> {
                         account
@@ -1118,15 +1155,30 @@ mod tests {
 
     #[test]
     fn a_reading_from_a_clock_ahead_keeps_the_date_it_was_first_stored_at() {
-        let read = |at: f64| account(&json!({"provider": "claude", "name": "main", "readAt": at}));
         let (hour, start) = (3600.0, 1_800_000_000.0);
-        let mut dates = Dates::default();
-        let ahead = read(start + hour);
+        let ahead = start + hour;
         // Served unchanged until the core's clock has passed the time it names.
-        let kept = [0.0, 0.5, 1.5].map(|hours| dates.of(&ahead, start + hours * hour));
+        let kept =
+            [0.0, 0.5, 1.5].map(|hours| sample_at(Some(ahead), Some(start), start + hours * hour));
         assert_eq!(kept, [start; 3]);
         let next = start + 2.0 * hour;
-        assert_eq!(dates.of(&read(next), next + 60.0), next, "a new reading");
+        assert_eq!(
+            sample_at(Some(next), None, next + 60.0),
+            next,
+            "a new reading"
+        );
+    }
+
+    #[test]
+    fn an_account_seen_far_ahead_stays_unknown_when_that_date_arrives() {
+        let start = 1_800_000_000.0;
+        let far = start + 3.0 * 24.0 * 3600.0;
+        let mut acct = account(&json!({"provider": "claude", "name": "main", "readAt": far}));
+        acct.first_seen_at = Some(start);
+        assert_eq!(acct.state(Some(true), start), "unknown");
+        assert_eq!(acct.state(Some(true), far + 3600.0), "unknown");
+        acct.first_seen_at = Some(far - 300.0);
+        assert_eq!(acct.state(Some(true), far + 3600.0), "ok");
     }
 
     #[test]
@@ -1155,6 +1207,7 @@ mod tests {
             twin: false,
             plan: "pro".to_owned(),
             read_at: None,
+            first_seen_at: None,
             pin: None,
             sign_in_ends: None,
             failed: false,
