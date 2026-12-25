@@ -228,6 +228,29 @@ async fn a_computed_value_that_differs_fails_its_claim() {
 }
 
 #[tokio::test]
+async fn a_key_claim_that_rests_on_one_origin_fails_unless_it_is_first_hand() {
+    let key = |first_hand: bool| {
+        sources_file(|file| {
+            file["sources"][0]["origin"] = json!("Harbor Town");
+            file["sources"][0]["first_hand"] = json!(first_hand);
+            file["claims"][0]["key"] = json!(true);
+            file["claims"][0]["counter"] =
+                json!({"search": "Harbor Town 2024 rainfall wrong", "read": ["s2"], "holds": true});
+        })
+    };
+    assert_eq!(
+        rerun(with("sources.json", Some(key(false).as_bytes()))).await,
+        Verdict::Failed(vec![
+            "c1: its sources share one origin, and none is first-hand".into()
+        ])
+    );
+    assert_eq!(
+        rerun(with("sources.json", Some(key(true).as_bytes()))).await,
+        Verdict::Passed
+    );
+}
+
+#[tokio::test]
 async fn a_source_without_its_kept_copy_does_not_open() {
     assert_eq!(
         rerun(with("sources/notes.txt", None)).await,
