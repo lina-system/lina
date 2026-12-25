@@ -521,7 +521,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     if (token === null || token !== readToken() || signIn(token)) dropPairCode();
   };
   if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={connected} onKept={paired} onLeave={leavePairing} />;
-  if (entry) return <TokenEntry store={store} onKept={signIn} />;
+  if (entry) return <TokenEntry store={store} onKept={paired} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><OutgoingCtx.Provider value={outgoing}><GoalNavigation.Provider value={goals}>
       {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}

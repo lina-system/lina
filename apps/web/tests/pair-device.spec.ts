@@ -117,6 +117,8 @@ async function signOut(page: Page, second: Page): Promise<void> {
 async function signInAndWrite(page: Page, token: string, other: Page): Promise<void> {
   await page.getByTestId("token-entry").getByLabel("앱 토큰").fill(token);
   await page.getByRole("button", { name: "들어가기" }).click();
+  // The former person's drafts are cleared first, and for someone else the app then starts again.
+  await expect(page.getByTestId("token-entry")).toHaveCount(0);
   await goTo(page, THREAD);
   await message(page).fill(DRAFT);
   await expect(other.locator("body")).toHaveAttribute("data-heard", "");

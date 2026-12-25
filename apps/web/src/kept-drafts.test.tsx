@@ -21,7 +21,7 @@ import { SettingsEdits } from "./ui/settings-edits";
 import { talkTarget } from "./ui/talk-target";
 import { AudioTake } from "./views/view-audio";
 
-afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => cleanup()); setPairCode(null); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
 const CHAT = "대화에 쓰던 글", GOAL = "목표에 쓰던 글", NONE = { pictures: [], references: [], pasted: [] };
 
@@ -306,6 +306,21 @@ test.each([[null], ["token-a"]])("a QR opened while the one before it is still s
   await act(settle);
   // Where the app starts again, the screen stands until the new page does.
   expect([screen.queryByTestId("pair-entry") !== null, readToken(), restart.mock.calls.length]).toEqual([former !== null, "token-of-FIRST", former ? 1 : 0]);
+});
+
+test("a QR opened while a typed token is still signing in stays, and leaving it goes on with that sign-in", async () => {
+  writeToken("token-a");
+  const answer = heldClearing(), restart = vi.fn();
+  render(<App store={new Store(signedIn(new SyntheticSource()))} restart={restart} />);
+  await act(async () => { localStorage.removeItem("lina-app:token"); window.dispatchEvent(new StorageEvent("storage", { key: "lina-app:token" })); });
+  await enter("token-b");
+  await act(async () => setPairCode("SECOND"));
+  await act(async () => { answer(); await settle(); });
+  expect(screen.getByTestId("pair-replace")).toBeTruthy();
+  expect(restart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("pair-leave"));
+  await act(settle);
+  expect([readToken(), restart.mock.calls.length]).toEqual(["token-b", 1]);
 });
 
 test("another person's token takes the pins of the one before off the device, and the same token keeps them", async () => {
