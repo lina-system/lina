@@ -870,13 +870,22 @@ async fn take_answer(
                     Ok(method) => method,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
+            tx.batch_execute("SAVEPOINT answered").await?;
             let todos = match goals::todo_answer(tx, todo, given.kept).await? {
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
             if (spend || resume) && todos.contains(&todo) {
                 if spend {
-                    goals::spend::answered(tx, todo).await?;
+                    let by = asking
+                        .device()
+                        .map(Device::by)
+                        .expect("only an owner device answers a spending card");
+                    if let Err(faults) = goals::spend::answered(tx, todo, &by).await? {
+                        // The answer alone is undone: a passkey's challenge that was used for it stays used.
+                        tx.batch_execute("ROLLBACK TO SAVEPOINT answered").await?;
+                        return Ok(Err(super::settings::invalid_settings(&faults)));
+                    }
                 } else {
                     goals::resume_answered(tx, todo).await?;
                 }

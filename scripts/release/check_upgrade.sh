@@ -600,10 +600,7 @@ if [[ $("$(dirname "${old_restore#bash }")/release/lina-core" 2>&1 || true) != *
     settings '{"channels": {"check-upgrade": true}, "intake": {"accept_mode": {"agent": "observe"}}}'
     refused "$old_restore" "cannot repeat that (found: accept mode)" "after agents could no longer start work by themselves"
     settings '{"intake": {}}'
-    db "WITH kept AS (INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state, ended_by)
-            VALUES (gen_random_uuid(), 'lina', 'check-upgrade', 'agent', 'done', 'core') RETURNING todo_id)
-        INSERT INTO goals.spend_cards (todo_id, kind, day_cap, month_cap, margin, approved, answered_at)
-            SELECT todo_id, 'caps', 1, 600000000, 50, true, now() FROM kept" >/dev/null
+    settings '{"spending": {"day": 1, "month": 600000000, "margin_percent": 50}}'
     refused "$old_restore" "cannot repeat that (found: spending limit)" "after a spending limit was lowered"
     owner_core keep channels leave-out talk t-check r-one >/dev/null
     expect "a way back to $old_version, which cannot repeat what was withdrawn since, is refused"

@@ -1,5 +1,18 @@
 const machines = [
-  { name: '편집실', running: 1, cap: 2, on: true, line: '연결됨', room: '사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개', keeper: 0, tools: [['탐색', '정상 · 로그인됨', '로그인']] },
+  {
+    name: '편집실',
+    running: 1,
+    cap: 2,
+    on: true,
+    line: '연결됨',
+    keeper: 0,
+    tools: [['탐색', '정상 · 로그인됨', '로그인']],
+    seen: '방금',
+    room: '메모리 6 GB · 프로세서 2.5개 · GPU 0개',
+    facts: ['리눅스', 'x86_64', '컨테이너 슬롯', '없음'],
+    grants: [null, null, null],
+    space: '120 GB',
+  },
   {
     name: '조판실',
     running: 1,
@@ -9,8 +22,25 @@ const machines = [
     alert: true,
     keeper: 1,
     tools: [['탐색', '로그인 필요 · 2시간 전', '로그인']],
+    seen: '방금',
+    facts: ['macOS', 'aarch64', '기기 전체', 'macOS 작업만'],
+    grants: [true, false, null],
   },
-  { name: '녹음실', running: 0, cap: 1, on: false, line: '연결 끊김', alert: true, keeper: 3, tools: [] },
+  {
+    name: '녹음실',
+    running: 0,
+    cap: 1,
+    on: false,
+    line: '연결 끊김',
+    alert: true,
+    keeper: 3,
+    tools: [],
+    seen: '3시간 전',
+    room: '메모리 4 GB · 프로세서 2개 · GPU 0개',
+    facts: ['리눅스', 'x86_64', '컨테이너 슬롯', '없음'],
+    grants: [null, null, null],
+    space: '40 GB',
+  },
 ]
 const toolNames = ['도구 가', '도구 나', '도구 다']
 const depths = ['낮음', '보통', '높음']
@@ -47,8 +77,8 @@ const setParts = (line) =>
 const setRow = (title, sub = '', end = '', lead = '') => `<div class="set-row">${lead}${setLines(title, sub)}${end}</div>`
 const setLink = (route, title, sub = '', face = '') =>
   btn('go:' + route, face + setLines(title, sub) + icon('next'), 'set-row')
-const setGroup = (title, rows) =>
-  `<section class="set-group">${title ? `<h3>${title}</h3>` : ''}<div>${rows.join('')}</div></section>`
+const setGroup = (title, rows, aside = '') =>
+  `<section class="set-group">${title ? `<h3>${title}${aside ? `<span>${aside}</span>` : ''}</h3>` : ''}<div>${rows.join('')}</div></section>`
 const setPill = (text) => `<small class="set-pill">${text}</small>`
 const setValue = (text) => `<small class="set-end">${text}</small>`
 // One line per service, and under it one per account that gives nothing. An account whose state is not known says so before its last amount, with the time of that reading, and has no bar.
@@ -61,8 +91,49 @@ const setFacts = (title, facts) =>
   `<section class="set-group"><div class="set-facts"><h3>${title}</h3>${facts.map(([name, value]) => setRow(name, '', setValue(value))).join('')}</div></section>`
 const setPick = (label, options, chosen) =>
   `<label>${label}<select aria-label="${label}">${options.map((o) => `<option ${o === chosen ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`
+const setSpending = () =>
+  `<section class="set-group"><h3>지출 상한</h3><div class="set-form set-spending">${[
+    ['하루 지출 상한', 120],
+    ['월 지출 상한', 600],
+    ['지출 초과 허용 (%)', 50],
+  ]
+    .map(([label, value]) => `<label>${label}<input inputmode="decimal" value="${value}"></label>`)
+    .join('')}<button type="button" class="set-save" disabled>저장</button></div></section>`
 const setColumns = (main, aside) => `<div class="set-columns"><div>${main}</div><div>${aside}</div></div>`
 const setOffline = (m) => (m.on ? '' : setGroup('', [setRow(m.name + ' 연결 끊김', '새 작업을 받지 못함')]))
+// A disconnected node keeps the values of its last report, with that report's time.
+const lastValues = (m) => (m.on ? '' : '마지막 값 ' + m.seen)
+const nodeStatus = (m) =>
+  setGroup('', [
+    setRow(
+      m.name,
+      `${setParts(`${m.line} · 마지막 확인 ${m.seen}`)}<br>${setParts(m.room || '남은 자원 측정 안 됨')}`,
+      m.on ? setPill(m.room ? '사용 가능' : '연결됨') : '',
+      setLead('servers'),
+    ),
+  ])
+const nodeFacts = (m) =>
+  setGroup(
+    '측정값',
+    [
+      ...['운영체제', '아키텍처', '할당 방식', '작업 조건'].map((name, i) => setRow(name, '', setValue(m.facts[i]))),
+      setRow('여유 공간', '', setValue(m.space || '측정 안 됨') + (m.on && m.space ? setPill('사용 가능') : '')),
+    ],
+    lastValues(m),
+  )
+// A permission nobody checked is neither allowed nor denied.
+const grantWord = (granted) => (granted == null ? '확인 안 됨' : granted ? '허용됨' : '거부됨')
+const nodePermissions = (m) => {
+  const tools = m.tools.length ? m.tools.map(([name, line]) => name + ' ' + line.split(' · ')[0]) : ['도구 없음']
+  return setGroup(
+    '앱 권한',
+    [
+      ...['화면 기록', '화면 제어', '브라우저'].map((name, i) => setRow(name, '', setValue(grantWord(m.grants[i])))),
+      setRow('도구 접근', setParts(tools.join(' · '))),
+    ],
+    lastValues(m),
+  )
+}
 const setCrumbs = (above, title) =>
   mobile.matches
     ? ''
@@ -209,7 +280,7 @@ const settingPages = {
           setRow('그 외 → 도구 가'),
         ]) +
           setGroup('기본값', [setLink('settings/default-runner', '기본 실행 도구', toolNames[0])]),
-        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${toolNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>`,
+        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${toolNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>` + setSpending(),
       ),
   ],
 }
@@ -228,6 +299,7 @@ const settingPlaces = () => [
     keys.map((key) => [settingTitle(key), group, '모든 에이전트', settingWords[key] || '', settingRoute(key)]),
   ),
   ['배정 규칙', '고급', '모든 에이전트', '작업 라벨', 'settings/advanced'],
+  ['지출 상한', '고급', '계정 전체', '비용 예산 한도', 'settings/advanced'],
   ...names.map((name, i) => [name, '에이전트', name + '만', '에이전트 담당', 'talk/' + i]),
   ...machines.map((m, i) => [m.name, '기기', m.name + '만', '기기 노드 컴퓨터', 'nodes/' + i]),
 ]
@@ -344,7 +416,7 @@ function nodesView(id) {
     '노드 상태',
     machines.map(
       (m, i) =>
-        `<div class="set-row">${btn('go:nodes/' + i, (mobile.matches ? '' : setLead('devices')) + setLines(m.name, setParts(m.room || m.line)), 'set-open')}${m.on ? (m.alert ? btn('flag:', '탐색 로그인', 'set-plain') : setPill('연결됨')) : ''}</div>`,
+        `<div class="set-row">${btn('go:nodes/' + i, (mobile.matches ? '' : setLead('devices')) + setLines(m.name, setParts(m.on && m.room ? '사용 가능 · ' + m.room : m.line)), 'set-open')}${m.on ? (m.alert ? btn('flag:', '탐색 로그인', 'set-plain') : setPill('연결됨')) : ''}</div>`,
     ),
   )
   const stats = setStats([
@@ -380,7 +452,7 @@ function nodePage(m) {
     flag('빠른 머신', m.cap > 1),
   ])
   const tools = m.tools.length
-    ? setGroup('도구', m.tools.map(([name, line, act]) => setRow(name, line, btn('flag:', act))))
+    ? setGroup('도구', m.tools.map(([name, line, act]) => setRow(name, line, btn('flag:', act))), lastValues(m))
     : ''
   const node = setGroup('노드', [
     setRow('노드 이름', m.name, btn('flag:', '편집')),
@@ -388,5 +460,10 @@ function nodePage(m) {
     setRow('토큰', '', btn('flag:', '교체', '', '토큰 교체')),
     setRow('노드', '', btn('flag:', '제거', 'set-danger', '노드 제거')),
   ])
-  return setPage(m.name, mobile.matches ? setOffline(m) + setColumns(own + tools, node) : setColumns(own + tools, setOffline(m) + node), { device: machines.indexOf(m) })
+  const main = own + tools + nodePermissions(m)
+  // A phone has no second column, so the state stands over the settings.
+  const body = mobile.matches
+    ? setOffline(m) + nodeStatus(m) + setColumns(main, node + nodeFacts(m))
+    : setColumns(main, setOffline(m) + node + nodeStatus(m) + nodeFacts(m))
+  return setPage(m.name, body, { device: machines.indexOf(m) })
 }

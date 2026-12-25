@@ -31,6 +31,8 @@ pub enum StoreError {
     MissingGoalReading(uuid::Uuid),
     #[error("run {0} was claimed without the browser profile its task needs")]
     ProfileNotHeld(uuid::Uuid),
+    #[error("the settings hold invalid spending limits: {0}")]
+    InvalidSpending(String),
     #[error("another core holds this store")]
     Locked,
     #[error("the connection that holds the core lock ended")]

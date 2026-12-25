@@ -4,10 +4,11 @@ import type { MachineTool, NodeInvite, NodesView, RecordNode, Routes, Settings, 
 import { ago, dateClock } from "../time";
 import { SETTINGS_WORD as S } from "../settings-words";
 import { serviceName, SEP, W } from "../words";
+import { SPENDING_FIELDS, spendingText } from "./spending";
 
 export const BUILTIN_RUNNER = "lina-engine", CAP_MIN = 1, CAP_MAX = 16, RULE_SIZES = ["S", "M", "L"] as const, ACCESS = ["read-only", "workspace-write", "full"] as const;
 export type RuleSize = (typeof RULE_SIZES)[number];
-const CONNECTED_WITHIN = 10 * 60, RULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/;
+const RULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -73,10 +74,11 @@ export interface DeviceRow { readonly name: string; readonly device: SettingsDev
 export const hasReport = (node: RecordNode) => node.joined && node.reported;
 
 export function devicesOf(settings: Settings, machines: NodesView | undefined): DeviceRow[] {
-  const listed = settings.devices?.nodes ?? {}, read = machines?.nodes ?? [], at = machines?.at ?? 0;
+  // The core says when a node counts as silent. Until it does, as on a copy kept from an older core, none is called so.
+  const listed = settings.devices?.nodes ?? {}, read = machines?.nodes ?? [], at = machines?.at ?? 0, silentAfter = machines?.silentAfter ?? Infinity;
   const seen = (name: string): Pick<DeviceRow, "connected" | "running" | "tools"> => {
     const m = read.find((e) => e.name === name && hasReport(e));
-    return m ? { connected: m.seenAt !== null && at - m.seenAt <= CONNECTED_WITHIN, running: m.running, tools: m.tools } : { connected: null, running: 0, tools: [] };
+    return m ? { connected: m.seenAt !== null && at - m.seenAt <= silentAfter, running: m.running, tools: m.tools } : { connected: null, running: 0, tools: [] };
   };
   const work = read.filter(hasReport).map((m) => m.name).filter((n) => (listed[n]?.role ?? "work") === "work").map((name): DeviceRow => ({ name, device: listed[name] ?? {}, role: "work", ...seen(name) }));
   const rest = Object.entries(listed).filter(([, d]) => d.role === "files" || d.role === "person").map(([name, d]): DeviceRow => ({ name, device: d, role: d.role === "person" ? "person" : "files", ...seen(name) }));
@@ -84,7 +86,27 @@ export function devicesOf(settings: Settings, machines: NodesView | undefined): 
 }
 
 export const connectionWord = (row: DeviceRow) => (row.connected === null ? "" : row.connected ? W.connected : W.offline);
-export const failureWords = (row: DeviceRow) => row.tools.filter((r) => r.state === "failing").map((r) => W.toolFailed(r.name, r.failure ? W.failureWord[r.failure.kind] : W.toolState.failing));
+const toolProof = (tool: MachineTool) => W.toolFailed(tool.name, tool.failure ? W.failureWord[tool.failure.kind] : W.toolState[tool.state]);
+export const failureWords = (row: DeviceRow) => row.tools.filter((tool) => tool.state === "failing").map(toolProof);
+const contactAge = (seenAt: number, now: number) => ago(Math.max(0, now - seenAt));
+/** After a core restart the stored report can be newer than the stored contact, or the only one. */
+export const lastSeen = (node: RecordNode, now: number) => { const at = Math.max(node.seenAt ?? 0, node.lastReport?.at ?? 0); return at ? S.lastSeen(contactAge(at, now)) : null; };
+/** Whether the node's values are its present ones. The running core keeps a silent node's `live`, and after a restart it has none of a node it has not heard yet, though a stored contact still counts. */
+export const reportsNow = (row: DeviceRow | undefined, node: RecordNode | undefined) => row?.connected === true && (node?.live !== undefined || node?.lastReport?.live === undefined);
+export const reportOf = (row: DeviceRow | undefined, node: RecordNode | undefined) => (reportsNow(row, node) ? node?.live : node?.lastReport?.live);
+export const nodeStatus = (row: DeviceRow | undefined, node: RecordNode, now: number) => [(row && connectionWord(row)) || W.nodeWaiting, ...(row ? failureWords(row) : []), lastSeen(node, now)].filter((part) => part !== null);
+/** A node's facts arrive together in its first report. */
+export const hasFacts = (node: RecordNode) => node.os !== null;
+/** When values that are not the present ones were reported. */
+export const lastValue = (row: DeviceRow | undefined, node: RecordNode, now: number) => (reportsNow(row, node) ? null : node.lastReport ? S.lastValue(contactAge(node.lastReport.at, now)) : S.noReport);
+export const grantWord = (granted: boolean | null | undefined) => (granted == null ? S.notChecked : granted ? S.granted : S.denied);
+export const toolAccess = (node: RecordNode) => (node.tools.length ? node.tools.map(toolProof) : [W.toolMissing]);
+export const gib = (mib: number) => Number((mib / 1024).toFixed(1));
+/** Rounded down, so that too little space never reads as the 16 GB that would be enough. */
+export const freeGib = (mib: number) => Math.floor((mib / 1024) * 10) / 10;
+// The core's WORKSPACE_MIB: a node with less free space, or without a measurement, gets no work. An older node sends a failed measurement as zero.
+const WORKSPACE_MIB = 16 * 1024;
+export const lacksSpace = (live: NonNullable<RecordNode["live"]>) => (live.disk_mib ?? 0) < WORKSPACE_MIB;
 export const joinCommand = (origin: string, invite: NodeInvite) => `lina-node join ${origin} ${invite.code}`;
 export const nodeMeasure = (node: RecordNode) => [node.os && W.osWord[node.os], node.arch, node.cpus !== null && W.cpuCount(node.cpus), node.memory !== null && W.memoryGb(Math.round(node.memory / 1024)), W.gpuCount(node.gpus.length)].filter(Boolean).join(SEP);
 
@@ -347,6 +369,8 @@ function changeValue(change: Line, settings: Settings): ChangedValue {
     return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : changed(`${name} ${W.model}`);
   }
   if (change.path === "intake.model") return changed(S.intakeModel);
+  const limit = SPENDING_FIELDS.find((each) => change.path === `spending.${each}`);
+  if (limit) return both(S.spending[limit], (v) => (typeof v === "number" ? S.spending.value(limit, spendingText(limit, v)) : W.defaultValue));
   if (change.path === "notifications.enabled") return both(W.notifyAll, flag(true));
   if (parts[0] === "dnd") {
     const { title, start, end } = QUIET;
