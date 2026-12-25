@@ -64,7 +64,7 @@ Use the Bun API where one exists, and `node:*` only for the rest:
 From `agent-runtime/`, after `bun install`:
 
 ```sh
-bun run check:ts      # lint, format, prompt declarations, types of packages/* (not lina/)
+bun run check:ts      # lint, prompt declarations; format and types skip lina/
 bun run test:ts       # TypeScript tests of packages/* (not lina/)
 bun run test:rs       # cargo nextest and doctests
 bun lina/build.ts     # development binary; --release for a release build
