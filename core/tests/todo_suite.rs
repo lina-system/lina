@@ -826,6 +826,8 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         os_only: false,
         beside_server: false,
         browser: false,
+        grants: Default::default(),
+        allocation: None,
     };
     shared(s, async |tx| {
         nodes::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;

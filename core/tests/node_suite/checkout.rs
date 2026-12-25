@@ -1,4 +1,5 @@
 use super::*;
+use lina_core::settings::{self, SettingsEdit, SettingsWrite};
 
 fn order(until: u64) -> Value {
     json!({"call":"begin","kind":"order_place","summary":"Order chairs",
@@ -44,6 +45,38 @@ async fn a_retry_keeps_the_first_checkout_reserved_even_after_the_second_settles
     assert_eq!(balance(&h, goal).await, (50_000_000, 50_000_000));
     offer["content"]["item"] = json!("lamps");
     assert_eq!(act(&node, &run, offer).await.1["answer"], "refused");
+}
+
+async fn limit_day(h: &Harness, day: i64) {
+    let by = json!({"kind": "app", "principal": "owner", "device": "test"});
+    let patch = json!({"spending": {"day": day, "month": 600_000_000, "margin_percent": 50}});
+    let written = h
+        .shared(async |tx| {
+            let etag = settings::settings_revision(tx, None).await?.unwrap().etag();
+            settings::settings_write(tx, &etag, SettingsEdit::Patch(&patch), &by, false).await
+        })
+        .await;
+    assert!(matches!(written, SettingsWrite::Written { .. }));
+}
+
+#[tokio::test]
+async fn an_approved_order_waits_for_the_day_limit_saved_in_settings() {
+    let h = Harness::with_args("checkout_settings", &["--lease", "90"]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    h.queue_one("chairs", TaskOpts::default()).await;
+    let run = take(&node).await;
+    let until = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let offer = order(until);
+    approve(&h, &waiting(&node, &run, &offer).await).await;
+    limit_day(&h, 79_999_999).await;
+    assert_eq!(act(&node, &run, offer.clone()).await.1["answer"], "refused");
+    limit_day(&h, 80_000_000).await;
+    assert_eq!(act(&node, &run, offer).await.1["answer"], "go");
 }
 
 async fn balance(h: &Harness, goal: goals::GoalId) -> (i64, i64) {

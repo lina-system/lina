@@ -26,7 +26,8 @@ const HILL = picture("산", '<rect width="40" height="30" fill="#dcefd9"/><polyg
 
 export const LAST_MESSAGE_BEFORE_TODAY: readonly (number | undefined)[] = [0, undefined, 86_400], MANY_FINISHED = 60;
 const FINISHED_HOLED = 20, FINISHED_WORK = ["문서", "백업", "배포", "점검", "정리", "보고", "목록", "설정"], FINISHED_STEP = ["다듬기", "확인하기", "옮기기", "묶기", "살피기", "고치기", "나누기", "올리기"];
-export type SettingsVariant = "readonly" | "empty" | "models-down" | "accounts";
+/** `refused` holds a saved value that the core no longer takes, so it refuses every save. */
+export type SettingsVariant = "readonly" | "empty" | "models-down" | "accounts" | "refused";
 /** One subscription account as the gateway counts it. A short limit is a five-hour one, which the core counts for a model but never sends as a limit. */
 export interface SceneAccount { readonly provider: string; readonly id: string; readonly plan: string; readonly limits: { readonly key: string; percent: number; readonly resetAt: number | null; readonly short?: true; readonly readAt?: number | null; readonly notReadSince?: number | null }[]; readonly state?: "paused" | "reauth" | "unknown"; }
 export interface SettingsScene { readonly writable: boolean; readonly revisions: Settings[]; readonly history: SettingsAuditLine[]; readonly models: SettingsModel[]; readonly accounts: SceneAccount[]; readonly modelsDown: boolean; readonly linaAgent?: string; readonly personName?: string; readonly personPicture?: boolean; }
@@ -51,12 +52,16 @@ type Machine = Scene["devices"]["nodes"][number];
 type Failure = NonNullable<Machine["tools"][number]["failure"]>;
 export const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, tools: string[], failing: Readonly<Record<string, Failure>> = {}): Machine => ({
   name, keeper, joined: seenAt !== null, reported: seenAt !== null, seenAt, cap, running, os: "linux", arch: "x86_64", cpus: 8, memory: 16384, steady: true, fastLink: true, unconfined: [], userSetup: [], gpus: [], provenAt: null, osOnly: false,
+  grants: { screenRecording: null, accessibility: null, browser: null }, allocation: "container_slots", ...(seenAt === null ? {} : { lastReport: { at: seenAt } }),
   tools: tools.map((name) => ({
     name, state: failing[name] ? "failing" : "passing", failure: failing[name] ?? null, signingIn: false,
     signIn: failing[name]?.kind === "no_token" ? "needs_person" : "signed_in",
     ...(name === "탐색" && !failing[name] ? { signInChecked: true } : {}),
   })),
 });
+
+/** The core gives a node's report twice: as the present one and as the last one with its time. */
+const reporting = (row: Machine, live: NonNullable<Machine["live"]>): Machine => ({ ...row, live, ...(row.lastReport ? { lastReport: { ...row.lastReport, live } } : {}) });
 
 export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptions): Scene {
   const { now } = options, rng = mulberry32(seed), names = shuffle(rng, AGENT_NAMES).slice(0, options.delegatedTodos ? 4 : 3), machines = shuffle(rng, MACHINE_NAMES).slice(0, 3);
@@ -175,11 +180,13 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const filesName = MACHINE_NAMES.find((n) => !machines.includes(n)) ?? MACHINE_NAMES[0];
   return {
     now, rows, agents: { agents }, reports: {},
-    devices: { version: 1, at: now, nodes: [
-      { ...machineRow(machines[0], agentId(0), now - 20, 4, 2, ["글결", "탐색"]),
-        live: { cap: 2, avail_memory_mib: 6144, avail_cpus: 2.5, free_gpus: [], pressure: "ok", build_runs: 2, unrealized_memory_mib: 512 } },
-      machineRow(machines[1], agentId(1), now - 25, 4, 1, ["글결", "탐색"], { 탐색: { kind: "no_token", exitCode: 1, tail: "", since: now - 2 * HOUR } }),
-      machineRow(machines[2], agentId(1), now - 3 * HOUR, 2, 0, ["글결", "탐색"], { 글결: { kind: "timeout", exitCode: null, tail: "", since: now - 4 * HOUR } }),
+    devices: { version: 1, at: now, silentAfter: 1890, nodes: [
+      reporting(machineRow(machines[0], agentId(0), now - 20, 4, 2, ["글결", "탐색"]),
+        { cap: 2, avail_memory_mib: 6144, avail_cpus: 2.5, free_gpus: [], pressure: "ok", build_runs: 2, unrealized_memory_mib: 512, disk_mib: 122_880 }),
+      { ...machineRow(machines[1], agentId(1), now - 25, 4, 1, ["글결", "탐색"], { 탐색: { kind: "no_token", exitCode: 1, tail: "", since: now - 2 * HOUR } }),
+        os: "macos", arch: "aarch64", osOnly: true, grants: { screenRecording: true, accessibility: false, browser: null }, allocation: "whole_device" },
+      reporting(machineRow(machines[2], agentId(1), now - 3 * HOUR, 2, 0, ["글결", "탐색"], { 글결: { kind: "timeout", exitCode: null, tail: "", since: now - 4 * HOUR } }),
+        { avail_memory_mib: 4096, avail_cpus: 2, free_gpus: [], pressure: "ok", build_runs: 0, unrealized_memory_mib: 0, disk_mib: 40_960 }),
       machineRow(filesName, agentId(2), now - 15, 2, 0, ["보관"]),
     ] },
     settings: { ...settingsScene(now, options.settings ?? null), linaAgent: agents[0].id, personName: SYNTHETIC_OWNER.name, personPicture: true },
@@ -216,6 +223,7 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
   r2.worker!.runners!.codex.model = "openai/model-c:medium";
   r3.worker!.runners!.codex.model = "openai/model-c:medium";
   r3.worker!.routing!.push({ name: "quick", when: { labels_any: ["급함"], size: ["S"] }, runner: "dsh" }); r3.devices!.nodes!.모래톱.cap = 2;
+  if (variant === "refused") r3.worker!.runners!.claude.on = false;
   const revisions = [{}, r1, r2, r3];
   const by = [{ kind: "cli", principal: SYNTHETIC_OWNER.id, device: "local", at: now - 3 * DAY }, { kind: "app", principal: SYNTHETIC_OWNER.id, device: "나침반", at: now - DAY }, { kind: "outside", principal: "", device: "", at: now - 2 * HOUR }] as const;
   return { writable: variant !== "readonly", revisions, history: by.map(({ at, ...who }, i): SettingsAuditLine => ({ rev: `r${i + 1}`, base: `r${i}`, at, by: who, changes: diffSettings(revisions[i], revisions[i + 1]) })), models, accounts, modelsDown };
