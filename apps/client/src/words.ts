@@ -326,4 +326,6 @@ export const THREAD_WORD = say("THREAD_WORD", {
   solo: "관련 작업 보기", unsolo: "관련 작업 닫기", related: "연결 보기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   hidden: (names: readonly string[], count: number) => `${names.join(", ")} 목표 ${count}개 숨김`,
   noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
+  rename: "목표 이름 바꾸기", menu: "목표 메뉴", asked: "답을 기다리는 질문",
+  child: "하위 목표", unattainable: "달성 불가", alternatives: (all: readonly string[]) => `대안: ${all.join(", ")}`, until: (at: string) => `${at}까지`,
 });

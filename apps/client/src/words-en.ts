@@ -300,6 +300,8 @@ export const en: WordFile = {
     decision: "My to-dos", all: "All", agents: "All agents", clear: "Clear filter", filter: "Goals only",
     related: "Show connections", hidden: (names, n) => `${count(n, "goal")} of ${names.join(", ")} hidden`, solo: "Show related work", unsolo: "Close related work", results: "Progress and results", earlier: "Earlier goal", later: "Later goal", fold: "Collapse", unfold: "Expand", ordinary: "Regular chat",
     noGoal: "No goals in progress", unavailable: "Messages cannot be sent to this goal",
+    rename: "Rename goal", menu: "Goal menu", asked: "Question waiting for an answer",
+    child: "Subgoal", unattainable: "Out of reach", alternatives: (all) => `Alternatives: ${all.join(", ")}`, until: (at) => `until ${at}`,
   },
   usageWords: {
     page: "Usage", title: "Token usage", connections: "Connections", total: "Total", today: "Today", week: "This week", month: "This month", period: "Period", byUse: "Usage by type",
