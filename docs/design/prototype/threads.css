@@ -104,6 +104,30 @@ body:has(#goal-board) .agent-panel {
   width: 26px;
   height: 26px;
 }
+.g-pins:popover-open {
+  position: fixed;
+  inset: 316px auto auto calc(var(--rail-width) - 6px);
+  display: flex;
+  flex-direction: column;
+  width: 200px;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-box);
+  background: var(--raised);
+  box-shadow: var(--shadow-float);
+}
+.g-mini .g-pins button {
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--r-ctl);
+  color: var(--label);
+  font-size: 14px;
+}
 .g-mini nav,
 .g-end {
   display: flex;
@@ -785,6 +809,9 @@ body:has(#goal-board) .agent-panel {
   }
 }
 @media (max-width: 900px) {
+  button:is(.g-step, .g-connection) {
+    min-height: 44px;
+  }
   .workspace header.gt-header {
     min-height: calc(62px + var(--safe-top));
     gap: 2px;

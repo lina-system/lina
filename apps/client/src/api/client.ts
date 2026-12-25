@@ -155,7 +155,7 @@ export const viewPath = (id: string) => `${BOARD_BASE}/desk/view?${new URLSearch
 // Access to one Desk file (#26, contracts/openapi/permissions.yaml).
 export const accessPath = (repo: string, path: string) => `${BOARD_BASE}/desk/access?${new URLSearchParams({ repo, path })}`;
 export const ACCESS_ALLOW_PATH = `${BOARD_BASE}/desk/access/allow`, ACCESS_REVOKE_PATH = `${BOARD_BASE}/desk/access/revoke`;
-export const deskFilePath = (repo: string, path: string, commit?: string) => `${BOARD_BASE}/desk/file?${new URLSearchParams(commit ? { repo, path, commit } : { repo, path })}`;
+export const deskFilePath = (repo: string, path: string, commit?: string) => `${BOARD_BASE}/desk/file?${new URLSearchParams(commit === undefined ? { repo, path } : { repo, path, commit })}`;
 export const previewPath = (run: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/preview`;
 export const runActivityPath = (run: string, after: number) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/activity?after=${after}`;
 export const runCancelPath = (run: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/cancel`;

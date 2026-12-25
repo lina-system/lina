@@ -1751,11 +1751,23 @@ const drivers = {
       }
       await page.waitForFunction(el => getComputedStyle(el).opacity === "1" && getComputedStyle(el).pointerEvents !== "none", await button.elementHandle());
       await button.click();
+      if (phone) {
+        const view = page.getByTestId("goal-related");
+        await view.getByText("결제 화면 개편", { exact: true }).waitFor();
+        const address = hashOf(page);
+        check(address === "#/talk?goal=G2&page=related", "the connection view is at " + address);
+        await page.reload();
+        await view.getByText("결제 화면 개편", { exact: true }).waitFor();
+        await page.getByTestId("page-back").click();
+        await view.waitFor({ state: "detached" });
+        await list.waitFor();
+        return "hidden at rest, revealed by long press, opened at " + address + ", kept on reload, Back to the list";
+      }
       await preview.waitFor();
       check((await button.getAttribute("aria-label")) === "결제 화면 개편 · 관련 작업 닫기", "the open button is named " + (await button.getAttribute("aria-label")));
       await page.keyboard.press("Escape");
       await list.getByTestId("goal-solo").waitFor({ state: "detached" });
-      return "hidden at rest, revealed by " + (phone ? "long press" : "hover") + ", opened and closed";
+      return "hidden at rest, revealed by hover, opened and closed";
     });
     await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");

@@ -104,7 +104,7 @@ function conversation() {
           'fileCard',
         ),
       )
-      .join('')}
+      .join('')}${artifacts(agent)}
     ${monitors.filter((m) => m.a === agent).map(monitorCard).join('')}
     <div class="tasks">${draw(false, taskRow)}</div>${draw(true, askCard)}</div>
     ${messages[agent].map(message).join('')}</div>`

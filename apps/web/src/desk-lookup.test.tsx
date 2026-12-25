@@ -175,7 +175,7 @@ test.each([[3, ["추가 2줄 · 삭제 1줄", "추가 2줄 · 삭제 1줄", unde
 });
 
 test("a window's history names a version by its run's title, without the run's id", async () => {
-  const messages = ["Save G1/changes.md", "월간 보고서 (run 2) (run 3f2b8c1e-7a44-4d0b-9c55-0a1b2c3d4e5f)", "처음 만듦"];
+  const messages = ["Save G1/changes.md", "월간 보고서 (run 2) (run 3f2b8c1e-7a44-4d0b-9c55-0a1b2c3d4e5f)", "Update G1/changes.md (run 3f2b8c1e-7a44-4d0b-9c55-0a1b2c3d4e5f)", "처음 만듦"];
   const http = new HttpSource("web", { fetch: async (url) => {
     const { pathname } = new URL(String(url), location.href);
     if (pathname.endsWith("/history")) return Response.json({ versions: messages.map((message, i) => ({ commit: `c${i}`, at: 600 - i, author: { kind: "agent", name: "Writer" }, message })) });
@@ -183,6 +183,6 @@ test("a window's history names a version by its run's title, without the run's i
     return Response.json({ diff: "" });
   } });
   const app = await openApp("#/desk/inbox/G1/changes.md", { source: Object.assign(new SyntheticSource(), { deskVersions: http.deskVersions, deskFile: http.deskFile }) });
-  const history = (await app.findByRole("heading", { name: /^판 기록\s*3$/ })).closest("section")!;
-  expect([...history.querySelectorAll("li")].map((row) => row.querySelector("strong")?.textContent)).toEqual([undefined, "월간 보고서 (run 2)", "처음 만듦"]);
+  const history = (await app.findByRole("heading", { name: /^판 기록\s*4$/ })).closest("section")!;
+  expect([...history.querySelectorAll("li")].map((row) => row.querySelector("strong")?.textContent)).toEqual([undefined, "월간 보고서 (run 2)", "Update G1/changes.md", "처음 만듦"]);
 });
