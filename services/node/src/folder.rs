@@ -29,6 +29,7 @@ use crate::answers::Answers;
 use crate::disk;
 use crate::drive::{Group, PUSH_LIMIT};
 use crate::fetch;
+use crate::journals;
 use crate::protocol::{Given, Handed, Leak, ServedRepository};
 use crate::seal::{self, Seal};
 use crate::secrets;
@@ -98,6 +99,13 @@ impl Dir {
             Err(e) => return Err(e.into()),
         }
         Ok(Self(at::openat(&self.0, name, DIR_FLAGS, Mode::empty())?))
+    }
+
+    /// As [`sub`](Self::sub), for a folder that only the node's user may open.
+    pub fn private(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
+        let folder = self.sub(name)?;
+        at::fchmod(&folder.0, Mode::from_raw_mode(0o700))?;
+        Ok(folder)
     }
 
     /// The folder `name`, or `None` when anything else, such as a link, is there.
@@ -458,6 +466,8 @@ pub struct Folder {
     pub lock: File,
     /// The task's folder, opened once and locked as long as a run holds the task.
     in_use: Dir,
+    /// The task's folder under [`JOURNALS`](journals::JOURNALS), locked as long too, for when a run moves the task's away.
+    journals: Dir,
 }
 
 pub struct Checkout {
@@ -859,6 +869,17 @@ impl Folder {
         if replaced {
             tasks.unlink(task.to_string())?;
         }
+        let journals = journals::of(folder, task)?;
+        let busy = journals.file()?;
+        if !crate::try_lock(&busy)? {
+            return Ok(Err(busy));
+        }
+        if tasks.folder(task.to_string())?.is_none() {
+            // They went with the task's folder, but the disk check did not come to them yet.
+            for left in journals.names()? {
+                journals.remove(left)?;
+            }
+        }
         let in_use = tasks.sub(task.to_string())?;
         // A prior drive may need the disk gate for fetch before releasing its folder. Its log is not touched.
         let busy = in_use.file()?;
@@ -883,6 +904,7 @@ impl Folder {
             log,
             lock,
             in_use,
+            journals,
         }))
     }
 
@@ -904,6 +926,11 @@ impl Folder {
         &self.in_use
     }
 
+    /// The folder for the journals of the task's runs, as it was opened. No run is given it.
+    pub fn journals(&self) -> &Dir {
+        &self.journals
+    }
+
     /// See [`work_in`].
     pub fn opened_work(&self) -> io::Result<Dir> {
         work_in(&self.in_use)
@@ -914,18 +941,12 @@ impl Folder {
         if self.in_use.kind(KEPT)? == Some(at::FileType::Symlink) {
             self.in_use.unlink(KEPT)?;
         }
-        self.in_use
-            .sub(KEPT)
-            .and_then(|kept| {
-                at::fchmod(&kept.0, Mode::from_raw_mode(0o700))?;
-                Ok(kept)
-            })
-            .map_err(|e| {
-                step(
-                    "opening kept-work, the folder for old files in the task's folder",
-                    e,
-                )
-            })
+        self.in_use.private(KEPT).map_err(|e| {
+            step(
+                "opening kept-work, the folder for old files in the task's folder",
+                e,
+            )
+        })
     }
 
     /// Moves the work folder `old`, which can hold unsaved work, out of the way of a new clone. When that fails it stays

@@ -99,7 +99,7 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
             state.get::<_, String>(1)
         );
         drop(node);
-        let journal = dir.join(run.0.to_string()).join("session.jsonl");
+        let journal = h.journal("original", task, run.0);
         assert_eq!(fs::read(dir.join("work/items")).unwrap(), b"123");
         assert_eq!(asks(&h).len(), 2);
         match mode {
@@ -228,10 +228,7 @@ async fn evict(
     press(h, db, key, (task, run)).await;
     open.send(()).unwrap();
     // As if the node had stopped after the core kept the last usage report and before the journal said so.
-    let journal = h
-        .task_dir("machine", task)
-        .join(run.0.to_string())
-        .join("session.jsonl");
+    let journal = h.journal("machine", task, run.0);
     let text = fs::read_to_string(&journal).unwrap();
     let (before, last) = text.rsplit_once("{\"recorded\"").unwrap();
     let after = last.split_once('\n').unwrap().1;
@@ -430,8 +427,12 @@ async fn starts_again(name: &str, container: bool) {
     assert!(texts(first, &["tool"]).is_empty(), "a mixed session");
     let dir = h.task_dir("machine", task);
     assert_eq!(fs::read(dir.join("work/items")).unwrap(), b"12");
-    let journal = |dir: PathBuf| fs::read_to_string(dir.join("session.jsonl")).unwrap();
-    let (old, new) = (journal(left), journal(dir.join(run.0.to_string())));
+    assert!(left.is_dir());
+    let journal = |run: String| fs::read_to_string(h.journal("machine", task, run)).unwrap();
+    let (old, new) = (
+        journal(format!("{}.before-2", run.0)),
+        journal(run.0.to_string()),
+    );
     assert!(old.contains("one-output") && !old.contains("two-output"));
     assert!(new.contains("two-output") && !new.contains("one-output"));
     acknowledged(&old);
@@ -502,7 +503,9 @@ async fn goes_back(name: &str, served: bool) {
     let old_work = kept.next().unwrap().unwrap().path();
     assert_eq!(fs::read(old_work.join("items")).unwrap(), b"12");
     assert!(kept.next().is_none(), "more than one old work folder");
-    let old = fs::read_to_string(left.join("session.jsonl")).unwrap();
+    assert!(left.is_dir());
+    let old = h.journal("machine", task, format!("{}.before-3", run.0));
+    let old = fs::read_to_string(old).unwrap();
     assert!(old.contains("two-output"));
     acknowledged(&old);
     let saved: String = db
@@ -805,10 +808,7 @@ async fn a_relocated_worker_reads_the_answer_given_during_the_wait() {
     let old = h
         .dir("original")
         .join(format!("runs/{}/answers/answers.md", run.0));
-    let journal = h
-        .task_dir("original", task)
-        .join(run.0.to_string())
-        .join("session.jsonl");
+    let journal = h.journal("original", task, run.0);
     assert!(journal.is_file());
     assert!(
         texts(&asks(&h)[0].body, &["user"])
