@@ -644,7 +644,10 @@ export async function materializeReadUrlToFile(
 	signal?: AbortSignal,
 ): Promise<{ path: string; details: ReadUrlToolDetails }> {
 	if (!cfgFetchEnabled.get(session.settings)) throw new ToolError("URL reads are disabled by settings.");
-	const { content, details } = await fetchReadUrl(session, params, signal);
+	const entry = await fetchReadUrl(session, params, signal);
+	const { details } = entry;
+	// A search finds what the page says, not what a filter in the address prints.
+	const content = details[kReadOriginals]?.[0]?.text ?? entry.content;
 	// Without a session file there is no artifacts dir; a per-process temp dir still gives grep a file.
 	const root = session.getArtifactsDir?.();
 	const dir = root ? path.join(root, URL_SEARCH_DIR) : path.join(os.tmpdir(), "omp-url-search", String(process.pid));
