@@ -1440,7 +1440,7 @@ describe("service worker & PWA manifest", () => {
     expect(drawn(sw)).toEqual(generic);
     expect(network).not.toHaveBeenCalled();
     await sw.push({ v: 1, type: "close", tag: ID });
-    expect(sw.shown()).toEqual([]);
+    expect([sw.shown(), sw.badges]).toEqual([[], []]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {
