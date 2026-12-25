@@ -287,14 +287,19 @@ fn reported() -> Step {
     )
 }
 
-/// Waits until the run is saved at its usage limit, and lets the limit pass.
-async fn pass_limit(db: &Client, run: RunId) {
+/// Waits until the run is saved at its usage limit.
+async fn saved_at_limit(db: &Client, run: RunId) {
     wait("the run did not wait at its limit", async || {
         db.query_opt("SELECT 1 FROM goals.runs WHERE run_id=$1 AND state='queued' AND limit_until IS NOT NULL", &[&run.0])
             .await
             .unwrap()
     })
     .await;
+}
+
+/// Lets the run's limit pass. Any node still running may take the run from here on, so end the one that must not first
+/// (lina#3001).
+async fn pass_limit(db: &Client, run: RunId) {
     db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1", &[&run.0]).await.unwrap();
 }
 
@@ -476,6 +481,7 @@ async fn goes_back(name: &str, served: bool) {
     let (node, key) = h.join("machine").await;
     let _node = h.runner("machine", &key, 1, &[]);
     let db = owner(&h).await;
+    saved_at_limit(&db, run).await;
     pass_limit(&db, run).await;
     wait("the resumed run did not ask again", async || {
         (asks(&h).len() == 4).then_some(())
@@ -533,8 +539,9 @@ async fn a_run_evicted_after_its_clone_and_before_its_start_is_restored_by_the_s
     let (_, first) = h.join("first").await;
     let saving = h.runner("first", &first, 1, &[]);
     let db = owner(&h).await;
-    pass_limit(&db, run).await;
+    saved_at_limit(&db, run).await;
     drop(saving);
+    pass_limit(&db, run).await;
     let (node, key) = h.join("machine").await;
     let gate = h.gate().await;
     let mut starts = gate.hold_starts();
@@ -567,8 +574,9 @@ async fn a_node_that_could_not_clone_ends_the_run_with_that_cause_and_keeps_its_
     let (_, key) = h.join("machine").await;
     let saving = h.runner("machine", &key, 1, &[]);
     let db = owner(&h).await;
-    pass_limit(&db, run).await;
+    saved_at_limit(&db, run).await;
     drop(saving);
+    pass_limit(&db, run).await;
     let node = h.scripted(&key);
     let post = async |path: String, body: Value| {
         let url = format!("{}/{path}", node.base);
