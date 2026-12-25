@@ -74,9 +74,12 @@ export function SidePanel({ agent, form, drag, handle }: { agent: string; form: 
   useDismiss(Boolean(top), () => side.close(agent), { preventDefault: true, skip: (e) => Boolean((e.target as Element | null)?.closest?.("input, textarea, select") || document.querySelector(".popover, [data-testid=report-lightbox], [data-testid=search-palette]")) });
   const panel = useRef<HTMLElement>(null), held = document.activeElement, screen = top && screenOf(top);
   useLayoutEffect(() => {
-    const now = document.activeElement;
-    // A step inside the panel redraws what held the focus, and a page covers it: the head's first button takes it.
-    if (now?.closest("[inert]") || (now === document.body && held !== now)) panel.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    // A step inside the panel redraws what held the focus, and a page covers it: the head's first button takes it,
+    // unless the screen that closed gives it back to its own opener, which it does once this render is done.
+    queueMicrotask(() => {
+      const now = document.activeElement;
+      if (now?.closest("[inert]") || (now === document.body && held !== now)) panel.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    });
   }, [screen, form]);
   if (!top) return null;
   const phone = !wide && form === "page", root = stack.length === 1;

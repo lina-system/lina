@@ -46,12 +46,12 @@ const focused = (page: Page) => page.evaluate(() => { const el = document.active
 const sideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 const heading = (page: Page) => page.locator(".report-body :is(h2, h3)", { hasText: "추이" });
 /** How far the heading being read stands under the report's own bar, which stays at the top of what scrolls. */
-const readingGap = (page: Page) => heading(page).evaluate((el) => Math.round(el.getBoundingClientRect().top - el.closest(".report")!.querySelector(".report-tools")!.getBoundingClientRect().bottom));
+const readingGap = (page: Page) => heading(page).evaluate((el) => Math.round(el.getBoundingClientRect().top - el.closest(".report")!.querySelector(".report-bar, .report-tools")!.getBoundingClientRect().bottom));
 async function readHeading(page: Page): Promise<void> {
   await heading(page).evaluate((el) => {
     let scroller = el.parentElement!;
     while (!/auto|scroll/.test(getComputedStyle(scroller).overflowY) || scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement!;
-    const under = () => el.getBoundingClientRect().top - el.closest(".report")!.querySelector(".report-tools")!.getBoundingClientRect().bottom;
+    const under = () => el.getBoundingClientRect().top - el.closest(".report")!.querySelector(".report-bar, .report-tools")!.getBoundingClientRect().bottom;
     for (let pass = 0; pass < 3; pass += 1) scroller.scrollTop += under() - 8;
   });
   await expect.poll(() => readingGap(page)).toBe(8);
@@ -303,7 +303,7 @@ for (const [width, place] of [[1280, "talk/ag-1/reports"], [1280, "reports"], [3
       while (!/auto|scroll/.test(getComputedStyle(scroller).overflowY) || scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement!;
       const report = el.closest<HTMLElement>(".report")!, image = document.createElement("div");
       image.style.height = "220px";
-      const reach = () => { scroller.scrollTop += el.getBoundingClientRect().top - report.querySelector(".report-tools")!.getBoundingClientRect().bottom - (8 - scroll); };
+      const reach = () => { scroller.scrollTop += el.getBoundingClientRect().top - report.querySelector(".report-bar, .report-tools")!.getBoundingClientRect().bottom - (8 - scroll); };
       if (change === "an image, then a scroll") {
         report.querySelector(".report-body")!.prepend(image);
         await Promise.resolve();
@@ -688,7 +688,7 @@ test("at 200% zoom the page and its primary controls fit", async ({ page }) => {
   // Zoom halves the layout viewport: 1440 x 900, 1280 x 800 and 1024 x 768 as the page sees them.
   for (const [width, height] of [[720, 450], [640, 400], [512, 384]] as const) {
     await page.setViewportSize({ width, height });
-    for (const [hash, controls] of [["#/talk", ["home-todos", "chat-search", "nav-desk", "nav-settings"]], ["#/talk/ag-1", ["chat-back", "talk-panel"]], ["#/talk/ag-1/items/G1", ["side-back", "side-close"]], [`#/reports/${REPORT_IDS.long}`, ["back"]], ["#/todos", ["back"]]] as const) {
+    for (const [hash, controls] of [["#/talk", ["home-todos", "chat-search", "nav-desk", "nav-settings"]], ["#/talk/ag-1", ["chat-back", "talk-panel"]], ["#/talk/ag-1/items/G1", ["side-back", "side-close"]], [`#/reports/${REPORT_IDS.long}`, ["back"]], ["#/todos", [width < 600 ? "nav-todos" : "back"]]] as const) {
       await openCore(page, hash);
       for (const id of controls) await expect(byId(page, id).first(), `${width} ${hash} ${id}`).toBeInViewport({ ratio: 1 });
       if (hash === "#/talk/ag-1") await expect(field(page), `${width} composer`).toBeInViewport({ ratio: 1 });

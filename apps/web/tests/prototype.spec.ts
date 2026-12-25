@@ -299,6 +299,16 @@ test("desktop rail holds five destinations; the Feed holds its timeline, Nodes a
   }
 });
 
+test("desktop opens a goal's menu with a right-click", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
+  await page.goto(origin + "#talk/0");
+  const row = page.locator('#goal-board [data-goal="0"] button').first(), menu = page.getByRole("menu");
+  await row.click({ button: "right" });
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+});
+
 test("phone navigates one page at a time and restores the filtered visit", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) > 900, "Phone navigation");
   await page.goto(origin + "#desk");

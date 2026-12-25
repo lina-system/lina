@@ -2,7 +2,7 @@ import { act, cleanup, render } from "@testing-library/preact";
 import { h } from "preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { WORK_ONLY } from "./mode";
-import { selectTab, currentPath, back, baseOf, chatSideOf, defaultListFor, directionOf, href, isHiddenInWork, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Direction } from "./router";
+import { selectHome, selectTab, selectTodos, todosTab, currentPath, back, baseOf, chatSideOf, defaultListFor, directionOf, href, isHiddenInWork, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Direction } from "./router";
 import { opened, popped, sameSide, synced, under, type SideItem, type SideStack } from "./side";
 
 afterEach(async () => {
@@ -184,6 +184,70 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
       });
       expect(view.getByTestId("shown").textContent).toBe(parent);
     }
+  });
+
+  describe("the phone's to-dos tab", () => {
+    // Counts drawings too: the bar has to be drawn again when only the tab changes.
+    let drawn = "";
+    function Bar() {
+      const { hash } = useNav();
+      drawn = (todosTab() ? "todos " : "other ") + hash;
+      return h("p", null, drawn);
+    }
+    const settle = async (action: () => void) => { await act(async () => { action(); await vi.runAllTimersAsync(); }); };
+    const start = (hash: string) => { vi.useFakeTimers(); history.replaceState(null, "", hash); render(h(Bar, null)); };
+
+    test("it opens from to-dos that another tab shows, at the same address", async () => {
+      start("#/feed");
+      await settle(() => navigate("#/todos"));
+      expect(drawn).toBe("other #/todos");
+      await settle(selectTodos);
+      expect(drawn).toBe("todos #/todos");
+      expect(currentPath()).toEqual(["#/talk", "#/todos"]);
+      expect(history.state.i).toBe(1);
+      await settle(() => selectTab("feed"));
+      await settle(selectHome);
+      expect(currentPath()).toEqual(["#/talk"]);
+    });
+
+    test("it stays current over search and at the end of a long path", async () => {
+      start("#/talk?page=search");
+      await settle(() => navigate("#/todos"));
+      expect(drawn).toBe("todos #/todos");
+      for (const id of [1, 2, 3, 4, 5, 6]) await settle(() => navigate("#/views/" + id));
+      expect(drawn).toBe("todos #/views/6");
+      expect(currentPath()[1]).toBe("#/todos");
+      expect(history.state.i).toBe(currentPath().length - 1);
+      await settle(selectHome);
+      expect(currentPath()).toEqual(["#/talk"]);
+    });
+
+    test("it keeps its list and Home's agent when the window narrows", async () => {
+      const media = Object.assign(new EventTarget(), { matches: true });
+      vi.stubGlobal("matchMedia", () => media);
+      start("#/talk?agent=a");
+      await settle(() => navigate("#/talk/a"));
+      await settle(() => navigate("#/todos"));
+      await settle(() => navigate("#/views/1"));
+      await settle(() => { media.matches = false; media.dispatchEvent(new Event("change")); });
+      expect(currentPath()).toEqual(["#/talk?agent=a", "#/todos", "#/views/1"]);
+      expect(todosTab()).toBe(true);
+      await settle(selectHome);
+      expect(currentPath()).toEqual(["#/talk?agent=a"]);
+    });
+
+    test("it stays under a goal and the report open over it when the window narrows", async () => {
+      const media = Object.assign(new EventTarget(), { matches: true });
+      vi.stubGlobal("matchMedia", () => media);
+      start("#/talk?agent=a");
+      await settle(() => navigate("#/talk/a"));
+      await settle(() => navigate("#/todos"));
+      await settle(() => navigate("#/threads/a/G1"));
+      await settle(() => navigate("#/reports/R1"));
+      await settle(() => { media.matches = false; media.dispatchEvent(new Event("change")); });
+      expect(currentPath()).toEqual(["#/talk?agent=a", "#/todos", "#/threads/a/G1", "#/reports/R1"]);
+      expect(todosTab()).toBe(true);
+    });
   });
 
   test("Feed remembers its view, replaces on switch and pushes articles", async () => {

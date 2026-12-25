@@ -1079,6 +1079,13 @@ export function goalStatus(store: Store, agent: string, goal: string) {
   return list.items.some(item => item.kind === "goal" && item.id === goal && item.agent === agent && itemOpen(item)) ? "open" : "gone";
 }
 
+/** Points the agent's next message at a goal, or back at the agent. A saved page is quoted only to the agent, so this drops it. */
+export function pointAtGoal(store: Store, agent: string, goal: string | null): void {
+  const box = outbox(store.source, agent);
+  if (box.draft.quote || box.draft.replyTo || box.draft.needsTarget) box.draft = { ...box.draft, quote: null, replyTo: undefined, needsTarget: false };
+  setTalkTarget(store, agent, goal ? { kind: "goal", id: goal } : null);
+}
+
 function GoalPicker({ agent, choose }: { agent: string; choose: (id: string) => void }) {
   const { model } = useApp(), [open, setOpen] = useState(false), root = useRef<HTMLDivElement>(null);
   const goals = model.agentGoals.find((entry) => entry.agent.id === agent)?.goals;
@@ -1149,11 +1156,9 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     edit(draft => ({ ...draft, needsTarget: true }));
     setTalkTarget(store, agent, null);
   }, [destination, target]);
-  // A saved page is quoted only to the agent, so pointing at a goal drops it.
   const quoteGoal = (goal: string) => {
     if (goalStatus(store, agent, goal) !== "open") return;
-    if (box.draft.quote || box.draft.replyTo || box.draft.needsTarget) edit((draft) => ({ ...draft, quote: null, replyTo: undefined, needsTarget: false }));
-    setTalkTarget(store, agent, target?.id === goal ? null : { kind: "goal", id: goal });
+    pointAtGoal(store, agent, target?.id === goal ? null : goal);
     window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
   };
   useEffect(() => { if (loaded && !suspended) drew(agent); }, [loaded, agent, drew, suspended]);

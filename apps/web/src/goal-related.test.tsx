@@ -45,7 +45,7 @@ test("the address alone shows the connection view: a page whose rows open what t
   await act(async () => cleanup());
 
   const wide = await openApp(ADDRESS);
-  expect(within(await wide.findByTestId("goal-solo")).getByText(TITLE, { selector: "b" })).toBeTruthy();
+  expect(within(await wide.findByTestId("goal-solo")).getByText(TITLE, { selector: "b > span" })).toBeTruthy();
   expect(wide.queryByTestId("goal-related")).toBeNull();
   await act(async () => { fireEvent.click(within(wide.getByTestId("goal-solo")).getByRole("button", { name: T.unsolo })); });
   await waitFor(() => expect(wide.queryByTestId("goal-solo")).toBeNull());
@@ -69,7 +69,7 @@ test("a goal chosen with its button in a wide window stays in view when the wind
   expect(within(await screen.findByTestId("goal-related")).getByText(TITLE, { selector: "b" })).toBeTruthy();
   expect(window.location.hash).toBe(ADDRESS);
   await resize(true);
-  expect(within(await screen.findByTestId("goal-solo")).getByText(TITLE, { selector: "b" })).toBeTruthy();
+  expect(within(await screen.findByTestId("goal-solo")).getByText(TITLE, { selector: "b > span" })).toBeTruthy();
 });
 
 test("a search that is open when the window narrows stays open over a chosen goal", async () => {

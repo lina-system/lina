@@ -56,7 +56,7 @@
 .stack[data-rail] > .bottombar { left: var(--rail); right: var(--frame-inset); bottom: var(--frame-inset); border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 /* The phone bar floats above a constant bottom clearance, so shrinking it never scrolls the page. */
 .stack:has(> .app-sidebar[data-mode=bar]), .stack:has(> .app-sidebar[data-mode=bar]) ~ .toast-slot {
-  --bar-height: 64px;
+  --bar-height: 58px;
   --bar-bottom: calc(var(--phone-end) + var(--control-gap));
   --scroll-end: calc(var(--bar-bottom) + var(--bar-height) + var(--control-gap));
 }
@@ -65,16 +65,20 @@
 }
 .stack:has(> .app-sidebar[data-mode=bar]) > .phone-page { z-index: 3; }
 .stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--list-end); scroll-padding-bottom: var(--list-end); }
-.stack > .app-sidebar[data-mode=bar] { --bar-icon: 24px; flex-direction: row; position: absolute; z-index: 4; left: calc(var(--inset) + var(--safe-left)); right: calc(var(--inset) + var(--safe-right)); bottom: var(--bar-bottom); gap: 8px; }
-.stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 60px; --bar-icon: 20px; }
-.app-sidebar[data-mode=bar][data-shrunk] .destinations button { gap: 2px; }
+.stack > .app-sidebar[data-mode=bar] { --bar-icon: 20px; flex-direction: row; position: absolute; z-index: 4; left: calc(var(--inset) + var(--safe-left)); right: calc(var(--inset) + var(--safe-right)); bottom: var(--bar-bottom); gap: 10px; }
+.stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 54px; --bar-icon: 18px; }
 .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { position: relative; height: var(--bar-height); border-radius: var(--r-pill); background: var(--glass-shine), color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: saturate(165%) blur(22px); backdrop-filter: saturate(165%) blur(22px); box-shadow: 0 0 0 var(--line) var(--edge), var(--shadow-float); transition: height var(--motion), width var(--motion); }
 .app-sidebar[data-mode=bar] :is(.destinations, .open-search)::before { content: ""; position: absolute; inset: 0; padding: 1px; border-radius: var(--r-pill); pointer-events: none; background: var(--glass-rim); mask: linear-gradient(var(--bg) 0 0) content-box, linear-gradient(var(--bg) 0 0); mask-composite: exclude; }
-.app-sidebar[data-mode=bar] .destinations { flex: 1; gap: 2px; padding: 4px; align-items: stretch; }
-.app-sidebar[data-mode=bar] .destinations button { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--compact-gap); color: var(--label); border-radius: var(--r-pill); font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-regular); }
-.app-sidebar[data-mode=bar] .destinations button[aria-current] { color: var(--flat-ink); background: var(--glass-shine), color-mix(in srgb, var(--label) 7%, transparent); font-weight: var(--w-strong); }
+.app-sidebar[data-mode=bar] .destinations { flex: 1; padding: 4px; align-items: stretch; }
+.app-sidebar[data-mode=bar] .destinations button { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--label); border-radius: var(--r-pill); font-size: var(--t-meta); line-height: 1; font-weight: var(--w-regular); }
+.app-sidebar[data-mode=bar] .destinations button[aria-current] { color: var(--flat-ink); background: var(--flat-select); font-weight: var(--w-strong); }
 .app-sidebar[data-mode=bar] :is(button > .icon, .tab-face .mark) { width: var(--bar-icon); height: var(--bar-icon); transition: width var(--motion), height var(--motion); }
 .app-sidebar[data-mode=bar] .open-search { width: var(--bar-height); color: var(--label); }
+/* Enlarged text shortens a label inside its own tab; the button's name keeps the whole word. */
+.app-sidebar[data-mode=bar] .destinations button > span:last-of-type { max-width: 100%; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+@media (forced-colors: active) { .app-sidebar[data-mode=bar] .destinations button[aria-current]:not(:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; } }
+/* Five tabs keep a full touch target on the narrowest phones. */
+@media (max-width: 340px) { .stack > .app-sidebar[data-mode=bar] { left: calc(10px + var(--safe-left)); right: calc(10px + var(--safe-right)); gap: 8px; } }
 
 .goal-list { --fold-width: 28px; --face: 24px; --trunk: 19px; --words: 58px; --row-start: 52px; display: flex; flex-direction: column; min-width: 0; background: var(--bg); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--pane-divider); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -153,13 +157,17 @@
 .goal-row:not(:last-child)::after { height: calc(100% + 4px); }
 .goal-row a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; align-content: center; flex: 1; min-width: 0; gap: var(--gap); min-height: 40px; padding: 9px 12px 9px var(--row-start); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-row); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .goal-row .state-pill { margin-block: -1px; }
-.split .goal-row:is(:hover, :focus-within, :has(> button[aria-pressed=true])) a { padding-right: 42px; }
+.split .goal-row:not([data-menu]):is(:hover, :focus-within) a { padding-right: 42px; }
 .goal-row > button { position: absolute; top: 3px; right: 6px; width: 30px; opacity: 0; pointer-events: none; transition: opacity var(--motion); }
 /* The chosen goal: the flat tint over the whole row, its related-work button in the same ink. */
 .goal-row:has(> [aria-current]) { color: var(--flat-ink); background: var(--flat-select); }
 .goal-row:has(> [aria-current]) button { color: inherit; }
 .goal-row > a[aria-current] > span { font-weight: var(--w-strong); }
 .goal-row > a[aria-current] > .state-pill:is(:not([data-tone]), [data-tone=wait]) { background: var(--fill); color: inherit; }
+/* The row whose menu or related work is open is the chosen one. */
+.split .goal-row:is([data-menu], :has(> button[aria-pressed=true])) { color: var(--flat-ink); background: var(--flat-select); }
+.split .goal-row:is([data-menu], :has(> button[aria-pressed=true])) > a > span { color: inherit; }
+.split .goal-row:is([data-menu], :has(> button[aria-pressed=true])) > a > .state-pill:is(:not([data-tone]), [data-tone=wait]) { background: var(--fill); color: inherit; }
 .goal-row > button[aria-pressed=true], .goal-row:has(> [aria-current]) > button[aria-pressed=true] { color: var(--on-accent); background: var(--accent-fill); }
 /* Open related work marks the goals it links by their ink alone. */
 .goal-row[data-related]:not(:has(> [aria-current])) span { color: var(--accent); }
@@ -168,17 +176,54 @@
   .goal-row > button[aria-pressed=false]:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
 }
 /* The link owns the whole row until hover, keyboard focus or a held press reveals related work. */
-.split .goal-row:is(:hover, :focus-within) > button, .stack .goal-row > button:is(:focus, :active) { opacity: 1; pointer-events: auto; }
+.split .goal-row:not([data-menu]):is(:hover, :focus-within) > button, .stack .goal-row > button:is(:focus, :active) { opacity: 1; pointer-events: auto; }
 
-/* Related work: beside the list on a wide window, so the rows keep their place. A held row shows the same sheet until release. */
+/* Related work on a wide window stands beside its row at the list's edge, with a tail that points at the row. Holding
+   Space on a row shows the same panel until release. The body scrolls, so the tail outside it is not cut. */
+.related-panel { position: fixed; z-index: 5; top: calc(var(--frame-inset) + var(--toolbar) + 8px); left: calc(var(--rail) + var(--goals) - 7px); width: min(320px, calc(100vw - var(--rail) - var(--goals) - 18px)); border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); box-shadow: var(--shadow-float); }
+.related-panel[aria-hidden=true] { visibility: hidden; }
+.related-panel[data-preview] { pointer-events: none; }
+.related-panel::before { content: ""; position: absolute; top: calc(var(--tail, 28px) - 6px); left: -6.5px; width: 12px; height: 12px; transform: rotate(45deg); border: solid var(--edge); border-width: 0 0 var(--line) var(--line); background: var(--raised); }
+.related-panel[data-loose]::before { display: none; }
+.related-body { max-height: calc(100dvh - 34px); padding: 14px 18px 13px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; overflow-wrap: anywhere; }
+.related-title { display: block; margin: 0 24px 6px 0; font-weight: var(--w-strong); }
+.goal-list .related-panel > button { position: absolute; top: 8px; right: 8px; width: 32px; min-height: 32px; border-radius: var(--r-ctl); }
+.related-row { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-inline: -8px; padding: 5px 8px; transition: background-color var(--motion); }
+.related-row > .icon, .related-row > .plan-mark { flex: none; }
+.related-row > .icon { color: var(--label-2); }
+.related-row > span:not(.plan-mark, .mark) { flex: 1; min-width: 0; }
+.related-row small:not(.state-pill) { color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.related-row > .mark { width: var(--face); height: var(--face); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.related-panel .related-progress { color: var(--accent); font-weight: var(--w-strong); }
+.related-progress > .icon:first-child { color: inherit; }
+.related-progress > .icon:last-child { width: 16px; height: 16px; }
+.related-question > .icon { color: var(--orange-text); }
+.related-part { margin-top: 8px; padding-top: 11px; border-top: var(--line) solid var(--separator); }
+.related-part > :is(h3, p) { margin: 0; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.related-part > h3 { margin-bottom: 7px; font-weight: var(--w-strong); }
+.related-part > ol { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.related-part li > .related-row { gap: 10px; }
+.related-part li :is(strong, small:not(.state-pill)) { display: block; }
+.related-part li strong { font-weight: var(--w-strong); }
+.related-row > .plan-mark[data-state=in_progress] { border-width: 1.5px; background: radial-gradient(circle, var(--accent) 1.5px, transparent 2px); }
+@media (hover: hover) { .related-row:hover { background: var(--hover); } }
+
+/* A goal row's menu on a wide window stands over the list's edge. The entry in hand is the focused one. It is fixed, because the list clips what leaves it. */
+.goal-list > .action-menu { position: fixed; z-index: 10; display: flex; flex-direction: column; left: calc(var(--rail) + var(--goals) - 20px); width: 248px; padding: 6px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); box-shadow: var(--shadow-float); }
+.action-menu > b { padding: 6px 10px 4px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.goal-list > .action-menu > button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; height: auto; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); text-align: left; }
+.goal-list > .action-menu > button:focus { background: color-mix(in srgb, var(--label) 7%, transparent); }
+.goal-list > .action-menu > button > .icon { flex: none; width: 17px; height: 17px; color: var(--label-2); }
+@media (pointer: coarse) { .goal-list > .action-menu > button { min-height: var(--touch-min); } }
+.goal-row.is-renaming { flex-wrap: wrap; padding: 3px 8px 3px calc(var(--row-start) - 10px); }
+.goal-row.is-renaming > :is(.note, .write-error) { flex-basis: 100%; }
+.is-renaming > .write-error { margin: 4px 0; }
+
+/* On a phone a held row shows its related work as a sheet until release; the chosen goal has its own page. */
 .goal-solo { position: relative; display: grid; gap: 6px; padding: 12px 12px 14px; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); overflow-wrap: anywhere; }
-.goal-solo[aria-hidden=true] { visibility: hidden; }
 .goal-solo[data-preview] { overflow: hidden; pointer-events: none; }
-.goal-solo > b { display: flex; align-items: center; min-height: 32px; padding-right: 36px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
-.goal-solo[data-preview] > b { padding-right: 0; }
-.goal-list .goal-solo > button { position: absolute; top: 8px; right: 8px; width: 32px; min-height: 32px; border-radius: var(--r-ctl); }
+.goal-solo > b { display: flex; align-items: center; min-height: 32px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .goal-solo a { color: var(--accent); }
-.split .goal-solo { position: fixed; z-index: 5; top: calc(var(--frame-inset) + var(--toolbar) + 8px); left: calc(var(--rail) + var(--goals) + 8px); width: min(342px, calc(100vw - var(--rail) - var(--goals) - 18px)); max-height: calc(100dvh - var(--toolbar) - 36px); overflow-y: auto; box-shadow: var(--shadow-float); }
 .stack .goal-solo[data-preview] { position: fixed; z-index: 5; inset: auto 10px max(10px, var(--safe-bottom)); max-height: 43dvh; margin: 0; padding: 16px; border-radius: var(--r-menu); box-shadow: var(--shadow-float); }
 /* A row held in the lower half would sit under the sheet, so the sheet goes to the top. */
 .stack .goal-solo[data-preview][data-top] { inset: max(10px, var(--safe-top)) 10px auto; }
@@ -235,10 +280,8 @@
 .stack .thread-keeper .mark { width: 28px; height: 28px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 
 
-.tab-badge { position: absolute; top: 1px; right: 5px; min-width: var(--lh-meta); padding-inline: var(--compact-gap); font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-strong); font-variant-numeric: tabular-nums; border-radius: var(--r-pill); background: var(--flat-select); color: var(--flat-ink); }
-.app-sidebar[data-mode=bar] .destinations button:has(.tab-badge) { display: grid; grid-template-columns: auto auto; align-content: center; column-gap: var(--compact-gap); }
-.app-sidebar[data-mode=bar] .tab-badge { position: static; grid-area: 1 / 2; align-self: start; }
-.app-sidebar[data-mode=bar] .destinations button:has(.tab-badge) > span { grid-column: 1 / -1; }
+/* To-dos wait: a dot at the icon's top corner, drawn as a border so forced colours keep it. The number is in the button's name. */
+.tab-dot { position: absolute; top: calc(50% - var(--bar-icon) / 2 - 8px); left: calc(50% + var(--bar-icon) / 2 + 2px); border: 3px solid var(--accent); border-radius: var(--r-round); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { background: var(--bg); }
 }
