@@ -583,12 +583,6 @@ const SALVAGE_MAX_DAMAGED_REGIONS = 1000;
  */
 export const SALVAGE_MAX_IMAGE_BYTES = 128 * 1024 * 1024;
 
-/**
- * Interior table keys bound individual subtrees even when readable and damaged leaves alternate.
- * One damaged interior page voids every bound, so the caller recovers unbounded instead.
- * A readable child page outside the interval its ancestors' separators establish proves a
- * redirected link, which voids every bound the same way.
- */
 function readVarintRowid(image: Buffer, offset: number, end: number): number | undefined {
 	let key = 0n;
 	for (let byteIndex = 0; byteIndex < 9 && offset < end; byteIndex++, offset++) {
@@ -602,6 +596,12 @@ function readVarintRowid(image: Buffer, offset: number, end: number): number | u
 	return undefined;
 }
 
+/**
+ * Interior table keys bound individual subtrees even when readable and damaged leaves alternate.
+ * One damaged interior page voids every bound, so the caller recovers unbounded instead.
+ * A readable child page outside the interval its ancestors' separators establish proves a
+ * redirected link, which voids every bound the same way.
+ */
 function readSalvageRowidStarts(db: Database, table: string): number[] {
 	const root = db
 		.query<{ rootpage: number }, [string]>("SELECT rootpage FROM sqlite_schema WHERE name = ?")

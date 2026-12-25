@@ -276,8 +276,6 @@ export function installRuntimeModuleResolver({ runtimeNodeModules, stubs = {} }:
 		if (bare) {
 			const parentFile = parentFilename(parent);
 			for (const registration of resolverRegistry()) {
-				const resolveFromRuntime = (): string | null =>
-					registration.stubs[request] ?? resolveRuntimeModule(registration.runtimeNodeModules, request);
 				const parentInRuntime =
 					parentFile !== null && relativeWithin(registration.runtimeNodeModules, parentFile) !== null;
 				if (parentInRuntime) {
@@ -302,7 +300,9 @@ export function installRuntimeModuleResolver({ runtimeNodeModules, stubs = {} }:
 					const expected = resolveRuntimeModule(registration.runtimeNodeModules, request);
 					if (expected) return expected;
 				} else {
-					const fallback = resolveFromRuntime();
+					const stub = registration.stubs[request];
+					if (stub) return stub;
+					const fallback = resolveRuntimeModule(registration.runtimeNodeModules, request);
 					if (fallback) return fallback;
 				}
 			}
