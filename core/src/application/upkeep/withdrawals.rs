@@ -25,6 +25,7 @@ use crate::goals::browser_profiles;
 use crate::goals::spend::lowered;
 use crate::memory::exclusion::{self, Excluded};
 use crate::memory::forget::ForgetError;
+pub use crate::memory::forget::withdrawn::Brain;
 use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::permissions::withdrawn::{self as access, Revoked, SignedOut, revoke_again, revoked};
 use crate::permissions::{PairingId, passkey};
@@ -373,12 +374,13 @@ impl Withdrawals {
             .map_err(|e| Error::Refused(format!("the sign-in to a tool server: {e}")))
     }
 
-    /// Applies to a restored store what it lacks, all of it or nothing. `client` is the store owner's connection. The
-    /// Brain repository still has to drop what the store lists as pending. `settings_at` is what [`settings_at`] answered
-    /// before the store was migrated.
+    /// Applies to a restored store what it lacks, all of it or nothing. `client` is the store owner's connection. A
+    /// Brain repository that was put back still has to drop what the store lists as pending. `settings_at` is what
+    /// [`settings_at`] answered before the store was migrated.
     pub async fn apply(
         &self,
         client: &mut ClientWrapper,
+        brain: Brain,
         settings_at: f64,
     ) -> Result<Applied, Error> {
         let tx = client.transaction().await?;
@@ -386,7 +388,7 @@ impl Withdrawals {
             tx.execute(ADVANCE, &[name, last]).await?;
         }
         browser_profiles::renumber(&tx).await?;
-        let forgotten = withdrawn::replay(&tx, &self.forgotten).await?;
+        let forgotten = withdrawn::replay(&tx, &self.forgotten, brain).await?;
         let excluded = exclusion::again(&tx, &self.excluded).await?;
         let mut left_out = 0;
         for room in &self.left_out {
