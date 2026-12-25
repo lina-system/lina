@@ -357,8 +357,9 @@ by their inode and time of birth, so a file or folder that took the place of one
 of them goes with it. On a disk that keeps no time of birth the restore leaves all it had put in place and refuses the
 folder: empty it by hand.
 
-Run one restore at a time for one `LINA_HOME`. A second one into the same cluster is refused, but nothing holds back one into
-another cluster: it can remove the files of the first just before the first opens its store.
+Run one restore at a time for one `LINA_HOME`. A second one into the same cluster waits up to 5 seconds for
+the first to end and is refused if it still runs, but nothing holds back one into another cluster: it can remove the files of
+the first just before the first opens its store.
 
 References that had nothing behind them at backup time are printed and do not stop it. A new one does.
 
