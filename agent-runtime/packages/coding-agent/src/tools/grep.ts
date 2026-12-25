@@ -764,6 +764,8 @@ async function maskWideLines(
 		}
 		const at = window?.column === undefined ? 0 : columnOffset(text, window.column);
 		const from = truncateHeadBytes(text, MASK_MARGIN_BYTES).text.length;
+		// The place found can be another than the search's own, and lie where a value is torn.
+		if (to !== undefined && at >= to) return { text, from, to, at, plain: MATCH_NOT_SHOWN };
 		// A match wider than the window is shown from its start, and has less than the margin before it.
 		if (at < from)
 			return { text, from, to, at: from, plain: `...${head(text.slice(from), DEFAULT_MAX_COLUMN - 6)}...` };
