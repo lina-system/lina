@@ -2667,6 +2667,7 @@ async fn a_page_read_in_a_held_reply_is_not_kept_when_the_turn_withholds_a_detai
             "presend_withheld_read",
             json!([[
                 {"type": "line", "line": user_line("u1", "hello")},
+                {"type": "line", "line": assistant_line("a0", 99, "Let me look.")},
                 {"type": "line", "line": call("page")},
                 {"type": "read", "tool": "read", "call": "page", "kind": "web_page",
                  "source": "https://example.com/room", "text": "The room is QZ4471."},
