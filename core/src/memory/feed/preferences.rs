@@ -376,11 +376,6 @@ fn check_name(kind: Target, name: &str) -> Result<String, Refused> {
     Ok(compared)
 }
 
-/// Whether the name states a detail the person asked not to keep. No turn's end erases what is stored here.
-async fn is_excluded(tx: &Transaction<'_>, name: &str) -> Result<bool, StoreError> {
-    Ok(exclusion::without(tx, name, None).await? != name)
-}
-
 fn check_agents(agents: &[String]) -> Result<(), Refused> {
     let fits = (1..=MOST_AGENTS).contains(&agents.len()) && agents.iter().all(|a| !a.is_empty());
     fits.then_some(()).ok_or(Refused::Agents)
@@ -392,7 +387,7 @@ pub async fn settings(tx: &Transaction<'_>) -> Result<Settings, StoreError> {
 }
 
 /// Follows a topic or source. A retry with the same `request` gets the first answer and adds nothing, also when an agent
-/// it names is no longer among `names`, the agents there are.
+/// it names is no longer among `names`, the agents there are. A detail excluded in between is refused all the same.
 pub async fn follow(
     tx: &Transaction<'_>,
     request: Uuid,
@@ -414,7 +409,8 @@ pub async fn follow(
         Ok(checked) => checked,
         Err(refused) => return Ok(Err(refused)),
     };
-    if is_excluded(tx, subject).await? {
+    // No turn's end erases what is stored here.
+    if exclusion::gives_value(tx, subject).await? {
         return Ok(Err(Refused::Excluded));
     }
     let known: Vec<&str> = names.keys().map(String::as_str).collect();
@@ -492,7 +488,7 @@ pub async fn signal(
         Ok(compared) => compared,
         Err(refused) => return Ok(Err(refused)),
     };
-    if kind != Target::Item && is_excluded(tx, target).await? {
+    if kind != Target::Item && exclusion::gives_value(tx, target).await? {
         return Ok(Err(Refused::Excluded));
     }
     let Json(answer): Json<Answer<FeedbackChange>> = tx

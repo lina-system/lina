@@ -394,12 +394,12 @@ async fn neither_a_prepared_request_nor_its_result_keeps_an_excluded_detail() {
     ok! { holders("lease terms").await.contains(&"goals.tasks.brief".to_owned()) };
 
     let run = desk.start(task).await;
-    let report = "result: done\nstands: The studio room number is QZ4471.\ntitle: The lease summary is written.\n\
+    let report = "result: done\nstands: The studio room number is QZ4471.\ntitle: Room QZ4471 is booked.\n\
         next: Read it.\nartifacts: summary.md\nneeds: Check that QZ4471 is right.\nproof 1: summary.md\n\nOne page.";
     desk.hand_in(&run, report, "summary.md").await;
     desk.accept(&run).await;
     let prepared = desk.prepared(&decision).await;
-    eq! { prepared["line"], "The lease summary is written.", "{prepared}" };
+    eq! { prepared["line"], "summary.md", "{prepared}" };
     ok! { !prepared.to_string().contains("QZ4471"), "{prepared}" };
     drop(owner);
     link.await.unwrap().unwrap();
