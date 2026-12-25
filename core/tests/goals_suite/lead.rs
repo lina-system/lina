@@ -21,8 +21,8 @@ use crate::magpie::Magpie;
 use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args};
 use crate::support::Database;
 use crate::{
-    api_json, api_req, db_init, events_after, new_todo, open_goal, open_todo, owner, start_gated,
-    store, tmp_dir,
+    api_json, api_req, db_init, events_after, new_todo, open_goal, open_todo, owner,
+    revise_settings, start_gated, store, tmp_dir,
 };
 
 const PATH: &str = "/person/assignments";
@@ -354,6 +354,8 @@ async fn words_that_answer_follow_a_thread_or_name_an_agent_pass_the_new_lead_by
 #[tokio::test]
 async fn one_assignment_changes_at_a_time_and_to_dos_keep_who_asked_and_who_prepares() {
     let team = Team::new("lead_one_at_a_time", &["alpha", "beta", "gamma", "delta"]).await;
+    // More to-dos than a day prepares by default.
+    revise_settings(&team.s, &json!({"intake": {"daily_preparations": 20}})).await;
     let goal = open_goal(&team.s, "delta", "Repaint the hall", None).await;
     asked(&team.s, "delta", Some(goal), "Which paint do we buy?").await;
 
