@@ -513,7 +513,7 @@ async fn an_answer_does_not_stand_for_the_read_and_the_goal_session_reads_but_se
     let server = json!({"command": env!("CARGO_BIN_EXE_mcp-fixture"), "args": [log]});
     let file = json!({"mcpServers": {"files": server}}).to_string();
     std::fs::write(home.join("mcp.json"), file).unwrap();
-    let (goal, _, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
     let script = Script::default();
     let connection = json!({"route": "files"});
     script.turn(
@@ -556,6 +556,7 @@ async fn an_answer_does_not_stand_for_the_read_and_the_goal_session_reads_but_se
         ),
         ("goal", text("Both steps go on.")),
     ]);
+    wait_settled(&s, conv).await;
     talk_item(&core, goal.0, "Go on.").await;
     wait_runs(&s, order, 1).await;
     let ship = planned(&s, goal, SHIP).await;
