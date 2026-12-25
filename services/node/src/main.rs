@@ -129,6 +129,8 @@ enum Error {
     Fetch(#[from] FetchError),
     #[error("could not remove the secrets an earlier run left: {0}")]
     Secrets(io::Error),
+    #[error("could not make the folder of the run journals ready: {0}")]
+    Journals(io::Error),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1740,6 +1742,7 @@ async fn snapshots(core: Arc<Core>, folder: PathBuf, now: impl Fn() -> std::time
 
 /// What the node does to its folder at each start, before it takes or starts a run.
 fn ready(folder: &Path) -> Result<(), Error> {
+    journals::bring(folder).map_err(Error::Journals)?;
     secrets::clear(folder).map_err(Error::Secrets)?;
     if let Err(error) = seal::sweep(folder) {
         eprintln!("lina-node: could not remove the git folders a crash left: {error}");

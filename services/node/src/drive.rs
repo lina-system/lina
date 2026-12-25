@@ -1951,16 +1951,18 @@ async fn watch(
         && report.exit_code == Some(0)
         && let Some(memo) = report.result.as_deref().and_then(RunResult::parse)
         && memo.result == Outcome::Done
-        && let Err(error) =
-            lina_core::wire::worker::Journal::completed_lines(&folder.root, gate.held.run)
-                .map_err(|_| {
-                    lina_core::goals::contract::kit::steps::StepError::reason(
-                        lina_core::goals::contract::kit::steps::MISSING_JOURNAL,
-                    )
-                })
-                .and_then(|lines| {
-                    lina_core::goals::contract::kit::steps::verify(&memo.body, &lines, requested)
-                })
+        && let Err(error) = folder
+            .journals()
+            .path()
+            .and_then(|at| lina_core::wire::worker::Journal::completed_lines(&at, gate.held.run))
+            .map_err(|_| {
+                lina_core::goals::contract::kit::steps::StepError::reason(
+                    lina_core::goals::contract::kit::steps::MISSING_JOURNAL,
+                )
+            })
+            .and_then(|lines| {
+                lina_core::goals::contract::kit::steps::verify(&memo.body, &lines, requested)
+            })
     {
         let reason = error.to_string();
         note(&folder.log, &reason);
@@ -3619,7 +3621,8 @@ esac
         // An engine run of another task that ended before the core had its last usage.
         let held = Held { run: Uuid::new_v4(), claim: Uuid::new_v4() };
         let other = Folder::open(node.path(), Uuid::new_v4()).unwrap();
-        let journal = other.root.join(held.run.to_string()).join("session.jsonl");
+        let journal = node.path().join(format!("journals/{}/{}.jsonl", other.root.file_name().unwrap().display(), held.run));
+        let old = other.root.join(held.run.to_string()).join("session.jsonl");
         let step = |whose: &str| json!({"step": whose}).to_string();
         let line = |whose: &str| json!({"line": step(whose)}).to_string();
         let usage = |id: Uuid| {
@@ -3630,6 +3633,7 @@ esac
         };
         let (own, added) = (Uuid::new_v4(), Uuid::new_v4());
         crate::test_support::write(&journal, format!("{}\n{}\n\"completed\"\n", line("own"), usage(own)));
+        fs::create_dir(old.parent().unwrap()).unwrap();
 
         // The tool is held as `start` holds it on a node without container slots.
         let folder = Folder::open(node.path(), Uuid::new_v4()).unwrap();
@@ -3638,14 +3642,16 @@ esac
         let shared = shared_writable(&folder, omo, Mode::Confined).unwrap();
         let writable: Vec<&Path> = std::iter::once(work.as_path()).chain(shared.iter().map(PathBuf::as_path)).collect();
         let mut tool = held_command(Path::new("/bin/sh"), omo, Mode::Confined, &writable, None, &[9]).unwrap();
-        tool.args(["-c", "echo > own; echo > \"$2\"; printf '%s\\n' \"$3\" \"$4\" >> \"$1\"", "sh"])
+        tool.args(["-c", "echo > own; echo > \"$2\"; printf '%s\\n' \"$3\" \"$4\" | tee -a \"$1\" >> \"$5\"", "sh"])
             .args([&journal, &node.path().join("reached")])
             .args([line("added"), usage(added)])
+            .arg(&old)
             .current_dir(&folder.work)
             .stderr(Stdio::null());
         tool.status().await.unwrap();
         assert!(work.join("own").exists(), "set-up: the tool did not run");
         assert!(!node.path().join("reached").exists(), "set-up: the tool is not held");
+        assert!(old.exists(), "set-up: the tool wrote no lines");
 
         let (send, mut sent) = mpsc::unbounded_channel();
         let router = Router::new().fallback(async move |Json(usage): Json<Value>| {
@@ -3655,10 +3661,10 @@ esac
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let core = Core::new(&format!("http://{}", listener.local_addr().unwrap()), "test".into()).unwrap();
         let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        engine::recover_usage(&core, &other.root, held).await.unwrap();
+        engine::recover_usage(&core, &other, held).await.unwrap();
         serving.abort();
         let reported: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
-        let steps = lina_core::wire::worker::Journal::completed_lines(&other.root, held.run).unwrap();
+        let steps = lina_core::wire::worker::Journal::completed_lines(&other.journals().path().unwrap(), held.run).unwrap();
         assert_eq!(
             (reported, steps),
             (vec![json!(own)], vec![step("own")]),

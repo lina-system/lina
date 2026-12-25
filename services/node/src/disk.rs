@@ -15,6 +15,7 @@ use rustix::io::Errno;
 use uuid::Uuid;
 
 use crate::folder::{Dir, LOG};
+use crate::journals::JOURNALS;
 use crate::seal::SEALS;
 
 mod reservation;
@@ -195,7 +196,7 @@ fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
 /// Whether the node cannot look into a folder for a reason a run can make: it took the rights away, nested folders
 /// deeper than a path can be long, or put a file or a link to itself in a folder's place. That must not stop the node.
 /// Any other error is the machine's.
-fn shut(error: &io::Error) -> bool {
+pub(super) fn shut(error: &io::Error) -> bool {
     matches!(
         Errno::from_io_error(error),
         Some(Errno::ACCESS | Errno::PERM | Errno::NAMETOOLONG | Errno::NOTDIR | Errno::LOOP)
@@ -241,10 +242,11 @@ fn clones(folder: &Path, task: Option<&str>) -> io::Result<u64> {
         .try_fold(0, |sum, seal| Ok(sum + size(seal)?))
 }
 
-/// The size of a task's folder with the clone that is still made for it.
+/// The size of a task's folder with its journals and the clone that is still made for it.
 pub(super) fn task_size(folder: &Path, task: Uuid) -> io::Result<u64> {
     let task = task.to_string();
-    Ok(size(&folder.join("tasks").join(&task))? + clones(folder, Some(&task))?)
+    let own = size(&folder.join("tasks").join(&task))? + size(&folder.join(JOURNALS).join(&task))?;
+    Ok(own + clones(folder, Some(&task))?)
 }
 
 /// Only allocated blocks can reduce a physical reservation. In particular
@@ -361,6 +363,10 @@ pub(super) fn sweep_usage(
     reserved: impl Fn(&Path) -> bool,
 ) -> io::Result<u64> {
     let (tasks, files) = (folder.join("tasks"), folder.join("files"));
+    let journals = Dir::open(folder, "")?.folder(JOURNALS)?;
+    if let Some(journals) = &journals {
+        drop_left(journals, &tasks)?;
+    }
     let (mut idle, mut kept) = (Vec::new(), HashSet::new());
     for task in entries(&tasks)? {
         if reserved(&task) || running(&task) {
@@ -375,11 +381,39 @@ pub(super) fn sweep_usage(
         }
     }
     pinned(folder, &mut kept)?;
-    let used = size(&tasks)? + size(&files)? + clones(folder, None)?;
+    let used =
+        size(&tasks)? + size(&folder.join(JOURNALS))? + size(&files)? + clones(folder, None)?;
     let limit = budget(used);
     let over = |used: u64| used > limit;
     let used = drop_files(&files, &kept, partials, used, over)?;
-    drop_tasks(idle, used, over)
+    drop_tasks(idle, journals.as_ref(), used, over)
+}
+
+/// A run can make a folder of any name in `tasks/`, also of one that stands for something else beside the journals.
+fn is_task(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| Uuid::parse_str(name).is_ok())
+}
+
+/// Removes the journals of each task whose folder is gone, unless a run still holds them.
+fn drop_left(journals: &Dir, tasks: &Path) -> io::Result<()> {
+    let tasks = Dir::open(tasks, "")?;
+    for task in journals.names()? {
+        let left = || -> io::Result<bool> {
+            let held = match journals.folder(&task)? {
+                Some(own) => locked(&own.file()?),
+                None => false,
+            };
+            Ok(!held && tasks.folder(&task)?.is_none())
+        };
+        if is_task(&task)
+            && left().unwrap_or(false)
+            && let Err(e) = journals.remove(&task)
+        {
+            eprintln!("lina-node: could not remove the journals of task {task:?}: {e}");
+        }
+    }
+    Ok(())
 }
 
 fn drop_files(
@@ -415,7 +449,13 @@ fn drop_files(
     Ok(used)
 }
 
-fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) -> io::Result<u64> {
+/// Removes idle tasks, each with its folder in `journals`, until the rest fits.
+fn drop_tasks(
+    tasks: Vec<PathBuf>,
+    journals: Option<&Dir>,
+    mut used: u64,
+    over: impl Fn(u64) -> bool,
+) -> io::Result<u64> {
     let mut held = Vec::new();
     for task in tasks {
         // A task without a log goes first. That is safe: a live run is told by its lock, not by its log.
@@ -432,9 +472,19 @@ fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) ->
             continue;
         }
         let len = size(&task)?;
-        match present(fs::remove_dir_all(&task)) {
-            Ok(_) => used = used.saturating_sub(len),
-            Err(e) => eprintln!("lina-node: could not remove {}: {e}", task.display()),
+        if let Err(e) = present(fs::remove_dir_all(&task)) {
+            eprintln!("lina-node: could not remove {}: {e}", task.display());
+            continue;
+        }
+        used = used.saturating_sub(len);
+        if let (Some(journals), Some(name)) = (journals, task.file_name().filter(|n| is_task(n))) {
+            let len = size(&journals.path()?.join(name))?;
+            match journals.remove(name) {
+                Ok(()) => used = used.saturating_sub(len),
+                Err(e) => {
+                    eprintln!("lina-node: could not remove the journals of task {name:?}: {e}");
+                }
+            }
         }
     }
     Ok(used)

@@ -1,12 +1,179 @@
+//! The journals of the runs: `journals/<task>/<run>.jsonl` in the node's folder, beside `tasks/`. No run is given that
+//! folder. Nodes before lina#2744 kept them in the tasks' folders; [`bring`] moves those once.
+
+use std::ffi::OsStr;
+use std::io;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::fs::Mode;
+use uuid::Uuid;
+
+use crate::disk::{UnlockOnDrop, shut};
+use crate::folder::{Dir, FILE_MAX};
+
+pub const JOURNALS: &str = "journals";
+/// The file in [`JOURNALS`] that says the move is finished.
+const MOVED: &str = "moved";
+/// The name of a journal in its run's folder before the move.
+const OLD: &str = "session.jsonl";
+const PRIVATE: Mode = Mode::from_raw_mode(0o600);
+/// Provisional: how long the move waits in all for tasks that another process holds.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The folder for the journals of `task`.
+pub fn of(node: &Path, task: Uuid) -> io::Result<Dir> {
+    Dir::open(node, "")?
+        .private(JOURNALS)?
+        .private(task.to_string())
+}
+
+/// Moves the journals of an older version out of the tasks' folders, before this node takes or starts a run. Once that is
+/// finished, nothing in a task's folder is a journal any more. A run could put anything below `tasks/`, so what is no
+/// plain file on a plain path there stays and is named in the node's output. The node's folder and `tasks/` can be links
+/// the operator made. Anything else, such as a link at `journals/` or a task that another process holds, stops the start,
+/// and the next one goes on with the move.
+pub fn bring(folder: &Path) -> io::Result<()> {
+    bring_within(folder, WAIT)
+}
+
+fn bring_within(folder: &Path, wait: Duration) -> io::Result<()> {
+    let node = Dir::open(folder, "")?;
+    let journals = node
+        .private(JOURNALS)
+        .map_err(|e| io::Error::other(format!("{JOURNALS}/: {e}")))?;
+    if journals.kind(MOVED)?.is_some() {
+        return Ok(());
+    }
+    node.file()?.sync_all()?;
+    if node.kind("tasks")?.is_some() {
+        let tasks = Dir::open(&folder.join("tasks"), "")?;
+        let until = Instant::now() + wait;
+        for task in tasks.names()? {
+            if is_run(&task) {
+                stays(
+                    Path::new(&task),
+                    bring_task(&tasks, &journals, &task, until),
+                )?;
+            }
+        }
+    }
+    journals.write_with(MOVED, b"", PRIVATE)?;
+    journals.file()?.sync_all()
+}
+
+/// Whether `name` is an ID, also one with the ending of a run that was set aside.
+fn is_run(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        let id = name.split_once(".before-").map_or(name, |(id, _)| id);
+        Uuid::parse_str(id).is_ok()
+    })
+}
+
+/// Names what was not moved at `at` in `tasks`, and passes on an error that has to stop the start.
+fn stays(at: &Path, moved: io::Result<Option<&str>>) -> io::Result<()> {
+    let why = match moved {
+        Ok(None) => return Ok(()),
+        Ok(Some(why)) => why.to_owned(),
+        Err(e) if shut(&e) => e.to_string(),
+        Err(e) => return Err(e),
+    };
+    eprintln!(
+        "lina-node: no run journal was moved from tasks/{}: {why}. A run there is one without a journal",
+        at.display()
+    );
+    Ok(())
+}
+
+/// Gives the reason when the task's journals stay where they are.
+fn bring_task(
+    tasks: &Dir,
+    journals: &Dir,
+    task: &OsStr,
+    until: Instant,
+) -> io::Result<Option<&'static str>> {
+    let Some(folder) = tasks.folder(task)? else {
+        return Ok(Some("it is no folder"));
+    };
+    let lock = folder.file()?;
+    while !crate::try_lock(&lock)? {
+        if Instant::now() >= until {
+            // Its journal may be sound, so it must not count as one that cannot be moved.
+            return Err(io::Error::other(format!(
+                "another process still uses the task folder tasks/{}. Stop it, such as a second node on this folder, and start the node again",
+                task.display()
+            )));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _held = UnlockOnDrop(lock);
+    for run in folder.names()? {
+        if is_run(&run) {
+            let moved = bring_run(&folder, journals, task, &run);
+            stays(&Path::new(task).join(&run), moved)?;
+        }
+    }
+    Ok(None)
+}
+
+fn bring_run(
+    folder: &Dir,
+    journals: &Dir,
+    task: &OsStr,
+    run: &OsStr,
+) -> io::Result<Option<&'static str>> {
+    let Some(from) = folder.folder(run)? else {
+        return Ok((folder.kind(run)?.is_some()).then_some("it is no folder"));
+    };
+    if from.kind(OLD)?.is_none() {
+        return Ok(None);
+    }
+    let Some(old) = from.own(OLD)? else {
+        return Ok(Some("session.jsonl is no plain file with one name"));
+    };
+    let len = old.metadata()?.len();
+    if len > FILE_MAX {
+        return Ok(Some("session.jsonl is too long"));
+    }
+    // A copy, because `tasks` can be on another disk, and a process a run left can have the old file open.
+    let copy = || -> io::Result<()> {
+        let to = journals.private(task)?;
+        let mut name = run.to_owned();
+        name.push(".jsonl");
+        // A copy is there only when it is whole: the start that made it was stopped before it removed the old file.
+        if to.kind(&name)?.is_none() {
+            to.put(&name, PRIVATE, |new| {
+                io::copy(&mut io::Read::take(old, len), new)?;
+                new.sync_all()
+            })?;
+        }
+        to.file()?.sync_all()?;
+        journals.file()?.sync_all()
+    };
+    // No run can cause an error there, so `stays` must not take it for one.
+    copy().map_err(|e| io::Error::other(format!("{JOURNALS}/{}/: {e}", task.display())))?;
+    if let Err(e) = from.unlink(OLD) {
+        let at = Path::new(task).join(run);
+        eprintln!(
+            "lina-node: the run journal in tasks/{} was moved, but the old file could not be removed: {e}",
+            at.display()
+        );
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::{BufRead as _, BufReader};
     use std::os::unix::fs::{PermissionsExt as _, symlink};
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
 
-    use uuid::Uuid;
+    use lina_core::wire::worker::Journal;
 
+    use super::*;
     use crate::folder::Folder;
     use crate::ready;
     use crate::test_support::{TempDir, write};
@@ -165,8 +332,10 @@ mod tests {
             .output()
             .unwrap();
         let shut = &tasks.last().unwrap().2;
+        let unreadable = fs::read_dir(shut).is_err();
         fs::set_permissions(shut, fs::Permissions::from_mode(0o700)).unwrap();
         let log = String::from_utf8(out.stderr).unwrap();
+        assert!(unreadable, "set-up: the test's user can read any folder");
         assert!(
             out.status.success(),
             "one task keeps the node from starting: {log}"
@@ -183,6 +352,138 @@ mod tests {
         );
         assert!(!named(plain) && new(&node, plain, &run).exists());
         assert_eq!(fs::read_to_string(&other).unwrap(), "{\"line\":\"{}\"}\n");
+    }
+
+    #[test]
+    fn journals_are_moved_when_the_operator_linked_the_nodes_folder_and_tasks() {
+        let temp = TempDir::new("journals-volume");
+        let (disk, node) = (temp.path().join("disk"), temp.path().join("node"));
+        let (task, run) = (Uuid::new_v4(), Uuid::new_v4().to_string());
+        fs::create_dir_all(disk.join("node")).unwrap();
+        fs::create_dir(disk.join("tasks")).unwrap();
+        symlink(disk.join("node"), &node).unwrap();
+        symlink(disk.join("tasks"), node.join("tasks")).unwrap();
+        write(&old(&node, task, &run), "own");
+        ready(&node).unwrap();
+        let moved = fs::read_to_string(new(&node, task, &run)).ok();
+        assert_eq!(moved.as_deref(), Some("own"));
+        assert!(!old(&node, task, &run).exists());
+    }
+
+    #[test]
+    fn no_link_in_the_new_place_is_followed() {
+        for at in ["journals", "journals of the task"] {
+            let temp = TempDir::new("journals-link");
+            let (node, other) = (temp.path().join("node"), temp.path().join("other"));
+            let (task, run) = (Uuid::new_v4(), Uuid::new_v4().to_string());
+            // What a journal of the task, and one of a task that is gone, would be behind the link.
+            let others = [
+                format!("{run}.jsonl"),
+                format!("{task}/{run}.jsonl"),
+                format!("{}/a", Uuid::new_v4()),
+            ];
+            for name in &others {
+                write(&other.join(name), "other");
+            }
+            write(&old(&node, task, &run), "own");
+            let link = match at {
+                "journals" => node.join("journals"),
+                _ => node.join(format!("journals/{task}")),
+            };
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(&other, &link).unwrap();
+            let started = ready(&node).map_err(|e| e.to_string());
+            assert!(
+                started.as_ref().is_err_and(|e| e.contains("journals/")),
+                "{at}: {started:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(old(&node, task, &run)).unwrap(),
+                "own",
+                "{at}"
+            );
+            assert!(
+                Folder::open(&node, task).is_err(),
+                "{at}: a run was given the link"
+            );
+            assert!(crate::disk::sweep(&node, 0, 0, true).unwrap(), "{at}");
+            assert!(
+                !node.join(format!("tasks/{task}")).exists(),
+                "set-up: the task was kept"
+            );
+            for name in &others {
+                let left = fs::read_to_string(other.join(name)).ok();
+                assert_eq!(
+                    left.as_deref(),
+                    Some("other"),
+                    "{at}: changed behind the link: {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_task_stops_the_start_and_its_journal_is_moved_and_read_once_it_is_free() {
+        const CHILD: &str = "LINA_TEST_JOURNALS_HOLDER";
+        // Another process holds the task until its input ends.
+        if let Some(task) = std::env::var_os(CHILD) {
+            let held = fs::File::open(task).unwrap();
+            held.lock().unwrap();
+            eprintln!("held");
+            io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
+            return;
+        }
+        let temp = TempDir::new("journals-held");
+        let (node, task, run) = (temp.path(), Uuid::new_v4(), Uuid::new_v4());
+        let text = "{\"line\":\"{}\"}\n\"completed\"\n";
+        write(&old(node, task, &run.to_string()), text);
+        let mut holder = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("journals::tests::a_held_task_stops_the_start_and_its_journal_is_moved_and_read_once_it_is_free")
+            .env(CHILD, node.join(format!("tasks/{task}")))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        BufReader::new(holder.stderr.take().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        assert_eq!(said, "held\n", "set-up: the task is not held");
+        let started = bring_within(node, Duration::ZERO).map_err(|e| e.to_string());
+        drop(holder.stdin.take());
+        assert!(holder.wait().unwrap().success());
+        assert!(
+            started
+                .as_ref()
+                .is_err_and(|e| e.contains(&task.to_string())),
+            "a held task was passed over: {started:?}"
+        );
+        assert!(old(node, task, &run.to_string()).exists());
+        ready(node).unwrap();
+        let folder = Folder::open(node, task).unwrap();
+        let lines = Journal::completed_lines(&folder.journals().path().unwrap(), run);
+        assert_eq!(lines.unwrap(), ["{}"], "the journal is lost");
+    }
+
+    #[test]
+    fn the_disk_check_never_makes_a_finished_move_start_again() {
+        let temp = TempDir::new("journals-mark");
+        let (node, task, run) = (temp.path(), Uuid::new_v4(), Uuid::new_v4().to_string());
+        ready(node).unwrap();
+        for entry in fs::read_dir(node.join("journals")).unwrap() {
+            fs::create_dir_all(node.join("tasks").join(entry.unwrap().file_name())).unwrap();
+        }
+        write(&node.join("tasks/other/made"), "made");
+        assert!(crate::disk::sweep(node, 0, 0, true).unwrap());
+        assert!(
+            !node.join("tasks/other").exists(),
+            "set-up: nothing was removed"
+        );
+        write(&old(node, task, &run), "later");
+        ready(node).unwrap();
+        assert!(old(node, task, &run).exists() && !new(node, task, &run).exists());
     }
 
     #[test]

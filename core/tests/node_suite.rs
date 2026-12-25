@@ -496,6 +496,11 @@ impl Harness {
     fn task_dir(&self, folder: &str, task: TaskId) -> PathBuf {
         self.dir(folder).join(format!("tasks/{}", task.0))
     }
+    /// Where the node keeps the journal of a run of the task, or of what it set aside under the name `run`.
+    fn journal(&self, folder: &str, task: TaskId, run: impl std::fmt::Display) -> PathBuf {
+        self.dir(folder)
+            .join(format!("journals/{}/{run}.jsonl", task.0))
+    }
     fn runner(&self, folder: &str, token: &str, room: u32, extra: &[&str]) -> lina_node::Runner {
         lina_node::Runner::start(&self.dir(folder), &self.core, token, room, &self.bin, extra)
     }
