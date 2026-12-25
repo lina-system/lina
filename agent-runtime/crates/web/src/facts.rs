@@ -403,12 +403,10 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 		// A profile's feed often lives outside its path (`/@ada`, `/rss/ada`).
 		let names_person =
 			target.host() == page_url.host() && person.is_some_and(|person| names(title, person));
-		if !page_specific && !names_person {
-			continue;
-		}
-		let kind = if kind.contains("markdown") {
+		let kind = if page_specific && kind.contains("markdown") {
 			AlternateKind::Markdown
-		} else if !page_path.is_empty()
+		} else if (page_specific || names_person)
+			&& !page_path.is_empty()
 			&& (kind.contains("rss") || kind.contains("atom") || kind.contains("feed"))
 		{
 			AlternateKind::Feed
@@ -563,6 +561,7 @@ mod tests {
 				r#"<meta property="og:type" content="{kind}"><meta name="author" content="Ada">
 				<link rel="alternate" type="application/rss+xml" title="All posts" href="/rss/all">
 				<link rel="alternate" type="application/rss+xml" title="Adaptations" href="/rss/adaptations">
+				<link rel="alternate" type="text/markdown" title="Ada" href="/ada-posts.md">
 				<link rel="alternate" type="application/rss+xml" title="Ada rss" href="/rss/ada">
 				<link rel="alternate" type="application/rss+xml" title="Ada rss" href="https://other.test/rss/ada">"#
 			)
