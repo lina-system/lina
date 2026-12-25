@@ -21,6 +21,13 @@ pub fn exact(values: &[String], text: &str) -> String {
     String::from_utf8(out).expect("whole UTF-8 values replaced in UTF-8 text leave UTF-8")
 }
 
+/// Removes control characters other than line ends and tabs so dropped bytes cannot split a secret before masking.
+pub(crate) fn strip_dropped_controls(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\r' | '\n' | '\t'))
+        .collect()
+}
+
 /// Masks `hidden` (longest first) then [`file_content`] in secret-file mode, before any card cut so no secret leaks at the cut.
 pub fn card(text: &str, hidden: &[String]) -> String {
     file_content(&exact(hidden, text), true)

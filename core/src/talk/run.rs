@@ -5017,15 +5017,16 @@ const ENGINE_ERROR_NAME_LIMIT: usize = 64;
 const ENGINE_ERROR_MESSAGE_LIMIT: usize = 512;
 
 fn clean_engine_error_part(raw: &str, limit: usize) -> String {
-    // Mask before cutting and before collapsing lines so multi-line key blocks and
-    // secrets straddling the length limit cannot survive in part.
-    let masked = redact::stored(&redact::cut_key_blocks(&raw.replace('\0', "")));
+    // Strip dropped controls before masking so they cannot split a secret, while keeping
+    // line ends and tabs until after masking so multi-line key blocks stay intact.
+    // Mask before cutting so a secret straddling the length limit cannot survive in part.
+    let cleaned = redact::strip_dropped_controls(raw);
+    let masked = redact::stored(&redact::cut_key_blocks(&cleaned));
     let one_line = masked
         .chars()
-        .filter_map(|c| match c {
-            '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' => Some(' '),
-            c if c.is_control() => None,
-            c => Some(c),
+        .map(|c| match c {
+            '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
+            c => c,
         })
         .collect::<String>()
         .split_whitespace()
@@ -6329,5 +6330,85 @@ mod tests {
             url_edge.text
         );
         assert!(url_edge.text.contains("***:***@"), "{:?}", url_edge.text);
+
+        // Dropped control characters (NUL, ESC, DEL, C1) must be removed before masking
+        // so they cannot split pattern secrets or multi-line key blocks.
+        let split_sk = format!("sk-{}", "c".repeat(36));
+        for sep in ["\0", "\x1b", "\x7f", "\u{0085}"] {
+            let broken = format!("{}{sep}{}", &split_sk[..6], &split_sk[6..]);
+            let res = ended_early(&End::Engine {
+                name: format!("err {broken}"),
+                message: format!("msg {broken}"),
+            });
+            assert!(
+                !res.text.chars().any(char::is_control),
+                "sep={sep:?} ctrl leaked: {:?}",
+                res.text
+            );
+            for leaked in [split_sk.as_str(), &split_sk[..12], &split_sk[..7]] {
+                assert!(
+                    !res.text.contains(leaked),
+                    "sep={sep:?} leaked {leaked:?}: {:?}",
+                    res.text
+                );
+            }
+            assert!(
+                res.text.contains("«redacted:"),
+                "sep={sep:?} missing mask: {:?}",
+                res.text
+            );
+        }
+
+        let split_pem = format!(
+            "-----BEGIN \x1bPRIVATE\x7f KEY-----\0\nc3ludGhldGlj\x1bS2V5\x7fQm9keU1hdGVyaWFs\n{pem_end}"
+        );
+        let pem_res = ended_early(&End::Engine {
+            name: "failed".into(),
+            message: format!("boom\n{split_pem}"),
+        });
+        assert!(
+            !pem_res.text.chars().any(char::is_control),
+            "{:?}",
+            pem_res.text
+        );
+        assert!(
+            !pem_res.text.contains(pem_body) && !pem_res.text.contains("c3ludGhldGlj"),
+            "{:?}",
+            pem_res.text
+        );
+        assert!(
+            pem_res.text.contains(redact::KEY_MASK),
+            "{:?}",
+            pem_res.text
+        );
+
+        let split_boundary_sk = format!("sk-{}", "d".repeat(40));
+        let split_boundary_input =
+            format!("{}\x1b{}", &split_boundary_sk[..6], &split_boundary_sk[6..]);
+        let split_edge = ended_early(&End::Engine {
+            name: "failed".into(),
+            message: format!("{} {split_boundary_input} tail", "x".repeat(503)),
+        });
+        assert!(
+            !split_edge.text.chars().any(char::is_control),
+            "{:?}",
+            split_edge.text
+        );
+        for leaked in [
+            split_boundary_sk.as_str(),
+            &split_boundary_sk[..11],
+            &split_boundary_sk[..7],
+        ] {
+            assert!(
+                !split_edge.text.contains(leaked),
+                "leaked {leaked:?}: {:?}",
+                split_edge.text
+            );
+        }
+        let split_edge_msg = split_edge
+            .text
+            .strip_prefix("the engine session ended: engine (failed): ")
+            .unwrap();
+        assert_eq!(split_edge_msg.chars().count(), ENGINE_ERROR_MESSAGE_LIMIT);
     }
 }

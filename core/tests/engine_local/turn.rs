@@ -2381,3 +2381,168 @@ async fn an_engine_error_logs_sanitized_detail_and_hides_it_from_the_person() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_engine_error_masks_split_secrets_key_block_and_boundary() {
+    let exact_secret = "invented-session-secret-77";
+    let multiline_secret = "multiline-session\nsecret-88";
+    let ctrl_secret = "ctrl-session\x07secret-99";
+    let pattern_sk = format!("sk-{}", "c".repeat(36));
+    let boundary_sk = format!("sk-{}", "d".repeat(40));
+    let (pem_begin, pem_end) = (
+        ["-----BEGIN ", "PRIVATE KEY-----"].concat(),
+        ["-----END ", "PRIVATE KEY-----"].concat(),
+    );
+    let pem_body = "c3ludGhldGljS2V5Qm9keU1hdGVyaWFs";
+
+    let database = support::database("engine_turn_engine_error_split_secrets");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let stand_in = StandIn::new("engine-turn", "engine_error_split_secrets");
+    let servers = json!({
+        "mcpServers": {
+            "fixture": {
+                "command": "true",
+                "env": {
+                    "EXACT_TOKEN": exact_secret,
+                    "MULTILINE_TOKEN": multiline_secret,
+                    "CTRL_TOKEN": ctrl_secret
+                }
+            }
+        }
+    });
+    fs::write(stand_in.home.join("mcp.json"), servers.to_string()).unwrap();
+    let core = stand_in.core(&database, &magpie, &[]);
+    let owner = owner_client(&database).await;
+    let c = TurnCtx {
+        database,
+        magpie,
+        stand_in,
+        core,
+        owner,
+    };
+    let servers_list: &[&str] = &["fixture"];
+    c.owner
+        .execute(
+            "UPDATE world.agents SET mcp_servers = $1 WHERE agent_id = 'alpha'",
+            &[&servers_list],
+        )
+        .await
+        .unwrap();
+
+    let split_with = |secret: &str, sep: &str| format!("{}{sep}{}", &secret[..6], &secret[6..]);
+    let name = format!("err {}", split_with(exact_secret, "\x1b"));
+    let message = format!(
+        "{} {} {} {} {} {} {multiline_secret} {ctrl_secret}\n{pem_begin}\n{pem_body}\n{pem_end}",
+        split_with(&pattern_sk, "\0"),
+        split_with(&pattern_sk, "\x1b"),
+        split_with(&pattern_sk, "\x7f"),
+        split_with(exact_secret, "\0"),
+        split_with(exact_secret, "\x1b"),
+        split_with(exact_secret, "\x7f"),
+    );
+
+    let from = c.core.stderr().len();
+    c.stand_in
+        .next(&[json!({"type": "error", "name": name, "message": message})]);
+    c.post("Trigger split secret error.").await;
+    let (turn, state) = c.settled(1).await.remove(0);
+    assert_eq!(state, "failed");
+
+    let db_error: String = c
+        .scalar("SELECT error FROM talk.turns WHERE turn_id = $1", &[&turn])
+        .await;
+    c.core
+        .logged_after(from, "failed on the engine (ended_early)")
+        .await;
+    let line = c
+        .core
+        .stderr()
+        .into_iter()
+        .skip(from)
+        .find(|l| l.contains("failed on the engine (ended_early)"))
+        .unwrap();
+
+    let forbidden = [
+        pattern_sk.as_str(),
+        &pattern_sk[..12],
+        &pattern_sk[..7],
+        exact_secret,
+        "multiline-session",
+        "secret-88",
+        "ctrl-session",
+        "secret-99",
+        pem_body,
+    ];
+    for text in [db_error.as_str(), line.as_str()] {
+        assert!(!text.chars().any(char::is_control), "ctrl leaked: {text:?}");
+        assert!(text.contains("«redacted"), "missing mask: {text:?}");
+        assert!(
+            text.contains("[REDACTED PRIVATE KEY]"),
+            "missing key block mask: {text:?}"
+        );
+        for needle in forbidden {
+            assert!(!text.contains(needle), "leaked {needle:?}: {text:?}");
+        }
+    }
+    for needle in forbidden {
+        let holders: Vec<String> = c.col(support::HOLDERS, &[&needle]).await;
+        assert!(
+            holders.is_empty(),
+            "database still holds {needle:?} in {holders:?}"
+        );
+    }
+
+    // Second turn: split pattern secret straddling the 512-char limit is masked before cutting.
+    let split_boundary = split_with(&boundary_sk, "\x1b");
+    let boundary_message = format!("{} {split_boundary} tail", "x".repeat(499));
+    let from = c.core.stderr().len();
+    c.stand_in
+        .next(&[json!({"type": "error", "name": "failed", "message": boundary_message})]);
+    c.post("Trigger split boundary error.").await;
+    let (boundary_turn, boundary_state) = c.settled(2).await.remove(1);
+    assert_eq!(boundary_state, "failed");
+
+    let boundary_db_error: String = c
+        .scalar(
+            "SELECT error FROM talk.turns WHERE turn_id = $1",
+            &[&boundary_turn],
+        )
+        .await;
+    c.core
+        .logged_after(from, "failed on the engine (ended_early)")
+        .await;
+    let boundary_line = c
+        .core
+        .stderr()
+        .into_iter()
+        .skip(from)
+        .find(|l| l.contains("failed on the engine (ended_early)"))
+        .unwrap();
+
+    for text in [boundary_db_error.as_str(), boundary_line.as_str()] {
+        assert!(!text.chars().any(char::is_control), "ctrl leaked: {text:?}");
+        assert!(text.contains("«redacted:"), "missing mask: {text:?}");
+        for needle in [boundary_sk.as_str(), &boundary_sk[..11], &boundary_sk[..7]] {
+            assert!(
+                !text.contains(needle),
+                "boundary secret leaked {needle:?}: {text:?}"
+            );
+        }
+    }
+    let kept_message = boundary_db_error
+        .strip_prefix("the engine session ended: engine (failed): ")
+        .unwrap();
+    assert!(
+        kept_message.chars().count() <= 512,
+        "message exceeded limit: {}",
+        kept_message.chars().count()
+    );
+    for needle in [boundary_sk.as_str(), &boundary_sk[..11], &boundary_sk[..7]] {
+        let holders: Vec<String> = c.col(support::HOLDERS, &[&needle]).await;
+        assert!(
+            holders.is_empty(),
+            "database still holds {needle:?} in {holders:?}"
+        );
+    }
+}
