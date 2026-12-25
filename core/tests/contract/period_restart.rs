@@ -17,17 +17,9 @@ pub(super) async fn declare(f: &Fixture, id: Uuid) {
 
 pub(super) async fn pass(f: &Fixture) {
     let before = f.source.lock().unwrap().lists;
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(605)).await;
-    tokio::time::resume();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while f.source.lock().unwrap().lists < before + 2 {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap();
-    tokio::time::sleep(Duration::from_millis(650)).await;
+    f.reader_pass().await;
+    let lists = f.source.lock().unwrap().lists;
+    assert!(lists >= before + 2, "the pass did not list the mailbox");
 }
 
 pub(super) async fn counts(f: &Fixture) -> [i64; 4] {
@@ -61,7 +53,7 @@ async fn a_large_period_resumes_without_relisting_the_inbox() {
     f.source.lock().unwrap().bulk = true;
     declare(&f, id).await;
     let c = f.store.client().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(24), async {
+    tokio::time::timeout(TURN_LIMIT, async {
         while !c
             .query_one(
                 "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id=$1 AND dispatch='ended')",
@@ -77,7 +69,13 @@ async fn a_large_period_resumes_without_relisting_the_inbox() {
     .await
     .unwrap();
     assert_eq!(counts(&f).await, [1, 0, 0, 0]);
-    pass(&f).await;
+    // A pass stops counting after one second, so a slow machine can need more than one to finish.
+    for _ in 0..5 {
+        pass(&f).await;
+        if counts(&f).await[1] == 1 {
+            break;
+        }
+    }
     let row = c
         .query_one("SELECT r.value,r.backfilled,p.starts_at FROM memory.routine_records r JOIN memory.routine_periods p ON p.id=r.period_id", &[])
         .await
@@ -116,7 +114,7 @@ fn period_claims_after_restart() {
         let id=cron::set(&store,&keeper,"daily",RoutineChange{cron:Some("0 0 * * *"),zone:Some("UTC"),prompt:Some("Daily count"),..Default::default()},now-chrono::Duration::days(3)).await.unwrap().unwrap().0;
         declare(&f,id).await;
         let c=f.store.client().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(24),async{
+        tokio::time::timeout(TURN_LIMIT,async{
             while !c.query_one("SELECT EXISTS(SELECT FROM public.fires WHERE routine_id=$1 AND dispatch='ended')",&[&id]).await.unwrap().get::<_,bool>(0){tokio::time::sleep(Duration::from_millis(100)).await;}
         }).await.unwrap();
         assert_eq!(counts(&f).await,[3,1,0,0]);
@@ -206,7 +204,7 @@ fn owner_mail_count_lifecycle() {
         let c = f.store.client().await.unwrap();
         let sql = "SELECT count(*) FROM memory.routine_bindings b JOIN channels.accounts a USING(account_id) JOIN memory.routine_periods p ON p.binding_id=b.id JOIN memory.routine_records o ON o.period_id=p.id JOIN public.fires f ON f.turn_id=o.turn_id WHERE b.routine_id=$1 AND b.revision=$2 AND a.key=$3 AND f.routine_revision=b.revision AND f.slot=p.ends_at AND f.dispatch='ended' AND memory.source_is_live(o.source_id) AND NOT o.backfilled";
         println!("OWNER checking revision {revision}");
-        let outcome = tokio::time::timeout(Duration::from_secs(22), async {
+        let outcome = tokio::time::timeout(TURN_LIMIT, async {
             while c
                 .query_one(sql, &[&id, &revision, &account])
                 .await
@@ -350,9 +348,7 @@ async fn release_during_mail_read() {
     .0;
     let body = json!({"revision":f.revision(id).await,"account":"period@example.test"});
     declare(&f, id).await;
-    tokio::time::timeout(Duration::from_secs(20), gate.wait())
-        .await
-        .unwrap();
+    tokio::time::timeout(TURN_LIMIT, gate.wait()).await.unwrap();
     assert_eq!(
         f.declaration("alpha", id, true, Method::DELETE, body.clone())
             .await,
@@ -365,7 +361,7 @@ async fn release_during_mail_read() {
     declare(&f, id).await;
     gate.wait().await;
     let c = f.store.client().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(TURN_LIMIT, async {
         while !c
             .query_one(
                 "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id=$1 AND dispatch='ended')",

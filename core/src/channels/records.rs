@@ -3,8 +3,14 @@
 
 pub(crate) const ACCOUNTS: &str =
     "SELECT account_id, channel, key, name, phone, mail, read_since FROM channels.accounts";
-pub(crate) const ROOMS: &str = "SELECT room_id, account_id FROM channels.rooms";
+pub(crate) const ROOMS: &str =
+    "SELECT room_id, account_id, key, name, left_out FROM channels.rooms";
 pub(crate) const MESSAGES: &str = "SELECT message_id, room_id, sender, ts FROM channels.messages";
+pub(crate) const PASSES: &str = "SELECT channel, good_at, failed_at FROM channels.passes";
+pub(crate) const SILENCES: &str = "SELECT channel, since FROM channels.silences";
+
+/// Locks the messages `$1` that are still stored, in ascending id order. A forget takes them before `events::LOCK`.
+pub(crate) const LOCK_NAMED: &str = "SELECT channels.lock_named_messages($1)";
 
 /// The next live message for the extract refiner, in the order they were stored.
 pub(crate) const EXTRACT_NEXT: &str =
