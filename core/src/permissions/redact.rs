@@ -415,7 +415,7 @@ struct Quoted {
 static FIELD_PATTERNS: LazyLock<(Vec<Quoted>, Regex)> = LazyLock::new(|| {
     let f = FIELD_NAME;
     let bare = format!(
-        r"{f}|\p{{Hangul}}*(?:{KOREAN_PASSWORD})|{KOREAN_SECRET}|{KOREAN_CODE}|{KOREAN_HINT}"
+        r"{f}|\p{{Hangul}}*(?:{KOREAN_PASSWORD}|{KOREAN_SECRET})|{KOREAN_CODE}|{KOREAN_HINT}"
     );
     // The next line can begin with its number, as in `13|`.
     let plain = format!(
@@ -521,7 +521,7 @@ fn code_phrases(text: &str) -> Cow<'_, str> {
 
 // A leading Hangul syllable is allowed before the password words (`임시비밀번호`) but not before the bare `키`, which ends `스키`.
 // 토큰 is a hint: in Korean AI talk it also counts model tokens (`토큰 3000개`).
-const KOREAN_PASSWORD: &str = "비밀번호|비번|암호|패스워드";
+const KOREAN_PASSWORD: &str = r"비밀\s?번호|비번|암호|패스워드";
 const KOREAN_SECRET: &str = r"패스코드|(?:핀|pin)\s?(?:번호|코드)|api\s?키";
 const KOREAN_HINT: &str = r"토큰|인증\s?키|비밀\s?키|시크릿(?:\s?키)?|(?:^|[^\p{Hangul}])키";
 // A sign-in code; a booking's 확인번호 and a card payment's 승인번호 are work text. ASCII bound as in CODE_PHRASE.
@@ -833,9 +833,12 @@ fn closes_pair(text: &str, at: usize) -> bool {
 /// close a text of code, a value also holds no space and is no text between two quoted ones. Only a password can hold
 /// words or letters beyond ASCII: `appToken: "App token"` is a label.
 fn plain_value(text: &str, name: Match, start: usize, end: usize) -> bool {
+    // A word of a field's name, and one that holds Korean, as in `새 이름` or `회원 ID`.
+    const WORD: &str = r"[A-Za-z0-9_.\-\p{Hangul}]+";
+    const KOREAN: &str = r"[A-Za-z0-9_.\-]*\p{Hangul}[A-Za-z0-9_.\-\p{Hangul}]*";
     static AFTER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r#"\A(?:[ \t]*(?:\r?\n|\r?\z|[,;&)\]}}"'`\\]|#|//)|[ \t]+(?:{FIELD_NAME}|\p{{Hangul}}+)[ \t]*[:=])"#
+            r#"(?i)\A(?:[ \t]*(?:\r?\n|\r?\z|[,;&)\]}}"'`\\]|#|//)|[ \t]+(?:{FIELD_NAME}|(?:{WORD} )?{KOREAN}(?: {WORD})?|(?:one[ -]time|verification|security|login|access|auth)[ -]code)[ \t]*[:=])"#
         ))
         .unwrap()
     });
@@ -855,10 +858,8 @@ fn plain_value(text: &str, name: Match, start: usize, end: usize) -> bool {
     if (spaced || between(value)) && (sentence() || closes_pair(text, start - 1)) {
         return false;
     }
-    let korean = Field::of(name.as_str()).is_some_and(|field| field.korean && field.password);
-    if (spaced || !first.is_ascii())
-        && !(named(name.as_str(), "PASSWORD PASSWD PASS PW PASSCODE") || korean)
-    {
+    let called = in_english(name.as_str()).unwrap_or(name.as_str());
+    if (spaced || !first.is_ascii()) && !named(called, "PASSWORD PASSWD PASS PW PASSCODE") {
         return false;
     }
     if readable_key(name.as_str(), value) {
@@ -868,7 +869,7 @@ fn plain_value(text: &str, name: Match, start: usize, end: usize) -> bool {
     if text[name.end()..start].contains('\n') && !next_line(text, name.start(), start - 1, after) {
         return false;
     }
-    let password = korean || named(name.as_str(), "PASSWORD PASSWD PASS PW PASSCODE PIN");
+    let password = named(called, "PASSWORD PASSWD PASS PW PASSCODE PIN");
     let ends = after.starts_with(['.', '!', '?', '<', '*'])
         || value.contains(|c: char| c.is_ascii_digit());
     AFTER.is_match(after) || (!spaced && (looks_secret(value) || (password && ends)))
@@ -1004,39 +1005,36 @@ struct Field {
     korean: bool,
 }
 
+/// The English name that means the same as a Korean one of a secret, so that one set of rules judges both. A hint of
+/// [`KOREAN_LABEL`] is a hint here as well.
+fn in_english(name: &str) -> Option<&'static str> {
+    static KOREAN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(r"(?i)(?:(?P<password>{KOREAN_PASSWORD})|(?P<secret>{KOREAN_SECRET})|(?P<code>{KOREAN_CODE})|(?:{KOREAN_HINT}))\z")).unwrap()
+    });
+    if name.is_ascii() {
+        return None;
+    }
+    let caps = KOREAN.captures(name)?;
+    Some(match caps.name("secret").map(|name| name.as_str()) {
+        Some("패스코드") => "PASSCODE",
+        Some(name) if name.ends_with('키') => "API_KEY",
+        Some(_) => "PIN",
+        None if caps.name("password").is_some() => "PASSWORD",
+        None if caps.name("code").is_some() => "OTP",
+        None => "SECRET",
+    })
+}
+
 impl Field {
     fn of(name: &str) -> Option<Self> {
-        static KOREAN: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(&format!(
-                r"(?i)(?:(?P<password>{KOREAN_PASSWORD})|(?P<secret>{KOREAN_SECRET})|(?P<code>{KOREAN_CODE})|(?:{KOREAN_HINT}))\z"
-            ))
-            .unwrap()
-        });
-        if let Some(label) = label(&name_words(name), false) {
-            return Some(Self {
+        let known = |name: &str, korean| {
+            label(&name_words(name), false).map(|label| Self {
                 label,
                 password: named(name, PASSWORD_PARTS),
-                korean: false,
-            });
-        }
-        if name.is_ascii() {
-            return None;
-        }
-        KOREAN.captures(name).map(|caps| {
-            let password = caps.name("password").is_some();
-            let label = if password || caps.name("secret").is_some() {
-                Label::Secret
-            } else if caps.name("code").is_some() {
-                Label::Code
-            } else {
-                Label::Hint
-            };
-            Self {
-                label,
-                password,
-                korean: true,
-            }
-        })
+                korean,
+            })
+        };
+        known(name, false).or_else(|| known(in_english(name)?, true))
     }
 
     fn hides(self, value: &str) -> bool {
@@ -1946,6 +1944,57 @@ mod tests {
             "토큰: \"3000개\"",
             "API 키: \"/run/keys/api\"",
             "비밀번호 규칙: \"two words\"",
+        ] {
+            assert_eq!(file_content(text, false), text);
+        }
+    }
+
+    #[test]
+    fn a_next_field_of_two_words_ends_a_value() {
+        for (text, masked) in [
+            ("password: \"summer\" API 키: \"abc123xyz\"", "password: \"{S}\" API 키: \"{S}\""),
+            ("password: \"two words\" 새 비번: \"hunter2\"", "password: \"{S}\" 새 비번: \"{S}\""),
+            ("password: \"summer\" 새 이름: \"kim\"", "password: \"{S}\" 새 이름: \"kim\""),
+            ("password: \"summer\" 회원 ID: \"kim\"", "password: \"{S}\" 회원 ID: \"kim\""),
+            ("password: \"summer\" verification code: \"482913\"", "password: \"{S}\" verification code: \"{S}\""),
+            ("암호: &a 'two words' PIN 번호: '4829'", "암호: &a '{S}' PIN 번호: '{S}'"),
+        ] {
+            assert_eq!(file_content(text, false), masked.replace("{S}", SECRET), "{text}");
+        }
+        for text in [
+            "token: \"refresh\" 로 바꾼 뒤 결과: 정상",
+            "token: \"refresh\" and then: done",
+            "token: \"expired\" the error code: 401",
+            "password: \"string\" country code: KR",
+            "제목: \"두 단어\" 새 이름: \"kim\"",
+            "token: \"access\" 또는 \"refresh\" 가운데 하나",
+        ] {
+            assert_eq!(file_content(text, false), text);
+        }
+    }
+
+    #[test]
+    fn a_korean_passcode_or_pin_is_judged_as_an_english_one() {
+        for (text, masked) in [
+            ("패스코드: \"two words\"", "패스코드: \"{S}\""),
+            ("passcode: \"two words\"", "passcode: \"{S}\""),
+            ("PIN 번호: &a \"4829\" 오늘부터", "PIN 번호: &a \"{S}\" 오늘부터"),
+            ("pin: &a \"4829\" from today", "pin: &a \"{S}\" from today"),
+            ("패스코드: &a \"summer\".", "패스코드: &a \"{S}\"."),
+            ("비밀 번호: \"two words\"", "비밀 번호: \"{S}\""),
+            ("{\"비밀 번호\": \"hunter2\"}", "{\"비밀 번호\": \"{S}\"}"),
+            ("비밀 번호는 hunter2", "비밀 번호는 {S}"),
+            ("임시패스코드: \"two words\"", "임시패스코드: \"{S}\""),
+            ("핀 코드:\n  \"4829\"", "핀 코드:\n  \"{S}\""),
+        ] {
+            assert_eq!(file_content(text, false), masked.replace("{S}", SECRET), "{text}");
+        }
+        for text in [
+            "패스코드: \"네 자리 숫자\"",
+            "PIN 번호: \"~/pin\"",
+            "API 키: \"두 단어\"",
+            "pin: \"two words\"",
+            "패스코드: \"/etc/lina/code\"",
         ] {
             assert_eq!(file_content(text, false), text);
         }
