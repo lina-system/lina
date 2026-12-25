@@ -29,6 +29,7 @@ import { journalCompletion, type ModelUsageLedger } from "../../session/model-us
 import { resolveConfiguredModelTarget } from "../../session/role-models";
 import { discoverSessionAuthStorage as discoverAuthStorage } from "../../session/auth-broker-config";
 import type { ToolSession } from "../../tools";
+import { type MaskParts, maskedParts } from "../../tools/streaming-output";
 import { throwIfAborted } from "../../tools/tool-errors";
 import {
 	formatSearchProviderFailure,
@@ -51,6 +52,7 @@ import {
 } from "./types";
 
 import { cfgProvidersWebKeyless, cfgProvidersWebSearchTimeoutSeconds } from "../../session/settings";
+import { maskedTexts } from "./utils";
 
 /** Web search tool parameters schema */
 export const webSearchSchema = type({
@@ -122,17 +124,52 @@ function formatForLLM(response: SearchResponse, notes: readonly string[] = []): 
 	return parts.join("\n");
 }
 
+/** `response` with every text that {@link formatForLLM} shortens masked whole. */
+async function maskedResponse(response: SearchResponse, maskParts: MaskParts | undefined): Promise<SearchResponse> {
+	const { sources, citations, searchQueries } = response;
+	const texts: string[] = [];
+	const place = (text: string | undefined) => (text ? texts.push(text) - 1 : undefined);
+	const sourceAt = sources.map(source => place(source.snippet));
+	const citationAt = citations?.map(citation => place(citation.citedText));
+	const queryAt = searchQueries?.map(place);
+	const masked = await maskedTexts(maskParts, texts);
+	return {
+		...response,
+		sources: sources.map((source, index) =>
+			sourceAt[index] === undefined ? source : { ...source, snippet: masked[sourceAt[index]] },
+		),
+		...(citations && {
+			citations: citations.map((citation, index) =>
+				citationAt![index] === undefined ? citation : { ...citation, citedText: masked[citationAt![index]] },
+			),
+		}),
+		...(searchQueries && {
+			searchQueries: searchQueries.map((query, index) =>
+				queryAt![index] === undefined ? query : masked[queryAt![index]]!,
+			),
+		}),
+	};
+}
+
 /** Longest failure reason a fallback note quotes, the cap source snippets get; provider errors can carry whole response bodies. */
 const MAX_FALLBACK_REASON_CHARS = 240;
 
-/** Failed candidates as tool details record them and the fallback note quotes them: reason flattened and capped. */
-function failureDetails(failures: readonly SearchProviderFailure[]): SearchFailureDetail[] {
-	return failures.map(({ provider, error }): SearchFailureDetail => {
-		const reason = formatSearchProviderFailure(error, provider).replace(/\s+/g, " ").trim().replace(/\.$/, "");
+/** Failed candidates as tool details record them and the fallback note quotes them: reason flattened, masked and capped. */
+async function failureDetails(
+	failures: readonly SearchProviderFailure[],
+	maskParts: MaskParts | undefined,
+): Promise<SearchFailureDetail[]> {
+	const reasons = await maskedTexts(
+		maskParts,
+		failures.map(({ provider, error }) =>
+			formatSearchProviderFailure(error, provider).replace(/\s+/g, " ").trim().replace(/\.$/, ""),
+		),
+	);
+	return failures.map(({ provider, error }, index): SearchFailureDetail => {
 		return {
 			provider: provider.id,
 			label: provider.label,
-			reason: truncate(reason, MAX_FALLBACK_REASON_CHARS),
+			reason: truncate(reasons[index]!, MAX_FALLBACK_REASON_CHARS),
 			...(error instanceof SearchProviderError && error.status !== undefined ? { status: error.status } : {}),
 		};
 	});
@@ -176,6 +213,7 @@ interface ExecuteSearchOptions {
 	signal?: AbortSignal;
 	/** Session journal each provider response's usage is billed to; unjournaled when omitted. */
 	usageLedger?: Partial<ModelUsageLedger>;
+	maskParts?: MaskParts;
 }
 
 /**
@@ -270,7 +308,7 @@ async function executeSearch(
 	params: SearchQueryParams,
 	options: ExecuteSearchOptions,
 ): Promise<{ content: Array<{ type: "text"; text: string }>; details: SearchResultDetails }> {
-	const { authStorage, sessionId, signal } = options;
+	const { authStorage, sessionId, signal, maskParts } = options;
 	// The session's own settings (an ACP session's project, a subagent overlay) win over the process global.
 	const activeSettings = options.settings ?? settings;
 	const modelRegistry =
@@ -401,6 +439,7 @@ async function executeSearch(
 				modelRegistry,
 				explicit: candidate.explicit,
 				sessionId,
+				maskParts,
 			};
 			// An extension may own the request for its provider's models; availability stays the backend's.
 			const extensionSearch = modelRegistry.getProviderWebSearch(model.provider);
@@ -471,7 +510,8 @@ async function executeSearch(
 				throw new SearchProviderError(provider.id, `${provider.label} returned no renderable search content.`, 204);
 			}
 
-			const failed = failureDetails(failures);
+			const failed = await failureDetails(failures, maskParts);
+			finalResponse = await maskedResponse(finalResponse, maskParts);
 			const text = formatForLLM(finalResponse, [...fallbackNotes(failed, provider), ...constraintNotes]);
 
 			return {
@@ -496,7 +536,10 @@ async function executeSearch(
 	if (scope && scopeMisses.length > 0) {
 		// Engines answered, just not inside the requested scope: an empty result, not an error.
 		const searched = scopeMisses.map(miss => miss.provider.label).join(", ");
-		const failed = failureDetails(failures.filter(failure => !scopeMisses.some(miss => miss === failure)));
+		const failed = await failureDetails(
+			failures.filter(failure => !scopeMisses.some(miss => miss === failure)),
+			maskParts,
+		);
 		const text = [
 			...fallbackNotes(failed, { label: searched }).map(note => `Note: ${note}`),
 			`No results from ${searched} matched \`${scope.label}\`.`,
@@ -534,7 +577,7 @@ async function executeSearch(
 		details: {
 			response: { provider: failedResponseProvider, sources: [] },
 			error: message,
-			failures: failureDetails(failures),
+			failures: await failureDetails(failures, maskParts),
 		},
 	};
 }
@@ -637,6 +680,7 @@ export class WebSearchTool implements AgentTool<typeof webSearchSchema, SearchRe
 			settings: this.#session.settings,
 			signal,
 			usageLedger: this.#session.sessionManager,
+			maskParts: parts => maskedParts(this.#session, parts),
 		});
 	}
 }

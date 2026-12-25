@@ -26,7 +26,8 @@ import { SearchProviderError } from "../../../web/search/types";
 import { formatQuery, GOOGLE_QUERY_SYNTAX, parseSearchQuery } from "../query";
 import type { SearchParams } from "./base";
 import { SearchProvider } from "./base";
-import { classifyProviderHttpError, searchReasoningEffort, withHardTimeout } from "./utils";
+import type { CutText, MaskParts } from "../../../tools/streaming-output";
+import { citedSnippets, citedWindow, classifyProviderHttpError, searchReasoningEffort, withHardTimeout } from "./utils";
 
 const DEFAULT_INSTRUCTIONS =
 	"You are a helpful assistant with web search capabilities. Search the web to answer the user's question accurately and cite your sources.";
@@ -152,18 +153,6 @@ function addSource(sources: SearchSource[], source: SearchSource): void {
 	if (!existing.snippet && normalizedSource.snippet) {
 		existing.snippet = normalizedSource.snippet;
 	}
-}
-
-function extractCitationSnippet(text: string, start: number | undefined, end: number | undefined): string | undefined {
-	if (start === undefined || end === undefined || !text) return undefined;
-	const before = Math.max(0, start - 100);
-	const after = Math.min(text.length, end + 100);
-	const snippet = text
-		.slice(before, after)
-		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-		.trim();
-	if (!snippet) return undefined;
-	return snippet.length > 300 ? `${snippet.slice(0, 297)}...` : snippet;
 }
 
 function countCharacter(text: string, target: string): number {
@@ -373,6 +362,7 @@ async function callCodexSearch(
 		modelId: string;
 		fetch?: FetchImpl;
 		transport: CodexSearchTransport;
+		maskParts?: MaskParts;
 	},
 ): Promise<CodexSearchResult> {
 	const headers = buildCodexHeaders(auth.accessToken, auth.accountId, options.transport.headers);
@@ -426,6 +416,8 @@ async function callCodexSearch(
 	const answerParts: string[] = [];
 	const streamedAnswerParts: string[] = [];
 	const sources: SearchSource[] = [];
+	/** Where the answer cites a source, to be masked before it is shortened to a snippet. */
+	const cited: Array<{ url: string; window: CutText }> = [];
 	let model = requestedModel;
 	let requestId = "";
 	let usage: { inputTokens: number; outputTokens: number; totalTokens: number } | undefined;
@@ -478,11 +470,9 @@ async function callCodexSearch(
 						if (part.annotations) {
 							for (const annotation of part.annotations) {
 								if (annotation.type === "url_citation" && annotation.url) {
-									addSource(sources, {
-										title: annotation.title ?? annotation.url,
-										url: annotation.url,
-										snippet: extractCitationSnippet(part.text, annotation.start_index, annotation.end_index),
-									});
+									addSource(sources, { title: annotation.title ?? annotation.url, url: annotation.url });
+									const window = citedWindow(part.text, annotation.start_index, annotation.end_index);
+									if (window) cited.push({ url: cleanSourceUrl(annotation.url), window });
 								}
 							}
 						}
@@ -551,6 +541,12 @@ async function callCodexSearch(
 	}
 	const answer = hasFinalText ? finalAnswer : hasStreamedText ? streamedAnswer : "";
 
+	const snippets = await citedSnippets(
+		options.maskParts,
+		cited.map(({ window }) => window),
+	);
+	for (const [index, { url }] of cited.entries()) addSource(sources, { title: url, url, snippet: snippets[index] });
+
 	// Fallback: when Codex omits url_citation annotations, scrape markdown links
 	// and bare URLs from the synthesized answer so callers still receive sources.
 	if (sources.length === 0 && answer.length > 0) {
@@ -594,6 +590,7 @@ export async function searchCodex(params: SearchParams): Promise<SearchResponse>
 			modelId: params.model.id,
 			fetch: params.fetch,
 			transport: requestTransport,
+			maskParts: params.maskParts,
 		});
 	};
 

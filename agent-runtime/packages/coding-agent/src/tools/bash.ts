@@ -39,6 +39,7 @@ import { $env } from "@lina-agent-runtime/utils/env";
 import {
 	compileNotifyPattern,
 	formatAsyncJobLabel,
+	MAX_LINE_CHARS,
 	type NotifyPattern,
 	OutputNotifier,
 	raceJobSettlement,
@@ -66,7 +67,14 @@ import type {
 	ClientBridgeTerminalHandle,
 	ClientBridgeTerminalOutput,
 } from "../session/client-bridge";
-import { DEFAULT_MAX_BYTES, enforceInlineByteCap, outputSpill, saveOutputArtifact } from "./streaming-output";
+import {
+	DEFAULT_MAX_BYTES,
+	enforceInlineByteCap,
+	maskedParts,
+	NOT_SHOWN,
+	outputSpill,
+	saveOutputArtifact,
+} from "./streaming-output";
 import { TerminalGraphicsDecoder } from "../utils/terminal-graphics";
 import { appendImageLinks } from "../utils/image-temp";
 import { quotePosixArgument } from "../utils/shell-quote";
@@ -1268,6 +1276,17 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 	}
 
 	/**
+	 * Saves the original of an output that a summary stands for. A summary shortens lines, so there is none when the core
+	 * finds a secret in the original, or does not answer: without an id the output itself stays.
+	 */
+	async #saveSummarized(originalText: string): Promise<string | undefined> {
+		// Control characters can part a secret, and the clean-up can drop text that the summary keeps.
+		const parts = await maskedParts(this.session, [{ text: originalText }, { text: sanitizeText(originalText) }]);
+		if (parts.some(part => !part || part.changed)) return undefined;
+		return saveOutputArtifact(this.session, originalText);
+	}
+
+	/**
 	 * Session tool commands for one embedded shell run, plus `o2ctl` while services can launch or
 	 * the session has MCP; undefined when there are none. The handler lives as long as the run:
 	 * `signal` is the run's own, every tool dispatch runs as a child of `toolCallId` (its
@@ -1786,10 +1805,19 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 					});
 				const notifier =
 					notify && emitNotify
-						? new OutputNotifier(notify, notifyTap, batch => {
-								if (!sanitizeOutput) return emitNotify(batch);
-								const text = sanitizeOutput(batch.lines.join("\n"));
-								emitNotify({ ...batch, lines: text.split("\n") });
+						? new OutputNotifier(notify, notifyTap, emitNotify, {
+								mask: async lines => {
+									const safe = sanitizeOutput?.(lines.join("\n")).split("\n") ?? lines;
+									const masked = await maskedParts(
+										this.session,
+										// What stands at the end of a line that was cut is far behind what a notice shows.
+										safe.map(text => ({
+											text,
+											to: text.length < MAX_LINE_CHARS ? undefined : MAX_LINE_CHARS / 2,
+										})),
+									);
+									return masked.map(line => line?.text ?? NOT_SHOWN);
+								},
 							})
 						: undefined;
 				// A cancelled job reports nothing more, even while its command is still shutting down.
@@ -1850,8 +1878,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 							void report(text, { output: text, async: { state: "running", jobId, type: "bash" } });
 						},
 						onTrace: undefined,
-						onMinimizedSave: originalText =>
-							saveOutputArtifact(this.session, sanitizeOutput?.(originalText) ?? originalText),
+						onMinimizedSave: originalText => this.#saveSummarized(sanitizeOutput?.(originalText) ?? originalText),
 						streams: sanitizeOutput ? undefined : streams,
 						onStart: probe => {
 							pids = probe;
@@ -2714,8 +2741,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 							}
 						: undefined,
 					onTrace: undefined,
-					onMinimizedSave: originalText =>
-						saveOutputArtifact(this.session, sanitizeOutput?.(originalText) ?? originalText),
+					onMinimizedSave: originalText => this.#saveSummarized(sanitizeOutput?.(originalText) ?? originalText),
 				});
 		const wallTimeMs = performance.now() - wallTimeStart;
 		if (result.cancelled) {

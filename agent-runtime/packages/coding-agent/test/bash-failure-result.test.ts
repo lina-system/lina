@@ -8,6 +8,8 @@ import { BashTool, setHostCommandEnv } from "@lina-agent-runtime/coding-agent/to
 import { formatRawOutputNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta-format";
 import { Shell } from "@lina-agent-runtime/natives";
 import { TempDir } from "@lina-agent-runtime/utils";
+import { ArtifactManager } from "../src/session/artifacts";
+import { each } from "./helpers/keep-text";
 
 afterEach(() => {
 	mock.restore();
@@ -261,6 +263,43 @@ describe("BashTool execution results", () => {
 			expect(await Bun.file(temp.join("1.log")).exists()).toBe(false);
 		},
 	);
+
+	it.each([
+		["finds a secret in the original output", async (text: string) => text.replaceAll(/tok_\w+/g, "#"), false],
+		["does not answer", async () => undefined, false],
+		["finds none", async (text: string) => text, true],
+	] as const)("uses a summary only as the core allows: it %s", async (_name, keep, summarized) => {
+		const originalText = `first\nkey ${summarized ? "plain" : "tok_\x1b[0mQz7vKx2WmR9t"}\nlast\n`;
+		const text = "key tok_Qz7v…\n";
+		spyOn(Shell.prototype, "run").mockImplementation(async (_options, onChunk) => {
+			onChunk?.(null, originalText);
+			return {
+				exitCode: 0,
+				cancelled: false,
+				timedOut: false,
+				workingDir: process.cwd(),
+				movedCwd: false,
+				errexit: false,
+				exited: false,
+				outputIncomplete: false,
+				minimized: {
+					filter: "lint",
+					text,
+					originalText,
+					inputBytes: originalText.length,
+					outputBytes: text.length,
+				},
+			};
+		});
+		using temp = TempDir.createSync("@bash-minimized-core-");
+		const session = makeSession();
+		const manager = new ArtifactManager(temp.join("kept"), null, undefined, each(keep));
+		session.getArtifactManager = () => manager;
+		session.allocateOutputArtifact = async () => ({ id: "1", path: temp.join("1.log") });
+		const result = await new BashTool(session).execute("call-core-summary", { command: "pnpm lint" });
+		expect(output(result).includes("Qz7v…")).toBe(summarized);
+		expect(output(result).includes("first")).toBe(!summarized);
+	});
 
 	it("masks a value also as JSON writes it, without its control characters, and line by line", async () => {
 		const quoted = 'Qz7v"Kx2W';

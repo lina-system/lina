@@ -80,3 +80,31 @@ test.each([
 	},
 	60_000,
 );
+
+/** A token the engine is not handed: only the core recognises it, and only whole. */
+const TOKEN = `tok_${SECRET}`;
+test.each([
+	// The runtime sums up what a program of this name prints, and cuts its lines at 250 characters.
+	["the summary of a program's output", { command: "./rsync" }, 230],
+	// A notice shows 400 characters of a matching line.
+	["a notice about a background command", { command: "./rsync; sleep 4", async: true, notify: "key" }, 370],
+])(
+	"%s shows no piece of a token that only the core recognises",
+	async (_place, args, from) => {
+		const layout = await makeLayout();
+		await Bun.write(path.join(layout.project, "token"), TOKEN);
+		const lines = `for n in $(seq ${from} ${from + 40}); do printf "key %\${n}s%s\\n" "" "$(cat token)" | tr ' ' x; done`;
+		await Bun.write(path.join(layout.project, "rsync"), `#!/bin/sh\n${lines}\n`);
+		await fs.chmod(path.join(layout.project, "rsync"), 0o755);
+		const engine = await h.open(layout, { async_jobs: true });
+		engine.masks = texts => texts.map(text => text.replaceAll(TOKEN, "«redacted-token»"));
+		h.recorder.script(call("bash", args), call("bash", { command: "sleep 2" }), DONE, DONE);
+		engine.send(say("Run."));
+		await engine.driveTurn();
+		const seen = JSON.stringify(h.recorder.chatBodies);
+		expect(seen).toContain("xxx«redacted-token»");
+		if (args.notify) expect(seen).toContain("matched");
+		expect(leaks(seen)).toBe(false);
+	},
+	60_000,
+);

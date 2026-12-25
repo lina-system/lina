@@ -153,33 +153,34 @@ function padCell(value: string, width: number): string {
 }
 
 /** Vertical fallback for too-wide tables, like `psql`'s expanded mode: aligned `column: value` lines per row. */
-function buildVerticalBlocks(columns: string[], rows: SqliteRow[]): string {
+function buildVerticalBlocks(columns: string[], rows: SqliteRow[], names: readonly string[]): string {
 	if (rows.length === 0) return "(no rows)";
-	const nameWidth = Math.max(...columns.map(cellWidth));
+	const nameWidth = Math.max(...names.map(cellWidth));
 	return rows
 		.map((row, index) =>
 			[
 				`── Row ${index + 1} ──`,
-				...columns.map(column =>
-					fitLine(`${padCell(column, nameWidth)}: ${sanitizeCell(stringifySqliteValue(row[column]))}`),
+				...columns.map((column, at) =>
+					fitLine(`${padCell(names[at]!, nameWidth)}: ${sanitizeCell(stringifySqliteValue(row[column]))}`),
 				),
 			].join("\n"),
 		)
 		.join("\n\n");
 }
 
-function buildAsciiTable(columns: string[], rows: SqliteRow[]): string {
+/** `names` are shown for the `columns`, which the rows are keyed by. */
+function buildAsciiTable(columns: string[], rows: SqliteRow[], names: readonly string[]): string {
 	if (columns.length === 0) {
 		return rows.length === 0 ? "(no rows)" : "(rows returned without named columns)";
 	}
 	const overhead = columns.length * COLUMN_SEPARATOR_WIDTH + TABLE_FRAME_WIDTH;
 	// At the floor width the header cannot fit; every cell would collapse to an ellipsis (#3107).
 	if (MIN_COLUMN_WIDTH * columns.length + overhead > MAX_RENDER_WIDTH) {
-		return buildVerticalBlocks(columns, rows);
+		return buildVerticalBlocks(columns, rows, names);
 	}
 
-	const widths = columns.map(column =>
-		rows.reduce((width, row) => Math.max(width, cellWidth(stringifySqliteValue(row[column]))), cellWidth(column)),
+	const widths = columns.map((column, at) =>
+		rows.reduce((width, row) => Math.max(width, cellWidth(stringifySqliteValue(row[column]))), cellWidth(names[at]!)),
 	);
 	// Shrink the widest column one cell at a time until the row fits.
 	for (let total = widths.reduce((sum, width) => sum + width, overhead); total > MAX_RENDER_WIDTH; total--) {
@@ -187,9 +188,9 @@ function buildAsciiTable(columns: string[], rows: SqliteRow[]): string {
 		widths[widths.indexOf(widest)] = widest - 1;
 	}
 
-	const formatRow = (cells: string[]) =>
+	const formatRow = (cells: readonly string[]) =>
 		`| ${cells.map((cell, index) => padCell(cell, widths[index]!)).join(" | ")} |`;
-	const lines = [formatRow(columns), `| ${widths.map(width => "-".repeat(width)).join(" | ")} |`];
+	const lines = [formatRow(names), `| ${widths.map(width => "-".repeat(width)).join(" | ")} |`];
 	if (rows.length === 0) lines.push("(no rows)");
 	for (const row of rows) {
 		lines.push(formatRow(columns.map(column => stringifySqliteValue(row[column]))));
@@ -713,16 +714,18 @@ export function renderTableList(tables: SqliteTableSummary[]): string {
 
 export function renderSchema(
 	createSql: string,
-	sampleRows: { columns: string[]; rows: Record<string, unknown>[] },
+	sampleRows: { columns: string[]; rows: Record<string, unknown>[]; names: readonly string[] },
 ): string {
 	const schema = createSql.split("\n").map(fitLine).join("\n");
-	return [schema, "", "Sample rows:", buildAsciiTable(sampleRows.columns, sampleRows.rows)].join("\n");
+	return [schema, "", "Sample rows:", buildAsciiTable(sampleRows.columns, sampleRows.rows, sampleRows.names)].join(
+		"\n",
+	);
 }
 
-export function renderRow(row: Record<string, unknown>): string {
-	const entries = Object.entries(row);
+export function renderRow(row: Record<string, unknown>, names: readonly string[]): string {
+	const entries = Object.values(row);
 	if (entries.length === 0) return "(no columns)";
-	return entries.map(([column, value]) => fitLine(`${column}: ${stringifySqliteValue(value)}`)).join("\n");
+	return entries.map((value, at) => fitLine(`${names[at]!}: ${stringifySqliteValue(value)}`)).join("\n");
 }
 
 export function renderTable(
@@ -736,9 +739,11 @@ export function renderTable(
 		dbPath: string;
 		where?: string;
 		order?: string;
+		/** Shown for the columns. */
+		names?: readonly string[];
 	},
 ): string {
-	const table = buildAsciiTable(columns, rows);
+	const table = buildAsciiTable(columns, rows, meta.names ?? columns);
 	const nextOffset = meta.offset + rows.length;
 	const remaining = formatRemainingRows(meta.totalCount, nextOffset);
 	if (remaining === null) return table;

@@ -79,21 +79,42 @@ export async function resolveSqliteReadPath(
 	return null;
 }
 
-/** `rows` with every text cell as the host masks it whole: a table shows only the start of a cell. */
-async function maskedRows(
+/**
+ * `rows` with every text cell, and the names of the `columns`, as the host masks them whole: a table shows only their
+ * start. The rows keep the real names as keys, since two names can be masked to the same text.
+ */
+async function maskedTable(
 	session: ToolSession,
+	columns: readonly string[],
 	rows: Record<string, unknown>[],
 	dbPath: string,
-): Promise<Record<string, unknown>[]> {
+): Promise<{ names: string[]; rows: Record<string, unknown>[] }> {
 	const cells = rows.flatMap(row => Object.values(row).filter(value => typeof value === "string"));
-	const parts = cells.map(cell => {
+	const parts = [...columns, ...cells].map(cell => {
 		const text = truncateHeadBytes(cell, 2 * MASK_MARGIN_BYTES).text;
 		return { text, to: text.length < cell.length ? marginStart(text) : undefined };
 	});
 	const masked = await maskedParts(session, parts, [dbPath]);
 	let next = 0;
 	const shown = (value: unknown) => (typeof value === "string" ? (masked[next++]?.text ?? NOT_SHOWN) : value);
-	return rows.map(row => Object.fromEntries(Object.entries(row).map(([column, value]) => [column, shown(value)])));
+	return {
+		names: columns.map(column => shown(column) as string),
+		rows: rows.map(row => Object.fromEntries(Object.entries(row).map(([column, value]) => [column, shown(value)]))),
+	};
+}
+
+/** The table list of a database with its names as the host masks them whole. */
+export async function maskedTableList(
+	session: ToolSession,
+	tables: readonly sqlite.SqliteTableSummary[],
+	files?: readonly string[],
+): Promise<string> {
+	const names = await maskedParts(
+		session,
+		tables.map(table => ({ text: table.name })),
+		files,
+	);
+	return sqlite.renderTableList(tables.map((table, index) => ({ ...table, name: names[index]?.text ?? NOT_SHOWN })));
 }
 
 /** Renders every selector but the table listing, which is truncated and limit-flagged separately. */
@@ -110,7 +131,7 @@ async function renderSelection(
 			const schema = await maskedWhole(session, sqlite.getTableSchema(db, table), [dbPath]);
 			const output = sqlite.renderSchema(schema, {
 				columns: sample.columns,
-				rows: await maskedRows(session, sample.rows, dbPath),
+				...(await maskedTable(session, sample.columns, sample.rows, dbPath)),
 			});
 			const remaining = sqlite.formatRemainingRows(sample.totalCount, sample.rows.length);
 			if (remaining === null) return output;
@@ -121,13 +142,18 @@ async function renderSelection(
 			const lookup = sqlite.resolveTableRowLookup(db, table);
 			const row =
 				lookup.kind === "pk" ? sqlite.getRowByKey(db, table, lookup, key) : sqlite.getRowByRowId(db, table, key);
-			if (row) return sqlite.renderRow((await maskedRows(session, [row], dbPath))[0]!);
+			if (row) {
+				const { names, rows } = await maskedTable(session, Object.keys(row), [row], dbPath);
+				return sqlite.renderRow(rows[0]!, names);
+			}
 			return `No row found in table '${table}' for key '${key}'.`;
 		}
 		case "query": {
 			const { table, offset, limit, where, order } = selector;
 			const { columns, rows, totalCount } = sqlite.queryRows(db, table, selector);
-			return sqlite.renderTable(columns, await maskedRows(session, rows, dbPath), {
+			const masked = await maskedTable(session, columns, rows, dbPath);
+			return sqlite.renderTable(columns, masked.rows, {
+				names: masked.names,
 				totalCount,
 				offset,
 				limit,
@@ -140,7 +166,9 @@ async function renderSelection(
 		case "raw": {
 			const { sql, page } = selector;
 			const result = sqlite.executeReadQuery(db, sql, page);
-			const output = sqlite.renderTable(result.columns, await maskedRows(session, result.rows, dbPath), {
+			const masked = await maskedTable(session, result.columns, result.rows, dbPath);
+			const output = sqlite.renderTable(result.columns, masked.rows, {
+				names: masked.names,
 				totalCount: { kind: "exact", rows: result.rows.length },
 				offset: 0,
 				limit: result.rows.length || DEFAULT_MAX_LINES,
@@ -197,13 +225,8 @@ export async function readSqlite(
 				.done();
 		}
 		const listLimit = applyListLimit(sqlite.listTables(db), { limit: 500 });
-		const names = await maskedParts(
-			session,
-			listLimit.items.map(table => ({ text: table.name })),
-			[absolutePath],
-		);
-		const tables = listLimit.items.map((table, index) => ({ ...table, name: names[index]?.text ?? NOT_SHOWN }));
-		const output = prependSuffixResolutionNotice(sqlite.renderTableList(tables), suffixResolution);
+		const tables = await maskedTableList(session, listLimit.items, [absolutePath]);
+		const output = prependSuffixResolutionNotice(tables, suffixResolution);
 		return headTruncatedResult(details, output, absolutePath, { resultLimit: listLimit.meta.resultLimit?.reached });
 	} catch (error) {
 		if (error instanceof ToolError) throw error;
