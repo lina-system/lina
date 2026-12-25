@@ -198,18 +198,18 @@ const MESSAGE_ORIGINS: &str =
 const MESSAGE_IDS_BY_UIDS: &str =
     "SELECT m.uid, m.message_id FROM talk.messages AS m WHERE m.uid = ANY($1)";
 
-const LATEST_OWNER_MESSAGE: &str = "SELECT message_id, content FROM talk.messages
-    WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
-    ORDER BY message_id DESC LIMIT 1";
+const OWNER_MESSAGES_OF_TURN: &str = concat!(
+    "SELECT m.message_id, ",
+    said!(),
+    " FROM talk.messages AS m
+    WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner'
+    ORDER BY m.message_id DESC"
+);
 
-const OWNER_TEXTS_FOR_REF_CHECK: &str = "SELECT
-        m.native -> 'input' IS NULL,
-        CASE WHEN jsonb_typeof(m.native #> '{input,parts}') = 'array' THEN
-            coalesce((SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
-                      FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
-                      WHERE part->>'type' = 'text'), '')
-             WHEN m.native -> 'input' IS NULL THEN m.content
-             ELSE '' END
+const OWNER_TEXTS_FOR_REF_CHECK: &str = concat!(
+    "SELECT ",
+    said!(),
+    "
     FROM talk.messages AS m
     WHERE m.agent_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
       AND (m.conversation_id = $2
@@ -221,7 +221,8 @@ const OWNER_TEXTS_FOR_REF_CHECK: &str = "SELECT
                    WHERE c.agent_id = $1 AND c.kind = 'app'
                      AND c.holder = public.lina_current_person()
                ))))
-    ORDER BY m.message_id";
+    ORDER BY m.message_id"
+);
 
 pub(crate) async fn first_queued(
     tx: &Transaction<'_>,
@@ -607,14 +608,16 @@ pub(crate) async fn message_ids_by_uids(
         .collect())
 }
 
-pub(crate) async fn latest_owner_message(
+/// The person's newest message of the turn in which they say something, and what they say. One with only a file or a
+/// picture can follow it.
+pub(crate) async fn latest_owner_words(
     tx: &Transaction<'_>,
     turn: Uuid,
-) -> Result<Option<(i64, Option<String>)>, StoreError> {
-    Ok(tx
-        .query_opt(LATEST_OWNER_MESSAGE, &[&turn])
-        .await?
-        .map(|r| (r.get(0), r.get(1))))
+) -> Result<Option<(i64, Said)>, StoreError> {
+    let rows = tx.query(OWNER_MESSAGES_OF_TURN, &[&turn]).await?;
+    let said = said::read(tx, &rows).await?;
+    let mut said = rows.iter().map(|r| r.get(0)).zip(said);
+    Ok(said.find(|(_, said)| !said.words.trim().is_empty()))
 }
 
 /// When the owner last said something in any conversation, for the list of sources.
@@ -760,18 +763,19 @@ pub(crate) async fn owner_texts_for_ref_check(
 ) -> Result<Vec<String>, StoreError> {
     let conv_s = conversation.to_string();
     let goal_s = goal.map(|g| g.to_string());
-    Ok(tx
+    let rows = tx
         .query(OWNER_TEXTS_FOR_REF_CHECK, &[&agent, &conv_s, &goal_s])
-        .await?
-        .into_iter()
-        .map(|r| {
-            let is_raw: bool = r.get(0);
-            let text: String = r.get(1);
-            if is_raw {
-                super::words(&text).to_owned()
-            } else {
-                text
-            }
-        })
+        .await?;
+    let said = said::read(tx, &rows).await?;
+    // What the person typed stays theirs here, also when they took back the answer it was.
+    let typed = |r: &tokio_postgres::Row| {
+        r.get::<_, bool>("in_chat")
+            .then(|| r.get::<_, Option<String>>("typed"))
+            .flatten()
+    };
+    Ok(rows
+        .iter()
+        .zip(said)
+        .map(|(r, said)| typed(r).unwrap_or(said.words))
         .collect())
 }

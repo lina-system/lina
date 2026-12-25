@@ -23,6 +23,19 @@ macro_rules! typed {
 }
 pub(crate) use typed;
 
+/// The text of message `m` with its first line and without what the core put beside the typed words. A row from before
+/// the parts were kept with their text is returned whole.
+macro_rules! own_text {
+    () => {
+        concat!(
+            "coalesce(left(m.content, nullif(strpos(m.content, E'\\n\\n'), 0) + 1) || ",
+            crate::talk::said::typed!(),
+            ", m.content, '')"
+        )
+    };
+}
+pub(crate) use own_text;
+
 /// The columns of message `m` that [`read`] takes.
 macro_rules! said {
     () => {

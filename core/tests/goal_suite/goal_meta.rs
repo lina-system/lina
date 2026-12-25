@@ -725,6 +725,30 @@ async fn attachment_contents_do_not_excuse_unspoken_internal_refs() {
 }
 
 #[tokio::test]
+async fn a_cards_question_does_not_excuse_unspoken_internal_refs() {
+    let ask = json!({"question": "Shall I check run 9?", "choices": ["Yes", "No"], "recommend": "Yes", "reason": "It failed."});
+    let bad = json!({"what": "Check run 9 output", "why": "It failed."});
+    let (_db, s, m, core) = boot_talk(
+        "internal_refs_card_question",
+        vec![
+            ("app", call_id("ask", "clarify", ask)),
+            ("app", text("I asked.")),
+            ("app", call_id("todo_bad", "todo_open", bad)),
+            ("app", text("Rewriting without internal refs.")),
+        ],
+        "Look into the failure.",
+        "app",
+        2,
+    )
+    .await;
+    let card: Uuid = q1(&s, "SELECT todo_id FROM goals.todos", &[]).await;
+    answer_item(&core, card, "Yes").await;
+    wait_asked(&m, "app", 4).await;
+    let refused = tool_result(&asked(&m, "app")[3], "todo_bad");
+    assert_contains_all(refused["error"].as_str().unwrap(), &["run 9"]);
+}
+
+#[tokio::test]
 async fn goal_session_keeps_internal_ref_exemption_from_earlier_app_message() {
     let path = "/srv/app/config.toml";
     let (db, s) = store("internal_refs_app_to_goal").await;
