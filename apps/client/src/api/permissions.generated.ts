@@ -137,6 +137,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mcp/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in, or with another version of the server's entry, is null. The account is the owner's label: a provider does not say which account was used. If `mcp.json` or a saved sign-in cannot be read, the answer is 500 `connections_unreadable`. `ended` names each sign-in that was ended, until its agent is signed in to that account again or 30 days have passed. */
+        get: operations["getMcpConnections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp/connections/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Ends the sign-in of every agent to one account of a server, from an owner device, also a sign-in that has not finished (lina#856). The server stays on the agents' lists, so a new sign-in connects again. The other accounts, `mcp.json`, the consent at the provider and everything the agents already received stay. The next request through the connection is refused. One that was already sent can still take effect at the server, and only its answer is dropped. A repeat also ends a sign-in begun since. Codes: unknown_connection (404); grant_not_cleared (500), when the access is closed but the old tokens of the agents it names may still be on disk and could work after a restart: try again. */
+        post: operations["disconnectMcpAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp/connections/impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What ending the access through a server would stop, one row for each connection that matches (lina#856). It changes nothing. LINA does not know which routines use a connection. Codes: missing_route (400), unknown_connection (404). */
+        get: operations["getMcpImpact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp/connections/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Takes a server from one agent, from an owner device: its sign-ins and its place on the agent's list, and the registration of a connection made in chat, or its approval if it was not saved yet (lina#856). Other agents, `mcp.json`, the consent at the provider and everything the agent already received stay. The next request through the connection is refused. One that was already sent can still take effect at the server, and only its answer is dropped. A repeat changes nothing. Codes: unknown_connection (404); grant_not_cleared (500), when the access is closed but old tokens may still be on disk and could work after a restart: try again. */
+        post: operations["removeMcpConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp/ended/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Tries once more whether the old access of an ended sign-in still works, from an owner device (lina#856). The core does so by itself after each ending and holds the old access in memory for this, for ten minutes at most. The check asks the server what it is with the old access token. It calls no tool and reads no data of the account, and it does not try the refresh token. It answers when the check has ended. Codes: unknown_ending (404), when there is no such ending or its accounts were signed in again; access_gone (409), when the core no longer holds the old access, because nothing was left to do with it, ten minutes passed or the core restarted, or when a check has settled it already. */
+        post: operations["checkMcpEnded"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp/ended/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Asks the provider to revoke the old access of an ended sign-in, from an owner device (lina#856). The core never does so by itself. It sends one request for each sign-in the ending covers, as the client that got the tokens, and tries the old access once more after it. It answers when both have ended, which can take a minute or more. `revoke` says what the provider answered, and `remaining` what is left. A sign-in with the answer taken or refused is not asked about again. The provider can end other access of the same client too, so nothing is sent for the whole ending once one of its accounts, or another one of the same client, was signed in again. A connection that was removed and made again in chat is a new one, so its sign-in counts only if it is of the same client. Nothing is sent either when tokens of a sign-in that finished after the ending are of a client that is signed in elsewhere, or when the core could not read the stored sign-ins then. Codes: unknown_ending (404); signed_in_again (409); not_offered (409), when the provider offers no revocation; access_gone (409), when the core no longer holds the old access, because ten minutes passed, the core restarted or an account of the ending was signed in again meanwhile. */
+        post: operations["revokeMcpEnded"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/oauth/flows": {
         parameters: {
             query?: never;
@@ -210,6 +312,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Signs one agent out of one account in LINA and asks the provider for nothing. To end the access of every agent, use `POST /mcp/connections/disconnect` (lina#856). */
         post: operations["oauthRevoke"];
         delete?: never;
         options?: never;
@@ -443,6 +546,138 @@ export interface components {
                 message: string;
             };
         };
+        McpChecked: {
+            /** @description The sign-ins of this ending that were not made again since, also those whose old access was not tried this time. */
+            ended: components["schemas"]["McpEnded"][];
+        };
+        McpConnection: {
+            account: string | null;
+            agent: string;
+            /** Format: uuid */
+            grant_id: string | null;
+            host: string | null;
+            read: {
+                at: number;
+                ok: boolean;
+                ok_at: number | null;
+                /** @description The name the agent calls the tool by, such as `mcp__fixture_look`. It is not the name in `tools`. */
+                tool: string;
+            } | null;
+            /** Format: uuid */
+            registration_id: string | null;
+            route: string;
+            /** @enum {string} */
+            sign_in: "not_needed" | "needed" | "signed_in";
+            /** @enum {string} */
+            source: "chat" | "file";
+            tools: components["schemas"]["McpTools"];
+            /** @enum {string} */
+            transport: "http" | "stdio";
+            /** @enum {string|null} */
+            unusable: "not_defined" | "disabled" | "malformed" | null;
+        };
+        McpConnectionsView: {
+            connections: components["schemas"]["McpConnection"][];
+            ended: components["schemas"]["McpEnded"][];
+        };
+        McpDisconnect: {
+            account: string;
+            route: string;
+        };
+        McpDisconnected: {
+            /** @description One for each agent whose sign-in to the account is ended. Those that an earlier act ended are included, each with its own `at`. */
+            ended: components["schemas"]["McpEnded"][];
+        };
+        McpEnded: {
+            /** @description When the old access expires at the provider. Null when the provider gave no lifetime. */
+            access_expires_at: number | null;
+            account: string;
+            agent: string;
+            at: number;
+            /** @description What came of trying the old access token at the server. Null until the first check has ended. */
+            check: {
+                at: number;
+                /** @description For refused: whether the token had expired by then anyway. Null when the provider gave no lifetime. */
+                expired: boolean | null;
+                /**
+                 * @description refused: the server no longer takes the token. accepted: it still does, or it answers without looking at the token. unchecked: nothing was found out.
+                 * @enum {string}
+                 */
+                outcome: "refused" | "accepted" | "unchecked";
+                /**
+                 * @description For unchecked. entry_changed: refused, but the core could not use the headers of the server's entry, so the request lacked them. blocked: the core may not ask this address. unclear: the answer says nothing about the token.
+                 * @enum {string|null}
+                 */
+                why: "entry_changed" | "unreachable" | "blocked" | "unclear" | null;
+            } | null;
+            /**
+             * Format: uuid
+             * @description The ending this sign-in is part of. All sign-ins that one act ends get the same new ID, unless the core still holds old access that an earlier ending left of a sign-in the act covers. That sign-in then gets the ID of its earlier ending again, and the others get the ID of one such ending. A sign-in that had already ended keeps its ID.
+             */
+            id: string;
+            /** @description What only the provider can show or end. LINA did not look at any of it. consent: what you allowed LINA there. other_grants: access of other agents, cores and apps. sessions: those opened before. exported: data already copied or sent. */
+            only_provider: ("consent" | "other_grants" | "sessions" | "exported")[];
+            /** Format: uuid */
+            registration_id: string | null;
+            /** @description What is left to do. revoke: have the provider revoke the old access. check: try the old access again. at_provider: end the consent on the provider's own page. Empty only when the provider took the revocation and the server then refused a token that had not expired. */
+            remaining: ("revoke" | "check" | "at_provider")[];
+            /** @description Whether the provider offers an address for a revocation that the core may ask. */
+            revocation_offered: boolean;
+            /** @description What the provider answered when it was asked to revoke the old access. Null when it was not asked, or not about a sign-in that came in since. */
+            revoke: {
+                at: number;
+                /**
+                 * @description taken: the provider accepted the request, which it also does for a token it does not know. refused: it did not, and the same request cannot succeed later. failed: it did not decide or could not be asked, so the request can be repeated.
+                 * @enum {string}
+                 */
+                outcome: "taken" | "refused" | "failed";
+            } | null;
+            route: string;
+        };
+        McpImpact: {
+            account: string | null;
+            agent: string;
+            /** @description Whether the provider can be asked to revoke this access after it is ended here. */
+            revocation_offered: boolean;
+            /** @description Other sign-ins made as the same client of the same provider. If the provider takes back this access, it can end those too. */
+            shares_client_with: {
+                account: string;
+                agent: string;
+                route: string;
+            }[];
+            /** @enum {string} */
+            sign_in: "not_needed" | "needed" | "signed_in";
+            tools: components["schemas"]["McpTools"];
+            /** @description The open to-dos of goal steps that wait for this connection. They go on waiting. */
+            waiting_steps: string[];
+        };
+        McpImpactView: {
+            connections: components["schemas"]["McpImpact"][];
+        };
+        McpRemove: {
+            agent: string;
+            route: string;
+        };
+        McpRemoved: {
+            /** @description The agent's ended sign-ins to the server. Those that an earlier act ended are included, each with its own `at`. */
+            ended: components["schemas"]["McpEnded"][];
+            /** @description False when the server was not on the agent's list any more. */
+            removed: boolean;
+        };
+        McpRevoked: {
+            /** @description The sign-ins of this ending, each with the last answer of the provider. */
+            ended: components["schemas"]["McpEnded"][];
+        };
+        McpTools: {
+            at: number;
+            items: {
+                /** @enum {string} */
+                access: "runs" | "asks";
+                /** @description The server's own name for the tool, such as `look`. */
+                name: string;
+            }[];
+            ok: boolean;
+        } | null;
         NewPasskey: {
             created: components["schemas"]["PasskeyCreation"];
             name: string;
@@ -493,6 +728,11 @@ export interface components {
             account: string;
             agent: string;
             error?: string;
+            /**
+             * @description Why a failed sign-in failed. declined: the provider sent the browser back with an error, as it does when you decline. connection_changed: the server left the agent's list or its entry changed. account_changed: the account was signed in to or out of since the sign-in began. exchange_failed: the provider gave no usable token. not_saved: the core could not store the sign-in. An expired sign-in has the status expired instead.
+             * @enum {string}
+             */
+            error_code?: "declined" | "connection_changed" | "account_changed" | "exchange_failed" | "not_saved";
             expires_at: number;
             flow_id: string;
             generation?: number;
@@ -857,6 +1097,169 @@ export interface operations {
             403: components["responses"]["NotOwnerDevice"];
             404: components["responses"]["ErrorResponse"];
             500: components["responses"]["StoreError"];
+        };
+    };
+    getMcpConnections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionsView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    disconnectMcpAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpDisconnect"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpDisconnected"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    getMcpImpact: {
+        parameters: {
+            query: {
+                account?: string;
+                agent?: string;
+                route: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpImpactView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    removeMcpConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpRemove"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpRemoved"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    checkMcpEnded: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpChecked"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    revokeMcpEnded: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpRevoked"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+            503: components["responses"]["ErrorResponse"];
         };
     };
     oauthStart: {

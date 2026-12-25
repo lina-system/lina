@@ -309,7 +309,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. A spending, connection or approval card takes an answer only from an owner device, else 403 `not_owner_device`; `todo.accepts` says so before one is sent. With no owner devices set, no device can answer one. `rest` never ends an approval card: it leaves the goal's open ones alone, and sent to one it is refused with 400. While the setting `approvals.passkey` is on, an answer to an approval card other than `reject` also needs `passkey`, which signed a challenge issued for this item with purpose approve: without it the answer is 403 `passkey_required`, and with one that does not hold 403 `passkey_invalid`. A core started without `--passkey-origin` answers 409 `no_passkey_origin`. The card stays open. That check comes first, so then `text` and `rest` sent to an approval card get 403 too. While the setting is off, `passkey` is ignored. */
+        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. A spending, connection or approval card takes an answer only from an owner device, else 403 `not_owner_device`; `todo.accepts` says so before one is sent. With no owner devices set, no device can answer one. `rest` never ends an approval card: it leaves the goal's open ones alone, and sent to one it is refused with 400. While the setting `approvals.passkey` is on, an answer to an approval card other than `reject` also needs `passkey`, which signed a challenge issued for this item with purpose approve: without it the answer is 403 `passkey_required`, and with one that does not hold 403 `passkey_invalid`. A core started without `--passkey-origin` answers 409 `no_passkey_origin`. The card stays open. That check comes first, so then `text` and `rest` sent to an approval card get 403 too. While the setting is off, `passkey` is ignored. A to-do with `todo.connection` takes no answer and refuses any with 409 `waits_for_read` (lina#856). */
         post: operations["answerItem"];
         delete?: never;
         options?: never;
@@ -745,7 +745,7 @@ export interface components {
             /** @description The entries of `todo.options` this device may answer with: all of them when `reason` is null, else none. */
             options: string[];
             /**
-             * @description Why the core takes no answer to this to-do, typed text included. `not_owner_device`: only an owner device answers it, and the answer route refuses with 403 and the same code. `device_unknown`: only an owner device answers it, and the core could not find out whether this is one; the answer route refuses with 403 `not_owner_device` while that lasts. `no_answer`: an approval that offers no options, which no device can answer. `not_open`: it has ended. Null when the device may answer, also when an ordinary to-do has no options. It does not follow `approval.data.valid_until`: after that time an approve is refused with 409.
+             * @description Why the core takes no answer to this to-do, typed text included. `not_owner_device`: only an owner device answers it, and the answer route refuses with 403 and the same code. `device_unknown`: only an owner device answers it, and the core could not find out whether this is one; the answer route refuses with 403 `not_owner_device` while that lasts. `no_answer`: no device can answer it, because it is an approval that offers no options or a to-do with `todo.connection`. `not_open`: it has ended. Null when the device may answer, also when an ordinary to-do has no options. It does not follow `approval.data.valid_until`: after that time an approve is refused with 409.
              * @enum {string|null}
              */
             reason: "not_owner_device" | "device_unknown" | "no_answer" | "not_open" | null;
@@ -1914,6 +1914,8 @@ export interface components {
                 owner_branch: components["schemas"]["OwnerBranch"];
                 purpose: string | null;
                 runs: components["schemas"]["Run"][];
+                /** @description The connection of the goal's agent this task waits for (lina#856), null when it waits for none. The task starts once that agent has read through the connection. `GET /mcp/connections` says whether the agent still has to sign in. */
+                waits_for_connection?: (components["schemas"]["WaitedConnection"] | null) | null;
             };
             /** Format: uuid */
             task_id: string | null;
@@ -1983,6 +1985,7 @@ export interface components {
                 assignedAgent: string | null;
                 /** @description A clarification that accepts a chat reply on its item while shown and open. */
                 clarification?: boolean;
+                connection?: components["schemas"]["WaitedConnection"];
                 /** Format: int64 */
                 decision?: number;
                 endable: boolean;
@@ -2220,6 +2223,12 @@ export interface components {
             label?: string;
             of: string;
             source: string;
+        };
+        /** @description A connection a goal task waits for. On a to-do it means that only the core ends it, after the read. */
+        WaitedConnection: {
+            /** @description The owner's label of the account, null for a server without a sign-in. */
+            account: string | null;
+            route: string;
         };
         WorkMatch: {
             agent: string;

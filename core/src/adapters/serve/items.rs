@@ -128,6 +128,10 @@ fn refused(answered: Answered) -> Refusal {
             Refusal::bad_request("judgement", "a judgement takes the person's own answer")
         }
         Answered::NotEndable => Refusal::bad_request("not_endable", "this to-do needs an answer"),
+        Answered::WaitsForRead => Refusal::conflict(
+            "waits_for_read",
+            "this ends once the agent has read through the connection, not by an answer",
+        ),
         Answered::Refused(reason) => Refusal::conflict("answer_refused", reason),
         Answered::Ended(_) => unreachable!("an answer that ended to-dos is not refused"),
     }
@@ -1404,6 +1408,7 @@ impl Approved {
     }
 
     /// Queues the one message that tells the conversation how the installation ended, and closes what recovery would redo.
+    /// A connection the person removed meanwhile gets no message: it was neither saved for them nor did anything fail.
     async fn report(
         &self,
         app: &App,
@@ -1412,7 +1417,8 @@ impl Approved {
     ) -> Result<(Option<chat::Turn>, Result<(), Refusal>), Refusal> {
         use crate::services::mcp::Installation;
         let (status, result) = match installed {
-            Ok(Installation::Saved) => {
+            // What an earlier try saved can still be unreported, and the delivery finds nothing after a removal.
+            Ok(Installation::Saved | Installation::Closed) => {
                 let turn = app
                     .scoped(keeper, async |tx| {
                         tx.execute(crate::events::LOCK, &[]).await?;
@@ -1431,32 +1437,34 @@ impl Approved {
         let mut input = Input::from_words(self.client, &words);
         input.owner_device = self.owner_device;
         let native = json!({"answers": self.card, "approval_answer_id": self.answer});
-        let turn = app
-            .scoped(keeper, async |tx| {
-                tx.execute(crate::events::LOCK, &[]).await?;
-                let mut closed = registration::close_install(tx, self.card).await?;
-                if status == UNCONFIRMED {
-                    closed |= tx.execute(CLOSE_RESULT, &[&self.card]).await? == 1;
+        app.scoped(keeper, async |tx| {
+            tx.execute(crate::events::LOCK, &[]).await?;
+            let mut closed = registration::close_install(tx, self.card).await?;
+            if status == UNCONFIRMED {
+                closed |= tx.execute(CLOSE_RESULT, &[&self.card]).await? == 1;
+                if registration::removed(tx, self.card).await? {
+                    return Ok((None, Ok(())));
                 }
-                if !closed {
-                    return Ok(None);
-                }
-                let Some(row) = chat::agent(tx, keeper).await? else {
-                    return Ok(None);
-                };
-                queue_answer(
-                    tx,
-                    keeper,
-                    &row,
-                    self.conversation,
-                    &input,
-                    Some(native.clone()),
-                )
-                .await
-                .map(Some)
-            })
+            }
+            // A removal or a later approval closed it, so there is no fault to report.
+            if !closed {
+                return Ok((None, Ok(())));
+            }
+            let Some(row) = chat::agent(tx, keeper).await? else {
+                return Ok((None, result));
+            };
+            let turn = queue_answer(
+                tx,
+                keeper,
+                &row,
+                self.conversation,
+                &input,
+                Some(native.clone()),
+            )
             .await?;
-        Ok((turn, result))
+            Ok((Some(turn), result))
+        })
+        .await
     }
 }
 

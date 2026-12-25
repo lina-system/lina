@@ -44,6 +44,7 @@ pub(super) fn new_host<'a>(
         staged_asks: Default::default(),
         hosted: Default::default(),
         mutations_blocked: Default::default(),
+        saves: Default::default(),
     }
 }
 

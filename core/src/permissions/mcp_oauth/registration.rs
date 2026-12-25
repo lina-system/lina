@@ -1,3 +1,4 @@
+use super::relay::offered_revocation;
 use super::ssrf::{SystemDnsResolver, check_oauth_endpoint, is_public_mcp_url, pinned_client};
 use crate::permissions::{ask::Question, floor, redact};
 use crate::quoted::{self, Quoted};
@@ -24,9 +25,12 @@ struct Provider {
     authorization_endpoint: String,
     token_endpoint: String,
     registration_endpoint: String,
+    /// Left out when there is none, so a card that was opened before this field existed still matches its approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revocation_endpoint: Option<String>,
 }
 
-fn endpoint(text: &str) -> Result<Url, &'static str> {
+pub(super) fn endpoint(text: &str) -> Result<Url, &'static str> {
     let url = Url::parse(text).map_err(|_| INVALID)?;
     if text.len() > 512
         || url.host().is_none()
@@ -109,7 +113,7 @@ impl Registration {
         if local && issuer.origin() != resource.origin() {
             return Err(INVALID);
         }
-        let provider = metadata(&resource, &issuer, "oauth-authorization-server").await?;
+        let mut provider = metadata(&resource, &issuer, "oauth-authorization-server").await?;
         if provider["issuer"]
             .as_str()
             .and_then(|s| Url::parse(s).ok())
@@ -118,7 +122,9 @@ impl Registration {
         {
             return Err(INVALID);
         }
-        let oauth: Provider = serde_json::from_value(provider).map_err(|_| INVALID)?;
+        // Taken out first, because a value that is no address must not refuse the server.
+        let offered = provider["revocation_endpoint"].take();
+        let mut oauth: Provider = serde_json::from_value(provider).map_err(|_| INVALID)?;
         for text in [
             &oauth.authorization_endpoint,
             &oauth.registration_endpoint,
@@ -133,6 +139,8 @@ impl Registration {
                 .await
                 .map_err(|_| INVALID)?;
         }
+        oauth.revocation_endpoint =
+            offered_revocation(resource.as_str(), &offered, &SystemDnsResolver).await;
         let scopes: Vec<String> = details
             .get("scopes_supported")
             .map(|v| serde_json::from_value(v.clone()))
@@ -316,7 +324,7 @@ fn removal_order(words: &str, key: &GrantKey, url: &str) -> bool {
 }
 
 /// What a removal ended.
-pub(crate) enum Revoked {
+pub(crate) enum Removed {
     Registration(uuid::Uuid),
     /// Only an approval whose registration was not saved yet, which a later start would have saved.
     OpenInstall,
@@ -328,29 +336,53 @@ pub(crate) async fn revoke(
     url: &str,
     words: &str,
     at: std::time::SystemTime,
-) -> Result<Option<Revoked>, StoreError> {
+) -> Result<Option<Removed>, StoreError> {
     if !removal_order(words, key, url) {
         return Ok(None);
     }
+    end(tx, &key.agent, &key.route, Some((&key.account, url, at))).await
+}
+
+/// Ends the registration under which `agent` has the server `route`, and the approvals of it that were not saved yet. With
+/// `named`, only those for that account and address that were there by then.
+pub(crate) async fn end(
+    tx: &Transaction<'_>,
+    agent: &str,
+    route: &str,
+    named: Option<(&str, &str, std::time::SystemTime)>,
+) -> Result<Option<Removed>, StoreError> {
+    let (account, url, at) = named.map_or((None, None, None), |(account, url, at)| {
+        (Some(account), Some(url), Some(at))
+    });
     let closed = tx
         .execute(
-            "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending
-                AND proposal->>'route'=$2 AND proposal->>'account'=$3 AND proposal->>'url'=$4 AND opened_at<=$5",
-            &[&key.agent, &key.route, &key.account, &url, &at],
+            "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending AND proposal->>'route'=$2
+          AND ($3::text IS NULL OR (proposal->>'account'=$3 AND proposal->>'url'=$4 AND opened_at<=$5))",
+            &[&agent, &route, &account, &url, &at],
         )
         .await?;
     let registration = tx
         .query_opt(
             "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp()
-        WHERE agent_id=$1 AND route=$2 AND account=$3 AND url=$4 AND registered_at<=$5
-          AND revoked_at IS NULL RETURNING registration_id",
-            &[&key.agent, &key.route, &key.account, &url, &at],
+        WHERE agent_id=$1 AND route=$2 AND revoked_at IS NULL
+          AND ($3::text IS NULL OR (account=$3 AND url=$4 AND registered_at<=$5))
+        RETURNING registration_id",
+            &[&agent, &route, &account, &url, &at],
         )
         .await?;
     Ok(match registration {
-        Some(row) => Some(Revoked::Registration(row.get(0))),
-        None => (closed > 0).then_some(Revoked::OpenInstall),
+        Some(row) => Some(Removed::Registration(row.get(0))),
+        None => (closed > 0).then_some(Removed::OpenInstall),
     })
+}
+
+/// Whether the connection was saved and removed since.
+pub(crate) async fn removed(
+    tx: &Transaction<'_>,
+    registration: uuid::Uuid,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT FROM permissions.mcp_registrations WHERE registration_id=$1 AND revoked_at IS NOT NULL";
+    Ok(tx.query_opt(sql, &[&registration]).await?.is_some())
 }
 
 /// The agent, server name and account of a connection saved in chat, while it is not removed.

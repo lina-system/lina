@@ -6,7 +6,7 @@ import { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { spawnManagedChild } from "../packages/coding-agent/src/mcp/spawn-child";
 import type { MCPServerConfig, MCPServerConnection } from "../packages/coding-agent/src/mcp/types";
 import type { MCPToolDetails } from "../packages/coding-agent/src/tools/details/mcp";
-import type { McpServerSpec } from "./frames";
+import type { EngineFrame, McpServerSpec } from "./frames";
 
 class FrameMcpManager extends MCPManager {
 	readonly #servers: Map<string, McpServerSpec>;
@@ -95,14 +95,19 @@ function masked(text: string, server: McpServerSpec): string {
 // Keep MCP children in the engine's process group so core process-group kill reaps everything.
 setMcpSpawn(spec => spawnManagedChild(spec, { ownProcessGroup: false }));
 
-export async function connectMcp(servers: readonly McpServerSpec[], cwd: string): Promise<MCPManager> {
+export async function connectMcp(servers: readonly McpServerSpec[], cwd: string, listed: (frame: EngineFrame) => void): Promise<MCPManager> {
 	const manager = new FrameMcpManager(cwd, servers);
 	const configs = Object.fromEntries(servers.map(s => [s.name, ("command" in s
 		? { type: "stdio", command: s.command, args: s.args, env: s.env, envPolicy: "literal", timeout: s.timeout_ms }
 		: { type: "http", url: s.url, headers: s.headers, headerPolicy: "origin-locked", timeout: s.timeout_ms }) as MCPServerConfig]));
 	const { errors } = await manager.connectServers(configs, {}, undefined, 0);
+	const tools = manager.getTools();
 	for (const server of servers) {
 		const error = errors.get(server.name);
+		listed({
+			type: "mcp_listed", server: server.name, ok: error === undefined && manager.getConnection(server.name) !== undefined,
+			tools: tools.filter(tool => tool.mcpServerName === server.name).map(tool => ({ name: tool.mcpToolName!, read_only: tool.approval === "read" })),
+		});
 		if (error !== undefined) process.stderr.write(`lina: MCP server "${server.name}" did not connect: ${masked(error, server)}\n`);
 	}
 	return manager;

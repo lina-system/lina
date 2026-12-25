@@ -208,7 +208,7 @@ async fn retry(
         }
         goals::Admission::Awaiting => {
             return super::refuse(format!(
-                "task {n} waits for the person's answer on the to-do opened with it"
+                "task {n} waits on an open to-do: for the person's answer, or for your read through the connection it names"
             ));
         }
         goals::Admission::Held => {

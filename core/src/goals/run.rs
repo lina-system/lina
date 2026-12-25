@@ -977,7 +977,8 @@ pub(crate) enum Admission {
     Unchanged(Option<TodoId>),
     SkillsUnavailable,
     /// Waits for the person's answer on a to-do opened in the plan call that added it, and for the goal session's
-    /// turn that handles the answer (crate::goals::drive::task_held).
+    /// turn that handles the answer (crate::goals::drive::task_held), or for a read by the goal's agent through a
+    /// connection (crate::goals::connection).
     Awaiting,
     /// Waits for the person's words on a vault item it names (crate::goals::grounds).
     Held,

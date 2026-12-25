@@ -408,6 +408,7 @@ async fn apply_plan_change(
         }
         changed = true;
         super::ledger::mark_request_task_deleted(transaction, *task, why).await?;
+        super::connection::dropped(transaction, goal, *task).await?;
         emit(transaction, Kind::Task, task.0, Some(goal.0)).await?;
         for row in transaction.query(LIVE_RUN, &[&task.0]).await? {
             run::cancel(transaction, RunId(row.get(0))).await?;
