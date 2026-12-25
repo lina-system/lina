@@ -11,6 +11,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isRecord, logger, Snowflake } from "@lina-agent-runtime/utils";
+import { StreamMask } from "../../exec/stream-mask";
 import type { ChildExit, ChildSpawn, ManagedChild, ManagedChildState } from "../spawn-child";
 import { createMCPJsonRpcError, type MCPTransportKind, MCPTransportError, normalizeMCPTransportError } from "../errors";
 import { routeProgressNotification, withProgressToken } from "../progress";
@@ -312,7 +313,10 @@ export class StdioUpstream implements MCPTransport {
 	#child: ManagedChild | undefined;
 	#decoder = new JsonLineDecoder();
 	#lastId = 0;
+	/** End of the child's stderr, masked. */
 	#stderr: Buffer = Buffer.alloc(0);
+	readonly #stderrText = new TextDecoder();
+	readonly #stderrMask: StreamMask;
 	#connected = false;
 	#closing: Promise<void> | undefined;
 
@@ -323,6 +327,11 @@ export class StdioUpstream implements MCPTransport {
 
 	constructor(spec: McpStdioSpec) {
 		this.#spec = spec;
+		// Masked before the tail is cut: a value the cut shortens is not recognised later.
+		this.#stderrMask = new StreamMask(
+			Object.values(spec.env).filter(value => value.length >= 4),
+			"[masked]",
+		);
 	}
 
 	get connected(): boolean {
@@ -339,8 +348,9 @@ export class StdioUpstream implements MCPTransport {
 		return this.#exit.promise;
 	}
 
-	/** The last {@link MCP_STDERR_TAIL_BYTES} bytes the child wrote to stderr. */
+	/** The last {@link MCP_STDERR_TAIL_BYTES} bytes the child wrote to stderr, the values of its configured variables masked. */
 	stderrTail(): string {
+		this.#keepStderr(this.#stderrMask.pause());
 		return this.#stderr.toString("utf8");
 	}
 
@@ -390,13 +400,18 @@ export class StdioUpstream implements MCPTransport {
 		};
 	}
 
+	#keepStderr(text: string): void {
+		if (text === "") return;
+		const joined = Buffer.concat([this.#stderr, Buffer.from(text)]);
+		this.#stderr = joined.subarray(Math.max(0, joined.length - MCP_STDERR_TAIL_BYTES));
+	}
+
 	#attach(child: ManagedChild): void {
 		this.#child = child;
 		this.#connected = true;
 		void child.exited.then(exit => this.#onExit(exit));
 		child.onStderr(chunk => {
-			const joined = Buffer.concat([this.#stderr, chunk]);
-			this.#stderr = joined.subarray(Math.max(0, joined.length - MCP_STDERR_TAIL_BYTES));
+			this.#keepStderr(this.#stderrMask.push(this.#stderrText.decode(chunk, { stream: true })));
 		});
 		child.onStdout(chunk => {
 			for (const line of this.#decoder.push(chunk)) this.#onLine(line);

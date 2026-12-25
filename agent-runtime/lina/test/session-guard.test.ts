@@ -457,7 +457,7 @@ describe("external command writes without OS sandboxing", () => {
 			localDir,
 			sessionFolder,
 			undefined,
-			async text => text,
+			async texts => [...texts],
 			fn => guard.withWrite(fn),
 		);
 
@@ -519,7 +519,7 @@ describe("external command writes without OS sandboxing", () => {
 			localDir,
 			sessionFolder,
 			undefined,
-			async text => text,
+			async texts => [...texts],
 			fn => guard.withWrite(fn),
 		);
 		const events: string[] = [];

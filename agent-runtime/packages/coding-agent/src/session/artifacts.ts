@@ -49,10 +49,12 @@ export async function writeArtifact(path: string, content: string): Promise<numb
 }
 
 /**
- * How a host keeps a session's text on disk: the text to write in its place (masked), or undefined when it must
- * not be written at all. A rejection counts as undefined.
+ * How a host keeps a session's texts on disk: for each the text to write in its place (masked), or undefined when none
+ * may be written at all. A rejection counts as undefined. Each text stands alone: what one holds says nothing about the
+ * next. `files` names the files they come from, by absolute path: a host can recognise a line of theirs that shows
+ * nothing by itself.
  */
-export type KeepText = (text: string) => Promise<string | undefined>;
+export type KeepText = (texts: readonly string[], files?: readonly string[]) => Promise<string[] | undefined>;
 
 /** Runs an engine write into the session folder while the host temporarily unlocks it against external commands. */
 export type WriteLock = <T>(fn: () => Promise<T>) => Promise<T>;
@@ -113,7 +115,9 @@ export interface ArtifactManagerApi {
 	/** Save `content` as a new spill, as {@link keep} answers it; its id, or undefined when it is not kept. */
 	save(content: string): Promise<string | undefined>;
 	/** The text to write anywhere in the session's folder for `text`, or undefined when it must not be written. */
-	keep(text: string): Promise<string | undefined>;
+	keep(text: string, files?: readonly string[]): Promise<string | undefined>;
+	/** Each of `texts` as {@link keep} answers it alone, or undefined when one must not be written. */
+	keepEach(texts: readonly string[], files?: readonly string[]): Promise<readonly string[] | undefined>;
 	/** Runs an engine write into the session folder under the host's write lock, if any. */
 	withWrite<T>(fn: () => Promise<T>): Promise<T>;
 	exists(id: string): Promise<boolean>;
@@ -172,9 +176,14 @@ export class ArtifactManager implements ArtifactManagerApi {
 		return this.#keepText === undefined;
 	}
 
-	async keep(text: string): Promise<string | undefined> {
-		if (!this.#keepText) return text;
-		return this.#keepText(text).catch(() => undefined);
+	async keep(text: string, files?: readonly string[]): Promise<string | undefined> {
+		return (await this.keepEach([text], files))?.[0];
+	}
+
+	async keepEach(texts: readonly string[], files?: readonly string[]): Promise<readonly string[] | undefined> {
+		if (!this.#keepText || texts.length === 0) return texts;
+		const kept = await this.#keepText(texts, files).catch(() => undefined);
+		return kept?.length === texts.length ? kept : undefined;
 	}
 
 	withWrite<T>(fn: () => Promise<T>): Promise<T> {
