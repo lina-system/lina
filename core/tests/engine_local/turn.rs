@@ -2071,3 +2071,122 @@ async fn forget_tool_obeys_a_korean_command_and_refuses_what_is_not_one() {
         assert_eq!(kept, left, "{words}: {}", c.answer(id));
     }
 }
+
+/// The three fields in which `forget` reports what is left, each filled and empty (docs/core/pages.md).
+#[tokio::test]
+async fn forget_reports_what_is_left_and_nothing_where_nothing_is() {
+    // The parts of `pending` a report names, by the word that tells each from the others.
+    let pending = |report: &Value| -> Vec<&str> {
+        let texts = report["pending"].as_array().cloned().unwrap_or_default();
+        texts
+            .iter()
+            .map(|text| {
+                let text = text.as_str().unwrap();
+                [
+                    ("session", "25 hours"),
+                    ("tool result", "30 days"),
+                    ("backup", "30 days"),
+                    ("Brain", "queued"),
+                ]
+                .iter()
+                .find(|(what, when)| text.contains(what) && text.contains(when))
+                .unwrap_or_else(|| panic!("{text}"))
+                .0
+            })
+            .collect()
+    };
+    let everywhere = ["session", "tool result", "backup"];
+    let forget = async |c: &TurnCtx, id: &str, words: &str, refs: &[&str]| -> Value {
+        c.stand_in.next(&[
+            tool_call(id, "forget", json!({"refs": refs})),
+            answer_frame(id, None, "ok"),
+        ]);
+        c.post(words).await;
+        line_chain::parsed(&c.stand_in, id)
+    };
+    let outside = |report: &Value| {
+        let text = report["outside_control"].as_str().unwrap_or_default();
+        text.contains("model provider") && text.contains("another person")
+    };
+
+    let c = TurnCtx::with_server("forget_report", &[], |root| {
+        let brain = root.join("forge/brain.git");
+        let made = std::process::Command::new("git")
+            .args(["init", "--quiet", "--bare", "--initial-branch=main"])
+            .arg(&brain)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        vec![
+            "--forge".to_owned(),
+            format!("file://{}/{{repo}}.git", root.join("forge").display()),
+        ]
+    })
+    .await;
+    let mut told = Vec::new();
+    for (id, said) in [("kiln", "My kiln is blue."), ("wheel", "My wheel is red.")] {
+        c.stand_in.next(&[answer_frame(id, None, "Noted.")]);
+        c.post(said).await;
+        let uid: String = c
+            .scalar(
+                "SELECT uid FROM talk.messages WHERE speaker = 'owner' ORDER BY message_id DESC LIMIT 1",
+                &[],
+            )
+            .await;
+        let line: i64 = c
+            .scalar(
+                "WITH line AS (
+                    INSERT INTO memory.lines (agent_id, at, grade, text, who)
+                    VALUES ('*', current_date, 'owner', $1, 'person:owner') RETURNING line_id
+                 ) INSERT INTO memory.line_sources (line_id, message_id, agent_id)
+                 SELECT line_id, message_id, '*' FROM line, talk.messages WHERE uid = $2 RETURNING line_id",
+                &[&said, &uid],
+            )
+            .await;
+        told.push((format!("line:{line}"), format!("msg:{uid}")));
+    }
+    let [(kiln, kiln_said), (wheel, wheel_said)] = &told[..] else {
+        unreachable!()
+    };
+
+    // The message a forgotten line came from is kept, and the report says so.
+    let report = forget(&c, "f-line", &format!("Forget {kiln}"), &[kiln]).await;
+    assert_eq!(report["forgotten"], json!([kiln]), "{report}");
+    assert_eq!(report["still_kept"], json!([kiln_said]), "{report}");
+    assert_eq!(pending(&report), everywhere, "{report}");
+    assert!(outside(&report), "{report}");
+
+    // With its message forgotten too, nothing is kept.
+    let words = format!("Forget {wheel} and {wheel_said}");
+    let report = forget(&c, "f-both", &words, &[wheel, wheel_said]).await;
+    assert_eq!(report["forgotten"], json!([wheel, wheel_said]), "{report}");
+    assert!(report["still_kept"].is_null(), "{report}");
+    assert_eq!(pending(&report), everywhere, "{report}");
+
+    // Nothing was removed this time, so nothing waits to be cleaned up.
+    let report = forget(&c, "f-again", &format!("Forget {wheel}"), &[wheel]).await;
+    assert_eq!(report["already_forgotten"], json!([wheel]), "{report}");
+    assert!(report["pending"].is_null(), "{report}");
+
+    // A refused request erases nothing and reports nothing.
+    let report = forget(&c, "f-asked", &format!("What is {kiln}?"), &[kiln]).await;
+    assert!(report["error"].is_string(), "{report}");
+    for field in ["still_kept", "pending", "outside_control"] {
+        assert!(report[field].is_null(), "{field}: {report}");
+    }
+
+    // A page of a Brain this core does not reach stays there until its removal can run.
+    let c = TurnCtx::new("forget_report_page").await;
+    c.owner
+        .batch_execute(
+            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, path)
+             VALUES ('glaze', '*', 'concept', 'Glaze', 'Cobalt.', 'concepts/glaze.md')",
+        )
+        .await
+        .unwrap();
+    let report = forget(&c, "f-page", "Forget page:glaze", &["page:glaze"]).await;
+    assert_eq!(report["forgotten"], json!(["page:glaze"]), "{report}");
+    assert!(report["still_kept"].is_null(), "{report}");
+    let with_brain = [&everywhere[..], &["Brain"]].concat();
+    assert_eq!(pending(&report), with_brain, "{report}");
+}

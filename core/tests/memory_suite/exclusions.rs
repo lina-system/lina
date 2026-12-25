@@ -3591,6 +3591,40 @@ async fn a_cancelled_job_of_a_stopped_turn_records_nothing_once_the_values_are_g
     );
 }
 
+/// Nothing is left to tell what a stale job of an ended turn writes, so its calls are withheld. An open turn still has its
+/// own values to go by.
+#[tokio::test]
+async fn a_stale_job_withholds_the_calls_of_an_ended_turn_and_not_of_an_open_one() {
+    let db = db_init("exclusion_stale_job", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let (turn, _) = t.say("a", conv, "Look up the way there.").await;
+    ex!(
+        c,
+        "INSERT INTO talk.background_jobs (job_id, agent_id, conversation_id, session_epoch, origin_turn_id, call_id, label, state)
+         VALUES (gen_random_uuid(), 'a', $1, 0, $2, 'd', 'Look', 'stale')",
+        conv,
+        turn
+    );
+    let withholds = async || -> bool {
+        sc!(&s, "a", |tx| {
+            Ok(tx
+                .query_one("SELECT talk.withholds($1, 'ls')", &[&turn])
+                .await?
+                .get(0))
+        })
+    };
+    let open = withholds().await;
+    t.end(turn, "complete").await;
+    eq!((open, withholds().await), (false, true));
+}
+
 /// A named value that the message has only inside a longer word is erased from nothing, so the agent hears of it.
 #[tokio::test]
 async fn a_named_value_that_cannot_be_withheld_is_reported() {

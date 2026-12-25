@@ -236,10 +236,10 @@ jobs:
     name: Linux workspace (${{ matrix.partition }})
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (github.event_name == 'merge_group' || needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
-    strategy: &partitions
+    strategy:
       fail-fast: false
       matrix:
-        partition: ["hash:1/3", "hash:2/3", "hash:3/3"]
+        partition: ["hash:1/4", "hash:2/4", "hash:3/4", "hash:4/4"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -260,11 +260,12 @@ jobs:
           shared-key: rust-linux
           save-if: ${{ github.event_name == 'push' }}
       - name: Check formatting
-        # The two long engine_local timeout cases both hash to the first partition.
-        if: strategy.job-index == 1
+        # The first two partitions hold the world_matrix cases and one long engine_local timeout case each.
+        # Formatting and Clippy run in the third, which has the least to do.
+        if: strategy.job-index == 2
         run: cargo fmt --all -- --check
       - name: Run Clippy
-        if: strategy.job-index == 1
+        if: strategy.job-index == 2
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Install the test partitioner
         uses: ./.github/actions/test-partitioner
@@ -382,7 +383,10 @@ jobs:
 
   goal_shard:
     name: Goal contracts (${{ matrix.partition }})
-    strategy: *partitions
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ["hash:1/3", "hash:2/3", "hash:3/3"]
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
     runs-on: ubuntu-24.04
