@@ -3,7 +3,7 @@ import { approvalOf } from "../src/fixtures/approvals";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 import { agentTalkPath, routePath, sentMessageId, talkText, type AgentTalkHistory, type Item, type Items, type TalkRequest, type TodoItem } from "../../client/src/api/client";
 import { AGENT_REPLY_DELTAS, TALK_FRAME_MS } from "../src/data/synthetic-source";
-import { APP, LIST_ROUTES, expectCounts, expectTexts, expectVisible, gotoSynthetic, phoneViewport, sendChat, serveCore } from "./helpers";
+import { APP, LIST_ROUTES, eventSocket, expectCounts, expectTexts, expectVisible, gotoSynthetic, phoneViewport, sendChat, serveCore } from "./helpers";
 
 const NOON = Date.UTC(2026, 10, 10, 12);
 
@@ -47,7 +47,7 @@ const LONG_REPLY = [
   "> 배포 뒤에는 상태 탭을 확인해 주세요.",
 ].join("\n");
 
-interface Core { socket: () => WebSocketRoute | null; answer: () => void; refuse: boolean; history: { id?: string; role: string; content: string; timestamp: number }[]; send: ((message: string, ts: number) => [string, unknown][]) | null; stall: boolean; }
+interface Core { socket: () => Promise<WebSocketRoute>; answer: () => void; refuse: boolean; history: { id?: string; role: string; content: string; timestamp: number }[]; send: ((message: string, ts: number) => [string, unknown][]) | null; stall: boolean; }
 
 async function openTalkCore(page: Page, ids = false, at = Date.now()): Promise<Core> {
   const now = Math.floor(at / 1000);
@@ -60,10 +60,10 @@ async function openTalkCore(page: Page, ids = false, at = Date.now()): Promise<C
   ].map((m, i) => (ids ? { id: `m_h${i}`, ...m } : m));
   let release = () => undefined as void;
   let held = new Promise<void>((r) => (release = r));
-  let socket: WebSocketRoute | null = null;
-  const core: Core = { socket: () => socket, answer: () => { release(); held = new Promise<void>((r) => (release = r)); }, refuse: false, history, send: null, stall: false };
+  const { socket, onSocket } = eventSocket();
+  const core: Core = { socket, answer: () => { release(); held = new Promise<void>((r) => (release = r)); }, refuse: false, history, send: null, stall: false };
   await serveCore(page, {
-    onSocket: (s) => (socket = s),
+    onSocket,
     onApi: async (route, url) => {
       if (url.pathname === agentTalkPath("ag-1") && route.request().method() === "POST") {
         if (core.refuse) { await route.fulfill({ status: 429, json: { detail: "busy" } }); return true; }
@@ -238,9 +238,9 @@ test.describe("core-backed chat window", () => {
     core.send = (message, ts) => { core.history.push({ id: "m_answered", role: "user", content: `[LINA app]\n\n${message}`, timestamp: ts }, { id: "m_answer", role: "assistant", content: "금요일 오후예요.", timestamp: ts }); return [["talk.started", { agent: "ag-1", session_id: "app-ag-1", message_id: "m_answered" }], ["assistant.completed", { ...frame(1, ts), message_id: "r2", content: "금요일 오후예요." }], ["done", frame(2, ts)]]; };
     await sendChat(talk, "다시 알려 주세요");
     await expectTexts([[talk.getByTestId("talk-reply").last(), "금요일 오후예요."]]);
-    const at = Math.floor(Date.now() / 1000);
+    const at = Math.floor(Date.now() / 1000), socket = await core.socket();
     core.history.push({ id: "m_other", role: "user", content: "[LINA app]\n\n다른 기기 질문", timestamp: at }, { id: "m_other_answer", role: "assistant", content: "다른 기기 답", timestamp: at });
-    core.socket()?.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at }] }));
+    socket.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at }] }));
     await expectTexts([[talk.getByTestId("talk-reply").last(), "다른 기기 답"], [talk.getByTestId("talk-mine"), ["어디까지 왔어요?", "오늘 할 일을 정리해 주세요", "배포는 언제예요?", "다시 알려 주세요", "다른 기기 질문"]]]);
     await expectCounts([[talk.getByTestId("talk-reply").filter({ hasText: "금요일 오후예요." }), 1]]);
     await page.screenshot({ path: info.outputPath(`talk-order-${info.project.name}.png`) });
@@ -248,10 +248,10 @@ test.describe("core-backed chat window", () => {
 
   // The core stores a message and tells every window of it before it answers the send (lina#2769).
   for (const order of ["after", "before"] as const) test(`a history read begun ${order} the send that already holds the message never draws it twice, and the same words again are a second line`, async ({ page }) => {
-    const core = await openTalkCore(page, true), talk = page.getByTestId("agent-talk"), words = "지금 어디까지 왔는지 알려 주세요";
+    const core = await openTalkCore(page, true), talk = page.getByTestId("agent-talk"), words = "지금 어디까지 왔는지 알려 주세요", socket = await core.socket();
     const gate = () => { let open = () => {}; return { wait: new Promise<void>((resolve) => { open = resolve; }), open: () => open() }; };
     let reads = { wait: Promise.resolve(), open: () => {} }, answer = gate(), asked = 0;
-    const tell = () => core.socket()!.send(JSON.stringify({ cursor: `c${Date.now()}`, events: [{ source: "talk", kind: "message", id: "ag-1", at: Math.floor(Date.now() / 1000) }] }));
+    const tell = () => socket.send(JSON.stringify({ cursor: `c${Date.now()}`, events: [{ source: "talk", kind: "message", id: "ag-1", at: Math.floor(Date.now() / 1000) }] }));
     await page.route(`**${agentTalkPath("ag-1")}`, async (route) => {
       if (route.request().method() === "GET") { asked += 1; await reads.wait; return route.fallback(); }
       const body = route.request().postDataJSON() as TalkRequest, id = sentMessageId("ag-1", body.id!), at = Math.floor(Date.now() / 1000), frame = { session_id: "app-ag-1", run_id: `run-${id}`, seq: 1, ts: at };
@@ -291,9 +291,10 @@ test.describe("core-backed chat window", () => {
     await expectTexts([[talk.getByTestId("write-error"), "에이전트가 바쁨"]]);
     await expect(field).toHaveValue("가짜 질문 하나");
     await page.screenshot({ path: info.outputPath(`talk-refused-${info.project.name}.png`) });
+    const socket = await core.socket();
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.route("**/api/**", (route) => route.abort());
-    core.socket()?.send(JSON.stringify({ cursor: "c2", events: [{ source: "goals", kind: "updated", id: "T1", at: Math.floor(Date.now() / 1000) }] }));
+    socket.send(JSON.stringify({ cursor: "c2", events: [{ source: "goals", kind: "updated", id: "T1", at: Math.floor(Date.now() / 1000) }] }));
     await expect(page.getByTestId("freshness-line")).toHaveText("연결 끊김", { timeout: 15_000 });
     await expect(page.locator(".bottombar")).toBeVisible({ visible: phoneViewport(page) });
     await page.screenshot({ path: info.outputPath(`talk-offline-${info.project.name}.png`) });

@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page, type WebSocketRoute } from "@pla
 import { routePath, type AgentTalkHistory, type Items, type TodoItem } from "../../client/src/api/client";
 import { approvalOf } from "../src/fixtures/approvals";
 import { REPORT_IDS, syntheticReports } from "../src/fixtures/reports";
-import { gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations, type ServeCoreOptions } from "./helpers";
+import { eventSocket, gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations, type ServeCoreOptions } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 test.beforeEach(({}, info) => { test.skip(!["wide", "wide-dark"].includes(info.project.name), "sets its own widths"); });
@@ -14,22 +14,23 @@ const sideId = (page: Page, id: string) => side(page).getByTestId(id);
 const field = (page: Page) => byId(page, "agent-talk").getByRole("textbox", { name: "메시지" });
 const goalCard = (page: Page) => page.locator('.agent-talk-turns [data-item="G1"] .item-card-title');
 
-type Core = { socket: () => WebSocketRoute | null; talk: AgentTalkHistory; bodies: () => Map<string, unknown> };
+type Core = { socket: () => Promise<WebSocketRoute>; talk: AgentTalkHistory; bodies: () => Map<string, unknown> };
 /** One chat long enough to scroll that holds the goal G1, which keeps the long report. */
 async function openCore(page: Page, hash = "#/talk/ag-1", options: ServeCoreOptions = {}): Promise<Core> {
   const at = Math.floor(Date.now() / 1000) - 3_600;
   const turns = Array.from({ length: 24 }, (_, i) => ({ id: `m-${i}`, role: i % 2 ? "assistant" : "user", content: i % 2 ? `${i}번째 답이에요. 변경 목록을 모으고 순서대로 확인하는 중이에요.` : `[LINA app]\n\n${i}번째 질문이에요.`, timestamp: at + i * 60 }));
   const talk = { agent: "ag-1", session_id: "s", messages: [...turns, { id: "m-goal", role: "assistant", content: "", timestamp: at + 1_500, ref: { kind: "item", id: "G1" } }] } as AgentTalkHistory;
-  let socket: WebSocketRoute | null = null, served = new Map<string, unknown>();
+  const { socket, onSocket } = eventSocket();
+  let served = new Map<string, unknown>();
   await serveCore(page, {
     routes: [...LIST_ROUTES, ["desk"], ["settings"], ["item", "G1"], ["item", "k-101"], ["reports", "G1"], ["report", REPORT_IDS.long]],
     prepare: (source) => { Object.assign(source.scene.reports, syntheticReports(source.scene.now, source.scene.agents.agents.map((a) => a.id), { item: "G1" })); },
-    talk, onSocket: (s) => { socket = s; }, ...options,
+    talk, onSocket, ...options,
     mutate: (source, bodies) => { served = bodies; options.mutate?.(source, bodies); },
   });
   await page.goto(`/app/${hash}`);
   await expect(byId(page, "freshness-line")).toHaveText("");
-  return { socket: () => socket, talk, bodies: () => served };
+  return { socket, talk, bodies: () => served };
 }
 
 async function followReport(page: Page): Promise<void> {
@@ -316,9 +317,10 @@ test("words waiting for their chat give way to what the person selects meanwhile
 
 /** Sends a new version of the long report with paragraphs added at its top, and waits until it is drawn. */
 async function addAbove(page: Page, core: Core, added: number): Promise<void> {
+  const socket = await core.socket();
   const key = routePath("report", REPORT_IDS.long), was = core.bodies().get(key) as { version: number; body: string; versions: { version: number; at: number }[] }, version = was.version + 1;
   core.bodies().set(key, { ...was, version, shownVersion: version, versions: [...was.versions, { ...was.versions.at(-1)!, version }], body: `${Array.from({ length: added }, (_, i) => `${version}판에 새로 넣은 ${i + 1}번째 문단입니다.`).join("\n\n")}\n\n${was.body}` });
-  core.socket()!.send(JSON.stringify({ cursor: `c${version}`, events: [{ source: "reports", kind: "updated", id: REPORT_IDS.long, at: Math.floor(Date.now() / 1000) }] }));
+  socket.send(JSON.stringify({ cursor: `c${version}`, events: [{ source: "reports", kind: "updated", id: REPORT_IDS.long, at: Math.floor(Date.now() / 1000) }] }));
   await expect(page.locator(".report-body")).toContainText(`${version}판에 새로 넣은 ${added}번째`);
 }
 
@@ -339,6 +341,7 @@ test("a scroll just before a new version is drawn keeps the place it reached", a
   await expect(byId(page, "report-lead")).toBeVisible();
   await expect(page.locator(".report-diagram[aria-busy], .report-image.is-loading")).toHaveCount(0);
   await readHeading(page);
+  await core.socket();
   await heading(page).evaluate((el) => {
     let scroller = el.parentElement!;
     while (!/auto|scroll/.test(getComputedStyle(scroller).overflowY) || scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement!;
@@ -478,10 +481,10 @@ test("a new message and a work update move neither the reader, the focus nor the
   await expect(byId(page, "talk-jump")).toBeVisible();
   const other = page.getByRole("link", { name: "Quenna 대화" });
   await other.focus();
-  const [place, before] = [await top(), await history(page)];
+  const socket = await core.socket(), [place, before] = [await top(), await history(page)];
   core.talk.messages.push({ id: "m-new", role: "assistant", content: "방금 도착한 말이에요.", timestamp: Math.floor(Date.now() / 1000) } as AgentTalkHistory["messages"][number]);
   const read = page.waitForResponse((r) => r.url().includes("/agents/ag-1/talk") && r.request().method() === "GET"), items = page.waitForResponse((r) => new URL(r.url()).pathname === routePath("items"));
-  core.socket()!.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at: Math.floor(Date.now() / 1000) }, { source: "goals", kind: "updated", id: "G2", at: Math.floor(Date.now() / 1000) }] }));
+  socket.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at: Math.floor(Date.now() / 1000) }, { source: "goals", kind: "updated", id: "G2", at: Math.floor(Date.now() / 1000) }] }));
   await Promise.all([read, items]);
   await expect(thread.getByText("방금 도착한 말이에요.")).toHaveCount(1);
   expect(await top()).toBe(place);
