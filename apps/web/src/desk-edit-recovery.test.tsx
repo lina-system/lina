@@ -11,7 +11,7 @@ import { Store } from "../../client/src/data/store";
 import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { W } from "../../client/src/words";
 import { clearFileEdits, hasUnsavedEdit, VersionPanel } from "./screens/desk-versions";
-import { openApp, openGate, settle, signedIn } from "./test/helpers";
+import { openApp, openGate, openLink, settle, signedIn } from "./test/helpers";
 import { SettingsEdits } from "./ui/settings-edits";
 
 afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); sessionStorage.clear(); });
@@ -358,7 +358,7 @@ const signOut = async () => {
   await go("#/settings/devices");
   fireEvent.click(await screen.findByTestId("forget-device"));
   await screen.findByTestId("token-entry");
-  await go(address);
+  await openLink(address);
 };
 const onlyTokenScreen = () => {
   expect(screen.getByTestId("token-entry")).toBeTruthy();
@@ -397,7 +397,7 @@ test.each<[string, (app: Signed) => Promise<unknown>, "token-a" | "token-b"]>([
   await waitFor(() => expect(hasUnsavedEdit(app.source)).toBe(false));
   // Another token starts a new page; the first one goes on in this page.
   expect(app.restart).toHaveBeenCalledTimes(token === "token-b" ? 1 : 0);
-  if (token === "token-a") { await go(address); await fileWithoutEdit(); }
+  if (token === "token-a") { await openLink(address); await fileWithoutEdit(); }
   expect(app.save).not.toHaveBeenCalled();
 });
 
@@ -411,7 +411,7 @@ test.each(["save", "read"] as const)("an old %s answered after the sign-out does
   await waitFor(() => expect(late === "save" ? save : read).toHaveBeenCalledOnce());
   await otherWindow("token-b");
   await enter("token-a");
-  await go(address);
+  await openLink(address);
   await fileWithoutEdit();
   await act(async () => { gate.open(); await settle(); });
   await fileWithoutEdit();

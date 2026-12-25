@@ -434,7 +434,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const model = useMemo(() => buildModel({ ...store.input(), pending: actions.pending(), seen: shown && shownAt !== null ? new Map(seen).set(shown, shownAt) : seen }, now), [version, minute, actions.version, seen, shown, shownAt]);
   const latest = useRef(model);
   latest.current = model;
-  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true }));
+  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true, opened: true }));
   const [kept, setKept] = useState<string | null>(() => {
     if (!(store.source instanceof HttpSource)) return null;
     const token = readToken();

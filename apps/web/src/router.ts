@@ -214,14 +214,17 @@ function remember(tab: Destination, stack: readonly string[]) {
   paths = { ...paths, [tab]: stack };
   writeJson("session", sessionKey, { active, paths, signIn });
 }
+/** Someone left and nobody signed in since. What still ends for them, as a late answer, moves this window nowhere. */
+let left = false;
 /** Drops where the person who leaves has been and stands at the root. What was opened since, with nobody signed in, stays. */
 export function forgetPaths() {
   if (signIn === null) return;
-  signIn = null; paths = {}; recent = {}; positions.clear(); pending = null;
+  signIn = null; left = true; paths = {}; recent = {}; positions.clear(); pending = null;
   commit({ tab: "home", stack: [roots.home], direction: "none" }, history.state?.i ?? 0);
 }
 /** The person who signed in goes on from where this window stands. */
 export function claimPaths() {
+  left = false;
   if (signIn === signInNow()) return;
   signIn = signInNow();
   writeJson("session", sessionKey, { active, paths, signIn });
@@ -239,7 +242,7 @@ function externalAddress(hash: string) {
   return (route.name === "feed" || (route.name === "todos" && hash.startsWith("#/talk?"))) && !pageOf(hash) ? href(route) : living(hash);
 }
 function startSession() {
-  signIn = signInNow();
+  signIn = signInNow(); left = false;
   shownDepth = history.state?.i ?? 0;
   paths = {}; positions.clear(); pending = null; ownBack = false;
   const hash = currentHash(), route = parse(hash);
@@ -307,6 +310,7 @@ function move(tab: Destination, stack: readonly string[], direction: Direction) 
 /** Where a tab's kept path starts, once it has been opened. */
 export const tabStart = (tab: Destination) => paths[tab]?.[0];
 export function selectTab(tab: Destination, first?: string) {
+  if (left) return;
   if (!first && active === tab && currentPath().length === 1 && tabRoot(parse(currentHash()))) {
     for (const pane of document.querySelectorAll<HTMLElement>(".phone-main, .goals-body, .list-pane")) pane.scrollTop = 0;
     return;
@@ -343,7 +347,9 @@ function popped() {
     commit({ tab, stack: tab !== active ? [living(hash)] : nextPath(path, living(hash)), direction: "none" }, depth);
   }
 }
-export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction; again?: boolean; pick?: Destination } = {}): void {
+/** `opened` is for what the person opened outside the app, as a notification: it opens on the token screen too. */
+export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction; again?: boolean; pick?: Destination; opened?: boolean } = {}): void {
+  if (left && !options.opened) return;
   const path = currentPath(), tab = options.pick ?? active;
   let hash = typeof to === "string" ? living(to) : href(to);
   if (hash === currentHash() && (!options.replace || options.again)) {
@@ -378,6 +384,7 @@ export function openTodoPanel(panel: TodoPanel): void {
   navigate({ name: "todos", panel }, { replace: shown.name === "todos" && shown.panel !== undefined });
 }
 export function back() {
+  if (left) return;
   ownBack = true;
   history.back();
 }
