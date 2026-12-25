@@ -48,6 +48,7 @@ use crate::talk::kinds;
 use crate::talk::lines::{self, Derived, Fit, Rows};
 use crate::talk::running::Running;
 use crate::talk::split::{Cut, Piece, Splitter};
+use crate::talk::tool_calls::KEEPING_TOOLS;
 use crate::tools::{Needs, Tools, secrets};
 use crate::voice::checks::{Language, language};
 use crate::wire::engines::{Engines, Priority};
@@ -154,7 +155,7 @@ type Covered = Result<bool, StoreError>;
 type Cover<'a> = calls::Cover<'a, Covered>;
 type Heard = Result<Option<String>, StoreError>;
 type ForgetMark = (i64, i64, i64, i64);
-type PendingToolMark = (String, ForgetMark, bool);
+type PendingToolMark = (String, Option<ForgetMark>, bool);
 type HeldToolMark = (String, String, String, ForgetMark);
 type RacyHeldTool = (String, String, String);
 type PendingAnswer = (
@@ -185,6 +186,16 @@ struct Validated {
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
 const UNVERIFIED: &str = "Could not verify memory freshness; try again.";
+
+/// The tools that read memory, whose answer a forget during the call makes void.
+fn reads_memory(tool: &str) -> bool {
+    matches!(tool, "search" | "open" | "expand" | "ask")
+}
+
+/// Whether a forget rewrites stored results of this tool. A running turn that holds one starts again from the stored copy.
+fn forgettable(tool: &str) -> bool {
+    reads_memory(tool) || KEEPING_TOOLS.contains(&tool)
+}
 
 struct WorldRecheck {
     sent: Option<String>,
@@ -496,6 +507,8 @@ struct Setup {
     world_tastes_sent: bool,
     /// Content hashes (keyed by message uid) of search/open tool messages delivered to the engine.
     tool_digests: Option<HashMap<String, String>>,
+    /// What was forgotten when the running engine took the conversation. A forget since then may reach a remember call.
+    forget_mark: ForgetMark,
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
     term_slot_sent: Option<String>,
     /// The turn has used a tool, or was given the findings of a background job.
@@ -2005,6 +2018,10 @@ async fn launch(
         Priority::Background
     };
     launch.place = Some(engine.engines.acquire(priority).await);
+    if setup.tool_digests.is_none() {
+        let (digests, mark) = load_tool_digests_and_mark(&services.store, turn).await?;
+        (setup.tool_digests, setup.forget_mark) = (Some(digests), mark);
+    }
     if super::transfer_show::review(turn) {
         let Some(view) = turn
             .scoped(&services.store, async |tx| {
@@ -2054,9 +2071,6 @@ async fn launch(
     (setup.world_slot_sent, setup.held_lines_sent) =
         slot_sent.map_or_else(Default::default, |slot| (Some(slot.text), slot.held_lines));
     setup.world_tastes_sent = crate::world::tastes::without_world_tastes(&prompt).is_some();
-    if setup.tool_digests.is_none() {
-        setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
-    }
     setup.term_slot_sent = term_sent;
     open.system_prompt = prompt;
     // A subagent of a conversation works and does not talk with the person: it gets this prompt without the World slot.
@@ -2473,6 +2487,7 @@ async fn setup(
         held_lines_sent: Vec::new(),
         world_tastes_sent: false,
         tool_digests: None,
+        forget_mark: ForgetMark::default(),
         term_slot_sent: None,
         worked: false,
         presend_attempt: 0,
@@ -2538,9 +2553,9 @@ async fn load_tool_digests_and_mark(
                  FROM talk.messages
                  WHERE conversation_id = $1
                    AND role = 'tool'
-                   AND tool_name IN ('search', 'open', 'expand', 'ask')
+                   AND (tool_name IN ('search', 'open', 'expand', 'ask') OR tool_name = ANY($2))
                    AND forgotten_at IS NULL",
-                &[&turn.conversation.to_string()],
+                &[&turn.conversation.to_string(), &&KEEPING_TOOLS[..]],
             )
             .await?;
         let mark = crate::memory::forget::mark(tx).await?;
@@ -2588,27 +2603,14 @@ async fn check_again(
     }
 }
 
-async fn load_tool_digests(
-    store: &crate::store::Store,
-    turn: &Turn,
-) -> Result<HashMap<String, String>, Failure> {
-    load_tool_digests_and_mark(store, turn)
-        .await
-        .map(|(digests, _)| digests)
-}
-
+/// The entry id, call id, tool, message uid and content digest of a tool result's line.
 fn tool_result_info(
     agent: &crate::store::AgentId,
     conversation: Uuid,
     scope: Option<Uuid>,
     line: &str,
-) -> Option<(String, String, String, String)> {
-    if !line.contains("\"toolResult\"")
-        || (!line.contains("\"search\"")
-            && !line.contains("\"open\"")
-            && !line.contains("\"expand\"")
-            && !line.contains("\"ask\""))
-    {
+) -> Option<(String, String, String, String, String)> {
+    if !line.contains("\"toolResult\"") {
         return None;
     }
     for row in lines::derive(line, None) {
@@ -2619,11 +2621,10 @@ fn tool_result_info(
             content,
             ..
         } = row
-            && matches!(name.as_str(), "search" | "open" | "expand" | "ask")
         {
             let uid = lines::uid(agent, conversation, &lines::named(scope, &id), 0);
             let sha = base16ct::lower::encode_string(&Sha256::digest(content.as_bytes()));
-            return Some((id, call_id, uid, sha));
+            return Some((id, call_id, name, uid, sha));
         }
     }
     None
@@ -2635,12 +2636,19 @@ fn tool_result_digest(
     scope: Option<Uuid>,
     line: &str,
 ) -> Option<(String, String)> {
-    tool_result_info(agent, conversation, scope, line).map(|(_, _, uid, sha)| (uid, sha))
+    tool_result_info(agent, conversation, scope, line)
+        .filter(|(_, _, tool, _, _)| forgettable(tool))
+        .map(|(_, _, _, uid, sha)| (uid, sha))
 }
 
+/// `None` for the result of a tool that does not read memory: what a call did stands, so it is not to be tried again. The
+/// store itself empties a remember or rule call when its words were forgotten.
 fn scrub_tool_line_json(line: &str, note: &str) -> Option<String> {
     let mut entry: Value = serde_json::from_str(line).ok()?;
     let msg = entry.get_mut("message")?.as_object_mut()?;
+    if !reads_memory(msg.get("toolName")?.as_str()?) {
+        return None;
+    }
     msg.remove("details");
     msg.insert(
         "content".to_owned(),
@@ -2659,8 +2667,9 @@ async fn scrub_racy_tool_result_in_tx(
     call_id: &str,
     scrub_session_lines: bool,
 ) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE talk.messages
+    let scrubbed = tx
+        .execute(
+            "UPDATE talk.messages
          SET content = $2,
              content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
              native = jsonb_set(coalesce(native, '{}'::jsonb), '{failed}', 'true'::jsonb)
@@ -2669,9 +2678,13 @@ async fn scrub_racy_tool_result_in_tx(
            AND role = 'tool'
            AND tool_name IN ('search', 'open', 'expand', 'ask')
            AND forgotten_at IS NULL",
-        &[&uid, &RACY_TOOL_NOTE, &agent],
-    )
-    .await?;
+            &[&uid, &RACY_TOOL_NOTE, &agent],
+        )
+        .await?;
+    if scrubbed == 0 {
+        // The result of a tool that does not read memory.
+        return Ok(());
+    }
     if scrub_session_lines {
         let rows = tx
             .query(
@@ -2785,9 +2798,12 @@ fn rewrite_goal_tool_lines(
     prev_digests: Option<&HashMap<String, String>>,
 ) -> bool {
     let mut changed = false;
-    for line in goal_lines {
+    for at in 0..goal_lines.len() {
+        let (earlier, rest) = goal_lines.split_at_mut(at);
+        let line = &mut rest[0];
         let Some(Derived::Tool {
             id,
+            call_id,
             name,
             content: current_text,
             ..
@@ -2795,7 +2811,7 @@ fn rewrite_goal_tool_lines(
         else {
             continue;
         };
-        if !matches!(name.as_str(), "search" | "open" | "expand" | "ask") {
+        if !forgettable(&name) {
             continue;
         }
         let uid = lines::uid(agent, conversation, &lines::named(Some(turn_id), &id), 0);
@@ -2823,9 +2839,35 @@ fn rewrite_goal_tool_lines(
             msg.remove("details");
             *line = entry.to_string();
             changed = true;
+            if KEEPING_TOOLS.contains(&name.as_str()) {
+                empty_call_arguments(earlier, &call_id);
+            }
         }
     }
     changed
+}
+
+/// Empties the arguments of the last call `call_id` in the lines. The part is built anew, as the store does it.
+fn empty_call_arguments(lines: &mut [String], call_id: &str) {
+    for line in lines.iter_mut().rev() {
+        let Ok(mut entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(call) = entry
+            .pointer_mut("/message/content")
+            .and_then(Value::as_array_mut)
+            .and_then(|parts| {
+                parts
+                    .iter_mut()
+                    .find(|p| p["type"] == "toolCall" && p["id"] == call_id)
+            })
+        else {
+            continue;
+        };
+        *call = json!({"type": "toolCall", "id": call_id, "name": call["name"], "arguments": {}});
+        *line = entry.to_string();
+        return;
+    }
 }
 
 async fn refresh_goal_tool_lines(
@@ -2833,19 +2875,22 @@ async fn refresh_goal_tool_lines(
     turn: &Turn,
     goal_lines: &mut [String],
     prev_digests: Option<&HashMap<String, String>>,
-) -> Result<HashMap<String, String>, Failure> {
-    let rows = turn
+) -> Result<(HashMap<String, String>, ForgetMark), Failure> {
+    let (mark, rows) = turn
         .scoped(&services.store, async |tx| {
-            Ok(tx
+            // Before the rows, so a forget between the two is one the new engine still has to hear of.
+            let mark = crate::memory::forget::mark(tx).await?;
+            let rows = tx
                 .query(
                     "SELECT uid, content, content_sha256, forgotten_at IS NOT NULL
                      FROM talk.messages
                      WHERE conversation_id = $1
                        AND role = 'tool'
-                       AND tool_name IN ('search', 'open', 'expand', 'ask')",
-                    &[&turn.conversation.to_string()],
+                       AND (tool_name IN ('search', 'open', 'expand', 'ask') OR tool_name = ANY($2))",
+                    &[&turn.conversation.to_string(), &&KEEPING_TOOLS[..]],
                 )
-                .await?)
+                .await?;
+            Ok((mark, rows))
         })
         .await
         .map_err(Failure::store)?;
@@ -2869,7 +2914,7 @@ async fn refresh_goal_tool_lines(
         &stored,
         prev_digests,
     );
-    Ok(digests)
+    Ok((digests, mark))
 }
 
 async fn hear(services: &Services, turn: &Turn, timezone: Option<String>) -> Heard {
@@ -2908,11 +2953,12 @@ struct Conversing<'a, 's> {
     replacement: Option<String>,
     sent_background: HashSet<Uuid>,
     server_access: BTreeMap<String, Access>,
-    /// Validated forget marks (frame_id, mark, gated) for in-flight search/open results awaiting `Event::Line`.
+    /// The session's calls whose results await `Event::Line`, by call id: the frame that answers the call, the forget mark
+    /// a memory-reading answer was validated under, and whether the engine's next request waits for that line's check.
     pending_tool_marks: HashMap<String, PendingToolMark>,
-    /// Validated search/open results buffered in `self.held`, awaiting pre-send commit.
+    /// Checked results buffered in `self.held`, awaiting pre-send commit.
     held_tool_marks: Vec<HeldToolMark>,
-    /// Buffered search/open results invalidated before commit; must be discarded or scrubbed.
+    /// Buffered results that a forget overtook before commit; must be discarded, or scrubbed when they read memory.
     racy_held_tools: Vec<RacyHeldTool>,
     /// Counts up with [`Self::close_asks`]. An answer to a call of an earlier one is not sent: a new engine counts its
     /// `c`/`a` IDs from 1 again.
@@ -3102,7 +3148,7 @@ impl<'a> Conversing<'a, '_> {
                             }
                             if let Answer::Result { id, .. } = &answer {
                                 self.pending_tool_marks
-                                    .insert(call_id, (id.clone(), mark, gated));
+                                    .insert(call_id, (id.clone(), Some(mark), gated));
                             }
                         }
                     }
@@ -3146,6 +3192,9 @@ impl<'a> Conversing<'a, '_> {
                         self.handle.detach_accepted(req.id, None, Some(STOPPED.into()));
                     }
                     Some(Report::Event(Event::ToolCall(call))) => {
+                        if !call.subagent {
+                            self.pending_tool_marks.insert(call.call.clone(), (call.id.clone(), None, true));
+                        }
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
                         let gate = if call.subagent && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
                         match gate {
@@ -3207,6 +3256,10 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Ask(ask))) => {
+                        // The core hears of the engine's own tool again only at the line of its result. A search's ask is no call of its own.
+                        if !ask.subagent && !ask.search {
+                            self.pending_tool_marks.insert(ask.call.clone(), (ask.id.clone(), None, true));
+                        }
                         let refused = match (self.setup.kind, self.services.app_tools) {
                             (kind, app) if ask.subagent => subagent::refusal(kind, app, &host.tools, &ask),
                             (Kind::App, AppTools::All) => None,
@@ -3243,6 +3296,22 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Stopped)) => self.stream.stop(),
+                    // Nothing of such a result is rewritten, so its request need not wait until the line is stored.
+                    Some(Report::Event(Event::Arrived { call, tool })) => {
+                        if !forgettable(&tool)
+                            && let Some((frame_id, _, gated)) = self.pending_tool_marks.remove(&call)
+                        {
+                            let current = load_forget_mark(&self.services.store, self.turn).await.ok();
+                            if self.holds_forgotten(current, None).await {
+                                self.handle.hold(Hold::Now);
+                                if matches!(length, Length::Idle | Length::Long) {
+                                    length = Length::Holding;
+                                }
+                            } else if gated {
+                                self.handle.continue_result(frame_id);
+                            }
+                        }
+                    }
                     Some(Report::Event(Event::ReportCard(card))) => self.stream.report_card(card, &host.tools),
                     Some(Report::Event(Event::Piece { answer, text })) => {
                         retries.piece(&answer, &text);
@@ -3253,66 +3322,64 @@ impl<'a> Conversing<'a, '_> {
                         let mut line = line;
                         let mut racy_scrubbed = false;
                         let mut continue_id = None;
-                        if !self.pending_tool_marks.is_empty()
-                            && let Some((entry_id, call_id, uid, _)) = tool_result_info(
-                                &self.turn.agent,
-                                self.turn.conversation,
-                                scope,
-                                &line,
-                            )
-                            && let Some((frame_id, validated_mark, gated)) =
-                                self.pending_tool_marks.remove(&call_id)
+                        if let Some((entry_id, call_id, _, uid, sha)) = tool_result_info(
+                            &self.turn.agent,
+                            self.turn.conversation,
+                            scope,
+                            &line,
+                        ) && let Some((frame_id, read_under, gated)) =
+                            self.pending_tool_marks.remove(&call_id)
                         {
-                            // A forget that raced between `deliver` and `Event::Line` could not
-                            // see persisted rows yet (and buffered pre-send lines never hit the
-                            // store until commit), so validate both paths and release the runtime
-                            // model gate only once persistence and freshness checks succeed.
-                            let current = load_forget_mark(&self.services.store, self.turn).await;
-                            let fresh = matches!(current, Ok(mark) if mark == validated_mark);
-                            if line_held {
-                                if fresh {
-                                    self.held_tool_marks
-                                        .push((entry_id, call_id, uid, validated_mark));
-                                    if gated {
-                                        continue_id = Some(frame_id);
-                                    }
+                            // A forget during the call could not take the words back from the
+                            // engine, and one between `deliver` and this line could not see the
+                            // row yet (buffered pre-send lines never hit the store until commit).
+                            // So release the model gate only when the engine holds nothing that was
+                            // forgotten and a memory-reading answer is still the validated one.
+                            // `forget_mark` takes no lock, so a forget of this turn cannot stall it.
+                            let current =
+                                load_forget_mark(&self.services.store, self.turn).await.ok();
+                            let racy_answer = read_under.is_some() && read_under != current;
+                            let stale = racy_answer
+                                || if line_held {
+                                    current != Some(self.setup.forget_mark)
                                 } else {
-                                    self.racy_held_tools.push((entry_id, call_id, uid));
+                                    self.holds_forgotten(current, Some((uid.as_str(), sha.as_str()))).await
+                                };
+                            if !stale {
+                                if line_held {
+                                    self.held_tool_marks
+                                        .push((entry_id, call_id, uid, self.setup.forget_mark));
+                                }
+                                continue_id = gated.then_some(frame_id);
+                            } else {
+                                if racy_answer {
+                                    if !line_held
+                                        && let Err(failure) = scrub_racy_tool_result(
+                                            &self.services.store,
+                                            self.turn,
+                                            &uid,
+                                            &entry_id,
+                                            &call_id,
+                                            self.setup.kind == Kind::App,
+                                        )
+                                        .await
+                                    {
+                                        return Ended::Failed(failure);
+                                    }
                                     if let Some(scrubbed) =
                                         scrub_tool_line_json(&line, RACY_TOOL_NOTE)
                                     {
                                         line = scrubbed;
                                     }
-                                    self.handle.hold(Hold::Now);
-                                    if matches!(length, Length::Idle | Length::Long) {
-                                        length = Length::Holding;
-                                    }
                                     racy_scrubbed = true;
                                 }
-                            } else if !fresh {
-                                if let Err(failure) = scrub_racy_tool_result(
-                                    &self.services.store,
-                                    self.turn,
-                                    &uid,
-                                    &entry_id,
-                                    &call_id,
-                                    self.setup.kind == Kind::App,
-                                )
-                                .await
-                                {
-                                    return Ended::Failed(failure);
-                                }
-                                if let Some(scrubbed) = scrub_tool_line_json(&line, RACY_TOOL_NOTE)
-                                {
-                                    line = scrubbed;
+                                if line_held {
+                                    self.racy_held_tools.push((entry_id, call_id, uid));
                                 }
                                 self.handle.hold(Hold::Now);
                                 if matches!(length, Length::Idle | Length::Long) {
                                     length = Length::Holding;
                                 }
-                                racy_scrubbed = true;
-                            } else if gated {
-                                continue_id = Some(frame_id);
                             }
                         }
                         let work_ends = !line_held && self.work_ends_hold();
@@ -3713,6 +3780,32 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
+    /// Whether the engine may hold words forgotten since it began: `current` is the forget mark now, `None` when it could
+    /// not be read, and `own` the uid and digest of a result just stored. An app turn starts again after any forget, since
+    /// its stored lines lose messages and answers too. A goal's only lose tool results, and starting again cuts its long
+    /// ones, so it does that only when a forget changed one of them.
+    async fn holds_forgotten(
+        &self,
+        current: Option<ForgetMark>,
+        own: Option<(&str, &str)>,
+    ) -> bool {
+        if current == Some(self.setup.forget_mark) {
+            return false;
+        }
+        if current.is_none() || self.setup.kind != Kind::Goal {
+            return true;
+        }
+        let Ok((stored, _)) = load_tool_digests_and_mark(&self.services.store, self.turn).await
+        else {
+            return true;
+        };
+        self.setup
+            .tool_digests
+            .as_ref()
+            .is_none_or(|held| tool_digests_stale(held, &stored))
+            || own.is_some_and(|(uid, sha)| stored.get(uid).map(String::as_str) != Some(sha))
+    }
+
     fn held_marks_stale(&self, current: ForgetMark) -> bool {
         !self.racy_held_tools.is_empty()
             || self
@@ -3916,6 +4009,11 @@ impl<'a> Conversing<'a, '_> {
     }
 
     fn answer(&mut self, answer: Answer) {
+        let (Answer::Result { id, .. } | Answer::Verdict { id, .. }) = &answer;
+        let awaited = self
+            .pending_tool_marks
+            .values()
+            .any(|(frame, _, gated)| *gated && frame == id);
         match answer {
             Answer::Result {
                 hold,
@@ -3928,7 +4026,7 @@ impl<'a> Conversing<'a, '_> {
                 // Hold before the result unblocks the next request (after a committed forget or
                 // World-slot invalidation before a tool continuation), then reopen from the saved result.
                 self.hold_for(hold);
-                if gate {
+                if gate || awaited {
                     self.handle.tool_result_gated(id, text, is_error, note);
                 } else {
                     self.handle.tool_result(id, text, is_error, note);
@@ -3945,7 +4043,11 @@ impl<'a> Conversing<'a, '_> {
             } => {
                 self.hold_for(hold);
                 self.stream.verdict(&call, verdict.is_ok());
-                self.handle.verdict(id, verdict.into(), note);
+                if awaited {
+                    self.handle.verdict_gated(id, verdict.into(), note);
+                } else {
+                    self.handle.verdict(id, verdict.into(), note);
+                }
                 self.told.insert(call);
                 drop(open);
             }
@@ -4163,7 +4265,7 @@ impl<'a> Conversing<'a, '_> {
         self.discard_held_attempt();
         if self.setup.kind == Kind::Goal {
             let before = self.setup.goal_lines.clone();
-            let digests = refresh_goal_tool_lines(
+            let (digests, mark) = refresh_goal_tool_lines(
                 self.services,
                 self.turn,
                 &mut self.setup.goal_lines,
@@ -4171,7 +4273,7 @@ impl<'a> Conversing<'a, '_> {
             )
             .await?;
             // Keep the exact snapshot that scrubbed goal_lines so a forget before relaunch still triggers reopen.
-            self.setup.tool_digests = Some(digests);
+            (self.setup.tool_digests, self.setup.forget_mark) = (Some(digests), mark);
             cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
                 .await
                 .map_err(Failure::store)?;
@@ -4475,6 +4577,8 @@ impl<'a> Conversing<'a, '_> {
             takes_over,
         )
         .await?;
+        // A call the engine before this one ran has no line to come, and the new engine counts its frames from the start.
+        self.pending_tool_marks.clear();
         let mut steered = self.steered.clone();
         steered.retain(|steer| !take_heard(&mut heard, &steer.text));
         let mut said = u32::try_from(steered.len()).unwrap_or(u32::MAX);
@@ -4912,6 +5016,8 @@ async fn completed(
                     // forget either commits before mark() or waits until held tool rows are visible
                     // to talk.forget_quoted_results.
                     tx.execute(crate::memory::forget::LOCK, &[]).await?;
+                } else {
+                    crate::talk::tool_calls::lock_forgets(tx, turn.id).await?;
                 }
                 let running = tx
                     .query_opt(
@@ -5230,6 +5336,8 @@ async fn carry(services: &Services, turn: &Turn, said: Option<(usize, Vec<Words>
             if matches!(turn.mode, Mode::Goal { .. }) || super::kind(tx, turn).await? == Kind::Goal {
                 return Ok(());
             }
+            // Before the read, so no forget commits between it and the lines written from it.
+            tx.execute(crate::memory::forget::LOCK, &[]).await?;
             let mut stored = lines::read(tx, &session).await?;
             let seeded = stored.is_empty();
             if seeded {
@@ -5318,6 +5426,7 @@ async fn interrupt(
     let res = turn
         .scoped(&services.store, async |tx| {
             super::records::lock_to_erase(tx, turn.id).await?;
+            crate::talk::tool_calls::lock_forgets(tx, turn.id).await?;
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::talk::tool_calls::withdraw(tx, turn.id).await?;
             super::approval::interrupted(tx, turn.id).await?;
@@ -5373,7 +5482,7 @@ mod tests {
     use super::{
         Allowed, Answer, HeldOutputs, Label, STOPPED, Stream, changed_scoped_term,
         clear_held_state, frame, kept_at_stop, opener_missing, rewrite_goal_tool_lines, saved,
-        should_defer_world_reopen, tool_digests_stale, tool_result_digest,
+        scrub_tool_line_json, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -5449,6 +5558,15 @@ mod tests {
         assert!(opener_missing("head", "hello", &mut persisted));
         let mut unpersisted = vec!["other".to_owned()];
         assert!(opener_missing("head", "hello", &mut unpersisted));
+    }
+
+    #[test]
+    fn a_racy_remember_result_is_not_offered_for_a_second_try() {
+        let line = |tool: &str| {
+            serde_json::json!({"message": {"toolName": tool, "content": []}}).to_string()
+        };
+        assert!(scrub_tool_line_json(&line("search"), "Try again.").is_some());
+        assert_eq!(scrub_tool_line_json(&line("remember"), "Try again."), None);
     }
 
     #[test]

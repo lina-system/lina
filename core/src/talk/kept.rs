@@ -255,6 +255,7 @@ pub async fn start(
         handle,
         inner,
         |report, _| report,
+        false,
     ))
 }
 
@@ -281,6 +282,7 @@ pub(crate) async fn start_held(
         handle,
         inner,
         |report, held| KeptReport { report, held },
+        true,
     ))
 }
 
@@ -304,6 +306,7 @@ pub fn start_fresh(
         handle,
         inner,
         |report, _| report,
+        false,
     ))
 }
 
@@ -328,6 +331,7 @@ pub(crate) fn start_fresh_held(
         handle,
         inner,
         |report, held| KeptReport { report, held },
+        true,
     ))
 }
 
@@ -343,7 +347,8 @@ fn relay<T: Send + 'static>(
     held: Option<Held>,
     handle: Handle,
     mut inner: mpsc::UnboundedReceiver<Report>,
-    wrap: impl Fn(Report, bool) -> T + Send + 'static,
+    wrap: impl Fn(Report, bool) -> T + Send + Sync + 'static,
+    arrivals: bool,
 ) -> (Handle, mpsc::UnboundedReceiver<T>) {
     let Target {
         store,
@@ -352,6 +357,23 @@ fn relay<T: Send + 'static>(
         fresh,
     } = target;
     let (outer, reports) = mpsc::unbounded_channel();
+    let wrap = Arc::new(wrap);
+    let (ahead, mut queued) = mpsc::unbounded_channel();
+    // Reads on while a line is being stored, so a slow store holds up no request that waits for a result to arrive.
+    tokio::spawn({
+        let (outer, wrap) = (outer.clone(), wrap.clone());
+        async move {
+            while let Some(heard) = inner.recv().await {
+                if arrivals
+                    && let Report::Event(Event::Line(line)) = &heard
+                    && let Some((call, tool)) = lines::result_of(line)
+                {
+                    let _ = outer.send(wrap(Report::Event(Event::Arrived { call, tool }), false));
+                }
+                let _ = ahead.send(heard);
+            }
+        }
+    });
     let order = handle.ender();
     let (mut stopped, mut stop) = (handle.stopped(), handle.stopped());
     panics::spawn("session lines", async move {
@@ -368,7 +390,7 @@ fn relay<T: Send + 'static>(
                     }
                     continue;
                 }
-                heard = inner.recv() => match heard { Some(heard) => heard, None => break },
+                heard = queued.recv() => match heard { Some(heard) => heard, None => break },
             };
             let (heard, is_held) = match heard {
                 Report::End(end) => (Report::End(failed.take().unwrap_or(end)), false),

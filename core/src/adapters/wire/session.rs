@@ -29,6 +29,8 @@ pub enum Event {
     CommandStarted { call: String, until: Option<i64> },
     DetachTask(DetachTask),
     BackgroundDelivered(BackgroundDelivered),
+    /// Placed by `talk::kept` as soon as the engine wrote a tool result's line, before that line is stored.
+    Arrived { call: String, tool: String },
     /// Placed by `talk::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,
@@ -374,11 +376,17 @@ impl Session {
     /// Until a stopped turn settles, every open ask is that turn's, so an approval that comes late allows nothing.
     #[rustfmt::skip]
     pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
+        self.verdict_gated(id, verdict, note, false)
+    }
+
+    /// As [`Self::verdict`], and with `gate` the engine's next request waits for the result of the call.
+    #[rustfmt::skip]
+    pub fn verdict_gated(&mut self, id: String, verdict: Verdict, note: Option<String>, gate: bool) -> Vec<Act> {
         let verdict = match verdict {
             Verdict::Allow if self.stopping() => Verdict::Block { reason: STOPPED.into() },
             verdict => verdict,
         };
-        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
+        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note, gate })).into_iter().collect()
     }
 
     #[rustfmt::skip]

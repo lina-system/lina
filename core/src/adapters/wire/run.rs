@@ -1116,6 +1116,7 @@ impl Run {
             | Event::McpListed(_)
             | Event::CommandDeclared { .. }
             | Event::CommandStarted { .. }
+            | Event::Arrived { .. }
             | Event::Stopped => Vec::new(),
         }
     }
