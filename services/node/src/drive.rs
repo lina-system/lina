@@ -2121,12 +2121,33 @@ pub struct Ties<'a> {
 pub async fn drive(
     core: &Core,
     folder: &Path,
-    mut given: Given,
+    given: Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
     ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<crate::outbox::Pending> {
+    drive_with(core, folder, given, tool, limits, ties, stop, time::sleep).await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "adds the injectable retry wait to drive"
+)]
+async fn drive_with<F, Fut>(
+    core: &Core,
+    folder: &Path,
+    mut given: Given,
+    tool: Option<(&'static Tool, PathBuf, Mode)>,
+    limits: Limits,
+    ties: Ties<'_>,
+    stop: &mut oneshot::Receiver<()>,
+    wait: F,
+) -> Option<crate::outbox::Pending>
+where
+    F: FnMut(Duration) -> Fut,
+    Fut: future::Future<Output = ()>,
+{
     let mut pinned_container = ties.container.cloned();
     let mac_account = ties.mac_account;
     let build_cache = ties.build_cache;
@@ -2201,7 +2222,9 @@ pub async fn drive(
         let (kind, binary, _) = tool
             .as_ref()
             .ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-        let workspace = folder.checkout(&given, core.repository(&given)).await?;
+        let workspace = folder
+            .checkout_with_wait(&given, core.repository(&given), crate::disk::free, wait)
+            .await?;
         let runtime = observed(
             &given,
             &folder,
@@ -4830,5 +4853,244 @@ esac
              two jobs rendezvoused before each tool and passed within 90s, \
              shared cache unchanged, temporary trees removed"
         ).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_first_clone_retry_respects_stop_lost_claim_and_ends_after_limit() {
+        use axum::{Json, Router, extract::Path as AxumPath, http::StatusCode, routing::{get, post}};
+        use std::collections::VecDeque;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn make_bare_repo(dir: &Path) -> PathBuf {
+            let (seed, bare) = (dir.join("seed"), dir.join("area.git"));
+            fs::create_dir_all(&seed).unwrap();
+            fs::write(seed.join("a.md"), "one\n").unwrap();
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["add", "."],
+                &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "one"],
+            ] {
+                assert!(std::process::Command::new("git").args(args).current_dir(&seed).status().unwrap().success());
+            }
+            assert!(
+                std::process::Command::new("git")
+                    .args(["clone", "-q", "--bare", "seed", "area.git"])
+                    .current_dir(dir)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                std::process::Command::new("git")
+                    .arg("update-server-info")
+                    .current_dir(&bare)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            bare
+        }
+
+        async fn run_case(
+            tag: &str,
+            statuses: Vec<u16>,
+            accept_start: bool,
+            repo_override: Option<&str>,
+            stop_during_wait: bool,
+        ) -> (bool, usize, Vec<String>, bool, Vec<Duration>, String) {
+            let temp = TempDir::new(tag);
+            let bare = make_bare_repo(temp.path());
+            let node_root = temp.path().join("node");
+            fs::create_dir_all(&node_root).unwrap();
+            let tool = lina_core::goals::contract::node_tools::TOOLS
+                .iter()
+                .find(|t| t.name == SHELL)
+                .unwrap();
+            let (run, claim, task, goal) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            let marker = node_root.join("tasks").join(task.to_string()).join("work/ran.txt");
+            let repo = repo_override.unwrap_or("area");
+            let setup = lina_core::goals::contract::runtime::setup(
+                Some(SHELL),
+                Some(repo),
+                Some("main"),
+                None,
+                None,
+            );
+            let given: Given = serde_json::from_value(json!({
+                "run": run, "claim": claim, "task": task, "goal": goal,
+                "tool": SHELL, "brief": "echo ok > ran.txt",
+                "repo": repo,
+                "repo_from_core": repo_override.is_none(),
+                "base": "main",
+                "setup": setup,
+            }))
+            .unwrap();
+            let delivery = json!({
+                "run": run, "claim": claim, "task": task, "goal": goal,
+                "tool": SHELL, "brief": "echo ok > ran.txt",
+                "repo": repo,
+                "base": "main",
+                "setup": setup,
+            });
+            let queue = Arc::new(Mutex::new(VecDeque::from(statuses)));
+            let hits = Arc::new(AtomicUsize::new(0));
+            let events = Arc::new(Mutex::new(Vec::<String>::new()));
+
+            let (q_srv, h_srv, bare_srv) = (
+                Arc::clone(&queue),
+                Arc::clone(&hits),
+                bare.clone(),
+            );
+            let ev_srv = Arc::clone(&events);
+            let router = Router::new()
+                .route(
+                    "/api/lina/node/runs/{run}/repository/{*rest}",
+                    get(move |AxumPath((_, rest)): AxumPath<(Uuid, String)>| {
+                        let q = Arc::clone(&q_srv);
+                        let h = Arc::clone(&h_srv);
+                        let bare = bare_srv.clone();
+                        async move {
+                            if rest == "info/refs" {
+                                h.fetch_add(1, Ordering::SeqCst);
+                                if let Some(code) = q.lock().unwrap().pop_front() {
+                                    return (
+                                        StatusCode::from_u16(code).unwrap(),
+                                        Vec::<u8>::new(),
+                                    );
+                                }
+                            }
+                            match fs::read(bare.join(rest)) {
+                                Ok(bytes) => (StatusCode::OK, bytes),
+                                Err(_) => (StatusCode::NOT_FOUND, Vec::new()),
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/api/lina/node/poll",
+                    post(move |Json(body): Json<Value>| {
+                        let ev = Arc::clone(&ev_srv);
+                        let delivery = delivery.clone();
+                        async move {
+                            let mut run_reply = Value::Null;
+                            if body.get("checkout_failed").is_some() {
+                                ev.lock().unwrap().push("checkout_failed".into());
+                            } else if body.get("release").is_some() {
+                                ev.lock().unwrap().push("release".into());
+                            } else if body.get("start").is_some() {
+                                ev.lock().unwrap().push("start".into());
+                                if accept_start {
+                                    run_reply = delivery;
+                                }
+                            }
+                            Json(json!({
+                                "stop": [], "notes": [], "lease": 90.0,
+                                "protected": "unknown", "prepare": null, "run": run_reply,
+                            }))
+                        }
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let core = Core::new(&format!("http://{}", listener.local_addr().unwrap()), "tok".into()).unwrap();
+            let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+            let no_room = Mutex::new(None);
+            let (accepted, led, (_notes, noted)) = (OnceLock::new(), OnceLock::new(), mpsc::unbounded_channel());
+            let ties = Ties {
+                no_room: &no_room, warm: None, accepted: &accepted, led: &led, notes: noted,
+                gpu: None, container: None, mac_account: None, build_cache: None, browser_host: None,
+            };
+            let (stop_tx, mut stop_rx) = oneshot::channel();
+            let limits = Limits { push_every: Duration::from_secs(600), wall: Duration::from_secs(90), disk: 1 << 30 };
+            let chosen = Some((tool, PathBuf::from("/bin/sh"), Mode::Confined));
+            let waits = Arc::new(Mutex::new(Vec::<Duration>::new()));
+            let waits_log = Arc::clone(&waits);
+            let (entered_tx, entered_rx) = oneshot::channel::<()>();
+            let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+            let entered_wait = Arc::clone(&entered_tx);
+            let wait = move |d: Duration| {
+                waits_log.lock().unwrap().push(d);
+                let tx = entered_wait.lock().unwrap().take();
+                async move {
+                    if stop_during_wait {
+                        if let Some(tx) = tx {
+                            let _ = tx.send(());
+                        }
+                        future::pending::<()>().await;
+                    }
+                }
+            };
+            let pending = if stop_during_wait {
+                let mut fut = std::pin::pin!(drive_with(&core, &node_root, given, chosen, limits, ties, &mut stop_rx, wait));
+                let mut entered_rx = std::pin::pin!(entered_rx);
+                let first = tokio::select! {
+                    res = &mut fut => Some(res),
+                    _ = &mut entered_rx => None,
+                };
+                match first {
+                    Some(res) => res,
+                    None => {
+                        let _ = stop_tx.send(());
+                        fut.await
+                    }
+                }
+            } else {
+                drive_with(&core, &node_root, given, chosen, limits, ties, &mut stop_rx, wait).await
+            };
+            serving.abort();
+            let log = fs::read_to_string(node_root.join("tasks").join(task.to_string()).join(LOG))
+                .unwrap_or_default();
+            (
+                pending.is_some(),
+                hits.load(Ordering::SeqCst),
+                events.lock().unwrap().clone(),
+                marker.exists(),
+                waits.lock().unwrap().clone(),
+                log,
+            )
+        }
+
+        // a) Transient 503 once -> retries, accepts, starts the tool.
+        // hits: 503 clone + 200 clone + 200 ls-remote (set-up) + 200 ls-remote (end-of-run push) = 4.
+        let (ok, hits, ev, ran, waits, log) = run_case("retry-ok", vec![503], true, None, false).await;
+        assert!(ok && ran, "hits={hits} ev={ev:?} ran={ran} log={log}");
+        assert_eq!(hits, 4);
+        assert_eq!(ev, vec!["start"]);
+        assert_eq!(waits, vec![PAUSE]);
+
+        // b) Permanent 503 -> 3 tries, then checkout_failed without starting tool.
+        let (ok, hits, ev, ran, waits, log) = run_case("retry-perm", vec![503, 503, 503, 503], true, None, false).await;
+        assert!(!ok && !ran, "hits={hits} ev={ev:?} ran={ran} log={log}");
+        assert_eq!(hits, 3);
+        assert_eq!(ev, vec!["checkout_failed"]);
+        assert_eq!(waits, vec![PAUSE, PAUSE * 2]);
+
+        // c) Refused address, 404, 401 -> no retry, immediate checkout_failed.
+        for (tag, statuses, repo, want_hits) in [
+            ("retry-signin-url", vec![], Some("https://u:p@example.invalid/repo.git"), 0),
+            ("retry-404", vec![404, 404, 404], None, 1),
+            ("retry-401", vec![401, 401, 401], None, 1),
+        ] {
+            let (ok, hits, ev, ran, waits, log) = run_case(tag, statuses, true, repo, false).await;
+            assert!(!ok && !ran, "{tag}: hits={hits} ev={ev:?} log={log}");
+            assert_eq!(hits, want_hits, "{tag}: log={log}");
+            assert_eq!(ev, vec!["checkout_failed"], "{tag}: log={log}");
+            assert!(waits.is_empty(), "{tag}: log={log}");
+        }
+
+        // d) Stop during retry wait -> no second clone, no accept, tool does not start.
+        let (ok, hits, ev, ran, waits, log) = run_case("retry-stop", vec![503, 200], true, None, true).await;
+        assert!(!ok && !ran, "hits={hits} ev={ev:?} ran={ran} log={log}");
+        assert_eq!(hits, 1);
+        assert_eq!(waits, vec![PAUSE]);
+        assert!(ev.is_empty(), "stopped run must not send events: {ev:?} log={log}");
+
+        // e) Lost claim after retry -> start rejected, tool does not start.
+        // hits: 503 clone + 200 clone + 200 ls-remote = 3.
+        let (ok, hits, ev, ran, waits, log) = run_case("retry-lost", vec![503], false, None, false).await;
+        assert!(!ok && !ran, "hits={hits} ev={ev:?} ran={ran} log={log}");
+        assert_eq!(hits, 3);
+        assert_eq!(ev, vec!["start", "release"]);
+        assert_eq!(waits, vec![PAUSE]);
     }
 }

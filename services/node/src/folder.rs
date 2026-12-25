@@ -58,6 +58,12 @@ pub const EXECUTABLE: Mode = Mode::from_raw_mode(0o777);
 /// Most bytes the node takes into memory from one file a worker may have made. A longer one is an error.
 pub const FILE_MAX: u64 = 256 << 20;
 
+/// How many times a run's first clone is tried when it fails for a transient reason.
+const FIRST_CLONE_TRIES: u32 = 3;
+const CLONE_STDERR_CAP: usize = 16 * 1024;
+/// How long to drain captured pipes after git exits when a grandchild keeps them open.
+const POST_EXIT_DRAIN: Duration = Duration::from_millis(200);
+
 /// Reads the whole of a file a worker may have made, or fails when it holds more than `most` bytes.
 pub fn whole(file: File, most: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -533,6 +539,16 @@ impl Remote {
     async fn git(&self, seal: &Seal, log: &File, name: &str, args: &[&str]) -> Result<(), SetUp> {
         logged(self.command(seal), log, name, args).await
     }
+
+    async fn git_captured(
+        &self,
+        seal: &Seal,
+        log: &File,
+        name: &str,
+        args: &[&str],
+    ) -> Result<(), (SetUp, String)> {
+        logged_captured(self.command(seal), log, name, args).await
+    }
 }
 
 pub struct Prepared {
@@ -593,6 +609,179 @@ async fn logged(mut cmd: Command, log: &File, name: &str, args: &[&str]) -> Resu
     wait_git_logged(spawned, name).await
 }
 
+/// Forces English messages on git commands whose stderr is classified,
+/// preserving `LC_CTYPE` for path encoding and leaving the node's own
+/// environment untouched for workers.
+fn with_c_messages(cmd: &mut Command) {
+    if std::env::var_os("LC_CTYPE").is_none()
+        && let Some(all) = std::env::var_os("LC_ALL")
+        && !all.is_empty()
+    {
+        cmd.env("LC_CTYPE", all);
+    }
+    cmd.env_remove("LC_ALL")
+        .env_remove("LANGUAGE")
+        .env("LC_MESSAGES", "C");
+}
+
+/// Runs `cmd` while forwarding all stderr bytes to `log` and keeping up to [`CLONE_STDERR_CAP`]
+/// bytes for classification. Waits for the child itself first and bounds post-exit pipe draining
+/// so a grandchild holding stderr or stdout open cannot hang the checkout.
+async fn run_captured(
+    mut cmd: Command,
+    log: &File,
+    capture_stdout: bool,
+) -> io::Result<(std::process::ExitStatus, Vec<u8>, String)> {
+    with_c_messages(&mut cmd);
+    let stdout_cfg = if capture_stdout {
+        Stdio::piped()
+    } else {
+        Stdio::from(log.try_clone()?)
+    };
+    let mut log_copy = log.try_clone()?;
+    let mut child = cmd.stdout(stdout_cfg).stderr(Stdio::piped()).spawn()?;
+    let mut group = Group::of(&child);
+    let mut stdout = capture_stdout.then(|| child.stdout.take().expect("git's stdout is piped"));
+    let mut stderr = Some(child.stderr.take().expect("git's stderr is piped"));
+    let mut out_bytes = Vec::new();
+    let mut kept = Vec::new();
+    let mut out_buf = vec![0u8; 4096];
+    let mut err_buf = vec![0u8; 4096];
+    let status = {
+        let mut wait = std::pin::pin!(child.wait());
+        loop {
+            tokio::select! {
+                res = &mut wait => break res?,
+                res = async { stdout.as_mut().unwrap().read(&mut out_buf).await }, if stdout.is_some() => {
+                    match res {
+                        Ok(0) | Err(_) => stdout = None,
+                        Ok(n) => out_bytes.extend_from_slice(&out_buf[..n]),
+                    }
+                }
+                res = async { stderr.as_mut().unwrap().read(&mut err_buf).await }, if stderr.is_some() => {
+                    match res {
+                        Ok(0) | Err(_) => stderr = None,
+                        Ok(n) => {
+                            let _ = log_copy.write_all(&err_buf[..n]);
+                            let room = CLONE_STDERR_CAP.saturating_sub(kept.len());
+                            kept.extend_from_slice(&err_buf[..n.min(room)]);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let deadline = time::Instant::now() + POST_EXIT_DRAIN;
+    while stdout.is_some() || stderr.is_some() {
+        let left = deadline.saturating_duration_since(time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            res = async { stderr.as_mut().unwrap().read(&mut err_buf).await }, if stderr.is_some() => {
+                match res {
+                    Ok(0) | Err(_) => stderr = None,
+                    Ok(n) => {
+                        let _ = log_copy.write_all(&err_buf[..n]);
+                        let room = CLONE_STDERR_CAP.saturating_sub(kept.len());
+                        kept.extend_from_slice(&err_buf[..n.min(room)]);
+                    }
+                }
+            }
+            res = async { stdout.as_mut().unwrap().read(&mut out_buf).await }, if stdout.is_some() => {
+                match res {
+                    Ok(0) | Err(_) => stdout = None,
+                    Ok(n) => out_bytes.extend_from_slice(&out_buf[..n]),
+                }
+            }
+            _ = time::sleep(left) => break,
+        }
+    }
+    if stdout.is_none() && stderr.is_none() {
+        group.ended();
+    } else {
+        // A grandchild kept a pipe open past git's exit; drop the group guard now to end it.
+        drop(group);
+    }
+    Ok((
+        status,
+        out_bytes,
+        String::from_utf8_lossy(&kept).into_owned(),
+    ))
+}
+
+/// Runs `cmd` while forwarding all stderr bytes to `log` and retaining up to [`CLONE_STDERR_CAP`] bytes.
+async fn logged_captured(
+    mut cmd: Command,
+    log: &File,
+    name: &str,
+    args: &[&str],
+) -> Result<(), (SetUp, String)> {
+    cmd.arg(name).args(args);
+    let (status, _, stderr) = Box::pin(run_captured(cmd, log, false))
+        .await
+        .map_err(|e| (e.into(), String::new()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err((SetUp::Git(name.to_owned()), stderr))
+    }
+}
+
+/// Whether git's stderr points to a temporary failure worth trying again.
+/// Lasting failures win if both appear.
+fn is_transient_clone_error(stderr: &str) -> bool {
+    const LASTING: &[&str] = &[
+        "does not exist",
+        "does not appear to be a git repository",
+        "repository not found",
+        "not found",
+        "authentication failed",
+        "could not read username",
+        "terminal prompts disabled",
+        "permission denied",
+        "returned error: 401",
+        "returned error: 403",
+        "returned error: 404",
+        "returned error: 409",
+    ];
+    const TRANSIENT: &[&str] = &[
+        "returned error: 408",
+        "returned error: 429",
+        "returned error: 500",
+        "returned error: 502",
+        "returned error: 503",
+        "returned error: 504",
+        "could not resolve host",
+        "temporary failure in name resolution",
+        "failed to connect",
+        "connection refused",
+        "connection reset",
+        "connection timed out",
+        "operation timed out",
+        "timed out",
+        "empty reply from server",
+        "recv failure",
+        "send failure",
+        "rpc failed",
+        "early eof",
+        "remote end hung up unexpectedly",
+        "unexpected disconnect",
+        "transfer closed",
+        "broken pipe",
+        "network is unreachable",
+        "no route to host",
+        "ssl_read",
+        "gnutls recv error",
+        "ssl connection timeout",
+        "http2 framing layer",
+        "stream was not closed cleanly",
+    ];
+    let lower = stderr.to_ascii_lowercase();
+    !LASTING.iter().any(|p| lower.contains(p)) && TRANSIENT.iter().any(|p| lower.contains(p))
+}
+
 async fn wait_git_output(child: io::Result<tokio::process::Child>) -> io::Result<Output> {
     let child = child?;
     let mut group = Group::of(&child);
@@ -649,25 +838,37 @@ struct Origin {
 }
 
 async fn ask_origin(seal: &Seal, remote: &Remote, branch: &str, log: &File) -> io::Result<Origin> {
-    let spawned = remote
-        .command(seal)
-        .args(["ls-remote", "origin"])
-        .stdout(Stdio::piped())
-        .stderr(log.try_clone()?)
-        .spawn();
-    let out = wait_git_output(spawned).await?;
-    if !out.status.success() {
-        return Err(io::Error::other("git ls-remote failed"));
+    ask_origin_captured(seal, remote, branch, log)
+        .await
+        .map_err(|(err, _)| err)
+}
+
+async fn ask_origin_captured(
+    seal: &Seal,
+    remote: &Remote,
+    branch: &str,
+    log: &File,
+) -> Result<Origin, (io::Error, String)> {
+    let mut cmd = remote.command(seal);
+    cmd.args(["ls-remote", "origin"]);
+    let (status, stdout, stderr) = Box::pin(run_captured(cmd, log, true))
+        .await
+        .map_err(|e| (e, String::new()))?;
+    if !status.success() {
+        return Err((io::Error::other("git ls-remote failed"), stderr));
     }
     let (mut heads, mut at) = (Vec::new(), None);
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in String::from_utf8_lossy(&stdout).lines() {
         let (id, name) = line
             .split_once('\t')
             .filter(|(id, _)| seal::is_sha(id))
             .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "git ls-remote line does not parse",
+                (
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "git ls-remote line does not parse",
+                    ),
+                    String::new(),
                 )
             })?;
         if let Some(head) = name.strip_prefix("refs/heads/") {
@@ -1005,6 +1206,22 @@ impl Folder {
         served: Option<ServedRepository>,
         free: impl Fn(&Path) -> io::Result<u64>,
     ) -> Result<(bool, Option<Checkout>), SetUp> {
+        self.checkout_with_wait(given, served, free, time::sleep)
+            .await
+    }
+
+    /// As [`checkout_with`](Self::checkout_with), using `wait` between retries so tests can drive the clock.
+    pub(crate) async fn checkout_with_wait<F, Fut>(
+        &self,
+        given: &Given,
+        served: Option<ServedRepository>,
+        free: impl Fn(&Path) -> io::Result<u64>,
+        mut wait: F,
+    ) -> Result<(bool, Option<Checkout>), SetUp>
+    where
+        F: FnMut(Duration) -> Fut,
+        Fut: Future<Output = ()>,
+    {
         // The core refuses such an address in a new plan, but a task stored before may still have one. An address the
         // core serves does not take the place of the task's own here: both are looked at.
         if [
@@ -1079,12 +1296,51 @@ impl Folder {
                     continued = false;
                 }
                 if !continued {
-                    let new = Seal::for_clone(&self.node, given.task)?;
-                    let elsewhere =
-                        fs::metadata(new.dir())?.dev() != self.in_use.file()?.metadata()?.dev();
-                    let made = checkout.make(&new, given, &self.log);
                     let started = given.pinned.is_some();
-                    cloned(elsewhere, started, || free(new.dir()), made).await?;
+                    let tries = if started { 1 } else { FIRST_CLONE_TRIES };
+                    let mut pause = crate::PAUSE;
+                    let new = {
+                        let mut attempt = 1;
+                        loop {
+                            let new = Seal::for_clone(&self.node, given.task)?;
+                            let elsewhere = fs::metadata(new.dir())?.dev()
+                                != self.in_use.file()?.metadata()?.dev();
+                            let transient = std::sync::atomic::AtomicBool::new(false);
+                            let made = async {
+                                checkout
+                                    .make_try(&new, given, &self.log)
+                                    .await
+                                    .map_err(|err| match err {
+                                        MakeError::Transient(step) => {
+                                            transient
+                                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                                            SetUp::Git(step)
+                                        }
+                                        MakeError::Other(err) => err,
+                                    })
+                            };
+                            match cloned(elsewhere, started, || free(new.dir()), made).await {
+                                Ok(()) => break new,
+                                Err(SetUp::Git(step))
+                                    if !started
+                                        && transient.load(std::sync::atomic::Ordering::Relaxed)
+                                        && attempt < tries =>
+                                {
+                                    note(
+                                        &self.log,
+                                        format_args!(
+                                            "the first clone failed ({step}); trying again ({attempt}/{tries})"
+                                        ),
+                                    );
+                                    drop(new);
+                                    wait(pause).await;
+                                    pause *= 2;
+                                    attempt += 1;
+                                }
+                                Err(err) => return Err(err),
+                            }
+                        }
+                    };
                     hold()?;
                     // Across file systems this copies the checkout. The copy keeps the task locked when the run is
                     // stopped meanwhile, so that no later run meets it.
@@ -1268,6 +1524,11 @@ async fn while_room(
     }
 }
 
+enum MakeError {
+    Transient(String),
+    Other(SetUp),
+}
+
 impl Checkout {
     fn seen(&self) -> MutexGuard<'_, Seen> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1358,56 +1619,81 @@ impl Checkout {
         }))
     }
 
-    async fn make(&self, into: &Seal, given: &Given, log: &File) -> Result<(), SetUp> {
+    async fn make_try(&self, into: &Seal, given: &Given, log: &File) -> Result<(), MakeError> {
         // The files come with the checkout below, whose git holds no header that a filter could read.
         let origin = self.remote.url();
         let clone = ["--no-checkout", "--origin", "origin", "--", origin, "."];
-        self.remote.git(into, log, "clone", &clone).await?;
-        self.ask_first(into, log)
+        self.remote
+            .git_captured(into, log, "clone", &clone)
             .await
-            .map_err(|e| SetUp::Git(e.to_string()))?;
+            .map_err(|(err, stderr)| match err {
+                SetUp::Git(step) if is_transient_clone_error(&stderr) => MakeError::Transient(step),
+                other => MakeError::Other(other),
+            })?;
+        let asked = ask_origin_captured(into, &self.remote, &self.branch, log)
+            .await
+            .map_err(|(err, stderr)| {
+                if is_transient_clone_error(&stderr) {
+                    MakeError::Transient(err.to_string())
+                } else {
+                    MakeError::Other(SetUp::Git(err.to_string()))
+                }
+            })?;
+        {
+            let mut seen = self.seen();
+            seen.commits.extend(asked.heads);
+            seen.branch = asked.branch;
+        }
         let pushed = format!("refs/remotes/origin/{}", self.branch);
         let has_pushed = read_git(into, &["rev-parse", "--verify", "--quiet", &pushed]).await;
         if let Some(at) = &given.branch_at
             && has_pushed.as_ref() != Some(at)
         {
-            return Err(SetUp::NotHanded {
+            return Err(MakeError::Other(SetUp::NotHanded {
                 branch: self.branch.clone(),
                 at: at.clone(),
-            });
+            }));
         }
         let start = if let Some(commit) = given.pinned.as_ref().and_then(|p| p.checkout.as_ref()) {
             given.workspace_head.as_ref().unwrap_or(commit).clone()
         } else if has_pushed.is_some() {
             format!("origin/{}", self.branch)
         } else if given.branch_pushed {
-            return Err(SetUp::NotPushed(self.branch.clone()));
+            return Err(MakeError::Other(SetUp::NotPushed(self.branch.clone())));
         } else {
             given
                 .base
                 .as_deref()
                 .map_or_else(|| "HEAD".to_owned(), |b| format!("origin/{b}"))
         };
-        let heeded = heed_filters(into, log).await?;
+        let heeded = heed_filters(into, log).await.map_err(MakeError::Other)?;
         // The clone already has the branch when origin itself stands on it.
-        git(into, log, "checkout", &["-B", &self.branch, &start]).await?;
+        git(into, log, "checkout", &["-B", &self.branch, &start])
+            .await
+            .map_err(MakeError::Other)?;
         // The clone becomes the worker's, with its settings as they were before this checkout.
         for (key, before) in heeded {
             match &before {
-                Some(before) => git(into, log, "config", &[&key, before]).await?,
-                None => git(into, log, "config", &["--unset", &key]).await?,
+                Some(before) => git(into, log, "config", &[&key, before])
+                    .await
+                    .map_err(MakeError::Other)?,
+                None => git(into, log, "config", &["--unset", &key])
+                    .await
+                    .map_err(MakeError::Other)?,
             }
         }
         self.seen()
             .commits
             .extend(seal::sha(&into.git_dir(), "HEAD"));
         let info = into.git_dir().join("info");
-        fs::create_dir_all(&info)?;
+        fs::create_dir_all(&info).map_err(|e| MakeError::Other(e.into()))?;
         OpenOptions::new()
             .create(true)
             .append(true)
-            .open(info.join("exclude"))?
-            .write_all(b"RESULT.md\nPROGRESS.md\nout/\n")?;
+            .open(info.join("exclude"))
+            .map_err(|e| MakeError::Other(e.into()))?
+            .write_all(b"RESULT.md\nPROGRESS.md\nout/\n")
+            .map_err(|e| MakeError::Other(e.into()))?;
         Ok(())
     }
 
@@ -4806,5 +5092,450 @@ exec "$REAL_GIT" "$@"
             if split { git_at(t.path(), &["update-index", "--split-index"]); }
             assert!(seal::Held::new(&rel.join("node"), &Dir::open(t.path(), "").unwrap()).holds(Path::new("README.md")).unwrap());
         }
+    }
+
+    fn flaky_repo(
+        bare: &Path,
+        claim: Uuid,
+        statuses: Vec<u16>,
+    ) -> (crate::protocol::Core, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::collections::VecDeque;
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
+
+        let bare = bare.to_owned();
+        let queue = Arc::new(Mutex::new(VecDeque::from(statuses)));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let core = crate::protocol::Core::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            TOKEN.to_owned(),
+        )
+        .unwrap();
+        let hits_srv = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let head: Vec<_> = BufReader::new(&stream)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                let sent = |wanted: String| head.iter().any(|line| line.eq_ignore_ascii_case(&wanted));
+                let known = sent(format!("authorization: Bearer {TOKEN}"))
+                    && sent(format!("x-lina-claim: {claim}"));
+                let path = head.first().and_then(|line| {
+                    line.strip_prefix("GET ")?
+                        .split([' ', '?'])
+                        .next()?
+                        .split_once("/repository/")
+                });
+                let (status, body) = if !known {
+                    (
+                        "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"core\"",
+                        Vec::new(),
+                    )
+                } else if let Some((_, name)) = path {
+                    if name == "info/refs" {
+                        hits_srv.fetch_add(1, Ordering::SeqCst);
+                        if let Some(code) = queue.lock().unwrap().pop_front() {
+                            let status = match code {
+                                401 => "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"core\"",
+                                403 => "403 Forbidden",
+                                404 => "404 Not Found",
+                                503 => "503 Service Unavailable",
+                                _ => "500 Internal Server Error",
+                            };
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            continue;
+                        }
+                    }
+                    match fs::read(bare.join(name)) {
+                        Ok(body) => ("200 OK", body),
+                        Err(_) => ("404 Not Found", Vec::new()),
+                    }
+                } else {
+                    ("404 Not Found", Vec::new())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+        (core, hits)
+    }
+
+    #[tokio::test]
+    async fn a_first_clone_retries_only_transient_failures_a_limited_number_of_times() {
+        use std::sync::{Arc, Mutex, atomic::Ordering};
+
+        let recorder = || {
+            let waits = Arc::new(Mutex::new(Vec::<Duration>::new()));
+            let log = Arc::clone(&waits);
+            let wait = move |d: Duration| {
+                log.lock().unwrap().push(d);
+                std::future::ready(())
+            };
+            (waits, wait)
+        };
+
+        // 1. Transient 503 once succeeds on the second try after one pause.
+        let temp = TempDir::new("clone-retry-once");
+        let (_, bare, given) = area_and_run(temp.path());
+        let (core, hits) = flaky_repo(&bare, given.claim, vec![503]);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let (waits, wait) = recorder();
+        let res = folder
+            .checkout_with_wait(&given, core.repository(&given), disk::free, wait)
+            .await;
+        assert!(res.is_ok(), "transient 503 should succeed on retry: {:?}", res.err());
+        // 503 on first clone, 200 on retried clone, then 200 on ls-remote.
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(*waits.lock().unwrap(), vec![crate::PAUSE]);
+        let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
+        assert!(log.contains("trying again (1/3)"), "{log}");
+        assert_eq!(fs::read_to_string(folder.work.join("a.md")).unwrap(), "one\n");
+
+        // 2. Permanent 503 ends after 3 tries (5s + 10s waits).
+        let temp = TempDir::new("clone-retry-exhausted");
+        let (_, bare, given) = area_and_run(temp.path());
+        let (core, hits) = flaky_repo(&bare, given.claim, vec![503, 503, 503, 503]);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let (waits, wait) = recorder();
+        let err = folder
+            .checkout_with_wait(&given, core.repository(&given), disk::free, wait)
+            .await
+            .err();
+        assert!(matches!(err, Some(SetUp::Git(ref step)) if step == "clone"), "got {err:?}");
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(*waits.lock().unwrap(), vec![crate::PAUSE, crate::PAUSE * 2]);
+
+        // 3. Lasting HTTP failures (404, 401, 403) do not retry.
+        for code in [404, 401, 403] {
+            let temp = TempDir::new(&format!("clone-no-retry-{code}"));
+            let (_, bare, given) = area_and_run(temp.path());
+            let (core, hits) = flaky_repo(&bare, given.claim, vec![code, code, code]);
+            let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+            let (waits, wait) = recorder();
+            let err = folder
+                .checkout_with_wait(&given, core.repository(&given), disk::free, wait)
+                .await
+                .err();
+            assert!(matches!(err, Some(SetUp::Git(ref step)) if step == "clone"), "{code}: got {err:?}");
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "{code} must not retry");
+            assert!(waits.lock().unwrap().is_empty(), "{code} must not wait");
+        }
+
+        // 4. Missing local path does not retry or wait.
+        let temp = TempDir::new("clone-missing-path");
+        let (folder, mut given, _) = before_the_first_clone(temp.path(), "none");
+        given.repo = Some(temp.path().join("nowhere").display().to_string());
+        let (waits, wait) = recorder();
+        let err = folder
+            .checkout_with_wait(&given, None, disk::free, wait)
+            .await
+            .err();
+        assert!(matches!(err, Some(SetUp::Git(ref step)) if step == "clone"), "got {err:?}");
+        assert!(waits.lock().unwrap().is_empty());
+
+        // 5. Refused address carrying credentials ends immediately with SignIn.
+        let temp = TempDir::new("clone-sign-in");
+        let (folder, mut given, _) = before_the_first_clone(temp.path(), "none");
+        given.repo = Some("https://user:pass@example.invalid/repo.git".to_owned());
+        let (waits, wait) = recorder();
+        let err = folder
+            .checkout_with_wait(&given, None, disk::free, wait)
+            .await
+            .err();
+        assert!(matches!(err, Some(SetUp::SignIn)), "got {err:?}");
+        assert!(waits.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn captured_git_returns_after_exit_when_a_background_child_keeps_stderr_open() {
+        const ROOT: &str = "LINA_TEST_STDERR_OPEN";
+        struct KillPids(PathBuf);
+        impl Drop for KillPids {
+            fn drop(&mut self) {
+                if let Ok(text) = fs::read_to_string(&self.0) {
+                    for line in text.lines() {
+                        if let Ok(pid) = line.trim().parse::<i32>()
+                            && let Some(pid) = rustix::process::Pid::from_raw(pid)
+                        {
+                            let _ = rustix::process::kill_process(
+                                pid,
+                                rustix::process::Signal::KILL,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
+            let log_path = root.join("log.txt");
+            let log = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .read(true)
+                .open(&log_path)
+                .unwrap();
+            let seal = Seal::for_clone(&root.join("node"), Uuid::new_v4()).unwrap();
+            let remote = Remote::Outside("http://example.invalid/repo.git".to_owned());
+            let clone = time::timeout(
+                Duration::from_secs(3),
+                remote.git_captured(&seal, &log, "clone", &["--", remote.url(), "."]),
+            )
+            .await
+            .expect("git_captured hung waiting for stderr EOF after exit");
+            match clone {
+                Err((SetUp::Git(step), stderr)) => {
+                    assert_eq!(step, "clone");
+                    assert!(is_transient_clone_error(&stderr), "{stderr:?}");
+                }
+                other => panic!("unexpected clone result: {other:?}"),
+            }
+            let ls = time::timeout(
+                Duration::from_secs(3),
+                ask_origin_captured(&seal, &remote, "lina/task", &log),
+            )
+            .await
+            .expect("ask_origin_captured hung waiting for stderr EOF after exit");
+            match ls {
+                Err((_, stderr)) => {
+                    assert!(is_transient_clone_error(&stderr), "{stderr:?}");
+                }
+                Ok(_) => panic!("expected ls-remote failure"),
+            }
+            let logged = fs::read_to_string(&log_path).unwrap();
+            assert!(logged.contains("returned error: 503"), "{logged}");
+            return;
+        }
+        let temp = TempDir::new("git-stderr-open");
+        let (root, bin) = (temp.path(), temp.path().join("bin"));
+        let pids = root.join("pids");
+        let _kill = KillPids(pids.clone());
+        fs::create_dir(&bin).unwrap();
+        script(
+            &bin,
+            "git",
+            &format!(
+                "#!/bin/sh\n\
+                 for arg in \"$@\"; do\n\
+                   case \"$arg\" in\n\
+                     config) exit 1 ;;\n\
+                     clone|ls-remote)\n\
+                       echo \"fatal: unable to access 'http://example.invalid/repo': The requested URL returned error: 503\" >&2\n\
+                       sleep 60 &\n\
+                       echo $! >> '{}'\n\
+                       exit 128\n\
+                       ;;\n\
+                   esac\n\
+                 done\n\
+                 exit 1\n",
+                pids.display()
+            ),
+        );
+        let path = std::env::var_os("PATH").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "folder::tests::captured_git_returns_after_exit_when_a_background_child_keeps_stderr_open",
+            ])
+            .env(ROOT, root)
+            .env(
+                "PATH",
+                std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+                    .unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn captured_clone_forces_english_messages_without_changing_locale_or_path_encoding() {
+        const ROOT: &str = "LINA_TEST_CLONE_LOCALE";
+        if let Some(mode) = std::env::var_os(ROOT) {
+            let root = PathBuf::from(std::env::var_os("LINA_TEST_CLONE_LOCALE_DIR").unwrap());
+            assert_eq!(std::env::var("LC_ALL").as_deref(), Ok("de_DE.UTF-8"));
+            assert_eq!(std::env::var("LANGUAGE").as_deref(), Ok("de"));
+            if mode == "fake" {
+                let env_log = root.join("env.txt");
+                let log = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .read(true)
+                    .open(root.join("log.txt"))
+                    .unwrap();
+                let seal = Seal::for_clone(&root.join("node"), Uuid::new_v4()).unwrap();
+                let remote = Remote::Outside("http://example.invalid/repo.git".to_owned());
+                let clone_err = remote
+                    .git_captured(&seal, &log, "clone", &["--", remote.url(), "."])
+                    .await
+                    .unwrap_err();
+                assert!(
+                    is_transient_clone_error(&clone_err.1),
+                    "clone stderr not classified transient: {:?}",
+                    clone_err.1
+                );
+                let ls_err = ask_origin_captured(&seal, &remote, "lina/task", &log)
+                    .await
+                    .err()
+                    .expect("expected ls-remote error");
+                assert!(
+                    is_transient_clone_error(&ls_err.1),
+                    "ls-remote stderr not classified transient: {:?}",
+                    ls_err.1
+                );
+                let recorded = fs::read_to_string(&env_log).unwrap();
+                assert_eq!(
+                    recorded.matches("LC_ALL=\nLANGUAGE=\nLC_MESSAGES=C\nLC_CTYPE=de_DE.UTF-8\n").count(),
+                    2,
+                    "unexpected locale env passed to git:\n{recorded}"
+                );
+                assert_eq!(std::env::var("LC_ALL").as_deref(), Ok("de_DE.UTF-8"));
+                assert_eq!(std::env::var("LANGUAGE").as_deref(), Ok("de"));
+                // Full checkout_with_wait retry path must retry 3 times on clone.
+                let temp_task = Uuid::new_v4();
+                fs::create_dir_all(root.join("node/tasks")).unwrap();
+                let folder = Folder::open(&root.join("node"), temp_task).unwrap();
+                let given: Given = serde_json::from_value(serde_json::json!({
+                    "run": Uuid::new_v4(),
+                    "claim": Uuid::new_v4(),
+                    "task": temp_task,
+                    "repo": remote.url(),
+                    "base": "main",
+                }))
+                .unwrap();
+                let waits = std::sync::Arc::new(Mutex::new(Vec::<Duration>::new()));
+                let seen = std::sync::Arc::clone(&waits);
+                let err = folder
+                    .checkout_with_wait(&given, None, disk::free, move |d| {
+                        seen.lock().unwrap().push(d);
+                        std::future::ready(())
+                    })
+                    .await
+                    .err();
+                assert!(matches!(err, Some(SetUp::Git(ref s)) if s == "clone"), "{err:?}");
+                assert_eq!(*waits.lock().unwrap(), vec![crate::PAUSE, crate::PAUSE * 2]);
+            } else {
+                let origin = root.join("caf\u{00e9}-repo");
+                write(&origin.join("na\u{00ef}ve.txt"), "utf8-ok\n");
+                git_at(&origin, &["init", "-q", "-b", "main"]);
+                git_at(&origin, &["add", "."]);
+                git_at(&origin, &["commit", "-qm", "utf8"]);
+                let task = Uuid::new_v4();
+                fs::create_dir_all(root.join("node/tasks")).unwrap();
+                let folder = Folder::open(&root.join("node"), task).unwrap();
+                let given: Given = serde_json::from_value(serde_json::json!({
+                    "run": Uuid::new_v4(),
+                    "claim": Uuid::new_v4(),
+                    "task": task,
+                    "repo": origin,
+                    "base": "main",
+                }))
+                .unwrap();
+                let res = folder
+                    .checkout_with_wait(&given, None, disk::free, |_| std::future::ready(()))
+                    .await;
+                assert!(res.is_ok(), "utf-8 checkout failed: {:?}", res.err());
+                assert_eq!(
+                    fs::read_to_string(folder.work.join("na\u{00ef}ve.txt")).unwrap(),
+                    "utf8-ok\n"
+                );
+            }
+            return;
+        }
+        let temp = TempDir::new("clone-locale");
+        let (fake_root, real_root, bin) = (
+            temp.path().join("fake"),
+            temp.path().join("real"),
+            temp.path().join("bin"),
+        );
+        fs::create_dir_all(&fake_root).unwrap();
+        fs::create_dir_all(&real_root).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let env_log = fake_root.join("env.txt");
+        script(
+            &bin,
+            "git",
+            &format!(
+                "#!/bin/sh\n\
+                 for arg in \"$@\"; do\n\
+                   case \"$arg\" in\n\
+                     config) exit 1 ;;\n\
+                     clone|ls-remote)\n\
+                       printf 'LC_ALL=%s\\nLANGUAGE=%s\\nLC_MESSAGES=%s\\nLC_CTYPE=%s\\n' \"${{LC_ALL-}}\" \"${{LANGUAGE-}}\" \"${{LC_MESSAGES-}}\" \"${{LC_CTYPE-}}\" >> '{}'\n\
+                       if {{ [ -n \"${{LC_ALL-}}\" ] && [ \"${{LC_ALL-}}\" != \"C\" ] && [ \"${{LC_ALL-}}\" != \"POSIX\" ]; }} ||\n\
+                          {{ [ \"${{LC_MESSAGES-}}\" != \"C\" ] && [ \"${{LC_MESSAGES-}}\" != \"POSIX\" ]; }} ||\n\
+                          [ -n \"${{LANGUAGE-}}\" ]; then\n\
+                         echo \"fatal: Konnte auf 'http://example.invalid/repo' nicht zugreifen: Die angeforderte URL gab Fehler zurueck: 503\" >&2\n\
+                       else\n\
+                         echo \"fatal: unable to access 'http://example.invalid/repo': The requested URL returned error: 503\" >&2\n\
+                       fi\n\
+                       exit 128\n\
+                       ;;\n\
+                   esac\n\
+                 done\n\
+                 exit 1\n",
+                env_log.display()
+            ),
+        );
+        let path = std::env::var_os("PATH").unwrap();
+        let fake_out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "folder::tests::captured_clone_forces_english_messages_without_changing_locale_or_path_encoding",
+            ])
+            .env(ROOT, "fake")
+            .env("LINA_TEST_CLONE_LOCALE_DIR", &fake_root)
+            .env("LC_ALL", "de_DE.UTF-8")
+            .env("LANGUAGE", "de")
+            .env("LANG", "de_DE.UTF-8")
+            .env_remove("LC_CTYPE")
+            .env_remove("LC_MESSAGES")
+            .env(
+                "PATH",
+                std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+                    .unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            fake_out.status.success(),
+            "fake locale stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&fake_out.stdout),
+            String::from_utf8_lossy(&fake_out.stderr)
+        );
+        let real_out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "folder::tests::captured_clone_forces_english_messages_without_changing_locale_or_path_encoding",
+            ])
+            .env(ROOT, "real")
+            .env("LINA_TEST_CLONE_LOCALE_DIR", &real_root)
+            .env("LC_ALL", "de_DE.UTF-8")
+            .env("LANGUAGE", "de")
+            .env("LANG", "de_DE.UTF-8")
+            .env_remove("LC_CTYPE")
+            .env_remove("LC_MESSAGES")
+            .output()
+            .unwrap();
+        assert!(
+            real_out.status.success(),
+            "real locale stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&real_out.stdout),
+            String::from_utf8_lossy(&real_out.stderr)
+        );
     }
 }
