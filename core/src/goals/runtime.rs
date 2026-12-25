@@ -83,7 +83,7 @@ pub(crate) struct Code {
 }
 
 /// The repository and the branch of the running run `claim` holds for `machine`, from the claim on: its node clones
-/// before it starts the run.
+/// before it starts the run. The lease alone refuses nothing here either (see [`claimed`]).
 pub(crate) async fn code(
     tx: &Transaction<'_>,
     machine: Uuid,
@@ -93,8 +93,7 @@ pub(crate) async fn code(
     Ok(tx
         .query_opt(
             "SELECT t.repo, t.task_id, r.branch_n FROM goals.runs r JOIN goals.tasks t USING (task_id)
-            WHERE r.run_id=$1 AND r.node_id=$2 AND r.claim=$3 AND r.state='running'
-              AND r.lease_until>clock_timestamp() AND t.repo IS NOT NULL",
+            WHERE r.run_id=$1 AND r.node_id=$2 AND r.claim=$3 AND r.state='running' AND t.repo IS NOT NULL",
             &[&run, &machine, &claim.0],
         )
         .await?

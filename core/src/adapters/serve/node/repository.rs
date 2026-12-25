@@ -50,7 +50,8 @@ enum Wants<'a> {
 }
 
 impl Holder {
-    /// The folder of the run's repository and the run's branch, while the claim holds the running run for this node.
+    /// The folder of the run's repository and the run's branch, while the claim holds the running run for this node,
+    /// also after its lease ([`goals::runtime::claimed`]).
     async fn reaches(self, app: &App, wants: Wants<'_>) -> Result<(PathBuf, String), Refusal> {
         self.holds(app, wants, async |folder, branch| (folder, branch))
             .await
@@ -72,11 +73,9 @@ impl Holder {
                 };
                 let may = match wants {
                     Wants::Read => true,
-                    Wants::Push => {
-                        goals::runtime::authorized(tx, machine, run, self.claim.0).await?
-                    }
+                    Wants::Push => goals::runtime::claimed(tx, machine, run, self.claim.0).await?,
                     Wants::Move(commit) => {
-                        goals::runtime::authorized(tx, machine, run, self.claim.0).await?
+                        goals::runtime::claimed(tx, machine, run, self.claim.0).await?
                             && goals::run_may_push(tx, RunId(run), self.claim, None, Some(commit))
                                 .await?
                     }
