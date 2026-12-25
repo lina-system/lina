@@ -340,7 +340,7 @@ async fn talk_turn_records_receipts_survives_restart_keeps_rule_words_and_hides_
 
 /// Reads of one named record of a kind the scan makes none of, each asked for a record nothing has, and the refusal it
 /// answers. None of them is keyed by an inner note.
-const NO_RECORD: [(&str, &str, u16); 11] = [
+const NO_RECORD: [(&str, &str, u16); 12] = [
     ("/goals/shell-runs/{id}", "/goals/shell-runs/{nil}", 404),
     ("/reports/{id}", "/reports/rep_0000000000ff", 404),
     (
@@ -356,6 +356,7 @@ const NO_RECORD: [(&str, &str, u16); 11] = [
     ("/runs/{run}/activity", "/runs/{nil}/activity", 404),
     ("/forge/pulls/{id}", "/forge/pulls/{nil}", 404),
     ("/oauth/flows/{flow_id}", "/oauth/flows/{nil}", 404),
+    ("/push/messages/{wake}", "/push/messages/{nil}", 404),
     ("/decisions/{id}", "/decisions/99999999", 404),
     (
         "/nodes/{name}/sign-in/{ask}/prompt",
@@ -523,6 +524,7 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
     let (mut unexpected, mut shown) = (Vec::new(), BTreeSet::new());
     for contract in [
         include_str!("../../../contracts/openapi/goals.yaml"),
+        include_str!("../../../contracts/openapi/memory.yaml"),
         include_str!("../../../contracts/openapi/permissions.yaml"),
         include_str!("../../../contracts/openapi/platform.yaml"),
         include_str!("../../../contracts/openapi/talk.yaml"),
