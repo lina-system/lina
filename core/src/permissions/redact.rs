@@ -603,13 +603,17 @@ fn form_pair(text: &str, at: usize) -> Option<usize> {
 
 /// Masks the values of quoted fields. A value may hold line ends, but one cut before its end quote takes the quote that
 /// opens the next field for it. Where the two cannot be told apart, the text is read both ways and what either reading
-/// finds is masked.
+/// finds is masked. The end quote of a value can be taken for an opening one too, so what stands after it is read again.
 fn quoted_fields<'a>(text: &'a str, patterns: &[Quoted]) -> Cow<'a, str> {
     let mut found = Vec::new();
-    for cut in [false, true] {
+    let mut again = false;
+    for (cut, inside) in [(false, false), (true, false), (false, true), (true, true)] {
+        if inside && !again {
+            break;
+        }
         let mut read = Cow::Borrowed(text);
         for pattern in patterns {
-            let values = quoted_values(&read, pattern, cut);
+            let values = quoted_values(&read, pattern, cut, inside, &mut again);
             if values.is_empty() {
                 continue;
             }
@@ -640,8 +644,15 @@ fn quoted_fields<'a>(text: &'a str, patterns: &[Quoted]) -> Cow<'a, str> {
 }
 
 /// Where the secret values of quoted fields stand. `cut` takes a value over several lines for one cut at a line end when
-/// its end quote can also open a value.
-fn quoted_values(text: &str, pattern: &Quoted, cut: bool) -> Vec<(usize, usize)> {
+/// its end quote can also open a value. A value that ends in `=` can be the text before the next field, which sets `again`;
+/// `inside` then looks for fields within the values that are not masked.
+fn quoted_values(
+    text: &str,
+    pattern: &Quoted,
+    cut: bool,
+    inside: bool,
+    again: &mut bool,
+) -> Vec<(usize, usize)> {
     let (mut found, mut at) = (Vec::new(), 0);
     while let Some(caps) = pattern.closed.captures_at(text, at) {
         let value = caps.name("value").unwrap();
@@ -656,9 +667,17 @@ fn quoted_values(text: &str, pattern: &Quoted, cut: bool) -> Vec<(usize, usize)>
                 end = value.start() + text[value.start()..line_end].trim_end_matches('\r').len();
             }
         }
-        if conceal(&caps["name"], &text[value.start()..end], false) {
+        *again |= value.as_str().trim_end().ends_with('=');
+        if conceal(&caps["name"], &text[value.start()..end], false)
+            && !(inside && between(value.as_str()))
+        {
             found.push((value.start(), end));
+        } else if inside {
+            at = value.start();
         }
+    }
+    if inside {
+        return found;
     }
     if let Some(caps) = pattern.open.captures(text) {
         let (name, value) = (&caps["name"], caps.name("value").unwrap());
@@ -674,6 +693,13 @@ fn quoted_values(text: &str, pattern: &Quoted, cut: bool) -> Vec<(usize, usize)>
         }
     }
     found
+}
+
+/// Whether `text`, from one quote to the next, stands between two quoted texts and is no value: it begins with a space, a
+/// closing sign, a quote mark or a sign that joins texts, as in `"token="+value`, or it ends in the sign it begins with.
+fn between(text: &str) -> bool {
+    let joins = |c: char| !c.is_alphanumeric() && text.len() > 1 && text.ends_with(c);
+    text.starts_with(|c: char| c.is_whitespace() || ")]}>,;/<\\`'\"+.".contains(c) || joins(c))
 }
 
 /// Whether the last quote of `text`, at `at`, closes a text and opens none: it ends a value read up to `read`, it is the
@@ -1276,6 +1302,39 @@ mod tests {
             "They said \"wait here\nand left at 12:30",
             "{\"key\":\"apples and pears\nsold 12 today",
             "echo 'one\ntwo TOKEN=' and the rest stays",
+        ];
+        for text in kept {
+            assert_eq!(file_content(text, false), text);
+        }
+    }
+
+    #[test]
+    fn a_quoted_field_is_masked_whatever_value_stands_before_it() {
+        let masked = [
+            ("{\"user\":\"QUJDRUY=\"} password=\"hunter2\"", "{\"user\":\"QUJDRUY=\"} password=\"{S}\""),
+            ("{'user': 'QUJDRUY='} password='hunter2'", "{'user': 'QUJDRUY='} password='{S}'"),
+            ("[\"QUJDRUY=\"] DB_PASSWORD=\"hunter2\" and more", "[\"QUJDRUY=\"] DB_PASSWORD=\"{S}\" and more"),
+            ("user: \"QUJDRUY=\", password = \"hunter2\"", "user: \"QUJDRUY=\", password = \"{S}\""),
+            ("id=\"QUJDRUY=\" password=\"hunter2\"", "id=\"QUJDRUY=\" password=\"{S}\""),
+            ("id='QUJDRUY=' password='hunter2'", "id='QUJDRUY=' password='{S}'"),
+            ("{\"user\":\"QUJDRUY=\"} {\"password\":\"hunter2\"}", "{\"user\":\"QUJDRUY=\"} {\"password\":\"{S}\"}"),
+            ("{'user':'QUJDRUY='} {'password':'hunter2'}", "{'user':'QUJDRUY='} {'password':'{S}'}"),
+            ("{\"user\":\"QUJDRUY=\"} api_key=\"MIIB\nabcd\nefgh=\"", "{\"user\":\"QUJDRUY=\"} api_key=\"{S}\""),
+        ];
+        for (text, masked) in masked {
+            assert_eq!(file_content(text, false), masked.replace("{S}", SECRET), "{text}");
+        }
+        let kept = [
+            "{\"user\":\"QUJDRUY=\"} note=\"plain words\"",
+            "<a href=\"/l?page=2&token=\" class=\"big\" title=\"x\">text</a>",
+            "url=\"https://x.test/?page=2&token=\"+tok+\"&page=\"+n+\".\"",
+            "{\"q\":\"a=\"} b=\"c=\" d=\"e\"",
+            "note=\"say password=\" and then name=\"casey\"",
+            "url=\"https://x.test/?token=\"+token\nr=get(url, headers={\"a\":\"b\"})",
+            "var u=\"/l?token=\"+t;f(\"a\");",
+            "fetch(url=\"/x?token=\"+tok,\"GET\")",
+            "$u=\"/x?token=\".$tok;\necho \"done\";",
+            "He wrote 'a=' and then b='c'",
         ];
         for text in kept {
             assert_eq!(file_content(text, false), text);
