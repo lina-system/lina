@@ -543,6 +543,27 @@ test("Back from a goal's detail keeps a long reply read in the middle of the thr
   await expect.poll(async () => Math.abs((await offset()) - place)).toBeLessThanOrEqual(1);
 });
 
+test("Back keeps the message being read when the full history puts older ones above this device's copy", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  // The device keeps the newest 200 messages, so the first ones come only with the full history.
+  const older = Array.from({ length: 220 }, (_, i) => ({ role: i % 2 ? "assistant" as const : "user" as const, content: `이전 이야기 ${i}`, id: `p${i}`, timestamp: now - 9 * 86_400 + i * 60 }));
+  await servePlannedGoal(page, [...older, ...longTalk("ag-1", now).messages.map((message, i) => ({ ...message, id: `m${i}` }))]);
+  await page.goto("/app/#/threads/ag-1/G1");
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), reply = page.locator('[data-thread-key="m25"]');
+  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(page.locator('[data-thread-key="p0"]')).toHaveCount(1);
+  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
+  await scroller.evaluate((el) => { el.scrollTop += el.querySelector('[data-thread-key="m25"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 240; });
+  await settled();
+  const offset = () => reply.evaluate((el) => el.getBoundingClientRect().top), place = await offset();
+  await page.getByTestId("thread-linked").first().dispatchEvent("click");
+  await expect(page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]')).toBeVisible();
+  await page.goBack();
+  await expect(page.locator('[data-thread-key="p0"]')).toHaveCount(1);
+  await settled();
+  await expect.poll(async () => Math.abs((await offset()) - place)).toBeLessThanOrEqual(1);
+});
+
 test("the item endpoint receives the same id after lost transport and a fresh id for the next instruction", async ({ page }) => {
   const posts: { path: string; body: TalkRequest }[] = [], messages: AgentTalkHistory["messages"] = [];
   await serveCore(page, {

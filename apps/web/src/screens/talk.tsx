@@ -299,7 +299,12 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
   };
   // Brings the message being read back to its place. Where the page is too short for it the window stands at its end, and
   // the thread follows again. Only a place just restored waits, until the controls under the thread have their full size.
-  const restoring = useRef(false);
+  // A kept copy has no composer yet, which can leave the page too short, so there the place waits for the full history.
+  const restoring = useRef(false), settling = useRef(false);
+  const settlePlace = (scroller: HTMLElement) => {
+    settling.current = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => { settling.current = restoring.current = false; if (list.current && !atEnd.current) keepPlace(scroller); }));
+  };
   const keepPlace = (scroller: HTMLElement) => {
     const top = topMessage.current;
     if (!top?.element.isConnected) return;
@@ -316,8 +321,9 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     const changed = scroller.scrollTop !== lastTop.current;
     const pending = box?.reading && !seen.current.lines.length;
     if (pending && !changed) return;
-    // A page grown too short for the place read moves the window up by itself, which is not the owner reading up.
-    if (!atEnd.current && scroller.scrollHeight - scroller.clientHeight < lastTop.current) { keepPlace(scroller); return; }
+    // A page grown too short for the place read moves the window up to its end by itself, which is not the owner reading up.
+    const furthest = scroller.scrollHeight - scroller.clientHeight;
+    if (!atEnd.current && furthest < lastTop.current && scroller.scrollTop + 1 >= furthest) { keepPlace(scroller); return; }
     if (!topMessage.current || changed) noteTop();
     // The offer of a new build makes room below the chat, which is no distance the owner scrolled from its end.
     const pad = padOf(), end = atBottom(scroller, atEnd.current && lastPad.current !== null ? Math.max(0, pad - lastPad.current) : 0);
@@ -400,7 +406,7 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
       // controls have their size once the next frame is drawn.
       topMessage.current = { element: row, gap: reading.gap };
       restoring.current = true;
-      requestAnimationFrame(() => requestAnimationFrame(() => { restoring.current = false; if (list.current && !atEnd.current) keepPlace(scroller); }));
+      if (!partial) settlePlace(scroller);
     }
     else if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
     else if (atEnd.current && smoothly() && last && fresh(last) && wordsCame(before.lines, lines)) {
@@ -408,8 +414,15 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
       void Promise.resolve(follow.scrollToBottom("smooth")).finally(() => { springing.current = false; });
     }
     else if (before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine) || atEnd.current) toEnd();
-    else { const arrived = arrivedAfter(before.lines, lines); if (arrived) setUnseen((c) => c + arrived); }
-    if (!atEnd.current && !(reading && row)) noteTop();
+    else {
+      const arrived = arrivedAfter(before.lines, lines), scroller = scrollerOf(list.current!);
+      if (arrived) setUnseen((c) => c + arrived);
+      // The full history can put older lines above the copy's, which must not become the place read.
+      if (scroller.scrollTop < lastTop.current) moved(scroller);
+      if (!atEnd.current) keepPlace(scroller);
+      if (restoring.current && !partial && !settling.current) settlePlace(scroller);
+    }
+    if (!atEnd.current && !restoring.current) noteTop();
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [historyPending, partial, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
   // A redraw can change the sizes around the thread. The word of that comes with a later frame, on a busy machine seconds

@@ -579,6 +579,7 @@ test("a goal's to-do rows say an approval in the core's words and never call it 
   // A question another device can answer still waits for one; a wait that only a read ends does not (lina#1770, lina#856).
   expect((await row(() => {}, "not_owner_device"))[1]).toBe("할 일 · 답을 기다리는 질문");
   expect((await row((todo) => Object.assign(todo.todo, { options: [], recommend: "" }), "no_answer"))[1]).toBe("할 일");
+  expect((await row((todo) => Object.assign(todo.todo, { options: [], recommend: "", approval })))[1]).toBe("할 일");
 });
 
 describe("an ordinary chat turn around a message to a goal", () => {

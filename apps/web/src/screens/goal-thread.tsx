@@ -166,7 +166,7 @@ function ThreadContext({ goal }: { goal: GoalItem }) {
         title={counted ? W.progressOf(done, planned) : STATE_WORD[readingOf(goal).state]} line={(planned && unread) || nextLine(goal, counted || !goal.line ? steps : [], model.names, now)} />
       {todos.map((todo) => {
         // A wait that only a read can end takes no answer, so its row does not call it a question (lina#856).
-        const approval = Boolean(todo.todo.approval), asks = approval || (cardFor(todo).mark.kind === "question" && answerRefused(todo) !== "no_answer");
+        const approval = Boolean(todo.todo.approval), asks = answerRefused(todo) !== "no_answer" && (approval || cardFor(todo).mark.kind === "question");
         return <ThreadRow key={todo.id} to={{ name: "item", id: todo.id }} tone={asks ? "asks" : undefined} mark={approval ? <LockIcon /> : asks ? <TalkSvg d={ASKS} /> : <DoneIcon />}
           title={todoTitle(todo, goal.title)} line={asks ? [W.todos, approval ? STOP_WAIT.feedback : T.asked].join(SEP) : W.todos} />;
       })}
