@@ -5,12 +5,34 @@ How a change reaches `main` under GitHub required checks:
 1. **Issue.** Include `## Summary`, observable `## Done when` boxes, `## Context` (`Depends on: #n` or `none`), and `Size: S|M|L` ([template repo](https://github.com/lina-system/.github/tree/main/ISSUE_TEMPLATE)).
 2. **Start.** Only start an issue whose `Blocked by` dependencies are closed. Wait for chained dependencies to merge into `main`.
 3. **Labels & milestones.** Set milestone (`Upkeep (rolling)`, a topic's `<Topic> (later)`, or a version's when that release's scope includes the issue), kind, and size at open ([versioning](versioning.md#version-numbers)). An issue without a target version is reviewed [as below](#issues-without-a-target-version). Urgent blockers carry `priority/1` with a one-line reason.
-4. **Pull request.** One PR per issue into `main` from `<type>/<issue>-<slug>`, body with `Closes #<n>`, checked `## Done when`, and `## Verification` (commands + real output; see [Verification](#verification)). For a user-visible change, add `changelog.d/<issue>.md` with [one bullet per change](../../changelog.d/README.md). Otherwise add `no-changelog`. Small one-line fixes/typos may carry `no-issue`.
+4. **Pull request.** One PR into `main` from `<type>/<issue>-<slug>`, for one issue or a [bundle](#bundling) of small ones. The body has `Closes #<n>` for each issue, checked `## Done when`, and `## Verification` (commands + real output; see [Verification](#verification)). For a user-visible change, add `changelog.d/<issue>.md` with [one bullet per change](../../changelog.d/README.md). Otherwise add `no-changelog`. Small one-line fixes/typos may carry `no-issue`.
 5. **Parallel work.** Avoid concurrent edits on the same storage/wire/command contract; everything else runs in parallel.
 6. **Required checks.** See [CI](ci.md#required-checks-on-main) for the checks that `Lint` runs and the other required jobs. UI PRs (`ui` label) also run browser QA against `apps/.agents/skills/verify-lina-app/`. Automated reviews follow `## Code Review Rules` in [AGENTS.md](../../AGENTS.md).
 7. **Merge.** Only enqueue when every required check and `main` CI are green on the current head, with the [enqueue command](#enqueue); never `--admin`. A branch that adds a migration first passes the [migration number check](../../.agents/skills/store-migration/SKILL.md#before-the-last-push-and-before-enqueueing). Never merge over red `main` except via `main-red-fix` (passing a check red on `main` without adding reds) or explicit owner `main-red-approved` label. The gate still takes `dev-red-fix` and `dev-red-approved` as the same labels. Never push past intended red checks.
 8. **Post-merge.** Unresolved P2/P3 findings either fix/decline in one small follow-up round or file a normal issue; never file bundle follow-up issues. If `main` turns red, see [When `main` turns red](#when-main-turns-red).
 9. **Release.** An epic closes when its issues are done and its exit check passed; during the alpha `0.1.0-alpha.N` is tagged, with the owner's approval, after an epic of `0.1.0` closes, and after it `0.M.P` once its version's milestones close ([versioning](versioning.md#making-a-release)).
+
+## Bundling
+
+Each pull request gets its own full CI run in the merge queue, and an entry that leaves the queue restarts the runs behind it. Put small related fixes in one pull request by default.
+
+**Bundle** three to five `size/S` issues when all of them are documentation, or when they touch the same module and one session has them ready together.
+
+**Keep alone:**
+
+- a store migration, or a change to a wire, command or API contract
+- permissions, secrets, sign-in or anything else in the scope of `SECURITY.md`
+- the manifesto and the architecture
+- a refactor or optimization across a module, and any `size/M` or `size/L` issue
+- a `main-red-fix` and a `priority/1` blocker
+
+**Keep each fix separate inside the bundle:**
+
+1. Name the branch after one of the issues, and write `Closes #<n>` for each. The merge gate requires the branch's issue to be among them.
+2. Give each issue its own commits, its own `## Done when` and verification in the body, and its own `changelog.d/<issue>.md`. One fix can then be reverted without the others.
+3. If one fix fails a check or gets a P0 or P1 finding that takes more than a quick repair, move it to its own pull request and let the rest go on.
+
+Do not hold a finished fix to fill a bundle, and do not combine pull requests that already wait in the queue. When a bundle turns `main` red, the automatic proposal reverts all of it. Reverting only the commits that caused the failure is enough when they are known.
 
 ## When `main` turns red
 

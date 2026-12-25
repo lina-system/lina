@@ -11,6 +11,7 @@ rules live in [docs/development/delivery.md](../../../docs/development/delivery.
 ## When to use
 
 Before you start an issue, open a pull request, or merge one in this repository.
+Plan small related issues as one [bundle](../../../docs/development/delivery.md#bundling).
 
 ## Procedure
 
@@ -21,7 +22,7 @@ Before you start an issue, open a pull request, or merge one in this repository.
 3. If the change is user-visible, add `changelog.d/<n>.md` (a heading `### Added`, `### Changed`,
    `### Fixed`, or `### Removed`, an empty line, and one bullet ending `(lina#<n>)`). Never edit
    `CHANGELOG.md` directly. Otherwise add the `no-changelog` label on the pull request.
-4. Open one pull request into `main` with `Closes #<n>`, checked `## Done when`, and real
+4. Open one pull request into `main` with `Closes #<n>` for each issue it closes, checked `## Done when`, and real
    `## Verification` output (see
    [manual and skipped check examples](../../../docs/development/delivery.md#verification)):
    `gh pr create --base main --title "<type>(<scope>): <what>" --body-file <file>`

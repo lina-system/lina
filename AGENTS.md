@@ -35,12 +35,12 @@ Read `agent-runtime/AGENTS.md` before editing under `agent-runtime/`. Open the m
   from the submitting account. Never infer approval from authorship.
 - For a user-visible change, add `changelog.d/<issue>.md` ([format](changelog.d/README.md)).
   Only the release pull request edits `CHANGELOG.md`.
-- **PRs:** merge commits via the queue; merge `main` into a branch only per
-  [delivery](docs/development/delivery.md#keeping-a-branch-current-trial).
+- **PRs:** bundle small related fixes, use the queue, and merge `main` into a branch only per
+  [delivery](docs/development/delivery.md).
 
 ## Code Review Rules
 
 `docs/development/delivery.md`. P1 unless noted:
 - The diff misses an item of the PR's `## Done when`.
-- Behaviour changed outside the issue's scope (formatting and renames there: P2).
+- Behaviour changed outside the linked issues (formatting and renames there: P2).
 - A test disabled, skipped, or weakened.
