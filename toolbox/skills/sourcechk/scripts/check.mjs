@@ -133,7 +133,11 @@ function parse(raw) {
     if (typeof s.read_at !== 'string' || !TIMESTAMP.test(s.read_at) || !validDate(s.read_at.slice(0, 10)) || Number.isNaN(Date.parse(s.read_at))) {
       fail(s.id, '"read_at" is a timestamp with its offset, such as 2026-12-10T09:30:00+09:00');
     }
-    sources.set(s.id, { id: s.id, url: url.href, title, published, start, end, readAt: s.read_at });
+    const origin = typeof s.origin === 'string' ? normalize(s.origin).toLowerCase() : '';
+    if (s.origin !== undefined && !origin) fail(s.id, '"origin" names who first published what the document says');
+    if (s.first_hand !== undefined && typeof s.first_hand !== 'boolean') fail(s.id, '"first_hand" is true or false');
+    const firstHand = s.first_hand === true;
+    sources.set(s.id, { id: s.id, url: url.href, title, published, start, end, readAt: s.read_at, origin, firstHand });
   });
   if (!raw.claims.length) fail('claims', 'lists no claim, so there is nothing to check');
   const claims = [];
@@ -182,9 +186,40 @@ function parse(raw) {
       if (computed !== null && !Number.isFinite(toNumber(computed))) fail(where, '"calc.expr" gives a number too large to state');
       calc = { computed, digits, claimed };
     }
-    claims.push({ id: c.id, evidence: items, calc });
+    if (c.key !== undefined && typeof c.key !== 'boolean') fail(where, '"key" is true or false');
+    const key = c.key === true ? parseKey(c, items, sources, (what) => fail(where, what)) : null;
+    claims.push({ id: c.id, evidence: items, calc, key });
   });
   return problems.length ? { problems } : { input: { sources: [...sources.values()], claims } };
+}
+
+// What a key claim, one the answer turns on, carries besides its evidence: who first published each source it rests on,
+// and the search for the opposite with the sources read in it.
+function parseKey(claim, evidence, sources, fail) {
+  const rests = new Set(evidence.map((e) => e.source).filter((id) => sources.has(id)));
+  for (const id of rests) if (!sources.get(id).origin) fail(`rests on "${id}", which needs an "origin"`);
+  const { search, read, holds } = claim.counter ?? {};
+  if (typeof search !== 'string' || !search.trim() || !Array.isArray(read) || typeof holds !== 'boolean') {
+    fail('a key claim needs a "counter" with "search", "read" and "holds"');
+    return null;
+  }
+  for (const id of read) if (!sources.has(id)) fail(`"counter.read" names ${JSON.stringify(id)}, which is not in "sources"`);
+  if (read.every((id) => rests.has(id))) fail('"counter.read" needs a source the claim does not rest on');
+  return {
+    origins: new Set([...rests].map((id) => sources.get(id).origin)).size,
+    firstHand: [...rests].some((id) => sources.get(id).firstHand),
+    read,
+    holds,
+  };
+}
+
+// Why a key claim does not stand although its quotes may be found.
+function keyReasons({ origins, firstHand, read, holds }, opened) {
+  const reasons = [];
+  if (origins === 1 && !firstHand) reasons.push('its sources share one origin, and none is first-hand');
+  for (const id of read) if (!opened.get(id).opens) reasons.push(`the counter-search source ${id} did not open`);
+  if (!holds) reasons.push('its counter-search refuted it');
+  return reasons;
 }
 
 // The report's table has one row per source: its title, the day it was published, the period it covers and the day it
@@ -358,8 +393,9 @@ async function check(input, read) {
       const matches = 2n * (diff < 0n ? -diff : diff) * 10n ** BigInt(digits) <= computed.den * claimed.den;
       out.calc = { claimed: toNumber(claimed), computed: toNumber(computed), matches };
     }
+    if (c.key) out.reasons = keyReasons(c.key, opened);
     if (!evidence.length) out.verdict = 'unverified';
-    else if (evidence.some((e) => !e.found) || out.calc?.matches === false) out.verdict = 'failed';
+    else if (evidence.some((e) => !e.found) || out.calc?.matches === false || out.reasons?.length) out.verdict = 'failed';
     return out;
   });
   const result = claims.every((c) => c.verdict === 'verified') ? 'passed' : 'failed';

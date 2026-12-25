@@ -12,6 +12,15 @@ One JSON object with two lists.
 - `sources`: each has `id`; `title`, the name of the document (never the site address); `url` (http or https); `published_on`, a date `YYYY-MM-DD` as the document gives it, or `null` when unknown (never the day it was read); `period_start` and `period_end`, the dates the figures cover with both ends included, or both `null`; `read_at`, the time it was read with its offset; and `capture`, the path in the result folder of the copy kept when it was read (`.html`, `.htm`, `.txt`, `.md`, `.csv` or `.json`).
 - `claims`: each has `id` and `evidence`, a list of `{source, quote, value}`: the passage as the source has it and the part of it the claim rests on. A computed claim adds `value`, the number it states, and `calc: {expr, digits}`: arithmetic (`+ - * /` and parentheses) over the evidence values it names with `name`, matched to `digits` decimal places.
 
+### Key claims
+
+A claim the answer turns on carries `key: true`. Each source it rests on then has `origin`, the person or organisation that first published what the document says: two articles written from one press release share the origin of the release. A key claim is `verified` only when:
+
+- its sources have two different origins, or one of them has `first_hand: true`, the origin's own record of its own matter, such as a maker's specification or an agency's own statistics; and
+- `counter: {search, read, holds}` shows the search for the opposite: the words searched, the ids of the sources read in it with at least one the claim does not rest on, and whether the claim still holds. Those sources stand in `sources`, with a kept copy, like any other.
+
+The check compares the origins as you name them. It cannot tell that two names are one organisation, or that a claim should have been marked `key`.
+
 ## Table of sources
 
 `report.md` holds one table row per source: `| title | published | covers | read |`, with the title as in `sources.json` (a `|` in it written `\|`), the publication date, the period as `YYYY-MM-DD to YYYY-MM-DD`, and the date part of `read_at`. A publication date or period that is `null` is the word `unknown`. The header row is in the report's language.
@@ -20,7 +29,7 @@ One JSON object with two lists.
 
 1. Write `sources.json` beside `report.md` in the run's result folder, one claim per fact the report states.
 2. From the result folder, run `node <skills>/sourcechk/scripts/check.mjs`. It takes no arguments, reads both files there and prints one JSON result.
-3. Exit `0`: every claim is `verified`. Exit `1`: a claim is `failed` (its source did not open, its quote is not in the source, or its computed value differs) or `unverified` (no evidence). Exit `2`: the files cannot be checked as written, or the report misses a source's row; fix each listed problem and rerun.
+3. Exit `0`: every claim is `verified`. Exit `1`: a claim is `failed` (its source did not open, its quote is not in the source, its computed value differs, or it is a key claim that does not stand) or `unverified` (no evidence). Exit `2`: the files cannot be checked as written, or the report misses a source's row; fix each listed problem and rerun.
 
 ## Rules
 
