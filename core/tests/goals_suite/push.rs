@@ -14,7 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
 use lina_core::goals::{self, EndedBy, NewTodo, Revision, TodoId};
 use lina_core::outgoing::{self, Attention, Kind, NewOutgoing, NewRisk, Purpose};
-use lina_core::permissions::floor::SECRET_SHARE;
+use lina_core::permissions::floor::{Code, SECRET_SHARE};
 use lina_core::push;
 use lina_core::store::{AgentId, Store};
 use p256::ecdsa::signature::Verifier as _;
@@ -420,6 +420,7 @@ async fn a_push_reserved_before_a_stop_is_sent_once_after_it_and_not_for_an_item
     drop(core);
     let kept = st.open("Pick the venue").await;
     let closed = st.open("Book the band").await;
+    sh! { &st.s, |tx| outgoing::dispatch_due(tx, outgoing::now_utc(), "UTC").await };
     let owed = sh! { &st.s, |tx| push::push_owed(tx).await };
     eq! { owed.len(), 4 };
     let rows: i64 = q1! { &st.s, "SELECT count(*) FROM public.pushes WHERE message IS NULL" };
@@ -597,7 +598,7 @@ async fn opening_an_item_of_a_digest_updates_then_withdraws_the_notice_on_every_
     drop(core);
     let [paper, cover] = st.digest().await;
     let core = st.core();
-    let sent = st.svc.after(2).await;
+    st.svc.after(2).await;
     st.recorded(2).await;
     let seq: i64 = q1! { &st.s, "SELECT max(seq) FROM public.events" };
     let told = [("outgoing".to_owned(), "counted".to_owned(), "0".to_owned())];
@@ -785,7 +786,7 @@ async fn no_push_of_any_kind_carries_its_content_and_the_device_reads_it_from_th
     let ask = st.open(CANARY).await;
     let approval = st.open("find_delete").await;
     let target = format!("find /tmp/{CANARY} -delete");
-    sh! { &st.s, |tx| goals::todo_approval(tx, approval, &json!({"target": target, "code": "find_delete"})).await };
+    sh! { &st.s, |tx| goals::todo_approval(tx, approval, Code::listed("find_delete"), &json!({"target": target})).await };
 
     let mut core = st.core();
     let to_phone = async |n: usize| {
