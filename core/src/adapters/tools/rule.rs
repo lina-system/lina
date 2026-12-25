@@ -40,7 +40,12 @@ struct Args {
     context_time: Option<String>,
     context_state: Option<String>,
     feelings: Option<DisplayReveal>,
+    next: Option<String>,
 }
+
+/// The engine cuts the middle out of a result above 24 KiB. A forget finds a listed rule by its id, so no list may reach
+/// that, also with the note a repeated call gets.
+const LIST_PAGE_BYTES: usize = 20_000;
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let mut description = "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use goal when the rule holds only for one goal. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct how you talked (such as length or tone), call correct with about set to style and their exact whole sentence(s). When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. List to find the id to change or end a rule, a style line to forget, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.".to_owned();
@@ -58,6 +63,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "scope":{"type":"string","enum":["agent","all","goal"],"description":"Defaults to this agent. Use goal when the rule holds only for one goal."},
             "goal":{"type":"string","description":"Goal id when scope is goal outside that goal's conversation."},
             "id":{"type":"string","description":"Rule or term correction id to change or end"},
+            "next":{"type":"string","description":"For list: the next of the answer before, to read on. Repeat goal if you gave it."},
             "card":{"type":"string","description":"Declined card correction id to explain or derive a rule from"},
             "reason":{"type":"string","description":"Quote their reason if given."},
             "about":{"type":"string","enum":["work","style"],"description":"For correct: work (default) or style for how you talked."},
@@ -70,12 +76,50 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "filter":{"type":"object","description":"For intake, give an item type and the source, person or room it applies to.",
                 "properties":{"item":{"type":"string"},"source":{"type":"string"},"person":{"type":"string"},"room":{"type":"string"}},"required":["item"],"additionalProperties":false}
         },"action"),
-        Step::Memory, Some(4000), |args| arg_str(args,"action").to_owned(), Ctx::new(needs),
+        Step::Memory, None, |args| arg_str(args,"action").to_owned(), Ctx::new(needs),
         |ctx,args,_| async move {
             let args = parse_args::<Args>("rule",args)?;
             Ok(ctx.tx(async |tx| apply(tx,&ctx,args).await).await)
         },
     );
+}
+
+/// The whole items after the one named `after` that fit a page, at least one. `next` names the last item when more follow.
+fn list_page(mut all: Value, after: Option<&str>) -> Result<Value, ToolErr> {
+    let mut items = Vec::new();
+    for kind in ["rules", "cards", "styles", "terms", "findings"] {
+        if let Some(listed) = all.get_mut(kind).and_then(Value::as_array_mut) {
+            items.extend(listed.drain(..).map(|item| (kind, item)));
+        }
+    }
+    let name = |kind: &str, item: &Value| {
+        item[if kind == "cards" { "card" } else { "id" }]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let start = match after {
+        None => 0,
+        Some(after) => {
+            1 + items
+                .iter()
+                .position(|(kind, item)| name(kind, item).as_deref() == Some(after))
+                .ok_or_else(|| err("The list has changed since. List again without next."))?
+        }
+    };
+    let mut bytes = 0;
+    let mut last = None;
+    for (kind, item) in items.into_iter().skip(start) {
+        bytes += item.to_string().len() + 1;
+        if last.is_some() && bytes > LIST_PAGE_BYTES {
+            all["next"] = json!(last);
+            break;
+        }
+        last = name(kind, &item);
+        if let Some(page) = all[kind].as_array_mut() {
+            page.push(item);
+        }
+    }
+    Ok(all)
 }
 
 async fn explain(tx: &Transaction<'_>, args: &Args, uid: &str) -> Result<(), ToolErr> {
@@ -205,7 +249,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
                 .collect();
             out["findings"] = Value::Array(active_findings);
         }
-        return Ok(out);
+        return list_page(out, args.next.as_deref().filter(|next| !next.is_empty()));
     }
     if matches!(args.action, Action::Correct) {
         if args.about.as_deref() == Some("style") {

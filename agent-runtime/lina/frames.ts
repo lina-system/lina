@@ -143,6 +143,7 @@ export interface VerdictFrame {
 	verdict: "allow" | "block";
 	reason?: string;
 	note?: string;
+	gate?: boolean;
 }
 export interface MaskedFrame {
 	type: "masked";
@@ -154,7 +155,7 @@ export interface CountedFrame {
 	type: "counted";
 	id: string;
 }
-/** The core persisted and revalidated gated tool result `id`; the next model request may run. */
+/** The core persisted and revalidated the result of the call whose gated `tool_result` or `verdict` was `id`; the next model request may run. */
 export interface ContinueFrame {
 	type: "continue";
 	id: string;
@@ -627,6 +628,7 @@ export function parseCoreFrame(line: string): CoreFrame {
 				verdict,
 				reason: opt(frame, "reason", isString, "a string"),
 				note: opt(frame, "note", isString, "a string"),
+				gate: opt(frame, "gate", isBool, "a boolean"),
 			};
 		}
 		case "masked":

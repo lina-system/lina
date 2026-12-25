@@ -1524,7 +1524,7 @@ async fn forgetting_again_withdraws_the_milestones_and_feed_items_that_rested_on
 }
 
 /// The forget of a message takes its words out of what the agent feels and likes, and the forget of a fixed rule ends
-/// what it said about feelings. A restore does both again, and leaves the mood itself.
+/// what it said about feelings and empties the call that made it. A restore does both again, and leaves the mood itself.
 #[tokio::test]
 async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationship() {
     let r = Rig::new("restore_feelings").await;
@@ -1550,6 +1550,15 @@ async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationsh
     let rule = Uuid::new_v4();
     ex! { r.c, "INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
     VALUES ($1, 1, 'conduct', 'agent', 'agent:alpha', 'Always tell me how you feel.', 'alpha:film', '2026-01-01', 'agent:alpha', 'active')", rule };
+    let (call, result) = (
+        json!([{"id": "call_rule", "type": "function", "function": {"name": "rule",
+            "arguments": json!({"action": "add", "text": "Always tell me how you feel."}).to_string()}}]),
+        json!({"id": rule, "version": 1, "status": "active"}).to_string(),
+    );
+    ex! { r.c, "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, scope, content, content_sha256, ts, tool_calls)
+    SELECT 'alpha:rule-call', 'agent', 'alpha', turn_id, 'assistant', 'agent', '', md5(''), now(), $1 FROM talk.messages WHERE uid = 'alpha:film'", call };
+    ex! { r.c, "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+    SELECT 'alpha:rule-result', 'agent', 'alpha', turn_id, 'tool', 'agent', $1, md5($1), now(), 'call_rule', 'rule' FROM talk.messages WHERE uid = 'alpha:film'", result };
     sc! { &s, "alpha", |tx| {
         tx.execute("SELECT FROM world.record_taste_evidence('taste', 'media', 'tin kettle', 'like', 1::smallint, 'conv:1',
                 'conversation', current_date, 'agent_reaction', 'msg:alpha:plan',
@@ -1565,9 +1574,13 @@ async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationsh
             cnt!(c, "world.tastes WHERE label = 'tin kettle'"),
             cnt!(c, "memory.relationship_lines"),
             cnt!(c, "world.agents WHERE feeling_rule IS NOT NULL"),
+            cnt!(
+                c,
+                "talk.messages WHERE tool_calls::text LIKE '%how you feel%' OR (uid = 'alpha:rule-result' AND content LIKE '{%')"
+            ),
         ]
     };
-    eq! { words(&r.c).await, [1, 1, 1, 1] };
+    eq! { words(&r.c).await, [1, 1, 1, 1, 2] };
     cli_ok(&r.backup());
 
     for (target, order) in [
@@ -1579,12 +1592,12 @@ async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationsh
     ] {
         r.forget(&s, &brain, target, Scope::Item, &order).await;
     }
-    eq! { words(&r.c).await, [0, 0, 0, 0] };
+    eq! { words(&r.c).await, [0, 0, 0, 0, 0] };
     cli_ok(&r.storage(&["storage", "withdrawals", r.backups().to_str().unwrap()]));
 
     cli_ok(&r.restore());
     let restored = r.restored().await;
-    eq! { words(&restored).await, [0, 0, 0, 0], "restored" };
+    eq! { words(&restored).await, [0, 0, 0, 0, 0], "restored" };
     eq! { cnt!(restored, "world.bonds WHERE mood_name = 'hurt'"), 1 };
 }
 

@@ -69,7 +69,14 @@ impl CoreLock {
     ) -> Result<CoreLock, StoreError> {
         let lock = CoreLock(lina_storage::store::CoreLock::acquire(app_dsn).await?);
         first(&lock).await?;
-        lock.0.execute("SELECT talk.recover_turns()").await?;
+        // A forget of the core before this one may still run in the store, so its lock comes first, as at any turn's end.
+        lock.0
+            .execute(
+                "SELECT talk.recover_turns() FROM (
+                    SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0)) OFFSET 0
+                ) AS forgets",
+            )
+            .await?;
         Ok(lock)
     }
 

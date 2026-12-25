@@ -29,6 +29,8 @@ pub enum Event {
     CommandStarted { call: String, until: Option<i64> },
     DetachTask(DetachTask),
     BackgroundDelivered(BackgroundDelivered),
+    /// Placed by `talk::kept` as soon as the engine wrote a tool result's line, before that line is stored.
+    Arrived { call: String, tool: String },
     /// Placed by `talk::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,
@@ -230,7 +232,7 @@ impl Session {
             }
             // What the engine sent before it read the stop is still the stopped turn's: refused here, no host acts on it.
             FromEngine::ToolCall(Call { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::ToolResult { id, text: STOPPED.into(), is_error: true, note: None, gate: false })],
-            FromEngine::Ask(Ask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { reason: STOPPED.into() }, note: None })],
+            FromEngine::Ask(Ask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { reason: STOPPED.into() }, note: None, gate: false })],
             FromEngine::DetachTask(DetachTask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::DetachAccepted { id, job_id: None, error: Some(STOPPED.into()) })],
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
@@ -374,11 +376,17 @@ impl Session {
     /// Until a stopped turn settles, every open ask is that turn's, so an approval that comes late allows nothing.
     #[rustfmt::skip]
     pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
+        self.verdict_gated(id, verdict, note, false)
+    }
+
+    /// As [`Self::verdict`], and with `gate` the engine's next request waits for the result of the call.
+    #[rustfmt::skip]
+    pub fn verdict_gated(&mut self, id: String, verdict: Verdict, note: Option<String>, gate: bool) -> Vec<Act> {
         let verdict = match verdict {
             Verdict::Allow if self.stopping() => Verdict::Block { reason: STOPPED.into() },
             verdict => verdict,
         };
-        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
+        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note, gate })).into_iter().collect()
     }
 
     #[rustfmt::skip]
@@ -547,8 +555,10 @@ mod tests {
         let mut s = started(CommandEnv::default());
         s.say("one", When::Now, None);
         s.frame(ask("a1"));
+        s.frame(ask("b1"));
         s.stop();
         assert!(matches!(&s.verdict("a1".into(), Verdict::Allow, None)[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "a1"));
+        assert!(matches!(&s.verdict_gated("b1".into(), Verdict::Allow, None, true)[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "b1"));
 
         // The session goes on: a turn said after the stop asks and is allowed as any other.
         s.frame(settled(1, Outcome::Stopped));

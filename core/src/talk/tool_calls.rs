@@ -13,6 +13,9 @@ use crate::permissions::ask::{
 };
 use crate::store::{StoreError, Transaction};
 
+/// The tools whose calls carry the person's words, so a forget empties their arguments: `talk.keeping_tools()` in the store.
+pub const KEEPING_TOOLS: [&str; 2] = ["remember", "rule"];
+
 /// A call id comes from the model. For mutating calls, an insert conflict grants no execution right.
 const STAGE: &str = "INSERT INTO talk.tool_calls
         (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, request_ref, act_id)
@@ -73,6 +76,23 @@ const WITHDRAWN: &str = "SELECT calls.question ->> 'what'
             WHERE later.conversation_id = mine.conversation_id AND later.seq > stopped.seq
                 AND later.seq < mine.seq AND later.state <> 'interrupted')
     ORDER BY stopped.seq, calls.asked_at, calls.call_id";
+
+const KEEPING_OPEN: &str = "SELECT WHERE talk.calls_open($1) OR EXISTS (SELECT FROM talk.tool_calls
+    WHERE turn_id = $1 AND state = 'staged' AND tool_name = ANY($2))";
+
+/// Takes the forget lock when `turn` still holds a call that keeps something without a result: the store takes it when
+/// that result is stored or the turn ends, when this transaction may already hold rows or the events lock that a running
+/// forget waits for.
+pub(crate) async fn lock_forgets(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    if tx
+        .query_opt(KEEPING_OPEN, &[&turn, &&KEEPING_TOOLS[..]])
+        .await?
+        .is_some()
+    {
+        tx.execute(crate::memory::forget::LOCK, &[]).await?;
+    }
+    Ok(())
+}
 
 #[expect(
     clippy::too_many_arguments,

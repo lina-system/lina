@@ -3155,6 +3155,213 @@ async fn forgetting_notebook_source_scrubs_review_payload_when_queue_evidence_su
     assert!(finding.is_none());
 }
 
+/// A turn that keeps a detail out drops the page it read with it. An older finding with the same sentence stays, because
+/// nobody forgot that page. Forgetting a page with that sentence does clean the finding.
+#[tokio::test]
+async fn a_page_dropped_with_an_excluded_detail_leaves_older_findings_alone() {
+    const STEP: &str = "Always book the large kiln two days ahead.";
+    let db = db_init("learn_exclude_page", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv = open_conv(&o, "alpha", "app").await;
+    let (_, _, sp_a, _) =
+        seed_source_span(&o, &s, "alpha", conv, "xp-a", "Live source one.", 0, 16).await;
+    let (_, _, sp_b, _) =
+        seed_source_span(&o, &s, "alpha", conv, "xp-b", "Live source two.", 0, 16).await;
+    let passages = json!([
+        {"id":"summary","field":"summary","text":"Plan the firing.","by":"review","span_ids":[sp_a, sp_b]},
+        {"id":"step:1","field":"step","text":STEP,"by":"review","span_ids":[sp_a, sp_b]},
+    ]);
+    sc! { &s, "alpha", |tx| {
+        tx.query_one("SELECT finding_id FROM memory.save_finding('kiln', NULL, 'Kiln', $1, NULL)", &[&passages]).await?;
+        Ok(())
+    }};
+    let person = Some("person:owner");
+    let read = async |turn: Uuid, message: i64, body: String| -> i64 {
+        q1!(
+            o,
+            "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+             VALUES ('alpha', $1, $2, 'web_page', 'https://example.org', encode(sha256($3::text::bytea), 'hex'), 1, $3)
+             RETURNING source_id",
+            turn,
+            message,
+            body
+        )
+    };
+    let end = async |turn: Uuid| {
+        ex!(
+            o,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            turn
+        );
+    };
+    let holding = "memory.finding_versions AS v WHERE to_jsonb(v)::text LIKE '%large kiln%'";
+
+    let asks = "My studio room number is QZ4471. Don't keep my studio room number.";
+    let (turn, message, _) =
+        crate::forget::insert_turn_msg(&o, conv, "alpha", "running", "alpha:room", person, asks)
+            .await;
+    read(turn, message, format!("{STEP} Room QZ4471 is upstairs.")).await;
+    lina_core::talk::change_exclusion(
+        &s,
+        Path::new("/nonexistent"),
+        &agent,
+        turn,
+        lina_core::memory::exclusion::Change::Exclude,
+        "studio room number",
+        &[],
+    )
+    .await
+    .unwrap();
+    end(turn).await;
+    eq!(
+        cnt!(o, "memory.sources WHERE body LIKE '%QZ4471%'"),
+        0,
+        "the page goes"
+    );
+    eq!(cnt!(o, holding), 1, "the older finding stays");
+
+    let asks = "What does the studio page say?";
+    let (turn, message, _) =
+        crate::forget::insert_turn_msg(&o, conv, "alpha", "running", "alpha:page", person, asks)
+            .await;
+    let page = read(turn, message, STEP.to_owned()).await;
+    end(turn).await;
+    let order = format!("Forget source:{page}.");
+    let (turn, ..) =
+        crate::forget::insert_turn_msg(&o, conv, "alpha", "running", "alpha:order", person, &order)
+            .await;
+    let target = [TargetRef::Source(page)];
+    forget::run(&s, None, &agent, turn, &target, Scope::Item)
+        .await
+        .unwrap();
+    eq!(cnt!(o, holding), 0, "a forgotten page cleans it");
+}
+
+/// A running turn starts again from the stored copy only when the mark its agent reads has moved.
+#[tokio::test]
+async fn cleaning_another_agents_finding_moves_the_mark_its_running_turn_reads() {
+    let db = db_init("learn_other_agent_mark", &["alpha", "beta"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let alpha = open_conv(&o, "alpha", "app").await;
+    let beta = open_conv(&o, "beta", "app").await;
+    let (_, _, sp_a, _) =
+        seed_source_span(&o, &s, "beta", beta, "om-a", "Live source one.", 0, 16).await;
+    let (_, _, sp_b, _) =
+        seed_source_span(&o, &s, "beta", beta, "om-b", "Live source two.", 0, 16).await;
+    let passages = json!([
+        {"id":"summary","field":"summary","text":"Close the garage.","by":"review","span_ids":[sp_a, sp_b]},
+        {"id":"step:1","field":"step","text":"Open it with TB99871.","by":"review","span_ids":[sp_a, sp_b]},
+    ]);
+    sc! { &s, "beta", |tx| {
+        tx.query_one("SELECT finding_id FROM memory.save_finding('garage', NULL, 'Garage', $1, NULL)", &[&passages]).await?;
+        Ok(())
+    }};
+    let person = Some("person:owner");
+    let forget = async |uid: &str, said: &str| {
+        crate::forget::insert_turn_msg(&o, alpha, "alpha", "complete", uid, person, said).await;
+        let order = format!("Forget msg:{uid}.");
+        let asked = format!("{uid}-order");
+        let (turn, ..) =
+            crate::forget::insert_turn_msg(&o, alpha, "alpha", "running", &asked, person, &order)
+                .await;
+        let target = [TargetRef::Message(uid.to_owned())];
+        forget::run(&s, None, &AgentId::new("alpha"), turn, &target, Scope::Item)
+            .await
+            .unwrap();
+        ex!(
+            o,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            turn
+        );
+    };
+    let mark = async || sc! { &s, "beta", |tx| forget::mark(tx).await };
+
+    let before = mark().await;
+    forget("alpha:tea", "The tea tin is empty.").await;
+    eq!(mark().await, before, "beta holds nothing of it");
+    forget("alpha:code", "The garage code is TB99871 now.").await;
+    eq!(
+        cnt!(
+            o,
+            "memory.finding_versions AS v WHERE to_jsonb(v)::text LIKE '%TB99871%'"
+        ),
+        0
+    );
+    ok!(mark().await != before, "beta's turn is not told");
+}
+
+/// The forget starts after an owner's edit has copied the words into a new version and before that is committed. It
+/// waits, and neither version keeps them (lina#2505).
+#[tokio::test]
+async fn a_forget_waits_for_an_owner_edit_that_is_saving_a_finding() {
+    let db = db_init("learn_edit_saving", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv = open_conv(&o, "alpha", "app").await;
+    let (_, _, sp_a, _) =
+        seed_source_span(&o, &s, "alpha", conv, "es-a", "Live source one.", 0, 16).await;
+    let (_, _, sp_b, _) =
+        seed_source_span(&o, &s, "alpha", conv, "es-b", "Live source two.", 0, 16).await;
+    let person = Some("person:owner");
+    let said = "The garage code is TB99871 now.";
+    crate::forget::insert_turn_msg(&o, conv, "alpha", "complete", "alpha:code", person, said).await;
+    let order = "Forget msg:alpha:code.";
+    let (turn, ..) =
+        crate::forget::insert_turn_msg(&o, conv, "alpha", "running", "alpha:order", person, order)
+            .await;
+    let passages = json!([
+        {"id":"summary","field":"summary","text":"Close the garage.","by":"review","span_ids":[sp_a, sp_b]},
+        {"id":"step:1","field":"step","text":"Open it with TB99871.","by":"review","span_ids":[sp_a, sp_b]},
+        {"id":"step:2","field":"step","text":"Hang the key up.","by":"review","span_ids":[sp_a, sp_b]},
+    ]);
+    let finding: Uuid = sc! { &s, "alpha", |tx| {
+        Ok(tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('garage', NULL, 'Garage', $1, NULL)",
+            &[&passages],
+        ).await?.get(0))
+    }};
+
+    let (copied, edited) = tokio::sync::oneshot::channel();
+    let edit = async {
+        sc! { &s, "alpha", |tx| {
+            let outcome =
+                findings::edit_passage(tx, finding, 1, "summary", "summary", "Lock the garage.").await?;
+            copied.send(()).unwrap();
+            // Without the lock the forget is done first, and the edit brings the words back.
+            crate::turn_extraction::wait_for(
+                &o,
+                "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database AS d ON d.oid = database
+                                WHERE d.datname = current_database() AND locktype = 'advisory' AND NOT granted)
+                    OR EXISTS (SELECT FROM talk.messages WHERE uid = 'alpha:code' AND forgotten_at IS NOT NULL)",
+            )
+            .await;
+            Ok(outcome)
+        }}
+    };
+    let target = [TargetRef::Message("alpha:code".into())];
+    let forget = async {
+        edited.await.unwrap();
+        forget::run(&s, None, &agent, turn, &target, Scope::Item)
+            .await
+            .unwrap();
+    };
+    let (outcome, ()) = tokio::join!(edit, forget);
+    eq!(outcome, EditOutcome::Edited { version: 2 });
+    eq!(cnt!(o, "memory.findings WHERE status = 'active'"), 1);
+    eq!(cnt!(o, "memory.finding_versions"), 2);
+    eq!(
+        cnt!(
+            o,
+            "memory.finding_versions AS v WHERE to_jsonb(v)::text LIKE '%TB99871%'"
+        ),
+        0
+    );
+}
+
 #[tokio::test]
 async fn inherited_title_is_scrubbed_across_owner_edits_reverts_and_restores() {
     let db = db_init("learn_inherited_title", &["alpha"]);

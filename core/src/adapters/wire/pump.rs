@@ -259,7 +259,7 @@ pub enum Stop {
 enum Order {
     Note(uuid::Uuid, String),
     Say(Words, When, Option<String>), Steer(Words, uuid::Uuid, oneshot::Sender<()>), MayEndEmpty, Stop, Retry(Option<bool>), Hold(Hold), Counted(String), Continue(String),
-    ToolResult(String, String, bool, Option<String>, bool), Verdict(String, Verdict, Option<String>),
+    ToolResult(String, String, bool, Option<String>, bool), Verdict(String, Verdict, Option<String>, bool),
     DetachAccepted(String, Option<uuid::Uuid>, Option<String>), BackgroundResult(Vec<BackgroundItem>), End(End),
 }
 
@@ -290,7 +290,7 @@ impl Handle {
     pub fn hold(&self, hold: Hold) { let _ = self.commands.send(Order::Hold(hold)); }
     /// Sent on the same queue as `hold`, so a hold for the count that ends the turn reaches the engine first.
     pub fn counted(&self, id: String) { let _ = self.commands.send(Order::Counted(id)); }
-    /// Release the model gate waiting on persisted and revalidated `tool_result` `id`.
+    /// Release the model gate waiting on the persisted and revalidated result of `tool_result` or `verdict` `id`.
     pub fn continue_result(&self, id: String) { let _ = self.commands.send(Order::Continue(id)); }
     pub fn stop(&self) { self.stop_with(Stop::Whole); }
     pub fn stop_to_sent(&self) { self.stop_with(Stop::ToSent); }
@@ -306,7 +306,10 @@ impl Handle {
         let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note, true));
     }
     pub fn verdict(&self, id: impl Into<String>, verdict: Verdict, note: Option<String>) {
-        let _ = self.commands.send(Order::Verdict(id.into(), verdict, note));
+        let _ = self.commands.send(Order::Verdict(id.into(), verdict, note, false));
+    }
+    pub fn verdict_gated(&self, id: impl Into<String>, verdict: Verdict, note: Option<String>) {
+        let _ = self.commands.send(Order::Verdict(id.into(), verdict, note, true));
     }
     pub fn detach_accepted(&self, id: impl Into<String>, job_id: Option<uuid::Uuid>, error: Option<String>) {
         let _ = self.commands.send(Order::DetachAccepted(id.into(), job_id, error));
@@ -732,7 +735,7 @@ async fn run_pump(
                 Some(Order::Counted(id)) => session.counted(id),
                 Some(Order::Continue(id)) => session.continue_result(id),
                 Some(Order::ToolResult(id, text, err, note, gate)) => session.tool_result_gated(id, text, err, note, gate),
-                Some(Order::Verdict(id, verdict, note)) => session.verdict(id, verdict, note),
+                Some(Order::Verdict(id, verdict, note, gate)) => session.verdict_gated(id, verdict, note, gate),
                 Some(Order::DetachAccepted(id, job_id, error)) => session.detach_accepted(id, job_id, error),
                 Some(Order::BackgroundResult(items)) => session.background_result(items),
                 Some(Order::End(end)) => session.fail(end),

@@ -1564,6 +1564,7 @@ pub(crate) async fn recover_turns(tx: &Transaction<'_>) -> Result<(), StoreError
 }
 
 pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    tool_calls::lock_forgets(tx, turn).await?;
     tx.execute(SETTLE_TURN_CALLS, &[&turn]).await?;
     Ok(())
 }
@@ -1579,6 +1580,7 @@ pub(crate) async fn fail(
         .scoped(store, async |tx| {
             records::lock_to_erase(tx, turn.id).await?;
             if turn.routine {
+                tool_calls::lock_forgets(tx, turn.id).await?;
                 tx.execute(events::LOCK, &[]).await?;
                 let active = tx
                     .query_opt(
