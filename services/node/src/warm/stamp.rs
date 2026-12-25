@@ -60,6 +60,13 @@ fn size(stat: &Stat) -> u64 {
     }
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    allow(
+        clippy::unnecessary_cast,
+        reason = "the type of the field differs by system"
+    )
+)]
 fn modified(stat: &Stat) -> i64 {
     stat.st_mtime
         .saturating_mul(1_000_000_000)
