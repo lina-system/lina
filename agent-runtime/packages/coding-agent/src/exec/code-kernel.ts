@@ -15,6 +15,7 @@ import { quotePosixArgv } from "../utils/shell-quote";
 import { type BashResult, drainAbortedShells, executeBash } from "./bash-executor";
 import javascriptKernel from "./code-kernel.js.txt" with { type: "text" };
 import pythonKernel from "./code-kernel.py" with { type: "text" };
+import type { StreamMask } from "./stream-mask";
 
 export type KernelLanguage = "python" | "javascript";
 
@@ -57,6 +58,8 @@ export interface KernelHost {
 	limits: KernelLimits;
 	/** Working directory and environment of a kernel that starts now. */
 	place(): { cwd: string; env: Record<string, string>; sessionId: string };
+	/** Masks the run's secrets in the output of one kernel process, before its end is kept to quote; undefined without any. */
+	mask(): StreamMask | undefined;
 	/** Where an earlier process of the session left off. */
 	resumed: KernelState | undefined;
 	/** Keeps the state for a later process: before a cell's code is sent, and when a generation ends. */
@@ -131,10 +134,13 @@ class KernelProcess {
 	/** Cells whose `done` came and whose mark did not, or the other way round. */
 	readonly #half = new Map<string, boolean | undefined>();
 	#held = "";
+	/** End of the process's output, masked. */
 	#tail = "";
+	readonly #mask: StreamMask | undefined;
 
 	constructor(language: KernelLanguage, generation: number, host: KernelHost, events: KernelEvents) {
 		this.#events = events;
+		this.#mask = host.mask();
 		this.ended = this.#run(language, generation, host);
 	}
 
@@ -177,6 +183,7 @@ class KernelProcess {
 				onChunk: text => this.#processOutput(text),
 				chunkThrottleMs: 0,
 			});
+			this.#told(this.#mask?.pause() ?? "");
 			return this.#cause(result, cpuSeconds);
 		} finally {
 			// The program is gone; what its cells started in its process group goes with it.
@@ -204,8 +211,9 @@ class KernelProcess {
 			// Cells share the kernel's process, so one can write to this connection too.
 			try {
 				for (const line of lines) this.#frame(JSON.parse(line));
-			} catch (error) {
-				this.end(`its connection to the engine was corrupted (${error})`);
+			} catch {
+				// The error would quote what was written.
+				this.end("its connection to the engine was corrupted");
 			}
 		});
 		socket.on("error", () => {});
@@ -251,18 +259,23 @@ class KernelProcess {
 			const end = mark < 0 ? -1 : this.#held.indexOf("\n", mark);
 			// Held back: a mark, or the start of one, whose rest is in a later chunk.
 			const whole = mark < 0 ? this.#held.length - overlap(this.#held, this.#token) : mark;
-			if (whole > 0) {
-				const text = this.#held.slice(0, whole);
-				this.#tail = (this.#tail + text).slice(-PROCESS_OUTPUT_TAIL);
-				this.#events.processOutput(text);
-			}
+			const text = this.#held.slice(0, whole);
+			this.#told(this.#mask?.push(text) ?? text);
 			if (end < 0) {
 				this.#held = this.#held.slice(whole);
 				return;
 			}
+			// The cell's part is complete, so nothing of it may wait for more.
+			this.#told(this.#mask?.pause() ?? "");
 			this.#part(this.#held.slice(mark + this.#token.length + 1, end), undefined);
 			this.#held = this.#held.slice(end + 1);
 		}
+	}
+
+	#told(text: string): void {
+		if (text === "") return;
+		this.#tail = (this.#tail + text).slice(-PROCESS_OUTPUT_TAIL);
+		this.#events.processOutput(text);
 	}
 
 	run(cell: KernelCell): void {

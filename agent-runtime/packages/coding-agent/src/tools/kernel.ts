@@ -18,7 +18,7 @@ import kernelDescription from "../prompts/tools/kernel.md" with { type: "text" }
 import kernelSubagent from "../prompts/tools/kernel-subagent.md" with { type: "text" };
 import type { ToolSession } from ".";
 import { truncateForPrompt } from "./approval";
-import { maskingHostValues, sessionCommandEnv } from "./bash";
+import { hostStreamMask, maskingHostValues, sessionCommandEnv } from "./bash";
 import { formatWallTimeNotice, WALL_TIME_NOTICE_MIN_MS } from "./details/bash";
 import {
 	cellRecord,
@@ -118,6 +118,7 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 				env: sessionCommandEnv(this.session),
 				sessionId: owningSessionId(this.session) ?? "",
 			}),
+			mask: hostStreamMask,
 			resumed: leftOff(this.session),
 			record: state => void this.session.sessionManager?.appendCustomEntry(KERNEL_STATE_ENTRY, state),
 		});
@@ -177,6 +178,7 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 		const { settings } = this.session;
 		const sink = new OutputSink({
 			...outputSpill(this.session),
+			mask: hostStreamMask(),
 			sanitizeOutput: maskingHostValues(ctx?.toolSecrets?.sanitizeText),
 			headBytes: resolveOutputSinkHeadBytes(settings),
 			artifactMaxBytes: resolveOutputSinkArtifactMaxBytes(settings),

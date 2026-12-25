@@ -583,7 +583,7 @@ export function sessionCommandEnv(session: ToolSession): Record<string, string> 
  * Masks the host's values in the stream of one command; undefined when the host gave none to mask. The long lines of a
  * value and the way JSON writes it count too, as in what the node masks: a cut would hide them from it.
  */
-function hostStreamMask(): StreamMask | undefined {
+export function hostStreamMask(): StreamMask | undefined {
 	const { values, mask } = hostCommandValues;
 	if (values.length === 0) return undefined;
 	const lines = values.flatMap(value => (/[\r\n]/.test(value) ? value.split(/\r\n?|\n/) : []));

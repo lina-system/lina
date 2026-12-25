@@ -498,6 +498,43 @@ test("cell output is masked and bounded as command output is", async () => {
 	expect(Buffer.byteLength(bounded!.text)).toBeLessThan(60_000);
 }, 90_000);
 
+const SECRET = "Qz7vKx2WmR9tLp4Yc8Hd";
+/** Whether any five characters of the secret are there. */
+const leaks = (text: string): boolean =>
+	Array.from({ length: SECRET.length - 4 }, (_, at) => SECRET.slice(at, at + 5)).some(piece => text.includes(piece));
+
+test("a secret that a cut of the output falls into leaves no piece behind", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel, env: { DEPLOY_TOKEN: SECRET } });
+	const [line, windows, crashed] = await turn(
+		engine,
+		// Past the width a line is cut at.
+		cell("python", "import os\nsecret = os.environ['DEPLOY_TOKEN']\nfor width in range(740, 770): print('x' * width + secret)"),
+		// Through the first and the last part that a long output is cut to.
+		cell("python", "for n in range(6000): print(secret + 'x' * (n % 37))"),
+		// The end of the process's output that a crash quotes begins within the secret.
+		cell("python", "import time\nos.write(1, (secret + 'x' * 4086).encode())\ntime.sleep(0.5)\nos._exit(3)"),
+	);
+	expect(crashed!.text).toContain("exited with status 3");
+	expect(line!.text).toContain("xxx");
+	for (const answer of [line!, windows!, crashed!]) expect(leaks(answer.text)).toBe(false);
+	expect(leaks(JSON.stringify(h.recorder.chatBodies))).toBe(false);
+}, 90_000);
+
+test("a secret over the edge of two pieces of output leaves no piece behind", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel, env: { DEPLOY_TOKEN: SECRET } });
+	const [own, raw, crashed] = await turn(
+		engine,
+		// A frame of the kernel holds 32,768 characters. Short lines, so only the edge can cut the secret.
+		cell("python", "import os, time\nsecret = os.environ['DEPLOY_TOKEN']\nprint(('x' * 99 + '\\n') * 327 + 'x' * 58 + secret)"),
+		cell("python", "for part in (secret[:9], secret[9:] + '\\n'):\n    os.write(1, part.encode())\n    time.sleep(0.5)"),
+		// It crashes with the secret half written.
+		cell("python", "os.write(1, secret[:12].encode())\ntime.sleep(0.5)\nos._exit(3)"),
+	);
+	expect(crashed!.text).toContain("exited with status 3");
+	for (const answer of [own!, raw!, crashed!]) expect(leaks(answer.text)).toBe(false);
+	expect(leaks(JSON.stringify(h.recorder.chatBodies))).toBe(false);
+}, 90_000);
+
 test("a subagent is sent to bash instead of a kernel of its own", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel });
 	h.recorder.scriptOnlyFor("You are the build helper.");
