@@ -412,6 +412,12 @@ pub async fn serve_with_routine_clock(
         driving: Mutex::default(),
         waiting: Mutex::default(),
     });
+    // Fail jobs the last run left running before any leftover turn can start a new one.
+    match crate::talk::background::recover(&app.services.store).await {
+        Ok(ready) if !ready.is_empty() => app.services.background.notify(),
+        Ok(_) => {}
+        Err(error) => crate::store::report(&error),
+    }
     items::recover_registrations(&app).await;
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
@@ -494,11 +500,6 @@ pub async fn serve_with_routine_clock(
         for turn in recovered {
             talk::push_quiet(&app, &mut waiting, turn);
         }
-    }
-    match crate::talk::background::recover(&app.services.store).await {
-        Ok(ready) if !ready.is_empty() => app.services.background.notify(),
-        Ok(_) => {}
-        Err(error) => crate::store::report(&error),
     }
     if let Some(vapid) = vapid {
         panics::spawn("push notices", push::sender(Arc::clone(&app), vapid));
