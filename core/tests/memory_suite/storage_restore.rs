@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::SystemTime;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -1651,6 +1651,40 @@ async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationsh
     let restored = r.restored().await;
     eq! { words(&restored).await, [0, 0, 0, 0, 0], "restored" };
     eq! { cnt!(restored, "world.bonds WHERE mood_name = 'hurt'"), 1 };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_waits_for_the_lock_of_one_that_just_ended_and_is_refused_while_one_runs() {
+    let r = Rig::new("restore_lock").await;
+    cli_ok(&r.backup());
+    let other = connect_pg(&r.target.owner_dsn("postgres")).await;
+    let held: bool = q1!(
+        other,
+        "SELECT pg_try_advisory_lock(hashtextextended('lina.restore', 0))"
+    );
+    ok! { held };
+    let said = cli_err(&r.restore());
+    ok! { said.contains("another restore into this cluster is running"), "{said}" };
+    ok! { !r.new_home().exists() && !r.opened().await };
+
+    // The server closes the other session only once this restore waits for its lock.
+    let mut command = r.restore_command(&r.day());
+    let mut restore = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waits = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    loop {
+        let waiting: bool = q1!(other, waits);
+        if waiting {
+            break;
+        }
+        ok! { restore.try_wait().unwrap().is_none(), "the restore did not wait" };
+    }
+    drop(other);
+    cli_ok(&restore.wait_with_output().unwrap());
+    ok! { r.opened().await };
 }
 
 #[tokio::test]
