@@ -19,7 +19,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 | Identify a program or store | [Apps](#apps) · [Services](#services) · [Storage](#storage-mnemosyne) |
 | Give an agent a specific assignment | [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md)) |
 | Add a reusable method to Larnax | [Larnax guide](../toolbox/LIBRARY-GUIDE.md) ([한국어](../toolbox/LIBRARY-GUIDE.ko.md)) |
-| Design a screen or workflow | [Design](design/README.md) · [Apps](#apps) · [Larnax](#library) |
+| Design a screen or workflow | [Design guide](../DESIGN.md) · [UX laws](design/ux-laws.md) · [Design](design/README.md) · [Apps](#apps) · [Larnax](#library) |
 | Submit or operate a change | [Development](development/README.md) · [Server operations](operations/README.md) · [Releases](releases/README.md) |
 
 ## Product modules
@@ -59,7 +59,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Apps
 
-- **Primary:** [Web client](../apps/README.md) · [Native clients](../apps/native/README.md) · [Chat](design/chat.md) · [Web screens](design/web-app.md) · [Cards](design/cards.md) · [Views](core/views.md)
+- **Primary:** [Web client](../apps/README.md) · [Native clients](../apps/native/README.md) · [Chat](design/chat.md) · [Web screens](design/web-app.md) · [Cards](design/cards.md) · [UX laws](design/ux-laws.md) · [Views](core/views.md)
 - [Architecture](ARCHITECTURE.md#apps) · [Pending questions](core/goals.md#questions-nobody-answers) · [Sending to a goal](core/talk.md#message-destinations)
 
 ### Services
