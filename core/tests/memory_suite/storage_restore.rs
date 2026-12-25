@@ -23,7 +23,7 @@ use lina_core::permissions::mcp_oauth::{GrantId, GrantKey, GrantRecord, GrantSto
 use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::withdrawals;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -32,6 +32,7 @@ use crate::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
 use crate::migrate::{move_ledger, number_of, store_below};
 use crate::milestones::{MAKE, WRITE, line, project};
+use crate::server::{self, Core, OWNER_ADDRESS, TOKEN};
 use crate::storage_check::run_in_films;
 use crate::storage_schedule::{calls, program, raised};
 use crate::{
@@ -1247,6 +1248,14 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     ex! { r.c, "INSERT INTO goals.browser_profiles (owner, name, site, item, node_id, generation)
     VALUES ('owner', 'work', 'https://shop.example', 'Shop', $1, 10)", ids[2].0 };
     ex! { r.c, "UPDATE world.agents SET mcp_servers = '{parcels}' WHERE agent_id = 'alpha'" };
+    // All three are silent and told when the backup is made.
+    ex! { r.c, "UPDATE public.nodes SET seen_at = now() - interval '1 day', seen_current = true" };
+    let silence = std::time::Duration::from_secs(60);
+    sh! { &s, |tx| nodes::nodes_record_quiet(tx, SystemTime::now(), silence).await };
+    let alerting = "SELECT n.name FROM public.outgoing AS o JOIN public.nodes AS n ON strpos(o.once_key, n.node_id::text) > 0
+        WHERE o.kind = 'risk' AND o.resolved_at IS NULL ORDER BY n.name";
+    let told: Vec<String> = rows! { r.c, alerting };
+    eq! { told, ["gone", "renewed", "same"] };
     let folder = r.backups();
     fs::create_dir(&folder).unwrap();
     cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
@@ -1318,6 +1327,9 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     ok! { generation > 15, "the node has closed generation {generation}" };
     let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
     eq! { runs, ["cancelled", "queued"] };
+    // A node that is shut out can never report again, so its alert ends with its access.
+    let told: Vec<String> = rows! { c, alerting };
+    eq! { told, ["same"] };
     let roster: Vec<String> = rows! { c, "SELECT m->>'name' || ' ' || (m->>'lifecycle') FROM jsonb_array_elements(
     (SELECT machines FROM public.machine_roster ORDER BY rev DESC LIMIT 1)) AS m ORDER BY 1" };
     eq! { roster, ["gone retired", "renewed preparing", "same joined"] };
@@ -1719,6 +1731,50 @@ async fn a_tool_server_taken_off_an_agent_after_the_backup_stays_off_in_the_rest
     ok! { said.contains(" 2 access revoked"), "{said}" };
 }
 
+/// The core runs beside this test's own connections, so they need a thread of their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_server_the_owner_removed_through_the_api_stays_off_in_the_restored_store() {
+    let r = Rig::new("restore_removed_server").await;
+    let home = r.dir.join("home");
+    // With a key of its own no server needs a sign-in, so only the agent's list says that it was removed.
+    let with_key = |name: &str| {
+        json!({"url": format!("https://{name}.example.invalid/mcp"),
+            "headers": {"authorization": "Bearer synthetic-key"}})
+    };
+    let servers = json!({"mcpServers": {"mail": with_key("mail"), "notes": with_key("notes")}});
+    fs::write(home.join("mcp.json"), servers.to_string()).unwrap();
+    cli_ok(&r.storage(&["agent", "set", "alpha", "--mcp-servers", "mail,notes"]));
+    cli_ok(&r.backup());
+
+    let args = server::owner_args(&r.dir);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let vars = [("LINA_HOME", home.to_str().unwrap())];
+    let mut core = Core::launch(&r.db, &Magpie::start(Vec::new()), &vars, &args);
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let removed = lina_core::http_client::new()
+        .post(format!("{base}/mcp/connections/remove"))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .json(&json!({"agent": "alpha", "route": "notes"}))
+        .send()
+        .await
+        .unwrap();
+    eq! { removed.status(), 200 };
+    eq! { removed.json::<Value>().await.unwrap(), json!({"removed": true, "ended": []}) };
+    core.terminate();
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    let said = cli_ok(&r.restore());
+    let c = r.restored().await;
+    let listed: Vec<String> = q1!(
+        c,
+        "SELECT mcp_servers FROM world.agents WHERE agent_id = 'alpha'"
+    );
+    eq! { listed, ["mail"] };
+    ok! { said.contains(" 1 access revoked"), "{said}" };
+}
+
 #[tokio::test]
 async fn a_tool_server_the_person_put_back_later_survives_an_older_list_of_removals() {
     let r = Rig::new("restore_server_again").await;
@@ -2006,8 +2062,10 @@ async fn a_tool_server_signed_out_after_the_backup_is_signed_out_in_the_restored
             key,
             upstream_url: "https://mail.example.invalid".into(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: Some("synthetic-secret".into()),
+            sign_in: None,
             generation,
             tokens: TokenPair {
                 access_token: "synthetic-access".into(),
@@ -2015,6 +2073,7 @@ async fn a_tool_server_signed_out_after_the_backup_is_signed_out_in_the_restored
                 expires_at: None,
             },
             active: true,
+            ended: None,
         };
         grants.commit(&record).unwrap();
         grant_id
@@ -2083,6 +2142,8 @@ async fn a_tool_server_signed_out_after_the_backup_is_signed_out_in_the_restored
     // The next sign-in must be above every end the list has.
     eq! { (now(left).active, now(left).generation), (false, 8) };
     eq! { (now(begun).active, now(begun).generation), (false, 1) };
+    // The connection shows as ended, as after a sign-out. Nothing was signed in under the other one.
+    ok! { now(left).ended.is_some() && now(begun).ended.is_none() };
     let file = restored.grants_dir().join(format!("{left}.json"));
     ok! { !fs::read_to_string(&file).unwrap().contains("synthetic-") };
     eq! { fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600 };

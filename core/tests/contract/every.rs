@@ -141,7 +141,7 @@ async fn oauth_provider(home: &Path) {
     tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
     let mail = json!({
         "url": format!("{base}/mcp"), "auth": "oauth",
-        "oauth": {"client_id": "mail", "authorization_endpoint": "https://example.org/login", "token_endpoint": format!("{base}/token")}
+        "oauth": {"client_id": "mail", "authorization_endpoint": "https://example.org/login", "token_endpoint": format!("{base}/token"), "revocation_endpoint": format!("{base}/revoke")}
     });
     fs::write(
         home.join("mcp.json"),
@@ -557,6 +557,30 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         assert_eq!(answer.status, 200, "{}", answer.body);
         answer.json()
     };
+    // An ending whose old access can be tried again: the provider answers the first try with 404.
+    let earlier = begin().await;
+    let query = format!(
+        "state={}&code=sample-code",
+        earlier["state"].as_str().unwrap()
+    );
+    let account = json!({"route": "mail", "account": "default"});
+    let mut ended = Value::Null;
+    for call in [
+        with(
+            format!(
+                "/oauth/flows/{}/complete",
+                earlier["flow_id"].as_str().unwrap()
+            ),
+            json!({"query": query}),
+        ),
+        with("/mcp/connections/disconnect", account.clone()),
+    ] {
+        let answer = send(call.req(&core, "POST").header("x-lina-token", TOKEN)).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        ended = answer.json()["ended"][0]["id"].clone();
+    }
+    let check = format!("/mcp/ended/{}/check", ended.as_str().unwrap());
+    let revoke_ended = format!("/mcp/ended/{}/revoke", ended.as_str().unwrap());
     let flow = begin().await;
     let second = begin().await;
     let path = format!("/oauth/flows/{}", flow["flow_id"].as_str().unwrap());
@@ -666,12 +690,18 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     };
     let add = json!({"name": "phone", "created": passkey.create(challenge)});
     let lose = format!("/passkeys/{}/remove", passkey.credential());
+    let listed = json!({"agent": "beta", "route": "mail"});
     let rows = ops! {
+        "permissions" "POST /mcp/ended/{id}/check" => to(&check), to(&check).other_device();
+        "permissions" "POST /mcp/ended/{id}/revoke" => to(&revoke_ended), to(&revoke_ended).other_device();
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
         "permissions" "POST /oauth/flows/{flow_id}/complete" => complete(), complete().other_device();
         "permissions" "POST /oauth/flows/{flow_id}/cancel" => to(&cancel), to(&cancel).other_device();
         "permissions" "POST /oauth/grants/{grant_id}/revoke" => to(&revoke), to(&revoke).other_device();
+        "permissions" "GET /mcp/connections/impact" => to("/mcp/connections/impact?route=mail"), to("/mcp/connections/impact?route=mail").other_device();
+        "permissions" "POST /mcp/connections/disconnect" => with("/mcp/connections/disconnect", account.clone()), with("/mcp/connections/disconnect", account).other_device();
+        "permissions" "POST /mcp/connections/remove" => with("/mcp/connections/remove", listed.clone()), with("/mcp/connections/remove", listed).other_device();
         "world" "GET /agents" => to("/agents");
         "world" "GET /agents/{agent}" => to("/agents/alpha"), to("/agents/nobody");
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);
@@ -784,6 +814,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "permissions" "GET /passkeys" => to("/passkeys"), to("/passkeys").other_device();
         "platform" "PUT /settings/approvals/passkey" => with("/settings/approvals/passkey", json!({"on": false})).on_newest(), with("/settings/approvals/passkey", json!({"on": false}));
         "permissions" "POST /passkeys/{id}/remove" => to(&lose), to(&lose).other_device();
+        "permissions" "GET /mcp/connections" => to("/mcp/connections");
         "permissions" "POST /pairings" => with("/pairings", json!({"name": "laptop"})), with("/pairings", json!({"name": " "}));
         "permissions" "POST /pair" => with("/pair", json!({"code": "abcde-fghjk"})).open(), with("/pair", json!({"code": "abcde-fghjk"})).open();
         "permissions" "POST /pairings/{id}/remove" => to(format!("/pairings/{}/remove", pairing.0));

@@ -41,6 +41,10 @@ async fn engine_routes_and_refresh_lifetime() {
                     if !headers.get_all(ACCEPT_ENCODING).iter().eq(["identity"]) {
                         return StatusCode::NOT_ACCEPTABLE.into_response();
                     }
+                    // The check of the old access after a sign-out.
+                    if request["method"] == "server/discover" {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
                     if request["method"] == "initialize" {
                         let values = |name: &str| {
                             headers
@@ -127,8 +131,10 @@ async fn engine_routes_and_refresh_lifetime() {
                 key,
                 upstream_url: url.clone(),
                 token_endpoint: Some(format!("{base}/token")),
+                revocation_endpoint: None,
                 client_id: None,
                 client_secret: None,
+                sign_in: None,
                 generation: 1,
                 tokens: TokenPair {
                     access_token: "first-access".into(),
@@ -136,6 +142,7 @@ async fn engine_routes_and_refresh_lifetime() {
                     expires_at: None,
                 },
                 active: true,
+                ended: None,
             })
             .unwrap();
     }
@@ -330,8 +337,10 @@ async fn relay_uses_only_current_owner_flows_and_never_reports_provider_secrets(
             key,
             upstream_url: url.clone(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 1,
             tokens: TokenPair {
                 access_token: "old/secret+\"key".into(),
@@ -339,6 +348,7 @@ async fn relay_uses_only_current_owner_flows_and_never_reports_provider_secrets(
                 expires_at: None,
             },
             active: true,
+            ended: None,
         })
         .unwrap();
     let flow = start().await.unwrap();
@@ -431,10 +441,13 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
         key,
         upstream_url: url,
         token_endpoint: Some(format!("{base}/token")),
+        revocation_endpoint: None,
         client_id: None,
         client_secret: None,
+        sign_in: None,
         generation: 1,
         active: true,
+        ended: None,
         tokens: TokenPair {
             access_token: "initial-access".into(),
             refresh_token: Some("sample-refresh".into()),
@@ -517,10 +530,13 @@ async fn disabling_or_removing_a_server_stops_its_open_route() {
         key,
         upstream_url: url.clone(),
         token_endpoint: None,
+        revocation_endpoint: None,
         client_id: None,
         client_secret: None,
+        sign_in: None,
         generation: 1,
         active: true,
+        ended: None,
         tokens: TokenPair {
             access_token: "initial-access".into(),
             refresh_token: None,
@@ -553,7 +569,11 @@ async fn disabling_or_removing_a_server_stops_its_open_route() {
     fs::remove_dir_all(home).unwrap();
 }
 
+#[path = "endings.rs"]
+mod endings;
 #[path = "renewal.rs"]
 mod renewal;
+#[path = "revocations.rs"]
+mod revocations;
 #[path = "turns.rs"]
 mod turns;

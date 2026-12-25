@@ -1,4 +1,26 @@
-.notebook-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); padding: var(--gap) var(--inset); overflow-wrap: anywhere; }
-.notebook-detail h3 { margin: 0; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
-.notebook-detail li { border-top: var(--line) solid var(--separator); padding-block: var(--gap); }
-.notebook-detail button { justify-self: start; min-height: var(--hit, var(--row-dense)); }
+.note-list, .note-page { padding: var(--inset) 20px; word-break: keep-all; overflow-wrap: anywhere; }
+.stack :is(.note-list, .note-page) { padding-inline: var(--inset); }
+:is(.note-list, .note-page) :is(ul, ol) { margin: 0; padding: 0; list-style: none; }
+.note-count, .note-times { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-label); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
+.note-count { padding-block: 6px; }
+.note-list li:not(:last-child) { border-bottom: var(--line) solid var(--separator); }
+.note-row { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 6px; width: 100%; padding: 28px 0 14px; text-align: left; }
+.note-row strong { margin-bottom: 8px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-weight: var(--w-strong); }
+@media (hover: hover) { .note-row:hover strong { color: var(--accent); } }
+.note-verdict { flex: none; padding: 3px 8px; border-radius: var(--r-row); background: var(--hover); color: var(--accent); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.note-verdict.is-kept { background: var(--soft); color: var(--flat-ink); }
+.note-verdict.is-dropped { background: var(--fill); color: var(--label); }
+.note-page h3 { margin: 28px 0 0; font-size: var(--t-large-title); line-height: 1.4; letter-spacing: var(--ls-title); font-weight: 700; }
+.note-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 20px; }
+.note-page h4 { margin: 34px 0 26px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+.note-page .note-meta + h4 { margin-top: 28px; }
+/* A try pads its own text, so the list gives that much back and the text keeps the page's rhythm. */
+.note-page ol { margin-block: calc(-1 * var(--gap)); }
+.note-none { color: var(--label-2); }
+.note-page li { display: grid; gap: 4px; padding-block: var(--gap); border-top: var(--line) solid var(--separator); }
+.note-page > p strong { font-weight: 700; }
+.note-page li strong { font-weight: var(--w-strong); }
+.note-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 30px; }
+.note-actions button { min-height: var(--hit, var(--row-dense)); padding: 0 var(--gap); border-radius: var(--r-block); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.note-reopen { background: var(--soft); color: var(--flat-ink); }
+.note-drop { background: var(--red-fill); color: var(--on-fill); }

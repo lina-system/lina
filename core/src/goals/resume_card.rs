@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{EndedBy, GoalId, NewTodo, OpenedBy, TodoId, exists, lock, query_opt_col};
+use super::{EndedBy, GoalId, NewTodo, OpenedBy, TodoId, lock, query_opt_col};
 use crate::intake::{GroundsCheck, check_stored_resume_grounds};
 use crate::permissions::ask::todo::{APPROVE, REJECT};
 use crate::permissions::floor::GOAL_RESUME;
@@ -30,8 +30,6 @@ const DECLINED: &str = concat!(
       AND w.state = 'done' AND w.ended_by = 'person' AND w.answer = 'reject'
       AND NOT EXISTS (SELECT FROM goals.todos o WHERE o.once_key = w.once_key AND o.state = 'open')"
 );
-const IS_CARD: &str =
-    "SELECT FROM goals.todos WHERE todo_id = $1 AND starts_with(once_key, 'resume:')";
 const ANSWERED: &str = concat!(
     "SELECT g.goal_id, w.answer = 'approve', g.state = 'stopped' AND w.once_key = ",
     stop_key!(),
@@ -82,10 +80,6 @@ pub(crate) async fn declined(
 ) -> Result<Option<SystemTime>, StoreError> {
     lock(tx).await?;
     super::query_col(tx, DECLINED, &[&goal.0]).await
-}
-
-pub(crate) async fn is_card(tx: &Transaction<'_>, todo: TodoId) -> Result<bool, StoreError> {
-    exists(tx, IS_CARD, &[&todo.0]).await
 }
 
 /// Acts on the person's answer, in the transaction that ended the card. When their yes no longer resumes the goal, the

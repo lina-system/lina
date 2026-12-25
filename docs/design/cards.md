@@ -38,6 +38,15 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 - **Deadline to answer.** When the core supplies `approval.data.valid_until` in Unix seconds, the open card shows the
   remaining time. At the deadline the app disables approval and the core refuses an approval from any view with HTTP 409.
   A request without this field has no countdown. A shared link's `expires_in` governs the link.
+- **Answers this device can give.** `todo.accepts` lists the options the core takes from the device that asks and, when it
+  takes none, the reason as a code (lina#1770). The answer route enforces the same rule, and so does reopening a
+  card, but a question that names an act is reopened only from an owner device. No client works it out from the kind of
+  card. An ordinary question is accepted from every device. An approval
+  without options is accepted from none. `todo.reopen` says in the same way whether this device may open an answered
+  to-do again, by the rule of the reopen route.
+  An answer that is not accepted stays in its place, dimmed, and does nothing when pressed. It stays in the tab order,
+  and its description gives a screen reader the reason. The screen shows no sentence about it. The glasses show the
+  question as text and offer no answer.
 - **Push design.** Use the approval line as the title for an approval and the question as the title for a question. Only an ordinary question with a recommendation shows it below the title (`추천 · 90일`).
 - **Uncertain delivery.** The current [outcome question](../core/goals.md#outward-acts-goalsacts) offers `it was done` and `do it again` with neither recommended. [Issue 177](https://github.com/lina-system/lina/issues/177) calls for actions that establish what happened. A retry request alone does not establish delivery or authorize another send.
 - **Deterministic completion rules:**

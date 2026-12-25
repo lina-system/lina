@@ -18,7 +18,7 @@ import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../../.
 import { SyntheticAccess } from "./synthetic-access";
 import { SyntheticVersions } from "./synthetic-desk-versions";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "./synthetic-views";
-import { layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
+import { LAYOUT_IDS, layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
 import { currentSettings, historyView, invalidDetail, modelsView, quotaView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 
 import { agentFinalOf, FINAL_LIMIT, newMessageId, type Automation, type AutomationAction } from "../../../client/src/api/client";
@@ -363,8 +363,8 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; usage?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean; core?: string } = {}) {
-    this.core = options.core ?? SYNTHETIC_CORE_VERSION;
+  constructor(options: { device?: "owner" | "other"; twoApprovals?: boolean; seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; usage?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean; core?: string } = {}) {
+    this.core = options.core ?? SYNTHETIC_CORE_VERSION; this.device = options.device ?? "owner";
     if (options.deskVersions) this.deskVersions = this.versionDemo = new SyntheticVersions(DESK_VERSIONS, nowSeconds);
     this.reportsDemo = options.reports ?? false; this.todoCards = Boolean(options.todoList || options.preparedTodos); this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.usageDemo = options.usage ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
@@ -384,6 +384,8 @@ export class SyntheticSource implements Source {
     this.feed = syntheticFeed(this.scene, options.newPosts);
     const lead = this.scene.agents.agents[0]?.id;
     if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
+    // The newest waiting approval is docked, so a second one waits inside the thread.
+    if (options.twoApprovals) for (const row of this.scene.rows) if (row.id === LAYOUT_IDS.approved && row.kind === "todo") { Object.assign(row, { state: "waiting", on_person: true }); Object.assign(row.todo, { answer: null, answered_by: null }); }
   }
 
   async reportImage(id: string, position: number, shownVersion: number): Promise<ReportImage> {
@@ -535,10 +537,25 @@ export class SyntheticSource implements Source {
   reportImagesChangedElsewhere = (id: string) => this.touchReport(id, (r) => { r.imageRevision = (r.imageRevision ?? 0) + 1; });
   reportEditedElsewhere = (id: string) => this.touchReport(id, (r) => editedReport(r, Math.floor(nowSeconds())));
 
+  /** What the core knows of the device that asks: one of the person's own, another one, or one it could not find out (lina#1770). */
+  private device: "owner" | "other" | "unknown";
+  /** The rights of this device change: the core sends it a resync and no event (docs/core/events.md). */
+  deviceBecomes(device: "owner" | "other" | "unknown"): void { this.device = device; versions.set(this.scene, (versions.get(this.scene) ?? 0) + 1); this.resyncStreams(); }
+  private refusal(row: TodoItem): "not_owner_device" | "device_unknown" | null { return !row.todo.approval || this.device === "owner" ? null : this.device === "other" ? "not_owner_device" : "device_unknown"; }
+  private judgeCards(): void {
+    for (const row of this.scene.rows) {
+      if (row.kind !== "todo") continue;
+      const { todo } = row, open = !closedItem(row) || todo.went_ahead, reason = !open ? "not_open" : todo.approval && !todo.options.length ? "no_answer" : this.refusal(row);
+      const again = row.state === "done" && todo.answered_by === "person" ? this.refusal(row) : "not_reopenable";
+      Object.assign(todo, { accepts: { options: reason ? [] : [...todo.options], reason }, reopen: { allowed: again === null, reason: again } });
+    }
+  }
+
   async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
     const at = nowSeconds();
     this.reads += 1;
     if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
+    if (name === "items" || name === "item") this.judgeCards();
     const body = name === "status" ? { version: 1, at, core_version: this.core, engines: { running: 0, waiting: 0 }, checks: [] } satisfies Routes["status"] : name === "agentUsage" ? usageOf(this.scene, Math.floor(at), this.usageDemo ? SPENT : []) : bodyOf(this.scene, name, id);
     if (body === undefined) return { kind: "missing", at };
     const key = `${name}:${id ?? (name === "status" ? this.core : "")}`, version = versions.get(this.scene) ?? 0;
@@ -551,6 +568,7 @@ export class SyntheticSource implements Source {
   async answer(id: string, body: Answer): Promise<WriteResult<Items>> {
     const row = this.scene.rows.find((each) => each.id === id);
     if (!row || row.kind !== "todo") return fail(404, `no wait ${id}`);
+    if (this.refusal(row)) return fail(403, "only an owner device answers this card", "not_owner_device");
     // A question that went ahead on its recommendation can still be answered: another option corrects it (lina#709).
     if (!row.on_person && !row.todo.went_ahead) return fail(409, `${id} is not waiting on the person`);
     if (["option", "text", "rest"].filter((k) => k in body).length !== 1) return fail(400, "answer takes exactly one of option, text and rest");
@@ -597,7 +615,7 @@ export class SyntheticSource implements Source {
     const id = `T${Math.max(0, ...this.scene.rows.flatMap((r) => (/^T\d+$/.test(r.id) ? [Number(r.id.slice(1))] : []))) + 1}`;
     const row: TodoItem = {
       id, kind: "todo", title: text, state: "waiting", detail: [], since: Math.floor(nowSeconds()), line: "", agent: keeper, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: body.due ?? null,
-      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null },
+      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null, accepts: { options: [], reason: null }, reopen: { allowed: false, reason: "not_reopenable" } },
     };
     this.scene.rows.push(row); this.changed(work("created", id));
     return okData(row);
@@ -728,6 +746,7 @@ export class SyntheticSource implements Source {
   async reopen(id: string): Promise<WriteResult<Item>> {
     const row = this.scene.rows.find((e) => e.id === id);
     if (!row || row.kind !== "todo") return fail(404, "no to-do has this id");
+    if (this.refusal(row)) return fail(403, "only an owner device reopens this card", "not_owner_device");
     if (row.state !== "done" || row.todo.answered_by !== "person") return fail(409, "the to-do is open, or an answer or the core ended it");
     Object.assign(row, { state: "waiting", on_person: true, since: Math.floor(nowSeconds()) });
     Object.assign(row.todo, { answer: null, answered_by: null });

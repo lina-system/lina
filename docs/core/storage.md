@@ -223,7 +223,7 @@ The table lists technical prerequisites. Large-file deletion needs a separate im
 
 | Work | Depends on |
 | --- | --- |
-| External transfer APIs, the built-in store and its signed streaming paths, the configurable size threshold, node cache and hold, and read-only restore check | Already in place. [Core storage settings](README.md#storage) and [node files](nodes.md) describe the current configuration. |
+| External transfer APIs, the built-in store and its signed streaming paths, the configurable size threshold, node cache and hold, and the check after a restore | Already in place. [Core storage settings](README.md#storage) and [node files](nodes.md) describe the current configuration. |
 | Desk file browsing and uploads in the app (#36, #37) | Existing Desk API and version checks. External transfers can use these today. |
 | Forget large-file objects and expire backup copies | Reference removal in #95 for live objects, and retention in #587 for backups. Verify the same deadline on both backends. |
 
@@ -232,6 +232,7 @@ The table lists technical prerequisites. Large-file deletion needs a separate im
 ```sh
 lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
                          [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
+                         [--record <name>]
 ```
 
 Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder>/<UTC date>.partial/` atomically before renaming to `<UTC date>`:
@@ -271,6 +272,8 @@ Only one backup runs in a folder at a time: the command locks the folder, and a 
 Only the user who runs the command can open the day's folder, also when others can open `<folder>`: a dump holds the whole store without its row security. This needs a disk with Unix permissions. Use a folder that only you can write, because an account that can write there can read or replace a backup while it is made, and run commands as you. Backups made before lina#2602 keep the permissions they had. Close them with `chmod -R go-rwx <folder>/20??-??-??*`, which also follows a link with such a name.
 
 After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. The same 30 days end `files/` and `manifest.json`. This cleanup runs when the command runs. It sees only its own folder: the install command removes the [backups it took before upgrades](../operations/install.md#upgrade) when it runs.
+
+Run by hand or by a timer of your own, the command stores its result under the name `--record` gives, `main` without it ([stored results](#stored-results)). Give each backup folder a name of its own, or a good backup in one closes the alert of the other. A backup the core starts by its [schedule](#lina-core-storage-schedule) stores none here: `public.backup_runs` keeps it, and the core tells you of a failure by a to-do, so one failure is told once.
 
 ## `lina-core storage schedule`
 
@@ -375,7 +378,10 @@ this list of settings to look at again:
   One you raised is as low as before. A message from another agent that was already waiting for its turn at the backup still
   runs.
 - **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
-- **Notices.** Those you switched off, or a browser you unsubscribed, are back.
+- **Notices.** Those you switched off, or a browser you unsubscribed, are back. If a backup you ran yourself had failed and the set
+  is from the good one after it, the alert of that failure is open again: run one by hand under the same `--record` name.
+  An alert of a [refused sign-in](channels.md#refused-sign-ins) that was open at the backup is open again too. If the restore
+  leaves that reader off, no good pass closes the alert: read its notice, or switch the reader on again and lift its hold.
 - **World and each agent's self refiner.** One you switched off is on again. With World on, agents can form new World events,
   moods and first messages until you switch it off, and a first message that was waiting at the backup can still go out.
 
@@ -400,7 +406,15 @@ background work, and a message of yours that waited for a model limit to reset.
 
 ```sh
 lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
-                        [--large-files-region <name>] [--snapshot <name>]
+                        [--large-files-region <name>] [--snapshot <name> | --record <name>]
 ```
 
-Read-only post-restore check using `LINA_STORE_DSN`, `LINA_HOME` (clones repos temporarily under `LINA_HOME/forge/`), and S3 credentials when `--large-files` is set. Without `--large-files` the check lists the built-in store's folders under `LINA_HOME/large-files/` and writes nothing there. Prints tab-separated UTC RFC 3339 sections: `snapshot`, `db`, `head` per repo, `rows whose commit the forge lacks`, `pointers whose object the store lacks`, `pull request commits the forge's history lacks`, and `objects no pointer names`. A pointer in a talk message counts like a Forge pointer: it is listed (as `talk` and the sha256, never the message or its agent) when the store lacks its object, and its object is not listed as unnamed. A store that cannot answer `talk.stored_files()` fails the check with no result. The pull request section lists, as repository and full commit id, each commit that passed a pull request's `pushed` check and is in no ref's history of that repository now. A branch that was merged and then deleted lists nothing. A branch deleted before it was merged reads the same as a commit lost in a restore, so the section is listed only and does not change the exit status. Exits `0` only when the first two anomaly sections are empty (`1` otherwise).
+Compares the database, the Forge and the large files, after a restore or at any time, and changes none of them. Without `--record` it writes nothing to the store. With `--record <name>` it stores [its result](#stored-results). It uses `LINA_STORE_DSN`, `LINA_HOME` (clones repos temporarily under `LINA_HOME/forge/`), and S3 credentials when `--large-files` is set. Without `--large-files` the check lists the built-in store's folders under `LINA_HOME/large-files/` and writes nothing there. Prints tab-separated UTC RFC 3339 sections: `snapshot`, `db`, `head` per repo, `rows whose commit the forge lacks`, `pointers whose object the store lacks`, `pull request commits the forge's history lacks`, and `objects no pointer names`. A pointer in a talk message counts like a Forge pointer: it is listed (as `talk` and the sha256, never the message or its agent) when the store lacks its object, and its object is not listed as unnamed. A store that cannot answer `talk.stored_files()` fails the check with no result. The pull request section lists, as repository and full commit id, each commit that passed a pull request's `pushed` check and is in no ref's history of that repository now. A branch that was merged and then deleted lists nothing. A branch deleted before it was merged reads the same as a commit lost in a restore, so the section is listed only and does not change the exit status. Exits `0` only when the first two anomaly sections are empty (`1` otherwise).
+
+## Stored results
+
+`public.storage_results` keeps the last result of each backup you run yourself and each recorded check by name: when it was last good, when it last failed and why (`dump_failed`, `bundle_failed`, `folder_failed` or `set_failed` for a backup, `lost` or `unfinished` for a check). A name has at most 64 lower-case letters, digits and hyphens, so no path or address is stored. Wrong arguments are no result, nor is a backup that is refused because another one runs in the folder: only its exit code shows it. A backup counts as good once its set is complete, also when removing the set it replaced or sets past their days, or updating the withdrawals, fails after it; the command still ends with that error. Only a numbered set of the same day that cannot be removed makes it `folder_failed`, although the new set is whole. If the store cannot take the result, the command says so and still ends as the backup or the check did.
+
+The first failure after a good result is one incident: a notice from the person's LINA agent and one [`risk` alert](goals.md#outgoing-notifications-and-pacing), stored with the result. Further failures add nothing. The next good result of the same name closes it. A good backup the core started does not: after a failed backup by hand, run one by hand again, because until then later failures by hand give no new alert. `lost` means that the check listed a row or a pointer with nothing behind it. A check that could not reach the Forge or the large files is `unfinished`: it shows no loss and no recovery, so it neither opens nor closes an incident.
+
+Nothing in a store tells reliably whether it is a restored copy. A restore keeps the database's name and rows, and a copied volume keeps its identifiers too. So the check never guesses: leave `--record` out when you check a copy. The command refuses it together with `--snapshot`.

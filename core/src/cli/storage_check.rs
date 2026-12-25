@@ -8,6 +8,8 @@ use lina_core::artifacts;
 use lina_core::forge::{self, ForgeError};
 use lina_core::goals::RunId;
 use lina_core::large_files::{Address, Bucket, LargeFiles, Object, Pointer};
+use lina_core::storage_results::{self, Operation, Outcome};
+use lina_core::store::{Store, StoreError};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 use tokio_postgres::{Config, GenericClient};
@@ -255,7 +257,7 @@ impl Found {
 }
 
 pub async fn run(flags: &[&str]) -> Result<(), Error> {
-    let (mut forge, mut lf_addr, mut snapshot) = (None, None, None);
+    let (mut forge, mut lf_addr, mut snapshot, mut target) = (None, None, None, None);
     let mut region = DEFAULT_LARGE_FILES_REGION;
     parse_pairs(flags, |flag, value| {
         match flag {
@@ -263,21 +265,58 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
             "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-region" => region = value,
             "--snapshot" => snapshot = Some(value),
+            "--record" => target = Some(crate::storage_target(value)?),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
     let forge = forge.ok_or(Error::Usage)?;
+    // Nothing in a store says whether it is a restored copy, whose result is not the store's own. So only the caller
+    // can say that this one is not, and one that names the snapshot it came from is.
+    if target.is_some() && snapshot.is_some() {
+        return Err(Error::Usage);
+    }
     let dsn = required("LINA_STORE_DSN")?;
     let home = home()?;
-    let store = large_files(lf_addr, None, region, &home)?;
+    let files = large_files(lf_addr, None, region, &home)?;
 
+    let checked = check(&dsn, forge, &home, &files, snapshot).await;
+    if let Some(target) = target {
+        let outcome = match &checked {
+            Ok(()) => Outcome::Good,
+            Err(Error::CheckFound) => Outcome::Lost,
+            Err(_) => Outcome::Unfinished,
+        };
+        if let Err(error) = record(&dsn, target, outcome).await {
+            eprintln!("lina-core: the result of this check was not stored: {error}");
+        }
+    }
+    checked
+}
+
+async fn record(dsn: &str, target: &str, outcome: Outcome) -> Result<(), StoreError> {
+    let now = SystemTime::now();
+    Store::connect(dsn, 1)
+        .await?
+        .shared(async |tx| {
+            storage_results::record(tx, Operation::Check, target, outcome, now).await
+        })
+        .await
+}
+
+async fn check(
+    dsn: &str,
+    forge: &str,
+    home: &Path,
+    store: &LargeFiles,
+    snapshot: Option<&str>,
+) -> Result<(), Error> {
     let cfg: Config = dsn.parse().map_err(|_| Error::Connect)?;
     let (client, _) = pg_connect(cfg).await?;
     let places = Places {
         forge,
-        home: &home,
-        store: &store,
+        home,
+        store,
         scratch: &home.join("forge"),
     };
     let found = inspect(&client, &places).await?;

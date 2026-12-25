@@ -1937,6 +1937,98 @@ async fn goal_set_asks_on_one_card_and_no_words_resume_the_goal() {
     assert_eq!(goal_state(&s, goal).await, "open");
 }
 
+/// A question of the goal's session, as `clarify` stores it with its act.
+async fn names_act(s: &Store, conv: Uuid, turn: Uuid, version: &str, yes: &str) {
+    let act = json!({"kind": "clarify", "version": version,
+        "act": {"key": "act:chmod", "what": "chmod 777 notes", "yes": yes}});
+    scoped(s, "alpha", async |tx| {
+        tx.execute(
+            "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes,
+                dispatch, question, asked_at)
+             VALUES ($1, $2, 'alpha', $3, 'done', 'clarify', false, 'not_sent', $4, now())",
+            &[&conv, &version, &turn, &act],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_question_that_names_an_act_reads_who_may_reopen_it_and_only_an_owner_devices_yes_grants()
+{
+    let (db, s) = store("goal_act_reopen").await;
+    let (goal, conv, _) = one_task(&s).await;
+    let m = keyed((0..8).map(|_| ("goal", text("Noted."))).collect());
+    let core = owner_core(&db, &m, "goal-act-reopen", false);
+    talk_item(&core, goal.0, "Tidy the folder.").await;
+    wait_settled(&s, conv).await;
+    let sql = "SELECT turn_id FROM talk.turns WHERE conversation_id = $1";
+    let turn: Uuid = sq1(&s, "alpha", sql, &[&conv]).await;
+    let options = ["Yes".to_owned(), "No".to_owned()];
+    names_act(&s, conv, turn, "ab12", "Yes").await;
+    let key = format!("question:{conv}:clarify:ab12");
+    let asked = NewTodo {
+        once_key: Some(&key),
+        options: &options,
+        recommend: "Yes",
+        ..new_todo(Some(goal), "May I run it?")
+    };
+    let card = open_todo(&s, "alpha", asked).await.0;
+    let unused = async || -> i64 {
+        scoped(&s, "alpha", async |tx| {
+            let sql = "SELECT count(*) FROM permissions.call_grants
+                WHERE content_version = 'act:chmod' AND used_at IS NULL AND revoked_at IS NULL";
+            Ok(tx.query_one(sql, &[]).await?.get(0))
+        })
+        .await
+    };
+    let other = Some(crate::server::OTHER_ADDRESS);
+    let owner = Some(OWNER_ADDRESS);
+    let yes = || Some(json!({"option": "Yes"}));
+
+    // Any device answers it, but this yes does not let the act run.
+    let (status, ended) = item_from(&core, card, "/answer", yes(), other).await;
+    assert_eq!(status, 200, "{ended}");
+    assert_eq!(unused().await, 0);
+    let no = |reason: &str| json!({"allowed": false, "reason": reason});
+    assert_eq!(ended["items"][0]["todo"]["reopen"], no("not_owner_device"));
+    wait_settled(&s, conv).await;
+    for (from, reason) in [(other, "not_owner_device"), (None, "device_unknown")] {
+        let (_, item) = item_from(&core, card, "", None, from).await;
+        assert_eq!(item["todo"]["reopen"], no(reason), "{from:?}");
+        let (status, refused) = item_from(&core, card, "/reopen", None, from).await;
+        let code = refused["error"]["code"].as_str();
+        assert_eq!((status, code), (403, Some("not_owner_device")), "{from:?}");
+    }
+
+    // An owner device reopens it, and its own yes counts until it reopens the question again.
+    let may = json!({"allowed": true, "reason": null});
+    let (_, item) = item_from(&core, card, "", None, owner).await;
+    assert_eq!(item["todo"]["reopen"], may);
+    assert_eq!(item_from(&core, card, "/reopen", None, owner).await.0, 200);
+    let (status, ended) = item_from(&core, card, "/answer", yes(), owner).await;
+    assert_eq!(status, 200, "{ended}");
+    assert_eq!(ended["items"][0]["todo"]["reopen"], may);
+    assert_eq!(unused().await, 1);
+    wait_settled(&s, conv).await;
+    assert_eq!(item_from(&core, card, "/reopen", None, owner).await.0, 200);
+    assert_eq!(unused().await, 0);
+
+    // "The rest as recommended" on an ordinary question ends this one too, and the owner's yes to it counts.
+    let plain = NewTodo {
+        options: &options,
+        recommend: "No",
+        ..new_todo(Some(goal), "Another colour?")
+    };
+    let plain = open_todo(&s, "alpha", plain).await.0;
+    let rest = Some(json!({"rest": "as_recommended"}));
+    let (status, ended) = item_from(&core, plain, "/answer", rest, owner).await;
+    assert_eq!(status, 200, "{ended}");
+    assert_eq!(todo_state(&s, card).await, "done");
+    assert_eq!(unused().await, 1);
+}
+
 /// The script of a session that asks to resume its goal on each of `turns` turns.
 fn asking(turns: usize) -> Vec<(&'static str, Reply)> {
     let turn = |_| {
@@ -2101,21 +2193,8 @@ async fn a_yes_that_names_its_goal_in_chat_grants_the_act_only_from_an_owner_dev
     let turn: Uuid = sq1(&s, "alpha", sql, &[&conv]).await;
     let yes = format!("Yes, run it for goal {}", goal.0);
     let options = [yes.clone(), "No".to_owned()];
-    // A question of the goal's session, as `clarify` stores it with its act.
     let ask = async |version: &str| {
-        let act = json!({"kind": "clarify", "version": version,
-            "act": {"key": "act:chmod", "what": "chmod 777 notes", "yes": yes}});
-        scoped(&s, "alpha", async |tx| {
-            tx.execute(
-                "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes,
-                    dispatch, question, asked_at)
-                 VALUES ($1, $2, 'alpha', $3, 'done', 'clarify', false, 'not_sent', $4, now())",
-                &[&conv, &version, &turn, &act],
-            )
-            .await?;
-            Ok(())
-        })
-        .await;
+        names_act(&s, conv, turn, version, &yes).await;
         let key = format!("question:{conv}:clarify:{version}");
         let new = NewTodo {
             once_key: Some(&key),

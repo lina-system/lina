@@ -1,10 +1,11 @@
 //! The owner-device gate and browser CORS layer: who may write through the app (`Device`) and one browser `Origin`
 //! allowed on talk and events routes. Who may write is a flag of `lina-core serve`, never a setting.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
@@ -17,9 +18,11 @@ use tokio::process::Command;
 
 use super::{App, Refusal};
 use crate::forge::Author;
+use crate::permissions::ask::todo::AnswerGate;
 use crate::permissions::passkey::Site;
 use crate::talk::input::Client;
 
+const NOT_OWNER_DEVICE: &str = "not_owner_device";
 const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Who may write, from the flags of `lina-core serve`. Device names are lower-cased, as whois's are made.
@@ -27,6 +30,9 @@ pub struct Owner {
     devices: Vec<String>,
     login: String,
     tailscale: String,
+    /// How many lookups failed for each address. What such a request read may be wrong, so `/events` tells that address
+    /// to read again once a lookup works.
+    failed: Mutex<HashMap<IpAddr, u64>>,
     /// The user id whose local programs may name the device a request comes from; unset, root's.
     local_proxy: Option<u32>,
     /// The port this core listens on.
@@ -48,6 +54,7 @@ impl Owner {
             devices: Vec::new(),
             login: String::new(),
             tailscale: "tailscale".into(),
+            failed: Mutex::default(),
             local_proxy: None,
             port: 0,
             passkey_site: None,
@@ -63,6 +70,7 @@ impl Owner {
             devices,
             login,
             tailscale,
+            failed: Mutex::default(),
             local_proxy: None,
             port: 0,
             passkey_site: None,
@@ -121,6 +129,61 @@ impl Owner {
     pub(super) fn admits(&self, login: &str, device: &str) -> bool {
         self.anybody() && login == self.login && self.devices.iter().any(|name| name == device)
     }
+}
+
+/// What a lookup says of the device that asks.
+pub(super) enum Lookup {
+    Owner(Device),
+    NotOwner,
+    /// No owner devices are set, so no device is the owner's.
+    NoOwner,
+    /// The lookup failed, or nothing needed one. It opens no gate.
+    Unknown,
+}
+
+impl Lookup {
+    pub(super) fn device(&self) -> Option<&Device> {
+        match self {
+            Self::Owner(device) => Some(device),
+            Self::NotOwner | Self::NoOwner | Self::Unknown => None,
+        }
+    }
+
+    /// Why a card behind a gate is closed to this device, as `todo.accepts` names it.
+    pub(super) fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Owner(_) => None,
+            Self::NotOwner | Self::NoOwner => Some(NOT_OWNER_DEVICE),
+            Self::Unknown => Some("device_unknown"),
+        }
+    }
+}
+
+/// Why a card behind `gate` takes no answer from the device that asks, and lets it take none back. Item reads, the answer
+/// route and the reopen route all ask here.
+/// With no owner devices set no device is the owner's, so only ordinary cards are answered.
+pub(super) fn refusal(gate: AnswerGate, asking: &Lookup) -> Option<Refusal> {
+    let request = match gate {
+        AnswerGate::Anyone => return None,
+        AnswerGate::Approval => "answer or reopen an approval request",
+        AnswerGate::Connection => "answer or reopen a connection request",
+        AnswerGate::Spending => "answer or reopen a spending request",
+        AnswerGate::Resume => "answer whether a stopped goal goes on",
+        AnswerGate::Act => "reopen a question that lets an act run",
+    };
+    let but = match asking {
+        Lookup::Owner(_) => return None,
+        Lookup::NotOwner => ".",
+        Lookup::NoOwner => {
+            ", and none is set: start lina-core serve with --owner-login and --owner-devices."
+        }
+        Lookup::Unknown => ". The core could not find out which device this is.",
+    };
+    Some(Refusal::new(
+        StatusCode::FORBIDDEN,
+        NOT_OWNER_DEVICE,
+        format!("Only an owner device can {request}{but}"),
+    ))
 }
 
 pub(crate) struct Device {
@@ -225,6 +288,7 @@ fn socket_address(text: &str) -> Option<SocketAddr> {
     ))
 }
 
+/// None when the lookup failed or took too long.
 async fn whois(tailscale: &str, address: IpAddr) -> Option<(String, String)> {
     let mut cmd = Command::new(tailscale);
     cmd.args(["whois", "--json", &address.to_string()])
@@ -251,6 +315,69 @@ async fn whois(tailscale: &str, address: IpAddr) -> Option<(String, String)> {
     Some((login.to_owned(), device.to_lowercase()))
 }
 
+/// Where a request came from, for a handler that asks whois only when its answer depends on the device.
+#[derive(Clone, Copy)]
+pub(super) struct Asker(Option<IpAddr>);
+
+impl Asker {
+    /// No address is looked up with no owner devices set.
+    async fn of(parts: &Parts, owner: &Owner) -> Self {
+        if !owner.anybody() {
+            return Self(None);
+        }
+        Self(address(parts, owner).await)
+    }
+
+    /// The device at this address. Each call runs whois, and none runs with no owner devices set.
+    pub(super) async fn device(&self, owner: &Owner) -> Lookup {
+        if !owner.anybody() {
+            return Lookup::NoOwner;
+        }
+        let Some(address) = self.0 else {
+            return Lookup::Unknown;
+        };
+        match whois(&owner.tailscale, address).await {
+            Some((login, name)) if owner.admits(&login, &name) => {
+                Lookup::Owner(Device { login, name })
+            }
+            Some(_) => Lookup::NotOwner,
+            None => {
+                let mut failed = owner.failed.lock().expect("failed lookups");
+                *failed.entry(address).or_default() += 1;
+                Lookup::Unknown
+            }
+        }
+    }
+
+    /// What this device's reads depend on, as text that changes when they have to be made again: whether it is the
+    /// owner's, and how many of its lookups failed before this one. None while the lookup fails.
+    pub(super) async fn rights(&self, owner: &Owner) -> Option<String> {
+        // Counted before the lookup, so a read that fails during it still changes the next text.
+        let failed = self.0.and_then(|a| {
+            owner
+                .failed
+                .lock()
+                .expect("failed lookups")
+                .get(&a)
+                .copied()
+        });
+        let device = match self.device(owner).await {
+            Lookup::Owner(_) => "-owner",
+            Lookup::NotOwner | Lookup::NoOwner => "",
+            Lookup::Unknown => return None,
+        };
+        Some(failed.map_or_else(|| device.to_owned(), |n| format!("{device}-{n}")))
+    }
+}
+
+impl FromRequestParts<Arc<App>> for Asker {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Infallible> {
+        Ok(Self::of(parts, &app.owner).await)
+    }
+}
+
 impl OptionalFromRequestParts<Arc<App>> for Device {
     type Rejection = Infallible;
 
@@ -258,17 +385,12 @@ impl OptionalFromRequestParts<Arc<App>> for Device {
         parts: &mut Parts,
         app: &Arc<App>,
     ) -> Result<Option<Self>, Infallible> {
-        let owner = &app.owner;
-        if !owner.anybody() {
-            return Ok(None);
-        }
-        let Some(addr) = address(parts, owner).await else {
-            return Ok(None);
-        };
-        Ok(whois(&owner.tailscale, addr)
-            .await
-            .filter(|(login, device)| owner.admits(login, device))
-            .map(|(login, name)| Device { login, name }))
+        Ok(
+            match Asker::of(parts, &app.owner).await.device(&app.owner).await {
+                Lookup::Owner(device) => Some(device),
+                Lookup::NotOwner | Lookup::NoOwner | Lookup::Unknown => None,
+            },
+        )
     }
 }
 
@@ -280,7 +402,7 @@ impl FromRequestParts<Arc<App>> for Device {
             Ok(Some(device)) => Ok(device),
             Ok(None) | Err(_) => Err(Refusal::new(
                 StatusCode::FORBIDDEN,
-                "not_owner_device",
+                NOT_OWNER_DEVICE,
                 "this is written only from the owner's devices",
             )),
         }
@@ -526,6 +648,22 @@ mod tests {
         ] {
             assert_eq!(owner.admits(login, device), admitted, "{login} on {device}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_fails_during_the_socket_s_own_changes_its_next_rights() {
+        let whois = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/whois");
+        let phone = vec!["phone".into()];
+        let owner = Owner::new("owner@example.com".into(), phone, whois.into()).unwrap();
+        let address = IpAddr::from([100, 64, 0, 1]);
+        let asker = Asker(Some(address));
+        // The first poll of `rights` starts its lookup; the other request's failure lands before that one ends.
+        let (during, ()) = tokio::join!(asker.rights(&owner), async {
+            owner.failed.lock().unwrap().insert(address, 1);
+        });
+        let next = asker.rights(&owner).await;
+        assert_eq!(during.as_deref(), Some("-owner"));
+        assert_eq!(next.as_deref(), Some("-owner-1"));
     }
 
     #[test]

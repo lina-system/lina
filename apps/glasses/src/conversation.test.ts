@@ -46,6 +46,14 @@ describe("a to-do a call asked (lina#1683)", () => {
     return { lines: lines.map((line) => `${line.mine ? "me" : "agent"}: ${line.text}`), question: question?.id };
   };
 
+  test("is read and not asked where the core takes no answer from the glasses (lina#1770)", () => {
+    const refused = allow(null);
+    refused.todo.accepts = { options: [], reason: "not_owner_device" };
+    const { lines, question } = shown([...asksTheDay(null), ...asksToAllow(null)], [day(null), refused]);
+    expect(lines).toContain(`agent: ${approval.words.text}`);
+    expect(question).toBe("day");
+  });
+
   test("is one line while it waits, an approval in the core's words", () => {
     expect(shown(asksToAllow(null), [allow(null)])).toEqual({ lines: ["me: Clean up the folder.", `agent: ${approval.words.text}`, "agent: I asked."], question: "allow" });
     expect(shown(asksTheDay(null), [day(null)])).toEqual({ lines: ["me: Book the meeting.", "agent: Which day?", "agent: I asked which day."], question: "day" });

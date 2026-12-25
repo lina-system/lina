@@ -53,7 +53,8 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
     const body = line.asked ? askedText(line.asked) : ((open ? title : said || card) ?? "");
     const text = body && line.label ? `${line.label}\n${body}` : body;
     lines.push({ mine: false, text });
-    if (open) {
+    // The core takes no answer to it from these glasses, so it is read and not asked (lina#1770).
+    if (open && item.todo.accepts.reason === null) {
       const options = choices(item);
       question = { id: item.id, item, title: text, options, labels: options.map((option) => answerLabel(item, option)) };
     }

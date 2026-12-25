@@ -1,0 +1,52 @@
+{
+  "includes": [
+    "linux_build_server"
+  ],
+  "items": [
+    {
+      "id": "gpu-driver",
+      "why": "A GPU kit is known to work only with the driver it was proven on.",
+      "state": "required",
+      "check": {
+        "needs_join": true,
+        "probe": {
+          "kind": "gpu_driver_as_proven"
+        }
+      },
+      "after": [
+        "linux"
+      ]
+    },
+    {
+      "id": "gpu-container-runtime",
+      "why": "A slot sees a GPU only through it.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "gpu_container_runtime"
+        }
+      },
+      "after": [
+        "container-runtime"
+      ]
+    },
+    {
+      "id": "gpu-kit-proof",
+      "why": "A version check does not show that a kit runs on the GPU.",
+      "state": "required",
+      "check": {
+        "needs_join": true,
+        "probe": {
+          "kind": "gpu_kits_proven"
+        }
+      },
+      "after": [
+        "gpu-driver",
+        "gpu-container-runtime",
+        "slot-image",
+        "node-polling"
+      ]
+    }
+  ]
+}

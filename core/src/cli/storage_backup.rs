@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{File, TryLockError};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
@@ -7,9 +8,11 @@ use std::time::SystemTime;
 use std::{env, fs, io};
 
 use chrono::{DateTime, NaiveDate, Utc};
-use lina_core::backup::{LOST, REPLACED, days, sync};
+use lina_core::backup::{BY_CORE, LOST, REPLACED, days, sync};
 use lina_core::forge::{self, ForgeError};
 use lina_core::large_files::Address;
+use lina_core::storage_results::{self, Operation, Outcome};
+use lina_core::store::{OwnerStore, StoreError};
 use lina_core::withdrawals;
 use tokio::process::Command;
 use tokio_postgres::{Config, GenericClient, IsolationLevel, Transaction};
@@ -42,17 +45,28 @@ struct Source<'a> {
     forge: &'a str,
     large_files: Option<&'a str>,
     region: &'a str,
+    /// What a failure at this point is stored as.
+    step: Cell<Outcome>,
 }
+
+/// What a backup is called in the store when the caller gives it no name.
+const TARGET: &str = "main";
 
 pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     let (mut url, mut keep, mut container) = (None, FORGET_DAYS, None);
     let (mut large_files, mut region) = (None, DEFAULT_LARGE_FILES_REGION);
+    let mut target = TARGET;
     parse_pairs(flags, |flag, value| {
         match flag {
             "--forge" => url = Some(value),
             "--store-container" => container = Some(value),
+            "--record" => target = crate::storage_target(value)?,
             "--keep" => keep = value.parse().ok().filter(|d| *d > 0).ok_or(Error::Usage)?,
-            "--large-files" => large_files = Some(value),
+            "--large-files" => {
+                // Wrong arguments are no result, so they are refused before anything is taken.
+                Address::parse(value).ok_or(Error::Usage)?;
+                large_files = Some(value);
+            }
             "--large-files-region" => region = value,
             _ => return Err(Error::Usage),
         }
@@ -64,49 +78,47 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
         container,
         large_files,
         region,
+        step: Cell::new(Outcome::FolderFailed),
     };
     let folder = Path::new(folder);
-    // The dump holds the whole store without its row security, so nothing here or from pg_dump and git is ever open to
-    // others. The umask is the process's own, and this command is all it runs. A default ACL on the folder replaces the
-    // umask, so what stands in the folder itself asks for its mode as well.
-    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
-    fs::create_dir_all(folder)?;
-    let lock = alone(folder)?;
-    finish_replacements(folder, &lock)?;
-    let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
-    let partial = folder.join(format!("{today}.partial"));
-
-    let home = env::var_os("LINA_HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
-    let keeps_withdrawals = match &home {
-        Some(home) => source.set(home, folder, &partial).await?,
-        None => {
-            empty(&partial)?;
-            source.dump(&partial, None).await?;
-            let made = source.bundles(&owner_client().await?, &partial).await?;
-            if let Some(earlier) = storage_set::earlier(folder)? {
-                tell_lost(&earlier.gone(&made));
-            }
-            absent_is_removed(fs::remove_dir_all(partial.join(CLONES)))?;
-            eprintln!(
-                "lina-core: LINA_HOME is not set: this backup holds the database and the repositories, and no large \
-                 files, installation files or uncommitted uploads"
-            );
-            false
+    let made = source.make(folder).await;
+    // The core keeps the results of the backups it starts and tells the person itself.
+    // One that was refused because another still runs is no result: that one's own counts.
+    if env::var_os(BY_CORE).is_none() && !matches!(made, Err(Error::BackupRuns(_))) {
+        let outcome = made
+            .as_ref()
+            .map_or_else(|_| source.step.get(), |_| Outcome::Good);
+        // The backup stands or falls by itself: a store that cannot keep its result changes neither.
+        if let Err(error) = record(source.config, target, outcome).await {
+            eprintln!("lina-core: the result of this backup was not stored: {error}");
         }
-    };
-
-    // A set replaces an older one only once a power loss cannot take its contents.
-    to_disk(&partial)?;
-    publish(folder, &lock, &partial, today)?;
-    finish_replacements(folder, &lock)?;
-    prune(folder, today, keep)?;
-    if let Some(home) = home.filter(|_| keeps_withdrawals) {
+    }
+    let made = made?;
+    finish_replacements(folder, &made.lock)?;
+    prune(folder, made.day, keep)?;
+    if let Some(home) = made.withdrawals {
         // The set does not know what was withdrawn while it was taken.
         withdrawals::sync(&mut owner_store().await?, folder, &home).await?;
     }
     Ok(())
+}
+
+async fn record(config: Config, target: &str, outcome: Outcome) -> Result<(), StoreError> {
+    let store = OwnerStore::connect(config, 1).await?;
+    let mut client = store.client().await?;
+    let tx = client.transaction().await?;
+    let now = SystemTime::now();
+    storage_results::record(&tx, Operation::Backup, target, outcome, now).await?;
+    Ok(tx.commit().await?)
+}
+
+/// A set that has its day's name.
+struct Made {
+    day: NaiveDate,
+    /// The `LINA_HOME` whose withdrawals the folder keeps.
+    withdrawals: Option<PathBuf>,
+    /// Held until the older sets are gone.
+    lock: File,
 }
 
 /// The core reads these lines for its notice.
@@ -128,10 +140,7 @@ fn alone(folder: &Path) -> Result<File, Error> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            return Err(Error::Storage(format!(
-                "another backup is running in {}",
-                folder.display()
-            )));
+            return Err(Error::BackupRuns(folder.display().to_string()));
         }
         // Some network filesystems cannot lock a folder: a backup without the guard is better than none.
         Err(TryLockError::Error(e)) => {
@@ -217,6 +226,58 @@ fn empty(partial: &Path) -> io::Result<()> {
 }
 
 impl Source<'_> {
+    /// Writes today's set and gives it its name. A failure is of the kind `step` holds then.
+    async fn make(&self, folder: &Path) -> Result<Made, Error> {
+        // The dump holds the whole store without its row security, so nothing here or from pg_dump and git is ever
+        // open to others. The umask is the process's own, and this command is all it runs. A default ACL on the folder
+        // replaces the umask, so what stands in the folder itself asks for its mode as well.
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+        fs::create_dir_all(folder)?;
+        let lock = alone(folder)?;
+        finish_replacements(folder, &lock)?;
+        let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
+        let partial = folder.join(format!("{today}.partial"));
+
+        self.step.set(Outcome::SetFailed);
+        let home = env::var_os("LINA_HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from);
+        let keeps_withdrawals = match &home {
+            Some(home) => self.set(home, folder, &partial).await?,
+            None => {
+                self.empty(&partial)?;
+                self.dump(&partial, None).await?;
+                let made = self.bundles(&owner_client().await?, &partial).await?;
+                if let Some(earlier) = storage_set::earlier(folder)? {
+                    tell_lost(&earlier.gone(&made));
+                }
+                absent_is_removed(fs::remove_dir_all(partial.join(CLONES)))?;
+                eprintln!(
+                    "lina-core: LINA_HOME is not set: this backup holds the database and the repositories, and no large \
+                     files, installation files or uncommitted uploads"
+                );
+                false
+            }
+        };
+
+        self.step.set(Outcome::FolderFailed);
+        // A set replaces an older one only once a power loss cannot take its contents.
+        to_disk(&partial)?;
+        publish(folder, &lock, &partial, today)?;
+        Ok(Made {
+            day: today,
+            withdrawals: home.filter(|_| keeps_withdrawals),
+            lock,
+        })
+    }
+
+    fn empty(&self, partial: &Path) -> io::Result<()> {
+        self.step.set(Outcome::FolderFailed);
+        empty(partial)?;
+        self.step.set(Outcome::SetFailed);
+        Ok(())
+    }
+
     /// Takes one consistent set: the dump, the counts beside it and the references checked at the end all see one
     /// snapshot, and what they name is copied after it. A running core can still move a file in between, so a set that
     /// lacks one is taken again. Answers whether the folder has the store's withdrawals.
@@ -241,7 +302,7 @@ impl Source<'_> {
         let earlier = storage_set::earlier(folder)?;
         let mut before = None;
         for _ in 0..ATTEMPTS {
-            empty(partial)?;
+            self.empty(partial)?;
             let tx = client
                 .build_transaction()
                 .isolation_level(IsolationLevel::RepeatableRead)
@@ -339,6 +400,7 @@ impl Source<'_> {
     }
 
     async fn dump(&self, into: &Path, snapshot: Option<&str>) -> Result<(), Error> {
+        self.step.set(Outcome::DumpFailed);
         let mut cmd = postgres(&self.config, self.container, "pg_dump");
         cmd.arg("--format=custom");
         if let Some(snapshot) = snapshot {
@@ -349,7 +411,9 @@ impl Source<'_> {
             &into.join("db.dump"),
         )?;
         cmd.stdin(Stdio::null()).stdout(dump);
-        run_postgres(cmd, "pg_dump", self.container, "take the dump there").await
+        run_postgres(cmd, "pg_dump", self.container, "take the dump there").await?;
+        self.step.set(Outcome::SetFailed);
+        Ok(())
     }
 
     /// Bundles every repository the database can name. The dump comes first, so the bundles hold every commit its rows
@@ -359,6 +423,7 @@ impl Source<'_> {
         client: &impl GenericClient,
         into: &Path,
     ) -> Result<Vec<Repository>, Error> {
+        self.step.set(Outcome::BundleFailed);
         let (current, areas) = area_repos(client).await?;
         let wanted = areas
             .iter()
@@ -368,6 +433,7 @@ impl Source<'_> {
         for (name, required) in wanted {
             made.extend(bundle(self.forge, name, into, required).await?);
         }
+        self.step.set(Outcome::SetFailed);
         Ok(made)
     }
 }

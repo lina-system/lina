@@ -1,0 +1,93 @@
+{
+  "items": [
+    {
+      "id": "supported-os",
+      "why": "LINA runs on Linux and macOS only.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "os",
+          "any": [
+            "linux",
+            "macos"
+          ]
+        }
+      }
+    },
+    {
+      "id": "clock-sync",
+      "why": "Leases, expiries and TLS certificates need the right time.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "clock_synced"
+        }
+      }
+    },
+    {
+      "id": "core-reach",
+      "why": "The machine calls the core. The core never calls in.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "reach",
+          "target": "core"
+        }
+      },
+      "after": [
+        "clock-sync"
+      ]
+    },
+    {
+      "id": "node-polling",
+      "why": "The core learns the machine's capacity and gives it work through its node's polls.",
+      "state": "required",
+      "check": {
+        "needs_join": true,
+        "probe": {
+          "kind": "node_polling"
+        }
+      },
+      "after": [
+        "core-reach"
+      ]
+    },
+    {
+      "id": "inbound-ports",
+      "why": "A port nobody declared is an entrance nobody watches.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "inbound_ports_declared"
+        }
+      }
+    },
+    {
+      "id": "free-disk",
+      "why": "A full disk fails runs and services at once.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "free_disk_above_floor"
+        }
+      }
+    },
+    {
+      "id": "run-secrets",
+      "why": "A run reads only the secrets it was given. Slots start with an empty home.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "secrets_readable_by_runs"
+        }
+      }
+    }
+  ]
+}

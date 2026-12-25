@@ -1,8 +1,8 @@
-import type { Answer, GoalItem, Item, Run, TaskItem } from "../api/client";
+import type { Answer, GoalItem, Item, Run, TaskItem, TodoItem } from "../api/client";
 import { imagesOnly } from "../../../web/src/markdown";
 import { dayLabel } from "../time";
 import { READING_WORD, SEP, W } from "../words";
-import { endable, ownTodo } from "./items";
+import { answerRefused, endable, ownTodo } from "./items";
 import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
 
 /** An approval names the request it was read on, so the core refuses it once the card asks for something else. */
@@ -72,7 +72,7 @@ export type Mark =
   | { readonly kind: "agent" }
   | { readonly kind: "task"; readonly step: "not_started" | "going" | "passed" };
 
-export interface CardOption { readonly value: string; readonly label: string; readonly picture: string | null; readonly recommended: boolean }
+export interface CardOption { readonly value: string; readonly label: string; readonly picture: string | null; readonly recommended: boolean; readonly accepted: boolean }
 
 export interface Card {
   readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
@@ -83,6 +83,8 @@ export interface Card {
   /** Why a question is asked, open or answered; null on every other card and when the agent gave none in words. */
   readonly reason: string | null;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
+  /** Why the core takes no answer to it from this device. */
+  readonly refused: TodoItem["todo"]["accepts"]["reason"];
   readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
   readonly spend: Spend | null;
 }
@@ -93,7 +95,7 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, judgement: false, reason: null, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, judgement: false, reason: null, status: item.line, folded: false, options: [], pictures: false, refused: answerRefused(item), rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
     const spend = spendOf(item);
@@ -125,7 +127,7 @@ export function cardOf(item: Item, context: CardContext): Card {
   }
   const mark: Mark = endable(item) ? { kind: "checkbox", ticked: context.ticked } : { kind: "question" };
   const struck = endable(item) && context.ticked;
-  const { approval } = item.todo;
+  const { approval } = item.todo, accepts = (value: string) => item.todo.accepts.options.includes(value);
   if (approval) {
     // The core's words for the approval (lina#323), laid out: what is done, what to (the item's own title, else the command
     // as code), and the rest beside the agent.
@@ -133,12 +135,12 @@ export function cardOf(item: Item, context: CardContext): Card {
     return {
       ...card, mark, struck, title: words.action, status: [name || item.agent, ...words.beside].join(SEP),
       // Approving comes first, as the filled button; refusing stands beside it.
-      options: choices(item).sort((a, b) => Number(b === "approve") - Number(a === "approve")).map((value): CardOption => ({ value, label: answerLabel(item, value), picture: null, recommended: false })),
+      options: choices(item).sort((a, b) => Number(b === "approve") - Number(a === "approve")).map((value): CardOption => ({ value, label: answerLabel(item, value), picture: null, recommended: false, accepted: accepts(value) })),
       approval: { line: words.about ?? null, code: words.command, wraps: words.beside.length > 0 },
     };
   }
   const asked = goalAsk(item), { judgement } = item.todo, recommend = judgement ? undefined : item.todo.recommend;
-  const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
+  const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend, accepted: accepts(value) }));
   // Gone ahead, the card says what was taken and that it was taken by default; another option is the person's correction.
   const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? item.todo.recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
   const canTakeRest = (row: Item) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id

@@ -64,11 +64,11 @@ async fn record_risk(s: &Store, item: &str, at: DateTime<Utc>) {
     });
 }
 
-async fn dispatch(s: &Store, at: DateTime<Utc>) -> DispatchBatch {
+pub(super) async fn dispatch(s: &Store, at: DateTime<Utc>) -> DispatchBatch {
     sh!(s, |tx| outgoing::dispatch_due(tx, at, "UTC").await)
 }
 
-async fn subscribe(s: &Store) {
+pub(super) async fn subscribe(s: &Store) {
     sh!(s, |tx| {
         let endpoint = "https://fcm.googleapis.com/fcm/send/test-dev";
         lina_core::push::push_subscribe(tx, endpoint, &[4u8; 65], &[1u8; 16], None, None).await?;
@@ -77,7 +77,7 @@ async fn subscribe(s: &Store) {
 }
 
 /// The messages the subscribed device is owed, which it then gets.
-async fn pushed(s: &Store) -> Vec<serde_json::Value> {
+pub(super) async fn pushed(s: &Store) -> Vec<serde_json::Value> {
     sh!(s, |tx| {
         let owed = lina_core::push::push_owed(tx).await?;
         for one in &owed {
@@ -91,12 +91,12 @@ async fn pushed(s: &Store) -> Vec<serde_json::Value> {
     })
 }
 
-async fn icon(s: &Store) -> i64 {
+pub(super) async fn icon(s: &Store) -> i64 {
     sh!(s, |tx| outgoing::open_now_badge_count(tx).await)
 }
 
 /// The events of the outgoing record after `seq`, as kind and id.
-async fn outgoing_events(s: &Store, seq: i64) -> Vec<(String, String)> {
+pub(super) async fn outgoing_events(s: &Store, seq: i64) -> Vec<(String, String)> {
     events_after(s, seq)
         .await
         .into_iter()
@@ -105,7 +105,7 @@ async fn outgoing_events(s: &Store, seq: i64) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn last_seq(s: &Store) -> i64 {
+pub(super) async fn last_seq(s: &Store) -> i64 {
     q1!(s, "SELECT coalesce(max(seq), 0) FROM public.events")
 }
 

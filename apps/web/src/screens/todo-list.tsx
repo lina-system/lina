@@ -1,10 +1,10 @@
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useId, useState } from "preact/hooks";
 import type { Item } from "../../../client/src/api/client";
 import { WORK_ONLY } from "../mode";
 import { chatHolding, localDay } from "../../../client/src/model";
 import type { Card } from "../../../client/src/model/card";
-import { assignedOther, reopenable, type GoalLine, type TodoGroup, type TodoRow } from "../../../client/src/model/items";
+import { answerRefused, assignedOther, reopening, type GoalLine, type TodoGroup, type TodoRow } from "../../../client/src/model/items";
 import { currentPath, back, navigate, openTodoPanel, parse, type TodoPanel } from "../router";
 import { dayLabel } from "../../../client/src/time";
 import { CHECK_TOGETHER, useActions } from "../ui/actions";
@@ -12,7 +12,7 @@ import { ItemActions } from "../ui/canon/item-actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
 import { ChevronIcon, LockIcon } from "../ui/icons";
 import { ListFilters } from "../ui/list-filters";
-import { AgentMark, agentName, CloseButton, Empty, ErrorLine, useApp, useOutgoingSeen } from "../ui/parts";
+import { AgentMark, agentName, CloseButton, Empty, ErrorLine, useApp, useOutgoingSeen, Refused, refusedProps } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { QuickAddForm } from "../ui/quick-add";
 import { DueDate, MoreRow } from "../ui/rows";
@@ -64,7 +64,7 @@ export function TodoListScreen() {
   const groups = model.todoList.groups;
   const mine = groups.flatMap((group) => group.rows);
   const sections = byGoal ? groupByGoal(mine) : groups.map((group) => ({ ...group, title: GROUP_WORD[group.id] }));
-  const withEvidence = mine.filter((row) => row.item.todo.evidence && row.item.todo.endable).map((row) => row.id), picked = withEvidence.filter((id) => !leftOut.has(id));
+  const withEvidence = mine.filter((row) => row.item.todo.evidence && row.item.todo.endable && !answerRefused(row.item)).map((row) => row.id), picked = withEvidence.filter((id) => !leftOut.has(id));
   const pick = (id: string) => setLeftOut((left) => { const next = new Set(left); if (!next.delete(id)) next.add(id); return next; }), checkError = actions.error(CHECK_TOGETHER)?.line;
   if (store.version === 0 || store.unread()) return <Empty />;
   return (
@@ -121,10 +121,20 @@ function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoR
           {!card.approval && row.note && !(card.options.length && card.reason) ? <p class="box-text">{row.note}</p> : null}
           {decision ? <ItemCard id={row.id} selected reasonShown={!card.options.length} /> : <PreparedLines item={row.item} class="prepared" />}
           <span class="sub">{W.kept(name)}</span>
-          <ItemActions onOriginal={() => openItem({ kind: "item", id: row.id })} onDone={card.mark.kind === "checkbox" && !card.mark.ticked ? () => actions.tick(row.id) : undefined} onReply={talk} replyLabel={ROUND9_WORD.talkWith(name)} />
+          <ItemActions onOriginal={() => openItem({ kind: "item", id: row.id })} onDone={card.mark.kind === "checkbox" && !card.mark.ticked && card.refused === null ? () => actions.tick(row.id) : undefined} onReply={talk} replyLabel={ROUND9_WORD.talkWith(name)} />
         </div>
       ) : null}
     </TodoItemRow>
+  );
+}
+
+function ReopenMark({ id, title, refused }: { id: string; title: string; refused: keyof typeof W.reopenRefused | null }) {
+  const actions = useActions(), why = useId();
+  return (
+    <>
+      <button type="button" class="item-card-mark is-checkbox is-done" aria-pressed={true} aria-label={W.reopen(title)} disabled={actions.cardBusy(id)} {...refusedProps(refused !== null, why)} onClick={() => { if (refused === null) void actions.reopen(id); }} />
+      <Refused id={why} line={refused && W.reopenRefused[refused]} />
+    </>
   );
 }
 
@@ -138,7 +148,7 @@ function FinishedFold({ cardFor, onOpen, actions }: { cardFor: (item: Item) => C
       {open ? (
         <ul class="rows group-card" aria-label={W.done}>
           {rows.map((row) => <TodoItemRow key={row.id} testid="finished-row" id={row.id} title={row.title} onClick={() => onOpen(row.item.id)} error={actions.cardError(row.id)}
-            mark={reopenable(row.item) ? <button type="button" class="item-card-mark is-checkbox is-done" aria-pressed={true} aria-label={W.reopen(row.title)} disabled={actions.cardBusy(row.id)} onClick={() => void actions.reopen(row.id)} /> : <CardMark card={cardFor(row.item)} />}
+            mark={reopening(row.item) ? <ReopenMark id={row.id} title={row.title} refused={reopening(row.item)!.refused} /> : <CardMark card={cardFor(row.item)} />}
             trail={<><span class="trail" data-testid="finished-when"><span>{`${row.done ? W.done : STATE_WORD.stopped} ${dayLabel(localDay(row.at))}`}</span>{row.item.due ? <span>{`${W.due} ${dayLabel(row.item.due)}`}</span> : null}</span><AgentMark id={row.keeper} /></>} />)}
           {more ? <MoreRow title={W.done} hidden={0} line={W.readMore} loading={reading} onOpen={() => void readMore()} /> : null}
         </ul>

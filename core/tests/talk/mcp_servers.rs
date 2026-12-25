@@ -238,6 +238,46 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
 }
 
 #[tokio::test]
+async fn a_check_counts_only_for_the_agent_and_the_server_entry_it_was_made_with() {
+    let id = "mcp_facts";
+    let entry =
+        |key: &str| json!({"fixture": fixture(id, "fixture", json!({"env": {"KEY": key}}))});
+    let replies = rs! { call1("look", "mcp__fixture_look", json!({"text": "one"})), says("Read.") };
+    let (db, _m, core, home) = setup_mcp(id, entry("first-sample"), replies, true);
+    db.lina_core(&[
+        "agent",
+        "set",
+        "beta",
+        "--model",
+        "test-model",
+        "--mcp-servers",
+        "fixture",
+    ]);
+    say_ok(&core, "Read one.").await;
+    assert_eq!(called(id, "fixture"), ["look"]);
+    let checks = async || {
+        let view = get_json(&core, "/mcp/connections").await;
+        let rows = arr(&view["connections"]);
+        assert_eq!(rows.len(), 2, "{view}");
+        [("alpha", &rows[0]), ("beta", &rows[1])].map(|(agent, row)| {
+            assert_eq!(row["agent"], agent);
+            assert_eq!(row["route"], "fixture");
+            (row["tools"]["ok"].clone(), row["read"]["ok"].clone())
+        })
+    };
+    let good = (json!(true), json!(true));
+    let none = (Value::Null, Value::Null);
+    assert_eq!(checks().await, [good.clone(), none.clone()]);
+    let config = home.join("mcp.json");
+    let first = fs::read(&config).unwrap();
+    let other_key = json!({"mcpServers": entry("second-sample")});
+    fs::write(&config, other_key.to_string()).unwrap();
+    assert_eq!(checks().await, [none.clone(), none.clone()]);
+    fs::write(&config, first).unwrap();
+    assert_eq!(checks().await, [good, none]);
+}
+
+#[tokio::test]
 async fn an_external_tool_named_tool_search_still_requires_approval() {
     let id = "mcp_lookup_name";
     let srv = json!({"fixture": fixture(id, "fixture", json!({}))});
@@ -408,6 +448,36 @@ async fn an_approval_removed_before_its_registration_is_not_saved_by_a_later_sta
 }
 
 #[tokio::test]
+async fn an_unsaved_approval_removed_through_the_api_is_not_saved_by_a_later_start() {
+    registration_chat("mcp_unsaved_api", RegistrationCase::RemovedUnsavedByApi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_removed_through_the_api_while_it_is_being_saved_stays_removed() {
+    registration_chat("mcp_race_api", RegistrationCase::RemovedWhileSavingByApi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_removed_in_chat_while_it_is_being_saved_stays_removed() {
+    registration_chat("mcp_race_chat", RegistrationCase::RemovedWhileSavingInChat).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_approval_of_the_same_name_holds_while_the_older_one_is_being_saved() {
+    registration_chat("mcp_race_newer", RegistrationCase::NewerWhileSaving).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_removed_before_its_save_is_confirmed_is_not_called_unconfirmed() {
+    registration_chat("mcp_lost_removed", RegistrationCase::LostThenRemoved).await;
+}
+
+#[tokio::test]
+async fn a_save_that_ends_while_the_next_start_waits_for_it_is_reported_once() {
+    registration_chat("mcp_saved_late", RegistrationCase::StoppedThenSaved).await;
+}
+
+#[tokio::test]
 async fn ending_an_unsaved_approval_does_not_claim_to_remove_another_connection_of_that_name() {
     registration_chat("mcp_unsaved_shared", RegistrationCase::RemovedUnsavedNameInUse).await;
 }
@@ -474,15 +544,78 @@ async fn lose_commit(dsn: &str) -> (String, tokio::sync::oneshot::Receiver<()>) 
     )
 }
 
+/// Holds what the core sends on its owner connections.
+#[derive(Default)]
+struct Hold {
+    /// The next thing sent is held, once.
+    armed: std::sync::atomic::AtomicBool,
+    held: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+/// Puts [`Hold`] before the store of `dsn`. An approval is committed on another connection, so when its save is held here,
+/// the save has not taken a lock yet.
+async fn hold_owner(dsn: &str) -> (String, std::sync::Arc<Hold>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, copy};
+    use tokio::net::{TcpListener, TcpStream};
+    let port = dsn.parse::<tokio_postgres::Config>().unwrap().get_ports()[0];
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let hold = std::sync::Arc::new(Hold::default());
+    let shared = hold.clone();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let hold = shared.clone();
+            tokio::spawn(async move {
+                let mut server = TcpStream::connect(("127.0.0.1", port)).await?;
+                let (mut from_client, mut to_client) = client.split();
+                let (mut from_server, mut to_server) = server.split();
+                let requests = async {
+                    let mut data = vec![0; 16 * 1024];
+                    loop {
+                        let size = from_client.read(&mut data).await?;
+                        if size == 0 {
+                            return Ok::<_, std::io::Error>(());
+                        }
+                        if hold.armed.swap(false, SeqCst) {
+                            hold.held.notify_one();
+                            hold.release.notified().await;
+                        }
+                        to_server.write_all(&data[..size]).await?;
+                    }
+                };
+                tokio::select! {
+                    sent = requests => sent,
+                    received = copy(&mut from_server, &mut to_client) => received.map(|_| ()),
+                }
+            });
+        }
+    });
+    (
+        dsn.replace(
+            &format!("port={port}"),
+            &format!("port={} sslmode=disable", address.port()),
+        ),
+        hold,
+    )
+}
+
 enum RegistrationCase {
     ChatWriteFailed,
     Normal,
     Lost,
+    LostThenRemoved,
     AccountChanged,
+    NewerWhileSaving,
+    RemovedWhileSavingByApi,
+    RemovedWhileSavingInChat,
     Stopped,
+    StoppedThenSaved,
     StoppedThenTaken,
     StoppedThenRemoved,
     RemovedUnsaved,
+    RemovedUnsavedByApi,
     RemovedUnsavedNameInUse,
     Disconnected,
     SecondDevice,
@@ -505,9 +638,27 @@ async fn open_page(core: &Core, path: &str, from: &str) -> reqwest::Response {
         .unwrap()
 }
 
+/// How the mock server of [`registration_chat`] behaves now.
+#[derive(Default)]
+struct Upstream {
+    /// A tool call answers with a tool error.
+    failing: std::sync::atomic::AtomicBool,
+    /// The access token is refused, and so is its refresh.
+    revoked: std::sync::atomic::AtomicBool,
+    /// A tool call says it started and waits for `release`.
+    holding: std::sync::atomic::AtomicBool,
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
 async fn registration_chat(name: &str, reply: RegistrationCase) {
     use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
-    use axum::{Json, Router, http::HeaderMap, routing::post as route};
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        response::IntoResponse,
+        routing::post as route,
+    };
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -522,6 +673,8 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     let meta = base.clone();
     let auth = base.clone();
     let reads = Arc::new(AtomicUsize::new(0));
+    let upstream = Arc::new(Upstream::default());
+    let mocked = upstream.clone();
     let anonymous = |headers: &HeaderMap| {
         for name in ["authorization", "cookie", "x-lina-token"] {
             assert!(!headers.contains_key(name));
@@ -543,14 +696,24 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             anonymous(&headers);
             Json(json!({
                 "issuer":auth, "authorization_endpoint":"https://example.invalid/authorize",
-                "registration_endpoint":format!("{auth}/register"), "token_endpoint":format!("{auth}/token")
+                "registration_endpoint":format!("{auth}/register"), "token_endpoint":format!("{auth}/token"),
+                // No address, so it counts as not offered and the server still connects.
+                "revocation_endpoint":7
             }))
         }))
         .route("/register",route(move || async move { clients.fetch_add(1,SeqCst); Json(json!({"client_id":"test"})) }))
-        .route("/token", route(|| async { Json(json!({"access_token":"fixture-grant-16"})) }))
+        .route("/token", route(|body: String| async move {
+            if body.contains("grant_type=refresh_token") {
+                return (StatusCode::FORBIDDEN, Json(json!({"error":"invalid_grant"})));
+            }
+            (StatusCode::OK, Json(json!({"access_token":"fixture-grant-16","refresh_token":"fixture-renewal-16"})))
+        }))
         .route("/mcp", route(move |headers: HeaderMap, Json(msg): Json<Value>| {
-            let seen = seen.clone();
+            let (seen, upstream) = (seen.clone(), mocked.clone());
             async move {
+                if upstream.revoked.load(SeqCst) {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
                 assert_eq!(headers["authorization"], "Bearer fixture-grant-16");
                 let result = match msg["method"].as_str() {
                     Some("initialize") => json!({"protocolVersion":msg["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}),
@@ -558,11 +721,15 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     Some("tools/call") => {
                         assert_eq!(msg["params"]["name"], "look");
                         seen.fetch_add(1, SeqCst);
-                        json!({"content":[{"type":"text","text":"sample-row-16"}]})
+                        if upstream.holding.load(SeqCst) {
+                            upstream.started.notify_one();
+                            upstream.release.notified().await;
+                        }
+                        json!({"content":[{"type":"text","text":"sample-row-16"}], "isError":upstream.failing.load(SeqCst)})
                     }
                     _ => json!({}),
                 };
-                Json(json!({"jsonrpc":"2.0","id":msg["id"],"result":result}))
+                Json(json!({"jsonrpc":"2.0","id":msg["id"],"result":result})).into_response()
             }
         }));
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -626,6 +793,16 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         search("after16"), call1("look16", tool, json!({})), says("Read."),
         search("other16"), says("Unavailable."),
     };
+    if matches!(reply, RegistrationCase::SecondDevice) {
+        replies.truncate(replies.len() - 2);
+        replies.extend([
+            call1("look17", tool, json!({})),
+            says("It failed."),
+            says("Not available."),
+            call1("look18", tool, json!({})),
+            says("Interrupted."),
+        ]);
+    }
     for i in 0..refused.len() {
         replies.extend([remove(&format!("denied{i}")), says("Unchanged.")]);
     }
@@ -667,6 +844,25 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         replies.truncate(16);
         replies.extend([remove("remove17"), says("Removed.")]);
     }
+    let (let_remove, may_remove) = std::sync::mpsc::channel();
+    if matches!(reply, RegistrationCase::RemovedWhileSavingInChat) {
+        replies.truncate(16);
+        let removal = json!({"action":"remove","url":format!("{base}/mcp"),"route":"fixture","account":"default"});
+        let call = ("remove17".into(), "mcp_connection".into(), removal);
+        replies.extend([
+            Reply::GatedCalls(vec![call], may_remove),
+            says("Removed."),
+        ]);
+    }
+    if matches!(reply, RegistrationCase::NewerWhileSaving) {
+        replies.truncate(16);
+        let second = json!({"action":"connect","url":format!("{base}/mcp"),"route":"fixture","account":"second"});
+        replies.extend([
+            call1("second17", "mcp_connection", second),
+            says("Waiting."),
+            says("Approved."),
+        ]);
+    }
     let background = |req: &Request| {
         source_facts(req).or_else(|| {
             sys(req)
@@ -687,14 +883,23 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             .filter(|text| text.contains("/oauth/sign-in/"));
         told.map_or(scripted, |text| says(&text))
     });
-    let (owner_dsn, mut lost) = if matches!(
-        reply,
-        RegistrationCase::Lost | RegistrationCase::AccountChanged
-    ) {
-        let (dsn, rx) = lose_commit(&db.owner_dsn()).await;
-        (dsn, Some(rx))
-    } else {
-        (db.owner_dsn(), None)
+    let (mut lost, mut hold) = (None, None);
+    let owner_dsn = match reply {
+        RegistrationCase::Lost
+        | RegistrationCase::LostThenRemoved
+        | RegistrationCase::AccountChanged => {
+            let (dsn, rx) = lose_commit(&db.owner_dsn()).await;
+            lost = Some(rx);
+            dsn
+        }
+        RegistrationCase::NewerWhileSaving
+        | RegistrationCase::RemovedWhileSavingByApi
+        | RegistrationCase::RemovedWhileSavingInChat => {
+            let (dsn, held) = hold_owner(&db.owner_dsn()).await;
+            hold = Some(held);
+            dsn
+        }
+        _ => db.owner_dsn(),
     };
     let launch = || {
         Core::launch(
@@ -793,6 +998,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             "alpha만 사용",
             "계정 default",
             "OAuth 로그인 필요",
+            "기능은 로그인 뒤에 확인",
             "신뢰하지 않음",
             "지원 권한 rows.read",
             "요청 권한 미지정",
@@ -896,8 +1102,12 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             && let Some(mut receipt) = lost.take()
         {
             let changed = matches!(reply, RegistrationCase::AccountChanged);
+            let removed = matches!(reply, RegistrationCase::LostThenRemoved);
             let change = if changed {
                 "UPDATE permissions.mcp_registrations SET account='other' WHERE route='fixture';"
+            } else if removed {
+                "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp() WHERE route='fixture';
+                UPDATE world.agents SET mcp_servers=array_remove(mcp_servers,'fixture') WHERE agent_id='alpha';"
             } else {
                 ""
             };
@@ -908,6 +1118,21 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mark_registration()" )).await;
             let response = answer().await.unwrap();
             receipt.try_recv().unwrap();
+            if removed {
+                let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
+                assert_eq!(
+                    db_cnt(&db, &results).await,
+                    0,
+                    "a removed connection was reported"
+                );
+                assert_eq!(response.status(), 200);
+                drop(core);
+                let restarted = launch();
+                on_person(&restarted).await;
+                assert_eq!(db_cnt(&db, &results).await, 0);
+                server.abort();
+                return;
+            }
             ended_turns(&db, turns).await;
             assert_eq!(
                 db_one::<i64>(&db, "SELECT last_value FROM attempts").await,
@@ -944,6 +1169,131 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 check_result(&approved, true).await;
                 assert!(response.status().is_success());
             }
+            server.abort();
+            return;
+        }
+        if turns == 10
+            && let Some(hold) = hold.take()
+        {
+            // The keep job uses an owner connection too, and the hold must catch the save.
+            db_batch(&db, "UPDATE public.routines SET state = 'off'").await;
+            let held = async || {
+                tokio::time::timeout(Duration::from_secs(60), hold.held.notified())
+                    .await
+                    .expect("the save starts");
+            };
+            if matches!(reply, RegistrationCase::NewerWhileSaving) {
+                let second = typed(&format!("Connect {base}/mcp as fixture for second."));
+                done(&frames(&whole(chat(&second).await.unwrap()).await));
+                let cards = on_person(&core).await;
+                let newer = cards.iter().find(|card| card["id"] != approved.as_str());
+                let newer = vs(newer.expect("a second card"), "id").to_owned();
+                hold.armed.store(true, SeqCst);
+                let path = format!("/goals/items/{newer}/answer");
+                let sent = owner(&path).json(&json!({"option":"approve"})).send();
+                let sent = tokio::spawn(sent);
+                held().await;
+                drop(core);
+                assert!(sent.await.unwrap().is_err());
+                hold.release.notify_one();
+                // The core takes a second approval only once the first save has ended. So the newer one is approved before
+                // this, and its row is put to what it leaves behind when it comes in between.
+                let row = async |id: &str, pending: bool| {
+                    let sql = format!(
+                        "UPDATE permissions.mcp_installs SET pending={pending} WHERE approval_id='{id}'"
+                    );
+                    assert_eq!(db_exec(&db, &sql, &[]).await, 1);
+                };
+                row(&newer, false).await;
+                let restored = launch();
+                on_person(&restored).await;
+                hold.armed.store(true, SeqCst);
+                let path = format!("/goals/items/{approved}/answer");
+                let sent = auth(&restored, &path).json(&json!({"option":"approve"}));
+                let sent = tokio::spawn(sent.send());
+                held().await;
+                row(&approved, false).await;
+                row(&newer, true).await;
+                hold.release.notify_one();
+                let response = sent.await.unwrap().unwrap();
+                let active = "SELECT account FROM permissions.mcp_registrations WHERE revoked_at IS NULL";
+                assert_eq!(
+                    db_col::<String>(&db, active).await,
+                    [""; 0],
+                    "the older approval was saved after the newer one had taken its place"
+                );
+                let older = format!("talk.messages WHERE native->>'answers'='{approved}'");
+                assert_eq!(db_cnt(&db, &older).await, 0);
+                assert_eq!(response.status(), 200);
+                drop(restored);
+                let restarted = launch();
+                on_person(&restarted).await;
+                assert_eq!(db_col::<String>(&db, active).await, ["second"]);
+                let listed = "world.agents WHERE agent_id='alpha' AND 'fixture'=ANY(mcp_servers)";
+                assert_eq!(db_cnt(&db, listed).await, 1);
+                ended_turns(&db, turns + 1).await;
+                check_result(&newer, true).await;
+                assert_eq!(db_cnt(&db, &older).await, 0);
+                server.abort();
+                return;
+            }
+            let in_chat = matches!(reply, RegistrationCase::RemovedWhileSavingInChat);
+            let removal = in_chat.then(|| tokio::spawn(chat(&typed("Remove fixture"))));
+            if in_chat {
+                until("the turn that removes is running", || async {
+                    m.requests()
+                        .iter()
+                        .any(|r| r.body.to_string().contains("Remove fixture"))
+                        .then_some(())
+                })
+                .await;
+                // A turn that is older than the approval does not remove it, and none starts before the save has ended.
+                // So the approval is dated back, to have the removal in chat at this point at all.
+                db_batch(&db, "CREATE FUNCTION date_back() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN NEW.opened_at := NEW.opened_at - interval '1 hour'; RETURN NEW; END $$;
+                    CREATE TRIGGER date_back BEFORE INSERT ON permissions.mcp_installs
+                    FOR EACH ROW EXECUTE FUNCTION date_back()").await;
+            }
+            hold.armed.store(true, SeqCst);
+            let sent = tokio::spawn(answer());
+            held().await;
+            let open = "permissions.mcp_installs WHERE pending";
+            assert_eq!(db_cnt(&db, open).await, 1, "approved and not saved yet");
+            if let Some(removal) = removal {
+                let_remove.send(()).unwrap();
+                // The stream stays open until the save has ended, so it is read only as far as the turn's end.
+                let mut said = String::new();
+                read(&mut removal.await.unwrap().unwrap(), &mut said, Some("event: done")).await;
+                assert_eq!(parsed(&m, "remove17"), json!({"removed": true}));
+            } else {
+                let removed = owner("/mcp/connections/remove")
+                    .json(&json!({"agent":"alpha","route":"fixture"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap();
+                assert_eq!(removed["removed"], true, "{removed}");
+            }
+            hold.release.notify_one();
+            let response = sent.await.unwrap().unwrap();
+            let active = "permissions.mcp_registrations WHERE revoked_at IS NULL";
+            let listed = "world.agents WHERE 'fixture'=ANY(mcp_servers)";
+            let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
+            assert_eq!(
+                db_cnt(&db, active).await,
+                0,
+                "a connection removed before its save was saved"
+            );
+            assert_eq!(db_cnt(&db, listed).await, 0);
+            assert_eq!(db_cnt(&db, &results).await, 0);
+            assert_eq!(response.status(), 200);
+            drop(core);
+            let restarted = launch();
+            on_person(&restarted).await;
+            assert_eq!(db_cnt(&db, active).await, 0);
+            assert_eq!(db_cnt(&db, &results).await, 0);
             server.abort();
             return;
         }
@@ -1073,6 +1423,18 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 refused(&denied, OTHER_ADDRESS).await,
                 (400, "oauth_error".into())
             );
+            // Added, signed in, seen with tools and read from are separate facts.
+            let facts = async || {
+                let rows = get_json(&core, "/mcp/connections").await["connections"].clone();
+                assert_eq!(arr(&rows).len(), 1, "{rows}");
+                assert_eq!(rows[0]["registration_id"], json!(approved));
+                rows[0].clone()
+            };
+            let unverified = |row: &Value, sign_in: &str| {
+                assert_eq!(row["sign_in"], sign_in, "{row}");
+                assert!(row["tools"].is_null() && row["read"].is_null(), "{row}");
+            };
+            unverified(&facts().await, "needed");
             let grants = || fs::read_dir(dir.join("mcp-tokens/grants")).into_iter().flatten();
             assert!(
                 !grants().any(|file| fs::read_to_string(file.unwrap().path())
@@ -1085,9 +1447,61 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             assert_eq!(done.status(), 303);
             assert_eq!(done.headers()["location"], "/oauth/done");
             assert_eq!(calls.load(SeqCst), 0);
+            unverified(&facts().await, "signed_in");
             say_ok(&core, "Read one sample.").await;
             assert!(result(&m, "look16").contains("> sample-row-16"));
             assert_eq!(calls.load(SeqCst), 1);
+            let row = facts().await;
+            assert_eq!(row["tools"]["ok"], true, "{row}");
+            assert_eq!(
+                row["tools"]["items"],
+                json!([{"name":"look","access":"runs"}])
+            );
+            assert_eq!((&row["read"]["ok"], &row["read"]["tool"]), (&json!(true), &json!(tool)));
+            // A failed read is not a check, and the time of the last good one stays.
+            upstream.failing.store(true, SeqCst);
+            say_ok(&core, "Read it again.").await;
+            assert_eq!(calls.load(SeqCst), 2);
+            let failed = facts().await;
+            assert_eq!(failed["read"]["ok"], false, "{failed}");
+            assert_eq!(failed["read"]["ok_at"], row["read"]["ok_at"]);
+            // Once the provider refuses the refresh, the account is signed out, whatever worked before.
+            upstream.revoked.store(true, SeqCst);
+            say_ok(&core, "Read it once more.").await;
+            unverified(&facts().await, "needed");
+            upstream.revoked.store(false, SeqCst);
+            // A new sign-in may be another account, so it starts unverified.
+            let sign_in_again = async || {
+                let again = sign_in().await;
+                let accepted = format!("/oauth/callback?state={again}&code=sample-code-16");
+                let done = open_page(&core, &accepted, OTHER_ADDRESS).await;
+                assert_eq!(done.status(), 303);
+            };
+            sign_in_again().await;
+            unverified(&facts().await, "signed_in");
+            // A read that ends after a newer sign-in leaves that one's check alone.
+            upstream.holding.store(true, SeqCst);
+            let newer = async {
+                tokio::time::timeout(WAIT, upstream.started.notified())
+                    .await
+                    .expect("the read reaches the server");
+                sign_in_again().await;
+                let current = grants()
+                    .map(|file| fs::read(file.unwrap().path()).unwrap())
+                    .find_map(|bytes| {
+                        let grant: Value = serde_json::from_slice(&bytes).unwrap();
+                        grant["sign_in"].as_str().map(str::to_owned)
+                    })
+                    .unwrap();
+                let good = format!(
+                    "UPDATE permissions.mcp_checks SET sign_in='{current}', ok=true, ok_at=clock_timestamp() WHERE kind='read'"
+                );
+                db_batch(&db, &good).await;
+                upstream.release.notify_one();
+            };
+            tokio::join!(say_ok(&core, "Read it slowly."), newer);
+            assert_eq!(calls.load(SeqCst), 3);
+            assert_eq!(facts().await["read"]["ok"], true);
             // A server taken off the agent's list cannot be signed in to again.
             db_batch(&db, "UPDATE world.agents SET mcp_servers='{}' WHERE agent_id='alpha'").await;
             assert_eq!(
@@ -1103,7 +1517,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             );
             let sent = m.requests().iter().map(|r| r.body.to_string()).collect::<String>();
             let shown = sent + &core.stderr().join("\n") + &hist(&core).await.to_string();
-            for secret in ["fixture-grant-16", "sample-code-16", &state] {
+            for secret in ["fixture-grant-16", "fixture-renewal-16", "sample-code-16", &state] {
                 assert!(!shown.contains(secret), "{secret}");
             }
             server.abort();
@@ -1113,9 +1527,11 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             && matches!(
                 reply,
                 RegistrationCase::Stopped
+                    | RegistrationCase::StoppedThenSaved
                     | RegistrationCase::StoppedThenTaken
                     | RegistrationCase::StoppedThenRemoved
                     | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedByApi
                     | RegistrationCase::RemovedUnsavedNameInUse
                     | RegistrationCase::Disconnected
             )
@@ -1124,13 +1540,20 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
             let active = "permissions.mcp_registrations WHERE revoked_at IS NULL";
             let own = super::owner(&db).await;
-            own.batch_execute(
+            let late = matches!(reply, RegistrationCase::StoppedThenSaved);
+            // A core that stops while it waits at the commit has asked for it, so the store still saves.
+            let held_at = if late {
+                "CREATE CONSTRAINT TRIGGER hold_registration AFTER INSERT ON permissions.mcp_registrations
+                DEFERRABLE INITIALLY DEFERRED"
+            } else {
+                "CREATE TRIGGER hold_registration BEFORE INSERT ON permissions.mcp_registrations"
+            };
+            own.batch_execute(&format!(
                 "CREATE FUNCTION hold_registration() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
-                CREATE TRIGGER hold_registration BEFORE INSERT ON permissions.mcp_registrations
-                FOR EACH ROW EXECUTE FUNCTION hold_registration();
-                SELECT pg_advisory_lock(1089)",
-            )
+                {held_at} FOR EACH ROW EXECUTE FUNCTION hold_registration();
+                SELECT pg_advisory_lock(1089)"
+            ))
             .await
             .unwrap();
             // Dropping the trigger waits until the held transaction has ended.
@@ -1159,12 +1582,44 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             }
             drop(core);
             assert!(sent.await.unwrap().is_err());
+            if late {
+                let waiting = "SELECT coalesce(array_agg(pid), '{}') FROM pg_locks
+                    JOIN pg_database ON pg_database.oid = pg_locks.database
+                    WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted";
+                let before: Vec<i32> = own.query_one(waiting, &[]).await.unwrap().get(0);
+                let letting = tokio::spawn(async move {
+                    until("the next start waits for the save", || async {
+                        let now: Vec<i32> = own.query_one(waiting, &[]).await.unwrap().get(0);
+                        now.iter().any(|pid| !before.contains(pid)).then_some(())
+                    })
+                    .await;
+                    own.batch_execute(release).await.unwrap();
+                });
+                let restored = launch();
+                letting.await.unwrap();
+                on_person(&restored).await;
+                assert_eq!(
+                    db_cnt(&db, &results).await,
+                    1,
+                    "a save that ended during the start was not reported once"
+                );
+                ended_turns(&db, turns).await;
+                check_result(&approved, true).await;
+                assert_eq!(db_cnt(&db, active).await, 1);
+                drop(restored);
+                let restarted = launch();
+                on_person(&restarted).await;
+                assert_eq!(db_cnt(&db, &results).await, 1);
+                server.abort();
+                return;
+            }
             own.batch_execute(release).await.unwrap();
             assert_eq!(db_cnt(&db, active).await, 0);
             if matches!(
                 reply,
                 RegistrationCase::StoppedThenRemoved
                     | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedByApi
                     | RegistrationCase::RemovedUnsavedNameInUse
             ) {
                 // The next start can neither save nor report the approval.
@@ -1207,8 +1662,15 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     ended_turns(&db, turns + 1).await;
                     assert_eq!(db_cnt(&db, active).await, 1);
                 }
-                talk(&typed("Remove fixture")).await;
-                let answer = parsed(&m, "remove17");
+                let answer = if matches!(reply, RegistrationCase::RemovedUnsavedByApi) {
+                    let sent = auth(&restored, "/mcp/connections/remove")
+                        .json(&json!({"agent":"alpha","route":"fixture"}))
+                        .send();
+                    sent.await.unwrap().json::<Value>().await.unwrap()
+                } else {
+                    talk(&typed("Remove fixture")).await;
+                    parsed(&m, "remove17")
+                };
                 if in_use {
                     let said = answer["error"].as_str().unwrap_or_default();
                     assert!(said.contains("that entry was not removed"), "{answer}");
@@ -1216,8 +1678,6 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     assert_eq!(db_cnt(&db, open).await, 0, "the approval is still open");
                     let listed = "world.agents WHERE 'fixture'=ANY(mcp_servers)";
                     assert_eq!(db_cnt(&db, listed).await, 1);
-                } else {
-                    assert_eq!(answer, json!({"removed": true}));
                 }
                 drop(restored);
                 let restarted = launch();
@@ -1227,6 +1687,9 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     0,
                     "a removed connection came back"
                 );
+                if !in_use {
+                    assert_eq!(answer["removed"], true, "{answer}");
+                }
                 server.abort();
                 return;
             }

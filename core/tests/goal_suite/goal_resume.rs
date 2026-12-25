@@ -82,6 +82,30 @@ async fn only_an_approval_from_an_owner_device_resumes_a_stopped_goal() {
 }
 
 #[tokio::test]
+async fn a_resume_card_reads_what_its_routes_do_with_an_answer() {
+    let (db, s, goal, _) = stopped_setup("resume_reads").await;
+    let card = ask(&s, goal).await;
+    let m = keyed(vec![("goal", text("It stays stopped."))]);
+    let core = owner_core(&db, &m, "resume-reads", false);
+    let none = |reason: &str| json!({"options": [], "reason": reason});
+    let both = json!({"options": ["reject", "approve"], "reason": null});
+    for (from, want) in [
+        (Some(OWNER_ADDRESS), both),
+        (Some(OTHER_ADDRESS), none("not_owner_device")),
+        (None, none("device_unknown")),
+    ] {
+        let (_, read) = item_from(&core, card.0, "", None, from).await;
+        assert_eq!(read["todo"]["accepts"], want, "{from:?}");
+    }
+    let (status, said) = tap(&core, card, "reject", Some(OWNER_ADDRESS)).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(todo_state(&s, card.0).await, "done");
+    let (_, read) = item_from(&core, card.0, "", None, Some(OWNER_ADDRESS)).await;
+    let never = json!({"allowed": false, "reason": "not_reopenable"});
+    assert_eq!(read["todo"]["reopen"], never);
+}
+
+#[tokio::test]
 async fn an_approval_counts_only_on_the_card_it_names_and_keeps_its_device() {
     let (db, s, goal, _) = stopped_setup("resume_bound").await;
     let card = ask(&s, goal).await;

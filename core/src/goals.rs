@@ -43,6 +43,7 @@ pub(crate) mod branch;
 pub mod browser_profiles;
 pub(crate) mod cards;
 pub mod check;
+pub mod connection;
 pub mod contract;
 pub mod dated_checks;
 pub mod deadline;
@@ -345,9 +346,7 @@ pub use recheck::{
     close_with as goal_close_with, recheck_with,
 };
 pub use resume_card::ask as resume_ask;
-pub(crate) use resume_card::{
-    answered as resume_answered, declined as resume_declined, is_card as is_resume_card,
-};
+pub(crate) use resume_card::{answered as resume_answered, declined as resume_declined};
 pub(crate) use run::{
     Availability, claim_queued, confirm_exit, held_queued, leave_note, machine_can_take,
     pin_allows_claim, recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit,

@@ -1,16 +1,22 @@
+pub(crate) mod checks;
+pub(crate) mod ending;
+mod held;
 pub mod proxy;
 pub mod redact;
 pub(crate) mod registration;
 pub mod relay;
 mod replay;
+mod revocation;
 pub mod ssrf;
 pub mod store;
 #[cfg(test)]
 mod tests;
+mod trial;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use checks::Version;
 pub use proxy::{McpOAuthProxy, ProxyRouteGrant};
 pub use redact::SecretMasker;
 pub use relay::{

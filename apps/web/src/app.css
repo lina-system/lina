@@ -183,7 +183,7 @@ button:disabled { cursor: default; }
 .stack .text-button, .stack ~ .toast-slot .toast-undo { padding: 0 10px; }
 .item-card.is-marked, .talk-turn.is-marked { animation: card-mark 1.6s ease-out; }
 @keyframes card-mark { from { outline: 2px solid var(--accent); } to { outline: 2px solid transparent; } }
-.answer-place + .write-error, .answer-place .choices + .write-error, .box-text + .box-text, .md > * + * { margin-top: 6px; }
+.answer-place + .write-error, .answer-place .choices ~ .write-error, .box-text + .box-text, .md > * + * { margin-top: 6px; }
 .round + .round, .round + .rows, .talk-bubble .md > p + p { margin-top: 10px; }
 .md ul, .md ol { padding-left: 1.3em; }
 .md ul { list-style: disc; }
@@ -293,7 +293,7 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .stack input, .stack textarea, .stack .talk-bubble, .stack .box-text, .stack .detail-title { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 @media (hover: none) { .stack .row > a:hover, .stack .nav-row a:hover, .stack .tool:hover:not(:disabled), .stack .text-button:hover:not(:disabled) { background: transparent; } }
 .stack .row > a:active, .stack .row > .row-button:active, .stack .nav-row a:active, .stack .fold > summary:active { background: var(--fill); transition: none; }
-.stack .tool:active:not(:disabled), .stack .text-button:active:not(:disabled), .stack .choice:active:not(:disabled), .stack .crumb:active, .stack ~ .toast-slot .toast-undo:active { opacity: 0.4; transition: none; }
+.stack .tool:active:not(:disabled), .stack .text-button:active:not(:disabled), .stack .choice:active:not(:disabled, [aria-disabled="true"]), .stack .crumb:active, .stack ~ .toast-slot .toast-undo:active { opacity: 0.4; transition: none; }
 .settings-scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); animation: fade-in var(--motion-enter); }
 .side-sheet { position: fixed; left: 0; right: 0; bottom: 0; border-radius: var(--r-box) var(--r-box) 0 0; box-shadow: var(--shadow-float); }
 .side-grab > span { width: 36px; height: 5px; border-radius: var(--r-row); background: var(--label-3); }
@@ -542,7 +542,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .item-card-tile > img { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: var(--r-row); object-fit: cover; }
 .item-card-tiles:not(.is-pictures) .item-card-tile.is-recommended, .is-recommended > img + .item-card-word, .item-card.is-approval .item-card-tile:first-child { border-color: var(--accent-fill); background: var(--choice-bg); color: var(--choice-ink); }
 .item-card.is-approval .item-card-tile { flex: 1; }
-.item-card-tile:disabled, .item-card-rest:disabled { opacity: 0.6; cursor: default; }
+:is(.item-card-tile, .item-card-rest):is(:disabled, [aria-disabled="true"]), :is(.choice, .item-card-mark.is-checkbox, .note input)[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .item-card > .item-card-reason { display: block; margin: 0 16px 12px; }
 .item-card-rest { display: block; margin: 0 16px 12px; color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .item-card-spend, .item-card-prepared { position: relative; overflow-wrap: anywhere; padding: 0 16px 12px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
@@ -851,7 +851,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .stack { position: relative; --chat-controls: calc(var(--chat-controls-height, 60px) + var(--phone-end) + 16px); }
 .phone-page > .side-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--safe-right) max(24px + var(--safe-bottom), var(--offer-end, 0px)) var(--safe-left); scroll-padding-bottom: var(--offer-end, auto); }
 .stack .side-body > :is(.rows, .detail, .side-activity) { margin-top: var(--list-start); }
-@media (hover: hover) { .row > .row-button:hover, .todo-line > .row-button:hover, .item-card-row:hover, .flat-row:hover, .output-card:is(a, button):hover, a.report-card:hover { background: var(--fill); } .choice:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, transparent); } .choice.is-filled:hover:not(:disabled) { background: var(--accent-fill); } }
+@media (hover: hover) { .row > .row-button:hover, .todo-line > .row-button:hover, .item-card-row:hover, .flat-row:hover, .output-card:is(a, button):hover, a.report-card:hover { background: var(--fill); } .choice:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--accent) 16%, transparent); } .choice.is-filled:hover:not(:disabled) { background: var(--accent-fill); } }
 @media (prefers-reduced-motion: reduce) {
   .talk-typing > span { animation: none; opacity: 0.6; }
   .item-card.is-marked, .talk-turn.is-marked { animation: none; }

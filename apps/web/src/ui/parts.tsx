@@ -207,6 +207,9 @@ export function CountPair({ count, stopped, showZero = false, countId = "count",
 export const Box = ({ title, children, testid }: { title?: string; children: ComponentChildren; testid?: string }) =>
   <section class="box" data-testid={testid}>{title ? <h2 class="box-head">{title}</h2> : null}{children}</section>;
 export const ErrorLine = ({ line }: { line: string | undefined }) => line ? <p class="write-error" role="alert" data-testid="write-error">{line}</p> : null;
+/** A control the core refuses for this device: it keeps its place in the tab order, so a screen reader reaches why. */
+export const refusedProps = (refused: boolean, why: string) => (refused ? { "aria-disabled": true, "aria-describedby": why } as const : {});
+export const Refused = ({ id, line }: { id: string; line: string | null }) => line ? <span hidden id={id} data-testid="refused-why">{line}</span> : null;
 export const Disclosure = () => <span class="disclosure"><ChevronIcon /></span>;
 export const CloseButton = ({ onClose, testid }: { onClose: () => void; testid: string }) =>
   <button type="button" class="tool close-button" aria-label={W.close} title={W.close} onClick={onClose} data-testid={testid}><CloseIcon /></button>;
