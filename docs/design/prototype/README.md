@@ -7,7 +7,7 @@ The [web app design reference](../web-app.md) keeps the full Revision 3 screens 
 From the repository root, use Node 24 or later. The build reads this directory and embeds the scripts, styles, photos, page images and PDFs into one file. It needs no package install.
 
 ```sh
-npm --prefix app run build:prototype
+npm --prefix apps run build:prototype
 python3 -m http.server 8080 --bind 127.0.0.1 --directory apps/dist-prototype
 ```
 

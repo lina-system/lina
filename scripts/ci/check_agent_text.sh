@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The text every agent is handed, the root AGENTS.md and .agents/skills, stays short and names
-# only files that exist (docs/development/ci.md). A path is a single backticked token with a `/` in it, or
+# The text agents are handed, every AGENTS.md and .agents/skills, names only files that exist,
+# and every AGENTS.md stays within its line limit (docs/development/ci.md). A path is a single backticked token with a `/` in it, or
 # the target of a Markdown link; a token is taken for a path when it ends in an extension or a
 # `/`, or starts with a folder of this repository.
 set -euo pipefail
@@ -8,15 +8,20 @@ set -euo pipefail
 repo="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 cd "$repo"
 
-root_max_bytes=3000
+root_max_lines=150
+module_max_lines=80
 failed=0
 
-size="$(wc -c < AGENTS.md | tr -d ' ')"
-if ((size > root_max_bytes)); then
-    echo "AGENTS.md: $size bytes, over the $root_max_bytes cap. Every agent reads this file on every task:" \
-        "move what one kind of task needs into a skill under .agents/skills/, and turn a rule a check can hold into a check." >&2
-    failed=1
-fi
+while IFS= read -r guide; do
+    max=$module_max_lines
+    [[ "$guide" == AGENTS.md ]] && max=$root_max_lines
+    lines="$(wc -l < "$guide" | tr -d ' ')"
+    if ((lines > max)); then
+        echo "$guide: $lines lines, over the limit of $max. Agents load this file with every task in its folder:" \
+            "move what one module needs into that module's AGENTS.md, and what one kind of task needs into a skill." >&2
+        failed=1
+    fi
+done < <(git ls-files --cached --others --exclude-standard -- AGENTS.md '*/AGENTS.md')
 
 exists() { # exists PATH-OR-GLOB: a file, a folder, or a glob with a match
     case "$1" in
@@ -44,6 +49,6 @@ while IFS= read -r file; do
             failed=1
         fi
     done < <(grep -oE '\]\([^) ]+\)' "$file" | sed -E 's/^\]\(//; s/\)$//; s/#.*$//' | sort -u)
-done < <(find AGENTS.md .agents/skills -type f -name '*.md' | sort)
+done < <({ find .agents/skills -type f -name '*.md'; git ls-files --cached --others --exclude-standard -- AGENTS.md '*/AGENTS.md'; } | sort)
 
 exit "$failed"
