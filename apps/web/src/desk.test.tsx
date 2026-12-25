@@ -240,10 +240,10 @@ test("the list tells loading, a failed read, no connection and an empty Desk apa
   const app = await openApp("#/desk", { source });
   const pane = within(app.container.querySelector<HTMLElement>(".list-pane")!);
   await pane.findByText(/읽기 실패/);
-  app.store.offline = true;
+  app.store.offlineSince = 1;
   app.store.notify();
   await pane.findByText(/연결 끊김/);
-  app.store.offline = false;
+  app.store.offlineSince = null;
   answer = Promise.resolve({ kind: "data", data: empty, at: Date.now() / 1000 });
   fireEvent.click(pane.getByRole("button", { name: "다시 시도" }));
   const desk = within(await app.findByTestId("screen-desk"));

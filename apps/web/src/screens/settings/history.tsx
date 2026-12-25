@@ -29,7 +29,7 @@ function HistoryRow({ line }: { line: SettingsAuditLine }) {
 function Rollback({ last }: { last: SettingsAuditLine | undefined }) {
   const { wide, settings } = useSettings(), edits = useSettingsEdits(), [askedFor, setAskedFor] = useState<string>(), asking = askedFor !== undefined && askedFor === last?.rev, row = useRef<HTMLLIElement>(null), question = useRef<HTMLDivElement>(null), asked = useRef(asking);
   // An undo reverts the newest change, so it waits until that is the one shown here.
-  const blocked = !last || last.rev !== edits.view?.revision.id || edits.busy || edits.rollingBack, close = () => setAskedFor(undefined), ask = () => setAskedFor(last?.rev);
+  const blocked = !last || last.rev !== edits.view?.revision.id || edits.busy, close = () => setAskedFor(undefined), ask = () => setAskedFor(last?.rev);
   useDismiss(asking, close, { preventDefault: true });
   useLayoutEffect(() => {
     if (asked.current !== asking) (asking ? question : row).current?.querySelector<HTMLElement>("[data-focus]")?.focus();

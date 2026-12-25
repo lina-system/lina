@@ -11,7 +11,8 @@ import { Store } from "../../client/src/data/store";
 import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { W } from "../../client/src/words";
 import { clearFileEdits, hasUnsavedEdit, VersionPanel } from "./screens/desk-versions";
-import { openApp, openGate, settle, signedIn } from "./test/helpers";
+import { openApp, openGate, openLink, settle, signedIn } from "./test/helpers";
+import { SettingsEdits } from "./ui/settings-edits";
 
 afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); sessionStorage.clear(); });
 
@@ -173,15 +174,15 @@ test("closing the page warns only while an unsaved edit would be lost", async ()
 });
 
 test("an edit left on another screen holds the reload for an update until it is cancelled", async () => {
-  const { app, file, visitGoal } = await editing(true);
+  const { app, file, visitGoal } = await editing(true), edits = new SettingsEdits(app.store, { note() {} }, () => {});
   await visitGoal();
-  expect(await reloadKeepingDrafts(app.store, null)).toBe("unsaved");
+  expect(await reloadKeepingDrafts(app.store, null, edits)).toBe("unsaved");
   await go(address);
   fireEvent.click(await (await file()).findByRole("button", button("취소")));
   await visitGoal();
   // Nothing holds it any more; the test's browser only has no database to keep drafts in.
   vi.spyOn(console, "error").mockImplementationOnce(() => {});
-  expect(await reloadKeepingDrafts(app.store, null)).toBe("failed");
+  expect(await reloadKeepingDrafts(app.store, null, edits)).toBe("failed");
 });
 
 test("another sign-in never sees the edit, not even from an answer that arrives after access ended", async () => {
@@ -357,7 +358,7 @@ const signOut = async () => {
   await go("#/settings/devices");
   fireEvent.click(await screen.findByTestId("forget-device"));
   await screen.findByTestId("token-entry");
-  await go(address);
+  await openLink(address);
 };
 const onlyTokenScreen = () => {
   expect(screen.getByTestId("token-entry")).toBeTruthy();
@@ -396,7 +397,7 @@ test.each<[string, (app: Signed) => Promise<unknown>, "token-a" | "token-b"]>([
   await waitFor(() => expect(hasUnsavedEdit(app.source)).toBe(false));
   // Another token starts a new page; the first one goes on in this page.
   expect(app.restart).toHaveBeenCalledTimes(token === "token-b" ? 1 : 0);
-  if (token === "token-a") await fileWithoutEdit();
+  if (token === "token-a") { await openLink(address); await fileWithoutEdit(); }
   expect(app.save).not.toHaveBeenCalled();
 });
 
@@ -410,6 +411,7 @@ test.each(["save", "read"] as const)("an old %s answered after the sign-out does
   await waitFor(() => expect(late === "save" ? save : read).toHaveBeenCalledOnce());
   await otherWindow("token-b");
   await enter("token-a");
+  await openLink(address);
   await fileWithoutEdit();
   await act(async () => { gate.open(); await settle(); });
   await fileWithoutEdit();

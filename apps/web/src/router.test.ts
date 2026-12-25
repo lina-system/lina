@@ -147,7 +147,7 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
     await act(async () => navigate("#/desk/r/a", { pick: "desk" }));
     for (const id of [1, 2, 3, 4, 5, 6]) await act(async () => navigate(`#/views/${id}`));
     expect(currentPath()).toEqual(["#/desk", "#/views/2", "#/views/3", "#/views/4", "#/views/5", "#/views/6"]);
-    expect(history.state).toEqual({ i: 6 });
+    expect(history.state).toEqual({ i: 6, signIn: null });
     await rewind(() => navigate("#/views/3"));
     expect(currentPath()).toEqual(["#/desk", "#/views/2", "#/views/3"]);
     await rewind(() => selectTab("home"));

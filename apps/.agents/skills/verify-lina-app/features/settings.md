@@ -1,6 +1,6 @@
 # Settings and notifications
 
-The `나` tab and the owner's profile menu both offer the light or dark choice and `설정`; the menu also holds the notification switch. Settings lists eight pages in three groups. Each row shows its page's current value.
+The `나` tab and the owner's profile menu both offer the notices, the light, dark or system scheme and `설정`, and the notification switch. Settings lists nine pages in three groups. Each row shows its page's current value. `언어` is its own feature ([language](./language.md)).
 
 ## Platforms
 
@@ -10,7 +10,9 @@ The `나` tab and the owner's profile menu both offer the light or dark choice a
 
 ## Intended behavior
 
-`홈` and `나` have no notification switch. On a wide window the profile menu opens with keyboard focus on `모든 기기 알림`. On a phone the profile opens as a page. The switch is the person's one setting for every device, shows `켜짐` or `꺼짐` and changes without opening another dialog. A refused save shows its reason in red under the row and the confirmed state. A change made elsewhere clears that reason. A setting that is loading or could not be read shows neither `켜짐` nor `꺼짐`: the switch is disabled, and after a failed read `읽기 실패` and `다시 시도` stand under it. The person's button in the rail or tab bar shows a green dot while the live connection is open, and a dot in the accent colour for unread notices. The owner's button on `나` shows the unread dot but no green one. `화면 모드` offers `라이트` and `다크`. Until one is chosen the app follows the system, and a choice is kept on this device and applied before the first paint.
+On a wide window the profile menu opens with keyboard focus on `알림`. On a phone the profile opens as a page. `홈` has no notification switch. The `모든 기기 알림` switch stands after the notices, on `나` and in the menu. It is the person's one setting for every device, so both show the same `켜짐` or `꺼짐`, and using it opens no other dialog. A refused save shows its reason in red under the row and the confirmed state, in both places. A change made elsewhere clears that reason. A setting that is loading or could not be read shows neither `켜짐` nor `꺼짐`: the switch is disabled, and after a failed read `읽기 실패` and `다시 시도` stand under it. The person's button in the rail or tab bar shows a green dot while the live connection is open and a dot in the accent colour for unread notices. `화면 모드` offers `밝게`, `어둡게` and `시스템` on `나` and in the menu, and both show the same choice. `밝게` and `어둡게` are kept on this device and applied before the first paint. `시스템` keeps no choice, so the app follows the system.
+
+`나` shows the owner's card, `빠른 설정`, `화면 모드` and `더 보기` in two columns, or one where two do not fit. The card names the number of agents and opens the profile menu over its lower edge. The `알림` row shows the unread count and `노드` the node names.
 
 On a wide window Settings keeps `설정 메뉴` at the left, with `설정 검색` over its groups, and changes one page at its right. The menu and the page each have their own header, and the menu's Back leads to `나`. The open page's item is current, and `기기 목록` stands under `기기` while a device is open. On a phone the index carries the same search and each page opens alone. Search matches a setting's other names, such as `커넥터` for `연결` or `매일` for an agent's schedule. A result shows its path and scope. Accounts, agents and devices are found only when the core returned them. A read that failed or was refused is named under the results with `다시 시도`, and only a finished search without a match says `결과 없음`. Down and Up move through the results. Escape clears the search first and leaves the page as it is. When another window saved first, `다른 곳에서 먼저 바뀜` lists the saved value beside this window's value, and nothing applies until `내 값으로 저장`.
 
@@ -20,9 +22,10 @@ The app supports a core of its own release, whatever build of it runs. With a co
 
 ## Sub-features
 
+- `profile` checks where the profile menu opens and where its focus lands.
+- `notifications` checks the switch in the profile menu and on `나`.
+- `scheme` checks the light, dark and system choice in the profile menu, on `나` and after a reload.
 - `find` checks a synonym, the path and scope of a result, the empty result and Escape.
-- `notifications` checks the switch in the profile menu.
-- `scheme` checks the light and dark choice in the profile menu.
 - `gateway` checks the model gateway's status on `연결`.
 - `quotas` checks the line of each service on `구독 계정` and those of its accounts.
 - `gateway-down` checks that an unread gateway is a failed read on `구독 계정` and on its row, never an empty list.
@@ -41,8 +44,9 @@ Choose `나` on the wide rail or the phone's floating tab bar, then `설정`. Th
 
 Preconditions: disposable synthetic instance, full app.
 
-- **Notifications.** Run `drive settings`. Check that `홈` has no notification switch. Choose `나` and open the owner's profile. On wide screens the switch has keyboard focus. Use it twice. Check its state and its word after each use, and that no second dialog opens.
-- **Scheme.** In the same menu choose `다크`, then `라이트`. Check the page's scheme after each.
+- **Profile.** Run `drive settings`. Choose `나` and open the owner's profile. On wide screens the `알림` row has keyboard focus. Escape, or Back on a phone, returns the focus to the card.
+- **Notifications.** Check that `홈` has no notification switch. In the profile menu, Tab from `알림` to the switch and turn it off with Space. Check that both switches say `꺼짐`, that no second dialog opens and that Tab goes on to `화면 모드`. Close the menu and do the same on `나`, back to `켜짐`. The menu then says `켜짐` too.
+- **Scheme.** In the same menu choose `어둡게`, `밝게`, then `시스템`. Check the page's scheme, the stored choice and the pressed option on `나` after each. Choose `밝게` and reload, then `어둡게` and reload: the page keeps each. Return to `시스템`.
 - **Notices.** Follow the profile's `설정` row and open `알림`. Check that the push switch is drawn. On a phone use Back before the title to return to `설정`.
 - **Find.** On `설정` type `커넥터` into `설정 검색`. Check that a result opens `#/settings/connections` and reads its path. Type a word nothing matches and check `settings-none`. Press Escape and check that the field is empty and the page is still `설정`.
 - **Usage and connections.** Open `사용량` and `연결` in turn, from the menu on a wide window and with Back to `설정` between pages on a phone. Check the totals, the connections and `모델 게이트웨이` with `연결됨` at both widths.
@@ -58,7 +62,7 @@ Preconditions: disposable synthetic instance, full app.
 
 ## Gotchas
 
-Only the disposable core test `tests/core-settings.spec.ts` exercises persistence across reload, a change from another client and a refused write. The synthetic page resets when reloaded. Never run writes on personal settings.
+The synthetic scene always reads the settings, so the drive never shows the switch unread or refused. `tests/phone-frame.spec.ts` shows both, on `나` and in the profile menu, against a mocked API. Only the disposable core test `tests/core-settings.spec.ts` exercises persistence across reload, a change from another client and a refused write on a real core. The synthetic page resets when reloaded. Never run writes on personal settings.
 
 ## Not goals
 

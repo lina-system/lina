@@ -31,7 +31,7 @@ function parse(route) {
     const at = pictureRuns[+n].files[sub] ? +sub : 0
     return { page: p, id: +n, at, key: `${p}/${+n}`, route: `${p}/${+n}/${at}` }
   }
-  const pages = { settings: settingPages, nodes: nodePages, view: tools }[p]
+  const pages = { settings: { ...settingPages, ...pairPages }, nodes: nodePages, pair: enterPages, view: tools }[p]
   if (pages && Object.keys(pages).includes(n)) return { page: p, id: n, key: `${p}/${n}`, route: `${p}/${n}` }
   if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p))
     return parse(mobile.matches ? (m4 ? 'menu' : 'home') : 'talk/' + lastTalk())
@@ -167,7 +167,7 @@ function transition(route, state, backwards = false, still = false) {
 }
 // History holds the way up, not the visit order. A page's ancestors sit below it, a sibling replaces it.
 // On a phone, conversations, goals and the menu sit under home; the menu's destinations sit under the menu.
-const listed = ['home', 'menu', 'talk', 'goal', 'related', 'report', 'picture']
+const listed = ['home', 'menu', 'talk', 'goal', 'related', 'report', 'picture', 'pair']
 function ancestors(route) {
   const up = []
   const root = mobile.matches ? (m4 ? 'menu' : 'home') : null
@@ -176,6 +176,7 @@ function ancestors(route) {
   // A report and a run's pictures sit under the conversation of the agent that made them.
   if (route.page === 'report' || route.page === 'picture')
     up.push('talk/' + (route.page === 'report' ? reports : pictureRuns)[route.id].a)
+  if (['profile', 'notices'].includes(route.page)) up.push('me')
   if (route.page === 'original') up.push('feed/' + route.id)
   else if (route.page === 'compose') up.push('feed')
   else if (route.page === 'view') up.push('desk')

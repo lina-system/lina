@@ -1,42 +1,72 @@
-/* The owner's button: a dot for unread notices. */
-.person-face { position: relative; display: flex; align-items: center; gap: 9px; width: 100%; min-height: var(--touch-min); padding: 0 10px; border-radius: var(--r-ctl); text-align: left; transition: background-color var(--motion); }
-.person-face:hover { background: var(--hover); }
-.person-mark { position: relative; display: grid; flex: none; }
-.person-face .mark { width: 26px; height: 26px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+/* The rail's portrait: a dot for unread notices. */
 .person-unread { position: absolute; top: -1px; right: -1px; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar); }
 
-/* The profile menu, a modal dialog placed by its button (profile-menu.tsx sets --menu-left and --menu-top). */
-.profile-menu { position: fixed; inset: auto; left: var(--menu-left); top: var(--menu-top); width: min(308px, calc(100vw - 20px)); max-width: none; max-height: calc(100dvh - 20px); margin: 0; padding: 7px; overflow: auto; border: var(--line) solid var(--separator); border-radius: var(--r-menu); background: var(--raised); color: var(--label); box-shadow: var(--shadow-float); }
+/* Me: two columns of 520 px where they fit, one below that. */
+.list.settings.me-screen { --page-wide: 1092px; --row-tall: 65px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); align-items: start; gap: 16px 20px; }
+.page-header:has(+ .phone-main > .list.settings.me-screen) { --column-width: 1092px; }
+/* On a wide window the title stands at the pane's edge, not over the columns. */
+.page-header:has(+ .panes > .list-pane > .list.settings.me-screen) { --column-start: 20px; }
+.pane:has(> .list.settings.me-screen) { background: var(--bg-2); }
+.list.me-screen .group-card { box-shadow: inset 0 0 0 var(--line) var(--edge), var(--card-shadow); }
+.split .list.settings.me-screen { --group-inset: 20px; padding-block: 20px 48px; }
+.me-column { display: grid; gap: 16px; min-width: 0; }
+.me-screen .settings-group { margin-top: 0; }
+.me-screen .settings-head { margin-bottom: 8px; padding-inline: var(--group-inset); }
+.list.me-screen .rows .lines { gap: 3px; }
+.me-screen .rows .title { font-weight: var(--w-row); }
+.me-screen .rows .lines > .sub { font-size: var(--t-meta); line-height: var(--lh-meta); }
+.me-screen .settings-row > :is(a, .row-button) { --gap: 14px; border-radius: var(--r-ctl); }
+.me-icon { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: var(--r-ctl); background: var(--soft); color: var(--flat-ink); }
+.me-icon > .icon { width: 17px; height: 17px; }
+/* The notification switch takes the shape of the rows beside it: its icon in a tile, its state under its name. */
+.me-screen .settings-row > .profile-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; gap: 3px 14px; min-height: var(--row-tall); padding: var(--section-bottom) 0; border-radius: var(--r-ctl); white-space: normal; }
+.me-screen .settings-row > .profile-row > .icon { grid-row: 1 / 3; align-self: center; width: 32px; height: 32px; padding: 7.5px; border-radius: var(--r-ctl); background: var(--soft); color: var(--flat-ink); }
+.me-screen .settings-row > .profile-row > span:not(.switch) { font-weight: var(--w-row); }
+.me-screen .settings-row > .profile-row > small { grid-column: 2; font-size: var(--t-meta); line-height: var(--lh-meta); }
+.me-screen .settings-row > .profile-row > .switch { grid-area: 1 / 3 / 3; align-self: center; }
+/* An unread setting has no state to say, so its name stands level with the switch. */
+.me-screen .settings-row > .profile-row > span:has(+ .switch) { grid-row: 1 / 3; align-self: center; }
+/* The reason starts under the name. */
+.me-screen .settings-row > .profile-reason { gap: 14px; padding: 0 0 var(--section-bottom) 46px; }
+
+.me-screen .person-face { display: flex; align-items: center; gap: 18px; width: 100%; min-height: 134px; padding: 22px 24px; text-align: left; transition: background-color var(--motion); }
+@media (hover: hover) { .me-screen .person-face:hover { background: color-mix(in srgb, var(--hover) 50%, var(--card-raised)); } }
+.person-face > .lines { gap: 4px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+.person-face strong { font-size: var(--t-large-title); line-height: 30px; letter-spacing: var(--ls-title); font-weight: var(--w-title); }
+.person-mark { position: relative; display: grid; flex: none; }
+.me-screen .person-face .mark { width: 72px; height: 72px; font-size: 28px; line-height: 1; letter-spacing: 0; }
+.person-more { display: grid; place-items: center; flex: none; align-self: flex-start; width: 36px; height: 36px; border: var(--line) solid var(--separator); border-radius: var(--r-round); }
+.person-more > .icon { width: 18px; height: 18px; }
+.person-face[aria-expanded="true"] > .person-more { border-color: transparent; background: var(--soft); color: var(--flat-ink); }
+
+/* The profile menu, a modal dialog over the lower edge of the owner's card (profile-menu.tsx sets --menu-left and --menu-top). */
+.profile-menu { position: fixed; inset: auto; left: var(--menu-left); top: var(--menu-top); width: min(480px, calc(100vw - 20px)); max-width: none; max-height: calc(100dvh - 20px); margin: 0; padding: 6px; overflow: auto; border: var(--line) solid var(--separator); border-radius: var(--r-box); background: var(--raised); color: var(--label); box-shadow: var(--shadow-float); }
+.profile-menu:has(> .profile-notices) { padding: 0; overflow: hidden; border-radius: var(--r-menu); }
 .profile-menu::backdrop { background: transparent; }
-.profile-top { display: flex; align-items: center; gap: 4px; min-height: 58px; margin-bottom: 5px; padding: 0 0 6px 12px; border-bottom: var(--line) solid var(--separator); }
-.profile-menu > .profile-top { min-height: 65px; }
-.profile-top > .tool { width: var(--touch-min); height: var(--touch-min); border-radius: var(--r-block); }
-.profile-top > h2, .profile-me { flex: 1; min-width: 0; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
-.profile-me { display: flex; align-items: center; gap: 11px; }
-.profile-me > .mark { width: 33px; height: 33px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
-.profile-row { display: flex; align-items: center; gap: 11px; width: 100%; min-height: var(--touch-min); padding: 0 12px; border-radius: var(--r-block); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); white-space: nowrap; text-align: left; }
-:is(a, button).profile-row:hover:not(:disabled) { background: var(--hover); }
+.profile-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: var(--touch-min); padding: 0 10px; border-radius: var(--r-block); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); white-space: nowrap; text-align: left; }
+/* Under a pointer the menu is as tight as any other; a finger keeps the touch height. */
+@media (pointer: fine) { .profile-menu > .profile-row { min-height: 36px; } }
+.profile-row > span:not(.switch) { flex: 1; min-width: 0; }
+@media (hover: hover) { :is(a, button).profile-row:hover:not(:disabled) { background: var(--hover); } }
+.profile-menu > .profile-row:focus { background: var(--hover); }
 .profile-row:disabled { opacity: 0.5; }
 .profile-row > .icon { flex: none; color: var(--label-2); }
-.profile-row > small { margin-left: auto; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
-.profile-row > :is(.switch, .icon:last-child, [role="group"]) { margin-left: auto; }
-.profile-row > small + :is(.switch, .icon:last-child) { margin-left: 0; }
+.profile-row > small { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
+.profile-mode + .profile-row { position: relative; margin-top: 9px; }
+.profile-mode + .profile-row::before { content: ""; position: absolute; inset: -5px 0 auto; border-top: var(--line) solid var(--separator); }
 /* The menu's switch is a step smaller than the one a settings row holds. */
-.profile-row > .switch { width: 34px; height: 20px; }
-.profile-row > .switch::after { top: 2px; left: 2px; width: 16px; height: 16px; }
-.profile-row[role="switch"][aria-checked="true"] > .switch::after { transform: translateX(14px); }
-.profile-row > .switch.is-unknown::after { transform: translateX(7px); }
+:is(.profile-menu, .profile-rows) > .profile-row > .switch { width: 34px; height: 20px; }
+:is(.profile-menu, .profile-rows) > .profile-row > .switch::after { top: 2px; left: 2px; width: 16px; height: 16px; }
+:is(.profile-menu, .profile-rows) > .profile-row[aria-checked="true"] > .switch::after { transform: translateX(14px); }
+:is(.profile-menu, .profile-rows) > .profile-row > .switch.is-unknown::after { transform: translateX(7px); }
 /* Why a row's setting was not read or saved, under the row, so a long reason moves neither the name nor the switch. */
-.profile-reason { display: flex; align-items: center; gap: 11px; padding: 0 12px 6px; }
+.profile-reason { display: flex; align-items: center; gap: 10px; padding: 0 10px 6px; }
 .profile-reason > small { flex: 1; min-width: 0; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); overflow-wrap: anywhere; }
 .profile-reason > .text-button { min-width: var(--touch-min); min-height: var(--touch-min); }
-.me-screen { --row-tall: calc(var(--touch-min) + 2 * var(--control-gap)); }
-.me-controls .profile-row { min-height: var(--row-tall); padding: var(--control-gap) 0; }
-.me-screen .me-controls + .settings-group { margin-top: var(--list-start); }
-.me-screen .person-mark { order: 1; margin-left: auto; }
-.me-screen .person-face > .disclosure { order: 2; }
-.me-controls .profile-row > .icon { display: none; }
+.profile-rows { padding-inline: 6px; }
+
 /* The notices take the menu's place: their list scrolls under its head and reads the older page at its end. */
-.profile-notices { max-height: 60vh; margin: -7px; padding-bottom: 7px; overflow-y: auto; overscroll-behavior: contain; }
-.profile-notices > .profile-top { position: sticky; top: 0; z-index: 1; margin: 0 0 5px; padding: 7px 7px 6px; background: var(--raised); }
-.profile-menu .profile-notices .rows { margin: 0; border-radius: 0; background: none; }
+.profile-notices { max-height: min(60vh, 640px); overflow-y: auto; overscroll-behavior: contain; }
+.notices-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; padding: 10px 12px 4px 8px; background: var(--raised); }
+.notices-head > .tool { width: var(--touch-min); height: var(--touch-min); border-radius: var(--r-block); }
+.notices-head > h2 { flex: 1; min-width: 0; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }

@@ -10,7 +10,7 @@ import { App } from "./app";
 import { SyntheticVersions } from "./data/synthetic-desk-versions";
 import { SyntheticSource } from "./data/synthetic-source";
 import { navigate } from "./router";
-import { openApp, setWide } from "./test/helpers";
+import { openApp, openLink, setWide } from "./test/helpers";
 
 const KEY = "lina-app:desk-pins";
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
@@ -161,6 +161,6 @@ test.each([true, false])("forgetting this device leaves no pinned or visited fil
   expect(view.queryByRole("alert")).toBeNull();
   expect(kept()).toEqual([]);
   expect(localStorage.getItem("lina-app:tool-pins")).toBeNull();
-  act(() => navigate("#/settings"));
+  await openLink("#/settings");
   expect(kept()).toEqual([]);
 });

@@ -23,7 +23,7 @@ export function SpendingGroup() {
   const changed = SPENDING_FIELDS.some((field) => typed(field) !== limits[field]);
   const save = (event: SubmitEvent & { currentTarget: HTMLFormElement }) => {
     event.preventDefault();
-    if (!changed || edits.writing) return;
+    if (!changed || edits.busy) return;
     const next = { day: typed("day"), month: typed("month"), margin_percent: typed("margin_percent") }, wrong = SPENDING_FIELDS.find((field) => next[field] === null);
     setChecked(wrong !== undefined);
     if (wrong === undefined) return edits.change(EDIT, { spending: next as SpendingLimits }, { form: true });
@@ -35,7 +35,7 @@ export function SpendingGroup() {
     <form class="settings-form settings-spending-form" aria-label={S.spending.title} onSubmit={save}>
       {SPENDING_FIELDS.map((field) => {
         const inForce = spendingText(field, limits[field]), value = typed(field), wrong = checked && value === null, notes = `spending-${field}`;
-        const onInput = (text: string) => setDraft(({ [field]: _, ...others }) => (text === inForce && !edits.writing ? others : { ...others, [field]: text }));
+        const onInput = (text: string) => setDraft(({ [field]: _, ...others }) => (text === inForce && !edits.busy ? others : { ...others, [field]: text }));
         return (
           <div key={field}>
             <label>{field === "margin_percent" ? `${S.spending[field]} (%)` : S.spending[field]}
@@ -48,7 +48,7 @@ export function SpendingGroup() {
           </div>
         );
       })}
-      <button type="submit" class="settings-save" disabled={!changed || edits.writing} data-testid="spending-save">{W.save}</button>
+      <button type="submit" class="settings-save" disabled={!changed || edits.busy} data-testid="spending-save">{W.save}</button>
       <ErrorLine line={edits.error(EDIT)} />
     </form></section>
   );
