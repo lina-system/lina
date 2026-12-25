@@ -1004,7 +1004,7 @@ export interface components {
             working: components["schemas"]["BoardWork"][];
         };
         BoardFailure: {
-            /** @description Why the goal waits. A run lost with its node says so, and a run whose result says it is blocked gives the reason in that result. Any other rejected run gives the failure the core recorded, in the words of the core. An unverified run gives what the core found wrong with its proof, if a proof is why. Without any of these it is the line of the goal, else the failure or the limit the core recorded, or the reason its agent gave for the stop. The progress line of a failed run and a success it claims are never here. */
+            /** @description Why the goal waits. A run lost with its node says so, a run whose repository address was refused says that it holds a sign-in, and a run whose result says it is blocked gives the reason in that result. Any other rejected run gives the failure the core recorded, in the words of the core. An unverified run gives what the core found wrong with its proof, if a proof is why. Without any of these it is the line of the goal, else the failure or the limit the core recorded, or the reason its agent gave for the stop. The progress line of a failed run and a success it claims are never here. */
             line: string;
             /** Format: uuid */
             run: string | null;

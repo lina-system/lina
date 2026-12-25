@@ -919,7 +919,7 @@ impl Core {
         if file.metadata().await?.len() <= threshold.bytes() {
             return Ok(Large::ByCore);
         }
-        let (sha256, size) = hash_file(from_start(file).await?).await?;
+        let (sha256, size) = hash_file(from_start(file).await?.into_std().await).await?;
         let ask = json!({"sha256": sha256.to_string(), "size": size});
         let upload = match self.ask_large(held, name, &ask).await? {
             Asked::Recorded => return Ok(Large::Stored),
@@ -941,14 +941,21 @@ pub async fn from_start(file: &File) -> io::Result<File> {
     Ok(file)
 }
 
-async fn hash_file(mut file: File) -> io::Result<(Sha256, u64)> {
+/// Hashes `file` off the runtime's threads. Each chunk is a job of its own, so a caller that stops leaves no long one.
+pub async fn hash_file(mut file: impl io::Read + Send + 'static) -> io::Result<(Sha256, u64)> {
     let (mut hasher, mut chunk, mut size) = (Hasher::new(), vec![0; CHUNK], 0);
     loop {
-        let read = file.read(&mut chunk).await?;
+        let read;
+        (file, hasher, chunk, read) = tokio::task::spawn_blocking(move || {
+            let read = file.read(&mut chunk)?;
+            hasher.update(&chunk[..read]);
+            io::Result::Ok((file, hasher, chunk, read))
+        })
+        .await
+        .map_err(io::Error::other)??;
         if read == 0 {
             return Ok((Sha256(hasher.finalize().into()), size));
         }
-        hasher.update(&chunk[..read]);
         size += read as u64;
     }
 }

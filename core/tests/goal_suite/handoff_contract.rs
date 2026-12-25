@@ -696,6 +696,38 @@ async fn accepting_a_branch_requires_observed_test_proof_from_that_run() {
     assert_eq!(states, ["rejected", "accepted"]);
 }
 
+/// The sign-in is made up (lina#2733).
+#[tokio::test]
+async fn plan_makes_no_task_of_an_address_with_a_sign_in_and_repeats_none_of_it() {
+    const SIGN_IN: &str = "made-up-sign-in";
+    let code = |repo: &str| {
+        let proof = json!([{"kind": "file", "what": "the vendor list"}]);
+        add(
+            "vendors.md lists five vendors",
+            json!({"kind": "code", "repo": repo, "proof": proof}),
+        )
+    };
+    let signed_in = format!("https://someone:{SIGN_IN}@example.com/owner/name.git");
+    let plain = "git@example.com:owner/name.git";
+    let replies = vec![
+        ("goal", call_id("signed_in", "plan", code(&signed_in))),
+        ("goal", call_id("plain", "plan", code(plain))),
+        ("goal", text("One task is planned.")),
+    ];
+    let (_db, s, m, mut core) = planning("signed_in_plan", replies).await;
+    wait_asked(&m, "goal", 3).await;
+    let repos: Vec<String> = col1(&s, "SELECT repo FROM goals.tasks ORDER BY n", &[]).await;
+    assert_eq!(repos, [plain], "a task was made of the address");
+    let turns = asked(&m, "goal");
+    let refusal = tool_result(&turns[1], "signed_in")["error"].to_string();
+    assert!(refusal.contains("sign the node in to Git"), "{refusal}");
+    assert_eq!(tool_result(&turns[2], "plain")["tasks"][0]["n"], 1);
+    let log = core.stop_reading().join("\n");
+    for (whose, text) in [("tool", &refusal), ("core", &log)] {
+        assert!(!text.contains(SIGN_IN), "{whose}: {text}");
+    }
+}
+
 #[tokio::test]
 async fn plan_limits_at_delivery_to_direct_url_checks_and_goal_set_fails_closed() {
     let mut bad_file = add(r#"{"nonempty_files":["report.csv"]}"#, file_proof());

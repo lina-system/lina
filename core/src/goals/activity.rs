@@ -148,6 +148,7 @@ run_lines! {
     stray_proof => "The report names a proof the task does not have.",
     missing_proof => "Proof {} is missing.",
     unconfirmed_proof => "Proof {} was not confirmed.",
+    sign_in => "The repository address holds a sign-in. Sign the node in to Git instead.",
 }
 
 pub(super) use run_line;

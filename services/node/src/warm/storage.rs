@@ -1,6 +1,7 @@
 use super::*;
 use crate::owner::{Ledger, ObjectKind, Owner, Runtime};
 use disk::{Busy, Held, Lock};
+use lina_core::goals::contract::repository;
 use std::{collections::HashSet, thread, time::Instant};
 
 // Each retry can take the gate for a moment, so keep them rare enough for the capacity check.
@@ -92,6 +93,7 @@ impl Store {
                         && b.base == job.base.base
                         && b.commit == job.base.commit
                 }) || !job.source.is_dir()
+                    || repository::carries_sign_in(&job.base.repo)
                 {
                     fs::remove_file(file)?;
                 } else if self.due(&id, slot::unix_now())? {
