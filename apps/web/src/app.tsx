@@ -17,7 +17,7 @@ import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, Outgoing, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
-import { activeTab, back, baseOf, claimPaths, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
+import { activeTab, back, baseOf, claimPaths, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, todosTab, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
 import { AppSidebar, SearchButton, SearchLayer, Sidebar } from "./screens/chat-list";
 import { GoalList, GoalStrip, GoalNavigation, useGoalNavigation, useGoals } from "./screens/goal-list";
@@ -38,7 +38,7 @@ import { SettingPage, settingParent, SettingsScreen, settingTitle } from "./scre
 import { inSettings } from "./screens/settings/find";
 import { settingAncestors } from "./screens/settings/pages";
 import { HeaderSlot, SettingsColumn } from "./screens/settings/shell";
-import { SidePanel } from "./screens/side-panel";
+import { SidePanel, useReturnFocus } from "./screens/side-panel";
 import { AgentTalk, claimKeptWords, clearPreviews, clearTalkDrafts, TalkHead, TalkPanelButton } from "./screens/talk";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
@@ -294,13 +294,110 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
   }, [keys.list, keys.detail, keys.main]);
 }
 
+// The control of the new drawing that `el` was in the last one: by its test id, address or name, else by its words.
+function twinOf(el: Element): () => HTMLElement | undefined {
+  const name = ["data-testid", "href", "aria-label"].find((each) => el.hasAttribute(each)), words = el.textContent;
+  const all = () => [...document.querySelectorAll<HTMLElement>(name ? `${el.localName}[${name}=${JSON.stringify(el.getAttribute(name))}]` : el.localName)].filter((each) => name || each.textContent === words);
+  const at = all().indexOf(el as HTMLElement);
+  return () => all()[at];
+}
+
+const READ = ["article", ".agent-talk-turns"];
+// The title bar only a wide report has, the tools it holds there, and a diagram that is drawn late, hold words that move the ones after them.
+const UNEVEN = ".report-bar, .report-tools, .report-diagram";
+function textsIn(root: Element): Text[] {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), texts: Text[] = [];
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) if (!node.parentElement!.closest(UNEVEN)) texts.push(node);
+  return texts;
+}
+/**
+ * The words selected in a report, a detail or a chat, by their place in its text. The function selects them again and
+ * says whether they were there. `free` takes the focus off a composer that took it as it was drawn.
+ */
+function selectedWords(): ((free: boolean) => boolean) | null {
+  const selection = getSelection();
+  if (!selection || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0), at = range.commonAncestorContainer, within = at instanceof Element ? at : at.parentElement;
+  const root = READ.find((each) => within?.closest(each));
+  if (!root) return null;
+  const texts = textsIn(within!.closest(root)!), all = (list: readonly Text[]) => list.map((text) => text.data).join("");
+  const length = (of: (text: Text) => number) => texts.reduce((sum, text) => sum + of(text), 0);
+  const start = length((text) => (text === range.startContainer ? range.startOffset : range.comparePoint(text, text.length) < 0 ? text.length : 0));
+  const end = length((text) => (text === range.endContainer ? range.endOffset : range.comparePoint(text, 0) <= 0 ? text.length : 0));
+  const words = all(texts).slice(start, end);
+  if (!words) return null;
+  return (free) => {
+    const next = document.querySelector(root), drawn = next ? textsIn(next) : [], ends: [Text, number][] = [];
+    if (all(drawn).slice(start, end) !== words) return false;
+    let passed = 0;
+    for (const text of drawn) {
+      if (!ends.length && start < passed + text.length) ends.push([text, start - passed]);
+      if (ends.length === 1 && end <= passed + text.length) { ends.push([text, end - passed]); break; }
+      passed += text.length;
+    }
+    if (free && document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    getSelection()!.setBaseAndExtent(...ends[0], ...ends[1]);
+    return true;
+  };
+}
+
+/**
+ * Each shell is its own tree, so going from one to another draws every control anew. A resize keeps the focus and the
+ * selected words; a new destination keeps the focus on the control that opened it unless its screen has taken it.
+ * A chat reads its messages anew, so words selected in one wait for the returned call, which says they are drawn. They
+ * stop waiting when another chat is shown or the person presses anything.
+ */
+function useKeptAcrossShells(shell: "talk" | "wide" | "phone", chat: string | null): () => void {
+  const drawn = useRef(shell), restore = useRef<(() => void) | null>(null), waiting = useRef<(() => boolean) | null>(null);
+  if (drawn.current !== shell) {
+    const resized = (drawn.current === "phone") !== (shell === "phone"), at = document.activeElement;
+    // A menu closes with its shell, so the button that opened it stands in for its entries.
+    const held = at?.closest("[role=menu]")?.parentElement?.querySelector("[aria-haspopup=menu]") ?? at;
+    drawn.current = shell;
+    const twin = held && held !== document.body ? twinOf(held) : null, words = resized ? selectedWords() : null;
+    const select = words ? () => words(!twin) : resized ? waiting.current : null;
+    const caret = held instanceof HTMLTextAreaElement ? ([held.selectionStart, held.selectionEnd] as const) : null;
+    restore.current = () => {
+      if (twin && (resized || document.activeElement === document.body)) {
+        // A page covers what is behind it, so its own head takes the focus from there.
+        const open = (el: Element) => !el.closest("[inert]"), same = twin();
+        const next = same && open(same) ? same : resized ? [...document.querySelectorAll<HTMLElement>("[data-testid=side-head] button, .chat-back")].find(open) : null;
+        next?.focus({ preventScroll: true });
+        if (caret && next instanceof HTMLTextAreaElement) next.setSelectionRange(...caret);
+      }
+      waiting.current = select && !select() ? select : null;
+    };
+  }
+  useEffect(() => {
+    const drop = () => { waiting.current = null; };
+    for (const press of ["pointerdown", "keydown"]) window.addEventListener(press, drop, true);
+    return () => { drop(); for (const press of ["pointerdown", "keydown"]) window.removeEventListener(press, drop, true); };
+  }, [chat]);
+  // Once every effect of the new shell has run: its composer takes the focus when it is free, before or after this one.
+  useEffect(() => { const run = restore.current; restore.current = null; if (run) queueMicrotask(run); }, [shell]);
+  return useCallback(() => {
+    if (getSelection()?.isCollapsed) waiting.current?.();
+    waiting.current = null;
+  }, []);
+}
+
+const agentOf = (link: Element | null | undefined) => { const to = parse(link?.getAttribute("href") ?? ""); return to.name === "talk" ? to.id : to.name === "thread" ? to.agent : null; };
+/** The goal list and its strip stand in for each other: the same to-dos, the same agent, else the button that folds. */
+function inOtherList(el: Element): HTMLElement | null {
+  const same = el.matches("[data-testid=home-todos]") ? document.querySelector<HTMLElement>("[data-testid=home-todos]") : null;
+  const agent = agentOf(el.closest("a") ?? el.closest(".goal-group")?.querySelector("a"));
+  const face = agent === null ? undefined : [...document.querySelectorAll<HTMLElement>(".goal-list a")].find((link) => parse(link.getAttribute("href")!).name === "talk" && agentOf(link) === agent);
+  return same ?? face ?? document.querySelector<HTMLElement>("[data-testid=toggle-goals]");
+}
+
 function WideFrame({ route, tab, title, titleNode, tools, stack, beside = false, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; stack?: readonly string[]; beside?: boolean; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
   const goals = useGoals(), { page } = useApp(), narrow = useMedia(SQUEEZED_QUERY, window.innerWidth < 1043), [slot, setSlot] = useState<HTMLElement | null>(null);
   const settings = inSettings(route), nested = route.name === "setting" && settingAncestors(route.page).length > 0;
   // Browser Forward and a notification can open Settings while Home is still the active tab.
   const listed = !WORK_ONLY && activeTab() === "home" && !settings, squeezed = beside && narrow;
   useLayoutEffect(() => { goals.squeezed.current = squeezed; if (!squeezed) goals.setHeld(false); }, [squeezed]);
-  const List = (squeezed ? goals.held : goals.open) ? GoalList : GoalStrip;
+  const List = (squeezed ? goals.held : goals.open) ? GoalList : GoalStrip, held = document.activeElement;
+  useLayoutEffect(() => { if (held?.closest(".goal-list") && !held.isConnected && document.activeElement === document.body) inOtherList(held)?.focus(); }, [List]);
   return (
     <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-beside={beside || undefined} data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar"><Sidebar current={route} /></aside>
@@ -321,12 +418,13 @@ function WideFrame({ route, tab, title, titleNode, tools, stack, beside = false,
 }
 
 function TalkShell({ route, drawn, stack }: { route: Route; drawn: boolean; stack: readonly string[] }) {
-  const { model, store } = useApp(), side = useSideNav(), agent = route.name === "talk" ? route.id : null, panes = useRef<HTMLDivElement>(null), inspector = useInspectorWidth(panes);
+  const { model, store } = useApp(), side = useSideNav(), agent = route.name === "talk" ? route.id : null, panes = useRef<HTMLDivElement>(null), open = agent !== null && side.stackOf(agent).length > 0, inspector = useInspectorWidth(panes, open);
+  useReturnFocus(open, "[data-testid=talk-panel]");
   const previous = useRef(route), target = route.name === "talk" ? route.message : undefined;
   const held = target && !drawn && previous.current.name === "talk" && previous.current.id !== agent ? previous.current : null;
   useLayoutEffect(() => { if (!target || drawn) previous.current = route; }, [route, target, drawn]);
   const beside = inspector.fits;
-  const open = agent !== null && side.stackOf(agent).length > 0, title = titleOf(route, model, store);
+  const title = titleOf(route, model, store);
   return (
     <WideFrame route={route} tab="talk" stack={stack} beside={open} titleNode={agent ? <TalkHead agent={agent} /> : <ToolbarName title={title} />} tools={agent ? <TalkPanelButton agent={agent} /> : null} panesRef={panes} panesClass="talk-panes" panesStyle={open && beside ? { "--inspector": `${inspector.width}px` } : undefined}>
       <section class="pane talk-pane" inert={open && !beside} aria-label={title}>
@@ -378,13 +476,14 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   const panel = route.name === "todos" && route.panel?.kind === "chat" ? route.panel : null;
   const conversation = !!talkAgent || !!panel || route.name === "thread";
   useScrollKeeping({ main: mainRef }, { list: "", detail: "", main: href(talkAgent ? { name: "talk", id: talkAgent } : route) }, scroll);
+  useReturnFocus(sideOpen, "[data-testid=talk-panel]");
   const rail = useMedia("(min-width: 600px)", window.innerWidth >= 600) && !WORK_ONLY;
 
   return (
     <div class="stack" data-rail={rail || undefined} data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <PageHeader kind={talkAgent || panel || goalList ? "navbar is-talk" : "navbar"} inert={sideOpen || !!page}
         tools={<><InstallLabel />{route.name === "feed" && <FeedTool view={route.view} />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : !rail && conversation && !sideOpen && <SearchButton />}</>}>
-        {!panel && page !== "compose" && <PageBack stack={stack} />}
+        {!panel && page !== "compose" && !(!rail && todosTab() && route.name === "todos" && !route.panel) && <PageBack stack={stack} />}
         {route.name === "thread" ? <ThreadHead route={route} />
           : panel ? <TodoPanelHead panel={panel} bar />
           : talkAgent ? <TalkHead agent={talkAgent} />
@@ -434,7 +533,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const shownAt = (shown ? store.get("agents")?.agents.find((e) => e.id === shown)?.last_message_at : undefined) ?? null;
   const [drawn, setDrawn] = useState<string | null>(null), screenChat = useRef(shown);
   screenChat.current = shown;
-  const drew = useCallback((agent: string) => { if (agent === screenChat.current) setDrawn(agent); }, []);
+  const drew = useCallback((agent: string) => { if (agent === screenChat.current) { setDrawn(agent); chatDrawn(); } }, []);
   useEffect(() => setDrawn(null), [shown]);
   useEffect(() => { const next = nextSeen(seen, shown, shownAt, drawn === shown); if (next !== seen) { writeSeen(next); setSeen(next); } }, [shown, shownAt, seen, drawn]);
   const model = useMemo(() => buildModel({ ...store.input(), pending: actions.pending(), seen: shown && shownAt !== null ? new Map(seen).set(shown, shownAt) : seen }, now), [version, minute, actions.version, seen, shown, shownAt]);
@@ -483,6 +582,8 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     if (!entry) return startLive(store);
     clearPreviews(store.source);
     clearViewDrafts();
+    for (const id of Object.keys(goals.renaming)) actions.dismiss(`title:${id}`);
+    goals.setRenaming({});
     if (kept === null) { store.signOut(); clearDrafts(); }
   }, [store, entry]);
   useEffect(() => {
@@ -516,6 +617,8 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice, reload: () => reloadKeepingDrafts(store, store.source instanceof HttpSource ? kept : readToken(), settingsEdits),
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
+  const talking = wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads")));
+  const chatDrawn = useKeptAcrossShells(talking ? "talk" : wide ? "wide" : "phone", shown);
   // Another window may sign in at any time, and nothing redraws this one then. A refusal of its former token says nothing about that.
   const connected = () => (store.source instanceof HttpSource && (!store.denied || store.source.replaced) ? readToken() : null);
   // A QR opened while the one before it was still signing in stays, and leaving it goes on with that sign-in.
@@ -533,7 +636,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   if (entry) return <TokenEntry store={store} onKept={paired} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><OutgoingCtx.Provider value={outgoing}><GoalNavigation.Provider value={goals}>
-      {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
+      {talking ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
     </GoalNavigation.Provider></OutgoingCtx.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /><ConnectionStatus /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
   );
 }

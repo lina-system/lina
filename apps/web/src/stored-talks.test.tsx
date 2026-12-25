@@ -5,7 +5,7 @@ import { HttpSource } from "../../client/src/data/http-source";
 import { Live } from "../../client/src/data/live";
 import type { ReadResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
-import { STORED_TALK_MESSAGES, storedCopy, storedKey, storedTalk, storedTalksKey, type StoredCopy } from "../../client/src/data/stored";
+import { STORED_TALK_MESSAGES, storedCopy, storedKey, storedTalk, storedTalksKey, type StoredCopy, type StoredTalks } from "../../client/src/data/stored";
 import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { W } from "../../client/src/words";
 import { App } from "./app";
@@ -408,4 +408,28 @@ test("a long chat keeps its newest messages under the keys of the full history, 
   copy.save({ cursor: "s.1", owner: null, routes: {} });
   expect(copy.load()?.cursor).toBe("s.1");
   expect(copy.loadTalks()).toEqual({});
+});
+
+test("kept conversations stay with the sign-in they were read under", () => {
+  const pageOf = (token: string) => {
+    const source = new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch });
+    source.signInAs(token);
+    return copyOf(source);
+  };
+  const talks = (text: string): StoredTalks => ({ "agent:ag-1": storedTalk({ agent: "ag-1", session_id: "s1", messages: [{ id: "m1", role: "assistant", content: text, timestamp: NOW }] }, NOW) });
+  writeToken("token-a");
+  const first = pageOf("token-a");
+  first.saveTalks(talks("from the first person"));
+  expect(JSON.stringify(first.loadTalks())).toContain("from the first person");
+  const left = kept();
+  writeToken("token-b");
+  const second = pageOf("token-b");
+  expect(second.loadTalks()).toEqual({});
+  expect(kept()).toBe("");
+  second.saveTalks(talks("from the second person"));
+  first.saveTalks(talks("late words of the first person"));
+  expect(first.loadTalks()).toEqual({});
+  expect(JSON.stringify(second.loadTalks())).toContain("from the second person");
+  localStorage.setItem(TALKS, left);
+  expect(second.loadTalks()).toEqual({});
 });

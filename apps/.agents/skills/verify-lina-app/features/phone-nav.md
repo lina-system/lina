@@ -1,6 +1,6 @@
 # Navigation
 
-Home shows the agent groups and goals. The full app has four fixed destinations and a separate search button. The work-only build starts at the to-do list.
+Home shows the agent groups and goals. A phone has five tabs, with to-dos beside Home, and a separate search button. From 600 px the menu has four destinations and to-dos open from Home. The work-only build starts at the to-do list.
 
 ## Platforms
 
@@ -12,15 +12,15 @@ Below 600 px the floating bar stays put while scrolling. It hides in conversatio
 
 ## Sub-features
 
-Home filters and Feed views replace the current address. Each tab has its own six-level path. In-screen links push, selecting a sibling replaces, and revisiting a screen rewinds. Re-tapping a tab shows its first screen. Back from another tab’s first screen goes Home. Reload restores the path in this session.
+Home filters and Feed views replace the current address. Each tab has its own six-level path, except that Home and the phone's to-dos share one: pressing one of the two opens it at its first screen. In-screen links push, selecting a sibling replaces, and revisiting a screen rewinds. Re-tapping a tab shows its first screen. Back from another tab’s first screen goes Home. Reload restores the path in this session.
 
 ## How to get to it (user POV)
 
-Open Home and choose `내 할 일` below the face row. Its count disappears at zero. On a phone it matches the badge on Home; the desktop rail has no badge. On desktop the selected row stays beside the tasks. On a phone the tasks fill the screen. Go back to Home, open a conversation from an agent name and use search. Back returns first to the conversation and then to Home.
+Open Home and choose `내 할 일` below the face row. Its count disappears at zero. On a phone a dot on the to-dos tab shows that something waits, and the tab's name carries the same count. The dot is not drawn while the tab is open. The desktop rail has neither. On desktop the selected row stays beside the tasks. On a phone the tasks fill the screen as their own tab, without a Back button. Go to Home, open a conversation from an agent name and use search. Back returns first to the conversation and then to Home.
 
 ## Driving it with verify.mjs
 
-Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive phone-nav`. At both widths check the destinations, the to-do count (with the Home badge on a phone only), quick add, focused search, native Back, tab switching and re-tap. The browser geometry and scroll assertions are in `tests/m4-navigation-journey.spec.ts`, `tests/layout-design.spec.ts` and `tests/chat-layout.spec.ts`.
+Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive phone-nav`. At both widths check the destinations, the to-do count (also in the to-dos tab's name on a phone), quick add, focused search, native Back, tab switching and re-tap. The browser geometry and scroll assertions are in `tests/m4-navigation-journey.spec.ts`, `tests/layout-design.spec.ts` and `tests/chat-layout.spec.ts`.
 
 ## Gotchas
 
