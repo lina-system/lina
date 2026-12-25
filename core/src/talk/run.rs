@@ -55,7 +55,7 @@ use crate::wire::frame::{
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event, STOPPED};
-use crate::world::context::{FeelingScope, Slot};
+use crate::world::context::{FeelingScope, InnerUse, Slot};
 
 pub struct Engine {
     pub(crate) engines: std::sync::Arc<Engines>,
@@ -268,6 +268,7 @@ struct HeldCommit {
     pending_calls: Vec<(String, String)>,
     held_tool_marks: Vec<HeldToolMark>,
     racy_held_tools: Vec<RacyHeldTool>,
+    inner: Vec<InnerUse>,
 }
 
 fn fail(cause: Cause, text: impl Into<String>) -> Failure {
@@ -487,7 +488,9 @@ struct Setup {
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
     world_slot_sent: Option<String>,
-    /// The held lines that slot carries.
+    /// The inner notes that slot carries. They become receipts only when this attempt's reply is stored.
+    inner_sent: Vec<InnerUse>,
+    /// The held and inner lines that slot carries.
     held_lines_sent: Vec<String>,
     /// The last request's prompt named a taste from the agent's World.
     world_tastes_sent: bool,
@@ -522,17 +525,6 @@ impl Setup {
     }
 
     fn turn_context(&self, turn: &Turn) -> TurnContext {
-        let review = super::transfer_show::review(turn);
-        let eligible_social = crate::world::context::request_kind(
-            self.kind == Kind::Goal,
-            self.talk,
-            turn.routine,
-            self.reset_reply,
-            self.awaiting,
-            self.final_record,
-            review,
-            self.protected_work,
-        ) == crate::world::context::RequestKind::EligibleSocial;
         let checked = crate::world::context::reply_is_checked(
             self.kind == Kind::Goal,
             self.talk,
@@ -540,7 +532,7 @@ impl Setup {
             self.reset_reply,
             self.awaiting,
             self.final_record,
-            review,
+            super::transfer_show::review(turn),
             self.protected_work,
             self.worked,
         );
@@ -551,7 +543,6 @@ impl Setup {
             message: turn.message.clone(),
             routine: turn.routine,
             owner_talk: self.talk,
-            eligible_social,
             checked,
             held_lines: self.held_lines_sent.clone(),
             attempt: self.presend_attempt,
@@ -562,7 +553,6 @@ impl Setup {
     /// its tools do is never held back.
     async fn work_ends_hold(&self, services: &Services, turn: &Turn) -> bool {
         let worked = TurnContext {
-            eligible_social: false,
             checked: false,
             ..self.turn_context(turn)
         };
@@ -1219,6 +1209,7 @@ pub async fn run(
                     pending_calls: Vec::new(),
                     held_tool_marks: mem::take(&mut c.held_tool_marks),
                     racy_held_tools: mem::take(&mut c.racy_held_tools),
+                    inner: mem::take(&mut c.setup.inner_sent),
                 });
                 deferred_reads = mem::take(&mut c.deferred_read_lines);
                 held_background = mem::take(&mut c.held_background);
@@ -1699,15 +1690,7 @@ async fn assemble_open_prompt_with_slots(
         final_record,
         feeling,
     )
-    .await?
-    .map(|slot| Slot {
-        text: crate::permissions::redact::stored(&slot.text),
-        held_lines: slot
-            .held_lines
-            .iter()
-            .map(|line| crate::permissions::redact::stored(line))
-            .collect(),
-    });
+    .await?;
     let prompt =
         crate::world::context::append_slot(&base, slot.as_ref().map(|slot| slot.text.as_str()));
     let redacted_terms = term_slot(store, turn, kind, final_record)
@@ -1833,11 +1816,11 @@ async fn world_slot_changed_for_attempt(
         final_record,
         feeling,
     )
-    .await?
-    .map(|slot| crate::permissions::redact::stored(&slot.text));
-    Ok(current.as_deref() != Some(sent))
+    .await?;
+    Ok(current.is_none_or(|slot| slot.text != sent))
 }
 
+/// The World slot of this request, redacted as it is sent.
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors the independent eligibility gates evaluated per request"
@@ -1894,7 +1877,23 @@ async fn world_slot(
                 live.get(&src.message_id)
                     .is_some_and(|rev| rev == &src.revision)
             },
-        ))
+        )
+        .map(|slot| Slot {
+            text: crate::permissions::redact::stored(&slot.text),
+            held_lines: slot
+                .held_lines
+                .iter()
+                .map(|line| crate::permissions::redact::stored(line))
+                .collect(),
+            inner: slot
+                .inner
+                .into_iter()
+                .map(|used| InnerUse {
+                    words: crate::permissions::redact::stored(&used.words),
+                    ..used
+                })
+                .collect(),
+        }))
     })
     .await
     .map_err(Failure::store)
@@ -2030,8 +2029,13 @@ async fn launch(
         setup.feeling(),
     )
     .await?;
-    (setup.world_slot_sent, setup.held_lines_sent) =
-        slot_sent.map_or_else(Default::default, |slot| (Some(slot.text), slot.held_lines));
+    (
+        setup.world_slot_sent,
+        setup.held_lines_sent,
+        setup.inner_sent,
+    ) = slot_sent.map_or_else(Default::default, |slot| {
+        (Some(slot.text), slot.held_lines, slot.inner)
+    });
     setup.world_tastes_sent = crate::world::tastes::without_world_tastes(&prompt).is_some();
     if setup.tool_digests.is_none() {
         setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
@@ -2244,6 +2248,7 @@ async fn setup(
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
+        inner_sent: Vec::new(),
         held_lines_sent: Vec::new(),
         world_tastes_sent: false,
         tool_digests: None,
@@ -4653,6 +4658,67 @@ async fn store_replacement(
     }
 }
 
+/// Whether `line` is what a forget has left of `sent`: words of it, in their order. Only the end of a line loses its full
+/// stops, and a forget can make another word the last one.
+fn is_left_of(line: &str, sent: &str) -> bool {
+    let words = |text: &'_ str| -> Vec<String> {
+        let words = text.split_whitespace();
+        words
+            .map(|word| word.trim_end_matches('.').to_owned())
+            .collect()
+    };
+    let mut sent = words(sent).into_iter();
+    words(line)
+        .into_iter()
+        .all(|word| sent.any(|said| said == word))
+}
+
+/// Records which inner notes shaped the reply being stored, with the words each note still has. A note whose message was
+/// forgotten since, and so is not in `live`, gets no receipt. The caller holds the forget lock, so no note loses words
+/// until the receipts are in.
+async fn record_inner(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    used: &[InnerUse],
+    live: &HashSet<i64>,
+) -> Result<(), StoreError> {
+    if used.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = used.iter().map(|note| note.note_id.as_str()).collect();
+    let current = crate::memory::inner::current_lines(tx, &ids).await?;
+    let notes: Vec<crate::memory::reads::InnerNote> = used
+        .iter()
+        .filter(|note| note.source_message.is_none_or(|id| live.contains(&id)))
+        .filter_map(|note| {
+            let mut lines: Vec<String> = current
+                .get(&note.note_id)?
+                .iter()
+                .map(|line| crate::permissions::redact::stored(line))
+                .collect();
+            // Each line of the note stands for one that was sent, so none is named twice.
+            let left: Vec<String> = note
+                .words
+                .lines()
+                .filter_map(|sent| {
+                    let (at, _) = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, line)| is_left_of(line, sent))
+                        .max_by_key(|(_, line)| line.len())?;
+                    Some(lines.remove(at))
+                })
+                .collect();
+            (!left.is_empty()).then(|| crate::memory::reads::InnerNote {
+                id: note.note_id.clone(),
+                words: left.join("\n"),
+                source_message: note.source_message,
+            })
+        })
+        .collect();
+    crate::memory::reads::record_inner(tx, turn.id, &notes).await
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "finalizes turn completion, optional held commit, and deferred label emission together"
@@ -4679,10 +4745,12 @@ async fn completed(
             if let Some(commit) = &held_commit {
                 let has_held_tools = commit.replacement.is_none()
                     && (!commit.racy_held_tools.is_empty() || !commit.held_tool_marks.is_empty());
-                if has_held_tools {
+                let has_inner = commit.replacement.is_none() && !commit.inner.is_empty();
+                if has_held_tools || has_inner {
                     // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
                     // forget either commits before mark() or waits until held tool rows are visible
-                    // to talk.forget_quoted_results.
+                    // to talk.forget_quoted_results. In the same way it either commits before
+                    // record_inner reads the notes or waits until the receipts are visible to it.
                     tx.execute(crate::memory::forget::LOCK, &[]).await?;
                 }
                 let running = tx
@@ -4693,12 +4761,24 @@ async fn completed(
                     .await?
                     .is_some();
                 if running {
-                    // Lock order: events::LOCK, then the conversation's row, which each stored line locks.
+                    // Lock order: the messages the inner notes rest on, events::LOCK, then the conversation's row, which
+                    // each stored line locks. An edit of a message holds its row while it waits for events::LOCK.
+                    let cited: Vec<i64> = if has_inner {
+                        commit
+                            .inner
+                            .iter()
+                            .filter_map(|note| note.source_message)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let live = super::records::lock_live(tx, &cited).await?;
                     tx.execute(events::LOCK, &[]).await?;
                     tx.execute("SAVEPOINT presend_commit", &[]).await?;
                     if let Some(text) = &commit.replacement {
                         store_replacement(tx, &session, commit.rows, &commit.model, text).await?;
                     } else {
+                        record_inner(tx, turn, &commit.inner, &live).await?;
                         if let Some(held) = &commit.held {
                             let (fit, settled_calls) = held
                                 .commit_in_tx(tx, &session, Some(commit.rows), commit.fresh)
