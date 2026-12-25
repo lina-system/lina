@@ -19,7 +19,7 @@ use lina_core::large_files::Address;
 use lina_core::memory::pages;
 use lina_core::permissions::withdrawn::close_mcp_installs;
 use lina_core::store::{CoreLock, Store};
-use lina_core::withdrawals::{self, NO_PASSKEY_LEFT, Withdrawals};
+use lina_core::withdrawals::{self, Brain, NO_PASSKEY_LEFT, Withdrawals};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Config, IsolationLevel};
@@ -612,7 +612,9 @@ impl Restore<'_> {
             let sql = "UPDATE public.installation SET installation_id = $1";
             client.execute(sql, &[&withdrawals.installation]).await?;
         }
-        let applied = withdrawals.apply(&mut client, settings_at).await?;
+        let applied = withdrawals
+            .apply(&mut client, Brain::PutBack, settings_at)
+            .await?;
         let signed_out = withdrawals.sign_out(files)?;
         if self
             .manifest
