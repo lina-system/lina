@@ -4785,6 +4785,7 @@ async fn completed(
                                 let message = point::report_message(
                                     tx,
                                     turn.conversation,
+                                    turn.id,
                                     &report_id,
                                     &report.line,
                                 )
@@ -4800,6 +4801,7 @@ async fn completed(
                                 let (message, pointer) = point::view_card(
                                     tx,
                                     turn.conversation,
+                                    turn.id,
                                     &card.view,
                                     &card.title,
                                     &card.line,

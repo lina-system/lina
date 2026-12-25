@@ -739,6 +739,11 @@ export interface components {
             /** @description On the person's message to one of the agent's goals only (lina#793): it is stored in that goal's conversation, so it opens no turn of the chat and ends no reply of one. */
             to_goal?: boolean;
             tools?: components["schemas"]["UsedTool"][];
+            /**
+             * Format: uuid
+             * @description The turn whose reply this entry is part of. On the person's message: the turn that replies to it. A client that lost the stream takes the entries with the turn_id of its message as the reply. Absent on the card of a goal or a to-do that a call opened or linked, on a message no turn posted and, in the agent's chat but not in the goal's conversation, on a message to a goal.
+             */
+            turn_id?: string;
             words?: components["schemas"]["ApprovalWords"];
         };
         TalkImage: {

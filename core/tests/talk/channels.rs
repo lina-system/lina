@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::net::TcpListener as StdListener;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{Method, Uri};
+use axum::http::{HeaderMap, Method, Uri};
 use axum::response::Response;
 use axum::routing::{get as axum_get, post as axum_post};
 use axum::{Json, Router};
@@ -137,16 +138,59 @@ struct Bot {
     files: BTreeMap<&'static str, Hosted>,
     file_calls: Vec<String>,
     downloads: Vec<String>,
+    /// What becomes of the next `sendMessage`.
+    lose: Option<Lost>,
 }
 
+#[derive(Clone, Copy)]
+enum Lost {
+    /// The chat shows the message and its answer never comes.
+    Held,
+    /// The chat shows the message and the answer is an error.
+    ServerError,
+    /// Flood control refuses the message.
+    Flooded,
+}
+
+/// The bots of one Bot API stand-in, each under `bot<token>`.
+type Bots = Arc<BTreeMap<String, Arc<Mutex<Bot>>>>;
+
 async fn bot_method(
-    State(bot): State<Arc<Mutex<Bot>>>,
+    State(bots): State<Bots>,
     AxumPath((path, method)): AxumPath<(String, String)>,
     Json(body): Json<Value>,
-) -> Json<Value> {
-    assert!(path == format!("bot{BOT_TOKEN}"));
-    let mut b = bot.lock().unwrap();
-    let res = match method.as_str() {
+) -> (StatusCode, Json<Value>) {
+    let mut lost = None;
+    let res = {
+        let mut b = bots[&path].lock().unwrap();
+        if method == "sendMessage" {
+            lost = b.lose.take();
+        }
+        if matches!(lost, Some(Lost::Flooded)) {
+            Value::Null
+        } else {
+            bot_answer(&mut b, &method, &body)
+        }
+    };
+    match lost {
+        Some(Lost::Flooded) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(
+                json!({"ok": false, "error_code": 429, "description": "Too Many Requests",
+                "parameters": {"retry_after": 600}}),
+            ),
+        ),
+        Some(Lost::Held) => std::future::pending().await,
+        Some(Lost::ServerError) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error_code": 500, "description": "Internal Server Error"})),
+        ),
+        None => (StatusCode::OK, Json(json!({"ok": true, "result": res}))),
+    }
+}
+
+fn bot_answer(b: &mut Bot, method: &str, body: &Value) -> Value {
+    match method {
         "getUpdates" => {
             let off = body["offset"].as_i64();
             b.offsets.push(off);
@@ -156,25 +200,23 @@ async fn bot_method(
         }
         "sendMessage" => {
             b.sent
-                .push((body["chat_id"].as_i64().unwrap(), vs(&body, "text").into()));
+                .push((body["chat_id"].as_i64().unwrap(), vs(body, "text").into()));
             json!({"message_id": b.sent.len()})
         }
         "getFile" => {
-            let id = vs(&body, "file_id");
+            let id = vs(body, "file_id");
             b.file_calls.push(id.to_owned());
             json!({"file_id": id, "file_path": b.files[id].path})
         }
         _ => panic!("no Bot API method {method}"),
-    };
-    Json(json!({"ok": true, "result": res}))
+    }
 }
 
 async fn bot_file(
-    State(bot): State<Arc<Mutex<Bot>>>,
+    State(bots): State<Bots>,
     AxumPath((path, file)): AxumPath<(String, String)>,
 ) -> Response {
-    assert!(path == format!("bot{BOT_TOKEN}"));
-    let mut b = bot.lock().unwrap();
+    let mut b = bots[&path].lock().unwrap();
     b.downloads.push(file.clone());
     let hosted = b.files.values().find(|h| h.path == file).unwrap();
     if hosted.torn {
@@ -198,16 +240,28 @@ impl Drop for TgClient {
     }
 }
 
-async fn start_bot() -> (String, Arc<Mutex<Bot>>) {
-    let bot = Arc::new(Mutex::new(Bot::default()));
+async fn start_bots<const N: usize>(tokens: [&str; N]) -> (String, [Arc<Mutex<Bot>>; N]) {
+    let bots = tokens.map(|_| Arc::new(Mutex::new(Bot::default())));
+    let by_path: Bots = Arc::new(
+        tokens
+            .iter()
+            .map(|token| format!("bot{token}"))
+            .zip(bots.iter().cloned())
+            .collect(),
+    );
     let addr = serve(
         Router::new()
             .route("/{bot}/{method}", axum_post(bot_method))
             .route("/file/{bot}/{*path}", axum_get(bot_file))
-            .with_state(Arc::clone(&bot)),
+            .with_state(by_path),
     )
     .await;
-    (format!("http://{addr}"), bot)
+    (format!("http://{addr}"), bots)
+}
+
+async fn start_bot() -> (String, Arc<Mutex<Bot>>) {
+    let (url, [bot]) = start_bots([BOT_TOKEN]).await;
+    (url, bot)
 }
 
 fn start_tg(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
@@ -215,6 +269,23 @@ fn start_tg(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
 }
 
 fn start_tg_at(bot_api: &str, core: &str, dir: &Path) -> TgClient {
+    let bot = ["--agent", "alpha"];
+    start_bridge(
+        bot_api,
+        core,
+        dir,
+        &bot,
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    )
+}
+
+fn start_bridge(
+    bot_api: &str,
+    core: &str,
+    dir: &Path,
+    bots: &[&str],
+    tokens: &[(&str, &str)],
+) -> TgClient {
     let log = dir.join("stderr");
     let tmp = dir.join("tmp");
     fs::create_dir_all(&tmp).unwrap();
@@ -224,19 +295,12 @@ fn start_tg_at(bot_api: &str, core: &str, dir: &Path) -> TgClient {
         .open(&log)
         .unwrap();
     let child = Command::new(crate::support::sibling_bin("lina-telegram"))
-        .args([
-            "--core",
-            core,
-            "--agent",
-            "alpha",
-            "--owner",
-            &OWNER.to_string(),
-            "--bot-api",
-            bot_api,
-        ])
+        .args(["--core", core, "--owner", &OWNER.to_string()])
+        .args(["--bot-api", bot_api])
+        .args(bots)
         .arg("--receipts")
         .arg(dir.join("receipts.json"))
-        .env("TELEGRAM_BOT_TOKEN", BOT_TOKEN)
+        .envs(tokens.iter().copied())
         .env("LINA_APP_TOKEN", TOKEN)
         .env("TMPDIR", &tmp)
         .stdout(Stdio::null())
@@ -868,6 +932,540 @@ async fn telegram_tells_the_owner_when_the_store_refuses_the_upload_and_never_th
     assert!(left_in(&cl.tmp).is_empty());
 }
 
+/// Where a message to the core is lost on the way between the bridge and the core.
+#[derive(Clone, Copy, Debug)]
+enum Gap {
+    BeforeTheCore,
+    /// The core answered in full and the bridge never hears it.
+    AfterTheAnswer,
+    /// The connection of the first message breaks once its turn has begun; everything after it passes.
+    AfterTheStart,
+    /// The core takes and answers the first message and the bridge hears a 500; everything after it passes.
+    ServerError,
+    /// Every try of a message that holds [`NEVER_STORED`] gets a 500 and does not reach the core; the others pass.
+    AlwaysFails,
+    /// As [`Gap::AfterTheStart`], and of the first [`FAILING_LOOKS`] looks at the history only the 15th passes.
+    LooksFail,
+}
+
+/// 30 failures, as many as the bridge takes in a row, and one look that works.
+const FAILING_LOOKS: usize = 31;
+
+const NEVER_STORED: &str = "The store cannot take this.";
+
+fn store_failed() -> Response {
+    let failed = json!({"error": {"code": "store_error", "message": "the store failed"}});
+    Response::builder()
+        .status(StatusCode::INTERNAL_SERVER_ERROR)
+        .body(Body::from(failed.to_string()))
+        .unwrap()
+}
+
+struct Hop {
+    core: String,
+    gap: Gap,
+    /// The requests under `/agents/`, each once it got as far as it will.
+    seen: Mutex<Vec<(Method, String)>>,
+}
+
+impl Hop {
+    async fn start(core: &Core, gap: Gap) -> (String, Arc<Self>) {
+        let hop = Arc::new(Self {
+            core: api(core),
+            gap,
+            seen: Mutex::default(),
+        });
+        let addr = serve(Router::new().fallback(pass).with_state(Arc::clone(&hop))).await;
+        (format!("http://{addr}"), hop)
+    }
+
+    fn count(&self, method: &Method) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|(m, _)| m == method).count()
+    }
+}
+
+async fn pass(
+    State(hop): State<Arc<Hop>>,
+    method: Method,
+    uri: Uri,
+    mut headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let talk = uri.path().ends_with("/talk");
+    let message = talk && method == Method::POST;
+    let see = || {
+        let seen = (method.clone(), uri.path().to_owned());
+        hop.seen.lock().unwrap().push(seen);
+    };
+    if message && matches!(hop.gap, Gap::BeforeTheCore) {
+        see();
+        return std::future::pending().await;
+    }
+    if message
+        && matches!(hop.gap, Gap::AlwaysFails)
+        && String::from_utf8_lossy(&body).contains(NEVER_STORED)
+    {
+        return store_failed();
+    }
+    if talk && method == Method::GET && matches!(hop.gap, Gap::LooksFail) {
+        see();
+        let look = hop.count(&Method::GET);
+        if look <= FAILING_LOOKS && look != 15 {
+            return store_failed();
+        }
+    }
+    headers.remove("host");
+    let mut answer = client()
+        .request(method.clone(), format!("{}{uri}", hop.core))
+        .headers(headers)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let status = answer.status();
+    if message
+        && matches!(hop.gap, Gap::AfterTheStart | Gap::LooksFail)
+        && hop.count(&Method::POST) == 0
+    {
+        let start = answer.chunk().await.unwrap().unwrap();
+        see();
+        let cut = futures_util::stream::iter([Ok(start), Err(std::io::Error::other("cut"))]);
+        return Response::new(Body::from_stream(cut));
+    }
+    let whole = answer.bytes().await.unwrap();
+    if message || (talk && !matches!(hop.gap, Gap::LooksFail)) {
+        see();
+    }
+    if message && matches!(hop.gap, Gap::AfterTheAnswer) {
+        return std::future::pending().await;
+    }
+    if message && matches!(hop.gap, Gap::ServerError) && hop.count(&Method::POST) == 1 {
+        return store_failed();
+    }
+    Response::builder()
+        .status(status)
+        .body(Body::from(whole))
+        .unwrap()
+}
+
+/// Waits until the bridge that started after `polls` polls has confirmed every update up to `id`.
+async fn confirmed(bot: &Arc<Mutex<Bot>>, polls: usize, id: i64) {
+    until("the update confirmed", || async {
+        bot.lock().unwrap().offsets[polls..]
+            .contains(&Some(id + 1))
+            .then_some(())
+    })
+    .await;
+}
+
+async fn owner_rows(db: &Database) -> i64 {
+    db_cnt(
+        db,
+        "talk.messages WHERE role = 'user' AND speaker = 'owner'",
+    )
+    .await
+}
+
+const BETA_TOKEN: &str = "654321:other-synthetic-token";
+const STRANGER: i64 = 2002;
+
+#[tokio::test]
+async fn telegram_two_bots_keep_their_own_messages_through_a_lost_acknowledgement() {
+    for gap in [Gap::BeforeTheCore, Gap::AfterTheAnswer] {
+        let name = format!("telegram_two_bots_{gap:?}").to_lowercase();
+        let db = database(&name);
+        for agent in ["alpha", "beta"] {
+            db.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+        }
+        let m = Magpie::answering(|req| {
+            let asked = text_of(arr(&req.body["messages"]).last().unwrap());
+            let of = |agent: &str| asked.contains(&format!("Plan the {agent} week."));
+            says(match (of("alpha"), of("beta")) {
+                (true, false) => "The alpha plan.",
+                (false, true) => "The beta plan.",
+                _ => "Noted.",
+            })
+        });
+        let core = Core::start(&db, &m);
+        let dir = scratch(&name);
+        let (url, bots) = start_bots([BOT_TOKEN, BETA_TOKEN]).await;
+        let start = |core: &str| {
+            let named = ["--bot", "alpha=ALPHA_BOT", "--bot", "beta=BETA_BOT"];
+            let tokens = [("ALPHA_BOT", BOT_TOKEN), ("BETA_BOT", BETA_TOKEN)];
+            start_bridge(&url, core, &dir, &named, &tokens)
+        };
+        for (bot, agent) in bots.iter().zip(["alpha", "beta"]) {
+            deliver(bot, 6, STRANGER, "I am not the owner.");
+            deliver(bot, 7, OWNER, &format!("Plan the {agent} week."));
+        }
+
+        let (lossy, hop) = Hop::start(&core, gap).await;
+        let cl = start(&lossy);
+        until("both messages on their way", || async {
+            (hop.count(&Method::POST) == 2).then_some(())
+        })
+        .await;
+        drop(cl);
+        let taken = if matches!(gap, Gap::BeforeTheCore) {
+            0
+        } else {
+            2
+        };
+        assert_eq!(owner_rows(&db).await, taken, "{gap:?}");
+
+        // The second restart meets both updates again after they were answered.
+        for _ in 0..2 {
+            let polls = bots.each_ref().map(|b| b.lock().unwrap().offsets.len());
+            let cl = start(&api(&core));
+            for (bot, polls) in bots.iter().zip(polls) {
+                confirmed(bot, polls, 7).await;
+            }
+            drop(cl);
+            for (bot, agent) in bots.iter().zip(["alpha", "beta"]) {
+                deliver(bot, 7, OWNER, &format!("Plan the {agent} week."));
+            }
+        }
+        for (bot, agent) in bots.iter().zip(["alpha", "beta"]) {
+            let answer = format!("The {agent} plan.");
+            assert_eq!(bot.lock().unwrap().sent, [(CHAT, answer.clone())]);
+            let kept = history(&core, agent).await;
+            lacks! { &kept.to_string(); "I am not the owner." };
+            let kept = said(&kept);
+            assert_eq!(kept.len(), 2, "{gap:?}: {kept:?}");
+            has! { kept[0].2.as_str().unwrap(); &format!("Plan the {agent} week.") };
+            assert_eq!(kept[1].2, json!(answer));
+        }
+        assert_eq!(owner_rows(&db).await, 2);
+        assert_eq!(turns(&db).await, ["complete", "complete"]);
+        let log = fs::read_to_string(dir.join("stderr")).unwrap();
+        lacks! { &log; BOT_TOKEN, BETA_TOKEN };
+    }
+}
+
+#[tokio::test]
+async fn telegram_one_bot_recovers_the_reply_of_a_turn_that_outlives_the_connection() {
+    let (release, gate) = mpsc::channel();
+    let (db, _m, core) = start_alpha(
+        "telegram_outlived",
+        rs! { Reply::Gated(vec!["Still ".into(), "here.".into()], gate) },
+    );
+    let dir = scratch("telegram_outlived");
+    // The file as a bridge from before the client message id left it: update 6 was taken.
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    fs::write(dir.join("receipts.json"), json!({"6": now}).to_string()).unwrap();
+    let (url, bot) = start_bot().await;
+    let (lossy, hop) = Hop::start(&core, Gap::AfterTheStart).await;
+    deliver(&bot, 6, OWNER, "Answered long ago.");
+    deliver(&bot, 7, OWNER, "Are you there?");
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &dir,
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    until("a look at the history", || async {
+        (hop.count(&Method::GET) > 0).then_some(())
+    })
+    .await;
+    assert!(bot.lock().unwrap().sent.is_empty());
+    release.send(()).unwrap();
+    confirmed(&bot, 0, 7).await;
+    assert_eq!(bot.lock().unwrap().sent, [(CHAT, "Still here.".into())]);
+    assert_eq!((owner_rows(&db).await, turns(&db).await.len()), (1, 1));
+}
+
+#[tokio::test]
+async fn telegram_recovers_the_reply_to_a_forwarded_message() {
+    for gap in [Gap::AfterTheStart, Gap::ServerError] {
+        let name = format!("telegram_forward_{gap:?}").to_lowercase();
+        let (_db, m, core) = start_alpha(&name, rs! { says("I read it.") });
+        let (url, bot) = start_bot().await;
+        let (lossy, hop) = Hop::start(&core, gap).await;
+        let origin =
+            json!({"type": "hidden_user", "date": ORIGIN_DATE, "sender_user_name": "Mira"});
+        deliver_fields(
+            &bot,
+            7,
+            OWNER,
+            json!({"text": "The hall is free on Friday.", "forward_origin": origin}),
+        );
+        let _cl = start_bridge(
+            &url,
+            &lossy,
+            &scratch(&name),
+            &["--agent", "alpha"],
+            &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+        );
+        confirmed(&bot, 0, 7).await;
+        assert_eq!(
+            bot.lock().unwrap().sent,
+            [(CHAT, "I read it.".into())],
+            "{gap:?}"
+        );
+        assert!(hop.count(&Method::GET) > 0);
+        assert_eq!(m.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn telegram_goes_on_after_a_message_the_core_always_fails_on() {
+    let (_db, _m, core) = start_alpha("telegram_always_fails", rs! { says("Hello, owner.") });
+    let (url, bot) = start_bot().await;
+    let (lossy, _hop) = Hop::start(&core, Gap::AlwaysFails).await;
+    deliver(&bot, 1, OWNER, NEVER_STORED);
+    deliver(&bot, 2, OWNER, "Hi, Alpha.");
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &scratch("telegram_always_fails"),
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    // The bridge gives up after about 30 seconds, half of what `until` allows.
+    until("the bridge to give up", || async {
+        (!bot.lock().unwrap().sent.is_empty()).then_some(())
+    })
+    .await;
+    confirmed(&bot, 0, 2).await;
+    let texts = [
+        "the core keeps failing, and it may or may not have your message",
+        "Hello, owner.",
+    ];
+    assert_eq!(bot.lock().unwrap().sent, texts.map(|t| (CHAT, t.into())));
+}
+
+#[tokio::test]
+async fn telegram_recovers_the_reply_when_looks_at_the_history_fail_now_and_then() {
+    let (release, gate) = mpsc::channel();
+    let (_db, _m, core) = start_alpha(
+        "telegram_looks_fail",
+        rs! { Reply::Gated(vec!["Still ".into(), "here.".into()], gate) },
+    );
+    let (url, bot) = start_bot().await;
+    let (lossy, hop) = Hop::start(&core, Gap::LooksFail).await;
+    deliver(&bot, 7, OWNER, "Take your time.");
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &scratch("telegram_looks_fail"),
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    // One look a second: about half of what `until` allows.
+    until("the last failing look", || async {
+        (hop.count(&Method::GET) >= FAILING_LOOKS).then_some(())
+    })
+    .await;
+    release.send(()).unwrap();
+    confirmed(&bot, 0, 7).await;
+    assert_eq!(bot.lock().unwrap().sent, [(CHAT, "Still here.".into())]);
+}
+
+#[tokio::test]
+async fn telegram_recovers_the_whole_reply_of_a_turn_steered_from_the_app() {
+    let wait = r#"touch "$TMPDIR/running"; until [ -e "$TMPDIR/release" ]; do sleep 0.05; done"#;
+    let plan = json!({"title": "Plan", "summary": "Two steps.", "body": "# Plan", "line": "Read the plan."});
+    let (_db, _m, core) = start_alpha(
+        "telegram_steered",
+        rs! { bash("call_wait", wait), call1("call_report", "report", plan), says("Changed course.") },
+    );
+    let (url, bot) = start_bot().await;
+    let (lossy, hop) = Hop::start(&core, Gap::AfterTheStart).await;
+    deliver(&bot, 7, OWNER, "Start the long job.");
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &scratch("telegram_steered"),
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    let running = written(&core.home, "running").await;
+    until("a look at the history", || async {
+        (hop.count(&Method::GET) > 0).then_some(())
+    })
+    .await;
+    let steered = say(&core, "Do the short one instead.").await;
+    assert_eq!(steered[0].data["delivery"], "steered");
+    fs::write(running.with_file_name("release"), "").unwrap();
+    confirmed(&bot, 0, 7).await;
+    let whole = ["Read the plan.", "Changed course."];
+    assert_eq!(bot.lock().unwrap().sent, whole.map(|t| (CHAT, t.into())));
+}
+
+#[tokio::test]
+async fn telegram_recovers_no_words_of_a_later_turn() {
+    let (db, _m, core) = start_alpha("telegram_later_turn", rs! { says("Started.") });
+    let dir = scratch("telegram_later_turn");
+    let (url, bot) = start_bot().await;
+    let (lossy, hop) = Hop::start(&core, Gap::AfterTheAnswer).await;
+    deliver(&bot, 7, OWNER, "Start the goal.");
+    let cl = start_bridge(
+        &url,
+        &lossy,
+        &dir,
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    until("the answer on its way", || async {
+        (hop.count(&Method::POST) == 1).then_some(())
+    })
+    .await;
+    drop(cl);
+    // The turn the core opens when a goal ends: its opener is not in the history.
+    owner(&db)
+        .await
+        .batch_execute(
+            "WITH turn AS (
+                INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                SELECT gen_random_uuid(), agent_id, conversation_id, 'complete', model, reasoning_effort
+                FROM talk.turns RETURNING turn_id, conversation_id::text AS conversation)
+             INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                scope, content, content_sha256, ts, native)
+             SELECT 'agent:alpha:' || said.role, 'agent', 'alpha', conversation, conversation, turn_id, said.role,
+                said.speaker, 'agent', said.content, 'h', now(), said.native
+             FROM turn, (VALUES ('user', 'gateway', 'The goal ended.', '{\"ended\": true}'::jsonb),
+                ('assistant', 'agent', 'The goal ended overnight.', NULL)) AS said (role, speaker, content, native)
+             ORDER BY said.role DESC",
+        )
+        .await
+        .unwrap();
+    let shown = said(&hist(&core).await);
+    assert_eq!(shown.last().unwrap().2, "The goal ended overnight.");
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start_tg(&url, &core, &dir);
+    confirmed(&bot, polls, 7).await;
+    assert_eq!(bot.lock().unwrap().sent, [(CHAT, "Started.".into())]);
+}
+
+async fn release_notice(db: &Database, title: &str) {
+    owner(db)
+        .await
+        .execute(
+            "INSERT INTO public.outgoing (id, agent, kind, purpose, class, state, title, sent_at)
+             VALUES (gen_random_uuid(), 'alpha', 'notice', 'result', 'now', 'sent', $1, clock_timestamp())",
+            &[&title],
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn telegram_never_repeats_a_send_whose_result_is_unknown() {
+    let (first, second) = ("a".repeat(4096), "b".repeat(100));
+    let answer = format!("{first}{second}");
+    let (db, _m, core) = start_alpha(
+        "telegram_unknown_send",
+        rs! { says(&answer), says("Short."), says("Last.") },
+    );
+    let dir = scratch("telegram_unknown_send");
+    let (url, bot) = start_bot().await;
+    let texts = || -> Vec<String> {
+        let sent = bot.lock().unwrap().sent.clone();
+        sent.into_iter().map(|(_, text)| text).collect()
+    };
+    let lose = |how: Lost| bot.lock().unwrap().lose = Some(how);
+    let shown = async |count: usize| {
+        until("the chat to show it", || async {
+            (texts().len() >= count).then_some(())
+        })
+        .await;
+    };
+
+    // The bridge stops while a part of a reply, then a notification, waits for its result.
+    lose(Lost::Held);
+    deliver(&bot, 1, OWNER, "Say a lot.");
+    let cl = start_tg(&url, &core, &dir);
+    shown(1).await;
+    drop(cl);
+    let cl = start_tg(&url, &core, &dir);
+    shown(2).await;
+    lose(Lost::Held);
+    release_notice(&db, "Held notice").await;
+    shown(3).await;
+    drop(cl);
+
+    // The Bot API fails after it took a message, and the bridge runs on.
+    lose(Lost::ServerError);
+    release_notice(&db, "Failed notice").await;
+    let _cl = start_tg(&url, &core, &dir);
+    shown(4).await;
+    lose(Lost::ServerError);
+    deliver(&bot, 2, OWNER, "Say little.");
+    shown(5).await;
+    deliver(&bot, 3, OWNER, "Say goodbye.");
+    confirmed(&bot, 0, 3).await;
+
+    let expected = [
+        first.as_str(),
+        &second,
+        "Held notice",
+        "Failed notice",
+        "Short.",
+        "Last.",
+    ];
+    assert_eq!(texts(), expected);
+    let kept = |file: &str| -> Value {
+        serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap()
+    };
+    let receipts = kept("receipts.json");
+    for update in ["1", "2"] {
+        assert_eq!(receipts[update]["reply"]["unknown"], json!([0]));
+    }
+    assert!(receipts["3"].is_u64());
+    lacks! { &receipts.to_string(); "aaaa", "Short." };
+    let notices = kept("receipts.json.outgoing-cursor.json");
+    assert_eq!(arr(&notices["unknown"]).len(), 2);
+}
+
+#[tokio::test]
+async fn telegram_sends_a_notification_after_a_restart_in_a_flood_wait() {
+    let (db, _m, core) = start_alpha("telegram_flood", vec![]);
+    let dir = scratch("telegram_flood");
+    let (url, bot) = start_bot().await;
+    bot.lock().unwrap().lose = Some(Lost::Flooded);
+    let cl = start_tg(&url, &core, &dir);
+    until("the first poll", || async {
+        (!bot.lock().unwrap().offsets.is_empty()).then_some(())
+    })
+    .await;
+    release_notice(&db, "Held notice").await;
+    until("the refusal on record", || async {
+        let file = fs::read(dir.join("receipts.json.outgoing-cursor.json")).unwrap();
+        let kept: Value = serde_json::from_slice(&file).unwrap();
+        (kept["sending"]["sending"] == false).then_some(())
+    })
+    .await;
+    assert!(bot.lock().unwrap().sent.is_empty());
+    drop(cl);
+    let _cl = start_tg(&url, &core, &dir);
+    until("the notification", || async {
+        (!bot.lock().unwrap().sent.is_empty()).then_some(())
+    })
+    .await;
+    assert_eq!(bot.lock().unwrap().sent, [(OWNER, "Held notice".into())]);
+}
+
+#[tokio::test]
+async fn telegram_prints_no_token_named_by_mistake_as_a_variable() {
+    let dir = scratch("telegram_token_as_variable");
+    let mut cl = start_bridge(
+        "http://127.0.0.1:9",
+        "http://127.0.0.1:9",
+        &dir,
+        &["--bot", &format!("alpha={BOT_TOKEN}")],
+        &[],
+    );
+    assert!(!cl.child.wait().unwrap().success());
+    let log = fs::read_to_string(&cl.log).unwrap();
+    has! { &log; "alpha" };
+    lacks! { &log; BOT_TOKEN, "synthetic-bot-token" };
+}
+
 const THRESHOLD: usize = 2_000_000;
 
 fn deliver_file(bot: &Arc<Mutex<Bot>>, id: i64, name: &'static str, bytes: &[u8]) {
@@ -934,7 +1532,7 @@ async fn telegram_splits_files_at_8_mib_for_a_core_that_publishes_no_threshold()
     let said = Arc::<Mutex<Vec<Value>>>::default();
     let hear = async |State(said): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| {
         said.lock().unwrap().push(body["parts"][0].clone());
-        "event: assistant.completed\ndata: {\"content\":\"Seen.\"}\n\n"
+        "event: assistant.completed\ndata: {\"content\":\"Seen.\"}\n\nevent: done\ndata: {}\n\n"
     };
     let older = Router::new()
         .route(
