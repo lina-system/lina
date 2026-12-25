@@ -189,6 +189,8 @@ class KernelProcess {
 				signal: this.#abort.signal,
 				resident: true,
 				minimize: false,
+				// Before the clean-up of control characters, which can take the start of a secret along.
+				mask: host.mask(),
 				onChunk: text => this.#processOutput(text),
 				chunkThrottleMs: 0,
 			});

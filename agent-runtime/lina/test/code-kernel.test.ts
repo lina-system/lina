@@ -590,6 +590,19 @@ test.each([
 	expect(answers.at(-1)).toMatchObject({ first: "5", details: { cells: [{ generation: 1 }] } });
 }, 90_000);
 
+test("a secret behind an unfinished control sequence of a kernel's process is masked", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel, env: { DEPLOY_TOKEN: SECRET } });
+	const [printed] = await turn(
+		engine,
+		cell(
+			"python",
+			"import os\nfor open_ in ('[31', '[', ']0;t', 'Px', '('): os.write(1, f\"a\\x1b{open_}\\n{os.environ['DEPLOY_TOKEN']}\\n\".encode())\nNone",
+		),
+	);
+	expect(printed!.text.split(MASK)).toHaveLength(6);
+	expect(leaks(printed!.text)).toBe(false);
+}, 90_000);
+
 test("a subagent is sent to bash instead of a kernel of its own", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel });
 	h.recorder.scriptOnlyFor("You are the build helper.");
