@@ -3407,6 +3407,24 @@ async fn the_quota_samples_migration_keeps_every_call_and_starts_with_no_sample(
 }
 
 #[tokio::test]
+async fn the_quota_reading_sights_migration_keeps_samples_and_starts_empty() {
+    let (store, c) = store_below(&number_of("_quota_reading_sights.sql")).await;
+    batch! { c, "INSERT INTO public.quota_samples (account, window_key, at, percent)
+    VALUES ('acct1', 'weekly', '2026-01-01T00:00:00Z', 42.0)" };
+    let before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(q)) FROM public.quota_samples AS q" };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(q)) FROM public.quota_samples AS q" };
+    eq! { after, before };
+    let sights: i64 = q1! { c, "SELECT count(*) FROM public.quota_reading_sights" };
+    eq! { sights, 0 };
+    let granted: Vec<String> = rows! { c, "SELECT privilege_type::text FROM information_schema.role_table_grants
+    WHERE grantee = 'lina_app' AND table_schema = 'public' AND table_name = 'quota_reading_sights' ORDER BY 1" };
+    eq! { granted, ["DELETE", "INSERT", "SELECT"] };
+}
+
+#[tokio::test]
 async fn the_feed_cards_migration_gives_every_contribution_its_card_and_changes_nothing_else() {
     let (store, c) = store_below(&number_of("_feed_cards.sql")).await;
     batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
