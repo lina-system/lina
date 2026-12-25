@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 use std::{fs, future, iter, mem};
 
@@ -1129,7 +1130,7 @@ pub async fn run(
                 settling: std::sync::Mutex::default(),
                 staged_asks: std::sync::Mutex::default(),
                 hosted: std::sync::Mutex::default(),
-                mutations_blocked: std::sync::atomic::AtomicBool::new(false),
+                mutations_blocked: AtomicBool::new(false),
                 saves: Default::default(),
             };
             let mut c = Conversing {
@@ -1258,7 +1259,7 @@ pub async fn run(
                     Report::Event(Event::Line(line)) => {
                         if !kept.held {
                             host.ended(&line).await;
-                            keep_reads(services, &turn, &mut c.reads, &secrets, &line).await;
+                            keep_reads(services, &turn, &mut c.reads, &secrets, &line, true).await;
                         }
                         if stopped && c.stream.late.is_none() {
                             c.stream.line(&line, &host.tools);
@@ -1328,6 +1329,7 @@ pub async fn run(
     let files = TurnFiles {
         home: &services.home,
         since: began,
+        withheld: (!withheld.is_empty()).into(),
         searched: withheld,
     };
     match ended {
@@ -1380,8 +1382,11 @@ pub async fn run(
                 }
             }
             if commit_ok && !deferred_reads.is_empty() {
-                keep_deferred_reads(services, &turn, &mut reads, &read_secrets, deferred_reads)
-                    .await;
+                // The turn's end has erased what it withholds, and nothing looks at a source stored after that.
+                let kept = !files.withheld.load(Ordering::Relaxed);
+                for line in deferred_reads {
+                    keep_reads(services, &turn, &mut reads, &read_secrets, &line, kept).await;
+                }
             }
         }
         Ended::Failed(failure) | Ended::UnansweredLimit(failure) => {
@@ -2154,6 +2159,8 @@ pub(crate) struct TurnFiles<'a> {
     home: &'a Path,
     since: SystemTime,
     searched: Vec<String>,
+    /// Whether the turn withheld any value, also one that an exclusion added late.
+    withheld: AtomicBool,
 }
 
 impl TurnFiles<'_> {
@@ -2165,6 +2172,8 @@ impl TurnFiles<'_> {
         turn: &Turn,
     ) -> Result<(), StoreError> {
         let mut values = records::withheld_wide(tx, turn.id).await?;
+        self.withheld
+            .fetch_or(!values.is_empty(), Ordering::Relaxed);
         values.retain(|value| !self.searched.contains(value));
         remove_saved(self.home, turn.conversation, values, self.since).await;
         Ok(())
@@ -4792,7 +4801,15 @@ impl<'a> Conversing<'a, '_> {
             return;
         }
         let secrets = server_secrets(host);
-        keep_reads(self.services, self.turn, &mut self.reads, &secrets, line).await;
+        keep_reads(
+            self.services,
+            self.turn,
+            &mut self.reads,
+            &secrets,
+            line,
+            true,
+        )
+        .await;
     }
 
     async fn record(&mut self, usage: &Usage) -> Option<Value> {
@@ -4858,24 +4875,14 @@ enum Fetched {
     Failed(frame::ReadFailed),
 }
 
-async fn keep_deferred_reads(
-    services: &Services,
-    turn: &Turn,
-    reads: &mut HashMap<String, Vec<Fetched>>,
-    secrets: &[String],
-    lines: Vec<String>,
-) {
-    for line in lines {
-        keep_reads(services, turn, reads, secrets, &line).await;
-    }
-}
-
+/// Without `kept` it only notes that the turn has read something from outside.
 async fn keep_reads(
     services: &Services,
     turn: &Turn,
     pending_reads: &mut HashMap<String, Vec<Fetched>>,
     secrets: &[String],
     line: &str,
+    kept: bool,
 ) {
     if pending_reads.is_empty() {
         return;
@@ -4891,7 +4898,9 @@ async fn keep_reads(
             let read = match fetched {
                 Fetched::Read(read) => read,
                 Fetched::Failed(failed) => {
-                    keep_failed_read(services, turn, &call_id, failed, secrets).await;
+                    if kept {
+                        keep_failed_read(services, turn, &call_id, failed, secrets).await;
+                    }
                     continue;
                 }
             };
@@ -4912,7 +4921,7 @@ async fn keep_reads(
                     }
                     let row = tx.query_one(READ_ROW, &[&turn.id, &call_id]).await?;
                     let (message, forgotten) = (row.get(0), row.get(1));
-                    if forgotten {
+                    if forgotten || !kept {
                         return Ok(());
                     }
                     let repeated = if page {

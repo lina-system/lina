@@ -136,7 +136,7 @@ On a page the agent chooses the passage, so quoting a longer or shorter part of 
 
 Two agents that cite the same announcement keep a row each. `memory.feed_withdraw` takes one back. An agent can take back its own. The person, outside an agent scope, can take back any row they hold. The row is then hidden from every read, and a replay does not bring it back.
 
-Forgetting the source, its message or the passage deletes the contributions that rest on it. If an MCP tool answered a page before `read` brought it, forgetting the last `read` of it deletes them too. The row that [forgetting](pages.md#scopes-rls-and-trust-grades) removes leaves no mark in the feed, so an agent that reads the page anew can propose it again.
+Forgetting the source, its message or the passage deletes the contributions that rest on it. When two messages read the same address with the same text and only one of them is forgotten, the contribution rests on the other and keeps the address that either read landed at. If an MCP tool answered a page before `read` brought it, forgetting the last `read` of it deletes them too. The row that [forgetting](pages.md#scopes-rls-and-trust-grades) removes leaves no mark in the feed, so an agent that reads the page anew can propose it again.
 
 ## Cards
 

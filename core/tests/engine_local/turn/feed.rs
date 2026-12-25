@@ -753,6 +753,7 @@ async fn a_read_that_shows_an_excluded_value_only_in_an_address_or_an_entry_s_ke
     c.post("Look at the news. My studio room number is QZ4471. Don't keep it.")
         .await;
     assert_eq!(result(&c, "from-entry")["added"], true);
+    assert_eq!(result(&c, "from-moved")["added"], true);
     assert_eq!(result(&c, "ex")["excluded"], "studio room number");
     let left: Vec<String> = c.col(support::HOLDERS, &[&"QZ4471"]).await;
     assert_eq!(left, Vec::<String>::new());

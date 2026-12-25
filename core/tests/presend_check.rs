@@ -2641,6 +2641,72 @@ async fn forget_during_presend_commit_serializes_with_held_tool_result() {
     );
 }
 
+/// What a held reply read is stored after the turn's end, which has erased what the turn withholds by then (lina#2323).
+#[tokio::test]
+async fn a_page_read_in_a_held_reply_is_not_kept_when_the_turn_withholds_a_detail() {
+    let db = support::database("presend_withheld_read");
+    let own = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let call = |id: &str| {
+        json!({"type": "message", "id": format!("start-{id}"), "message": {"role": "assistant", "timestamp": 100,
+            "content": [{"type": "toolCall", "id": id, "name": "read", "arguments": {"path": "https://example.com"}}]}})
+        .to_string()
+    };
+    let result = |id: &str| {
+        json!({"type": "message", "id": format!("end-{id}"), "message": {"role": "toolResult", "timestamp": 101,
+            "toolCallId": id, "toolName": "read", "isError": false, "content": [{"type": "text", "text": "read"}]}})
+        .to_string()
+    };
+    for (withheld, kept) in [(false, (1, 2)), (true, (0, 0))] {
+        let turn = seed_turn(&own).await;
+        if withheld {
+            let withhold = "INSERT INTO talk.withheld (turn_id, scope, reach, value) VALUES ($1, 'room number', 'wide', 'QZ4471')";
+            own.execute(withhold, &[&turn.id]).await.unwrap();
+        }
+        let eng = ScriptedEngine::new(
+            "presend_withheld_read",
+            json!([[
+                {"type": "line", "line": user_line("u1", "hello")},
+                {"type": "line", "line": call("page")},
+                {"type": "read", "tool": "read", "call": "page", "kind": "web_page",
+                 "source": "https://example.com/room", "text": "The room is QZ4471."},
+                {"type": "line", "line": result("page")},
+                {"type": "line", "line": call("down")},
+                {"type": "read_failed", "tool": "read", "call": "down", "source": "https://example.com/QZ4471",
+                 "code": "timeout"},
+                {"type": "line", "line": result("down")},
+                {"type": "line", "line": assistant_line("a1", 102, "I looked.")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]]),
+        );
+        let boundary = Arc::new(ScriptedBoundary::new(
+            vec![CheckOutcome::Pass],
+            SafePath::HoldBack,
+        ));
+        let svc = services(store.clone(), eng.dir.join("home"), boundary);
+        let (running, _stop) = run_turn(&svc, &eng, &turn);
+        tokio::time::timeout(WAIT, running)
+            .await
+            .expect("the turn ends")
+            .unwrap();
+        let row = own
+            .query_one(
+                "SELECT t.state, t.outside_tool,
+                     (SELECT count(*) FROM memory.sources AS s WHERE s.turn_id = t.turn_id),
+                     (SELECT count(*) FROM memory.source_reads AS r JOIN talk.messages AS m USING (message_id)
+                      WHERE m.turn_id = t.turn_id)
+                 FROM talk.turns AS t WHERE t.turn_id = $1",
+                &[&turn.id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), "complete");
+        assert_eq!(row.get::<_, Option<String>>(1).as_deref(), Some("read"));
+        let left: (i64, i64) = (row.get(2), row.get(3));
+        assert_eq!(left, kept, "withheld: {withheld}");
+    }
+}
+
 /// The end of a held reply takes the events' lock, then stores its lines. A rewrite among them needs the lock of the
 /// forgets, which a forget holds when it asks for the events' lock.
 #[tokio::test]
