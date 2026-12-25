@@ -790,3 +790,54 @@ for (const place of ["me-quick", "profile-menu"]) test(`a notification setting t
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await expect(toggle).toBeFocused();
 });
+
+test("the phone Me tab keeps its unread and presence dots off the letter in light and dark", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await gotoSynthetic(page, "#/feed", "&chats=demo");
+    const tab = page.getByTestId("nav-settings");
+    const bell = tab.getByTestId("bell-dot"), presence = tab.getByTestId("tab-presence");
+    await expect(bell).toBeVisible();
+    await expect(presence).toHaveAttribute("data-tone", "online");
+    await page.evaluate(() => document.fonts.ready);
+    await settledAnimations(page);
+    const check = async (state: string) => {
+      const m = await tab.evaluate((el) => {
+        const rect = (r: DOMRect) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+        const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const mark = el.querySelector<HTMLElement>(".tab-face .mark")!;
+        const bellEl = el.querySelector<HTMLElement>("[data-testid=bell-dot]")!;
+        const presenceEl = el.querySelector<HTMLElement>("[data-testid=tab-presence]")!;
+        const range = document.createRange();
+        range.selectNodeContents(mark.firstChild!);
+        const letter = range.getBoundingClientRect();
+        const b = bellEl.getBoundingClientRect(), p = presenceEl.getBoundingClientRect(), t = el.getBoundingClientRect();
+        return {
+          letter: rect(letter), bell: rect(b), presence: rect(p), tab: rect(t),
+          bellHitsLetter: overlaps(b, letter), presenceHitsLetter: overlaps(p, letter),
+          dotsOverlap: overlaps(b, p),
+          bellInside: b.left >= t.left && b.right <= t.right && b.top >= t.top && b.bottom <= t.bottom,
+          presenceInside: p.left >= t.left && p.right <= t.right && p.top >= t.top && p.bottom <= t.bottom,
+        };
+      });
+      const label = `${colorScheme} ${state} ${JSON.stringify(m)}`;
+      expect(m.bellHitsLetter, label).toBe(false);
+      expect(m.presenceHitsLetter, label).toBe(false);
+      expect(m.dotsOverlap, label).toBe(false);
+      expect(m.bell.bottom < m.presence.top, label).toBe(true);
+      expect(m.bell.width >= 5 && m.bell.height >= 5, label).toBe(true);
+      expect(m.presence.width >= 5 && m.presence.height >= 5, label).toBe(true);
+      expect(m.tab.width >= 44 && m.tab.height >= 44, label).toBe(true);
+      expect(m.bellInside && m.presenceInside, label).toBe(true);
+    };
+    await check("normal");
+    const scroller = page.locator(".feed-scroll");
+    if (await scroller.count()) {
+      await scroller.evaluate((el) => { el.scrollTop = 120; el.dispatchEvent(new Event("scroll", { bubbles: true })); });
+      await expect(page.getByTestId("sidebar")).toHaveAttribute("data-shrunk", "");
+      await settledAnimations(page);
+      await check("shrunk");
+    }
+  }
+});

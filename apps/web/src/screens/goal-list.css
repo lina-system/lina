@@ -334,3 +334,7 @@ html[data-nav=tab]::view-transition-group(*), html[data-nav=tab]::view-transitio
 .tab-face { position: relative; display: grid; place-items: center; }
 .tab-face .mark { width: 24px; height: 24px; }
 .tab-face .state-dot { position: absolute; right: -1px; bottom: -1px; box-shadow: 0 0 0 2px var(--sidebar); }
+/* The phone bar shrinks the portrait to --bar-icon, so the dots sit just outside it to leave the letter clear. */
+.app-sidebar[data-mode=bar] .tab-face :is(.person-unread, .state-dot) { width: 6px; height: 6px; left: calc(100% + 1px); right: auto; box-shadow: none; }
+.app-sidebar[data-mode=bar] .tab-face .person-unread { top: -1px; }
+.app-sidebar[data-mode=bar] .tab-face .state-dot { bottom: -1px; }
