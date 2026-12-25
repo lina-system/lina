@@ -1830,8 +1830,9 @@ async fn without_world_or_an_inner_model_a_request_gets_what_it_got_before() {
             .await
             .unwrap();
         assert_eq!(served, before, "World on: {on}");
-        let admitted = StoredInner(store.clone()).admitted_for(&alpha, OWNER_PERSON_ID);
-        assert!(admitted.await.unwrap().is_empty(), "World on: {on}");
+        let inner = StoredInner(store.clone());
+        let admitted = inner.admitted_for(&alpha, OWNER_PERSON_ID).await.unwrap();
+        assert!(admitted.is_empty(), "World on: {on}");
         assert_eq!(before.private_feeling.is_some(), on);
         for table in [
             "memory.inner_deriver_jobs",
