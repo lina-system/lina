@@ -522,9 +522,10 @@ mod tests {
 			 --no-errors-on-unmatched\nChecked 1690 files in 371ms. No fixes \
 			 applied.\n@lina-agent-runtime/utils check: Checked 40 files in 11ms. No fixes \
 			 applied.\n@lina-agent-runtime/utils check: $ tsgo -p tsconfig.json \
-			 --noEmit\n@lina-agent-runtime/utils check: Exited with code 0\n@lina-agent-runtime/coding-agent \
-			 check: Checked 1178 files in 287ms. No fixes applied.\n@lina-agent-runtime/coding-agent check: \
-			 $ tsgo -p tsconfig.json --noEmit\n@lina-agent-runtime/coding-agent check: Exited with code 0\n",
+			 --noEmit\n@lina-agent-runtime/utils check: Exited with code \
+			 0\n@lina-agent-runtime/coding-agent check: Checked 1178 files in 287ms. No fixes \
+			 applied.\n@lina-agent-runtime/coding-agent check: $ tsgo -p tsconfig.json \
+			 --noEmit\n@lina-agent-runtime/coding-agent check: Exited with code 0\n",
 			0,
 		);
 
@@ -544,8 +545,8 @@ mod tests {
 		let out = filter(
 			&ctx,
 			"@lina-agent-runtime/utils check: Checked 40 files in 11ms. No fixes \
-			 applied.\n@lina-agent-runtime/utils check: Exited with code 0\n[Command timed out after 300 \
-			 seconds]\n",
+			 applied.\n@lina-agent-runtime/utils check: Exited with code 0\n[Command timed out after \
+			 300 seconds]\n",
 			1,
 		);
 

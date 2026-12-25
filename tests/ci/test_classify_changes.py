@@ -29,7 +29,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("helper", "macos", "arm64", "ci_scripts", "core", "app", "contract", "engine", "library", "browser", "talk", "glasses")
+LANES = ("helper", "macos", "arm64", "ci_scripts", "core", "app", "contract", "engine", "engine_rs", "library", "browser", "talk", "glasses")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -46,7 +46,7 @@ def _only(*on: str) -> dict[str, bool]:
 
 EVERY = _lanes(*LANES)
 # The targeted checks have their own inputs even on CI edits.
-GITHUB = ("helper", "macos", "arm64", "ci_scripts", "app", "engine", "library", "talk")
+GITHUB = ("helper", "macos", "arm64", "ci_scripts", "app", "engine", "engine_rs", "library", "talk")
 
 CASES = {
     "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),
@@ -97,7 +97,10 @@ CASES = {
     "API schema → app too": (["contracts/openapi/goals.yaml"], _lanes("app", "talk", "glasses")),
     # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
     "engine → engine + contract": (["agent-runtime/crates/natives/src/desktop/macos/mod.rs", "agent-runtime/python/x.py",
-                                    "agent-runtime/Cargo.lock"], _lanes("engine") | {"core": False}),
+                                    "agent-runtime/Cargo.lock"], _lanes("engine", "engine_rs") | {"core": False}),
+    "engine TS only → engine without engine_rs": (["agent-runtime/lina/entry.ts"], _lanes("engine") | {"core": False}),
+    "engine Rust config → engine + engine_rs": (["agent-runtime/rustfmt.toml", "agent-runtime/scripts/run-rs-task.ts"],
+                                                _lanes("engine", "engine_rs") | {"core": False}),
     # The browser task suite is its own Node package: no Rust or engine contract run.
     "browser suite → browser alone": (["tests/browser/src/tasks/tabs.ts", "tests/browser/package-lock.json"],
                                       _only("browser")),

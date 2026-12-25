@@ -17,7 +17,7 @@ _REPO = Path(__file__).resolve().parents[2]
 _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
 _DECLARED = YAML(typ="safe").load((_REPO / ".github/ci-stages.yml").read_text(encoding="utf-8"))
 _STAGES = ("pull_request", "merge_group", "push", "schedule")
-_LANES = {lane: "true" for lane in ("core", "macos", "arm64", "helper", "ci_scripts", "app", "contract", "engine", "library",
+_LANES = {lane: "true" for lane in ("core", "macos", "arm64", "helper", "ci_scripts", "app", "contract", "engine", "engine_rs", "library",
                                      "browser", "talk", "glasses")}
 
 

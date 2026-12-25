@@ -55,6 +55,14 @@ _MODULE_READMES = frozenset({
 # The talk routes of the core and what the real-core browser test starts them with (apps/web/tests/core-talk.spec.ts).
 _TALK_PATHS = ("core/src/talk", "core/src/adapters/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
 _ENGINE_PATHS = (_ENGINE, "tests/mock-gateway/", *_WIDE_PATHS)
+_ENGINE_RS_FILENAMES = frozenset({
+    "Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml",
+    "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml",
+})
+_ENGINE_RS_PATHS = (
+    f"{_ENGINE}crates/", f"{_ENGINE}.cargo/", f"{_ENGINE}.config/nextest.toml",
+    f"{_ENGINE}scripts/run-rs-task.ts", f"{_ENGINE}package.json", *_WIDE_PATHS,
+)
 _LIBRARY_PATHS = ("toolbox/", _DESIGN_EVAL, "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
 RED_FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
@@ -125,6 +133,14 @@ def _is_ci_only(path: str) -> bool:
     return path.startswith("scripts/ci/check_") and path.endswith((".py", ".sh"))
 
 
+def _is_engine_rs(path: str) -> bool:
+    if path.startswith(_ENGINE_RS_PATHS):
+        return True
+    if not path.startswith(_ENGINE):
+        return False
+    return path.endswith(".rs") or path.rsplit("/", 1)[-1] in _ENGINE_RS_FILENAMES
+
+
 def _is_non_wide_github(path: str) -> bool:
     return path.startswith(".github/") and not path.startswith(_WIDE_PATHS)
 
@@ -159,6 +175,7 @@ def classify(files: list[str]) -> dict[str, bool]:
             for f in files
         ),
         "engine": every or any(f.startswith(_ENGINE_PATHS) and not _is_plain_doc(f) for f in files),
+        "engine_rs": every or any(_is_engine_rs(f) and not _is_plain_doc(f) for f in files),
         "library": every or any(f.startswith(_LIBRARY_PATHS) and not _is_plain_doc(f) for f in files),
         # The browser task suite is a Node package of its own that no Rust or engine test reads.
         "browser": every or any(f.startswith(_BROWSER) or f == _BROWSER_SETUP for f in files),

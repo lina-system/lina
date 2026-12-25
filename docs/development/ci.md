@@ -86,6 +86,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Rust tests (Linux arm64)** | [Selected queue paths](#macos-jobs-run-in-the-merge-queue) and repair PRs: all four partitions must pass, and one of them runs Clippy | The same |
 | **Linux binaries (x64)** and **Linux binaries (arm64)** | Skip | Upload both native builds for seven days |
 | **Browser task suite** | `tests/browser/` (including its fixture target) or `scripts/ci/browser-apt.sh` | Manual only |
+| **Engine Rust checks** | `bun run check:rs` (format and Clippy) when Rust-affecting files under `agent-runtime/` change | Full check |
 
 The lens and browser paths also apply to CI edits. An unknown diff runs both. The stage table describes ordinary runs without a red-fix label.
 

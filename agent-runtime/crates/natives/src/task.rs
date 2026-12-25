@@ -715,9 +715,7 @@ where
 	Fut: Future<Output = Result<T>> + Send + 'static,
 	T: ToNapiValue + Send + 'static,
 {
-	env.spawn_future(async move {
-		work.await
-	})
+	env.spawn_future(work)
 }
 
 #[cfg(test)]

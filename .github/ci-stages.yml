@@ -46,6 +46,7 @@ jobs:
   binaries-x64: {stages: [schedule], minutes: 4}
   binaries-arm64: {stages: [schedule], minutes: 4}
   engine-check: {stages: [pull_request, merge_group, schedule], minutes: 1}
+  engine-check-rs: {stages: [pull_request, merge_group, schedule], minutes: 6}
   engine-native-linux-x64: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
   engine-native-linux-arm64: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
   engine-native-darwin-arm64: {stages: [merge_group, schedule], minutes: 10}

@@ -21,7 +21,7 @@ _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(enc
 _ALL_LANES = {
     "glasses": "true",
     "core": "true", "macos": "true", "arm64": "true", "helper": "true", "ci_scripts": "true",
-    "app": "true", "contract": "true", "engine": "true", "library": "true", "browser": "true", "talk": "true", "dev_red_fix": "false",
+    "app": "true", "contract": "true", "engine": "true", "engine_rs": "true", "library": "true", "browser": "true", "talk": "true", "dev_red_fix": "false",
 }
 _ENGINE_NATIVE_JOBS = {"engine-native-linux-x64", "engine-native-linux-arm64", "engine-native-darwin-arm64"}
 _ENGINE_TEST_JOBS = {
@@ -297,6 +297,15 @@ def test_mac_archive_checks_both_unpacked_files_with_the_input_before_verify_arc
 def test_engine_jobs_skip_cleanly_when_engine_lane_is_off():
     started = _started("[]", event="pull_request", lanes={**_ALL_LANES, "engine": "false"})
     assert not (started & _ENGINE_JOBS)
+
+
+def test_engine_check_rs_follows_engine_rs_lane_and_skips_on_push():
+    assert "engine-check-rs" in _started("[]", event="pull_request")
+    assert "engine-check-rs" not in _started("[]", event="pull_request", lanes={**_ALL_LANES, "engine_rs": "false"})
+    assert "engine-check-rs" not in _started('["Engine Rust checks"]', event="merge_group")
+    assert "engine-check-rs" not in _started("[]", event="push")
+    assert "engine-check-rs" in _started("[]", event="schedule")
+    assert "engine-check-rs" in _started("[]", event="workflow_dispatch")
 
 
 def test_engine_tests_skip_when_linux_native_build_fails():
