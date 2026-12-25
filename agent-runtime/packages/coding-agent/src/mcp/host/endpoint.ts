@@ -19,7 +19,12 @@
  */
 import { isRecord, logger, stableStringifyJson } from "@lina-agent-runtime/utils";
 import type { ChildSpawn, ManagedChild, ManagedChildState } from "../spawn-child";
-import { type MCPTransportKind, MCPTransportError, normalizeMCPTransportError } from "../errors";
+import {
+	type MCPTransportKind,
+	MCPTransportError,
+	normalizeMCPTransportError,
+	sanitizeDiagnosticText,
+} from "../errors";
 import {
 	hasResourceSubscriptions,
 	isCacheableMethod,
@@ -1130,7 +1135,9 @@ export class McpEndpoint implements ModuleUnit {
 		} else {
 			const remaining = this.#refuseUntil - Date.now();
 			if (remaining <= 0) return undefined;
-			const detail = this.#lastFailure.trim().slice(-CRASH_DETAIL_CHARS);
+			// Masked before the cut, which could take the name off a secret. What was kept is short already, and a mask can be
+			// longer than its value, so a limit here would lose the newest output.
+			const detail = sanitizeDiagnosticText(this.#lastFailure, Number.POSITIVE_INFINITY).slice(-CRASH_DETAIL_CHARS);
 			message =
 				`MCP server "${this.#name}" failed ${this.#refusedAfter} times within ${CRASH_WINDOW_MS / 1_000} s; ` +
 				`not starting it again for ${Math.ceil(remaining / 1_000)} s${detail ? `. Last output: ${detail}` : ""}`;
