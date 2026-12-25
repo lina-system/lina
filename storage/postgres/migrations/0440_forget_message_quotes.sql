@@ -5,7 +5,7 @@
 --     memory.forget_withdrawn_finding(), memory.forget_quoting_findings(); restore memory.forget_channel from
 --     0384_channel_records.sql, memory.forget_message_results from 0383_forget_expand_ask_results.sql and
 --     talk.forget_quoted_results from 0439_forget_call_arguments.sql; then DROP FUNCTION memory.source_quotes(bigint, bigint),
---     talk.message_said(bigint), channels.message_said(bigint), talk.quoted_findings(text),
+--     talk.message_said(bigint), talk.message_forgotten(bigint), channels.message_said(bigint), talk.quoted_findings(text),
 --     memory.clean_quoting_findings(text, text, text, bigint[], bigint[]),
 --     memory.quote_marks(text[], text[]).
 
@@ -625,6 +625,12 @@ CREATE FUNCTION talk.message_said(message bigint) RETURNS TABLE (said text, hold
 $$;
 REVOKE ALL ON FUNCTION talk.message_said(bigint) FROM PUBLIC;
 
+CREATE FUNCTION talk.message_forgotten(message bigint) RETURNS boolean
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM talk.messages AS m WHERE m.message_id = message AND m.forgotten_at IS NOT NULL);
+$$;
+REVOKE ALL ON FUNCTION talk.message_forgotten(bigint) FROM PUBLIC;
+
 -- The findings that earlier search and open results of a person hold, one row for each field. In a result a finding is
 -- "[1] source: finding:<id>@v1 | date: ... | from: span:7, ...", then its fields, each line after "> ".
 CREATE FUNCTION talk.quoted_findings(person text) RETURNS TABLE (finding_id uuid, ref text, origin text, body text)
@@ -1076,6 +1082,8 @@ BEGIN
     refs := refs || changed_refs || ARRAY(SELECT 'finding:' || v.finding_id || '@v' || v.version
                                           FROM memory.finding_versions AS v WHERE v.finding_id = ANY(withdrawn));
     IF cardinality(refs) > 0 THEN
+        -- The finding can be another agent's, whose running turn compares only its own marks and the shared ones.
+        PERFORM memory.move_forget_mark();
         PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[],
             p_gone_refs => refs);
     END IF;
@@ -1088,6 +1096,12 @@ CREATE FUNCTION memory.forget_quoting_findings() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF TG_TABLE_NAME = 'sources' THEN
+        -- A turn that keeps a detail out also drops a page it read. Nobody forgot that page, so older findings stay.
+        IF NOT talk.message_forgotten(OLD.message_id) AND NOT EXISTS (
+            SELECT FROM memory.forgotten AS f WHERE f.kind = 'source' AND f.target_key = 'source:' || OLD.source_id
+        ) THEN
+            RETURN OLD;
+        END IF;
         PERFORM memory.clean_quoting_findings(OLD.body, OLD.holder, 'extract:source:' || OLD.source_id || ':', '{}',
             ARRAY(SELECT span_id FROM memory.spans WHERE source_id = OLD.source_id));
         RETURN OLD;
