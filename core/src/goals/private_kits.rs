@@ -535,6 +535,7 @@ pub fn assemble_worker(
     let manifest = version
         .parse_manifest()
         .map_err(|err| GatherError::Frontmatter(err.to_string()))?;
+    kit::check_available(&manifest)?;
     let folder = version.to_folder();
     let (skills, prompt) = kit::assemble(&manifest.skills, &folder, requested)?;
     Ok(Kit {

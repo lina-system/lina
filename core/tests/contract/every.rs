@@ -765,10 +765,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "capture" "POST /capture/sources/{id}/originals" => with(format!("/capture/sources/{seen}/originals"), json!({"items": [{"native_event_id": "e1", "text": "A window.", "observed_at": "2026-12-14T11:00:00Z"}]})), with(format!("/capture/sources/{seen}/originals"), json!({"items": [{"native_event_id": "e1"}]}));
         "capture" "POST /capture/sources/{id}/coverage" => with(format!("/capture/sources/{seen}/coverage"), json!({"from": "2026-12-14T11:00:00Z", "until": "2026-12-14T11:05:00Z", "switch": "on"})), with(format!("/capture/sources/{seen}/coverage"), json!({"from": "2026-12-14T11:05:00Z", "until": "2026-12-14T11:00:00Z", "switch": "on"}));
         "capture" "GET /capture/sources/{id}/coverage" => to(format!("/capture/sources/{seen}/coverage?from=2026-12-14T11:00:00Z&until=2026-12-14T12:00:00Z")), to(format!("/capture/sources/{seen}/coverage?from=2026-12-14T11:00:00Z"));
-        "platform" "GET /channels/coverage" => to("/channels/coverage"), to("/channels/coverage").other_device();
-        "platform" "GET /channels/left-out" => to("/channels/left-out?channel=messages"), to("/channels/left-out");
-        "platform" "POST /channels/left-out" => with("/channels/left-out", json!({"channel": "messages", "rooms": ["r-unknown"]})), with("/channels/left-out", json!({"channel": "messages", "rooms": []}));
-        "platform" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
+        "channels" "GET /channels/coverage" => to("/channels/coverage"), to("/channels/coverage").other_device();
+        "channels" "GET /channels/left-out" => to("/channels/left-out?channel=messages"), to("/channels/left-out");
+        "channels" "POST /channels/left-out" => with("/channels/left-out", json!({"channel": "messages", "rooms": ["r-unknown"]})), with("/channels/left-out", json!({"channel": "messages", "rooms": []}));
+        "channels" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
         "platform" "GET /status/checks" => to("/status/checks");
         "world" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");
         "world" "GET /person/avatar" => to("/person/avatar");

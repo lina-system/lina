@@ -99,6 +99,7 @@ pub(crate) fn kit_with_config(
     operations: Option<&kit::operations::Config>,
 ) -> Result<Kit, GatherError> {
     if let Some(selected) = kit::selected(task, requested) {
+        kit::check_available(selected)?;
         return match selected.kind.as_str() {
             "code" => kit::code(folder, requested),
             "browser" => kit::browser::browser(folder, requested),
@@ -513,6 +514,15 @@ mod tests {
             kit(&folder, Task::Other, &["transcribe".into(), "tdd".into()]),
             Err(GatherError::Role(name)) if name == "tdd"
         ));
+        // A kit that may not be used yet is refused with its own reason.
+        let refused = kit(&folder, Task::Other, &["timetable-lookup".into()])
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&refused, GatherError::Unavailable { kind, code, .. }
+                if kind == "timetable" && code == "permission_unconfirmed"),
+            "{refused}"
+        );
         // A generic task gets no specialized kit or entry skill, even via related_skills.
         let generic = kit(&folder, Task::Other, &[]).unwrap();
         assert!(generic.prompt.is_empty());

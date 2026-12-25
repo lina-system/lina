@@ -71,7 +71,7 @@ ARROWS = {
     "memory": {"permissions", "channels", "capture"},
     "world": {"permissions"},
     "permissions": set(),
-    "channels": {"talk", "memory", "permissions"},  # Only to start forgetting in talk and memory.
+    "channels": {"talk", "memory", "permissions"},  # Only to start forgetting in talk and memory, and to have memory propose people after an intake.
     "capture": {"memory", "permissions"},  # In memory only to start a withdrawal.
 }
 NODE_API = ("goals::contract", "nodes", "wire", "http_client", "large_files",

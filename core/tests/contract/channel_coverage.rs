@@ -18,7 +18,7 @@ async fn coverage(endpoint: &str) -> Value {
     assert!(!outsider.body.contains("mail"));
     assert_eq!(send(client().get(endpoint)).await.status, 401);
     response
-        .conforms("platform", "GET /channels/coverage")
+        .conforms("channels", "GET /channels/coverage")
         .json()["channels"]
         .take()
 }

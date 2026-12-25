@@ -1,4 +1,5 @@
-//! Owner read progress and helper channel intake.
+//! HTTP routes owned by `channels` (`contracts/openapi/channels.yaml`): owner read progress, helper intake
+//! and the rooms the owner left out.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -13,9 +14,7 @@ use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::gate::Device;
-use super::{App, AppState, JsonRes, Refusal, query};
-use crate::channels::{
+use super::{
     IntakeError,
     intake::{ExportLine, keep_batch, left_out_rooms},
     passes,
@@ -23,11 +22,13 @@ use crate::channels::{
 };
 use crate::memory::people::{self, PeopleError};
 use crate::permissions::redact;
+use crate::serve::gate::Device;
+use crate::serve::{App, AppState, JsonRes, Refusal, Res, query};
 
 /// The most rooms one question may name. The API's body limit holds as well.
 const MAX_ASKED_ROOMS: usize = 500;
 
-pub(super) fn routes() -> Router<Arc<App>> {
+pub(crate) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/channels/intake", post(intake))
         .route("/channels/coverage", get(coverage))
@@ -35,7 +36,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 }
 
 /// What LINA Helper has to know before it reads a messenger's store on its Mac.
-async fn left_out(State(app): AppState, _device: Device, uri: Uri) -> super::Res {
+async fn left_out(State(app): AppState, _device: Device, uri: Uri) -> Res {
     let channel = query(&uri, "channel")
         .filter(|channel| !channel.is_empty())
         .ok_or_else(|| bad("channel must not be empty"))?;
@@ -66,7 +67,7 @@ async fn which_left_out(
     State(app): AppState,
     _device: Device,
     body: Result<Json<AskedRooms>, JsonRejection>,
-) -> super::Res {
+) -> Res {
     let Json(asked) = body.map_err(|rejection| {
         // The rejection's own text can quote a room.
         if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -105,7 +106,7 @@ async fn which_left_out(
         .into_response())
 }
 
-async fn coverage(State(app): AppState, _device: Device) -> super::Res {
+async fn coverage(State(app): AppState, _device: Device) -> Res {
     let client = app.owner_store.client().await.map_err(Refusal::store)?;
     let state = ReaderState::load(&app.services.home.join("channel-readers-state.json"));
     let channels = state

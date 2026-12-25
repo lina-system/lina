@@ -523,6 +523,7 @@ async fn no_read_of_the_api_shows_a_stored_mood_note_or_receipt() {
     unused.extend(NO_RECORD.iter().map(|(path, ..)| *path));
     let (mut unexpected, mut shown) = (Vec::new(), BTreeSet::new());
     for contract in [
+        include_str!("../../../contracts/openapi/channels.yaml"),
         include_str!("../../../contracts/openapi/goals.yaml"),
         include_str!("../../../contracts/openapi/memory.yaml"),
         include_str!("../../../contracts/openapi/permissions.yaml"),

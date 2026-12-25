@@ -1563,6 +1563,38 @@ async fn an_operations_retry_after_an_upload_refusal_runs_the_same_pinned_check(
 }
 
 #[tokio::test]
+async fn a_queued_run_of_a_kit_that_became_unavailable_never_reaches_a_node() {
+    let c = SkillCtx::new("unavailable_kit", None).await;
+    install_bundled_skills(&c.home);
+    let (task, run) = c.queue(SkillCtx::other(), &["timetable-lookup"]).await;
+    shared(&c.store, async |tx| {
+        for (table, key, id) in [("tasks", "task_id", task.0), ("runs", "run_id", run.0)] {
+            tx.execute(
+                &format!("UPDATE goals.{table} SET tool = 'lina-engine' WHERE {key} = $1"),
+                &[&id],
+            )
+            .await?;
+        }
+        Ok(())
+    })
+    .await;
+
+    let node = c.scripted(&c.join("node").await);
+    let poll = node
+        .client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&node.token);
+    let body = json!({"room": 1, "tools": ["lina-engine"], "claims": [], "facts": facts()});
+    let reply = super::runner::poll_and_start(poll, body).await;
+    assert!(reply.get("run").is_none_or(Value::is_null), "{reply}");
+    let (cause, ..) = c.reaches(run, "unverified").await;
+    assert!(
+        cause.contains("the timetable kit is unavailable: permission_unconfirmed: "),
+        "{cause}"
+    );
+}
+
+#[tokio::test]
 async fn a_transcribe_engine_run_applies_manifest_needs_and_waits_on_unsuitable_nodes() {
     let c = SkillCtx::new("transcribe_manifest_needs", None).await;
     install_bundled_skills(&c.home);
