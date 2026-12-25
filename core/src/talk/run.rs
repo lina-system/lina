@@ -3841,7 +3841,7 @@ impl<'a> Conversing<'a, '_> {
         let now = self
             .turn
             .scoped(&self.services.store, async |tx| {
-                crate::memory::forget::lock(tx).await?;
+                tx.execute(crate::memory::forget::LOCK, &[]).await?;
                 crate::goals::transfer::current(tx, self.turn.conversation).await
             })
             .await
