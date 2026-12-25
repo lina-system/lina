@@ -322,7 +322,7 @@
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { background: var(--bg); }
 }
 
-.recent-tabs { position: fixed; left: var(--inset); bottom: calc(var(--phone-end) + 80px); background: var(--bg); border-radius: var(--r-menu); box-shadow: var(--shadow-float); z-index: 10; }
+.recent-tabs { position: fixed; left: var(--inset); bottom: calc(var(--phone-end) + 80px); border: var(--line) solid var(--edge); border-radius: var(--r-menu); background: var(--raised); box-shadow: var(--shadow-float); z-index: 10; }
 .recent-tabs > * { display: flex; align-items: center; min-height: var(--touch-min); padding-inline: var(--inset); }
 @media (min-width: 600px) { .recent-tabs { left: 72px; bottom: auto; top: 72px; } }
 .app-sidebar[data-mode=bar] .destinations button[aria-current] { view-transition-name: current-tab; }
