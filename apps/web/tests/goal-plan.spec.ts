@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { coreEnv, coreShot, runSql, seedSql, withToken } from "./helpers";
+import { coreEnv, coreShot, phoneViewport, runSql, seedSql, withToken } from "./helpers";
 
 const { token, store } = coreEnv();
 const review = "SELECT goal FROM goals.reports WHERE report_id = 'rep_760000000001'";
@@ -66,9 +66,13 @@ test("a goal keeps parallel steps, their evidence and the chat destination throu
     if (stop) setGoal(true);
     const line = stop ? "Review stopped" : "Review in progress";
     await expect(chat.locator(".item-card-status .one-line")).toHaveText(line);
-    await page.goto("/app/#/todos");
-    await expect(list.locator(".goal-status")).toHaveText(line);
-    await list.getByText("Review records", { exact: true }).click();
+    if (phoneViewport(page)) {
+      await card("Review records").click();
+    } else {
+      await page.goto("/app/#/todos");
+      await expect(list.locator(".goal-status")).toHaveText(line);
+      await list.getByText("Review records", { exact: true }).click();
+    }
     await expect(page.getByTestId("goal-line")).toHaveText(line);
     await expect(head).toHaveText(stop ? "중단됨" : "진행 중");
     if (stop) await expect(states).toHaveText(["완료", "중단됨", "중단됨", "대기", "예정", "중단됨", "중단됨"]);
