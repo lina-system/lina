@@ -99,6 +99,8 @@ export function gather() {
     return left ? color.slice(0, 7) + left.toString(16).padStart(2, '0') : null;
   };
   // The boxes a style adds with ::before and ::after. No point of the page leads to them, so their style tells the place.
+  // They come in the order they are painted, the topmost last.
+  const level = (style) => (style.position === 'static' ? 0 : (parseInt(style.zIndex, 10) || 0) + (style.zIndex < 0 ? 0 : 0.5));
   const added = (el) => ['::before', '::after'].map((name) => ({ style: getComputedStyle(el, name) })).filter(({ style }) => !['none', 'normal'].includes(style.content) && style.display !== 'none' && style.visibility === 'visible' && style.opacity > 0)
     .map(({ style }) => {
       const width = parseFloat(style.width) || 0, height = parseFloat(style.height) || 0, own = getComputedStyle(el);
@@ -108,10 +110,10 @@ export function gather() {
       const covers = placed && left <= 0 && top <= 0 && left + width >= el.clientWidth && top + height >= el.clientHeight;
       const away = placed && own.overflow !== 'visible' && (left >= el.clientWidth || top >= el.clientHeight || left + width <= 0 || top + height <= 0);
       return { style, size: away ? 0 : width * height, covers };
-    });
-  // The style of an added box laid over all of an element, which hides the element's own background.
-  const over = (el) => added(el).findLast(({ style, covers }) => covers && !(style.zIndex < 0) && style.opacity === '1' && (hex(style.backgroundColor)?.length === 7 || style.backgroundImage !== 'none'))?.style;
-  const shown = (el) => over(el) ?? getComputedStyle(el);
+    }).sort((a, b) => level(a.style) - level(b.style));
+  // The topmost added box laid over all of an element, which hides the element's own background and the boxes below it.
+  const over = (el, boxes = added(el)) => boxes.findLast(({ style, covers }) => covers && !(style.zIndex < 0) && style.opacity === '1' && (hex(style.backgroundColor)?.length === 7 || style.backgroundImage !== 'none'));
+  const shown = (el) => over(el)?.style ?? getComputedStyle(el);
   const opaque = (el) => hex(shown(el).backgroundColor)?.length === 7 && alpha(el) === 1;
   const picture = (el) => el.matches(images) || shown(el).backgroundImage !== 'none';
   // What the first painted element shows: its colour, or null for an image, a gradient or a see-through colour.
@@ -160,7 +162,7 @@ export function gather() {
     if (el.matches('select')) return el.multiple || el.size > 1 ? null : { text: el.selectedOptions[0]?.label ?? '', style: getComputedStyle(el) };
     if (!el.matches('input, textarea') || textless.includes(el.type)) return null;
     const text = el.value || (el.placeholder ? '' : blank[el.type] ?? '');
-    return text ? { text, style: getComputedStyle(el) } : { text: el.placeholder, style: getComputedStyle(el, '::placeholder') };
+    return text ? { text, style: getComputedStyle(el) } : { text: el.placeholder, style: getComputedStyle(el, '::placeholder'), hint: true };
   };
   const out = [];
   let chars = 0;
@@ -181,7 +183,7 @@ export function gather() {
     const seat = stack.indexOf(holder(el)), covered = seat < 0 || stack.slice(0, seat).some((above) => !above.matches(images) && opaque(above));
     if (text && !covered && type.opacity > 0) {
       const n = [...text].length, size = parseFloat(type.fontSize);
-      const color = fade(hex(type.color), alpha(el) * (type === style ? 1 : type.opacity));
+      const color = fade(hex(type.color), alpha(el) * (own?.hint ? type.opacity : 1));
       chars += n;
       add('family', type.fontFamily.split(',')[0].replaceAll(/["']/g, '').trim(), n);
       add('size', type.fontSize, n);
@@ -193,8 +195,8 @@ export function gather() {
     }
     if (boxless(el)) continue;
     // A picture or gradient on the same element hides its colour.
-    const cover = over(el), surface = cover || style.backgroundImage !== 'none' ? null : hex(style.backgroundColor);
-    const boxes = added(el).map((box) => ({ colour: box.style.backgroundImage === 'none' ? hex(box.style.backgroundColor) : null, size: box.size })).filter((box) => box.colour && box.size > 0);
+    const all = added(el), cover = over(el, all), surface = cover || style.backgroundImage !== 'none' ? null : hex(style.backgroundColor);
+    const boxes = all.slice(cover ? all.indexOf(cover) : 0).map((box) => ({ colour: box.style.backgroundImage === 'none' ? hex(box.style.backgroundColor) : null, size: box.size })).filter((box) => box.colour && box.size > 0);
     const open = surface || boxes.length ? uncovered(el, box) : 0;
     if (surface) add('surface', surface, Math.round(area * open));
     for (const { colour, size } of boxes) add('surface', colour, Math.round(size * open));
