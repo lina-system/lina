@@ -378,6 +378,7 @@ this list of settings to look at again:
   One you raised is as low as before. A message from another agent that was already waiting for its turn at the backup still
   runs.
 - **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
+  A [standing duty](goals.md#standing-duties) you paused, changed or ended is as it was at the backup.
 - **Notices.** Those you switched off, or a browser you unsubscribed, are back. If a backup you ran yourself had failed and the set
   is from the good one after it, the alert of that failure is open again: run one by hand under the same `--record` name.
   An alert of a [refused sign-in](channels.md#refused-sign-ins) that was open at the backup is open again too. If the restore

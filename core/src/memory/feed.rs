@@ -15,6 +15,7 @@ use url::{Host, Url};
 use uuid::Uuid;
 
 use self::preferences::Target;
+use super::forget::hold_off;
 use crate::permissions::{policy, redact};
 use crate::store::{StoreError, Transaction};
 
@@ -353,6 +354,8 @@ pub async fn contribute(
     {
         return Err(Error::Secret);
     }
+    // A forget locks a page's passages before the page, and a contribution the other way round.
+    hold_off(tx).await?;
     let addresses: Option<Vec<String>> = tx
         .query_one(
             "SELECT memory.feed_page_addresses($1, $2)",

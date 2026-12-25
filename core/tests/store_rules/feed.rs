@@ -977,6 +977,37 @@ async fn an_exclusion_fills_the_rows_from_before_the_migration_in_one_order() {
 }
 
 #[tokio::test]
+async fn a_proposal_waits_for_a_forgetting_of_its_page_and_neither_fails() {
+    let w = World::new("feed_forget_order").await;
+    let (turn, page) = w.news("alpha").await;
+    w.added("alpha", turn, page, &festival()).await;
+    let order = w.order().await;
+    let uid = "SELECT m.uid FROM talk.messages AS m JOIN memory.sources AS s USING (message_id) WHERE s.source_id = $1";
+    let uid: String = one(&w.o, uid, &[&page]).await;
+
+    // A forget as far as its lock on the passages, which it takes before the one on the page.
+    let forget = connect(&w.db.owner_dsn()).await;
+    act_as(&forget, "alpha").await;
+    exec(
+        &forget,
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
+        SELECT FROM memory.spans FOR UPDATE",
+    )
+    .await;
+    let again = plain(OPENING, "Tickets", "Tickets cost 55,000 won.");
+    let (answer, ()) = tokio::join!(w.propose("alpha", turn, page, &again), async {
+        w.waiting(1).await;
+        let forgotten: String = one(&forget, FORGET, &[&uid, &order]).await;
+        assert_eq!(forgotten, "forgotten");
+        exec(&forget, "COMMIT").await;
+    });
+    assert!(matches!(answer, Err(Error::UnknownSource)), "{answer:?}");
+    let left = "SELECT count(*) FROM memory.sources WHERE source_id = $1";
+    assert_eq!(count_of(&w.o, left, &[&page]).await, 0);
+    assert_eq!(w.rows().await, 0);
+}
+
+#[tokio::test]
 async fn an_exclusion_the_list_cannot_apply_says_that_items_can_still_appear() {
     use lina_core::memory::feed::preferences::{Signal, Target, signal};
     let w = World::new("feed_excluded_topic").await;
