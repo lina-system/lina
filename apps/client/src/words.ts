@@ -152,7 +152,8 @@ export const W = {
   agentSettings: "에이전트 설정", agentRecords: "기록과 설정", agentName: "이름", faceColor: "얼굴 색", otherColor: "다른 색", specialty: "역할", timezone: "시간대",
   doingNow: "지금 하는 일", resting: "쉬는 중", tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
   notifyAll: "모든 기기 알림",
-  profile: "프로필", unread: (count: number) => `읽지 않음 ${count}`, theme: "화면 모드", themeLight: "라이트", themeDark: "다크",
+  profile: "프로필", unread: (count: number) => `읽지 않음 ${count}`, theme: "화면 모드", themeLight: "밝게", themeDark: "어둡게", themeSystem: "시스템", escKey: "Esc",
+  quickSettings: "빠른 설정", moreLinks: "더 보기", agentCount: (count: number) => `에이전트 ${count}명`,
   settings: "설정", settingsUse: "사용 환경", settingsData: "사용량과 연결", settingsManage: "기기와 관리", advanced: "고급",
   settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
   more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값",
@@ -185,7 +186,7 @@ export const W = {
   byKind: { app: "앱", cli: "CLI", outside: "바깥 편집", rollback: "되돌리기" } as Readonly<Record<string, string>>,
   noChange: "바뀐 것 없음", added: (what: string) => `${what} 추가`, rule: (name: string) => `${name} 규칙`,
   ruleOrder: "배정 규칙 순서", alias: (name: string) => `${name} 별칭`, modeDefault: (mode: string) => `${mode} 기본`,
-  rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌리기",
+  rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌리기", rollbackUnknown: "되돌리기 결과 확인 못 함",
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", judgement: "판단", answer: "답",
   // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
   progressOf: (done: number, planned: number) => `진행 ${done}/${planned}`,

@@ -176,6 +176,7 @@ function ancestors(route) {
   // A report and a run's pictures sit under the conversation of the agent that made them.
   if (route.page === 'report' || route.page === 'picture')
     up.push('talk/' + (route.page === 'report' ? reports : pictureRuns)[route.id].a)
+  if (['profile', 'notices'].includes(route.page)) up.push('me')
   if (route.page === 'original') up.push('feed/' + route.id)
   else if (route.page === 'compose') up.push('feed')
   else if (route.page === 'view') up.push('desk')

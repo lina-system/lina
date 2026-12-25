@@ -290,7 +290,7 @@ const settingField = () =>
 const setShell = (body, { title, device, nested, end = '', over = '' }) =>
   mobile.matches
     ? body
-    : `<div class="set-side"><header><h2 class="grow">설정</h2>${btn('go:account', icon('back'), 'square', '프로필')}</header><nav class="set-menu" aria-label="설정">${settingField()}<div id="settingNav">${settingNav(device)}</div></nav></div><div class="set-body"><header>${nested || device != null ? btn('back', icon('back'), 'square', '뒤로') : ''}<h1 class="grow">${title}</h1>${end}${modeButton()}</header><main>${body}</main>${over}</div>`
+    : `<div class="set-side"><header><h2 class="grow">설정</h2>${btn('go:me', icon('back'), 'square', '프로필')}</header><nav class="set-menu" aria-label="설정">${settingField()}<div id="settingNav">${settingNav(device)}</div></nav></div><div class="set-body"><header>${nested || device != null ? btn('back', icon('back'), 'square', '뒤로') : ''}<h1 class="grow">${title}</h1>${end}${modeButton()}</header><main>${body}</main>${over}</div>`
 function settingsView(id) {
   if (id)
     return setPage(settingPages[id][0], settingPages[id][2](), {

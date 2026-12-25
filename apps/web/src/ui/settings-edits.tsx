@@ -1,11 +1,11 @@
 import { createContext } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import type { Settings, SettingsPatch, SettingsView, SettingsWritten, SettingsChange } from "../../../client/src/api/client";
+import { SETTINGS_HISTORY, type Settings, type SettingsChange, type SettingsPatch, type SettingsView, type SettingsWritten } from "../../../client/src/api/client";
 import { SETTINGS_REVISED } from "../../../client/src/data/live";
 import type { WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
 import { diffFields, diffSettings, mergePatch } from "../../../client/src/model/settings";
-import { W } from "../../../client/src/words";
+import { SEP, W } from "../../../client/src/words";
 import type { Actions } from "./actions";
 import { needContext } from "./parts";
 
@@ -120,22 +120,40 @@ export class SettingsEdits {
     }
     else if (result.status === 412) await this.stale();
     else {
-      const text = settingsError(result), asked = patchesOn(this.basisSettings, this.edits);
-      this.errors.set(key, { text, path: result.status === 422 ? result.detail?.split(":")[0] : undefined, revisions: new Set([revision]) }); await this.refused();
-      // A newer state already hides the reason, so it is said once instead, unless that state holds every choice: the save may have landed.
-      // A rollback has no choice to compare, so only one without an answer may have landed.
-      const now = this.view?.settings ?? {}, landed = diffSettings(now, asked.reduce<Settings>((s, patch) => mergePatch(s, patch), now)).length === 0;
-      if (!(landed && (key !== ROLLBACK_KEY || result.status === 0)) && this.view && this.view.revision.id !== revision) this.actions.note(text);
+      const asked = this.edits, patches = patchesOn(this.basisSettings, asked), revisions = new Set([revision]);
+      let text = settingsError(result);
+      const behind = asked.map((e) => e.key).filter((each) => each !== key);
+      for (const each of behind) this.errors.set(each, { text: W.writeFailed, revisions });
+      this.errors.set(key, { text, path: result.status === 422 ? result.detail?.split(":")[0] : undefined, revisions });
+      if (!(await this.refused())) return;
+      // The state read since then shows whether the choices are saved, and the history whether a rollback landed.
+      const now = this.view?.settings ?? {}, holds = (sent: readonly SettingsPatch[]) => diffSettings(now, sent.reduce<Settings>((s, patch) => mergePatch(s, patch), now)).length === 0, held = holds(patches);
+      for (const each of behind) if (holds(patches.filter((_, at) => asked[at].key === each))) this.errors.delete(each);
+      if (key === ROLLBACK_KEY && (result.status === 0 || result.status === 504)) {
+        const landed = this.rolledBack(revision);
+        if (landed) { for (const each of [key, ...behind]) this.errors.delete(each); if (!held) this.actions.note(text); return; }
+        if (landed === null) this.errors.set(key, { text: text = held ? W.rollbackUnknown : [W.rollbackUnknown, text].join(SEP), revisions });
+      }
+      // A newer state already hides the reason, so it is said once instead, unless that state holds every choice.
+      if (!(held && key !== ROLLBACK_KEY) && this.view && this.view.revision.id !== revision) this.actions.note(text);
     }
   }
 
-  /** Kept choices were already offered once, so the ones this refusal leaves unsaved are offered again. */
-  private async refused(): Promise<void> {
+  /** Whether the write that followed `revision` was a rollback; null when what was read does not say. */
+  private rolledBack(revision: string): boolean | null {
+    const next = this.store.get("settingsHistory", SETTINGS_HISTORY.all)?.revisions.find(({ base }) => base === revision);
+    if (next) return Boolean(next.rollback_of);
+    return this.store.status("settings") === "ok" && this.view?.revision.id === revision ? false : null;
+  }
+
+  /** Kept choices were already offered once, so the ones this refusal leaves unsaved are offered again. False as in `dropQueued`. */
+  private async refused(): Promise<boolean> {
     const kept = this.edits.filter((edit, at) => edit.held && !this.edits.slice(at + 1).some((later) => later.key === edit.key)), before = this.basisSettings;
-    if (!(await this.dropQueued())) return;
+    if (!(await this.dropQueued())) return false;
     // Nor is a kept choice offered in place of a newer one for the same field, made while it was sent or while the settings were read again.
     const edits = kept.filter(({ key }) => !this.edits.some((each) => each.key === key));
     if (edits.length) this.lost = { edits, before };
+    return true;
   }
 
   /** False when `forget` ran during the read: what was lost then belongs to the person who left. */

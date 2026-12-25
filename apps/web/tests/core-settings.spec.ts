@@ -21,18 +21,18 @@ test("the shared notification switch, a refused save and settings after reopenin
     const written = await request.patch(api, { headers: { ...headers, "If-Match": current.headers().etag! }, data: { notifications: { enabled: value } } });
     expect(written.status()).toBe(200);
   };
-  const person = page.getByTestId("person"), toggle = page.getByTestId("notification-switch");
+  const person = page.getByTestId("person"), menu = page.getByTestId("profile-menu"), toggle = menu.getByTestId("notification-switch");
   const openMenu = async () => {
     await page.goto("/app/#/me");
     await person.click();
-    await page.getByTestId("profile-menu").waitFor();
+    await menu.waitFor();
   };
   const capture = async (name: string) => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    for (const target of await page.locator("[data-testid=notification-switch]").all()) {
-      const style = await target.evaluate((el) => ({ radius: getComputedStyle(el).borderRadius, token: getComputedStyle(el).getPropertyValue("--r-block").trim(), height: el.getBoundingClientRect().height }));
+    for (const target of await page.locator("[data-testid=profile-menu] [data-testid=notification-switch]").all()) {
+      const style = await target.evaluate((el) => ({ radius: getComputedStyle(el).borderRadius, token: getComputedStyle(el).getPropertyValue("--r-block").trim(), height: el.getBoundingClientRect().height, tight: el.matches(".profile-menu > *") && matchMedia("(pointer: fine)").matches }));
       expect(style.radius).toBe(style.token);
-      expect(style.height).toBeGreaterThanOrEqual(44);
+      expect(style.height).toBeGreaterThanOrEqual(style.tight ? 36 : 44);
     }
     await coreShot(page, info, `${info.project.name}-${name}.png`);
   };

@@ -53,7 +53,7 @@ for (const phone of [false, true]) {
     ),
   )
   const paths = run(
-    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign',...besideChat.map(s=>'talk/'+i+'/'+s)]),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...reports.map(r=>'report/'+r.id),...pictureRuns.flatMap(r=>r.files.map((_,i)=>'picture/'+r.id+'/'+i)),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'me','profile','notices',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign',...besideChat.map(s=>'talk/'+i+'/'+s)]),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...reports.map(r=>'report/'+r.id),...pictureRuns.flatMap(r=>r.files.map((_,i)=>'picture/'+r.id+'/'+i)),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -87,15 +87,15 @@ for (const phone of [false, true]) {
     for (const [, action] of html.matchAll(/data-do="([^":]+)/g))
       assert(
         run(`Object.hasOwn(actions,'${action}')`) ||
-          ['share', 'dismiss', 'mention', 'note', 'profile', 'replyTo'].includes(action),
+          ['share', 'dismiss', 'mention', 'note', 'notices', 'profile', 'replyTo'].includes(action),
         action,
       )
     return s
   }
-  // The notification switch and the scheme are set in the profile menu and nowhere else.
+  // The notification switch and the scheme are set on Me and in its profile menu, never in the menu itself.
   const onlyInProfile = (html, where) => {
-    assert.equal((html.match(/data-do="profile"/g) || []).length, 1, where + ' profile button')
-    assert(!/data-do="(?:notifyAll|theme)/.test(html), where + ' sets notifications or the scheme outside the menu')
+    assert.equal((html.match(/data-do="go:me"/g) || []).length, 1, where + ' profile button')
+    assert(!/data-do="(?:notifyAll|theme)/.test(html), where + ' sets notifications or the scheme outside Me')
   }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
@@ -110,7 +110,7 @@ for (const phone of [false, true]) {
     if (phone || m4) {
       // The phone menu is a page of destinations under home; agents live in the home list. M4 keeps its old menu.
       const listsAgents = m4
-      assert.deepEqual(links, [...top, ...(listsAgents ? Array(6).fill('talk') : []), 'settings', 'nodes'])
+      assert.deepEqual(links, [...top, ...(listsAgents ? Array(6).fill('talk') : []), 'settings', 'nodes', 'me'])
       onlyInProfile(html, path)
       if (listsAgents) assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화<\/h4>/)
       else assert.doesNotMatch(html, /<h4>대화|data-do="go:goals"/)
@@ -122,7 +122,7 @@ for (const phone of [false, true]) {
       assert.deepEqual(
         [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
         // The brand symbol goes home too, above the five destinations.
-        ['home', 'home', 'feed', 'desk', 'search', 'settings'],
+        ['home', 'home', 'feed', 'desk', 'search', 'settings', 'me'],
       )
       onlyInProfile(rail, 'rail')
       assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)
@@ -164,10 +164,17 @@ for (const phone of [false, true]) {
   run('m4=false')
   const profile = run('profileRows()')
   check('profile', profile)
-  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
-  assert.match(run(`notifyAll=false;profileRows()`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
-  assert.doesNotMatch(run(`notifyAll=null;notifyWhy='읽기 실패';profileRows()`), /role="switch"|aria-checked|켜짐|꺼짐/)
-  run(`notifyAll=true;notifyWhy=''`)
+  assert.match(profile, /data-do="notices"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="theme:system" aria-pressed="false"[^]*data-do="go:settings"/)
+  // Me draws the switch as its second quick setting, with the value of the menu.
+  assert.match(run('meView()'), /빠른 설정[^]*data-do="notices"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*켜짐[^]*화면 모드/)
+  for (const view of ['profileRows()', 'meView()']) {
+    assert.match(run(`notifyAll=false;${view}`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
+    // A setting that could not be read is neither on nor off, and its row offers to read it again.
+    const unread = run(`notifyAll=null;notifyWhy='읽기 실패';${view}`)
+    assert.doesNotMatch(unread, /role="switch"|aria-checked|켜짐|꺼짐/)
+    assert.match(unread, /disabled data-do="notifyAll"[^]*class="switch unknown"[^]*읽기 실패[^]*data-do="notifyRetry"/)
+    run(`notifyAll=true;notifyWhy=''`)
+  }
   const unreadPush = run(`pushOn=null;settingPages.alerts[1]()+settingPages.alerts[2]()`)
   assert.match(unreadPush, /알림 설정을 읽지 못함[^]*disabled[^]*class="switch unknown"/)
   assert.doesNotMatch(unreadPush, /role="switch"|aria-checked|켜짐|꺼짐/)
