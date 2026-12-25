@@ -855,7 +855,8 @@ async fn a_forgotten_deleted_or_rewritten_source_ends_a_habit_left_with_fewer_th
     }
 }
 
-/// Through the function the `forget` tool calls, which also scrubs earlier results before it withdraws the message.
+/// Through the function the `forget` tool calls, which also scrubs earlier results before it withdraws the message. A chat
+/// or goal prompt that still quotes the habit is written again before its next use.
 #[tokio::test]
 async fn a_source_forgotten_on_the_persons_order_ends_its_habit() {
     let w = World::new("habit_forget_order").await;
@@ -863,12 +864,32 @@ async fn a_source_forgotten_on_the_persons_order_ends_its_habit() {
     let second = w.correction(2, "The total goes first.", any()).await;
     w.kept(second, first).await;
     assert_eq!(w.active().await.len(), 1);
+    let (store, a) = w.store().await;
+    let goal = Uuid::new_v4();
+    // The text after the briefing ends its last section.
+    let prompt = async |goal| format!("{}\n\nYou are a, a LINA agent.", w.briefing(goal).await);
+    let (chat, work) = (prompt(None).await, prompt(Some(goal)).await);
+    assert!(chat.contains(habits::HEADING) && work.contains(habits::HEADING));
+    let fresh = async || {
+        store
+            .scoped(&a, async |tx| {
+                let chat = briefing::fresh(tx, &a, None, &chat).await?;
+                Ok((
+                    chat,
+                    briefing::fresh_for_goal(tx, &a, None, &work, goal).await?,
+                ))
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!(fresh().await, (true, true));
     w.correction(3, "Forget what I said first.", any()).await;
     let turn = "UPDATE talk.turns SET state = 'running' WHERE turn_id = (SELECT turn_id FROM talk.messages WHERE uid = 'a:3')";
     run(&w.owner, turn, &[]).await;
     let forget = "SELECT outcome FROM talk.forget_message('a:1', (SELECT message_id FROM talk.messages WHERE uid = 'a:3'), 'owner')";
     assert_eq!(one::<String>(&w.a, forget, &[]).await, "forgotten");
     assert!(w.active().await.is_empty());
+    assert_eq!(fresh().await, (false, false));
 }
 
 #[tokio::test]

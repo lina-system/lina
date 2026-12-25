@@ -1,6 +1,7 @@
 //! Talk-path forgetting: explicit selection, natural-language deictic resolution, core refusals,
 //! compacted summary invalidation, and pre-dispatch briefing freshness checks (lina#95).
 
+use super::forget_arguments::{emptied, gone_from_calls, pair, stored_args};
 use super::*;
 
 const PAGE: &str = "person:owner";
@@ -5168,6 +5169,172 @@ async fn forget_message_reaches_ask_and_expand_results_that_rest_on_it() {
     }
 }
 
+/// Forgetting a message must reach earlier `search` and `open` results that quote it, a line drawn from it, the page
+/// text written with that line, a passage of its source, or a summary built from it, and leave unrelated hits alone
+/// (lina#2505).
+#[tokio::test]
+async fn forget_message_scrubs_earlier_search_and_open_results() {
+    const GONE: &str = "The locker code is tangerine-4417.";
+    const LOOSE: &str = "Owner opens the locker with tangerine-4417.";
+    const COMPILED: &str = "Owner relies on a citrus word for the locker.";
+    const PASSAGE: &str = "tangerine-4417 opens locker nine";
+    const KEPT: &str = "The bicycle stands behind the bakery.";
+    const OTHER: &str = "The ferry leaves at noon.";
+    const SUM_GONE: &str = "The person told how their locker opens.";
+    const SUM_KEPT: &str = "The person told when the ferry goes.";
+    let db = alpha_db("talk_forget_message_quotes");
+    page(&db, PAGE, "*", COMPILED).await;
+    let (_, core) = run(&db, rs! { says("Noted."), says("Noted.") });
+    say_ok(&core, GONE).await;
+    say_ok(&core, OTHER).await;
+    drop(core);
+    let sum_gone = summarize_turn_of(&db, GONE, SUM_GONE).await;
+    let sum_kept = summarize_turn_of(&db, OTHER, SUM_KEPT).await;
+    let row = qrow(
+        &db,
+        "SELECT message_id, uid, turn_id FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0",
+        &[&GONE],
+    )
+    .await;
+    let (id, turn): (i64, uuid::Uuid) = (row.get(0), row.get(2));
+    let gone_ref = format!("msg:{}", row.get::<_, &str>(1));
+    let (_, span) = insert_source_span(
+        &db,
+        "alpha",
+        turn,
+        id,
+        "https://example.org/locker",
+        PASSAGE,
+        (0, PASSAGE.len() as i32),
+    )
+    .await;
+    let on_page = line(&db, PAGE, "agent", GONE).await;
+    let loose: i64 = q1(
+        &db,
+        "INSERT INTO memory.lines (agent_id, who, at, grade, text)
+         VALUES ('*', 'owner', '2026-11-20', 'agent', $1) RETURNING line_id",
+        &[&LOOSE],
+    )
+    .await;
+    line(&db, PAGE, "agent", KEPT).await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) SELECT unnest($1::bigint[]), $2, '*'",
+        &[&vec![on_page, loose], &id],
+    )
+    .await;
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search", search {"query": "locker tangerine bicycle"}),
+            rcall!("call_msg", open {"ref": &gone_ref}),
+            rcall!("call_line", open {"ref": format!("line:{on_page}")}),
+            rcall!("call_loose", open {"ref": format!("line:{loose}")}),
+            rcall!("call_page", open {"ref": format!("page:{PAGE}")}),
+            rcall!("call_span", open {"ref": format!("span:{span}")}),
+            rcall!("call_ferry", search {"query": "ferry"}),
+            rcall!("call_sum", open {"ref": &sum_gone}),
+            rcall!("call_sum_kept", open {"ref": &sum_kept}),
+            says("Read all."),
+            rcall!("call_forget", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Go through the notes.").await;
+    let before = m.requests().last().unwrap().clone();
+    for (call, quoted) in [
+        ("call_search", GONE),
+        ("call_search", LOOSE),
+        ("call_search", KEPT),
+        ("call_msg", GONE),
+        ("call_line", GONE),
+        ("call_loose", LOOSE),
+        ("call_page", COMPILED),
+        ("call_span", PASSAGE),
+        ("call_search", SUM_GONE),
+        ("call_ferry", SUM_KEPT),
+        // Such a summary opens to the messages it was made from.
+        ("call_sum", GONE),
+        ("call_sum_kept", OTHER),
+    ] {
+        let result = paired_tool_result(&before, call).to_string();
+        assert!(result.contains(quoted), "{call}: {result}");
+    }
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    let forgot = paired_tool_result(&next, "call_forget").to_string();
+    assert!(forgot.contains("forgotten"), "{forgot}");
+    let mut left = Vec::new();
+    let quoting = [
+        "call_search", "call_msg", "call_line", "call_loose", "call_page", "call_span", "call_sum",
+    ];
+    for call in quoting {
+        let sent = paired_tool_result(&next, call).to_string();
+        let stored: String = q1(
+            &db,
+            "SELECT content FROM talk.messages WHERE role = 'tool' AND tool_call_id = $1",
+            &[&call],
+        )
+        .await;
+        for text in ["tangerine-4417", COMPILED, SUM_GONE] {
+            if sent.contains(text) || stored.contains(text) {
+                left.push((call, text));
+            }
+        }
+    }
+    assert_eq!(left, Vec::new());
+    let search = paired_tool_result(&next, "call_search").to_string();
+    assert!(search.contains(KEPT), "{search}");
+    for (call, kept) in [("call_ferry", SUM_KEPT), ("call_sum_kept", OTHER)] {
+        let result = paired_tool_result(&next, call).to_string();
+        assert!(result.contains(kept), "{call}: {result}");
+    }
+}
+
+/// The third identical call gets a note after its JSON. A forget reaches that result too (lina#2505).
+#[tokio::test]
+async fn forget_message_reaches_an_open_result_that_ends_in_a_note() {
+    const GONE: &str = "The locker code is tangerine-4417.";
+    const KEPT: &str = "The bicycle stands behind the bakery.";
+    let db = alpha_db("talk_forget_message_noted");
+    let (_, core) = run(&db, rs! { says("Noted."), says("Noted.") });
+    say_ok(&core, GONE).await;
+    say_ok(&core, KEPT).await;
+    drop(core);
+    let by_text = "SELECT 'msg:' || uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0";
+    let gone: String = q1(&db, by_text, &[&GONE]).await;
+    let kept: String = q1(&db, by_text, &[&KEPT]).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_gone_1", open {"ref": &gone}),
+            rcall!("call_gone_2", open {"ref": &gone}),
+            rcall!("call_gone_3", open {"ref": &gone}),
+            rcall!("call_kept_1", open {"ref": &kept}),
+            rcall!("call_kept_2", open {"ref": &kept}),
+            rcall!("call_kept_3", open {"ref": &kept}),
+            says("Read all."),
+            rcall!("call_forget", forget {"refs": [&gone]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Go through what I said.").await;
+    let before = m.requests().last().unwrap().clone();
+    for (call, text) in [("call_gone_3", GONE), ("call_kept_3", KEPT)] {
+        let result = paired_tool_result(&before, call).to_string();
+        assert!(result.contains(text) && result.contains("third identical"), "{call}: {result}");
+    }
+
+    say_ok(&core, &format!("Forget {gone}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+    for call in ["call_kept_1", "call_kept_3"] {
+        assert_eq!(paired_tool_result(&next, call), paired_tool_result(&before, call));
+    }
+}
+
 #[tokio::test]
 async fn forget_in_alpha_rebuilds_running_beta_engine_holding_an_ask_result() {
     const GONE: &str = "Rowan hides opal tokens in the cistern.";
@@ -5274,6 +5441,198 @@ async fn forget_in_alpha_rebuilds_running_beta_engine_holding_an_ask_result() {
         "This item was forgotten."
     );
     has! { vs(paired_tool_result(last, "call_open_live"), "content"); OTHER };
+}
+
+/// Forgetting a kept channel message must reach every earlier result that quotes it or a line drawn from it.
+#[tokio::test]
+async fn forget_channel_message_reaches_earlier_search_open_ask_and_expand_results() {
+    const GONE: &str = "Bring a warm jacket, it gets cold up there.";
+    let db = alpha_db("talk_forget_channel_results");
+    page(&db, PAGE, "*", "").await;
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    db.lina_core(&[
+        "keep",
+        "channels",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/channels/two-channels.jsonl"
+        ),
+    ]);
+    // The refiner is done with this backlog, so it takes no scripted reply.
+    db_batch(&db, "UPDATE channels.messages SET history_read = true").await;
+    let id: i64 = q1(
+        &db,
+        "SELECT message_id FROM channels.messages WHERE text = $1",
+        &[&GONE],
+    )
+    .await;
+    let gone_ref = format!("chan:{id}");
+    let drawn = line(&db, PAGE, "external", GONE).await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_channel_sources (line_id, message_id) VALUES ($1, $2)",
+        &[&drawn, &id],
+    )
+    .await;
+    let (_, core) = run(
+        &db,
+        rs! {
+            rcall!("call_first", search {"channel": "talk", "query": "jacket"}),
+            says("Found."),
+        },
+    );
+    say_ok(&core, "Check the talk messages.").await;
+    drop(core);
+    let sum = summarize_turn_of(&db, GONE, "A look through messages.").await;
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search", search {"channel": "talk", "query": "jacket"}),
+            rcall!("call_open", open {"ref": &gone_ref}),
+            rcall!("call_ask", ask {"question": "warm jacket"}),
+            answered(GONE, &format!("line:{drawn}")),
+            rcall!("call_expand", expand {"ref": &sum}),
+            says("Read all."),
+            rcall!("call_forget", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Go through it again.").await;
+    let calls = ["call_search", "call_open", "call_ask", "call_expand"];
+    let before = m.requests().last().unwrap().clone();
+    for call in calls {
+        let result = paired_tool_result(&before, call).to_string();
+        assert!(result.contains(GONE), "{call}: {result}");
+    }
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    let forgot = paired_tool_result(&next, "call_forget").to_string();
+    assert!(forgot.contains("forgotten"), "{forgot}");
+    let kept: i64 = q1(
+        &db,
+        "SELECT (SELECT count(*) FROM channels.messages WHERE message_id = $1)
+              + (SELECT count(*) FROM memory.lines WHERE line_id = $2 AND state IN ('current', 'contested'))",
+        &[&id, &drawn],
+    )
+    .await;
+    assert_eq!(kept, 0, "the message and the line drawn from it are gone");
+    let left: Vec<&str> = calls
+        .into_iter()
+        .filter(|call| paired_tool_result(&next, call).to_string().contains(GONE))
+        .collect();
+    assert_eq!(
+        (left, copies_left(&db, GONE, &next).await),
+        (Vec::new(), (0, 0, false))
+    );
+}
+
+/// Forgetting a kept channel message must reach earlier results that quote it, a line drawn from it or the page
+/// text written with it, and leave the rest of those results alone. A remember call that kept such a line loses its
+/// arguments and result, and another call of the same turn keeps both.
+#[tokio::test]
+async fn forget_channel_message_scrubs_earlier_search_and_open_results() {
+    const GONE: &str = "Bring a warm jacket, it gets cold up there.";
+    const COMPILED: &str = "Mira advises woollen layers for the hike.";
+    const KEPT: &str = "I'll bring snacks.";
+    const DRAWN: &str = "The person keeps zither strings in the attic.";
+    const OTHER: &str = "The person keeps coral whistles in the shed.";
+    let db = alpha_db("talk_forget_channel_quotes");
+    page(&db, PAGE, "*", COMPILED).await;
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    db.lina_core(&[
+        "keep",
+        "channels",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/channels/two-channels.jsonl"
+        ),
+    ]);
+    // The refiner is done with this backlog, so it takes no scripted reply.
+    db_batch(&db, "UPDATE channels.messages SET history_read = true").await;
+    let id: i64 = q1(
+        &db,
+        "SELECT message_id FROM channels.messages WHERE text = $1",
+        &[&GONE],
+    )
+    .await;
+    let gone_ref = format!("chan:{id}");
+    let drawn = line(&db, PAGE, "external", GONE).await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_channel_sources (line_id, message_id) VALUES ($1, $2)",
+        &[&drawn, &id],
+    )
+    .await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search", search {"channel": "talk", "query": "jacket snacks"}),
+            rcall!("call_open", open {"ref": &gone_ref}),
+            rcall!("call_line", open {"ref": format!("line:{drawn}")}),
+            rcall!("call_page", open {"ref": format!("page:{PAGE}")}),
+            says("Read all."),
+            rcalls! {
+                "call_drawn" => remember {"text": DRAWN};
+                "call_other" => remember {"text": OTHER};
+            },
+            says("Kept."),
+            rcall!("call_forget", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Go through the messages.").await;
+    let before = m.requests().last().unwrap().clone();
+    for (call, quoted) in [
+        ("call_search", GONE),
+        ("call_search", KEPT),
+        ("call_open", GONE),
+        ("call_line", GONE),
+        ("call_page", COMPILED),
+    ] {
+        let result = paired_tool_result(&before, call).to_string();
+        assert!(result.contains(quoted), "{call}: {result}");
+    }
+
+    say_ok(&core, "I keep zither strings in the attic. I keep coral whistles in the shed.").await;
+    let other = pair(m.requests().last().unwrap(), "call_other");
+    assert_eq!(other.0, json!({"text": OTHER}));
+    assert!(other.1.contains("line:"), "{}", other.1);
+    let linked = db_exec(
+        &db,
+        "INSERT INTO memory.line_channel_sources (line_id, message_id)
+         SELECT line_id, $1 FROM memory.lines WHERE text = $2",
+        &[&id, &DRAWN],
+    )
+    .await;
+    assert_eq!(linked, 1);
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    let forgot = paired_tool_result(&next, "call_forget").to_string();
+    assert!(forgot.contains("forgotten"), "{forgot}");
+    emptied(&next, "call_drawn");
+    gone_from_calls(&db, &next, DRAWN).await;
+    assert_eq!(pair(&next, "call_other"), other);
+    assert_eq!(stored_args(&db, "call_other").await, other.0);
+    let mut left = Vec::new();
+    for call in ["call_search", "call_open", "call_line", "call_page"] {
+        let sent = paired_tool_result(&next, call).to_string();
+        let stored: String = q1(
+            &db,
+            "SELECT content FROM talk.messages WHERE role = 'tool' AND tool_call_id = $1",
+            &[&call],
+        )
+        .await;
+        for text in [GONE, COMPILED] {
+            if sent.contains(text) || stored.contains(text) {
+                left.push((call, text));
+            }
+        }
+    }
+    assert_eq!(left, Vec::new());
+    assert!(paired_tool_result(&next, "call_search").to_string().contains(KEPT));
 }
 
 /// A page that no briefing shows, so a copy of its text in a request comes from a tool result.
@@ -5442,4 +5801,131 @@ async fn forget_line_reaches_a_long_ask_result_without_citations() {
     say_ok(&core, &format!("Forget {gone_ref}.")).await;
     let next = m.requests().last().unwrap().clone();
     assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+}
+
+/// Keeps a line through a remember call, and returns the turn's summary, its message and the line.
+async fn remembered_turn(db: &Database, said: &str, kept: &str) -> (String, String, String) {
+    page(db, PAGE, "*", "").await;
+    let (_, core) = run(
+        db,
+        rs! { rcall!("call_keep", remember {"text": kept}), says("Noted.") },
+    );
+    say_ok(&core, said).await;
+    drop(core);
+    let line: i64 = q1(db, "SELECT line_id FROM memory.lines WHERE text = $1", &[&kept]).await;
+    let uid: String = q1(
+        db,
+        "SELECT uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0",
+        &[&said],
+    )
+    .await;
+    let sum = summarize_turn_of(db, said, "A note was kept.").await;
+    (sum, format!("msg:{uid}"), format!("line:{line}"))
+}
+
+/// The `next` after the first page of sum, which ends before the turn's tool call. A call is only cut inside when it comes
+/// first on its page.
+async fn next_before_the_call(db: &Database, sum: &str) -> String {
+    let (m, core) = run(
+        db,
+        rs! { rcall!("call_expand_first", expand {"ref": sum, "budget_tokens": 25}), says("Read.") },
+    );
+    say_ok(&core, "Read the start of it.").await;
+    let req = m.requests().last().unwrap().clone();
+    let text = vs(paired_tool_result(&req, "call_expand_first"), "content");
+    let first: Value = serde_json::from_str(text).unwrap();
+    assert!(!text.contains("call remember"), "the first page must end before the call: {text}");
+    first["next"].as_str().unwrap().to_owned()
+}
+
+/// Copies of text in the saved result of one call: its message, and its session line.
+async fn result_copies(db: &Database, call: &str, text: &str) -> (i64, i64) {
+    let row = qrow(
+        db,
+        "SELECT (SELECT count(*) FROM talk.messages WHERE role = 'tool' AND tool_call_id = $1 AND strpos(content, $2) > 0),
+                (SELECT count(*) FROM talk.session_lines WHERE strpos(line, $1) > 0 AND strpos(line, 'toolResult') > 0 AND strpos(line, $2) > 0)",
+        &[&call, &text],
+    )
+    .await;
+    (row.get(0), row.get(1))
+}
+
+#[tokio::test]
+async fn forget_message_clears_an_expand_result_that_shows_its_calls() {
+    const MARK: &str = "violet-9931";
+    let db = alpha_db("talk_forget_expand_calls_message");
+    let (sum, msg, _) = remembered_turn(&db, "Keep this.", "violet-9931 opens the shed door at the far end of the yard.").await;
+    let (_, core) = run(&db, rs! { says("Fine.") });
+    say_ok(&core, "The ferry leaves at noon.").await;
+    drop(core);
+    let other = summarize_turn_of(&db, "The ferry leaves at noon.", "A timetable.").await;
+    let next = next_before_the_call(&db, &sum).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_expand_calls", expand {"ref": &sum}),
+            rcall!("call_expand_cut", expand {"ref": &sum, "budget_tokens": 20, "next": &next}),
+            rcall!("call_expand_other", expand {"ref": &other}),
+            says("Read."),
+            rcall!("call_forget_it", forget {"refs": [&msg]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Read the earlier talk again.").await;
+    let before = m.requests().last().unwrap().clone();
+    for call in ["call_expand_calls", "call_expand_cut"] {
+        has! { vs(paired_tool_result(&before, call), "content"); "call remember", MARK };
+        assert_eq!(result_copies(&db, call, MARK).await, (1, 1), "{call}");
+    }
+    say_ok(&core, &format!("Forget {msg}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    for call in ["call_expand_calls", "call_expand_cut"] {
+        assert_eq!(vs(paired_tool_result(&next, call), "content"), "This item was forgotten.", "{call}");
+        assert_eq!(result_copies(&db, call, MARK).await, (0, 0), "{call}");
+    }
+    assert_eq!(
+        vs(paired_tool_result(&next, "call_expand_other"), "content"),
+        vs(paired_tool_result(&before, "call_expand_other"), "content")
+    );
+}
+
+#[tokio::test]
+async fn forget_line_clears_an_expand_result_cut_inside_its_remember_call() {
+    forget_line_after_expands("talk_forget_expand_calls_line", false).await;
+}
+
+/// The summary that both results came from is gone before the forget, so only the message whose call they show links them.
+#[tokio::test]
+async fn forget_line_clears_a_cut_expand_result_whose_summary_was_withdrawn_before() {
+    forget_line_after_expands("talk_forget_expand_calls_withdrawn", true).await;
+}
+
+async fn forget_line_after_expands(name: &str, withdrawn: bool) {
+    const MARK: &str = "violet-9931";
+    let db = alpha_db(name);
+    let (sum, _, line) = remembered_turn(&db, "Keep this.", "violet-9931 opens the shed door at the far end of the yard.").await;
+    let next = next_before_the_call(&db, &sum).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_expand_calls", expand {"ref": &sum}),
+            rcall!("call_expand_cut", expand {"ref": &sum, "budget_tokens": 20, "next": &next}),
+            says("Read."),
+            rcall!("call_forget_it", forget {"refs": [&line]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Read the earlier talk again.").await;
+    let before = m.requests().last().unwrap().clone();
+    has! { vs(paired_tool_result(&before, "call_expand_calls"), "content"); "call remember", MARK, &line };
+    let cut = vs(paired_tool_result(&before, "call_expand_cut"), "content");
+    has! { cut; "call remember", MARK };
+    assert!(!cut.contains(&line), "the cut result must not name the line: {cut}");
+    if withdrawn {
+        db_batch(&db, "DELETE FROM memory.summaries").await;
+    }
+    say_ok(&core, &format!("Forget {line}.")).await;
+    let whole = result_copies(&db, "call_expand_calls", MARK).await;
+    let cut = result_copies(&db, "call_expand_cut", MARK).await;
+    assert_eq!((whole, cut), ((0, 0), (0, 0)), "(whole result, cut result)");
 }

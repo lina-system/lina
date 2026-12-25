@@ -92,7 +92,7 @@ fn then(
 }
 
 /// The learning calls after a turn carry no tools.
-fn learning(req: &Request) -> Option<Reply> {
+pub(super) fn learning(req: &Request) -> Option<Reply> {
     source_facts(req).or_else(|| {
         let tools = req.body["tools"].as_array().is_some_and(|t| !t.is_empty());
         (!tools).then(|| says(r#"{"conclusions":[]}"#))

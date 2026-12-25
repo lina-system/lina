@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::SystemTime;
 use tokio_postgres::types::ToSql;
+use uuid::Uuid;
 
 use super::{ForgetError, OrderedBy, RepoWork, Scope, TargetRef, enqueue_purges, erase};
 use crate::channels::intake::{self, Room};
 use crate::store::{AgentId, StoreError, Transaction, scope};
+use crate::talk::records;
 
 /// One row of the forget ledger: ids and digests, never the text. A channel message also names its room by the
 /// messenger's own keys, because a room first read after the backup gets another id in the restored store.
@@ -194,6 +196,12 @@ async fn again(
         "style" => of(STYLES).await?,
         "chan" => parsed(intake::stored(tx, text("target_key"), room, text("channel_key")).await?)?,
         "rule" => {
+            let key = text("target_key");
+            let rule = Uuid::parse_str(key).map_err(|_| {
+                ForgetError::refuse(format!("the withdrawn rule {key:?} has no valid id"), false)
+            })?;
+            // First, because forgetting the rule clears which message it was said in.
+            records::forget_rule_calls(tx, rule).await?;
             tx.execute(RULE, &[&entry.row]).await?;
             vec![]
         }

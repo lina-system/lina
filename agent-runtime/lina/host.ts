@@ -515,18 +515,12 @@ export class Engine {
 				this.#releaseAllGates(false);
 			}
 		} else if (frame.type === "tool_result") {
-			// Install result gates while a soft hold is armed too, because a live background
-			// process allows continuation until the gate is cleared or the hold turns hard.
-			if (
-				frame.gate === true &&
-				this.#turn.phase === "running" &&
-				this.#turn.hold !== "reached" &&
-				this.#turn.hold !== "sent"
-			) {
-				this.#gatedResults.set(frame.id, Promise.withResolvers<boolean>());
-			}
+			this.#gateResult(frame);
 			this.#results.deliver(frame.id, frame);
-		} else if (frame.type === "verdict") this.#verdicts.deliver(frame.id, frame);
+		} else if (frame.type === "verdict") {
+			this.#gateResult(frame);
+			this.#verdicts.deliver(frame.id, frame);
+		}
 		else if (frame.type === "counted") this.#subagents.counted(frame.id);
 		else if (frame.type === "continue") this.#releaseGate(frame.id, true);
 		else if (frame.type === "detach_accepted") this.#detaches.deliver(frame.id, frame);
@@ -610,6 +604,19 @@ export class Engine {
 				logger.error("lina: the retry did not run", { error: String(error) });
 				nothing();
 			});
+	}
+
+	// Install result gates while a soft hold is armed too, because a live background
+	// process allows continuation until the gate is cleared or the hold turns hard.
+	#gateResult(frame: ToolResultFrame | VerdictFrame): void {
+		if (
+			frame.gate === true &&
+			this.#turn.phase === "running" &&
+			this.#turn.hold !== "reached" &&
+			this.#turn.hold !== "sent"
+		) {
+			this.#gatedResults.set(frame.id, Promise.withResolvers<boolean>());
+		}
 	}
 
 	#releaseGate(id: string, ok: boolean): void {

@@ -13,6 +13,8 @@ const BUDGET: usize = 2_000;
 const MAX_CHARS: usize = 300;
 const MAX_SUBJECT_KEY_CHARS: usize = 80;
 
+/// Quotes nothing, so a forget leaves it in the stored result: `talk.emptied_result` in the store holds the same text.
+const NO_MESSAGE: &str = "This turn holds no message of the person's to keep a line from.";
 const PAGE: &str = "SELECT memory.page_of($1, $2)";
 const REMEMBER: &str =
     "SELECT outcome, line_id FROM memory.remember_line($1, $2::text::date, $3, $4, $5, $6, $7)";
@@ -129,7 +131,7 @@ async fn remember(
     let tz = agent::turn_zone(tx, &ctx.agent).await?;
     let (source, date, content) = crate::talk::queries::remember_source_message(tx, ctx.turn, &tz)
         .await?
-        .ok_or_else(|| err("This turn holds no message of the person's to keep a line from."))?;
+        .ok_or_else(|| err(NO_MESSAGE))?;
     if let Some(reason) = admission::screen(text) {
         return Ok(reason);
     }

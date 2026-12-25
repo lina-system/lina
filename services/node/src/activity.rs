@@ -298,6 +298,7 @@ impl Reducer {
             | Event::Settled { .. }
             | Event::Held
             | Event::Steered { .. }
+            | Event::Arrived { .. }
             | Event::Stopped => {}
         }
     }

@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::memory::briefing;
 use crate::memory::exclusion;
+use crate::memory::forget;
 use crate::memory::refine::{self, ReadServed};
 use crate::model::{Magpie, Purpose};
 use crate::permissions::floor;
@@ -1264,6 +1265,8 @@ async fn settle_review(
     answer: Result<String, crate::model::ModelError>,
     now: SystemTime,
 ) -> Result<Option<ReviewRecord>, StoreError> {
+    // A forget either commits first and withdraws this review, or waits and then cleans what is saved here.
+    tx.execute(forget::LOCK, &[]).await?;
     if tx
         .query_opt(
             HOLD_QUEUE,

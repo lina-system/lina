@@ -429,12 +429,18 @@ pub enum ToEngine {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         gate: bool,
     },
-    /// `note` follows the result of an allowed call.
-    Verdict { id: String, #[serde(flatten)] verdict: Verdict, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
+    /// `note` follows the result of an allowed call. `gate` is as on `tool_result`, for the result the engine's own tool gives.
+    Verdict {
+        id: String,
+        #[serde(flatten)] verdict: Verdict,
+        #[serde(skip_serializing_if = "Option::is_none")] note: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")] gate: bool,
+    },
     Masked { id: String, texts: Vec<String> },
     /// The core counted the call of the subagent's `unasked` frame `id`; the subagent's next model request waits for it.
     Counted { id: String },
-    /// The core persisted and revalidated gated `tool_result` `id`; the next model request may run.
+    /// The core persisted and revalidated the result of the call whose gated `tool_result` or `verdict` was `id`; the
+    /// next model request may run.
     Continue { id: String },
     /// Core accepted or refused a detached subagent requested by `detach_task`.
     DetachAccepted {
