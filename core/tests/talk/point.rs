@@ -411,10 +411,7 @@ async fn a_report_is_refused_when_only_the_fold_title_is_over_the_limit() {
     };
     let title = "가".repeat(8_001);
     let body = format!("```lina:fold {title}\n나\n```");
-    let (model, core) = run(
-        &db,
-        vec![make("long_title", body), says("Saved.")],
-    );
+    let (model, core) = run(&db, vec![make("long_title", body), says("Saved.")]);
     say_ok(&core, "Write the plan.").await;
     let refused = res_in(&model.requests(), "long_title");
     let refused = refused["error"].as_str().unwrap();

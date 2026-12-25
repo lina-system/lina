@@ -137,10 +137,7 @@ async fn stopping_a_message_while_a_wake_tells_it_settles_both() {
     let (db, _m, core) = start_alpha("talk_stop_told", rs! { half });
     let (mut stream, mut body) = (send(&core, "alpha", words).await, String::new());
     read(&mut stream, &mut body, Some("an answer")).await;
-    let (pool, alpha) = (
-        store(&db).await,
-        lina_core::store::AgentId::new("alpha"),
-    );
+    let (pool, alpha) = (store(&db).await, lina_core::store::AgentId::new("alpha"));
     let session = uuid::Uuid::new_v4();
     let goal = pool
         .scoped(&alpha, async |tx| {
@@ -434,7 +431,10 @@ async fn stop_and_kill_preserve_stored_results_and_cut_running_commands() {
             ("tool", None, Some("call_one")),
             ("tool", None, Some("call_other")),
         ];
-        assert_eq!(rows[..2], [("user", None, None), ("assistant", Some(2), None)]);
+        assert_eq!(
+            rows[..2],
+            [("user", None, None), ("assistant", Some(2), None)]
+        );
         assert_eq!(rows[2..], closed);
         let expected_state = if kill { "unknown" } else { "done" };
         assert_eq!(

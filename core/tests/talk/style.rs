@@ -5,7 +5,9 @@ use uuid::Uuid;
 
 use super::*;
 use lina_core::memory::briefing::Briefing;
-use lina_core::memory::style::{self, BehaviorCode, GoalContext, StateContext, StyleContext, TimeContext};
+use lina_core::memory::style::{
+    self, BehaviorCode, GoalContext, StateContext, StyleContext, TimeContext,
+};
 
 const RULES_HEADING: &str = "## The person's fixed rules\n";
 const PERSON_HEADING: &str = "## The person\n";
@@ -41,7 +43,8 @@ async fn rule_refuses_partial_and_reworded_sentences_and_accepts_verbatim_senten
 }
 
 #[tokio::test]
-async fn style_correction_captures_candidate_adopts_through_gate_places_after_rules_and_excludes_goals_and_runs() {
+async fn style_correction_captures_candidate_adopts_through_gate_places_after_rules_and_excludes_goals_and_runs()
+ {
     let r = rs! {
         rcall!("call_style", rule {
             "action": "correct",
@@ -399,7 +402,9 @@ async fn short_owner_reply_to_long_assistant_reply_records_behavior_candidate_au
         "candidate"
     );
     let listed = result_of(&m.requests()[2].body, "call_list");
-    let styles = listed["styles"].as_array().expect("rule list returns styles");
+    let styles = listed["styles"]
+        .as_array()
+        .expect("rule list returns styles");
     assert_eq!(styles.len(), 1);
     assert!(
         styles[0]["id"]

@@ -33,7 +33,11 @@ pub(super) fn emptied(req: &Request, id: &str) {
 pub(super) async fn gone_from_calls(db: &Database, req: &Request, words: &str) {
     let lines: Vec<String> = db_col(db, "SELECT line FROM talk.session_lines").await;
     lacks! { &lines.join("\n"); words };
-    let calls: Vec<String> = db_col(db, "SELECT tool_calls::text FROM talk.messages WHERE tool_calls IS NOT NULL").await;
+    let calls: Vec<String> = db_col(
+        db,
+        "SELECT tool_calls::text FROM talk.messages WHERE tool_calls IS NOT NULL",
+    )
+    .await;
     lacks! { &calls.join("\n"); words };
     let sent: Vec<String> = arr(&req.body["messages"])
         .iter()
@@ -132,7 +136,13 @@ async fn forgetting_a_message_empties_the_calls_made_from_it_and_no_other() {
 
 #[tokio::test]
 async fn forgetting_a_line_empties_the_call_in_another_agents_running_conversation() {
-    forget_while_running("app", "alpha", LINE, "Rowan keeps coral whistles in the shed.").await;
+    forget_while_running(
+        "app",
+        "alpha",
+        LINE,
+        "Rowan keeps coral whistles in the shed.",
+    )
+    .await;
 }
 
 /// No goal is offered remember, so its call keeps no line, but the call and its words stay in the goal's conversation.
@@ -196,7 +206,10 @@ async fn forget_while_running(holder: &'static str, agent: &str, forget: &str, w
     own.batch_execute(HOLD_DOCK).await.unwrap();
     let turn = async {
         let words = typed("I keep coral whistles in the shed. Keep that, then check the dock.");
-        let sent = client().post(route).header("x-lina-token", TOKEN).json(&words);
+        let sent = client()
+            .post(route)
+            .header("x-lina-token", TOKEN)
+            .json(&words);
         sent.send().await.unwrap().text().await.unwrap()
     };
     let forgotten = async {
@@ -207,7 +220,11 @@ async fn forget_while_running(holder: &'static str, agent: &str, forget: &str, w
     let (body, ()) = tokio::join!(turn, forgotten);
     has! { &body; "event: run.completed" };
 
-    let held: Vec<_> = m.requests().into_iter().filter(|r| kind(r) == holder).collect();
+    let held: Vec<_> = m
+        .requests()
+        .into_iter()
+        .filter(|r| kind(r) == holder)
+        .collect();
     assert_eq!(pair(&held[held.len() - 2], "call_keep").0["text"], KEPT);
     emptied(held.last().unwrap(), "call_keep");
     lacks! { &held.last().unwrap().body.to_string(); KEPT };
@@ -253,9 +270,14 @@ async fn a_forget_before_the_result_is_stored_still_empties_the_call() {
         })
         .await;
         forget_as(&owner(&db).await, "alpha", LINE, GONE).await;
-        own.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
+        own.batch_execute("SELECT pg_advisory_unlock(380)")
+            .await
+            .unwrap();
     };
-    let (kept, ()) = tokio::join!(post(&core, "beta", "I keep quartz bells by the door."), forget);
+    let (kept, ()) = tokio::join!(
+        post(&core, "beta", "I keep quartz bells by the door."),
+        forget
+    );
     done(&kept);
     done(&post(&core, "beta", "Go on.").await);
     for next in &m.requests()[1..] {
@@ -338,7 +360,10 @@ async fn a_forget_seen_at_the_call_ahead_still_counts_for_a_result_stored_after_
         (db_cnt(&db, &waits_for(380)).await > 0).then_some(())
     })
     .await;
-    result.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
+    result
+        .batch_execute("SELECT pg_advisory_unlock(380)")
+        .await
+        .unwrap();
     read(&mut resp, &mut body, None).await;
     done(&frames(&body));
     let next = &m.requests()[1];
@@ -375,8 +400,7 @@ async fn a_forget_of_the_same_batch_finishes_while_the_remember_result_waits_for
     .unwrap();
     let release = async {
         until("the forget and the result to wait", || async {
-            (db_cnt(&db, &waits_for(381)).await > 0
-                && db_cnt(&db, WAITS_FOR_FORGET).await > 0)
+            (db_cnt(&db, &waits_for(381)).await > 0 && db_cnt(&db, WAITS_FOR_FORGET).await > 0)
                 .then_some(())
         })
         .await;
@@ -415,7 +439,11 @@ async fn a_remember_result_after_a_forget_does_not_wait_for_the_conversation() {
     );
     let (result, line, row) = (owner(&db).await, owner(&db).await, owner(&db).await);
     result.batch_execute(HOLD_RESULT).await.unwrap();
-    line.batch_execute(&format!("BEGIN; SELECT FROM memory.lines WHERE '{dock}' = 'line:' || line_id FOR UPDATE")).await.unwrap();
+    line.batch_execute(&format!(
+        "BEGIN; SELECT FROM memory.lines WHERE '{dock}' = 'line:' || line_id FOR UPDATE"
+    ))
+    .await
+    .unwrap();
     let steps = async {
         until("the result to wait", || async {
             (db_cnt(&db, &waits_for(380)).await > 0).then_some(())
@@ -423,8 +451,15 @@ async fn a_remember_result_after_a_forget_does_not_wait_for_the_conversation() {
         .await;
         open_waits(&db).await;
         forget_as(&owner(&db).await, "alpha", LINE, OTHER).await;
-        row.batch_execute("BEGIN; SELECT FROM talk.conversations WHERE agent_id = 'beta' FOR NO KEY UPDATE").await.unwrap();
-        result.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
+        row.batch_execute(
+            "BEGIN; SELECT FROM talk.conversations WHERE agent_id = 'beta' FOR NO KEY UPDATE",
+        )
+        .await
+        .unwrap();
+        result
+            .batch_execute("SELECT pg_advisory_unlock(380)")
+            .await
+            .unwrap();
         until("the turn to take the result", || async {
             let taken = db_cnt(&db, "talk.tool_calls WHERE call_id = 'call_keep' AND state = 'done'").await;
             let stuck = db_cnt(&db, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%UPDATE talk.conversations%'").await;
@@ -491,7 +526,13 @@ async fn a_call_that_kept_a_line_from_an_older_message_stays_when_a_newer_one_is
 
 #[tokio::test]
 async fn forgetting_a_line_empties_its_call_whose_result_was_never_recorded() {
-    forget_after_a_crash("line", LINE, "Rowan keeps jade lanterns in the loft.", false).await;
+    forget_after_a_crash(
+        "line",
+        LINE,
+        "Rowan keeps jade lanterns in the loft.",
+        false,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -560,13 +601,18 @@ async fn forget_after_a_crash(name: &str, forget: &str, words: &str, while_runni
     }
     if while_running {
         forget_as(&own, "alpha", forget, words).await;
-        let calls: String = db_one(&db, "SELECT tool_calls::text FROM talk.messages WHERE uid = 'agent:made'").await;
+        let calls: String = db_one(
+            &db,
+            "SELECT tool_calls::text FROM talk.messages WHERE uid = 'agent:made'",
+        )
+        .await;
         has! { &calls; "jade lanterns" };
     }
     // The core that starts recovers the turn.
     let (m, core) = run(&db, rs! { says("Still here.") });
     if !while_running {
-        let result: String = db_one(&db, "SELECT content FROM talk.messages WHERE role = 'tool'").await;
+        let result: String =
+            db_one(&db, "SELECT content FROM talk.messages WHERE role = 'tool'").await;
         has! { &result; "outcome_unknown" };
         forget_as(&own, "alpha", forget, words).await;
     }
@@ -686,7 +732,11 @@ async fn forgetting_a_rule_takes_an_earlier_list_out_and_the_others_can_be_liste
     say_ok(&core, OTHER).await;
     drop(core);
     let said: String = db_one(&db, "SELECT 'msg:' || uid FROM talk.messages WHERE speaker = 'owner' AND strpos(content, 'Cedar') > 0").await;
-    let rule: String = db_one(&db, &format!("SELECT rule_id::text FROM memory.standing_rules WHERE statement = '{RULE}'")).await;
+    let rule: String = db_one(
+        &db,
+        &format!("SELECT rule_id::text FROM memory.standing_rules WHERE statement = '{RULE}'"),
+    )
+    .await;
     let (m, core) = run(
         &db,
         rs! {
@@ -791,7 +841,11 @@ async fn forgetting_a_rule_takes_out_the_page_of_a_very_long_list_that_holds_it(
         .flat_map(|page| arr(&page["rules"]))
         .map(|rule| vs(rule, "id"))
         .collect();
-    let all: Vec<String> = db_col(&db, "SELECT rule_id::text FROM memory.standing_rules ORDER BY said_at DESC").await;
+    let all: Vec<String> = db_col(
+        &db,
+        "SELECT rule_id::text FROM memory.standing_rules ORDER BY said_at DESC",
+    )
+    .await;
     assert_eq!(told, all);
     has! { &second.to_string(); RULE };
     forget_as(&own, "alpha", RULE_ITSELF, RULE).await;
@@ -878,7 +932,8 @@ async fn forgetting_a_corrected_message_takes_it_out_of_the_earlier_ones_and_of_
 
 /// The list was read before the message behind a habit was forgotten in another conversation, and is stored after it.
 #[tokio::test]
-async fn a_list_stored_after_the_message_behind_a_habit_was_forgotten_does_not_reach_the_next_request() {
+async fn a_list_stored_after_the_message_behind_a_habit_was_forgotten_does_not_reach_the_next_request()
+ {
     let (db, m, core) = start_alpha(
         "talk_forget_args_habit_late",
         rs! {
@@ -919,9 +974,8 @@ async fn habits_come_in_pages_and_a_forget_finds_the_page_that_shows_one() {
         let core = Core::start(&db, &m);
         (m, core)
     };
-    let (m, core) = run(
-        rs! { says("Hello."), rcall!("call_first", rule {"action": "list"}), says("Listed.") },
-    );
+    let (m, core) =
+        run(rs! { says("Hello."), rcall!("call_first", rule {"action": "list"}), says("Listed.") });
     say_ok(&core, "Hello there.").await;
     let own = owner(&db).await;
     own.batch_execute(
@@ -953,12 +1007,10 @@ async fn habits_come_in_pages_and_a_forget_finds_the_page_that_shows_one() {
     };
     let first = page(&m.requests().pop().unwrap(), "call_first");
     drop(core);
-    let (m, core) = run(
-        rs! {
-            rcall!("call_second", rule {"action": "list", "next": vs(&first, "next")}), says("Listed."),
-            says("Still here."),
-        },
-    );
+    let (m, core) = run(rs! {
+        rcall!("call_second", rule {"action": "list", "next": vs(&first, "next")}), says("Listed."),
+        says("Still here."),
+    });
     say_ok(&core, "And the others?").await;
     let second = page(&m.requests().pop().unwrap(), "call_second");
     assert!(second.get("next").is_none(), "{second}");
@@ -992,8 +1044,15 @@ async fn forgetting_a_message_takes_the_terms_out_of_a_rule_result() {
     let (db, _, core) = start_alpha("talk_forget_args_term", r);
     say_ok(&core, "결제 일정에서는 '슬롯' 대신 '시간대'라고 불러 줘.").await;
     drop(core);
-    let said: String = db_one(&db, "SELECT 'msg:' || uid FROM talk.messages WHERE speaker = 'owner'").await;
-    let (m, core) = run(&db, rs! { rcall!("call_forget", forget {"refs": [&said]}), says("Gone.") });
+    let said: String = db_one(
+        &db,
+        "SELECT 'msg:' || uid FROM talk.messages WHERE speaker = 'owner'",
+    )
+    .await;
+    let (m, core) = run(
+        &db,
+        rs! { rcall!("call_forget", forget {"refs": [&said]}), says("Gone.") },
+    );
     say_ok(&core, &format!("Forget {said}.")).await;
     let before: Value = serde_json::from_str(&pair(&m.requests()[0], "call_term").1).unwrap();
     let next = m.requests().pop().unwrap();
@@ -1020,7 +1079,9 @@ async fn a_forget_before_a_rule_result_is_stored_still_empties_the_call() {
         })
         .await;
         forget_as(&owner(&db).await, "alpha", MESSAGE, RULE).await;
-        own.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
+        own.batch_execute("SELECT pg_advisory_unlock(380)")
+            .await
+            .unwrap();
     };
     let (frames, ()) = tokio::join!(say(&core, RULE), forget);
     done(&frames);
@@ -1032,14 +1093,21 @@ async fn a_forget_before_a_rule_result_is_stored_still_empties_the_call() {
 /// Runs in the engine's own shell until the test opens the pipe. The core answers before the command starts and hears
 /// of it again only with its result.
 fn waiting_bash() -> Reply {
-    let wait = r#"mkfifo "$TMPDIR/release"; touch "$TMPDIR/running"; cat "$TMPDIR/release"; echo waited"#;
+    let wait =
+        r#"mkfifo "$TMPDIR/release"; touch "$TMPDIR/running"; cat "$TMPDIR/release"; echo waited"#;
     bash("call_wait", wait)
 }
 
 /// Says `said` and does `meanwhile` while the command of [`waiting_bash`] runs.
-async fn say_during_bash(core: &Core, said: &str, meanwhile: impl Future<Output = ()>) -> Vec<Frame> {
+async fn say_during_bash(
+    core: &Core,
+    said: &str,
+    meanwhile: impl Future<Output = ()>,
+) -> Vec<Frame> {
     let steps = async {
-        let release = written(&core.home, "running").await.with_file_name("release");
+        let release = written(&core.home, "running")
+            .await
+            .with_file_name("release");
         meanwhile.await;
         let opened = tokio::task::spawn_blocking(move || fs::write(release, ""));
         opened.await.unwrap().unwrap();
@@ -1112,7 +1180,10 @@ async fn a_forget_while_a_goal_waits_on_a_tool_leaves_its_system_prompt() {
 
     own.batch_execute(HOLD_DOCK).await.unwrap();
     let turn = async {
-        let sent = client().post(route).header("x-lina-token", TOKEN).json(&typed("Check the dock."));
+        let sent = client()
+            .post(route)
+            .header("x-lina-token", TOKEN)
+            .json(&typed("Check the dock."));
         sent.send().await.unwrap().text().await.unwrap()
     };
     let forgotten = async {
@@ -1123,7 +1194,11 @@ async fn a_forget_while_a_goal_waits_on_a_tool_leaves_its_system_prompt() {
     let (body, ()) = tokio::join!(turn, forgotten);
     has! { &body; "event: run.completed" };
 
-    let sent: Vec<_> = m.requests().into_iter().filter(|r| kind(r) == "goal").collect();
+    let sent: Vec<_> = m
+        .requests()
+        .into_iter()
+        .filter(|r| kind(r) == "goal")
+        .collect();
     has! { &sent[0].body.to_string(); CARD_LINE };
     let next = sent.last().unwrap();
     has! { &pair(next, "call_dock").1; "Birch oars" };
@@ -1159,7 +1234,13 @@ async fn an_unrelated_forget_leaves_a_turns_background_command_running() {
         rs! { bash("call_serve", serve), waiting_bash(), bash("call_ask", ask), says("Checked.") },
     );
     let frames = say_during_bash(&core, "Serve, wait, then ask.", async {
-        forget_as(&owner(&db).await, "alpha", LINE, "Birch oars hang by the dock.").await;
+        forget_as(
+            &owner(&db).await,
+            "alpha",
+            LINE,
+            "Birch oars hang by the dock.",
+        )
+        .await;
     })
     .await;
     done(&frames);
@@ -1174,8 +1255,16 @@ async fn every_end_of_an_engine_tool_call_lets_the_next_request_go() {
     let batch = Reply::Calls(vec![
         call("call_ok", "bash", json!({"command": "echo fine"})),
         call("call_fails", "bash", json!({"command": "exit 3"})),
-        call("call_late", "bash", json!({"command": "sleep 60", "timeout": 1})),
-        call("call_refused", "bash", json!({"command": "git push --force origin main"})),
+        call(
+            "call_late",
+            "bash",
+            json!({"command": "sleep 60", "timeout": 1}),
+        ),
+        call(
+            "call_refused",
+            "bash",
+            json!({"command": "git push --force origin main"}),
+        ),
         call("call_no_file", "read", json!({"path": "no-such-file"})),
         call("call_no_tool", "no_such_tool", json!({})),
     ]);
@@ -1206,7 +1295,11 @@ async fn a_stop_ends_a_turn_whose_engine_tool_still_runs() {
 async fn a_turn_that_cannot_check_for_forgets_fails_instead_of_waiting() {
     let (db, m, core) = start_alpha("talk_forget_args_no_mark", rs! { waiting_bash() });
     say_during_bash(&core, "Wait for it.", async {
-        db_batch(&db, "ALTER FUNCTION memory.forget_mark() RENAME TO forget_mark_away").await;
+        db_batch(
+            &db,
+            "ALTER FUNCTION memory.forget_mark() RENAME TO forget_mark_away",
+        )
+        .await;
     })
     .await;
     assert_eq!(turns(&db).await, ["failed"]);
@@ -1382,10 +1475,18 @@ async fn forget_under_a_summary(name: &str, forget: &str, words: &str) {
 /// it reaches the conversation's row. Returns the summaries that stay.
 async fn summaries_after_a_race(db: &Database, words: &str, text: &str) -> Vec<String> {
     let writer = owner(db).await;
-    let turn = writer.query_one("SELECT conversation_id, seq FROM talk.turns ORDER BY seq LIMIT 1", &[]).await.unwrap();
+    let turn = writer
+        .query_one(
+            "SELECT conversation_id, seq FROM talk.turns ORDER BY seq LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap();
     let (conv, seq): (uuid::Uuid, i64) = (turn.get(0), turn.get(1));
     writer
-        .batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);")
+        .batch_execute(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+        )
         .await
         .unwrap();
     let inputs: Vec<String> = writer.query_one("SELECT array_agg(revision ORDER BY seq, message_id) FROM talk.summary_inputs($1, $2, $2)", &[&conv, &seq]).await.unwrap().get(0);
@@ -1403,8 +1504,18 @@ async fn summaries_after_a_race(db: &Database, words: &str, text: &str) -> Vec<S
             (db_cnt(db, waits).await > 0).then_some(())
         })
         .await;
-        writer.execute("SELECT memory.store_summary($1, 0, $2, $2, $3, $4)", &[&conv, &seq, &inputs, &text]).await.unwrap();
-        let kept: i64 = writer.query_one("SELECT count(*) FROM memory.summaries", &[]).await.unwrap().get(0);
+        writer
+            .execute(
+                "SELECT memory.store_summary($1, 0, $2, $2, $3, $4)",
+                &[&conv, &seq, &inputs, &text],
+            )
+            .await
+            .unwrap();
+        let kept: i64 = writer
+            .query_one("SELECT count(*) FROM memory.summaries", &[])
+            .await
+            .unwrap()
+            .get(0);
         assert_eq!(kept, 1);
         writer.batch_execute("COMMIT").await.unwrap();
     };

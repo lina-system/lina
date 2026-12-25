@@ -414,8 +414,17 @@ async fn nightly_routine_keep_and_budgets() {
 async fn pages_that_change_every_day_leave_the_budget_to_later_pages_and_agents() {
     let db = alpha_db("nightly_rotation");
     db.lina_core(&[
-        "agent", "set", "beta", "--model", "test-model", "--display-name", "Beta", "--specialty",
-        "Keeps the garden.", "--persona", "Beta answers briefly.",
+        "agent",
+        "set",
+        "beta",
+        "--model",
+        "test-model",
+        "--display-name",
+        "Beta",
+        "--specialty",
+        "Keeps the garden.",
+        "--persona",
+        "Beta answers briefly.",
     ]);
     let mut slugs = Vec::new();
     for n in 1..=21 {
@@ -432,7 +441,13 @@ async fn pages_that_change_every_day_leave_the_budget_to_later_pages_and_agents(
         found.filter(|r| r.body.to_string().contains(text)).count()
     };
     night(&db, &core).await;
-    assert_eq!((last(K::Pro, "Fern 21 sells honey."), last(K::Con, "Fern 21 keeps bees.")), (0, 0));
+    assert_eq!(
+        (
+            last(K::Pro, "Fern 21 sells honey."),
+            last(K::Con, "Fern 21 keeps bees.")
+        ),
+        (0, 0)
+    );
     for day in 2..=3 {
         for slug in &slugs[..20] {
             add_line(&db, slug, "agent", &format!("Fern swam on day {day}.")).await;
@@ -444,7 +459,13 @@ async fn pages_that_change_every_day_leave_the_budget_to_later_pages_and_agents(
         assert_eq!((after.0 - before.0, after.1 - before.1), (20, 20));
     }
     // Promote asks for each agent, consolidate once for the shared page.
-    assert_eq!((last(K::Pro, "Fern 21 sells honey."), last(K::Con, "Fern 21 keeps bees.")), (2, 1));
+    assert_eq!(
+        (
+            last(K::Pro, "Fern 21 sells honey."),
+            last(K::Con, "Fern 21 keeps bees.")
+        ),
+        (2, 1)
+    );
 }
 
 #[tokio::test]
@@ -578,7 +599,11 @@ impl SecondNight {
         append(
             &sp,
             2,
-            in_room("room-b", "2", "Saw the boat at the marina, freshly painted."),
+            in_room(
+                "room-b",
+                "2",
+                "Saw the boat at the marina, freshly painted.",
+            ),
         );
         keep(&db, &sp);
         // The turn wakes a pass. It extracts the line now, so the promotion is what meets the forget on the page.

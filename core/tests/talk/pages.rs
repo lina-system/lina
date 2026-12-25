@@ -784,14 +784,21 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
             4,
             "person",
         ),
-        ("Pottery is the person's lasting favorite hobby.", 4, "person"),
+        (
+            "Pottery is the person's lasting favorite hobby.",
+            4,
+            "person",
+        ),
         (
             "The person approved emailing the studio for Sunday afternoon.",
             4,
             "person",
         ),
     ]);
-    let (m, c) = run(&db, rs! { extracted, sup(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) });
+    let (m, c) = run(
+        &db,
+        rs! { extracted, sup(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) },
+    );
     until_marked(&db, &["a"]).await;
     drop(c);
     let _ = m;
@@ -908,12 +915,7 @@ async fn area_page_records_owner_words_once_refuses_agent_writes_allows_desk_and
     let mut args = vec!["--forge".to_owned(), forge_url];
     args.extend(owner_args(&root));
     let args_ref: Vec<_> = args.iter().map(String::as_str).collect();
-    let core = Core::launch(
-        &db,
-        &m,
-        &[("LINA_HOME", home.to_str().unwrap())],
-        &args_ref,
-    );
+    let core = Core::launch(&db, &m, &[("LINA_HOME", home.to_str().unwrap())], &args_ref);
 
     post(&core, "beta", FIRST).await;
     reply_to(&core, &goal_str, SECOND).await;
@@ -996,8 +998,18 @@ async fn area_page_records_owner_words_once_refuses_agent_writes_allows_desk_and
     assert_eq!(
         corr,
         [
-            ("work".into(), FIRST.into(), indexed[0].3.clone(), AREA.into()),
-            ("work".into(), SECOND.into(), indexed[1].3.clone(), AREA.into()),
+            (
+                "work".into(),
+                FIRST.into(),
+                indexed[0].3.clone(),
+                AREA.into()
+            ),
+            (
+                "work".into(),
+                SECOND.into(),
+                indexed[1].3.clone(),
+                AREA.into()
+            ),
         ]
     );
     assert_eq!(db_cnt(&db, "memory.corrections").await, 2);

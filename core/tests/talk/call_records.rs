@@ -33,7 +33,14 @@ async fn call_rows(db: &Database) -> Vec<Value> {
     db_col(db, q).await
 }
 
-fn row(call: &str, tool: &str, turn: i64, writes: bool, asked: bool, answer: Option<&str>) -> Value {
+fn row(
+    call: &str,
+    tool: &str,
+    turn: i64,
+    writes: bool,
+    asked: bool,
+    answer: Option<&str>,
+) -> Value {
     json!({"call": call, "agent": "alpha", "tool": tool, "state": "done", "writes": writes, "asked": asked, "answer": answer, "turn": turn})
 }
 
@@ -75,7 +82,17 @@ async fn call_records_clarify_bash_and_secrets() {
                 && q["answered_by"] == "person"
                 && q["answered_at"].is_number()
         );
-        assert!(call_rows(&db).await == [row("call_clarify", "clarify", 0, true, true, Some("Friday"))]);
+        assert!(
+            call_rows(&db).await
+                == [row(
+                    "call_clarify",
+                    "clarify",
+                    0,
+                    true,
+                    true,
+                    Some("Friday")
+                )]
+        );
     }
     // 2. Bash approval card with reject; a chat message leaves the next approval card unanswered (lina#772).
     {
