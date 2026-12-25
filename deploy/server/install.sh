@@ -307,7 +307,8 @@ back_up() {
     folder=$root/backups/$(date -u +%Y-%m-%dT%H%M%SZ)-from-$installed
     mkdir -p "$root/backups"
     mkdir -m 700 "$folder"
-    if ! (load_env && core storage backup "$folder" --forge "file://$root/repos/{repo}.git" --store-container "$container" && check_backup "$container" && copy_release); then
+    # Do not store the upgrade backup's result under `main` (which is for manual backups); an older release ignores the variable.
+    if ! (load_env && LINA_BACKUP_BY_CORE=1 core storage backup "$folder" --forge "file://$root/repos/{repo}.git" --store-container "$container" && check_backup "$container" && copy_release); then
         rm -rf "$folder"
         die "the backup failed, so nothing was upgraded: lina-server $installed and its store are as they were"
     fi

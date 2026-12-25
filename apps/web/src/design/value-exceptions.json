@@ -61,7 +61,7 @@
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#f1f5f2",
+    "value": "#f4f4f5",
     "count": 1,
     "reason": "The scheme picker's picture: its light ground, the same whichever scheme the page is in."
   },
@@ -73,55 +73,55 @@
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#d6e0da",
+    "value": "#dfdfe1",
     "count": 1,
     "reason": "The scheme picker's picture: its light lines, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#1b3a35",
+    "value": "#202124",
     "count": 1,
     "reason": "The scheme picker's picture: its light heading, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#e4ece7",
+    "value": "#ededee",
     "count": 1,
     "reason": "The scheme picker's picture: its light rail, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#14201d",
+    "value": "#19191b",
     "count": 1,
     "reason": "The scheme picker's picture: its dark ground, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#1f2d29",
+    "value": "#272729",
     "count": 1,
     "reason": "The scheme picker's picture: its dark panel, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#33443f",
+    "value": "#3b3b3f",
     "count": 1,
     "reason": "The scheme picker's picture: its dark lines, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#cfe2d9",
+    "value": "#eeeef0",
     "count": 1,
     "reason": "The scheme picker's picture: its dark heading, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#0f1916",
+    "value": "#0e0e0f",
     "count": 1,
     "reason": "The scheme picker's picture: its dark rail, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#2e7a6a",
+    "value": "#405ab7",
     "count": 1,
     "reason": "The scheme picker's picture: its button, the same whichever scheme the page is in."
   }

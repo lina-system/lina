@@ -33,8 +33,9 @@ pub const RETRY: chrono::Duration = chrono::Duration::hours(1);
 pub const REPLACED: &str = "lina-replaced";
 /// Starts each line of `lina-core storage backup`'s output that names what the store names and nothing holds.
 pub const LOST: &str = "lost\t";
-/// Set in the environment of a backup the core started: its result is a row of `backup_runs`, and the core tells the
-/// person of a failure, so the command stores no result of its own.
+/// Set in the environment of a backup the core started (or an upgrade in `deploy/server/install.sh`, keeping this
+/// name so installed releases recognize it): the core keeps scheduled results in `backup_runs` and tells the person
+/// itself, and an upgrade reports its own failure, so the command stores no result of its own.
 pub const BY_CORE: &str = "LINA_BACKUP_BY_CORE";
 /// How many lost files a notice names, the new ones first. An agent reads the notice, so a lost disk must not fill it.
 const LOST_NAMED: usize = 50;

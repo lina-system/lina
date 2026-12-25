@@ -8,8 +8,8 @@
   --list-start: 12px; /* space.list-start */
   --heading-before: 20px; /* space.heading-before */
   --heading-after: 8px; /* space.heading-after */
-  --soft: #e2e8f8; /* light.accent-soft */
-  --hover: #eaeff9; /* light.hover-bg */
+  --soft: #e9ecf6; /* light.accent-soft */
+  --hover: #f0f0f1; /* light.hover-bg */
   --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, system-ui, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif; /* type.font */
   --t-meta: 12px; /* type.desktop.meta.size */
   --lh-meta: 16px; /* type.desktop.meta.line */
@@ -40,36 +40,38 @@
   --ls-label: -0.01em; /* type.tracking */
   --ls-body: -0.01em; /* type.tracking */
   --ls-title: -0.02em; /* type.heading-tracking */
-  --label: #1f212b; /* light.text */
-  --label-2: #565b6e; /* light.muted */
-  --bg: #fcfdff; /* light.surface */
-  --bg-2: #eef1fa; /* light.canvas */
+  --label: #202124; /* light.text */
+  --label-2: #5b5c61; /* light.muted */
+  --bg: #ffffff; /* light.surface */
+  --bg-2: #f4f4f5; /* light.canvas */
   --raised: #ffffff; /* light.raised */
-  --talk-ground: #f4f6fc; /* light.talk-ground */
-  --talk-bubble: #e5ebf9; /* light.talk-bubble */
+  --talk-ground: #f8f8f8; /* light.talk-ground */
+  --talk-bubble: #ebebec; /* light.talk-bubble */
   --talk-raised: #ffffff; /* light.talk-raised */
-  --talk-card-shadow: 0 1px 2px rgb(31 33 43 / 0.06), 0 3px 10px rgb(31 33 43 / 0.05); /* light.talk-card-shadow */
+  --talk-card-shadow: 0 1px 2px rgb(24 24 28 / 0.06), 0 3px 10px rgb(24 24 28 / 0.05); /* light.talk-card-shadow */
   --talk-composer-shadow: 0 2px 4px rgb(0 0 0 / 0.06), 0 10px 28px -8px rgb(0 0 0 / 0.18); /* light.talk-composer-shadow */
-  --separator: #dde2ee; /* light.divider */
-  --flat-select: #e2e8f8; /* light.flat-select */
+  --separator: #dfdfe1; /* light.divider */
+  --flat-select: #e9ecf6; /* light.flat-select */
   --card-raised: #ffffff; /* light.card-raised */
-  --card-shadow: 0 1px 2px rgb(31 33 43 / 0.06), 0 3px 10px rgb(31 33 43 / 0.05); /* light.card-shadow */
-  --flat-ink: #324a9e; /* light.flat-ink */
-  --flat-rule: rgba(31, 33, 43, 0.08); /* light.flat-rule */
-  --edge: rgba(31, 33, 43, 0.10); /* light.edge */
-  --frame-shadow: 0 1px 2px rgb(31 33 43 / 0.06), 0 12px 32px -12px rgb(31 33 43 / 0.16); /* light.frame-shadow */
+  --card-shadow: 0 1px 2px rgb(24 24 28 / 0.06), 0 3px 10px rgb(24 24 28 / 0.05); /* light.card-shadow */
+  --flat-ink: #30488f; /* light.flat-ink */
+  --flat-rule: rgba(24, 24, 28, 0.08); /* light.flat-rule */
+  --edge: rgba(24, 24, 28, 0.10); /* light.edge */
+  --frame-shadow: 0 1px 2px rgb(24 24 28 / 0.06), 0 12px 32px -12px rgb(24 24 28 / 0.16); /* light.frame-shadow */
   --pane-divider-opacity: 8%; /* shape.pane-divider-opacity */
   --accent: #405ab7; /* light.accent */
   --accent-fill: #405ab7; /* light.accent-fill */
   --on-accent: #ffffff; /* light.on-accent */
-  --placeholder: #595e70; /* light.placeholder */
-  --field-line: #7c8194; /* light.field-line */
+  --placeholder: #65666b; /* light.placeholder */
+  --field-line: #85868a; /* light.field-line */
   --ring: #405ab7; /* light.ring */
+  --done: #2f7d5b; /* light.done */
+  --done-fill: #2f7d5b; /* light.done-fill */
   --error-text: #962f1b; /* light.error-text */
   --online: #2f9e6b; /* light.online */
   --away: #c08a2b; /* light.away */
   --busy: #b4472f; /* light.busy */
-  --offline: #9aa5a1; /* light.offline */
+  --offline: #9c9da1; /* light.offline */
   --warn-soft: #fcf0d9; /* light.warn-soft */
   --warn-text: #935c18; /* light.warn-text */
   --info-soft: #e7effc; /* light.info-soft */
@@ -87,7 +89,7 @@
   --group-inset: 8px; /* shape.group-inset */
   --ring-width: 3px; /* interaction.ring-width */
   --ring-offset: 2px; /* interaction.ring-offset */
-  --focus-inner: #fcfdff; /* interaction.focus-inner */
+  --focus-inner: #ffffff; /* interaction.focus-inner */
   --touch-min: 44px; /* interaction.touch-min */
   --motion-duration: 160ms; /* interaction.duration */
   --motion-enter-duration: 240ms; /* interaction.enter-duration */
@@ -98,8 +100,8 @@
   /* The app's own light values (docs/design/web-app.md#app-adoption). The rail sits on the mat, the bar on the page. */
   --label-3: rgba(60, 60, 67, 0.3);
   --fill: rgba(120, 120, 128, 0.12);
-  --sidebar: #eef1fa;
-  --bar: #fcfdff;
+  --sidebar: #ededee;
+  --bar: #ffffff;
   --pane-divider: color-mix(in srgb, var(--label) var(--pane-divider-opacity), transparent);
   /* State colours keep their hue. As words they take the -text shade, which reaches 4.5:1 on the page, the sidebar
      and a chip fill in both schemes; the state colour itself marks shapes. */
@@ -117,12 +119,12 @@
   --choice-ink: var(--on-accent);
   --orange: #ff9500;
   /* The owner's chat bubble, the dim layer under a sheet, and the toast, which is dark in both schemes. */
-  --bubble-mine: #e8edf8;
+  --bubble-mine: #efeff0;
   --scrim: rgba(0, 0, 0, 0.3);
   --toast-bg: rgba(23, 24, 31, 0.94);
   --on-toast: #ffffff;
   --picture-stage: rgba(23, 24, 31, 0.96); /* behind a run's or a report's pictures, dark in both schemes */
-  --picture-shadow: 0 12px 40px rgb(31 33 43 / 0.3);
+  --picture-shadow: 0 12px 40px rgb(24 24 28 / 0.3);
   --toast-action: #7fa3ff;
   /* The top tabs: the track the other tabs show and the selected one, the same at every width (lina-app#143). */
   --tab-track: rgba(120, 120, 128, 0.12);
@@ -174,12 +176,12 @@
   --r-round: 50%; /* a person's face, dots, spinners, ring marks */
   --r-pill: 999px; /* chips, switches and the buttons of a card */
   --shadow-float: 0 4px 16px rgb(0 0 0 / 0.12); /* every floating layer */
-  --shadow-open: 0 4px 20px rgb(59 56 32 / 0.04), 0 1px 3px rgb(59 56 32 / 0.03); /* a list row opened in place */
+  --shadow-open: 0 4px 20px rgb(24 24 28 / 0.04), 0 1px 3px rgb(24 24 28 / 0.03); /* a list row opened in place */
   --shadow-raise: 0 1px 2px rgb(0 0 0 / 0.12); /* the selected segment of a segmented control */
-  --shadow-field: 0 1px 3px rgb(22 39 32 / 0.02); /* the composer, which stands in the page */
+  --shadow-field: 0 1px 3px rgb(24 24 28 / 0.02); /* the composer, which stands in the page */
   --shadow-knob: 0 1px 3px rgb(0 0 0 / 0.25); /* a switch's knob */
-  --shadow-pressed: inset 0 1px 2px rgb(31 33 43 / 0.14); /* a round button that is on */
-  --shadow-face: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 1px 2px rgb(31 33 43 / 0.14); /* a face in the rail and the goal list */
+  --shadow-pressed: inset 0 1px 2px rgb(24 24 28 / 0.14); /* a round button that is on */
+  --shadow-face: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 1px 2px rgb(24 24 28 / 0.14); /* a face in the rail and the goal list */
   --sidebar-width: 240px;
   --list-width: 380px;
   --toolbar: 60px;
@@ -218,30 +220,32 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --soft: #2c3145; --hover: #292c3a;
-    --label: #f0f2fa; --label-2: #b0b6c8; --label-3: rgba(235, 235, 245, 0.3); --separator: #343848;
-    --fill: rgba(120, 120, 128, 0.24); --bg: #17181f; --bg-2: #1e2029; --raised: #232530; --sidebar: #111218; --bar: #17181f;
+    --soft: #2c3145; --hover: #2b2b2e;
+    --label: #eeeef0; --label-2: #b4b5b9; --label-3: rgba(235, 235, 245, 0.3); --separator: #3b3b3f;
+    --fill: rgba(120, 120, 128, 0.24); --bg: #19191b; --bg-2: #222224; --raised: #262629; --sidebar: #0e0e0f; --bar: #19191b;
     /* BEGIN dark tokens.json */
-    --talk-ground: #1a1c24;
-    --talk-bubble: #2b2e3b;
-    --talk-raised: #232530;
+    --talk-ground: #1c1c1e;
+    --talk-bubble: #2f2f32;
+    --talk-raised: #272729;
     --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
     --talk-composer-shadow: var(--talk-card-shadow);
     --flat-select: #2c3145;
-    --card-raised: #232530;
+    --card-raised: #272729;
     --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
     --flat-ink: #becbff;
-    --flat-rule: rgba(240, 242, 250, 0.08);
-    --edge: rgba(240, 242, 250, 0.10);
+    --flat-rule: rgba(255, 255, 255, 0.08);
+    --edge: rgba(255, 255, 255, 0.10);
     --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
     --accent: #94adff;
     --accent-fill: #5c86ff;
     --on-accent: #0f1220;
-    --ring: #6e95ff;
+    --ring: #5c86ff;
+    --done: #6fbf97;
+    --done-fill: #388c66;
     --online: #3db57e;
     --away: #d9a04a;
     --busy: #d9654c;
-    --offline: #8a9592;
+    --offline: #8c8d91;
     --warn-soft: #3d2e17;
     --warn-text: #f2c37e;
     --info-soft: #1e2d4a;
@@ -255,37 +259,39 @@
     --tab-track: rgba(0, 0, 0, 0.4); --tab-current: #64696d;
     --glass-rim: linear-gradient(160deg, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.08) 35%, rgb(255 255 255 / 0.03) 60%, rgb(255 255 255 / 0.14));
     --glass-shine: radial-gradient(120% 70% at 18% -10%, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0) 55%);
-    --placeholder: #a8aebf;
-    --field-line: #7e8296; --focus-inner: #17181f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #272a38;
+    --placeholder: #afb0b4;
+    --field-line: #7e7f84; --focus-inner: #19191b; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #2a2a2d;
   }
 }
 
 /* BEGIN chosen dark: written by `node scripts/design-tokens.mjs` from the system's dark block above; edit that one. */
 :root[data-theme="dark"] {
-  --soft: #2c3145; --hover: #292c3a;
-  --label: #f0f2fa; --label-2: #b0b6c8; --label-3: rgba(235, 235, 245, 0.3); --separator: #343848;
-  --fill: rgba(120, 120, 128, 0.24); --bg: #17181f; --bg-2: #1e2029; --raised: #232530; --sidebar: #111218; --bar: #17181f;
+  --soft: #2c3145; --hover: #2b2b2e;
+  --label: #eeeef0; --label-2: #b4b5b9; --label-3: rgba(235, 235, 245, 0.3); --separator: #3b3b3f;
+  --fill: rgba(120, 120, 128, 0.24); --bg: #19191b; --bg-2: #222224; --raised: #262629; --sidebar: #0e0e0f; --bar: #19191b;
   /* BEGIN dark tokens.json */
-  --talk-ground: #1a1c24;
-  --talk-bubble: #2b2e3b;
-  --talk-raised: #232530;
+  --talk-ground: #1c1c1e;
+  --talk-bubble: #2f2f32;
+  --talk-raised: #272729;
   --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
   --talk-composer-shadow: var(--talk-card-shadow);
   --flat-select: #2c3145;
-  --card-raised: #232530;
+  --card-raised: #272729;
   --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
   --flat-ink: #becbff;
-  --flat-rule: rgba(240, 242, 250, 0.08);
-  --edge: rgba(240, 242, 250, 0.10);
+  --flat-rule: rgba(255, 255, 255, 0.08);
+  --edge: rgba(255, 255, 255, 0.10);
   --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
   --accent: #94adff;
   --accent-fill: #5c86ff;
   --on-accent: #0f1220;
-  --ring: #6e95ff;
+  --ring: #5c86ff;
+  --done: #6fbf97;
+  --done-fill: #388c66;
   --online: #3db57e;
   --away: #d9a04a;
   --busy: #d9654c;
-  --offline: #8a9592;
+  --offline: #8c8d91;
   --warn-soft: #3d2e17;
   --warn-text: #f2c37e;
   --info-soft: #1e2d4a;
@@ -299,8 +305,8 @@
   --tab-track: rgba(0, 0, 0, 0.4); --tab-current: #64696d;
   --glass-rim: linear-gradient(160deg, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.08) 35%, rgb(255 255 255 / 0.03) 60%, rgb(255 255 255 / 0.14));
   --glass-shine: radial-gradient(120% 70% at 18% -10%, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0) 55%);
-  --placeholder: #a8aebf;
-  --field-line: #7e8296; --focus-inner: #17181f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #272a38;
+  --placeholder: #afb0b4;
+  --field-line: #7e7f84; --focus-inner: #19191b; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #2a2a2d;
 }
 /* END chosen dark */
 
