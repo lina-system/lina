@@ -9,6 +9,8 @@ import { useClock, useStore, type Store, type Want } from "../../client/src/data
 import { forgetToken, readToken } from "../../client/src/data/token";
 import { clearKeptDrafts } from "./kept-drafts";
 import { WORK_ONLY } from "./mode";
+import { PairEntry } from "./pair-entry";
+import { usePairCode } from "./pair-link";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
 import { sideToUpdate } from "../../client/src/model/core-version";
 import { itemAgent } from "../../client/src/model/items";
@@ -41,7 +43,7 @@ import { AgentTalk, claimKeptWords, clearPreviews, clearTalkDrafts, TalkHead, Ta
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
 import { slideMotion } from "./stack-motion";
-import { TokenEntry } from "./token-entry";
+import { DeviceLimits, TokenEntry } from "./token-entry";
 import { APP_VERSION } from "./version";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { BackIcon, WarningIcon } from "./ui/icons";
@@ -117,7 +119,8 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];
   if (route.name === "nodes") return [["settings"], ["devices"]];
   if (route.name === "settings" || route.name === "setting") {
-    const want: Want = [["settings"], ["settingsModels"], ["quota"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
+    const paired: Want = route.name === "setting" && route.page === "devices" ? [["pairings"]] : [];
+    const want: Want = [["settings"], ["settingsModels"], ["quota"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent], ...paired];
     return route.name === "setting" && route.page === "history" ? [...want, ["settingsHistory", SETTINGS_HISTORY.all]] : want;
   }
   return [];
@@ -213,11 +216,22 @@ function openFirstRow(): boolean {
   return true;
 }
 
+/** For a screen that came back without the button that had the focus. A field that takes the focus by itself keeps it. */
+function focusHeading(): void {
+  if (document.activeElement !== document.body) return;
+  const free = (tag: string) => [...document.querySelectorAll<HTMLElement>(tag)].find((each) => !each.closest("[inert]")), heading = free("h1") ?? free("h2");
+  if (!heading) return;
+  heading.tabIndex = -1;
+  // The next screen may reuse the element, and a click on a heading is not meant to focus it.
+  heading.addEventListener("blur", () => heading.removeAttribute("tabindex"), { once: true });
+  heading.focus({ preventScroll: true });
+}
+
 export function Toast() {
   const actions = useActions(), toast = actions.toast;
   return (
     <div class="toast-slot" aria-live="polite">
-      {toast ? <div class="toast" role="status" data-testid="toast" key={toast.id}><span>{toast.text}</span>{toast.onUndo ? <button type="button" class="toast-undo" onClick={() => actions.undoToast()}>{W.undo}</button> : null}</div> : null}
+      {toast ? <div class="toast" role="status" data-testid="toast" key={toast.id}><span>{toast.text}</span>{toast.onUndo ? <button type="button" class="toast-undo" onClick={() => actions.undoToast()}>{W.undo}</button> : null}</div> : <DeviceLimits />}
       <UpdateOffer covered={toast !== null} />
     </div>
   );
@@ -428,22 +442,30 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     claimKeptWords();
     return token;
   }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  const [pairCode, dropPairCode] = usePairCode(), pairing = useRef(false);
+  useEffect(() => { if (pairing.current && pairCode === null) focusHeading(); pairing.current = pairCode !== null; }, [pairCode]);
   const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); clearFileEdits(store.source); actions.forget(); settingsEdits.forget(); };
-  const signIn = (token: string) => {
-    if (!samePerson(token, kept)) { clearDrafts(); host.badge?.(0); }
+  /** False when the app starts again for this token. */
+  const signIn = (token: string): boolean => {
+    if (!samePerson(token, kept)) { clearDrafts(); store.dropCopy(); host.badge?.(0); }
     // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
     if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
       setKept(null);
-      return restart();
+      restart();
+      return false;
     }
     claimKeptWords();
     setKept(token);
+    return true;
   };
   // Another window signed in or out: for anyone else this one asks for the token again, and its drafts are cleared.
   useEffect(() => {
     const changed = () => {
       const token = readToken();
-      if (token === null || !samePerson(token, kept)) setKept(null);
+      if (token !== null && samePerson(token, kept)) return;
+      setKept(null);
+      // What this window was refused before says nothing about the sign-in stored now, not even under the same token.
+      if (token !== null) store.credentialTaken();
     };
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);
@@ -485,6 +507,9 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
+  // Another window may sign in at any time, and nothing redraws this one then. A refusal of its former token says nothing about that.
+  const connected = () => (store.source instanceof HttpSource && (!store.denied || store.source.replaced) ? readToken() : null);
+  if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={connected} onKept={(token) => { if (signIn(token)) dropPairCode(); }} onLeave={dropPairCode} />;
   if (entry) return <TokenEntry store={store} onKept={signIn} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><OutgoingCtx.Provider value={outgoing}><GoalNavigation.Provider value={goals}>

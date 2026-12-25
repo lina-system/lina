@@ -1,9 +1,15 @@
 [
   {
     "file": "web/src/app.css",
-    "value": "#000",
+    "value": "#fff",
     "count": 1,
-    "reason": "Letterbox behind a Desk video, which a player shows black in both schemes."
+    "reason": "The pairing QR's light ground, which a camera needs in both schemes."
+  },
+  {
+    "file": "web/src/app.css",
+    "value": "#000",
+    "count": 2,
+    "reason": "Letterbox behind a Desk video, which a player shows black in both schemes. The pairing QR's dark squares, which a camera needs in both schemes."
   },
   {
     "file": "web/src/chat.css",

@@ -14,6 +14,7 @@ export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "re
   for (const event of events) {
     if (event.source === "goals") {
       if (event.kind === "preview") routes.push(["previews"]);
+      else if (event.kind === "pairing") routes.push(["pairings"]);
       else if (event.kind === "notice") routes.push(["notices"], ...store.readIds("notices").map((id) => ["notices", id] as const));
       else if (event.kind === "routine") routes.push(...store.readIds("automations").map((agent) => ["automations", agent] as const));
       else routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id], ...(event.kind === "machine" ? ([["devices"]] as const) : []),
@@ -180,7 +181,7 @@ export class Live {
       if (routes.length) void this.store.invalidate(routes);
       if (agents.length) { if (!opened) this.store.talksDoubted(agents); this.store.talkChanged(agents); }
       if (reports.length) this.store.reportsChanged(reports);
-      if (opened) this.healNow();
+      if (opened) { this.healNow(); void this.store.invalidate([["pairings"]]); }
     }
     void this.store.caughtUp(message.cursor);
   }

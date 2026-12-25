@@ -84,6 +84,7 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 - [Desk](./desk.md) covers the inbox, nested file links and preview errors.
 - [Settings](./settings.md) covers the index and its pages: search, the `나` tab with its profile menu, notification switch and scheme, token usage, connections and the model gateway's status.
 - [Nodes](./nodes.md) covers the nodes screen: the work nodes with their connection and failing tools, and the one button that joins a new node.
+- [Pair a new device by QR](./pair-device.md) covers the QR on the devices page, the paired device and the three checks on the new one.
 - [Scenarios](./scenarios.md) covers the scenario catalog and one scenario's page, both without a service yet.
 - [Navigation](./phone-nav.md) covers the phone navigation stack, the wide split view and back.
 - [Install on the Home Screen](./install.md) covers the web app manifest, the icons and the service worker.

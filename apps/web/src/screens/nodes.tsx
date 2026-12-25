@@ -29,9 +29,9 @@ export function joinStep(invite: NodeInvite | null, nodes: readonly RecordNode[]
   return node ? { kind: "joined", node } : { kind: "invited", invite };
 }
 
-type FormAction = { word: string; disabled: boolean; run: () => void; testid: string; danger?: boolean };
+export type FormAction = { word: string; disabled: boolean; run: () => void; testid: string; danger?: boolean };
 type NodeFormProps = { title: string; testid: string; step: string; onClose: () => void; busy?: boolean; error?: string; action?: FormAction; children: ComponentChildren };
-function NodeForm({ title, testid, step, onClose, busy, error, action, children }: NodeFormProps) {
+export function NodeForm({ title, testid, step, onClose, busy, error, action, children }: NodeFormProps) {
   const { wide } = useApp();
   useDismiss(wide, onClose);
   const send = (look: string) => action && <button type="button" class={look} disabled={action.disabled} onClick={action.run} data-testid={action.testid}>{action.word}</button>;

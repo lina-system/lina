@@ -2,10 +2,10 @@ import { readFeed, readTimeline } from "../api/unbuilt";
 import { scenarioDetail, scenarioSummary } from "../api/scenarios";
 import {
   agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
-  noticeReadPath, NOTICES_READ_PATH, OUTGOING_BADGE_PATH, OUTGOING_SEEN_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
+  noticeReadPath, NOTICES_READ_PATH, PAIR_PATH, PAIRINGS_PATH, OUTGOING_BADGE_PATH, OUTGOING_SEEN_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, talkSourcesPath, titlePath,
   type CallDecision, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type EventsTicket, type Item,
-  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type OutgoingBadge, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SeenRequest, type SeenResult, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
+  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type OutgoingBadge, type Paired, type PairingRemoved, type PairingStarted, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SeenRequest, type SeenResult, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
 } from "../api/client";
 import { SCENARIOS_PATH, scenarioPath, type ScenarioCatalog, type ScenarioDetail } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
@@ -14,7 +14,7 @@ import { pointerSize } from "../model/desk";
 import type { DeskViewConflictBody, DeskViewSavedBody, TalkSearch } from "../api/client";
 import type { AccessCan, AccessRead, AccessRefusal, AccessWrite, Allowed } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen, ViewRead, ViewRecord, ViewSummary } from "../views/view-model";
-import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult, type OAuth } from "./source";
+import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type PairResult, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult, type OAuth } from "./source";
 import { versionSource, type Lookup } from "./desk-versions";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
@@ -96,6 +96,8 @@ export class HttpSource implements Source {
   signInAs(token: string): boolean { this.signedIn ??= token; return this.signedIn === token; }
   /** Whether the token stored now is one this source may use. */
   get current(): boolean { const token = this.token(); return !!token && (this.signedIn === null || token === this.signedIn); }
+  /** Whether the stored token is another sign-in's: what the device keeps is no longer this one's, and a refusal here says nothing about it. */
+  get replaced(): boolean { return this.token() !== null && !this.current; }
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
     if (this.signedIn !== null && token !== this.signedIn) return null;
@@ -268,6 +270,16 @@ export class HttpSource implements Source {
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
   updateNode = (name: string, change: NodeUpdate) => this.post<NodeDetails>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}`, change, { method: "PATCH" });
   removeNode = (name: string, renew: boolean) => this.post<NodeChange>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/remove`, renew ? { renew } : {});
+  startPairing = (name: string) => this.post<PairingStarted>(PAIRINGS_PATH, { name });
+  removePairing = (id: string) => this.post<PairingRemoved>(`${PAIRINGS_PATH}/${encodeURIComponent(id)}/remove`, {});
+  /** Goes out without the token kept here: the code is the only credential, and that token may be another device's or refused. */
+  async pair(code: string): Promise<PairResult> {
+    let response: Response;
+    try { response = await this.fetchImpl(PAIR_PATH, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify({ code }), credentials: "same-origin" }); } catch { return { ok: false, check: "address" }; }
+    const { json, code: refusal } = await readJsonError(response);
+    if (response.ok && typeof (json as Partial<Paired> | null)?.token === "string") return { ok: true, data: json as Paired };
+    return { ok: false, check: refusal === "bad_code" || refusal === "invalid_code" ? "code" : "core" };
+  }
   private freshGet<T>(url: string, signal?: AbortSignal): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url, signal); }
 
   async runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>> {

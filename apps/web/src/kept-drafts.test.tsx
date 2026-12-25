@@ -2,12 +2,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
-import { forgetToken, writeToken } from "../../client/src/data/token";
+import { forgetToken, readToken, TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { VIEW_WORD, W } from "../../client/src/words";
 import { App } from "./app";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
 import { clearKeptDrafts, reloadKeepingDrafts, restoreDrafts, type KeptDrafts } from "./kept-drafts";
+import { PairEntry } from "./pair-entry";
 import { navigate } from "./router";
 import { DeskVersions } from "./screens/desk-versions";
 import { keptGoalDrafts } from "./screens/goal-thread";
@@ -107,6 +108,33 @@ test("kept drafts are not restored for the account that signs in on the token sc
   await enter("token-b");
   await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
   expect(await fields()).toEqual(["", ""]);
+});
+
+/** A window that holds a chat of account a, and the screen of a QR whose token is another account's. */
+function pairOver(onKept: (store: Store) => void) {
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const source = new HttpSource("web"), store = new Store(source);
+  vi.spyOn(source, "pair").mockResolvedValue({ ok: true, data: { token: "token-b", id: "00000000-0000-4000-8000-000000000001", name: "b" } });
+  restoreDrafts(store, { format: 1, account: "account-a", goals: [], chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }] });
+  expect(keptChats(store)).toHaveLength(1);
+  render(<PairEntry store={store} code="CODE" connected={() => null} onKept={() => onKept(store)} onLeave={() => {}} />);
+  return store;
+}
+
+test("a paired token leaves neither the chats nor the kept drafts of the account before it", async () => {
+  const found: unknown[] = [];
+  pairOver((store) => found.push(readToken(), keptChats(store).length, localStorage.getItem("lina-app:drafts-account")));
+  await waitFor(() => expect(found).toEqual(["token-b", 0, null]));
+});
+
+test("a paired token that cannot be stored leaves the chats of the sign-in that stays", async () => {
+  const set = Storage.prototype.setItem;
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) { if (key === TOKEN_KEY && value === "token-b") throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); });
+  const store = pairOver(() => {});
+  expect((await screen.findByRole("alert")).textContent).toBe(W.appTokenUnkept);
+  full.mockRestore();
+  expect([readToken(), keptChats(store).length]).toEqual(["token-a", 1]);
 });
 
 test("the place in an open audio take is no unsaved text, at its start or later", async () => {
@@ -211,7 +239,8 @@ test("a save that begins between the two steps of another sign-in is not the nex
   expect([...rows.values()].join()).not.toContain(CHAT);
 });
 
-test.each([["stays the one stored", "token-b", 1], ["is replaced by another window's", "token-c", 0]] as const)("a token entered goes on only once the older drafts are cleared, and if it %s", async (_, stored, times) => {
+/** Holds the clearing of the kept drafts until the returned function is called. */
+function heldClearing(): () => void {
   let answer = () => {};
   const change = { objectStore: () => ({ delete: () => ({}) }), oncomplete: () => {} };
   vi.stubGlobal("IDBKeyRange", { upperBound: (key: string) => key });
@@ -220,6 +249,23 @@ test.each([["stays the one stored", "token-b", 1], ["is replaced by another wind
     answer = () => opening.onsuccess();
     return opening;
   } });
+  return () => answer();
+}
+
+test("a paired token asks about the sign-in another window stored while the older drafts were cleared", async () => {
+  const answer = heldClearing(), source = new HttpSource("web"), onKept = vi.fn();
+  const pair = vi.spyOn(source, "pair").mockResolvedValue({ ok: true, data: { token: "token-b", id: "00000000-0000-4000-8000-000000000001", name: "b" } });
+  render(<PairEntry store={new Store(source)} code="CODE" connected={() => readToken()} onKept={onKept} onLeave={() => {}} />);
+  await act(settle);
+  expect(readToken()).toBe("token-b");
+  writeToken("token-c");
+  await act(async () => { answer(); await settle(); });
+  expect(await screen.findByTestId("pair-replace")).toBeTruthy();
+  expect([readToken(), onKept.mock.calls.length, pair.mock.calls.length]).toEqual(["token-c", 0, 1]);
+});
+
+test.each([["stays the one stored", "token-b", 1], ["is replaced by another window's", "token-c", 0]] as const)("a token entered goes on only once the older drafts are cleared, and if it %s", async (_, stored, times) => {
+  const answer = heldClearing();
   writeToken("token-a");
   const onKept = vi.fn();
   render(<TokenEntry store={new Store(new HttpSource("web"))} onKept={onKept} />);

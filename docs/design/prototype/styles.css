@@ -261,6 +261,10 @@ aside {
   font-size: var(--t-meta);
   font-weight: 600;
 }
+.set-pill.is-failed {
+  background: color-mix(in srgb, var(--red) 12%, var(--card-raised));
+  color: var(--red-text);
+}
 #settingSearch + #settingIndex {
   margin-top: 16px;
 }
@@ -785,6 +789,93 @@ button.set-row:hover {
 }
 .set-dialog-actions button {
   min-height: var(--control);
+}
+.pair-sheet {
+  display: grid;
+  gap: 12px;
+  padding-block: 12px;
+  color: var(--label-2);
+}
+/* A camera reads dark squares on a light ground, so the code keeps both in the dark scheme. */
+.pair-qr {
+  width: min(100%, 260px);
+  justify-self: center;
+  border-radius: var(--r-block);
+  background: #fff;
+  fill: none;
+  stroke: #000;
+  shape-rendering: crispEdges;
+}
+.pair-code {
+  text-align: center;
+}
+.pair-code b {
+  color: var(--label);
+  font-size: var(--t-title);
+  letter-spacing: 0.08em;
+  user-select: all;
+}
+.set-save.is-danger {
+  background: var(--error-text);
+  color: var(--bg);
+}
+.pair-enter {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 420px);
+  margin: 0 auto;
+  padding: 24px 16px;
+}
+.pair-enter h1 {
+  font-size: var(--t-title);
+}
+.pair-enter ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pair-enter li {
+  display: flex;
+  align-items: center;
+  min-height: var(--touch-min);
+  border-bottom: var(--border);
+}
+.pair-enter .is-alert {
+  color: var(--error-text);
+}
+.device-limits {
+  position: fixed;
+  right: 0;
+  bottom: 96px;
+  left: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin-inline: auto;
+  padding: 10px 16px;
+  border-radius: var(--r-box);
+  background: var(--toast-bg);
+  color: var(--on-toast);
+  box-shadow: var(--shadow-float);
+}
+.device-limits button {
+  flex: none;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  color: var(--toast-action);
+  font-weight: 600;
+}
+.pair-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pair-acts button {
+  min-height: var(--touch-min);
 }
 .set-missing {
   display: grid;

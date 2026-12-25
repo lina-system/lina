@@ -31,7 +31,7 @@ function parse(route) {
     const at = pictureRuns[+n].files[sub] ? +sub : 0
     return { page: p, id: +n, at, key: `${p}/${+n}`, route: `${p}/${+n}/${at}` }
   }
-  const pages = { settings: settingPages, nodes: nodePages, view: tools }[p]
+  const pages = { settings: { ...settingPages, ...pairPages }, nodes: nodePages, pair: enterPages, view: tools }[p]
   if (pages && Object.keys(pages).includes(n)) return { page: p, id: n, key: `${p}/${n}`, route: `${p}/${n}` }
   if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p))
     return parse(mobile.matches ? (m4 ? 'menu' : 'home') : 'talk/' + lastTalk())
@@ -167,7 +167,7 @@ function transition(route, state, backwards = false, still = false) {
 }
 // History holds the way up, not the visit order. A page's ancestors sit below it, a sibling replaces it.
 // On a phone, conversations, goals and the menu sit under home; the menu's destinations sit under the menu.
-const listed = ['home', 'menu', 'talk', 'goal', 'related', 'report', 'picture']
+const listed = ['home', 'menu', 'talk', 'goal', 'related', 'report', 'picture', 'pair']
 function ancestors(route) {
   const up = []
   const root = mobile.matches ? (m4 ? 'menu' : 'home') : null

@@ -1583,6 +1583,47 @@ const drivers = {
     });
   },
 
+  async "pair-device"(page, step) {
+    const sheet = page.getByTestId("pair-sheet"), qr = page.getByRole("img", { name: "기기 연결 QR" });
+    await step("the devices page makes a QR for a named device and says how long it is valid", async () => {
+      await openApp(page, "#/settings/devices");
+      await page.getByTestId("device-pair").click();
+      await page.getByRole("textbox", { name: "기기 이름" }).fill("거실 태블릿");
+      await page.getByTestId("pair-start").click();
+      await qr.waitFor({ timeout: 3_000 });
+      check(/^[A-HJ-NP-Z2-9]{10}$/.test(await page.getByTestId("pair-code").innerText()), "the code does not stand under the QR");
+      const line = await page.getByTestId("pair-state").innerText();
+      check(line === "거실 태블릿 · 10분 동안 유효", "the state reads " + line);
+      return line;
+    });
+    await step("once a device has used the QR it is gone and the pairing stands under its name", async () => {
+      await sheet.and(page.locator("[data-step=joined]")).waitFor({ timeout: 10_000 });
+      check(await qr.count() === 0, "the used QR is still drawn");
+      const line = await page.getByTestId("pair-done").innerText();
+      check(line === "거실 태블릿 · 연결됨", "the pairing reads " + line);
+      return line;
+    });
+    await step("the pairing can be ended there", async () => {
+      await page.getByTestId("pair-remove").click();
+      await sheet.waitFor({ state: "detached", timeout: 3_000 });
+      const notice = await page.getByTestId("toast").innerText();
+      check(notice === "거실 태블릿 연결 해제됨", "the notice reads " + notice);
+      return notice;
+    });
+    await step("a code nobody made stops at the code check, and the address drops it", async () => {
+      const code = "ABCDEFGHJK";
+      await page.goto("about:blank");
+      await page.goto(APP_PATH + "#pair=" + code);
+      await page.getByTestId("pair-checks").waitFor({ timeout: 3_000 });
+      const states = await page.getByTestId("pair-checks").locator("li").evaluateAll((rows) => rows.map((row) => row.dataset.state));
+      check(states.join() === "done,done,failed", "the checks read " + states.join());
+      const line = await page.getByRole("alert").innerText();
+      check(line === "쓸 수 없는 코드 · 새 QR 필요", "the alert reads " + line);
+      check(!page.url().includes(code), "the address still holds the code");
+      return line;
+    });
+  },
+
   async nodes(page, step) {
     const COMMAND = /^lina-node join http:\/\/127\.0\.0\.1:\d+ k7m2-p9x4$/;
     const rows = () => page.getByTestId("node-row");

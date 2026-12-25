@@ -163,6 +163,11 @@ function screen(route) {
     const title = list ? '홈' : '연결 보기'
     return `<section class="workspace"><header>${list ? phoneMenu() : btn('back', icon('back'), 'square', '뒤로')}<h1 class="grow">${title}</h1></header>${coreNotice}<main><div class="${list ? 'phone-goals' : 'phone-links'}">${list ? goalSidebar.tree() : goalSidebar.connections(route.id)}</div></main></section>`
   }
+  // A new device has no menu yet.
+  if (route.page === 'pair') {
+    page = 'pair'
+    return enterView(route.id)
+  }
   if (route.page === 'goal') {
     page = 'goal'
     return goalTalk.conversation(route.id)

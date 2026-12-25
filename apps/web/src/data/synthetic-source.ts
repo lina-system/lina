@@ -2,7 +2,7 @@ import { readScenarios, readScenario } from "../../../client/src/api/unbuilt";
 import { syntheticFeed } from "./synthetic-feed";
 import type { PersonalPost } from "../../../client/src/model/feed";
 import { NOTEBOOK } from "../fixtures/notebook";
-import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type OutgoingBadge, type SeenRequest, type SeenResult, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../../../client/src/api/client";
+import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type OutgoingBadge, type SeenRequest, type SeenResult, type PairingRemoved, type PairingStarted, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../../../client/src/api/client";
 import type { Lookup, VersionSource } from "../../../client/src/data/desk-versions";
 import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
@@ -12,7 +12,7 @@ import { latestRun } from "../../../client/src/model/items";
 import { compareNotices, olderThan } from "../../../client/src/model/notice";
 import { EFFORTS, mergePatch } from "../../../client/src/model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
-import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type WriteResult, type OAuth } from "../../../client/src/data/source";
+import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type PairResult, type ReadResult, type ReportImage, type Source, type WriteResult, type OAuth } from "../../../client/src/data/source";
 import type { AccessCan } from "../../../client/src/views/access-model";
 import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../../../client/src/views/view-model";
 import { SyntheticAccess } from "./synthetic-access";
@@ -28,6 +28,7 @@ const SYNTHETIC_CORE_VERSION = "synthetic";
 export const SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
 export const TALK_FRAME_MS = 400, AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const, APP_FIRST_LINE = "[LINA app]";
 export const NODE_INVITE_CODE = "k7m2-p9x4", NODE_INVITE_S = 600, NODE_JOIN_MS = 2_500;
+export const PAIR_CODE_S = 600, PAIR_TAKEN_MS = 2_500;
 /** A run that still holds the task: a take-over cancels these, and a hand-back waits for none (lina#600). */
 const LIVE_RUN: readonly Run["state"][] = ["queued", "running", "checking", "unverified"];
 export const HAND_BACK_FOUND_MS = 400;
@@ -126,6 +127,7 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "quota": return quotaView(scene.settings, sec);
     case "connections": return { connections: [] };
     case "devices": return scene.devices;
+    case "pairings": return { version: 1, at: sec, pairings: [...sceneMap(pairedOf, scene).values()] };
     case "report": { const [report, version] = (id ?? "").split("@"), found = scene.reports[report]; return found ? reportOf(found, version ? Number(version) : undefined) : undefined; }
     case "reports": return { reports: Object.values(scene.reports).filter((r) => r.summary.item_id === id).map(summaryOf) };
     case "desk": return DESK;
@@ -227,6 +229,8 @@ function sceneMap<V>(store: WeakMap<Scene, Map<string, V>>, scene: Scene): Map<s
   if (!map) store.set(scene, (map = new Map()));
   return map;
 }
+const PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const pairOffersOf = new WeakMap<Scene, Map<string, { readonly id: string; readonly name: string; readonly until: number }>>(), pairedOf = new WeakMap<Scene, Map<string, Routes["pairings"]["pairings"][number]>>();
 interface TakenId { readonly agent: string; readonly messageId: string; }
 const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const takenIdsOf = new WeakMap<Scene, Map<string, TakenId>>();
@@ -347,6 +351,8 @@ export class SyntheticSource implements Source {
   private readonly attachedDemo: boolean;
   private readonly layoutDemo: boolean;
   private readonly longDemo: boolean;
+  /** Leaves a pairing code to whoever redeems it. Otherwise the scene plays the second device, as it joins an invited node. */
+  private readonly pairAlone: boolean;
   private readonly script: StreamScript;
   private streamDown: boolean;
   private tokenRefused = false;
@@ -363,12 +369,13 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { device?: "owner" | "other"; twoApprovals?: boolean; seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; usage?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean; core?: string } = {}) {
+  constructor(options: { device?: "owner" | "other"; twoApprovals?: boolean; seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; usage?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean; pairAlone?: boolean; core?: string } = {}) {
     this.core = options.core ?? SYNTHETIC_CORE_VERSION; this.device = options.device ?? "owner";
     if (options.deskVersions) this.deskVersions = this.versionDemo = new SyntheticVersions(DESK_VERSIONS, nowSeconds);
     this.reportsDemo = options.reports ?? false; this.todoCards = Boolean(options.todoList || options.preparedTodos); this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.usageDemo = options.usage ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
     this.longDemo = options.long ?? false;
+    this.pairAlone = options.pairAlone ?? false;
     this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; const script = options.talk ?? null; this.talkLoses = script === "lost" || script === "arrived" ? script : null; this.talkRefusal = this.talkLoses ? null : script as TalkRefusal | null;
     this.push = { enabled: !options.pushOff, subscriptions: new Map(), saves: 0, removes: 0 };
     this.script = options.live ?? "ok"; this.streamDown = this.script === "down";
@@ -1059,6 +1066,29 @@ export class SyntheticSource implements Source {
     this.changed(work("machine", name));
     setTimeout(() => this.nodeJoins(name), NODE_JOIN_MS);
     return okData({ name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S });
+  }
+  async startPairing(name: string): Promise<WriteResult<PairingStarted>> {
+    if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices", "not_owner_device");
+    if (name.trim().length < 1 || [...name].length > 64) return fail(400, "name must be 1 to 64 characters", "invalid_name");
+    const id = newMessageId(), code = Array.from(crypto.getRandomValues(new Uint8Array(10)), (byte) => PAIR_ALPHABET[byte % 32]).join("");
+    sceneMap(pairOffersOf, this.scene).set(code, { id, name, until: nowSeconds() + PAIR_CODE_S });
+    this.changed(work("pairing", id));
+    if (!this.pairAlone) setTimeout(() => void this.pair(code), PAIR_TAKEN_MS);
+    return okData({ ok: true, id, name, code, expires_in: PAIR_CODE_S });
+  }
+  async pair(typed: string): Promise<PairResult> {
+    const offers = sceneMap(pairOffersOf, this.scene), code = typed.replace(/[^a-z0-9]/gi, "").toUpperCase(), offer = offers.get(code);
+    if (!offer || offer.until <= nowSeconds()) return { ok: false, check: "code" };
+    offers.delete(code);
+    sceneMap(pairedOf, this.scene).set(offer.id, { id: offer.id, name: offer.name, paired_at: Math.floor(nowSeconds()) });
+    this.changed(work("pairing", offer.id));
+    return { ok: true, data: { token: "synthetic-paired", id: offer.id, name: offer.name } };
+  }
+  async removePairing(id: string): Promise<WriteResult<PairingRemoved>> {
+    if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices", "not_owner_device");
+    const removed = sceneMap(pairedOf, this.scene).delete(id);
+    if (removed) this.changed(work("pairing", id));
+    return okData({ ok: true, removed });
   }
   async updateNode(name: string, change: NodeUpdate): Promise<WriteResult<NodeDetails>> {
     if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices", "not_owner_device");

@@ -33,6 +33,7 @@
     "pdfjs-dist": "6.5.438",
     "pptx-preview": "1.0.7",
     "preact": "11.3.0",
+    "qr": "0.7.2",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {

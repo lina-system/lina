@@ -49,11 +49,11 @@ for (const phone of [false, true]) {
   let maxActions = 0
   const approved = new Set(
     run(
-      `[brandSymbol(),...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art)),...files.map(f=>deskArt(f.preview))]`,
+      `[brandSymbol(),...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art)),...files.map(f=>deskArt(f.preview)),pairMark]`,
     ),
   )
   const paths = run(
-    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'me','profile','notices',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign',...besideChat.map(s=>'talk/'+i+'/'+s)]),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...reports.map(r=>'report/'+r.id),...pictureRuns.flatMap(r=>r.files.map((_,i)=>'picture/'+r.id+'/'+i)),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','compose','settings',...Object.keys({...settingPages,...pairPages}).map(k=>'settings/'+k),...Object.keys(enterPages).map(k=>'pair/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'me','profile','notices',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign',...besideChat.map(s=>'talk/'+i+'/'+s)]),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...reports.map(r=>'report/'+r.id),...pictureRuns.flatMap(r=>r.files.map((_,i)=>'picture/'+r.id+'/'+i)),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
