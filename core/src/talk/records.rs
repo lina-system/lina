@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::goals::handoff;
 use crate::store::{AgentId, StoreError, Transaction};
 
+pub(crate) use super::said::read as read_said;
 use super::said::{said, typed};
 pub(crate) use super::{Turn, agent, words};
 pub(crate) use crate::goals::finished_goals;
@@ -1019,8 +1020,12 @@ pub(crate) const OWNER_MESSAGES: &str = "SELECT DISTINCT ON (split_part(uid, '#'
     WHERE agent_id = public.lina_current_agent() AND speaker = 'owner' AND grade = 'owner'
         AND holder = public.lina_current_person()
     ORDER BY split_part(uid, '#', 1), message_id DESC";
+/// The columns [`read_said`] takes of a row `m` of [`OWNER_MESSAGES`], and what the person typed in it. Both open the
+/// stored parts, which can hold whole files.
+pub(crate) const SAID: &str = said!();
+pub(crate) const TYPED: &str = typed!();
 
-/// The person's messages in ended turns, for [`said::read`](super::said::read). One in which they typed nothing, such as a
+/// The person's messages in ended turns, for [`read_said`]. One in which they typed nothing, such as a
 /// file alone, is left out.
 pub(crate) const OWNER_TURNS: &str = concat!(
     "SELECT t.conversation_id, t.seq, m.message_id, ",

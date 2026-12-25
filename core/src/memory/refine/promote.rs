@@ -8,7 +8,6 @@ use crate::memory::refine::{self, Admit, ModelSpec, Night, Refiner, extract};
 use crate::model::{Magpie, Purpose};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::records;
-use crate::talk::said::{self, said, typed};
 
 const LINES: i64 = 30;
 const SAID: i64 = 10;
@@ -30,18 +29,15 @@ const EXTERNAL: &str = "SELECT l.line_id, l.confirmed, to_char(l.at, 'YYYY-MM-DD
         FROM memory.promotion_sources(l.line_id) s
         LEFT JOIN ({messages}) m ON NOT s.channel AND m.message_id = s.message_id
     ) src ORDER BY l.at, l.line_id";
-/// The person's messages that name the page. One that names it only in a file or a page they sent is left out.
-const SAID_SQL: &str = concat!(
-    "SELECT m.message_id, 'msg:' || m.uid,
-        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'), ",
-    said!(),
-    " FROM ({owner}) AS m
+/// The person's messages that name the page. One that names it only in a file or a page they sent is left out; the
+/// stored parts are opened only for a message whose text names the page.
+const SAID_SQL: &str = "SELECT m.message_id, 'msg:' || m.uid,
+        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'), {said}
+    FROM ({owner}) AS m
     WHERE m.forgotten_at IS NULL AND char_length(btrim($2::text)) >= 2
-        AND strpos(memory.fold(coalesce(",
-    typed!(),
-    ", m.content, '')), memory.fold(btrim($2::text))) > 0
-    ORDER BY coalesce(m.ts, m.observed_at) DESC, m.message_id DESC LIMIT $3"
-);
+        AND CASE WHEN strpos(memory.fold(coalesce(m.content, '')), memory.fold(btrim($2::text))) > 0
+            THEN strpos(memory.fold(coalesce({typed}, m.content)), memory.fold(btrim($2::text))) > 0 ELSE false END
+    ORDER BY coalesce(m.ts, m.observed_at) DESC, m.message_id DESC LIMIT $3";
 const CONFIRM: &str = "SELECT memory.confirm_line($1, $2, $3)";
 const REPEATED: &str = "SELECT memory.confirm_repeated()";
 
@@ -96,12 +92,15 @@ impl Refiner for Promote {
         };
         tx.execute(REPEATED, &[]).await?;
         let external = EXTERNAL.replace("{messages}", records::MESSAGE_TEXT);
-        let owner = SAID_SQL.replace("{owner}", records::OWNER_MESSAGES);
+        let owner = SAID_SQL
+            .replace("{said}", records::SAID)
+            .replace("{typed}", records::TYPED)
+            .replace("{owner}", records::OWNER_MESSAGES);
         for page in tx.query(PAGES, &[&self.night.first_page()]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));
             let lines = tx.query(&external, &[&slug, &LINES]).await?;
             let rows = tx.query(&owner, &[&model.timezone, &title, &SAID]).await?;
-            let texts = said::read(tx, &rows).await?;
+            let texts = records::read_said(tx, &rows).await?;
             // The question of a card is the agent's, so only an answer that names the page itself counts.
             let names = title.trim().to_lowercase();
             let mut said: Vec<_> = rows.iter().zip(texts).collect();

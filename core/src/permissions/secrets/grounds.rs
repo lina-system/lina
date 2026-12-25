@@ -107,6 +107,7 @@ const BEFORE: &[&str] = &[
 const AFTER: &[&str] = &[
     "말고",
     "빼고",
+    "없이",
     "대신",
     "제외하고",
     "하지만",
@@ -144,6 +145,9 @@ const NOT_WORDS: &[&str] = &[
     "refuse",
     "nope",
     "nah",
+    "skip",
+    "leave",
+    "ignore",
 ];
 const NOT_KO: &[&str] = &[
     "지 마",
@@ -178,6 +182,14 @@ const NOT_KO: &[&str] = &[
     "안함",
     "필요 없",
     "필요없",
+    "없이",
+    "건너뛰",
+    "건너뛸",
+];
+
+/// Korean words that end in 안, which is no denial there: `제안해 준 대로`, `그동안 할 일`.
+const NO_DENIAL: &[&str] = &[
+    "제안", "미안", "불안", "편안", "위안", "방안", "대안", "동안", "보안", "초안", "법안",
 ];
 
 /// Words that say yes in an answer to a card.
@@ -195,6 +207,10 @@ const YES: &[&str] = &[
     "certainly",
     "ahead",
     "do",
+    "go",
+    "fine",
+    "good",
+    "agreed",
     "proceed",
     "approve",
     "approved",
@@ -228,7 +244,7 @@ const YES: &[&str] = &[
     "됩니다",
 ];
 /// Korean verbs that say yes, alone or with one of the endings.
-const YES_KO: &[&str] = &["승인", "허락", "허용", "진행"];
+const YES_KO: &[&str] = &["승인", "허락", "허용", "진행", "로그인"];
 const YES_KO_ENDS: &[&str] = &[
     "",
     "해",
@@ -244,7 +260,7 @@ const YES_KO_ENDS: &[&str] = &[
     "하세요",
     "해도",
 ];
-/// Words that change nothing about a yes beside them.
+/// Words that change nothing about a yes beside them, the particles after the item's name among them.
 const BESIDE_YES: &[&str] = &[
     "please",
     "thanks",
@@ -253,7 +269,9 @@ const BESIDE_YES: &[&str] = &[
     "it",
     "that",
     "this",
-    "go",
+    "the",
+    "account",
+    "login",
     "of",
     "and",
     "then",
@@ -266,14 +284,18 @@ const BESIDE_YES: &[&str] = &[
     "for",
     "me",
     "now",
-    "i",
+    "once",
+    "sounds",
     "해",
     "줘",
     "해줘",
     "해주세요",
     "해도",
     "주세요",
+    "써",
     "써도",
+    "그렇게",
+    "계정",
     "부탁해",
     "부탁해요",
     "부탁드려요",
@@ -281,28 +303,84 @@ const BESIDE_YES: &[&str] = &[
     "고마워",
     "고마워요",
     "감사합니다",
+    "로",
+    "으로",
+    "을",
+    "를",
+    "은",
+    "는",
+    "이",
+    "가",
+    "요",
 ];
+/// Words that say to use the item, in the clause that names it.
+const USE: &[&str] = &["use", "using", "sign", "log", "login"];
+const USE_KO: &[&str] = &["써", "쓰", "사용", "이용", "로그인"];
+/// Words that put an answer off, tie it to a condition, or keep the act for the person.
+const HOLD: &[&str] = &[
+    "later", "wait", "until", "till", "if", "unless", "only", "after", "before", "when", "cancel",
+    "myself", "i'll", "i'd", "i",
+];
+const HOLD_KO: &[&str] = &[
+    "나중",
+    "잠깐",
+    "잠시",
+    "기다",
+    "보류",
+    "취소",
+    "아직",
+    "내가",
+    "제가",
+    "직접",
+    "하면",
+    "다음에",
+    "이따",
+];
+/// How an answer that starts with a no begins.
+const NO: &[&str] = &["no", "nope", "nah", "not", "never"];
+const NO_KO: &[&str] = &["아니", "아뇨", "아냐", "싫", "안 ", "안돼", "안해", "못"];
 
 /// What the person says of the item: in their own words, or by their answer to the question that names it.
 fn said_of(words: &Words<'_>, item: &str) -> Option<Said> {
-    let asked = words.asked.and_then(|asked| named(asked, item));
-    match (named(words.text, item), asked) {
-        // "mail" to "Which account must I not open?" allows nothing.
-        (Some(Said::Use), Some(Said::Refuse)) => Some(Said::Refuse),
-        (Some(said), _) => Some(said),
-        (None, Some(asked)) => Some(if says_yes(words.text) {
-            asked
-        } else {
-            Said::NoYes
-        }),
-        (None, None) => None,
+    match words.asked.and_then(|asked| named(asked, item)) {
+        None => named(words.text, item),
+        Some(asked) => Some(answered(words.text, item, asked)),
     }
 }
 
-/// Whether `answer` is a yes and nothing else. One unknown word is enough to hold the task, since a yes with a
-/// condition or a denial starts like a plain one: `ok, later`, `허용 안 함`.
-fn says_yes(answer: &str) -> bool {
-    let answer = answer.to_lowercase();
+/// What `answer` says of the item, when the question names it and says `asked` of it. Only an answer that is clear as
+/// a whole counts, since the answer can name the item to explain a no: `No, mail is private`.
+fn answered(answer: &str, item: &str, asked: Said) -> Said {
+    let answer = plain(answer);
+    let marked = mark(&answer, item);
+    if named(&answer, item) == Some(Said::Refuse) {
+        return Said::Refuse;
+    }
+    let holds = answer.contains(['?', '？'])
+        || each_word(&answer).any(|w| HOLD.contains(&w))
+        || HOLD_KO.iter().any(|k| answer.contains(k))
+        || each_word(&answer).next().is_some_and(|w| NO.contains(&w))
+        || NO_KO.iter().any(|k| answer.trim_start().starts_with(k));
+    let told = marked.as_deref().is_some_and(|marked| {
+        clauses(marked)
+            .iter()
+            .any(|c| each_word(c).any(|w| USE.contains(&w)) || USE_KO.iter().any(|k| c.contains(k)))
+    });
+    if told && !holds {
+        return Said::Use;
+    }
+    let named = marked.is_some();
+    // The item's name alone picks it, and does so in the sense of the question: "Which account must I not open?"
+    if says_yes(marked.as_deref().unwrap_or(&answer), named) {
+        asked
+    } else {
+        Said::NoYes
+    }
+}
+
+/// Whether `answer` is a yes, or with `named` the item's name, and nothing else. One unknown word or sign is enough to
+/// hold the task, since a yes with a condition or a denial starts like a plain one: `ok, later`, `허용 안 함`.
+fn says_yes(answer: &str, named: bool) -> bool {
     let yes = |w: &str| {
         YES.contains(&w)
             || YES_KO
@@ -310,9 +388,16 @@ fn says_yes(answer: &str) -> bool {
                 .filter_map(|verb| w.strip_prefix(verb))
                 .any(|end| YES_KO_ENDS.contains(&end))
     };
-    !answer.contains(['?', '？'])
-        && each_word(&answer).any(yes)
-        && each_word(&answer).all(|w| yes(w) || BESIDE_YES.contains(&w))
+    let sign = |c: char| {
+        c == MARK || c.is_alphanumeric() || c.is_whitespace() || ".,!~'\"()。，".contains(c)
+    };
+    answer.chars().all(sign)
+        && (named || each_word(answer).any(yes))
+        && each_word(answer).all(|w| yes(w) || BESIDE_YES.contains(&w))
+}
+
+fn plain(text: &str) -> String {
+    text.to_lowercase().replace('\u{2019}', "'")
 }
 
 fn each_word(text: &str) -> impl Iterator<Item = &str> {
@@ -322,7 +407,11 @@ fn each_word(text: &str) -> impl Iterator<Item = &str> {
 
 /// Whether `clause`, in small letters, holds a word that refuses.
 fn refuses(clause: &str) -> bool {
-    each_word(clause).any(|w| NOT_WORDS.contains(&w)) || NOT_KO.iter().any(|k| clause.contains(k))
+    let mut korean = clause.to_owned();
+    for w in NO_DENIAL {
+        korean = korean.replace(w, "");
+    }
+    each_word(clause).any(|w| NOT_WORDS.contains(&w)) || NOT_KO.iter().any(|k| korean.contains(k))
 }
 
 /// Whether `text` names `item` and, if it does, whether a clause that names it says not to use it. A mention counts
@@ -331,7 +420,16 @@ fn refuses(clause: &str) -> bool {
 /// allows and refuses the item refuses it, and so does a clause that reads as a refusal only by chance (`no need to`):
 /// a held task costs one question to the person, a wrong use costs a secret.
 fn named(text: &str, item: &str) -> Option<Said> {
-    let text = text.to_lowercase().replace('\u{2019}', "'");
+    let marked = mark(&plain(text), item)?;
+    Some(if clauses(&marked).iter().any(|c| refuses(c)) {
+        Said::Refuse
+    } else {
+        Said::Use
+    })
+}
+
+/// `text`, in small letters, with [`MARK`] for each mention of the item. None when it does not name it.
+fn mark(text: &str, item: &str) -> Option<String> {
     let item = item.to_lowercase();
     let word =
         |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
@@ -348,18 +446,20 @@ fn named(text: &str, item: &str) -> Option<Said> {
         return None;
     }
     marked.push_str(&text[last..]);
+    Some(marked)
+}
+
+/// The clauses of `marked` that name the item.
+fn clauses(marked: &str) -> Vec<String> {
+    let mut marked = marked.to_owned();
     for w in BEFORE {
         marked = marked.replace(w, &format!("\n{w}"));
     }
     for w in AFTER {
         marked = marked.replace(w, &format!("{w}\n"));
     }
-    let mut clauses = marked.split(ENDS).filter(|c| c.contains(MARK));
-    Some(if clauses.any(refuses) {
-        Said::Refuse
-    } else {
-        Said::Use
-    })
+    let named = marked.split(ENDS).filter(|c| c.contains(MARK));
+    named.map(str::to_owned).collect()
 }
 
 #[cfg(test)]
@@ -397,6 +497,9 @@ mod tests {
             ("mail로 로그인해", "mail"),
             ("메일은 mail에서 확인해", "mail"),
             ("vendor-portal에서 받아", "vendor-portal"),
+            ("제안해 준 대로 mail 써", "mail"),
+            ("미안해 mail 써줘", "mail"),
+            ("실수 없이 mail로 보내", "mail"),
             (
                 "Log in to (vendor-portal) and download the bill",
                 "vendor-portal",
@@ -432,6 +535,8 @@ mod tests {
             "mail은 안 됩니다",
             "mail은 안 해",
             "mail 로그인은 필요 없어",
+            "mail 없이 해줘",
+            "Skip mail",
         ] {
             assert_eq!(named(text, "mail"), Some(Said::Refuse), "{text}");
         }
@@ -513,6 +618,14 @@ mod tests {
             "그럼요",
             "Of course",
             "Yes, you may sign in with it now",
+            "Fine",
+            "Go for it",
+            "Allow once",
+            "네, 로그인하세요",
+            "mail",
+            "Yes, use mail",
+            "Use mail and order two green chairs",
+            "네, mail 써",
         ] {
             assert_eq!(after_typed("Order chairs", yes, may), allowed(2), "{yes}");
         }
@@ -537,6 +650,15 @@ mod tests {
             "진행 보류",
             "응 안 해",
             "어, 잠깐만",
+            "No, mail is private.",
+            "아니요, mail은 개인 계정이에요",
+            "Later, mail is locked",
+            "No, I use mail for private things",
+            "Use mail later",
+            "mail 로그인은 내가 할게",
+            "Is mail safe?",
+            "I can do it",
+            "ok ❌",
             "Green",
             "please",
             "",
@@ -571,6 +693,23 @@ mod tests {
                 "Which account must I not open: mail or bank?"
             ),
             held(REFUSED, Some(2))
+        );
+        for (without, yes) in [
+            ("Shall I go on without mail?", "Yes"),
+            ("Shall I skip the mail login?", "Yes"),
+            ("mail 없이 진행할까요?", "네"),
+        ] {
+            assert_eq!(
+                after_typed("Order chairs", yes, without),
+                held(REFUSED, Some(2)),
+                "{without}"
+            );
+        }
+        // Permission in plain words counts however the question is put.
+        let needed = "I can't read the bill without mail. May I sign in with mail?";
+        assert_eq!(
+            after_typed("Order chairs", "Yes, use mail", needed),
+            allowed(2)
         );
         // A question that does not name the item says nothing of it.
         assert_eq!(

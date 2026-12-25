@@ -14,7 +14,7 @@ use crate::memory::refine::{self, ModelSpec, ReadServed, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
 use crate::permissions::redact;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
-use crate::talk::records::{ACTIVITY, OWNER_TURNS, REPLIES, words};
+use crate::talk::records::{ACTIVITY, OWNER_TURNS, REPLIES, read_said, words};
 
 const DUE: usize = 1_500;
 const LEAST: usize = 4;
@@ -259,7 +259,7 @@ impl Refiner for Person {
                 }
                 size += more;
                 to_turn = turn[0].get(1);
-                let read = crate::talk::said::read(tx, turn).await?;
+                let read = read_said(tx, turn).await?;
                 // The answer to a card belongs to its question, which the agent wrote, and not to the reply before it.
                 said.extend(turn.iter().zip(read).map(|(r, read)| Said {
                     id: r.get(2),
