@@ -47,8 +47,8 @@ struct Args {
     same_as: Option<Uuid>,
 }
 
-/// The engine cuts the middle out of a result above 24 KiB. A forget finds a listed rule by its id, so no list may reach
-/// that, also with the note a repeated call gets.
+/// The engine cuts the middle out of a result above 24 KiB. A forget finds a listed rule by its id and a habit by the ids
+/// of its corrections, so no list may reach that, also with the note a repeated call gets.
 const LIST_PAGE_BYTES: usize = 20_000;
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -94,7 +94,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 /// The whole items after the one named `after` that fit a page, at least one. `next` names the last item when more follow.
 fn list_page(mut all: Value, after: Option<&str>) -> Result<Value, ToolErr> {
     let mut items = Vec::new();
-    for kind in ["rules", "cards", "styles", "terms", "findings"] {
+    for kind in ["rules", "cards", "styles", "terms", "habits", "findings"] {
         if let Some(listed) = all.get_mut(kind).and_then(Value::as_array_mut) {
             items.extend(listed.drain(..).map(|item| (kind, item)));
         }

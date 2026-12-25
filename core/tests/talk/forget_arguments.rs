@@ -901,8 +901,14 @@ async fn a_list_stored_after_the_message_behind_a_habit_was_forgotten_does_not_r
 /// The oldest habit has more corrections than a page can quote, and the others fill more than one page.
 #[tokio::test]
 async fn habits_come_in_pages_and_a_forget_finds_the_page_that_shows_one() {
-    let (db, m, core) = start_alpha(
-        "talk_forget_args_habit_pages",
+    let db = alpha_db("talk_forget_args_habit_pages");
+    // So many corrections start a review, which takes no reply of a turn.
+    let run = |replies| {
+        let m = Magpie::start_with_background(replies, habits::learning);
+        let core = Core::start(&db, &m);
+        (m, core)
+    };
+    let (m, core) = run(
         rs! { says("Hello."), rcall!("call_first", rule {"action": "list"}), says("Listed.") },
     );
     say_ok(&core, "Hello there.").await;
@@ -912,13 +918,16 @@ async fn habits_come_in_pages_and_a_forget_finds_the_page_that_shows_one() {
              SELECT n, CASE WHEN n <= 50 THEN 0 ELSE (n - 49) / 2 END AS habit, 'told:' || n || ':' || repeat('u', 60) AS uid,
                  '수정 ' || n || ': ' || repeat('제목을 짧게 ', 40) AS said, gen_random_uuid() AS correction_id
              FROM generate_series(1, 90) AS n;
+         INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ('00000000-0000-4000-8000-000000000007', 'alpha', 'goal', 'x');
+         INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ('00000000-0000-4000-8000-000000000008', 'alpha', '00000000-0000-4000-8000-000000000007', 'complete', 'x', 'low');
          CREATE TEMP TABLE kept AS SELECT habit, gen_random_uuid() AS habit_id FROM told GROUP BY habit;
          INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
              SELECT told.uid, 'agent', t.agent_id, t.conversation_id::text, t.conversation_id::text, t.turn_id, 'user', 'owner', 'owner', 'agent', told.said, 'x', now()
-             FROM told, talk.turns AS t;
+             FROM told, talk.turns AS t WHERE t.state = 'complete' AND t.model = 'x';
          INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, at, holder)
              SELECT correction_id, t.agent_id, t.conversation_id, uid, said, 'work', '{\"reach\": {\"kind\": \"general\"}}', now() + n * interval '1 minute', 'owner'
-             FROM told, talk.turns AS t;
+             FROM told, talk.turns AS t WHERE t.state = 'complete' AND t.model = 'x';
          INSERT INTO memory.habits (habit_id, agent_id, holder) SELECT habit_id, 'alpha', 'owner' FROM kept;
          INSERT INTO memory.habit_sources (correction_id, habit_id, agent_id, holder)
              SELECT correction_id, habit_id, 'alpha', 'owner' FROM told JOIN kept USING (habit);",
@@ -934,7 +943,6 @@ async fn habits_come_in_pages_and_a_forget_finds_the_page_that_shows_one() {
     let first = page(&m.requests().pop().unwrap(), "call_first");
     drop(core);
     let (m, core) = run(
-        &db,
         rs! {
             rcall!("call_second", rule {"action": "list", "next": vs(&first, "next")}), says("Listed."),
             says("Still here."),

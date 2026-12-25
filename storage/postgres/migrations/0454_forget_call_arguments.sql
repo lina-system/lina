@@ -8,7 +8,7 @@
 --     talk.empty_call(bigint, text), talk.calls_of(text[]), talk.shortest_copy(), talk.keeping_calls(uuid[]),
 --     talk.emptied_result(text, text, text[]), talk.calling_message(bigint), talk.kept_refs(text),
 --     talk.call_result(text), memory.messages_under_lines(bigint[]), memory.line_is_there(text),
---     memory.messages_of_rule(uuid), memory.forgotten_rules_in(text), memory.move_forget_mark(),
+--     memory.messages_of_rule(uuid), memory.forgotten_rules_in(text), memory.corrected_messages_in(text), memory.shown_by_rule(text[]), memory.move_forget_mark(),
 --     talk.keep_gone_source(), talk.keeping_tools(); DROP TABLE talk.due_calls, talk.gone_rule_messages, talk.gone_line_sources, talk.gone_lines. Arguments already emptied stay empty.
 
 -- The tools whose calls carry what they keep. KEEPING_TOOLS in core/src/talk/tool_calls.rs is the same list.
@@ -122,6 +122,26 @@ CREATE FUNCTION memory.forgotten_rules_in(said text) RETURNS SETOF uuid
     WHERE r.forgotten_at IS NOT NULL AND strpos(said, r.rule_id::text) > 0;
 $$;
 REVOKE ALL ON FUNCTION memory.forgotten_rules_in(text) FROM PUBLIC;
+
+-- The messages of the corrections a text names.
+CREATE FUNCTION memory.corrected_messages_in(shown text) RETURNS SETOF text
+    LANGUAGE sql STABLE ROWS 5 SET search_path = pg_catalog, pg_temp AS $$
+    SELECT c.message_uid FROM memory.corrections AS c
+    WHERE c.correction_id IN (
+        SELECT found[1]::uuid FROM regexp_matches(shown, '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', 'g') AS found);
+$$;
+REVOKE ALL ON FUNCTION memory.corrected_messages_in(text) FROM PUBLIC;
+
+-- The ids by which a result of the rule tool shows what these refs name: a rule by its own, and a message by the
+-- correction made from it, under a habit of a list or among the earlier ones of another correction.
+CREATE FUNCTION memory.shown_by_rule(refs text[]) RETURNS SETOF text
+    LANGUAGE sql STABLE ROWS 5 SET search_path = pg_catalog, pg_temp AS $$
+    SELECT substr(ref, 6) FROM unnest(refs) AS ref WHERE starts_with(ref, 'rule:')
+    UNION ALL
+    SELECT c.correction_id::text FROM memory.corrections AS c
+    WHERE c.message_uid IN (SELECT substr(ref, 5) FROM unnest(refs) AS ref WHERE starts_with(ref, 'msg:'));
+$$;
+REVOKE ALL ON FUNCTION memory.shown_by_rule(text[]) FROM PUBLIC;
 
 -- The calls of these turns that carry the person's words, each with its result when it has one. A later call can have the
 -- same id, so the next result with that id counts only when this call is the one it answers. A rule call that only lists
@@ -355,6 +375,7 @@ DECLARE
     touched_pages text[];
     gone_entries text[];
     gone_refs text[];
+    gone_shown text[];
     call_results bigint[] := '{}';
     found_call record;
     found_turn record;
@@ -450,12 +471,13 @@ BEGIN
         gone_sums := gone_sums || ARRAY(
             SELECT 'sum:' || id FROM unnest(memory.withdraw_summaries_returning(found_turn.turn_id)) AS id);
     END LOOP;
-    -- A list result shows each rule under its bare id, and other rules beside it. It goes whole: the agent can list again.
+    -- A result of the rule tool shows a rule or a correction under its bare id, and others beside it. It goes whole: the
+    -- agent can list again.
+    gone_shown := ARRAY(SELECT memory.shown_by_rule(gone_refs));
     call_results := call_results || ARRAY(
         SELECT m.message_id FROM talk.messages AS m
         WHERE m.role = 'tool' AND m.tool_name = 'rule' AND m.forgotten_at IS NULL AND EXISTS (
-            SELECT 1 FROM unnest(gone_refs) AS ref
-            WHERE starts_with(ref, 'rule:') AND strpos(m.content, substr(ref, 6)) > 0));
+            SELECT 1 FROM unnest(gone_shown) AS id WHERE strpos(m.content, id) > 0));
     needles := needles || gone_refs || gone_sums;
 
     LOOP
@@ -938,6 +960,12 @@ BEGIN
         SELECT 'rule:' || r.rule_id
         FROM talk.messages AS m CROSS JOIN LATERAL memory.forgotten_rules_in(m.content) AS r (rule_id)
         WHERE m.turn_id = turn AND m.role = 'tool' AND m.tool_name = 'rule'
+        UNION
+        -- The same for a list or a correction that quotes earlier ones.
+        SELECT 'msg:' || said.uid
+        FROM talk.messages AS m CROSS JOIN LATERAL memory.corrected_messages_in(m.content) AS c (uid)
+        JOIN talk.messages AS said ON said.uid = c.uid
+        WHERE m.turn_id = turn AND m.role = 'tool' AND m.tool_name = 'rule' AND said.forgotten_at IS NOT NULL
     );
     IF cardinality(gone) > 0 THEN
         -- The ledger row was written by the request, in an earlier transaction (memory.note_forgotten_summary).

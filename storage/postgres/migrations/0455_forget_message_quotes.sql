@@ -29,6 +29,7 @@ DECLARE
     touched_pages text[];
     gone_entries text[];
     gone_refs text[];
+    gone_shown text[];
     call_results bigint[] := '{}';
     found_call record;
     found_turn record;
@@ -127,12 +128,13 @@ BEGIN
         gone_sums := gone_sums || ARRAY(
             SELECT 'sum:' || id FROM unnest(memory.withdraw_summaries_returning(found_turn.turn_id)) AS id);
     END LOOP;
-    -- A list result shows each rule under its bare id, and other rules beside it. It goes whole: the agent can list again.
+    -- A result of the rule tool shows a rule or a correction under its bare id, and others beside it. It goes whole: the
+    -- agent can list again.
+    gone_shown := ARRAY(SELECT memory.shown_by_rule(gone_refs));
     call_results := call_results || ARRAY(
         SELECT m.message_id FROM talk.messages AS m
         WHERE m.role = 'tool' AND m.tool_name = 'rule' AND m.forgotten_at IS NULL AND EXISTS (
-            SELECT 1 FROM unnest(gone_refs) AS ref
-            WHERE starts_with(ref, 'rule:') AND strpos(m.content, substr(ref, 6)) > 0));
+            SELECT 1 FROM unnest(gone_shown) AS id WHERE strpos(m.content, id) > 0));
     needles := needles || gone_refs || gone_sums;
 
     LOOP
