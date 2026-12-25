@@ -365,6 +365,10 @@ export type AuthStorageOptions = {
 	 */
 	configValueResolver?: (config: string) => Promise<string | undefined>;
 	/**
+	 * Optional abort signal to cancel waiting while opening the backing credential store.
+	 */
+	signal?: AbortSignal;
+	/**
 	 * Optional callback fired when AuthStorage automatically disables a
 	 * credential because something detected it as no longer usable (see
 	 * {@link CredentialDisabledEvent}). NOT fired for user-initiated `remove()`

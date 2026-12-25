@@ -3,15 +3,19 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { scheduler } from "node:timers/promises";
 import { installSqliteLockShim } from "@lina-agent-runtime/natives/sqlite-locks";
 import { getDbBusyTimeoutMs } from "./env";
-import { withFileLockSync } from "./file-lock";
+import { type FileLockHandle, isFileLockHeld, tryAcquireFileLock, withFileLockSync } from "./file-lock";
 import { isEnoent } from "./fs-error";
 import { toError } from "./type-guards";
 import * as logger from "./logger";
 
 const BUSY_MAX_ATTEMPTS = 4;
 const BUSY_BASE_DELAY_MS = 100;
+const INIT_LOCK_SUFFIX = ".init";
+const INIT_LOCK_RETRY_DELAY_MS = 50;
+const DEFAULT_INIT_LOCK_TIMEOUT_MS = 30_000;
 const SQLITE_STORE_SUFFIXES = ["-wal", "-shm", "-journal", ""];
 
 let sqliteLockShimInstalled: boolean | undefined;
@@ -149,8 +153,8 @@ function closeFailedDatabase(db: Database | undefined, error: unknown, identity:
 	}
 }
 
-/** Controls opt-in replacement of an unrecoverably corrupt SQLite store. */
-interface SqliteOpenOptions {
+/** Controls opt-in replacement of an unrecoverably corrupt SQLite store and startup coordination. */
+export interface SqliteOpenOptions {
 	/**
 	 * Preserve a corrupt store and its sidecars, recreate it, and run the
 	 * initializer once more. Disabled by default.
@@ -158,6 +162,86 @@ interface SqliteOpenOptions {
 	recoverCorruption?: boolean;
 	/** Runs after preservation and before the replacement is initialized. */
 	onCorruptionPreserved?: (backupPath: string, error: unknown) => void;
+	/** Cancels waiting for another process to initialize the store or retrying a busy open. */
+	signal?: AbortSignal;
+	/** Maximum time to wait for another process holding the initialization lock before failing with `SQLITE_BUSY`. */
+	initLockTimeoutMs?: number;
+}
+
+function isAbortError(error: unknown): boolean {
+	return (error instanceof Error || error instanceof DOMException) && error.name === "AbortError";
+}
+
+function isFileBackedSqlitePath(dbPath: string): boolean {
+	return dbPath.length > 0 && dbPath !== ":memory:" && !dbPath.startsWith("file:");
+}
+
+function inspectSqliteStore(dbPath: string): "missing_or_empty" | "populated" | "other" {
+	try {
+		const stat = fs.statSync(dbPath);
+		if (!stat.isFile()) return "other";
+		return stat.size === 0 ? "missing_or_empty" : "populated";
+	} catch (error) {
+		return isEnoent(error) ? "missing_or_empty" : "other";
+	}
+}
+
+function isInitLockActive(dbPath: string): boolean {
+	try {
+		return isFileLockHeld(`${dbPath}${INIT_LOCK_SUFFIX}`);
+	} catch {
+		return false;
+	}
+}
+
+function needsInitLock(dbPath: string): boolean {
+	if (!isFileBackedSqlitePath(dbPath)) return false;
+	const state = inspectSqliteStore(dbPath);
+	if (state === "missing_or_empty") return true;
+	if (state === "populated") return isInitLockActive(dbPath);
+	return false;
+}
+
+async function acquireInitLock(dbPath: string, options: SqliteOpenOptions): Promise<FileLockHandle | undefined> {
+	const timeoutMs = Math.max(0, options.initLockTimeoutMs ?? DEFAULT_INIT_LOCK_TIMEOUT_MS);
+	const deadline = Date.now() + timeoutMs;
+	const lockTarget = `${dbPath}${INIT_LOCK_SUFFIX}`;
+	for (;;) {
+		options.signal?.throwIfAborted();
+		let lock: FileLockHandle | null;
+		try {
+			lock = tryAcquireFileLock(lockTarget);
+		} catch {
+			// Fall through so SQLite reports the real error for dbPath (e.g. EACCES, ENOTDIR, EROFS).
+			return undefined;
+		}
+		if (lock) return lock;
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) {
+			throw Object.assign(new Error("database is locked (timed out waiting for database initialization)"), {
+				code: "SQLITE_BUSY",
+				errno: 5,
+			});
+		}
+		await scheduler.wait(Math.min(INIT_LOCK_RETRY_DELAY_MS, remaining), { signal: options.signal });
+	}
+}
+
+async function openWithInitCoordination<T>(
+	dbPath: string,
+	initialize: (db: Database) => T | Promise<T>,
+	options: SqliteOpenOptions,
+): Promise<T> {
+	options.signal?.throwIfAborted();
+	if (needsInitLock(dbPath)) {
+		const lock = await acquireInitLock(dbPath, options);
+		try {
+			return await openWithBusyRetries(dbPath, initialize, options, lock !== undefined);
+		} finally {
+			lock?.release();
+		}
+	}
+	return await openWithBusyRetries(dbPath, initialize, options, false);
 }
 
 /**
@@ -205,27 +289,44 @@ async function openWithBusyRetries<T>(
 	dbPath: string,
 	initialize: (db: Database) => T | Promise<T>,
 	options: SqliteOpenOptions,
+	holdingInitLock = false,
 ): Promise<T> {
-	for (let attempt = 0; ; attempt++) {
-		let db: Database | undefined;
-		const identity = sqliteFileIdentity(dbPath);
-		try {
-			ensureSqliteLockShim();
-			db = new Database(dbPath);
-			// WAL recovery can bypass the busy handler; both it and retries are needed (#2421).
-			db.run(`PRAGMA busy_timeout = ${getDbBusyTimeoutMs()}`);
-			return await initialize(db);
-		} catch (caught) {
-			const failure = handleOpenFailure(dbPath, db, identity, caught, options);
-			if (
-				(options.recoverCorruption && isSqliteCorruptionError(failure.original)) ||
-				!isSqliteBusyError(failure.original) ||
-				attempt + 1 >= BUSY_MAX_ATTEMPTS
-			) {
-				throw failure;
+	let acquiredInitLock: FileLockHandle | undefined;
+	try {
+		for (let attempt = 0; ; attempt++) {
+			options.signal?.throwIfAborted();
+			let db: Database | undefined;
+			const identity = sqliteFileIdentity(dbPath);
+			try {
+				ensureSqliteLockShim();
+				db = new Database(dbPath);
+				// WAL recovery can bypass the busy handler; both it and retries are needed (#2421).
+				db.run(`PRAGMA busy_timeout = ${getDbBusyTimeoutMs()}`);
+				return await initialize(db);
+			} catch (caught) {
+				if (isAbortError(caught)) {
+					try {
+						db?.close();
+					} catch {}
+					throw caught;
+				}
+				const failure = handleOpenFailure(dbPath, db, identity, caught, options);
+				if (
+					(options.recoverCorruption && isSqliteCorruptionError(failure.original)) ||
+					!isSqliteBusyError(failure.original) ||
+					attempt + 1 >= BUSY_MAX_ATTEMPTS
+				) {
+					throw failure;
+				}
+				if (!holdingInitLock && !acquiredInitLock && isFileBackedSqlitePath(dbPath) && isInitLockActive(dbPath)) {
+					acquiredInitLock = await acquireInitLock(dbPath, options);
+					continue;
+				}
+				await scheduler.wait(BUSY_BASE_DELAY_MS * 2 ** attempt, { signal: options.signal });
 			}
-			await Bun.sleep(BUSY_BASE_DELAY_MS * 2 ** attempt);
 		}
+	} finally {
+		acquiredInitLock?.release();
 	}
 }
 
@@ -367,15 +468,21 @@ export async function openSqliteDatabase<T>(
 	initialize: (db: Database) => T | Promise<T>,
 	options: SqliteOpenOptions = {},
 ): Promise<T> {
+	options.signal?.throwIfAborted();
 	try {
-		return await openWithBusyRetries(dbPath, initialize, options);
+		return await openWithInitCoordination(dbPath, initialize, options);
 	} catch (error) {
+		if (isAbortError(error)) throw error;
 		recoverCorruptDatabase(dbPath, error, options);
 	}
 
 	try {
-		return await openWithBusyRetries(dbPath, initialize, {});
+		return await openWithInitCoordination(dbPath, initialize, {
+			signal: options.signal,
+			initLockTimeoutMs: options.initLockTimeoutMs,
+		});
 	} catch (error) {
+		if (isAbortError(error)) throw error;
 		throw annotateSqliteError(error instanceof SqliteAttemptFailure ? error.original : error, dbPath);
 	}
 }

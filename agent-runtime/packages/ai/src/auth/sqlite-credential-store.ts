@@ -698,7 +698,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	 */
 	static async open(
 		dbPath: string = getAgentDbPath(),
-		options: { encrypt?: CredentialEncryption } = {},
+		options: { encrypt?: CredentialEncryption; signal?: AbortSignal } = {},
 	): Promise<SqliteAuthCredentialStore> {
 		const dir = path.dirname(dbPath);
 		const dirExists = await fs
@@ -723,6 +723,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			},
 			{
 				recoverCorruption: true,
+				signal: options.signal,
 				onCorruptionPreserved: backupPath => {
 					preservedPath = backupPath;
 				},

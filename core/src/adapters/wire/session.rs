@@ -204,7 +204,10 @@ impl Session {
         if matches!(self.phase, Phase::Ended) { return Vec::new(); }
         let emit = |e| vec![Act::Emit(e)];
         match frame {
-            FromEngine::Error { name, message } => self.end(End::Engine { name, message }),
+            FromEngine::Error { name, message } => self.end(End::Engine {
+                name: redact::exact(&self.secrets, &name),
+                message: redact::exact(&self.secrets, &message),
+            }),
             FromEngine::Hello { version, .. } => self.hello(version),
             _ if matches!(self.phase, Phase::Starting { .. }) => self.end(End::OutOfOrder),
             FromEngine::Line { line } => emit(Event::Line(line)),
@@ -664,5 +667,20 @@ mod tests {
         assert!(s.frame(FromEngine::Hello { version: VERSION, build: None }).is_empty());
         assert!(s.say("hi", When::Now, None).is_empty());
         assert!(s.output_closed().is_empty());
+    }
+
+    #[test]
+    fn engine_error_masks_exact_session_secrets() {
+        let mut s = started(CommandEnv([("DEPLOY_TOKEN".into(), "invented-token-77".into())].into()));
+        assert_eq!(
+            s.frame(FromEngine::Error {
+                name: "failed invented-token-77".into(),
+                message: "boom invented-token-77".into(),
+            }),
+            vec![Act::End(End::Engine {
+                name: format!("failed {}", redact::SECRET),
+                message: format!("boom {}", redact::SECRET),
+            })]
+        );
     }
 }

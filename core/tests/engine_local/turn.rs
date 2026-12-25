@@ -2197,3 +2197,187 @@ async fn forget_reports_what_is_left_and_nothing_where_nothing_is() {
     let with_brain = [&everywhere[..], &["Brain"]].concat();
     assert_eq!(pending(&report), with_brain, "{report}");
 }
+
+#[tokio::test]
+async fn an_engine_error_logs_sanitized_detail_and_hides_it_from_the_person() {
+    let name_marker = "engine_err_name_marker";
+    let msg_marker = "engine_err_msg_marker";
+    let secret = format!("sk-{}", "a".repeat(36));
+    let url_secret = "https://alice:TopSecretPass99@db.example.invalid/app";
+    let message =
+        format!("{msg_marker}\nline2\t\x07\x1b[31m {secret} {url_secret} password=InlinePass99");
+    let name = format!("{name_marker}\n\x07extra");
+    let err_frame = json!({"type": "error", "name": name, "message": message});
+
+    let c = TurnCtx::new("engine_error_log").await;
+    c.stand_in.next(&[err_frame]);
+    let events = c.post("Trigger error.").await;
+    let (turn, state) = c.settled(1).await.remove(0);
+    assert_eq!(state, "failed");
+
+    let error_events: Vec<&Value> = events
+        .iter()
+        .filter(|(ev, _)| ev == "error")
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(error_events.len(), 1, "{events:?}");
+    assert_eq!(error_events[0]["cause"], "ended_early");
+
+    let db_error: String = c
+        .scalar("SELECT error FROM talk.turns WHERE turn_id = $1", &[&turn])
+        .await;
+    assert!(
+        db_error.contains(name_marker),
+        "turn error missing name marker: {db_error:?}"
+    );
+    assert!(
+        db_error.contains(msg_marker),
+        "turn error missing message marker: {db_error:?}"
+    );
+    assert!(
+        !db_error.chars().any(char::is_control),
+        "turn error has control chars: {db_error:?}"
+    );
+    for leaked in [
+        secret.as_str(),
+        &secret[..16],
+        "TopSecretPass99",
+        "InlinePass99",
+    ] {
+        assert!(
+            !db_error.contains(leaked),
+            "turn error leaked {leaked:?}: {db_error:?}"
+        );
+    }
+
+    c.core.logged("failed on the engine (ended_early)").await;
+    let logged: Vec<String> = c
+        .core
+        .stderr()
+        .into_iter()
+        .filter(|line| line.contains("failed on the engine (ended_early)"))
+        .collect();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let line = &logged[0];
+    assert!(line.contains(name_marker), "{line:?}");
+    assert!(line.contains(msg_marker), "{line:?}");
+    assert!(!line.chars().any(char::is_control), "{line:?}");
+    for leaked in [
+        secret.as_str(),
+        &secret[..16],
+        "TopSecretPass99",
+        "InlinePass99",
+    ] {
+        assert!(!line.contains(leaked), "log leaked {leaked:?}: {line:?}");
+    }
+
+    // Nothing from the engine error reaches the person's stream, conversation, or notices.
+    let stream_text = format!("{events:?}");
+    let hist_text = c.history().await.to_string();
+    let (status, notices_body) = exchange(client().get(format!("{}/notices", api(&c.core)))).await;
+    assert_eq!(status, 200);
+    let notices_text = notices_body.to_string();
+    let notice_rows: Vec<String> = c
+        .col(
+            "SELECT coalesce(sentence, '') || ' ' || coalesce(data::text, '') FROM talk.notices",
+            &[],
+        )
+        .await;
+    let outgoing_rows: Vec<String> = c
+        .col(
+            "SELECT coalesce(title, '') || ' ' || coalesce(body, '') FROM public.outgoing",
+            &[],
+        )
+        .await;
+    let forbidden_person = [
+        name_marker,
+        msg_marker,
+        secret.as_str(),
+        "TopSecretPass99",
+        "InlinePass99",
+    ];
+    for text in [
+        stream_text.as_str(),
+        hist_text.as_str(),
+        notices_text.as_str(),
+    ]
+    .into_iter()
+    .chain(notice_rows.iter().map(String::as_str))
+    .chain(outgoing_rows.iter().map(String::as_str))
+    {
+        for needle in forbidden_person {
+            assert!(
+                !text.contains(needle),
+                "person-visible text leaked {needle:?}: {text}"
+            );
+        }
+    }
+
+    let msg_holders: Vec<String> = c.col(support::HOLDERS, &[&msg_marker]).await;
+    assert_eq!(msg_holders, vec!["talk.turns.error"], "{msg_holders:?}");
+    for needle in [
+        secret.as_str(),
+        &secret[..16],
+        "TopSecretPass99",
+        "InlinePass99",
+    ] {
+        let holders: Vec<String> = c.col(support::HOLDERS, &[&needle]).await;
+        assert!(
+            holders.is_empty(),
+            "database still holds {needle:?} in {holders:?}"
+        );
+    }
+
+    // Second turn: a secret standing right across the 512-char limit (500..543) is masked before cutting.
+    let boundary_secret = format!("sk-{}", "b".repeat(40));
+    let boundary_message = format!("{} {boundary_secret} trailing", "x".repeat(499));
+    let boundary_err = json!({"type": "error", "name": "failed", "message": boundary_message});
+    let from = c.core.stderr().len();
+    c.stand_in.next(&[boundary_err]);
+    c.post("Trigger boundary error.").await;
+    let (boundary_turn, boundary_state) = c.settled(2).await.remove(1);
+    assert_eq!(boundary_state, "failed");
+    let boundary_db_error: String = c
+        .scalar(
+            "SELECT error FROM talk.turns WHERE turn_id = $1",
+            &[&boundary_turn],
+        )
+        .await;
+    c.core
+        .logged_after(from, "failed on the engine (ended_early)")
+        .await;
+    let boundary_line = c
+        .core
+        .stderr()
+        .into_iter()
+        .skip(from)
+        .find(|l| l.contains("failed on the engine (ended_early)"))
+        .unwrap();
+    for text in [boundary_db_error.as_str(), boundary_line.as_str()] {
+        assert!(
+            !text.contains(&boundary_secret)
+                && !text.contains(&boundary_secret[..11])
+                && !text.contains(&boundary_secret[..7]),
+            "boundary secret leaked: {text:?}"
+        );
+        assert!(text.contains("«redacted:"), "missing mask: {text:?}");
+    }
+    let prefix = "the engine session ended: engine (failed): ";
+    let kept_message = boundary_db_error.strip_prefix(prefix).unwrap();
+    assert!(
+        kept_message.chars().count() <= 512,
+        "message exceeded limit: {}",
+        kept_message.chars().count()
+    );
+    for needle in [
+        boundary_secret.as_str(),
+        &boundary_secret[..11],
+        &boundary_secret[..7],
+    ] {
+        let holders: Vec<String> = c.col(support::HOLDERS, &[&needle]).await;
+        assert!(
+            holders.is_empty(),
+            "database still holds {needle:?} in {holders:?}"
+        );
+    }
+}
