@@ -176,7 +176,7 @@
   .goal-row > button[aria-pressed=false]:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
 }
 /* The link owns the whole row until hover, keyboard focus or a held press reveals related work. */
-.split .goal-row:not([data-menu]):is(:hover, :focus-within) > button, .stack .goal-row > button:is(:focus, :active) { opacity: 1; pointer-events: auto; }
+.split .goal-row:not([data-menu]):is(:hover, :focus-within) > button, .stack .goal-row[data-revealed] > button, .stack .goal-row > button:is(:focus, :active) { opacity: 1; pointer-events: auto; }
 
 /* Related work on a wide window stands beside its row at the list's edge, with a tail that points at the row. Holding
    Space on a row shows the same panel until release. The body scrolls, so the tail outside it is not cut. */
@@ -303,7 +303,7 @@
 .stack .goal-branch { margin-top: 4px; padding-top: 0; }
 .stack .goal-list .goal-agent a { row-gap: 4px; padding-block: 10px; }
 .stack .goal-row a { min-height: 48px; padding: 13px 0 13px var(--row-start); }
-.stack .goal-row:has(> button:is(:focus, :active)) a { padding-right: calc(var(--touch-min) + 2px); }
+.stack .goal-row:is([data-revealed], :has(> button:is(:focus, :active))) a { padding-right: calc(var(--touch-min) + 2px); }
 .stack .goal-row > button { top: 2px; right: 0; width: var(--touch-min); }
 /* On a phone the state stands under the title, and the title's touch area reaches down over it. */
 /* Five 44 px buttons share this header, so nothing between them takes room from the title. */
