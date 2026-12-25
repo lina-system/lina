@@ -23,7 +23,7 @@ import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { Settings } from "../config/settings";
 import type { ToolSession } from "../sdk";
 import { URL_SEARCH_DIR } from "../session/artifacts-dir-entries";
-import { DEFAULT_MAX_BYTES, truncateHead, truncateHeadBytes } from "./streaming-output";
+import { DEFAULT_MAX_BYTES, maskedWhole, truncateHead, truncateHeadBytes } from "./streaming-output";
 import { webpExclusionForModel } from "../utils/image-input";
 import { formatDimensionNote, resizeImage } from "../utils/image-resize";
 import { CONVERTIBLE_EXTENSIONS } from "../utils/markit";
@@ -589,7 +589,7 @@ async function renderUrlJsonQuery(url: string, ctx: RenderContext): Promise<Fetc
 	const scratch = path.join(os.tmpdir(), `omp-url-json-${crypto.randomUUID()}.json`);
 	await Bun.write(scratch, result.content);
 	try {
-		const content = await executeJsonQuery(scratch, { query, raw: false, compact: false }, ctx.signal);
+		const content = await executeJsonQuery(ctx.session, scratch, { query, raw: false, compact: false }, ctx.signal);
 		const notes = [...result.notes, `Applied jq filter ${query} to ${parsed.href}`];
 		return { ...result, url, content, original: result.content, notes };
 	} finally {
@@ -677,7 +677,7 @@ export async function executeReadUrl(
 	if (truncation.firstLineExceedsLimit) {
 		// `truncateHead` keeps whole lines only, so a minified page's first line left the body empty.
 		// Show that line's head instead, as file reads do; the budget's bytes all lie inside it.
-		const preview = truncateHeadBytes(entry.output, DEFAULT_MAX_BYTES);
+		const preview = truncateHeadBytes(await maskedWhole(session, entry.output), DEFAULT_MAX_BYTES);
 		const newline = entry.output.indexOf("\n");
 		truncation = {
 			...truncation,

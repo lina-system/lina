@@ -157,8 +157,6 @@ button:disabled { cursor: default; }
 .stack .rename-form { top: var(--safe-top); background: var(--bg-2); }
 .rename-form > .note.is-inline input { height: var(--touch-min); border-color: var(--accent); background: var(--bg-2); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-weight: var(--w-regular); }
 .stack .rename-form > .note.is-inline input { background: var(--bg); }
-.rename-form > .text-button { min-width: var(--touch-min); min-height: var(--touch-min); padding: 0 6px; color: var(--label-2); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-weight: var(--w-regular); }
-.rename-form > .text-button[type="submit"]:not(:disabled) { color: var(--accent); font-weight: var(--w-strong); }
 .rename-form > .write-error { position: absolute; top: 100%; left: 0; right: 0; margin: 0; padding: 8px 12px; border-bottom: var(--line) solid var(--separator); background: inherit; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .detail-title > .note.is-inline { display: block; }
 .detail-title > .note.is-inline input { height: var(--hit); font-size: inherit; }
