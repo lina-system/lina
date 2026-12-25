@@ -20,14 +20,15 @@ async fn a_failing_tool_keeps_its_since_leaves_when_no_longer_named_and_opens_no
             Ok(serde_json::to_value(&nodes::machines(tx).await?[0]).unwrap()["tools"].clone())
         } }
     };
-    let claude = |kind, exit_code| FailingTool {
+    let said = |kind, exit_code, tail: &str| FailingTool {
         tool: "claude".into(),
         failure: Failure {
             kind,
             exit_code,
-            tail: "not signed in".into(),
+            tail: tail.into(),
         },
     };
+    let claude = |kind, exit_code| said(kind, exit_code, "not signed in");
     let first = poll(&[claude(FailureKind::NoToken, Some(1))]).await;
     eq! { first[0]["state"], "failing" };
     let since = first[0]["failure"]["since"].as_i64().unwrap();
@@ -35,6 +36,26 @@ async fn a_failing_tool_keeps_its_since_leaves_when_no_longer_named_and_opens_no
     let second = poll(&[claude(FailureKind::Version, None)]).await;
     eq! { second[0]["failure"], json!({"kind": "version", "exitCode": null, "tail": "not signed in", "since": since}) };
     eq! { sh! { &s, |tx| nodes::machine_ask(tx, "box", Ask::SignIn { tool: "claude" }).await }, Asked::Started };
+    // A node of an older version sends the last 2000 bytes as they were printed, here of one line and of several.
+    let token = format!("ghp_{}", "aB3d".repeat(9));
+    let whole = format!("remote: {token}\nnot signed in");
+    let cut = format!("{}\n{}", &token[20..], "z".repeat(1979));
+    let line = cut.replace('\n', " ");
+    // The node of this version has masked and cut before it sends.
+    let full = format!("{}\nhint", "y".repeat(Failure::TAIL_MAX - 5));
+    for (sent, kept) in [
+        (&whole, "not signed in"),
+        (&cut, "zzz"),
+        (&line, "zzz"),
+        (&full, "yyy"),
+    ] {
+        poll(&[said(FailureKind::NoToken, Some(1), sent)]).await;
+        let stored: String = q1! { &s, "SELECT failing::text FROM public.nodes" };
+        assert!(
+            !stored.contains(&token[token.len() - 8..]) && stored.contains(kept),
+            "{stored}"
+        );
+    }
     let n: i64 = q1! { &s, "SELECT count(*) FROM goals.todos" };
     eq! { (poll(&[]).await, n), (json!([]), 0) };
 }

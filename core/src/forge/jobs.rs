@@ -1,5 +1,6 @@
 //! One expiring claim per check. The node receives only the objects reachable
 //! from the selected tree, never the Forge's credentials or other branches.
+use crate::goals::activity::privacy;
 use crate::goals::sizing::capacity::{Live, Pressure, WORKSPACE_MIB};
 use crate::nodes::MachineId;
 use crate::store::{StoreError, Transaction};
@@ -10,13 +11,7 @@ use uuid::Uuid;
 /// The last line is the repository wrapper's total across all test programs.
 /// A command exit alone says nothing about how many tests actually ran.
 pub(super) fn test_report(log: &str) -> (bool, String) {
-    let counts = log.lines().next_back().and_then(|line| {
-        let mut words = line.strip_prefix("LINA_TEST_COUNTS ")?.split_whitespace();
-        let passed = words.next()?.parse::<u64>().ok()?;
-        let failed = words.next()?.parse::<u64>().ok()?;
-        words.next().is_none().then_some((passed, failed))
-    });
-    match counts {
+    match log.lines().next_back().and_then(privacy::test_totals) {
         Some((passed, failed)) => (
             passed > 0 && failed == 0,
             format!("passed {passed}, failed {failed}"),
@@ -180,6 +175,8 @@ pub async fn exchange(
         }
         Request::End { claim, passed, log } => {
             let mut passed = *passed;
+            // Only a node of an older version sends 16 KiB: the end of the output as it was printed.
+            let log = &privacy::masked_end(log, log.len() >= 16384, 16384);
             let report;
             let log = if let Some(success) = passed
                 && tx.query_opt("SELECT FROM goals.forge_jobs WHERE node_id=$1 AND claim=$2 AND name='tests'",

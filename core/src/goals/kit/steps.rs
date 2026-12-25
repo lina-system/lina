@@ -5,6 +5,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::permissions::redact;
+
 const FEATURE: [&str; 8] = [
     "1 trace",
     "1 architect",
@@ -84,8 +86,9 @@ impl std::fmt::Display for StepError {
     }
 }
 
+/// The entry as one line, masked before it is cut: a cause keeps it.
 fn clean_entry(entry: &str) -> String {
-    let cleaned: String = entry
+    let cleaned: String = redact::stored(entry)
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
@@ -483,5 +486,11 @@ mod tests {
         let entry = parsed.entry.unwrap();
         assert!(entry.ends_with('…'));
         assert!(!entry.contains('\n') && !entry.contains('\0'));
+        let secret = format!("ghp_{}", "a1B2c3".repeat(6));
+        let cut = StepError::at(
+            "missing step or detail",
+            &format!("{} {secret}", ".".repeat(148)),
+        );
+        assert!(!cut.to_string().contains("a1B2"), "{cut}");
     }
 }

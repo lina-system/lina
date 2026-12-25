@@ -14,10 +14,10 @@ use super::{
     browser_profiles, decision_add, emit, event, exec, exec_hit, lock, query_map, query_opt_col,
 };
 use crate::goals::recovery::Cause;
-use crate::goals::run_result::{Outcome as ReportOutcome, RunResult};
+use crate::goals::run_result::{self, Outcome as ReportOutcome, RunResult};
 use crate::goals::{self, EndedBy, NewTodo, OpenedBy, RunAnswer, TodoId, node_tools};
 use crate::nodes::{self, MachineId};
-use crate::permissions::{outward, secrets, write_grant};
+use crate::permissions::{outward, redact, secrets, write_grant};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::agent::requested_model;
 
@@ -1480,6 +1480,8 @@ pub async fn run_end_at(
     end_with_clock(tx, run, claim, end, Some(at)).await
 }
 
+const UPLOADED: &str = "SELECT name FROM goals.artifacts WHERE run_id = $1";
+
 async fn end_with_clock(
     tx: &Transaction<'_>,
     run: RunId,
@@ -1487,6 +1489,19 @@ async fn end_with_clock(
     end: End<'_>,
     at: Option<SystemTime>,
 ) -> Result<bool, StoreError> {
+    let cause = redact::stored(end.cause);
+    let result = match end.result {
+        Some(result) => {
+            let files: Vec<String> = query_map(tx, UPLOADED, &[&run.0], |r| r.get(0)).await?;
+            Some(run_result::masked(result, &files))
+        }
+        None => None,
+    };
+    let end = End {
+        cause: &cause,
+        result: result.as_deref(),
+        ..end
+    };
     let is_done = end
         .result
         .and_then(RunResult::parse)
@@ -2249,4 +2264,44 @@ const RUNS_RUNNING: &str = "SELECT node_id, gpu FROM goals.runs WHERE (state = '
 /// Allocations still occupied, including cancelled workers awaiting exit.
 pub async fn runs_running(tx: &Transaction<'_>) -> Result<Vec<(Uuid, Option<i64>)>, StoreError> {
     query_map(tx, RUNS_RUNNING, &[], |r| (r.get(0), r.get(1))).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::goals::{branch, verify::code};
+
+    #[test]
+    fn the_mask_leaves_every_cause_the_core_reads_by_its_words() {
+        let read = [
+            LOST,
+            LIMIT,
+            STALLED,
+            ROUNDS,
+            goals::recovery::REPEATED_READ,
+            STOPPED_BY_PERSON,
+            BRANCH_TAKEN,
+            NOT_HANDED,
+            outward::REFUSED,
+            branch::SIGN_IN_REFUSED,
+            code::INCOMPLETE_CHECKOUT,
+            code::INVALID_PLAYBOOK_PREFIX,
+        ];
+        let node = [
+            "exit",
+            "stopped",
+            "timeout",
+            "authentication",
+            "permission denied",
+            "executable not found",
+        ];
+        for cause in read
+            .into_iter()
+            .chain(node)
+            .chain(EXECUTION_FAILURES)
+            .chain(goals::kit::steps::REASONS.iter().copied())
+        {
+            assert_eq!(redact::stored(cause), cause);
+        }
+    }
 }

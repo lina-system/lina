@@ -2802,3 +2802,38 @@ async fn already_present_finding_requires_merge_base_evidence_and_no_carryover_a
         "same file:line must not carry over across heads or reasons"
     );
 }
+
+#[tokio::test]
+async fn a_changed_test_quotes_the_masked_result_as_its_reason() {
+    let mut c = Ctx::setup("changed_tests_masked").await;
+    let file = |sum: u8| {
+        format!(
+            "#[cfg(test)]\nmod tests {{\n    #[test]\n    fn changed_case() {{\n        assert_eq!(1 + 2, {sum});\n    }}\n}}\n"
+        )
+    };
+    fs::create_dir_all(c.work.join("tests")).unwrap();
+    let start = c.push_branch("origin/main", "main", "tests/math.rs", &file(3));
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let head = c.push_branch(
+        &start,
+        &format!("lina/{}", task.0),
+        "tests/math.rs",
+        &file(4),
+    );
+    // The reason is cut at 240 characters, inside the invented token.
+    let secret = format!("ghp_{}", "a1B2c3".repeat(6));
+    let lead = format!("changed_case: {}", "expected ".repeat(23));
+    let memo = format!("result: done\nstands: Updated.\nnext: Review.\n\n{lead}{secret}\n");
+    let run = c.run_ended(task, &head, Some(&memo)).await;
+
+    c.drive().await;
+
+    let link = c.seen(run).await.pull_request.unwrap();
+    let pr = c.pull_request(&link).await;
+    let [changed] = &pr.changed_tests[..] else {
+        panic!("one changed test: {}", pr.changed_tests.len());
+    };
+    let reason = changed.reason.as_deref().unwrap();
+    assert!(reason.starts_with("changed_case: expected"), "{reason}");
+    assert!(!reason.contains("a1B2c3"), "{reason}");
+}

@@ -2857,7 +2857,9 @@ async fn runtime652_start_once_and_protect() {
         .await
         .unwrap();
     assert_eq!(progress.status(), StatusCode::CONFLICT);
-    let start = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"setup":p["setup"],"kit":p["kit"]}}});
+    // A node of an older version sends the version line as its tool printed it, and earlier cores stored it so.
+    let line = format!("2.1.4 ghp_{}", "aB3d".repeat(9));
+    let start = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"setup":p["setup"],"kit":p["kit"],"tool_version":line}}});
     let mut stale = start.clone();
     stale["start"]["claim"] = json!(Uuid::new_v4());
     assert!(post(stale).await["run"].is_null());
@@ -2870,6 +2872,20 @@ async fn runtime652_start_once_and_protect() {
             .unwrap()
             .contains("marker652")
     );
+    let stored = async |sql: &str| -> Option<String> {
+        h.shared(async |tx| Ok(tx.query_one(sql, &[&id.0]).await?.get(0)))
+            .await
+    };
+    let read = "SELECT started_runtime->>'tool_version' FROM goals.runs WHERE run_id=$1";
+    assert_eq!(
+        stored(read).await.as_deref(),
+        Some("2.1.4 «redacted:ghp_…»")
+    );
+    let earlier = format!(
+        "UPDATE goals.runs SET started_runtime=started_runtime||'{{\"tool_version\":\"{line}\"}}' WHERE run_id=$1 RETURNING started_runtime->>'tool_version'"
+    );
+    assert_eq!(stored(&earlier).await, Some(line.clone()));
+    assert_eq!(post(start.clone()).await["run"], first["run"]);
     let mut mismatch = start.clone();
     mismatch["start"]["observed"]["node"] = json!("other");
     assert!(post(mismatch).await["run"].is_null());
@@ -2979,6 +2995,64 @@ async fn a_hand_back_refused_for_the_version_of_its_tool_keeps_the_reason() {
     assert_eq!(
         serde_json::to_value(item).unwrap()["task"]["branch_holder"],
         json!("owner")
+    );
+}
+
+/// A node of an older version sends what the tool printed, and an earlier core stored it so.
+#[tokio::test]
+async fn a_pinned_tools_version_is_compared_and_named_masked() {
+    let h = Harness::with_args("pin_masked", &["--lease", "90"]).await;
+    let opts = TaskOpts {
+        tool: Some("pinned-stand-in"),
+        ..Default::default()
+    };
+    let (_, _, id) = h.queue_one("agent", opts).await;
+    let (_, token) = h.join("agent-box").await;
+    let node = h.scripted(&token);
+    let start_at = async |version: &str| {
+        let post = async |body: Value| {
+            let request = node.client.post(format!("{}/poll", node.base));
+            let answer = request.bearer_auth(&token).json(&body).send().await;
+            let answer = answer.unwrap().error_for_status().unwrap();
+            answer.json::<Value>().await.unwrap()
+        };
+        let p = post(json!({"build":lina_core::VERSION,"room":1,"tools":["pinned-stand-in"],"claims":[],"facts":super::facts()})).await["prepare"].take();
+        assert_eq!(p["run"], json!(id.0));
+        post(json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"kit":p["kit"],"setup":p["setup"],"tool_version":version}}})).await["run"].take()
+    };
+    let first = start_at("pinned-stand-in 1.0.0").await;
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let printed = |version: &str| {
+        let token = "aB3d".repeat(9);
+        format!("pinned-stand-in {version} ghp_{token}\n-----BEGIN PRIVATE KEY-----\nQk9sQk9s")
+    };
+    let line = printed("0.9.0");
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET started_runtime=started_runtime || jsonb_build_object('tool_version',$2::text) WHERE run_id=$1";
+        assert_eq!(tx.execute(sql, &[&id.0, &line]).await?, 1);
+        Ok(())
+    })
+    .await;
+    let masked =
+        "pinned-stand-in 0.9.0 «redacted:ghp_…»\n[REDACTED PRIVATE KEY]\n[REDACTED PRIVATE KEY]";
+    for sent in [line.as_str(), masked] {
+        let resumed = start_at(sent).await;
+        assert_eq!(resumed["run"], json!(id.0), "{sent}");
+        assert_eq!(
+            ends_at_a_limit(&node, &resumed).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert!(start_at(&printed("0.8.0")).await.is_null());
+    let (state, cause, ..) = super::run_info(&h.store, id).await;
+    assert_eq!(state, "unverified");
+    assert!(
+        cause.contains("0.8.0") && cause.contains("0.9.0"),
+        "{cause}"
+    );
+    assert!(
+        !cause.contains("aB3d") && !cause.contains("Qk9s"),
+        "{cause}"
     );
 }
 

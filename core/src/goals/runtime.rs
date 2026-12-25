@@ -1,4 +1,5 @@
 //! A lease reserves a slot. Only a matching observation of that slot authorizes a start.
+use super::activity::privacy;
 use super::{Claimed, RunId, TaskId, answers, lock, resume, run};
 use crate::permissions::write_grant;
 use crate::store::{StoreError, Transaction};
@@ -282,7 +283,7 @@ pub(crate) async fn accept(
     let Some(offer) = row.get::<_, Option<Value>>("runtime_offer") else {
         return Ok(None);
     };
-    let expected: Option<Value> = row.get("started_runtime");
+    let mut expected: Option<Value> = row.get("started_runtime");
     let branch = row
         .get::<_, Option<&str>>(6)
         .map(|_| super::branch::name(row.get(2), row.get(11)));
@@ -293,7 +294,14 @@ pub(crate) async fn accept(
         branch.as_deref(),
         start.observed.kit.as_deref(),
     );
-    let observation = json!(&start.observed);
+    // A node of an older version sends the version line as its tool printed it, and a run may have been stored with it.
+    let masked = |line: &str| privacy::masked_end(line, false, usize::MAX);
+    let mut observed = start.observed.clone();
+    observed.tool_version = observed.tool_version.as_deref().map(masked);
+    if let Some(Value::String(first)) = expected.as_mut().and_then(|e| e.get_mut("tool_version")) {
+        *first = masked(first);
+    }
+    let observation = json!(&observed);
     let tool: Option<&str> = row.get(4);
     let engine = tool == Some("lina-engine");
     if !start
@@ -308,7 +316,7 @@ pub(crate) async fn accept(
     if !row.get::<_, bool>("start_accepted")
         && let Some(why) = tool.and_then(|t| {
             let first = expected.as_ref().and_then(|e| e["tool_version"].as_str());
-            super::node_tools::off_pin(t, first, start.observed.tool_version.as_deref())
+            super::node_tools::off_pin(t, first, observed.tool_version.as_deref())
         })
     {
         super::run::run_off_pin(tx, RunId(start.run), super::Claim(start.claim), &why).await?;
