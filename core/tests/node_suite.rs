@@ -708,6 +708,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         [
             "downloads.holder",
             "gate.holder",
+            "journals",
             "ledger.jsonl",
             "runs",
             "state.json",
