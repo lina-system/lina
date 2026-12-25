@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
-# check_install.sh <folder with the archives and SHA256SUMS> <lina-mock-magpie binary>
+# check_install.sh <folder with the archives and SHA256SUMS> <lina-mock-magpie binary> <folder with the previous release>
 #
 # Proves the one command on a clean machine: starts a throwaway systemd container with its own Docker, makes a plain
 # user, starts the mock gateway, runs install.sh as that user from the archive for this machine's architecture, and
 # asserts that
 #   - the first run asks nothing, prints the mock's answer and ends with how to register the owner's device, the
-#     unit is active, /app/ answers 200 with HTML and the core has made the Desk's inbox repository;
+#     unit is active, /app/ answers 200 with HTML, the core has made the Desk's inbox repository and no backup is taken;
 #   - a second run exits 0 and says nothing changed, and the env file, the store container, the unit's start time
 #     and the number of turns are the same;
-#   - a serve flag the person put in the env file reaches the core and is still there after another run.
+#   - a serve flag the person put in the env file reaches the core and is still there after another run;
+#   - on the same machine with that install removed, the previous release upgrades to this one with a backup first, and
+#     the printed restore command goes back to it (check_upgrade.sh).
+# The previous release's folder holds its archive for this machine and its SHA256SUMS, as published.
 # LINA_CHECK_NAME names the container, volume and image (default lina-install-check).
 set -euo pipefail
 
-if (($# != 2)); then
-    echo "usage: check_install.sh <folder with the archives and SHA256SUMS> <lina-mock-magpie binary>" >&2
+if (($# != 3)); then
+    echo "usage: check_install.sh <folder with the archives and SHA256SUMS> <lina-mock-magpie binary> <folder with the previous release>" >&2
     exit 2
 fi
 archives=$(cd "$1" && pwd)
 mock=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+previous=$(cd "$3" && pwd)
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 case $(uname -m) in
@@ -102,8 +106,10 @@ as_user systemctl --user show-environment >/dev/null 2>&1 || fail "the clean mac
 docker exec "$name" mkdir -p /check
 cp "$archives/SHA256SUMS" "${found[0]}" "$mock" "$here/check_install.mock.json" "$tmp/"
 tar -xzf "${found[0]}" -C "$tmp" --strip-components=1 --wildcards '*/install.sh'
+cp "$here/check_upgrade.sh" "$tmp/"
 docker cp "$tmp/." "$name:/check"
-docker exec "$name" chmod -R a+rX /check
+docker cp "$previous" "$name:/previous"
+docker exec "$name" chmod -R a+rX /check /previous
 docker exec "$name" chmod a+x /check/"$(basename "$mock")"
 
 docker exec -d -u lina "$name" bash -c "exec /check/$(basename "$mock") /check/check_install.mock.json >/tmp/mock.out 2>&1"
@@ -148,6 +154,8 @@ page=$(as_user curl -s -o /dev/null -w '%{http_code} %{content_type}' $core/app/
 expect "/app/ answers $page"
 as_user test -d /home/lina/lina-server/repos/inbox.git || fail "the core did not make the Desk's inbox repository"
 expect "the core made the Desk's inbox repository"
+as_user test ! -e /home/lina/lina-server/backups || fail "a clean install, with nothing to back up, took a backup"
+expect "a clean install takes no backup"
 
 before=$(state)
 echo "state before the second run:"
@@ -172,4 +180,11 @@ cat "$tmp/third.out"
 grep -q '^Nothing changed' "$tmp/third.out" || fail "the run after a serve flag was set does not say nothing changed"
 [[ $(serving) == *"--goal-driver off"* ]] || fail "the core does not run with the flag from the env file: $(serving)"
 expect "a serve flag in the env file reaches the core and survives another run"
+
+# --- the upgrade from the previous release ----------------------------------------------------------------------
+
+as_user systemctl --user disable --now --quiet lina-server
+as_user docker compose --env-file /home/lina/lina-server/env -f /home/lina/lina-server/store/compose.yaml down --volumes --timeout 30 >/dev/null 2>&1
+as_user rm -r /home/lina/lina-server /home/lina/.config/systemd/user/lina-server.service
+as_user bash /check/check_upgrade.sh /previous /check "$gateway" || fail "the upgrade from the previous release"
 echo "check_install: passed for lina-server-*-linux-$arch"

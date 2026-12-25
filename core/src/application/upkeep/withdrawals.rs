@@ -25,6 +25,7 @@ use crate::goals::browser_profiles;
 use crate::goals::spend::lowered;
 use crate::memory::exclusion::{self, Excluded};
 use crate::memory::forget::ForgetError;
+pub use crate::memory::forget::withdrawn::Brain;
 use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::permissions::withdrawn::{self as access, Revoked, SignedOut, revoke_again, revoked};
 use crate::permissions::{PairingId, passkey};
@@ -37,6 +38,8 @@ use crate::world::agent;
 pub const FILE: &str = "withdrawals.json";
 const LOCK: &str = ".withdrawals.lock";
 const FORMAT: u32 = 1;
+/// A list that holds exclusions. A program that knows only [`FORMAT`] would pass over them, so it has to refuse the list.
+const WITH_EXCLUSIONS: u32 = 2;
 
 const INSTALLATION: &str = "SELECT installation_id, copy_id FROM public.installation";
 /// Every sequence, so a restored store gives no new row an id that a withdrawal, or a row it lost, already had.
@@ -55,7 +58,9 @@ pub enum Error {
     File(#[from] io::Error),
     #[error("{FILE} cannot be read: {0}")]
     Unreadable(String),
-    #[error("{FILE} has format {0} and this program reads format {FORMAT}: use a newer lina-core")]
+    #[error(
+        "{FILE} has format {0} and this program reads up to format {WITH_EXCLUSIONS}: use a newer lina-core"
+    )]
     Format(u64),
     #[error("{0} holds the backups of another installation")]
     OtherInstallation(String),
@@ -157,7 +162,7 @@ pub fn read(folder: &Path) -> Result<Option<Withdrawals>, Error> {
     let json: Value = serde_json::from_str(&text).map_err(unreadable)?;
     // First, because another format can lack what this one reads.
     if let Some(format) = json["format"].as_u64()
-        && format != u64::from(FORMAT)
+        && !(u64::from(FORMAT)..=u64::from(WITH_EXCLUSIONS)).contains(&format)
     {
         return Err(Error::Format(format));
     }
@@ -271,6 +276,9 @@ impl Beside {
         if let Some(kept) = self.kept.clone() {
             now.keep(&tx, kept, since).await?;
         }
+        if !now.excluded.is_empty() {
+            now.format = WITH_EXCLUSIONS;
+        }
         tx.commit().await?;
         Ok(now)
     }
@@ -373,12 +381,13 @@ impl Withdrawals {
             .map_err(|e| Error::Refused(format!("the sign-in to a tool server: {e}")))
     }
 
-    /// Applies to a restored store what it lacks, all of it or nothing. `client` is the store owner's connection. The
-    /// Brain repository still has to drop what the store lists as pending. `settings_at` is what [`settings_at`] answered
-    /// before the store was migrated.
+    /// Applies to a restored store what it lacks, all of it or nothing. `client` is the store owner's connection. A
+    /// Brain repository that was put back still has to drop what the store lists as pending. `settings_at` is what
+    /// [`settings_at`] answered before the store was migrated.
     pub async fn apply(
         &self,
         client: &mut ClientWrapper,
+        brain: Brain,
         settings_at: f64,
     ) -> Result<Applied, Error> {
         let tx = client.transaction().await?;
@@ -386,7 +395,7 @@ impl Withdrawals {
             tx.execute(ADVANCE, &[name, last]).await?;
         }
         browser_profiles::renumber(&tx).await?;
-        let forgotten = withdrawn::replay(&tx, &self.forgotten).await?;
+        let forgotten = withdrawn::replay(&tx, &self.forgotten, brain).await?;
         let excluded = exclusion::again(&tx, &self.excluded).await?;
         let mut left_out = 0;
         for room in &self.left_out {
