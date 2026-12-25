@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { gotoSynthetic, phoneViewport } from "./helpers";
+import { APP, gotoSynthetic, phoneViewport } from "./helpers";
 
 // A phone reads a report down the page only: what is wider than the page moves inside its own box (lina#1840).
 for (const colorScheme of ["light", "dark"] as const) {
@@ -103,5 +103,78 @@ test.describe("a report with many versions and long unbroken values", () => {
       });
       expect(row, `${width}`).toEqual({ beside: true, atEnd: true });
     }
+  });
+});
+
+test.describe("a report's version bar when the web font loads late", () => {
+  const holdFonts = async (page: import("@playwright/test").Page) => {
+    let release = () => {};
+    let heldCount = 0;
+    let doneCount = 0;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/fonts/**/*.woff2", async (route) => {
+      heldCount += 1;
+      await held;
+      try {
+        await route.continue();
+      } finally {
+        doneCount += 1;
+      }
+    });
+    return {
+      release: () => release(),
+      heldCount: () => heldCount,
+      allDone: () => doneCount === heldCount && heldCount > 0,
+    };
+  };
+
+  test("keeps the current version wholly inside the bar when the web font loads late", async ({ page }) => {
+    if (!phoneViewport(page)) await page.setViewportSize({ width: 1024, height: 900 });
+    const fonts = await holdFonts(page);
+    await page.goto(`${APP}&reports=demo#/reports/rep_2f8d6b0c4e17`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("freshness-line")).toHaveText("");
+    const report = page.getByTestId("report");
+    await expect(report).toHaveAttribute("data-version", "14");
+    await expect.poll(fonts.heldCount).toBeGreaterThan(0);
+    fonts.release();
+    await expect.poll(fonts.allDone).toBe(true);
+    const loaded = await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      return [...document.fonts].filter((font) => font.status === "loaded").length;
+    });
+    expect(loaded).toBeGreaterThan(0);
+    const seen = await report.evaluate((el) => {
+      const pane = el.getBoundingClientRect(), box = el.querySelector("[data-testid=report-versions]")!, list = box.getBoundingClientRect();
+      const current = box.querySelector("[aria-pressed=true]")!.getBoundingClientRect();
+      return { list: list.left >= pane.left - 1 && list.right <= pane.right + 1, current: current.left >= list.left - 1 && current.right <= list.right + 1 };
+    });
+    expect(seen).toEqual({ list: true, current: true });
+  });
+
+  test("does not move the version bar back after the person scrolled it by hand when the web font loads late", async ({ page }) => {
+    if (!phoneViewport(page)) await page.setViewportSize({ width: 1024, height: 900 });
+    const fonts = await holdFonts(page);
+    await page.goto(`${APP}&reports=demo#/reports/rep_2f8d6b0c4e17`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("freshness-line")).toHaveText("");
+    const report = page.getByTestId("report");
+    await expect(report).toHaveAttribute("data-version", "14");
+    await expect.poll(fonts.heldCount).toBeGreaterThan(0);
+    const bar = report.getByTestId("report-versions");
+    await expect.poll(() => bar.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await bar.evaluate(async (el) => {
+      const scrolled = new Promise<void>((resolve) => el.addEventListener("scroll", () => resolve(), { once: true }));
+      el.scrollLeft = 0;
+      await scrolled;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+    expect(await bar.evaluate((el) => el.scrollLeft)).toBe(0);
+    fonts.release();
+    await expect.poll(fonts.allDone).toBe(true);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+    expect(await bar.evaluate((el) => el.scrollLeft)).toBe(0);
   });
 });
