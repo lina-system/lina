@@ -16,7 +16,7 @@ export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false 
 
 /** A change that builds on the saved value is worked out again whenever that value is read again. */
 type Change = SettingsPatch | ((saved: Settings) => SettingsPatch);
-interface Edit { readonly id: number; readonly key: string; readonly patch: Change; readonly held?: boolean; }
+interface Edit { readonly id: number; readonly key: string; readonly patch: Change; readonly held?: boolean; readonly form?: boolean; }
 const patchOn = (saved: Settings, patch: Change) => (typeof patch === "function" ? patch(saved) : patch);
 const withEdits = (saved: Settings, edits: readonly Edit[]) => edits.reduce((s, { patch }) => mergePatch(s, patchOn(s, patch)), saved);
 
@@ -50,6 +50,8 @@ export class SettingsEdits {
   get view(): SettingsView | undefined { return this.store.get("settings"); }
   get writable() { return this.view?.writable === true; }
   get busy() { return this.edits.length > 0; }
+  /** Longer than `busy`: until the settings are read again, a next save would lose to the same revision. */
+  get writing() { return this.pending > 0; }
   get rollingBack() { return this.rolling; }
 
   get held(): HeldEdits | null {
@@ -65,7 +67,7 @@ export class SettingsEdits {
     if (!this.writable) return;
     const edits = this.lost?.edits ?? [];
     this.dropHeld();
-    for (const { key, patch } of edits) this.change(key, patch, true);
+    for (const { key, patch } of edits) this.change(key, patch, { held: true });
   }
   dropHeld(): void { this.lost = null; this.notify(); }
 
@@ -78,9 +80,10 @@ export class SettingsEdits {
   saving(key: string) { return this.edits.some((e) => e.key === key); }
   dismiss(key: string): void { this.errors.delete(key); this.notify(); }
 
-  change(key: string, patch: Change, held = false): void {
+  /** A `form` keeps its own text, so a change of it that loses to another save is told there and not offered beside the saved value. */
+  change(key: string, patch: Change, { held = false, form = false } = {}): void {
     if (!this.writable) return;
-    const edit: Edit = { id: this.nextId++, key, patch, held };
+    const edit: Edit = { id: this.nextId++, key, patch, held, form };
     if (this.lost) { const edits = this.lost.edits.filter((each) => each.key !== key); this.lost = edits.length ? { ...this.lost, edits } : null; }
     this.edits.push(edit); this.errors.delete(key); this.notify();
     void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patchOn(this.view?.settings ?? {}, patch), rev), { refresh: false }), () => {
@@ -106,8 +109,7 @@ export class SettingsEdits {
         const revision = this.basis;
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
         else await this.settle(key, revision, await send(revision), sent);
-        this.notify();
-      } finally { this.pending -= 1; }
+      } finally { this.pending -= 1; this.notify(); }
     };
     return (this.sending = this.sending.then(run, run));
   }
@@ -142,9 +144,11 @@ export class SettingsEdits {
   private async dropQueued(): Promise<boolean> { const generation = this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); return generation === this.generation; }
   private async stale(): Promise<void> {
     // The profile menu shows no kept change, so its switch goes back to the saved value, and the note says why.
-    const kept = this.edits.filter(({ key }) => key !== NOTIFICATIONS_KEY);
+    const kept = this.edits.filter(({ key, form }) => !form && key !== NOTIFICATIONS_KEY), forms = this.edits.filter(({ form }) => form);
     const before = this.basisSettings;
     if (!(await this.dropQueued())) return;
+    const read = this.view?.revision.id;
+    if (read) for (const { key } of forms) this.errors.set(key, { text: W.settingsStale, revisions: new Set([read]) });
     // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
     // A newer choice for the same field, made during that read, takes the place of the lost one. What was offered
     // before is taken from now, so a change discarded during the read stays discarded.

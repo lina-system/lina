@@ -18,6 +18,7 @@ use lina_core::backup;
 use lina_core::channels::{self, IntakeError};
 use lina_core::forge::Git;
 use lina_core::forge::ci::Ci;
+use lina_core::forge::sign_in::{BadSignIn, FORGE, FORGE_SYNC};
 use lina_core::forge::sync::{BadSync, OutsideSync, Scope};
 use lina_core::grade::{self, GradeError};
 use lina_core::judge;
@@ -26,6 +27,7 @@ use lina_core::kits::{self, refs::Library};
 use lina_core::large_files::{self, Address, LargeFiles, NotThreshold, Threshold};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
+use lina_core::memory::rhythm::{self, RhythmError};
 use lina_core::model::Magpie;
 use lina_core::nodes::{self, roster};
 use lina_core::panics;
@@ -76,6 +78,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels held <channel> <machine>
        lina-core keep channels lift <channel> <machine>
        lina-core passkey off
+       lina-core messages rhythm <room> [--weeks <n>] [--session-gap-hours <n>]
        lina-core person show
        lina-core person set [--lina-agent <id>] [--todo-agent <id>] [--watch-agent <id>] [--timezone <zone>] [--name <text>]
        lina-core responsibility list
@@ -219,6 +222,8 @@ enum Error {
     #[error(transparent)]
     People(#[from] PeopleError),
     #[error(transparent)]
+    Rhythm(#[from] RhythmError),
+    #[error(transparent)]
     Agent(#[from] agent::SetError),
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
@@ -248,6 +253,8 @@ enum Error {
     HalfSync(#[from] lina_core::forge::sync::HalfSync),
     #[error(transparent)]
     BadSync(#[from] BadSync),
+    #[error(transparent)]
+    BadSignIn(#[from] BadSignIn),
 }
 
 fn owner_config() -> Result<Config, Error> {
@@ -597,7 +604,9 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             ),
         }
     }
-    let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
+    let forge = forge.map(|url| FORGE.address(url)).transpose()?;
+    let sync_url = sync_url.map(|url| FORGE_SYNC.address(url)).transpose()?;
+    let forge_sync = OutsideSync::new(sync_url.as_deref(), sync_repos, forge.is_some())?;
     let forge_sync = outside_sync(forge_sync, sync_refs, sync_ci)?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
@@ -705,7 +714,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let launch = backup::Launch {
         program: env::current_exe()?,
         home: home.clone(),
-        forge: forge.map(str::to_owned),
+        forge: forge.clone(),
         store_container,
         large_files: lf_url.map(|url| (url.to_owned(), region.to_owned())),
     };
@@ -716,7 +725,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         engine: PathBuf::from(engine),
         engine_limit,
         forge: forge.map(|u| {
-            Git::new(u, &home).with_checks(
+            Git::new(&u, &home).with_checks(
                 forge_sync
                     .as_ref()
                     .map(OutsideSync::checks)
@@ -1172,6 +1181,32 @@ async fn responsibility_remove(
         .await
         .map_err(|e| Error::Storage(e.to_string()))?;
     println!("{removed}");
+    Ok(())
+}
+
+async fn messages_rhythm(room: &str, flags: &[&str]) -> Result<(), Error> {
+    let (mut weeks, mut session_gap_hours) = (12, 6);
+    parse_pairs(flags, |flag, value| {
+        let value = value
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or(Error::Usage)?;
+        match flag {
+            "--weeks" => weeks = value,
+            "--session-gap-hours" => session_gap_hours = value,
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let ask = rhythm::Ask {
+        room,
+        weeks,
+        session_gap_hours,
+        now: SystemTime::now().into(),
+    };
+    let found = rhythm::rhythm(&owner_client().await?, &ask).await?;
+    println!("{found:#}");
     Ok(())
 }
 
@@ -2350,6 +2385,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["passkey", "off"] => passkey_off().await,
+        ["messages", "rhythm", room, flags @ ..] => messages_rhythm(room, flags).await,
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["responsibility", "list"] => {

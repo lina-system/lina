@@ -27,7 +27,8 @@ const MARK: &str = "SELECT concat_ws(' ', count(*) FILTER (WHERE removed_at IS N
     sum(cardinality(withdrawn_tokens))) FROM public.nodes";
 const AGAIN: &str = "UPDATE public.nodes
     SET withdrawn_tokens = array_remove(array_append(withdrawn_tokens, token_sha256), NULL),
-        token_sha256 = NULL, seen_current = false, join_code_sha256 = NULL, join_until = NULL,
+        token_sha256 = NULL, seen_current = false, last_live = NULL, contact_at = NULL,
+        join_code_sha256 = NULL, join_until = NULL,
         removed_at = CASE WHEN node_id = ANY ($1) THEN now() END
     WHERE removed_at IS NULL AND (node_id = ANY ($1) OR encode(token_sha256, 'hex') = ANY ($2))
     RETURNING node_id, name, removed_at IS NULL, seen_at";

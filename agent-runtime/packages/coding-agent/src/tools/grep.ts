@@ -972,6 +972,9 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				if (method === "failed" || method === "blocked") {
 					throw new ToolError(`Cannot search ${rawPath}: ${notes.join("; ") || "the fetch failed"}`);
 				}
+				if (method === "binary" || method.startsWith("image")) {
+					throw new ToolError(`Cannot search ${rawPath}: it is not text`);
+				}
 				materializedExternalPaths.set(rawPath, materialized.path);
 				return { sourcePath: materialized.path, immutable: true };
 			};

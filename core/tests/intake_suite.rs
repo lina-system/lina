@@ -1019,6 +1019,34 @@ async fn reply_to_standalone_todo_with_thread_key_preserves_todo_kind_and_skips_
     assert_eq!(msg_count, 1);
 }
 
+/// An open to-do alpha keeps and contracts prepares, as the first half of a cross-agent decision leaves it.
+async fn assigned_todo(store: &Store, what: &str) -> uuid::Uuid {
+    let new = NewTodo {
+        goal: None,
+        task: None,
+        what,
+        why: "",
+        recommend: "",
+        material: "",
+        once_key: None,
+        options: &[],
+        due: None,
+        judgement: false,
+        held: false,
+        opened_by: OpenedBy::Person,
+    };
+    store
+        .shared(async |tx| {
+            let todo = goals::todo_open(tx, &AgentId::new("alpha"), new)
+                .await?
+                .expect("the to-do opens");
+            goals::todo_assign(tx, todo, &AgentId::new("contracts")).await?;
+            Ok(todo.0)
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn pending_cross_agent_prep_goal_recovers_on_retry_without_duplicates() {
     let db = support::database(&support::store_name());
@@ -1032,20 +1060,21 @@ async fn pending_cross_agent_prep_goal_recovers_on_retry_without_duplicates() {
         "title": "Prepare: renew vendor contract",
         "direction": "Solo preparation for owner to-do: draft renewal terms. Needs the owner before any send, spend, delete, or publish action."
     });
+    let todo = assigned_todo(&store, "renew vendor contract").await;
     store
         .shared(async |tx| {
             tx.execute(
                 "INSERT INTO public.intake_decisions (
                     request_key, agent, source, speaker_kind, sender, route, decided_by,
-                    target_kind, assigned_agent, accept_mode, reason, timeline_line,
+                    target_kind, target_id, assigned_agent, accept_mode, reason, timeline_line,
                     pending_cross_agent
                  ) VALUES (
                     $1, 'alpha', 'owner', 'owner', 'owner', 'owner_todo', 'rule:owner_todo',
-                    'todo', 'contracts', 'auto', 'owner todo',
+                    'todo', $3, 'contracts', 'auto', 'owner todo',
                     'intake source=owner route=owner_todo by=rule:owner_todo assigned=contracts',
                     $2
                  )",
-                &[&"recover-prep-1", &pending_json],
+                &[&"recover-prep-1", &pending_json, &todo],
             )
             .await?;
             Ok(())
@@ -1119,20 +1148,21 @@ async fn concurrent_pending_cross_agent_prep_goal_creates_one_goal() {
         "title": "Prepare: audit vendor SLA",
         "direction": "Solo preparation for owner to-do: audit vendor SLA. Needs the owner before any send, spend, delete, or publish action."
     });
+    let todo = assigned_todo(&store, "audit vendor SLA").await;
     store
         .shared(async |tx| {
             tx.execute(
                 "INSERT INTO public.intake_decisions (
                     request_key, agent, source, speaker_kind, sender, route, decided_by,
-                    target_kind, assigned_agent, accept_mode, reason, timeline_line,
+                    target_kind, target_id, assigned_agent, accept_mode, reason, timeline_line,
                     pending_cross_agent
                  ) VALUES (
                     $1, 'alpha', 'owner', 'owner', 'owner', 'owner_todo', 'rule:owner_todo',
-                    'todo', 'contracts', 'auto', 'owner todo',
+                    'todo', $3, 'contracts', 'auto', 'owner todo',
                     'intake source=owner route=owner_todo by=rule:owner_todo assigned=contracts',
                     $2
                  )",
-                &[&"concurrent-prep-1", &pending_json],
+                &[&"concurrent-prep-1", &pending_json, &todo],
             )
             .await?;
             Ok(())

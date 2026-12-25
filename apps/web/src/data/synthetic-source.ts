@@ -19,7 +19,7 @@ import { SyntheticAccess } from "./synthetic-access";
 import { SyntheticVersions } from "./synthetic-desk-versions";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "./synthetic-views";
 import { LAYOUT_IDS, layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
-import { currentSettings, historyView, invalidDetail, modelsView, quotaView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
+import { currentSettings, historyView, invalidDetail, modelsView, quotaView, revisionOf, settingsView, upgraded, validate, writeRevision } from "./synthetic-settings";
 
 import { agentFinalOf, FINAL_LIMIT, newMessageId, type Automation, type AutomationAction } from "../../../client/src/api/client";
 
@@ -1055,7 +1055,7 @@ export class SyntheticSource implements Source {
     if (name.trim().length < 1 || name.length > 64) return fail(400, "name must be 1 to 64 characters", "invalid_name");
     if (nodes.some((e) => e.name === name && e.joined)) return fail(409, "a node of this name has joined", "node_exists");
     if (!keeper) return fail(409, "no agent can keep this node", "no_keeper");
-    if (!nodes.some((e) => e.name === name)) nodes.push({ ...machineRow(name, keeper, null, 1, 0, []), os: null, arch: null, cpus: null, memory: null });
+    if (!nodes.some((e) => e.name === name)) nodes.push({ ...machineRow(name, keeper, null, 1, 0, []), os: null, arch: null, cpus: null, memory: null, allocation: null });
     this.changed(work("machine", name));
     setTimeout(() => this.nodeJoins(name), NODE_JOIN_MS);
     return okData({ name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S });
@@ -1080,6 +1080,7 @@ export class SyntheticSource implements Source {
     const node = nodes[at], recovered_runs = node.running;
     if (renew) {
       delete node.live;
+      delete node.lastReport;
       Object.assign(node, { joined: false, reported: false, running: 0 });
       setTimeout(() => {
         if (!nodes.includes(node) || node.reported) return;
@@ -1168,6 +1169,7 @@ export class SyntheticSource implements Source {
     const now = revisionOf(this.scene.settings).id;
     if (ifMatch === null) return refuse(428, "If-Match is required: read the settings first");
     if (ifMatch !== now) return refuse(412, `the settings changed since you read them (now ${now}): read again`);
+    if (kind === "rollback" && upgraded(this.scene.settings)) return refuse(422, "an upgrade made the newest revision, which cannot be rolled back; change the settings instead");
     const settings = next(), errors = validate(settings);
     if (errors.length) return refuse(422, invalidDetail(errors));
     const line = writeRevision(this.scene.settings, settings, by, Math.floor(nowSeconds()), rollbackOf);

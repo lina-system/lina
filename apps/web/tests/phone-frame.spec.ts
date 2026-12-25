@@ -12,7 +12,7 @@ test("page headers follow the content column and share a surface", async ({ page
       ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".me-controls"],
       ["settings", ".settings-groups"], ["settings/agents", ".settings-page .rows"],
       ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"], ["scenarios/one", ".scenario-detail .empty"],
-      ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-head"],
+      ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-title"],
       ["desk/inbox/quote.pdf", width >= 900 ? ".desk-files" : ".file-path"],
     ]) {
       await gotoSynthetic(page, `#/${route}`, `&chats=demo&todos=prepared&width=${width}`);
@@ -23,7 +23,7 @@ test("page headers follow the content column and share a surface", async ({ page
       surface ??= color;
       expect.soft(color, `${width} ${route}`).toBe(surface);
       const conversation = route.startsWith("talk/") || route.startsWith("threads/");
-      const title = (await header.locator(conversation ? ".talk-head, .thread-head" : "[data-testid=screen-title]").boundingBox())!;
+      const title = (await header.locator(conversation ? ".talk-head, .thread-title" : "[data-testid=screen-title]").boundingBox())!;
       // The wide Feed header spans the page instead of its reading column.
       // Beside the settings menu the title starts 20px into the page's own header.
       const side = page.locator(".settings-side"), menu = await side.count() ? await side.boundingBox() : null;

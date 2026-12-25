@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
@@ -18,14 +18,14 @@ const CORE: string = process.env.LINA_GLASSES_CORE || network.whitelist[0];
 function glassesManifest(): Plugin {
   return {
     name: "glasses-manifest",
-    closeBundle() {
+    generateBundle() {
       network.whitelist = [CORE];
-      writeFileSync(path.join(OUT, "app.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+      this.emitFile({ type: "asset", fileName: "app.json", source: `${JSON.stringify(manifest, null, 2)}\n` });
     },
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   root: ROOT,
   base: "./",
   plugins: [glassesManifest()],
@@ -35,5 +35,7 @@ export default defineConfig({
     __APP_COMMIT__: JSON.stringify(readCommit()),
     __LINA_WORK_ONLY__: "false",
     __LINA_GLASSES_CORE__: JSON.stringify(CORE),
+    // Only the development server has the input check (lina#82); `import.meta.env.DEV` would follow NODE_ENV into a build.
+    __LINA_GLASSES_INPUT_CHECK__: JSON.stringify(command === "serve"),
   },
-});
+}));

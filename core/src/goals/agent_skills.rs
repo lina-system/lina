@@ -13,6 +13,7 @@ use tokio_postgres::Client;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::crypto::domain::Domain;
 use crate::goals::kit::{self, Verdict};
 use crate::goals::run_skills::{Folder, SkillFile};
 use crate::goals::{Needs, RunId};
@@ -328,7 +329,8 @@ pub struct PrivateKitSource<'a> {
 /// Canonical SHA-256 content hash over the skill name and sorted files (including executable bits).
 pub fn skill_content_hash(name: &str, files: &[SkillFile]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"lina-agent-skill-v1\0");
+    hasher.update(Domain::AgentSkill.as_bytes());
+    hasher.update(b"\0");
     hasher.update((name.len() as u64).to_le_bytes());
     hasher.update(name.as_bytes());
     let mut ordered: Vec<&SkillFile> = files.iter().collect();
@@ -1193,6 +1195,14 @@ mod tests {
             executable: false,
             content: md.as_bytes().to_vec(),
         }]
+    }
+
+    #[test]
+    fn the_stored_content_hash_of_a_skill_does_not_change() {
+        assert_eq!(
+            skill_content_hash("notes", &mk_files("# Notes\n")),
+            "c977ffdd9416884600958000e8a79b56ae0399358681a4846a4ade8851641200"
+        );
     }
 
     #[test]

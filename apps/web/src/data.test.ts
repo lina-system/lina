@@ -62,6 +62,14 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(responses).toHaveLength(0);
   });
 
+  test("only the node list skips the browser's cache, whose copy holds an old reading's time", async () => {
+    const asked: [string, RequestCache | undefined][] = [];
+    const source = new HttpSource("web", { fetch: async (url, init) => { asked.push([String(url), init?.cache]); return Response.json({}); }, token: () => "token-a" });
+    await source.read("devices");
+    await source.read("agents");
+    expect(asked).toEqual([["/api/lina/nodes", "no-store"], ["/api/lina/agents", "default"]]);
+  });
+
   test("reads each route on /api/lina with token & ETag, and distinguishes offline/failed/denied/missing", async () => {
     const calls: { url: string; headers: Record<string, string> }[] = [];
     const fetchImpl = (async (url: string, init?: RequestInit) => {
@@ -586,6 +594,19 @@ describe("first-screen route discipline", () => {
       vi.useRealTimers();
     }
   });
+});
+
+test("a panel whose read a refused token stopped is read again with the new one", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  let refused = true;
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => refused ? { kind: "failed", offline: false, at: 0, denied: true } : read(name, id));
+  const store = new Store(source);
+  store.want([["automations", "ag-1"]]);
+  await vi.waitFor(() => expect(store.status("automations", "ag-1")).toBe("failed"));
+  refused = false;
+  store.replaceToken();
+  store.want([["automations", "ag-1"]]);
+  await vi.waitFor(() => expect(store.status("automations", "ag-1")).toBe("ok"));
 });
 
 describe("stored copy", () => {

@@ -522,6 +522,7 @@ fn arguments(tool: &str) -> Value {
         "report" => {
             json!({"title": "Notes", "summary": "Short", "body": "The notes are short.", "line": "Short notes"})
         }
+        "report_guide" => json!({}),
         "routine_set" => json!({"name": "daily-notes"}),
         "search" => json!({"query": "notes"}),
         "secrets" => json!({"action": "list"}),

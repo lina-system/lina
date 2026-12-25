@@ -5,7 +5,7 @@
   "A command failed.": "명령 실행 실패",
   "Running a command.": "명령 실행 중",
   "Read a source.": "자료 확인 완료",
-  "Trying again with another model.": "다른 모델로 다시 시도 중",
+  "Trying again with another model.": "다시 시도 중",
   "A step failed.": "단계 실행 실패",
   "Finished a step.": "단계 실행 완료",
   "Waiting for the usage limit to reset.": "사용 한도 초기화 대기 중",

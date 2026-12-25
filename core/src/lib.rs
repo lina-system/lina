@@ -29,7 +29,9 @@ pub(crate) use platform::assets::playbook;
 pub use platform::assets::{kits, scenarios, skills};
 pub(crate) use platform::events;
 pub use platform::models::{judge, model, quota};
-pub use platform::{day, nodes, outgoing, panics, scheduler, settings, storage_results, views};
+pub use platform::{
+    crypto, day, nodes, outgoing, panics, scheduler, settings, storage_results, views,
+};
 pub(crate) use platform::{process, quoted, text};
 
 pub use talk::calculate;

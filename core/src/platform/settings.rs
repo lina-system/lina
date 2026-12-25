@@ -16,6 +16,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 
 use crate::events;
+use crate::goals::spend::Caps;
 use crate::goals::{Person, person};
 use crate::store::{StoreError, Transaction};
 use check::check;
@@ -535,6 +536,23 @@ pub async fn settings_patch(
     settings_write(tx, &expect, SettingsEdit::Patch(patch), by, false).await
 }
 
+/// Writes the limits of a caps card an owner device approved, or returns why the settings refuse them. Every other
+/// change of them is an owner's `PATCH /settings`.
+pub(crate) async fn write_spending(
+    tx: &Transaction<'_>,
+    caps: &Caps,
+    by: &Value,
+) -> Result<Result<(), Vec<(String, String)>>, StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    Ok(
+        match settings_patch(tx, &json!({ "spending": caps }), by).await? {
+            SettingsWrite::Written { .. } => Ok(()),
+            SettingsWrite::Invalid(faults) => Err(faults),
+            SettingsWrite::Stale { .. } => unreachable!("the lock is held since the ETag was read"),
+        },
+    )
+}
+
 pub async fn channel_readers(
     tx: &Transaction<'_>,
 ) -> Result<(i32, BTreeMap<String, bool>, ChannelReadersConfig), StoreError> {
@@ -587,6 +605,11 @@ pub(crate) async fn settled_since(
 ) -> Result<bool, StoreError> {
     tx.execute(events::LOCK, &[]).await?;
     Ok(tx.query_one(CHANGED_SINCE, &[&path, &since]).await?.get(0))
+}
+
+/// The author of a revision that a migration appends.
+pub(crate) fn upgrade() -> Value {
+    json!({"kind": "cli", "principal": "lina-core", "device": "migrate"})
 }
 
 pub async fn settings_write(
@@ -652,6 +675,15 @@ pub async fn settings_write(
             return Ok(SettingsWrite::Invalid(vec![(
                 String::new(),
                 "no revision to roll back yet".to_owned(),
+            )]));
+        }
+        // The revision before an upgrade's lacks what the upgrade moved into the settings, such as the approved
+        // spending limits, so going back to it would put the defaults in force.
+        SettingsEdit::Rollback if newest.by == Some(upgrade()) => {
+            return Ok(SettingsWrite::Invalid(vec![(
+                String::new(),
+                "an upgrade made the newest revision, which cannot be rolled back; change the settings instead"
+                    .to_owned(),
             )]));
         }
         SettingsEdit::Rollback => {

@@ -43,6 +43,7 @@ export function settingPlaces({ settings, agents, connections, devices, scenario
     place(W.advanced, [], account, A.advanced, setting("advanced")),
     place(W.rules, [W.advanced], work, A.rules, setting("advanced")),
     place(W.access, [W.advanced], work, A.access, setting("advanced")),
+    place(S.spending.title, [W.advanced], account, A.spending, setting("advanced")),
     place(W.defaultRunner, [W.advanced], work, W.runner, setting("default-runner")),
     ...runnerTable(settings).map(([name]) => place(runnerName(name, settings), [W.advanced], S.only(runnerName(name, settings)), `${W.runner} ${name}`, setting(`runner/${name}`))),
     place(W.versionGroup, [W.advanced], device, A.version, setting("advanced")),
