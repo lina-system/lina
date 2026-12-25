@@ -338,7 +338,7 @@ test("Feed compose stays in the header above phone tabs and pushes a full page",
   await expect(compose).toBeVisible();
 });
 
-test("Feed annotations follow one selected paragraph and dismiss outside or on Escape", async ({ page }) => {
+test("Feed annotations follow one selected paragraph and dismiss outside or on Escape", async ({ page }, info) => {
   await gotoSynthetic(page, "#/feed/a/studio");
   const reader = page.locator(".feed-reader"), sections = reader.locator("section");
   await expect(sections.first()).toBeVisible();
@@ -352,7 +352,8 @@ test("Feed annotations follow one selected paragraph and dismiss outside or on E
   await expect(actions).toHaveCount(0);
   await sections.first().locator("p").focus();
   await expect(actions).toHaveText(["밑줄 해제", "메모"]);
-  await page.keyboard.press("Tab");
+  // WebKit moves focus to buttons with Option-Tab, as Safari does by default.
+  await page.keyboard.press(info.project.name.includes("webkit") ? "Alt+Tab" : "Tab");
   await expect(sections.first().locator("button")).toBeFocused();
   await reader.locator("h2").click();
   await expect(actions).toHaveCount(0);
