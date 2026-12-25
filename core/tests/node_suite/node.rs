@@ -2918,6 +2918,70 @@ async fn runtime652_start_once_and_protect() {
     eprintln!("RESTART652 replay_after_restart=true two_refs=true release_after_last=true");
 }
 
+/// lina#2036: another hand-back would end the same way, so the run keeps the reason and the branch stays the person's.
+#[tokio::test]
+async fn a_hand_back_refused_for_the_version_of_its_tool_keeps_the_reason() {
+    let h = Harness::with_args("hand_back_off_pin", &["--lease", "90"]).await;
+    let opts = TaskOpts {
+        kind: TaskKind::Code {
+            repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+            base: None,
+        },
+        tool: Some("pinned-stand-in"),
+        ..Default::default()
+    };
+    let (_, task, _) = h.queue_one("agent", opts).await;
+    let head = "a".repeat(40);
+    h.shared(async |tx| {
+        assert_eq!(
+            goals::branch_take_over(tx, task).await?,
+            goals::Moved::Moved
+        );
+        assert_eq!(
+            goals::branch_hand_back(tx, task, &head).await?,
+            goals::Moved::Moved
+        );
+        Ok(())
+    })
+    .await;
+    let (_, token) = h.join("agent-box").await;
+    let node = h.scripted(&token);
+    let post = async |body: Value| {
+        node.client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let poll = json!({"build":lina_core::VERSION,"room":1,"tools":["pinned-stand-in"],"claims":[],"facts":super::facts()});
+    let p = post(poll).await["prepare"].take();
+    let run = RunId(serde_json::from_value(p["run"].clone()).unwrap());
+    let start = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"kit":p["kit"],"setup":p["setup"],"checkout":head,"tool_version":"pinned-stand-in 0.9.0"}}});
+    assert!(post(start).await["run"].is_null());
+    let (state, cause, ..) = super::run_info(&h.store, run).await;
+    assert_eq!(
+        (state.as_str(), cause.as_str()),
+        (
+            "cancelled",
+            "pinned-stand-in: installed pinned-stand-in 0.9.0, pinned pinned-stand-in 1.0.0"
+        )
+    );
+    let item = h
+        .shared(async |tx| goals::item(tx, task.0, Duration::ZERO).await)
+        .await;
+    assert_eq!(
+        serde_json::to_value(item).unwrap()["task"]["branch_holder"],
+        json!("owner")
+    );
+}
+
 /// lina#2036: a run keeps the version of its first start, so a core whose pin moved since still resumes it, at that
 /// version only.
 #[tokio::test]

@@ -311,7 +311,7 @@ pub(crate) async fn accept(
             super::node_tools::off_pin(t, first, start.observed.tool_version.as_deref())
         })
     {
-        super::run_unstarted(tx, RunId(start.run), super::Claim(start.claim), &why).await?;
+        super::run::run_off_pin(tx, RunId(start.run), super::Claim(start.claim), &why).await?;
         return Ok(None);
     }
     // A first start whose version was not recorded cannot differ in it: releasing the run would only offer it again.

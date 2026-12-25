@@ -433,6 +433,7 @@ mod tests {
         "run_note",
         "work_list",
         "recorded_failure",
+        "report_guide",
         "routine_set",
         "checklist",
         "update_goal",

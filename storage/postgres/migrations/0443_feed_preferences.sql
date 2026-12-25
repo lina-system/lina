@@ -9,7 +9,7 @@
 -- One rule resolves contradictory signals: a signal stands until it is undone, and among standing signals the most
 -- restrictive wins, whatever their order. Excluding wins over following and over fewer. Hiding wins over saving.
 -- A signal that already stands is not recorded twice, so one undo restores exactly the prior effect.
--- Rollback, after memory.feed_owner_contributions got its body of 0413 back:
+-- Rollback, with a core from before this migration and after memory.feed_owner_contributions got its body of 0413 back:
 --   DROP FUNCTION memory.feed_place(bigint, text[]), memory.feed_unplaced();
 --   ALTER TABLE memory.feed_contributions DROP COLUMN places;
 --   DROP FUNCTION memory.feed_publish_check(uuid, text[], text[]), memory.feed_checks(),
