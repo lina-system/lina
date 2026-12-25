@@ -84,7 +84,8 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     };
     let folder = Path::new(folder);
     let made = source.make(folder).await;
-    // The core keeps the results of the backups it starts and tells the person itself.
+    // The core keeps the results of the backups it starts and tells the person itself, and `install.sh` sets the same
+    // variable for upgrade backups so they never mix with manual ones under `main`.
     // One that was refused because another still runs is no result: that one's own counts.
     if env::var_os(BY_CORE).is_none() && !matches!(made, Err(Error::BackupRuns(_))) {
         let outcome = made
