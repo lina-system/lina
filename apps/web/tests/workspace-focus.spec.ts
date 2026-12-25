@@ -700,7 +700,7 @@ test("at 200% zoom the page and its primary controls fit", async ({ page }) => {
 const LONG_WORD = "분기결산첨부자료최종확인본공유대상거래처담당자목록";
 const APPROVAL = {
   id: "ap-long", kind: "todo", state: "not_started", title: "secret_share", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null,
-  todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "" },
+  todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "", accepts: { options: ["approve", "reject"], reason: null }, reopen: { allowed: false, reason: "not_reopenable" } },
 } as unknown as TodoItem;
 
 for (const width of [390, 1280]) {

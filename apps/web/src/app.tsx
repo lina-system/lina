@@ -358,8 +358,8 @@ function useKeptAcrossShells(shell: "talk" | "wide" | "phone", chat: string | nu
     for (const press of ["pointerdown", "keydown"]) window.addEventListener(press, drop, true);
     return () => { drop(); for (const press of ["pointerdown", "keydown"]) window.removeEventListener(press, drop, true); };
   }, [chat]);
-  // After the effects of the new shell, whose composer takes the focus when it is free.
-  useEffect(() => { restore.current?.(); restore.current = null; }, [shell]);
+  // Once every effect of the new shell has run: its composer takes the focus when it is free, before or after this one.
+  useEffect(() => { const run = restore.current; restore.current = null; if (run) queueMicrotask(run); }, [shell]);
   return useCallback(() => {
     if (getSelection()?.isCollapsed) waiting.current?.();
     waiting.current = null;
