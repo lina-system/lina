@@ -1190,8 +1190,9 @@ BEGIN
         WHERE c.prompt_rules @> jsonb_build_array(jsonb_build_object('rule_id', copied.rule_id, 'version', copied.version));
     END LOOP;
     -- A habit quotes the turn's correction in the prompt of any conversation of the agent. The quote may be cut inside a value,
-    -- so the section goes whole and is rendered again.
-    UPDATE talk.conversations AS c SET system_prompt = regexp_replace(c.system_prompt, habits, ''), stale = true
+    -- so the section goes whole. No live habit has the line left in its place, so a chat and a goal both render the prompt again
+    -- before they use it (section_is_fresh in core/src/memory/habits.rs); a goal does not read `stale`.
+    UPDATE talk.conversations AS c SET system_prompt = regexp_replace(c.system_prompt, habits, E'\n\n## Habits from repeated corrections\n- [not kept]'), stale = true
     WHERE c.agent_id = ended.agent_id AND c.system_prompt ~ habits
         AND EXISTS (SELECT FROM memory.corrections AS r JOIN talk.messages AS m ON m.agent_id = r.agent_id AND m.uid = r.message_uid
             WHERE m.turn_id = ended.turn_id AND r.agent_id = ended.agent_id AND r.about = 'work');
