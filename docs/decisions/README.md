@@ -7,6 +7,36 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | Record | Decision | Status |
 | --- | --- | --- |
 | [0001](0001-agent-identity.md) | Keep an agent's identity independent of its assignments | Accepted |
+| [0002](0002-shared-day-private-interpretation.md) | Agents share the person's day but remember it individually | Accepted |
+| [0003](0003-forget-originals-keep-later-understanding.md) | Forgetting removes the original and its direct copies, and does not rewind what followed | Accepted |
+| [0004](0004-corrections-keep-both-times.md) | A correction keeps the old value and rechecks only what used it | Accepted |
+| [0005](0005-sources-before-summaries.md) | Memory keeps who said it and is built from originals | Accepted |
+| [0006](0006-three-time-perspectives.md) | Past, present and future run separately over one record | Accepted |
+| [0007](0007-world-and-work-independent.md) | World can be off and work is unchanged | Accepted |
+| [0008](0008-world-follows-real-time.md) | World follows real time and catches up without a flood | Accepted |
+| [0009](0009-inner-life-shows-in-behaviour.md) | Inner state shows in behaviour, never on a screen | Accepted |
+| [0010](0010-conversation-goal-task.md) | Conversation, goal and task are three separate levels | Accepted |
+| [0011](0011-acceptance-moves-responsibility.md) | Responsibility moves only on acceptance | Accepted |
+| [0012](0012-lead-agent-and-team-size.md) | A lead agent fronts a team of any size up to nine | Accepted |
+| [0013](0013-approve-the-exact-act.md) | Approval covers one exact act, and preparation needs none | Accepted |
+| [0014](0014-core-proves-completion.md) | A result is done when the core has checked its evidence | Accepted |
+| [0015](0015-check-before-retry.md) | An unknown outcome is checked before it is repeated | Accepted |
+| [0016](0016-required-module-failure-stops-product.md) | A required module that does not come back stops the product | Accepted |
+| [0017](0017-postgres-facts-neo4j-impact.md) | PostgreSQL holds facts and Neo4j finds what a correction touches | Accepted |
+| [0018](0018-external-tools-only-when-named.md) | LINA's own worker is the default and other coding tools run only when named | Accepted |
+| [0019](0019-rust-core-shared-contracts.md) | Rust at the centre, TypeScript where it earns its place, one shared contract | Accepted |
+| [0020](0020-library-layers-and-skill-ownership.md) | Official methods stay fixed at run time and each agent owns its skills | Accepted |
+| [0021](0021-service-chooses-models.md) | The service fixes the models and a subscription changes only who pays | Accepted |
+| [0022](0022-external-processing-is-a-choice.md) | The person chooses where a day record is processed, and credentials never leave | Accepted |
+| [0023](0023-listening-starts-with-the-person.md) | The glasses listen only while the person has the app open | Accepted |
+| [0024](0024-promised-reports-outlive-notifications.md) | A promised report arrives even with notifications off | Accepted |
+| [0025](0025-results-first-goal-screen.md) | A goal screen shows the result first | Accepted |
+| [0026](0026-return-to-the-same-place.md) | Leaving and coming back keeps the draft and the place | Accepted |
+| [0027](0027-built-apps-are-not-scenarios.md) | Apps that LINA builds are separate from scenarios | Accepted |
+| [0028](0028-personal-and-team-one-product.md) | Personal and team use are one product with different rules | Accepted |
+| [0029](0029-team-authority.md) | In a team, the owner of the work decides and each person approves their own name | Accepted |
+| [0030](0030-judge-improvement-on-a-cheap-model.md) | An improvement counts when it shows on a cheap model in a paired comparison | Accepted |
+| [0031](0031-first-version-builds-itself.md) | 0.1.0 is complete when LINA can be used to develop LINA | Accepted |
 
 ## Adding a record
 
