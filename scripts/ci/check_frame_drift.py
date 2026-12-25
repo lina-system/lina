@@ -6,6 +6,8 @@
 Compares:
 - core -> engine: Rust ``enum ToEngine`` vs TypeScript ``type CoreFrame``
 - engine -> core: Rust ``enum FromEngine`` vs TypeScript ``type EngineFrame``
+- engine -> core: frame names of Rust ``enum FromEngine`` vs names in ``const KNOWN``
+  inside ``decode()`` in the same Rust file
 
 Covers top-level frame names, top-level fields, and nested object fields defined in
 ``core/src/adapters/wire/frame.rs`` and ``agent-runtime/lina/frames.ts``.
@@ -545,6 +547,37 @@ def parse_rust_frames(src: str) -> tuple[dict[str, Schema], dict[str, Schema]]:
     return extract("ToEngine"), extract("FromEngine")
 
 
+def parse_known_frames(src: str) -> list[str]:
+    cleaned = _strip_rust_cfg_test(_strip_comments(src, rust=True))
+    matches = list(re.finditer(r"\bconst\s+KNOWN\b", cleaned))
+    if not matches:
+        raise ParseError(f"missing const KNOWN in {RUST_FRAMES}")
+    if len(matches) > 1:
+        raise ParseError(f"multiple const KNOWN in {RUST_FRAMES}")
+    eq = cleaned.find("=", matches[0].end())
+    if eq == -1:
+        raise ParseError(f"cannot read const KNOWN in {RUST_FRAMES}")
+    start = cleaned.find("[", eq)
+    if start == -1:
+        raise ParseError(f"cannot read const KNOWN in {RUST_FRAMES}")
+    end = _find_matching(cleaned, start, "[", "]")
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw_entry in _split_top_level(cleaned[start + 1 : end], ","):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        m = _STR_LIT_RE.match(entry)
+        if not m:
+            raise ParseError(f"cannot read const KNOWN entry {entry!r} in {RUST_FRAMES}")
+        name = m[1] if m[1] is not None else m[2]
+        if name in seen:
+            raise ParseError(f"duplicate frame name {name!r} in KNOWN")
+        seen.add(name)
+        names.append(name)
+    return names
+
+
 def _parse_ts_decls(src: str) -> tuple[dict[str, str], dict[str, str]]:
     cleaned = _strip_comments(src, rust=False)
     interfaces: dict[str, str] = {}
@@ -826,12 +859,22 @@ def _compare_direction(direction: str, rust: dict[str, Schema], ts: dict[str, Sc
         _compare_schema(direction, name, rust[name], ts[name], errors)
 
 
+def _compare_known(from_engine: dict[str, Schema], known: list[str], errors: list[str]) -> None:
+    known_names = set(known)
+    for name in sorted(set(from_engine) - known_names):
+        errors.append(f'engine->core: frame "{name}" exists only in FromEngine')
+    for name in sorted(known_names - set(from_engine)):
+        errors.append(f'engine->core: frame "{name}" exists only in KNOWN')
+
+
 def check_sources(rust_src: str, ts_src: str) -> list[str]:
     rust_core, rust_engine = parse_rust_frames(rust_src)
+    known = parse_known_frames(rust_src)
     ts_core, ts_engine = parse_ts_frames(ts_src)
     errors: list[str] = []
     _compare_direction("core->engine", rust_core, ts_core, errors)
     _compare_direction("engine->core", rust_engine, ts_engine, errors)
+    _compare_known(rust_engine, known, errors)
     return errors
 
 
