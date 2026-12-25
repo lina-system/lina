@@ -342,6 +342,11 @@ for (const [who, token, text] of [["the same account gets", null, CHAT], ["an ac
     const loaded = page.waitForEvent("load");
     await letGo();
     await loaded;
+    // Someone else starts at the root, not on the screen of the one before.
+    if (token) {
+      await expect.poll(() => new URL(page.url()).hash).toBe("#/talk");
+      await go(page, "#/talk/ag-1");
+    }
     await expect(field(page)).toHaveValue(text);
     await expect(pictures(page)).toHaveCount(token ? 0 : 1);
     await expect.poll(() => keptKeys(page)).toEqual([]);

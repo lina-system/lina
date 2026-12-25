@@ -5,7 +5,6 @@ import { forgetToken, headerToken, readToken, TOKEN_KEY, writeToken } from "../.
 import { PAIR_WORD, W } from "../../client/src/words";
 import { clearKeptDrafts } from "./kept-drafts";
 import { setPairCode } from "./pair-link";
-import { forgetPaths } from "./router";
 import { forgetPins } from "./screens/desk";
 import { clearChats } from "./screens/talk";
 import { useApp } from "./ui/parts";
@@ -27,8 +26,8 @@ export async function keepToken(store: Store, token: string, before: string | nu
     writeStorage(TOKEN_KEY, former, storageOf("local"));
     return onProblem("unkept");
   }
-  // What the person before pinned and opened is not shown to the next one.
-  if (another && former !== null) { forgetPins(); forgetToolPins(); forgetPaths(); }
+  // What the person before pinned is not shown to the next one.
+  if (another && former !== null) { forgetPins(); forgetToolPins(); }
   if (token !== before) clearChats(store);
   // Going on can replace the page, which would end the clearing.
   await cleared;

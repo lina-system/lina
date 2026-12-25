@@ -397,7 +397,7 @@ test.each<[string, (app: Signed) => Promise<unknown>, "token-a" | "token-b"]>([
   await waitFor(() => expect(hasUnsavedEdit(app.source)).toBe(false));
   // Another token starts a new page; the first one goes on in this page.
   expect(app.restart).toHaveBeenCalledTimes(token === "token-b" ? 1 : 0);
-  if (token === "token-a") await fileWithoutEdit();
+  if (token === "token-a") { await go(address); await fileWithoutEdit(); }
   expect(app.save).not.toHaveBeenCalled();
 });
 
@@ -411,6 +411,7 @@ test.each(["save", "read"] as const)("an old %s answered after the sign-out does
   await waitFor(() => expect(late === "save" ? save : read).toHaveBeenCalledOnce());
   await otherWindow("token-b");
   await enter("token-a");
+  await go(address);
   await fileWithoutEdit();
   await act(async () => { gate.open(); await settle(); });
   await fileWithoutEdit();
