@@ -3411,6 +3411,152 @@ async fn pending_summary(name: &str, depth: i32) {
     );
 }
 
+/// Storing a changed outside message holds its row and takes the events lock when it commits, for the replies linked to a
+/// to-do (lina#1595). So whoever deletes outside messages waits for their rows without the events or the graph lock.
+async fn leaves_its_locks_free_while_it_waits(gate: &Client) {
+    for lock in ["public.events", "memory.graph"] {
+        let free: bool = q1!(
+            gate,
+            "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+            lock
+        );
+        assert!(free, "{lock} is held by one that waits for a message");
+    }
+}
+
+#[tokio::test]
+async fn a_forget_of_a_channel_message_waits_for_the_one_that_stores_it_before_the_events_lock() {
+    let db = db_init("forget_chan_lock_order", &["a"]);
+    let c = owner(&db).await;
+    let gate = owner(&db).await;
+    let s = store(&db, 1).await;
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:chan-order",
+        Some("person:owner"),
+        "Forget chan:3",
+    )
+    .await;
+    batch!(
+        gate,
+        "BEGIN; UPDATE channels.messages SET text = text || ' at the pier' WHERE message_id = 3"
+    );
+    let (agent, targets) = (AgentId::new("a"), [TargetRef::Channel(3)]);
+    let forget = forget::run(&s, None, &agent, turn, &targets, Scope::Item);
+    let (forgotten, ()) = tokio::join!(forget, async {
+        waiting(&c, 1).await;
+        leaves_its_locks_free_while_it_waits(&gate).await;
+        batch!(gate, "COMMIT");
+    });
+    forgotten.unwrap();
+    eq!(cnt!(c, "channels.messages WHERE message_id = 3"), 0);
+}
+
+#[tokio::test]
+async fn leaving_a_room_out_waits_for_its_messages_before_the_events_and_graph_locks() {
+    let db = db_init("leave_out_lock_order", &["a"]);
+    let c = owner(&db).await;
+    let gate = owner(&db).await;
+    let mut leaver = owner(&db).await;
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let at = c
+        .query_one(
+            "SELECT own.channel, own.key, r.key, r.room_id FROM channels.messages AS m
+             JOIN channels.rooms AS r USING (room_id) JOIN channels.accounts AS own USING (account_id)
+             WHERE m.message_id = 3",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (channel, account, room): (&str, &str, &str) = (at.get(0), at.get(1), at.get(2));
+    batch!(
+        gate,
+        "BEGIN; UPDATE channels.messages SET text = text || ' at the pier' WHERE message_id = 3"
+    );
+    let leave = intake::leave_out(&mut leaver, channel, account, room);
+    let (left, ()) = tokio::join!(leave, async {
+        waiting(&c, 1).await;
+        leaves_its_locks_free_while_it_waits(&gate).await;
+        batch!(gate, "COMMIT");
+    });
+    left.unwrap();
+    let id: i64 = at.get(3);
+    eq!(cnt!(c, "channels.messages WHERE room_id = $1", id), 0);
+}
+
+/// A message that goes can take a line along, which asks for the forget lock. A forget holds that lock first.
+#[tokio::test]
+async fn leaving_a_room_out_waits_for_a_forget_before_the_intake_lock() {
+    let db = db_init("leave_out_forget_lock", &["a"]);
+    let c = owner(&db).await;
+    let gate = owner(&db).await;
+    let mut leaver = owner(&db).await;
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let at = c
+        .query_one(
+            "SELECT own.channel, own.key, r.key FROM channels.messages AS m
+             JOIN channels.rooms AS r USING (room_id) JOIN channels.accounts AS own USING (account_id)
+             WHERE m.message_id = 3",
+            &[],
+        )
+        .await
+        .unwrap();
+    batch!(
+        gate,
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))"
+    );
+    let leave = intake::leave_out(&mut leaver, at.get(0), at.get(1), at.get(2));
+    let (left, ()) = tokio::join!(leave, async {
+        waiting(&c, 1).await;
+        let free: bool = q1!(gate, "SELECT pg_try_advisory_xact_lock(4210019)");
+        assert!(
+            free,
+            "the intake lock is held by one that waits for a forget"
+        );
+        batch!(gate, "COMMIT");
+    });
+    left.unwrap();
+    eq!(cnt!(c, "channels.messages WHERE message_id = 3"), 0);
+}
+
+/// A batch stores its messages in the order they came and a forget locks them by id, so the two never overlap.
+#[tokio::test]
+async fn a_forget_of_a_channel_message_waits_for_a_batch_before_the_first_message() {
+    let db = db_init("forget_chan_batch", &["a"]);
+    let c = owner(&db).await;
+    let gate = owner(&db).await;
+    let s = store(&db, 1).await;
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:chan-batch",
+        Some("person:owner"),
+        "Forget chan:3",
+    )
+    .await;
+    batch!(gate, "BEGIN; SELECT pg_advisory_xact_lock(4210019)");
+    let (agent, targets) = (AgentId::new("a"), [TargetRef::Channel(3)]);
+    let forget = forget::run(&s, None, &agent, turn, &targets, Scope::Item);
+    let (forgotten, ()) = tokio::join!(forget, async {
+        waiting(&c, 1).await;
+        batch!(
+            gate,
+            "SELECT FROM channels.messages WHERE message_id = 3 FOR UPDATE NOWAIT; COMMIT"
+        );
+    });
+    forgotten.unwrap();
+    eq!(cnt!(c, "channels.messages WHERE message_id = 3"), 0);
+}
+
 /// The nightly promotion confirms a line by a channel message that is forgotten meanwhile.
 async fn promotion_beside_a_forgotten_channel_message(name: &str, promotion_first: bool) {
     use lina_core::memory::{Promote, Refiner};

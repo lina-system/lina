@@ -154,6 +154,9 @@ const CONSUME_EXACT: &str =
 const HAS_CARD_ANSWER: &str = "SELECT EXISTS (SELECT FROM permissions.decisions
      WHERE decision_id = $1 AND kind = 'approval_answer' AND evidence ->> 'card' = $2::uuid::text)";
 
+const UNSPENT: &str = "SELECT EXISTS (SELECT FROM permissions.call_grants
+     WHERE conversation_id = $1 AND content_version = $2 AND used_at IS NULL AND revoked_at IS NULL)";
+
 pub async fn grant(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -221,6 +224,11 @@ pub(crate) async fn give_back(
     )
     .await?;
     Ok(())
+}
+
+/// Whether an approval of `version` was given and neither spent nor revoked.
+pub async fn unspent(tx: &Transaction<'_>, conv: Uuid, version: &str) -> Result<bool, StoreError> {
+    Ok(tx.query_one(UNSPENT, &[&conv, &version]).await?.get(0))
 }
 
 pub async fn has_card_answer(

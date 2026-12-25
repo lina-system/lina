@@ -37,6 +37,7 @@ pub use refine::{
     promote::Promote,
     summary::Summary,
 };
+pub mod rhythm;
 pub mod routine_outputs;
 pub(crate) mod source_times;
 pub(crate) mod sources;

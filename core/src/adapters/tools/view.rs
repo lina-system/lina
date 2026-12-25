@@ -229,7 +229,7 @@ async fn run(desk: &Desk, args: &Value, call: &str) -> Result<Value, Value> {
         .ctx
         .store
         .scoped(&desk.ctx.agent, async |tx| {
-            point::view_card(tx, desk.ctx.conv, view, title, &line).await
+            point::view_card(tx, desk.ctx.conv, desk.ctx.turn, view, title, &line).await
         })
         .await
         .map_err(stored)?;

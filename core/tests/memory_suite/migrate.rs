@@ -2744,7 +2744,8 @@ async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only
         INSERT INTO goals.artifacts (run_id, name, sha256, bytes)
             VALUES ('{collected}', 'notes.md', decode(repeat('01', 32), 'hex'), 5);
     ") };
-    let saved = "SELECT to_jsonb(t) FROM goals.tasks t ORDER BY n";
+    // `prepares` comes with a later migration.
+    let saved = "SELECT to_jsonb(t) - 'prepares' FROM goals.tasks t ORDER BY n";
     let before: Vec<Value> = rows! { c, saved };
 
     store.migrate("lina");
@@ -3159,9 +3160,10 @@ async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
     let refs = c.query_one(points, &[]).await.unwrap();
     let refs: (i64, i64) = (refs.get(0), refs.get(1));
     // Without NOT NULL, which only PostgreSQL 18 keeps in pg_constraint: the migration adds a column that has it.
+    // Without constraint triggers: they move no row, and a later migration adds some to the messages.
     let rules = async |table: &str| -> Vec<String> {
         rows! { c, "SELECT contype::text || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-        WHERE conrelid = $1::text::regclass AND contype <> 'n' ORDER BY 1", table }
+        WHERE conrelid = $1::text::regclass AND contype NOT IN ('n', 't') ORDER BY 1", table }
     };
     let mut ruled = Vec::new();
     for (old, _) in CHANNEL_TABLES {

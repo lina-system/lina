@@ -33,6 +33,7 @@ pub use rules::{
 
 use crate::events;
 use crate::goals::handoff::{self, Handed};
+use crate::goals::prepare::{self, WorkPlan};
 use crate::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy, TodoId};
 use crate::memory::exclusion;
 use crate::model::Magpie;
@@ -45,6 +46,8 @@ use crate::talk;
 use crate::world::responsibilities::{self, OwnerIntent, ResolvedBy};
 
 pub(crate) const ROUTINE_PROPOSAL_ONCE_PREFIX: &str = "intake:routine_proposal:";
+/// Ends the reason of a decision whose to-do was kept without a preparation (lina#1596).
+const UNPREPARED: &str = "; not prepared: the daily preparation ceiling is reached";
 
 /// One item arriving at the receiving place.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -243,6 +246,7 @@ pub(crate) enum PreparedIntake {
 pub(crate) struct PendingCommit {
     kind: PendingCommitKind,
     standing_change: Option<StandingChange>,
+    daily_preparations: i64,
 }
 
 /// An unambiguous owner-device standing reassignment parsed from ordinary chat.
@@ -432,6 +436,7 @@ async fn prepare_inner(
                         text,
                     })),
                     standing_change: None,
+                    daily_preparations: config.daily_preparations,
                 })));
             }
             stored.decision.session_payload = session_payload_for(
@@ -577,6 +582,7 @@ async fn prepare_inner(
                     text,
                 })),
                 standing_change: None,
+                daily_preparations: config.daily_preparations,
             })));
         }
         PreCheck::WrongExchange => {
@@ -902,6 +908,7 @@ async fn prepare_inner(
             consult_op,
         })),
         standing_change,
+        daily_preparations: config.daily_preparations,
     })))
 }
 
@@ -997,6 +1004,7 @@ pub(crate) async fn commit_prepared_with_steers(
     defer_mid_run_steer: bool,
 ) -> Result<Received, IntakeError> {
     let standing_change = pending.standing_change;
+    let daily_preparations = pending.daily_preparations;
     let write = match pending.kind {
         PendingCommitKind::Write(write) => *write,
         PendingCommitKind::RetryCrossAgent(retry) => {
@@ -1010,7 +1018,14 @@ pub(crate) async fn commit_prepared_with_steers(
                 text,
             } = *retry;
             let queued_turn = if let Some(pending) = stored.pending.take() {
-                complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
+                Box::pin(complete_pending_cross_agent(
+                    store,
+                    &agent,
+                    &mut stored.decision,
+                    pending,
+                    daily_preparations,
+                ))
+                .await?
             } else {
                 None
             };
@@ -1572,9 +1587,16 @@ pub(crate) async fn commit_prepared_with_steers(
                         target_kind = Some("todo".to_owned());
                         assigned_agent = Some(resolved_agent.clone());
                         let prep_title = format!("Prepare: {title}");
+                        let asked = rules::quote_for_session(
+                            speaker_kind,
+                            &outside_source_label,
+                            &outside_date,
+                            &sender,
+                            &text,
+                        );
                         let prep_direction = format!(
-                            "Solo preparation for owner to-do {}: draft, review, and gather material for: {text}. \
-                             Needs the owner before any send, spend, delete, or publish action.",
+                            "Solo preparation for owner to-do {}: draft, review, and gather material for the request \
+                             below. Needs the owner before any send, spend, delete, or publish action.\n\n{asked}",
                             todo_id.0
                         );
                         let outside_grounds = (source == Source::Outside)
@@ -1599,21 +1621,32 @@ pub(crate) async fn commit_prepared_with_steers(
                                     agent.as_str().to_owned(),
                                 )));
                             };
-                            let prep = handoff::hand(tx, &taker, prep_item(&prep_title, &prep_direction))
-                                .await?;
-                            goals::goal_set_work_plan(
+                            let work = WorkPlan {
+                                kit: Some(work_kit.as_str()),
+                                size: Some(work_size.as_str()),
+                                placement: placement.as_deref(),
+                                node: pinned_node_id,
+                            };
+                            // Boxed, like the deferred work below: inline they make a commit outgrow a thread's 2 MiB stack.
+                            let prep = Box::pin(prepare::start(
                                 tx,
-                                prep,
-                                Some(work_kit.as_str()),
-                                Some(work_size.as_str()),
-                                placement.as_deref(),
-                                pinned_node_id,
-                            )
+                                &taker,
+                                todo_id,
+                                prep_item(&prep_title, &prep_direction),
+                                work,
+                                daily_preparations,
+                            ))
                             .await?;
-                            if let Some(grounds) = outside_grounds.as_ref() {
-                                store::record_goal_grounds(tx, &grounds.for_goal(prep.0)).await?;
+                            match prep {
+                                Some(prep) => {
+                                    if let Some(grounds) = outside_grounds.as_ref() {
+                                        store::record_goal_grounds(tx, &grounds.for_goal(prep.0))
+                                            .await?;
+                                    }
+                                }
+                                None => reason.push_str(UNPREPARED),
                             }
-                            linked_goal_id = Some(prep.0);
+                            linked_goal_id = prep.map(|goal| goal.0);
                         } else {
                             pending_cross_agent = Some(store::PendingCrossAgent::PrepGoal {
                                 assignee: resolved_agent,
@@ -1936,6 +1969,11 @@ pub(crate) async fn commit_prepared_with_steers(
                     // rather than creating an unbound work obligation for every thread message.
                 }
             }
+            if route == Route::OwnerTodo
+                && let Some(goal) = linked_goal_id
+            {
+                prepare::bind_request(tx, GoalId(goal)).await?;
+            }
             if let Some((agent_chat_conv, agent_chat_uid, _, thread)) = agent_meta {
                 let recorded_decision = delivery::decision_label(route, target_id);
                 let root_id = thread
@@ -2026,8 +2064,14 @@ pub(crate) async fn commit_prepared_with_steers(
 
     // Complete any deferred cross-agent work (on initial run or retry recovery).
     if let Some(pending) = stored.pending.take()
-        && let Some(turn) =
-            complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
+        && let Some(turn) = Box::pin(complete_pending_cross_agent(
+            store,
+            &agent,
+            &mut stored.decision,
+            pending,
+            daily_preparations,
+        ))
+        .await?
     {
         queued_turn = Some(turn);
     }
@@ -2101,6 +2145,7 @@ async fn complete_pending_cross_agent(
     agent: &AgentId,
     decision: &mut IntakeDecision,
     pending: store::PendingCrossAgent,
+    daily_preparations: i64,
 ) -> Result<Option<talk::Turn>, IntakeError> {
     match pending {
         store::PendingCrossAgent::PrepGoal {
@@ -2114,63 +2159,58 @@ async fn complete_pending_cross_agent(
             outside_grounds,
         } => {
             let assignee_id = AgentId::new(&assignee);
-            let goal_id = if let Some(existing_id) = decision.linked_goal_id {
-                existing_id
-            } else {
-                store
-                    .scoped(&assignee_id, async |tx| {
-                        store::lock_cross_agent(tx, decision.decision_id).await?;
-                        if let Some(found) =
-                            store::find_prep_goal(tx, &assignee_id, &title, &direction).await?
-                        {
-                            if let Some(grounds) = outside_grounds.as_ref() {
-                                store::record_goal_grounds(tx, &grounds.for_goal(found)).await?;
-                            }
-                            return Ok(Ok(found));
-                        }
-                        let Some(taker) = handoff::taker(tx, &assignee_id).await? else {
-                            return Ok(Err(IntakeError::UnknownAgent(assignee.clone())));
-                        };
-                        let goal = handoff::hand(tx, &taker, prep_item(&title, &direction)).await?;
-                        goals::goal_set_work_plan(
-                            tx,
-                            goal,
-                            work_kit.as_deref(),
-                            work_size.as_deref(),
-                            placement.as_deref(),
-                            pinned_node_id,
-                        )
-                        .await?;
-                        if let Some(grounds) = outside_grounds.as_ref() {
-                            store::record_goal_grounds(tx, &grounds.for_goal(goal.0)).await?;
-                        }
-                        Ok(Ok(goal.0))
-                    })
-                    .await??
-            };
-            store
-                .scoped(agent, async |tx| {
-                    store::lock_request_key(tx, decision.request_key.trim()).await?;
-                    store::complete_cross_agent(tx, decision.decision_id, Some(goal_id)).await?;
-                    if let Some(ledger_id) = goals::ledger::link_goal_for_intake_decision(
-                        tx,
-                        decision.decision_id,
-                        GoalId(goal_id),
-                    )
-                    .await?
+            let todo = TodoId(
+                decision
+                    .target_id
+                    .expect("an owner to-do decision names its to-do"),
+            );
+            // The goal, its task and the owner's request are written together, so a retry finds all of them or none.
+            let prep = store
+                .scoped(&assignee_id, async |tx| {
+                    let Some(taker) = handoff::taker(tx, &assignee_id).await? else {
+                        return Ok(Err(IntakeError::UnknownAgent(assignee.clone())));
+                    };
+                    let work = WorkPlan {
+                        kit: work_kit.as_deref(),
+                        size: work_size.as_deref(),
+                        placement: placement.as_deref(),
+                        node: pinned_node_id,
+                    };
+                    let item = prep_item(&title, &direction);
+                    let Some(goal) =
+                        prepare::start(tx, &taker, todo, item, work, daily_preparations).await?
+                    else {
+                        return Ok(Ok(None));
+                    };
+                    if let Some(grounds) = outside_grounds.as_ref() {
+                        store::record_goal_grounds(tx, &grounds.for_goal(goal.0)).await?;
+                    }
+                    if let Some(ledger_id) =
+                        goals::ledger::link_goal_for_intake_decision(tx, decision.decision_id, goal)
+                            .await?
                     {
                         goals::ledger::register_initial_goal_request(
                             tx,
-                            GoalId(goal_id),
+                            goal,
                             Some(ledger_id),
                             &direction,
                         )
                         .await?;
                     }
-                    Ok(())
+                    prepare::bind_request(tx, goal).await?;
+                    Ok(Ok(Some(goal.0)))
+                })
+                .await??;
+            let note = if prep.is_none() { UNPREPARED } else { "" };
+            store
+                .scoped(agent, async |tx| {
+                    store::lock_request_key(tx, decision.request_key.trim()).await?;
+                    store::complete_cross_agent(tx, decision.decision_id, prep, note).await
                 })
                 .await?;
-            decision.linked_goal_id = Some(goal_id);
+            decision.linked_goal_id = prep;
+            decision.reason.push_str(note);
+            decision.timeline_line.push_str(note);
             Ok(None)
         }
         store::PendingCrossAgent::GoalDelivery {
@@ -2213,7 +2253,7 @@ async fn complete_pending_cross_agent(
             store
                 .scoped(agent, async |tx| {
                     store::lock_request_key(tx, decision.request_key.trim()).await?;
-                    store::complete_cross_agent(tx, decision.decision_id, None).await
+                    store::complete_cross_agent(tx, decision.decision_id, None, "").await
                 })
                 .await?;
             Ok(delivered)
