@@ -27,7 +27,7 @@ button:disabled { cursor: default; }
    thinner one. */
 :focus-visible { outline: var(--ring-width) solid var(--ring); outline-offset: var(--ring-offset); box-shadow: inset 0 0 0 2px var(--focus-inner); }
 :where(:focus-visible) { border-radius: var(--r-ctl); }
-:is(.row > :is(a, .row-button), .todo-line > .row-button, .desk-row, .search-row, .report-version, .talk-waiting button, .code-copy, .desk-columns button, .output-card, .flat-row, .desk-file, summary):focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
+:is(.row > :is(a, .row-button, .profile-row), .todo-line > .row-button, .desk-row, .search-row, .report-version, .talk-waiting button, .code-copy, .desk-columns button, .output-card, .flat-row, .desk-file, summary):focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
 :is(.app-sidebar, .goal-list) :is(a, button):focus-visible { outline-width: 2px; outline-offset: -2px; }
 .settings :is(button, input, select, textarea):focus-visible { outline-offset: 1px; }
 .is-red { color: var(--red-text); }
@@ -212,7 +212,7 @@ button:disabled { cursor: default; }
 .row:is(.has-action, .has-control) > a[aria-current="page"] { background: none; }
 @media (forced-colors: active) { .row:not(.has-action, .has-control) > a[aria-current="page"]:not(:focus-visible), .row:is(.has-action, .has-control):has(> a[aria-current="page"]) { outline: 2px solid Highlight; outline-offset: -2px; } }
 .text-button.is-plain:not(:disabled) { color: var(--accent); font-weight: var(--w-regular); }
-.toast-slot { position: fixed; left: 0; right: 0; bottom: calc(24px + var(--safe-bottom)); z-index: 20; display: flex; justify-content: center; pointer-events: none; }
+.toast-slot { position: fixed; left: 0; right: 0; bottom: calc(24px + var(--safe-bottom)); z-index: 20; display: flex; justify-content: center; padding: 0 8px; pointer-events: none; }
 .stack ~ .toast-slot { bottom: calc(var(--phone-end) + 12px); }
 :has(.talk-controls) > .toast-slot:has(.update-offer) { bottom: calc(var(--chat-controls-height, 0px) + 44px + var(--safe-bottom)); }
 /* On a phone the offer and the lists it lies over read its lower edge from one place. */
@@ -364,7 +364,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
   box-shadow: inset 0 calc(-1 * var(--line)) var(--separator);
 }
 .settings .rows .row > :is(a, .row-body, .row-button) { gap: var(--gap); min-height: var(--row-tall); padding: var(--section-bottom) 0; }
-.settings .row > :is(a, .row-button):hover:not(:disabled) { background: var(--soft); }
+.settings .row > :is(a, .row-button, .profile-row):hover:not(:disabled) { background: var(--soft); }
 .settings .title { line-height: var(--lh-label); }
 .settings .sub { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .settings .row .mark { width: 32px; height: 32px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
@@ -772,6 +772,22 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .side-resize:hover, .side-resize:focus-visible { outline: none; box-shadow: none; background: color-mix(in srgb, var(--accent) 30%, transparent); }
 .token-entry { display: flex; flex-direction: column; gap: var(--gap); width: 100%; max-width: 420px; height: 100%; margin-inline: auto; padding: var(--inset); }
 .doing-line > .doing-more, .token-entry > .note.is-inline { flex: none; }
+.pair-checks { margin: 0; padding: 0; list-style: none; }
+.pair-checks > li { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); min-height: var(--touch-min); border-bottom: var(--line) solid var(--separator); }
+.pair-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); }
+/* While the code is being checked, the way out keeps clear of the button that sent it: a second press there must not leave. */
+.token-entry > [role=status] + .pair-actions { justify-content: flex-end; }
+.pair-actions > .settings-plain, .device-limits > .toast-undo { min-height: var(--touch-min); }
+.device-limits > .toast-undo { flex: none; min-width: var(--touch-min); }
+/* This notice stays until it is read, so it sits above the message field and the phone bar rather than on them. */
+:has(.talk-controls) > .toast-slot:has(.device-limits) { bottom: calc(var(--chat-controls-height, 0px) + 44px + var(--safe-bottom)); }
+.stack:has(.talk-controls) ~ .toast-slot:has(.device-limits) { bottom: calc(var(--chat-controls-height, 0px) + 20px + var(--phone-end)); }
+.stack:has(> .app-sidebar[data-mode=bar]) ~ .toast-slot:has(.device-limits) { bottom: var(--scroll-end); }
+.token-entry > h1:focus, .pair-line:focus { outline: none; box-shadow: none; }
+.settings-sheet-text.pair-code { text-align: center; }
+.pair-code > strong { color: var(--label); font-size: var(--t-title); letter-spacing: 0.08em; user-select: all; }
+/* A camera reads dark squares on a light ground, so the code keeps both in the dark scheme. */
+.qr-code { align-self: center; width: min(100%, 260px); aspect-ratio: 1; border-radius: var(--r-block); background: #fff; stroke: #000; shape-rendering: crispEdges; }
 .row > .todo-line { display: flex; align-items: center; padding-left: var(--inset); }
 .todo-line > .row-button { flex: 1; min-width: 0; padding: 6px var(--inset) 6px 10px; text-align: left; }
 .goal-status { flex: 0 1 auto; max-width: 45%; }

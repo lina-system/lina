@@ -11,7 +11,7 @@ interface Entry { data?: unknown; receivedAt?: number; status: Status; asked?: n
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "quota", "report", "reports", "desk", "automations"]);
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "quota", "report", "reports", "desk", "automations", "pairings"]);
 export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"], ["quota"]];
 export const SLOW_REFRESH_S = 60;
 /** One marking of the opened notice list. The mark takes in every older notice, so the unread ones on older pages are noted before it is sent. */
@@ -35,7 +35,8 @@ function readThrough(page: Routes["notices"], { through, unread }: NoticeMark): 
 }
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }
 
-const agentList = ([name, id]: Want[number]) => name === "automations" || (name === "items" && id !== undefined && agentFinalOf(id) !== null);
+/** Read only while a screen shows it, and again each time one opens. */
+const onlyShown = ([name, id]: Want[number]) => name === "automations" || name === "pairings" || (name === "items" && id !== undefined && agentFinalOf(id) !== null);
 const sameRoute = (a: Want[number], b: Want[number]) => a[0] === b[0] && a[1] === b[1];
 const hasRoute = (list: Want, target: Want[number]) => list.some((r) => sameRoute(r, target));
 const allowed = (routes: Want) => (WORK_ONLY ? routes.filter(([name]) => !AGENT_OPS_ROUTES.has(name)) : routes);
@@ -51,7 +52,7 @@ export function nextPaint(): Promise<void> {
 }
 
 export class Store {
-  version = 0; refreshes = 0; outgoingChanges = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting"; connections = 0; writing = 0;
+  version = 0; refreshes = 0; outgoingChanges = 0; lastOk: number | null = null; offlineSince: number | null = null; live: LiveState = "connecting"; connections = 0; writing = 0;
   boardFailed = false; denied = false; catchingUp = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
@@ -91,6 +92,8 @@ export class Store {
     this.shown = this.read();
   }
 
+  get offline(): boolean { return this.offlineSince !== null; }
+
   private restore(kept: StoredSnapshot): void {
     const mark = this.stored?.mark() ?? null;
     for (const [key, route] of Object.entries(kept.routes)) {
@@ -122,6 +125,8 @@ export class Store {
   private forget(): void { this.stored?.clear(); this.keptAt = null; this.refused = true; this.refusedAt = this.asked; this.allTalksNews = ++this.talkNews; this.talksDue.clear(); this.talksKept.clear(); }
   /** Nothing read before the next sign-in is kept on this device, also when its answer arrives late. */
   signOut(): void { this.forget(); }
+  /** Drops the saved copy whoever saved it: someone else signs in here. */
+  dropCopy(): void { this.stored?.clear(true); this.keptAt = null; }
 
   talkCopy = (address: TalkAddress): StoredTalk | undefined => this.stored?.loadTalks()[address];
 
@@ -203,7 +208,7 @@ export class Store {
     if (result.kind === "data" || result.kind === "unchanged") { if (asked > this.refusedAt) { this.refused = false; this.setDenied(false); } }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
-      this.offline = result.kind === "failed" && result.offline; this.boardFailed = result.kind === "failed";
+      this.offlineSince = result.kind === "failed" && result.offline ? (this.offlineSince ?? result.at) : null; this.boardFailed = result.kind === "failed";
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
     // `readCore` runs beside the queue, so an answer to an older read can arrive last.
@@ -222,7 +227,8 @@ export class Store {
           this.entries.set(key, { data: { ...held, at: held.at + passed }, receivedAt: result.at, status: "ok", mark });
           return true;
         }
-        this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok", mark });
+        // Of the other lists only the to-dos are shown with the time they were last confirmed. The quota counts from the answer that brought its own time.
+        this.entries.set(key, { ...before, receivedAt: name === "items" ? result.at : before?.receivedAt, status: before?.data === undefined ? "pending" : "ok", mark });
         return before?.status !== "ok" && before?.data !== undefined;
       case "missing": this.entries.set(key, { status: "missing" }); return before?.status !== "missing";
       case "failed": this.entries.set(key, { ...before, status: "failed", offline: result.offline }); return before?.status !== "failed";
@@ -292,7 +298,7 @@ export class Store {
     return this.queue(async () => {
       const keys = new Map<string, readonly [RouteName, string?]>();
       for (const route of allowed(routes)) {
-        if (agentList(route) && !hasRoute(this.wanted, route)) continue;
+        if (onlyShown(route) && !hasRoute(this.wanted, route)) continue;
         const [name, id] = route, key = this.key(name, id);
         if (id === undefined || this.entries.has(key)) keys.set(key, route);
       }
@@ -328,7 +334,8 @@ export class Store {
 
   healable(): boolean {
     if (this.refused || this.denied) return false;
-    return [...this.lists(), ["notices"] as const].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed") || this.ensuredFailed();
+    // A pairing is announced once, so a read of it that failed is not made up for by a later event.
+    return [...this.lists(), ["notices"] as const, ...this.wanted.filter(([name]) => name === "pairings")].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed") || this.ensuredFailed();
   }
   ensuredFailed = () => this.ensured.some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed");
   unread(name?: RouteName): boolean {
@@ -452,8 +459,8 @@ export class Store {
     this.wanted = distinct(allowed(routes));
     // An item opened again is read again: the read is what drops its waiting notifications in the core (lina#177).
     const entering = this.wanted.filter((route) =>
-      (agentList(route) || ((route[0] === "agentUsage" || route[0] === "item") && this.entries.has(this.key(...route)))) && !hasRoute(previous, route));
-    this.loadMissing(this.wanted.filter((route) => !agentList(route)), false);
+      (onlyShown(route) || ((route[0] === "agentUsage" || route[0] === "item") && this.entries.has(this.key(...route)))) && !hasRoute(previous, route));
+    this.loadMissing(this.wanted.filter((route) => !onlyShown(route)), false);
     if (entering.length) void this.queue(async () => { await this.fetchRoutes(entering); });
   }
   input = () => this.shown;

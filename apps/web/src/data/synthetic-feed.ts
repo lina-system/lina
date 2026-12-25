@@ -1,6 +1,7 @@
 import type { FeedArticle, TimelinePost } from "../../../client/src/api/unbuilt";
 import type { Scene } from "../fixtures/synthetic";
 import type { FeedReading } from "../../../client/src/model/feed";
+import { TIME_WORD } from "../../../client/src/words";
 
 const studio = {
   url: new URL("../../../../docs/design/prototype/studio.jpg", import.meta.url).href,
@@ -17,7 +18,7 @@ export function syntheticFeed({ now, agents }: Scene, newPosts = false) {
   function date(minutesAgo: number) {
     const postedAt = now - minutesAgo * 60;
     const d = new Date(postedAt * 1000);
-    return { postedAt, day: `${d.getMonth() + 1}월 ${d.getDate()}일`, time: d.toTimeString().slice(0, 5) };
+    return { postedAt, day: TIME_WORD.monthDay(d.getMonth() + 1, d.getDate()), time: d.toTimeString().slice(0, 5) };
   }
   function daily(id: string, agent: string, minutesAgo: number, text: string): TimelinePost {
     const { postedAt, time } = date(minutesAgo);

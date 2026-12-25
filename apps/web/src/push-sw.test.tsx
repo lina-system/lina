@@ -10,7 +10,7 @@ import type { ReadResult, WriteResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./data/synthetic-source";
 import { foldReason } from "../../client/src/model/fold";
-import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
+import { stampManifest, WORK_ONLY } from "./mode";
 import { writeToken } from "../../client/src/data/token";
 import { base64UrlBytes, browserPushHost, Outgoing, Push, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
 import { openApp, openGate, openProfile, settle, setWide, signedIn } from "./test/helpers";
@@ -19,6 +19,7 @@ import { Actions } from "./ui/actions";
 import { approvalOf } from "./fixtures/approvals";
 import { REPORT_IDS } from "./fixtures/reports";
 import { PUSH_LINE, PUSH_RECOMMEND, SEP, W } from "../../client/src/words";
+import { en } from "../../client/src/words-en";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -1067,9 +1068,9 @@ describe("push and the sign-in: the browser holds one subscription and one icon 
 
 describe("service worker & PWA manifest", () => {
   const SCOPE = "https://hub.example/app/";
-  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly navigate?: string; readonly data: { kind?: string; target?: string; navigate?: string }; close(): void; }
+  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly lang?: string; readonly navigate?: string; readonly data: { kind?: string; target?: string; navigate?: string }; close(): void; }
 
-  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE) {
+  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE, language?: string | (() => Promise<Response>)) {
     const listeners = new Map<string, (ev: object) => void>();
     let shown: SwShown[] = [];
     const opened: string[] = [];
@@ -1079,9 +1080,9 @@ describe("service worker & PWA manifest", () => {
     const badges: number[] = [];
     const registration = {
       scope,
-      async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; navigate?: string; data: SwShown["data"] }) {
+      async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; lang?: string; navigate?: string; data: SwShown["data"] }) {
         shows += 1;
-        const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, navigate: opts.navigate, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
+        const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, lang: opts.lang, navigate: opts.navigate, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
         shown = [...shown.filter((e) => e.tag !== opts.tag), note];
       },
       async getNotifications(f?: { tag?: string }) { return shown.filter((n) => !f?.tag || n.tag === f.tag); },
@@ -1092,7 +1093,8 @@ describe("service worker & PWA manifest", () => {
       async claim() {},
     };
     const self = { registration, clients, navigator: { setAppBadge: async (count: number) => { badges.push(count); } }, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
-    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch });
+    const caches = { match: async (url: string) => (!language || url !== `${scope}language` ? undefined : typeof language === "string" ? new Response(language) : language()) };
+    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch, caches });
     const dispatch = async (t: string, ev: object) => { let w: Promise<unknown> = Promise.resolve(); listeners.get(t)?.({ ...ev, waitUntil: (p: Promise<unknown>) => (w = p) }); await w; };
     return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, badges, opened, posted, focused };
   }
@@ -1169,7 +1171,6 @@ describe("service worker & PWA manifest", () => {
     expect(swWords.shown().map((n) => [n.title, n.body])).toEqual([
       [words, `${PUSH_LINE.ask}\n에이전트`], ["LINA", `${PUSH_LINE.ask}\n에이전트`], ["오래된 스냅숏은 얼마나 남길까요?", `${PUSH_LINE.ask}\n${PUSH_RECOMMEND}${SEP}90일\n에이전트 · 백업`],
     ]);
-    expect(readFileSync("web/public/sw.js", "utf8")).toContain(`const PUSH_RECOMMEND = ${JSON.stringify(PUSH_RECOMMEND)};`);
 
     const swClose = worker();
     await swClose.push(show({ tag: "ask:T2:1" }));
@@ -1214,6 +1215,97 @@ describe("service worker & PWA manifest", () => {
     expect(swDigest.shown().map((n) => [n.title, n.body, n.silent])).toEqual([
       ["Waiting items", `${PUSH_LINE.ask}\n${mixedDigestBody}`, true],
     ]);
+  });
+
+  test.each([
+    [undefined, "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["ko", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["xx", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["en", "en", en],
+  ] as const)("with %s kept by the page, the worker speaks %s", async (kept, lang, words) => {
+    const sw = worker([], SCOPE, kept);
+    for (const kind of Object.keys(words.PUSH_LINE) as (keyof typeof PUSH_LINE)[]) await sw.push(show({ kind, tag: kind, recommend: "90일", body: "" }));
+    expect(sw.shown().map((n) => [n.tag, n.body, n.lang])).toEqual(Object.entries(words.PUSH_LINE).map(([kind, line]) => [kind, `${line}\n${words.PUSH_RECOMMEND}${SEP}90일`, lang]));
+  });
+
+  test.each([
+    ["the cache", async () => { throw new DOMException("gone", "UnknownError"); }],
+    ["the kept language", async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("cut off")) }))],
+  ])("a notification still shows, in Korean, when %s cannot be read", async (_, kept) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const sw = worker([], SCOPE, kept);
+    await sw.push(show({ body: "" }));
+    expect(sw.shown().map((n) => [n.title, n.body, n.lang])).toEqual([["배포 순서 정하기", PUSH_LINE.ask, "ko"]]);
+  });
+
+  // A new address replaces the worker, and a reload that meets the replacement may never be answered.
+  test("a new language is kept for the worker and leaves its address as it is", async () => {
+    const register = vi.fn(async () => {}), kept = new Map<string, string>();
+    vi.stubEnv("PROD", true);
+    vi.stubGlobal("navigator", { language: "ko-KR", languages: ["ko-KR"], serviceWorker: { register } });
+    vi.stubGlobal("caches", { open: async () => ({ put: async (url: string, response: Response) => kept.set(url, await response.text()) }) });
+    try {
+      for (const language of ["ko", "en"]) {
+        localStorage.setItem("lina-app:language", language);
+        vi.resetModules();
+        (await import("./pwa")).registerServiceWorker();
+        window.dispatchEvent(new Event("load"));
+        await waitFor(() => expect([...kept.values()]).toEqual([language]));
+      }
+      expect(new Set(register.mock.calls.map(([address]: unknown[]) => address)).size).toBe(1);
+    } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); localStorage.removeItem("lina-app:language"); }
+  });
+
+  test.each([
+    ["ko", true, "LINA 작업"], ["en", true, "LINA Work"], ["ko", undefined, "LINA"], ["en", undefined, "LINA"],
+  ])("in %s, with work-only %s, the running page is named %s", async (language, workOnly, name) => {
+    const built = new DOMParser().parseFromString(readFileSync("web/index.html", "utf8"), "text/html").querySelector("meta[name=apple-mobile-web-app-title]")!;
+    document.head.append(built);
+    localStorage.setItem("lina-app:language", language);
+    vi.resetModules();
+    try {
+      (await import("./pwa")).nameApp(workOnly);
+      expect([document.title, built.getAttribute("content")]).toEqual([name, name]);
+    } finally { built.remove(); document.title = ""; localStorage.removeItem("lina-app:language"); vi.resetModules(); }
+  });
+
+  test("an English notification shows English words and still folds a path", async () => {
+    const sw = worker([], SCOPE, "en");
+    await sw.push(show({ tag: "a", title: "Pick a release day", body: "Ship it this evening?" }));
+    await sw.push(show({ tag: "b", title: "src/app.tsx changed", body: "" }));
+    expect(sw.shown().map((n) => [n.title, n.body])).toEqual([["Pick a release day", "Needs decision\nShip it this evening?"], ["LINA", "Needs decision"]]);
+  });
+
+  test("an English notification shows what an approval asks for as the core words it", async () => {
+    const sw = worker([], SCOPE, "en"), { text } = approvalOf("find-delete").words;
+    expect(text).toMatch(/[가-힣]/);
+    await sw.push(show({ tag: "a", title: text, worded: true, body: "" }));
+    expect(sw.shown().map((n) => [n.title, n.body])).toEqual([[text, "Needs decision"]]);
+  });
+
+  async function inEnglish(text: string) {
+    const sw = worker([], SCOPE, "en");
+    await sw.push(show({ title: text, recommend: text, body: text }));
+    return sw.shown().map((n) => [n.title, n.body]);
+  }
+
+  test.each([
+    "git push origin main", "Run npm run build now", "sudo reboot the server", "cargo test failed", "Then bun install and brew upgrade",
+    "root@buildhost 배포", "Copy to root@buildhost", "Open localhost:4173 to check", "Open localhost 4173", "Port open on buildhost:8080",
+    "Server at 192.0.2.10 is down", "Server at 192.0.2.10:8443 is down", "Server at 2001:db8::1 is down",
+    "Set API_TOKEN=abcd1234efgh", "Set TOKEN=abcd", "Key sk-proj-AbCdEfGhIjKlMn is set", "Key Zx9Qw8Er7Ty6Ui5Op is set", "Token AbCdEfGh-IjKlMnOp is set",
+    "Fixed foldReason in talk", "The max_retries value is wrong", "Renamed SettingsEditsForStore",
+    "Git push origin main", "Docker compose up", "Npm run build failed", "Sudo reboot the server", "Cargo test failed", "Brew upgrade is done",
+    "Yarn add preact", "Bun install failed", "Pip uninstall x", "Pip3 install x", "Apt install jq",
+    "TOKEN: abcd", "Password = hunter", "The api key: abcd", "Passcode: abcd", "Client secret: abcd", "PIN: 4821", "pwd: hunter", "passwd: hunter", "Passphrase: hunter", "OTP: 123456", "Secret key: abcd", "Private key = abcd", "Login code: 123456", "Verification code: 123456", "Bearer abcdefgh12", "Key sk-proj-abc is set", "Server at 2001:db8:0:0:0:0:0:1 is down",
+  ])("an English notification does not show %j", async (text) => {
+    expect(await inEnglish(text)).toEqual([["LINA", "Needs decision"]]);
+  });
+
+  test.each([
+    "Is the GitHub sign-in on iPhone and macOS ready?", "Update iPadOS, watchOS and iCloud tonight", "Post it on YouTube and LinkedIn, or teach JavaScript",
+    "Meet at 10:30 or 14:00?", "The vote was 3:1 on 2026-12-24", "Ask @mira about the B2B-and-B2C-marketing plan", "A well-thought-out, state-of-the-art follow-up",
+    "Book the cargo ship and buy yarn", "Make a test plan, then go for a run", "Note: 12 people said yes (4 did not)", "Move the Winston-Salem-based team to Q3?",
+    "Ask about Docker and Git", "Yarn update: the blue wool is here", "Brew test on Friday", "Bun run this Saturday?", "Rm 12 is free", "Choose a new password", "The secret of good bread", "Key: bring the spare one", "Pin the note to the door", "The bearer of good news", "Zip code 04524 or the login page?",
+  ])("an English notification shows %j", async (text) => {
+    expect(await inEnglish(text)).toEqual([[text, `Needs decision\nRecommended · ${text}\n${text}`]]);
   });
 
   // lina#33: every notification carries the absolute address of what it is about, so a browser that navigates the
@@ -1264,7 +1356,7 @@ describe("service worker & PWA manifest", () => {
     expect(pngSize(readFileSync("web/public/icons/icon-512.png"))).toEqual({ width: 512, height: 512 });
     expect(pngSize(readFileSync("web/public/icons/icon-maskable-512.png"))).toEqual({ width: 512, height: 512 });
     expect(pngSize(readFileSync("web/public/icons/apple-touch-icon.png"))).toEqual({ width: 180, height: 180 });
-    expect([WORK_ONLY, APP_NAME]).toEqual([false, "LINA"]);
+    expect(WORK_ONLY).toBe(false);
     const stamped = JSON.parse(stampManifest(readFileSync("web/public/manifest.webmanifest", "utf8"), "LINA 작업")) as { name: string; short_name: string; description: string };
     expect([stamped.name, stamped.short_name]).toEqual(["LINA 작업", "LINA 작업"]);
     expect(stamped.description).toContain("LINA 작업");

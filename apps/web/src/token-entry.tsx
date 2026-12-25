@@ -1,43 +1,77 @@
 import { useRef, useState } from "preact/hooks";
 import type { Store } from "../../client/src/data/store";
-import { forgetToken, headerToken, readToken, writeToken } from "../../client/src/data/token";
-import { W } from "../../client/src/words";
+import { readStorage, storageOf, writeStorage } from "../../client/src/data/storage";
+import { forgetToken, headerToken, readToken, TOKEN_KEY, writeToken } from "../../client/src/data/token";
+import { PAIR_WORD, W } from "../../client/src/words";
 import { clearKeptDrafts } from "./kept-drafts";
+import { setPairCode } from "./pair-link";
+import { forgetPaths } from "./router";
+import { forgetPins } from "./screens/desk";
 import { clearChats } from "./screens/talk";
+import { useApp } from "./ui/parts";
+import { forgetToolPins } from "./views/tool-pins";
 
+const ENTERED_KEY = "lina-app:entered";
+
+/**
+ * The one way a token enters this device, typed or paired. `before` is the token whose chats this window holds.
+ * `onProblem` hears why the token does not stand here: "overtaken" when another window signed in or out meanwhile.
+ */
+export async function keepToken(store: Store, token: string, before: string | null, onKept: (token: string) => void, onProblem: (problem: "refused" | "unkept" | "overtaken") => void): Promise<void> {
+  if (!headerToken(token)) return onProblem("refused");
+  const former = readToken(), another = token !== former;
+  // The old token goes first and the new one comes last, so that no window names an account in between.
+  if (another) forgetToken();
+  const cleared = !another ? null : clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed yet", error));
+  if (!writeToken(token)) {
+    writeStorage(TOKEN_KEY, former, storageOf("local"));
+    return onProblem("unkept");
+  }
+  // What the person before pinned and opened is not shown to the next one.
+  if (another && former !== null) { forgetPins(); forgetToolPins(); forgetPaths(); }
+  if (token !== before) clearChats(store);
+  // Going on can replace the page, which would end the clearing.
+  await cleared;
+  if (readToken() !== token) return onProblem("overtaken");
+  writeStorage(ENTERED_KEY, "1", storageOf("session"));
+  onKept(token);
+  store.replaceToken();
+}
+
+/** The owner may choose any text as the app token, one shaped like a pairing code too, so the person says which they type. */
 export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: string) => void }) {
-  const [value, setValue] = useState(""), [unkept, setUnkept] = useState(false), [refused, setRefused] = useState(store.denied), trimmed = value.trim();
+  const [typing, setTyping] = useState<"token" | "code">("token"), field = useRef<HTMLInputElement>(null), code = typing === "code", word = code ? PAIR_WORD.code : W.appToken;
+  const [value, setValue] = useState(""), [problem, setProblem] = useState<"refused" | "unkept" | null>(store.denied ? "refused" : null), trimmed = value.trim();
   const [before] = useState(() => readToken()), entering = useRef(false);
   const submit = async (event: Event) => {
     event.preventDefault();
     if (!trimmed || entering.current) return;
-    if (!headerToken(trimmed)) { setRefused(true); setUnkept(false); return; }
-    if (trimmed !== before) clearChats(store);
-    // The old token goes first and the new one comes last, so that no window names an account in between.
-    const another = trimmed !== readToken();
-    if (another) forgetToken();
-    const cleared = !another ? null : clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed yet", error));
-    if (!writeToken(trimmed)) { setUnkept(true); setRefused(false); return; }
-    if (cleared) {
-      // Going on can replace the page, which would end the clearing.
-      entering.current = true;
-      await cleared;
-      entering.current = false;
-      // Another window signed in or out meanwhile.
-      if (readToken() !== trimmed) return;
-    }
-    onKept(trimmed);
-    store.replaceToken();
+    if (code) return setPairCode(trimmed);
+    entering.current = true;
+    await keepToken(store, trimmed, before, onKept, (found) => { entering.current = false; setProblem(found === "overtaken" ? null : found); });
+    entering.current = false;
   };
+  const swap = () => { setTyping(code ? "token" : "code"); setValue(""); setProblem(null); field.current?.focus(); };
   return (
     <form class="token-entry" data-testid="token-entry" onSubmit={submit}>
-      <h1 class="large-title">{W.appToken}</h1>
+      <h1 class="large-title">{word}</h1>
       <label class="note is-inline">
-        <span class="visually-hidden">{W.appToken}</span>
-        <input type="password" value={value} placeholder={W.appToken} autoComplete="off" autoCapitalize="none" spellcheck={false} onInput={(e) => { setValue(e.currentTarget.value); setUnkept(false); setRefused(false); }} />
+        <span class="visually-hidden">{word}</span>
+        <input ref={field} {...(code ? { type: "text" as const } : { type: "password" as const })} value={value} placeholder={word} autoComplete="off" autoCapitalize={code ? "characters" : "none"} spellcheck={false} onInput={(e) => { setValue(e.currentTarget.value); setProblem(null); }} />
       </label>
-      <button type="submit" class="text-button" disabled={!trimmed}>{W.enter}</button>
-      {unkept || refused ? <p class="write-error" role="alert">{unkept ? W.appTokenUnkept : W.appTokenRefused}</p> : null}
+      <div class="pair-actions">
+        <button type="submit" class="settings-save" disabled={!trimmed}>{W.enter}</button>
+        <button type="button" class="settings-plain" onClick={swap} data-testid="entry-swap">{code ? PAIR_WORD.typeToken : PAIR_WORD.typeCode}</button>
+      </div>
+      {problem ? <p class="write-error" role="alert">{problem === "unkept" ? W.appTokenUnkept : W.appTokenRefused}</p> : null}
     </form>
   );
+}
+
+/** Says once after a sign-in what a device may not do here. The core decides that by device, whatever its token. */
+export function DeviceLimits() {
+  const { store } = useApp(), [entered, setEntered] = useState(() => readStorage(ENTERED_KEY, storageOf("session")) !== null);
+  if (!entered || store.get("settings")?.writable !== false) return null;
+  const close = () => { writeStorage(ENTERED_KEY, null, storageOf("session")); setEntered(false); };
+  return <div class="toast device-limits" role="status" data-testid="device-limits"><span>{PAIR_WORD.limits}</span><button type="button" class="toast-undo" onClick={close}>{PAIR_WORD.understood}</button></div>;
 }

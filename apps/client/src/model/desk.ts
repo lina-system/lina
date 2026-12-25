@@ -1,12 +1,13 @@
 import type { DeskRepo, DeskTree } from "../api/client";
+import { say } from "../language";
 import { SEP, W } from "../words";
 
-export const DESK_WORD = {
+export const DESK_WORD = say("DESK_WORD", {
   upload: "파일 올리기", exists: "같은 이름의 파일 있음", empty: "비어 있음", code: "코드",
   folders: (n: number) => `폴더 ${n}개`, files: (n: number) => `파일 ${n}개`, kinds: (kind: string, n: number) => `${kind} ${n}개`,
   current: "현재 판", comparing: "비교 중", editing: "편집 중", history: "판 기록", restore: "복원", before: "변경 전", after: "변경 후",
   clear: "필터 지우기", get: "내려받기", openOut: "새 창에서 열기", changedAt: (at: string) => `${at} 수정`,
-} as const;
+});
 
 export type DeskNode = { readonly name: string; readonly path: string; readonly children: readonly DeskNode[] } & (
   | { readonly kind: "folder" }

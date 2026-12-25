@@ -6,9 +6,11 @@ import { BACKOFF_MAX_MS, backoffMs, Live, LIVE_SETTLE_MS, routesFor, type LiveHo
 import { nowSeconds, type Source } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { storedCopy, storedKey } from "../../client/src/data/stored";
+import { clock, clockAt } from "../../client/src/time";
 import { AGENT_REPLY_DELTAS, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { FAKE_TIMERS, settle, setWide } from "./test/helpers";
+import { APP_VERSION } from "./version";
 
 function makeTab(random = () => 0) {
   let visibility: DocumentVisibilityState = "visible";
@@ -345,6 +347,16 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     return core;
   };
 
+  const keptCopies = () => {
+    const items = new Map<string, string>();
+    const copyIn = () => storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), {
+      storage: () => ({ getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), removeItem: (k) => void items.delete(k) }),
+      origin: "https://hub.test",
+      app: "test-1",
+    });
+    return { items, copyIn };
+  };
+
   test("freshness line counts consistently across shells, shows 방금 then seconds, and hides/shows across settle", async () => {
     const src1 = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const { store: s1, view: v1 } = openUi(src1);
@@ -393,13 +405,228 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     expect(v3.getByTestId("freshness-line").textContent).toBe("갱신 지연");
   });
 
+  test("a page hidden for minutes and reopened offline says when the to-dos last arrived", async () => {
+    vi.setSystemTime(new Date(2026, 6, 29, 8, 0, 0));
+    const source = new SyntheticSource();
+    const { view } = openUi(source);
+    await stepUi(5_000);
+    show("hidden");
+    await stepUi(5 * 60_000);
+    source.setStreamDown(true);
+    show("visible");
+    await stepUi(LIVE_SETTLE_MS - 1);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    await stepUi(1);
+    expect(view.getByTestId("connection-banner").textContent).toBe("실시간 연결을 다시 잇는 중마지막 갱신 08:00");
+  });
+
+  test("a failed to-do read shows the banner only once it outlasts the settle, and heals on the open stream", async () => {
+    vi.setSystemTime(new Date(2026, 6, 29, 8, 0, 0));
+    const source = new SyntheticSource(), read = source.read.bind(source);
+    let away = false;
+    source.read = ((name, id) => (away ? Promise.resolve({ kind: "failed", offline: true, at: nowSeconds() }) : read(name, id))) as Source["read"];
+    const { store, view } = openUi(source);
+    await stepUi(5 * 60_000);
+    const banners = trackWords(view.container, () => view.queryByTestId("connection-banner")?.textContent ?? "");
+
+    away = true;
+    await act(async () => store.refresh());
+    await stepUi(400);
+    away = false;
+    await stepUi(60_000);
+    expect(banners).toEqual([""]);
+
+    away = true;
+    const arrived = clock(store.lastOk!);
+    await act(async () => store.refresh());
+    await stepUi(LIVE_SETTLE_MS + 1_000);
+    expect(banners).toEqual(["", `연결 끊김마지막 갱신 ${arrived}`]);
+    expect(store.live).toBe("open");
+    away = false;
+    await stepUi(BACKOFF_MAX_MS);
+    expect(banners.at(-1)).toBe("");
+  });
+
+  test("the banner leaves by itself when the network returns long after the reads failed on an open stream", async () => {
+    const source = new SyntheticSource(), read = source.read.bind(source);
+    let away = false;
+    source.read = ((name, id) => (away ? Promise.resolve({ kind: "failed", offline: true, at: nowSeconds() }) : read(name, id))) as Source["read"];
+    const { store, view } = openUi(source);
+    await stepUi(5_000);
+    away = true;
+    await act(async () => store.refresh());
+    await stepUi(10 * 60_000);
+    expect(view.getByTestId("connection-banner").textContent).toContain("연결 끊김");
+    expect(store.live).toBe("open");
+    away = false;
+    await stepUi(BACKOFF_MAX_MS);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+  });
+
+  test("the core version is asked again when the network returns after a long outage on an open stream", async () => {
+    const source = new SyntheticSource({ core: "0.0.1-alpha.1.1" }), read = source.read.bind(source);
+    const failed = () => ({ kind: "failed", offline: true, at: nowSeconds() }) as const;
+    let away = false, holding = false, failHeld = () => {};
+    source.read = ((name, id) => {
+      if (!away) return read(name, id);
+      return name === "status" && holding ? new Promise((resolve) => { failHeld = () => resolve(failed()); }) : Promise.resolve(failed());
+    }) as Source["read"];
+    const { view } = openUi(source);
+    await stepUi(5_000);
+    expect(view.getByTestId("version-notice").textContent).toBe("코어 업데이트 필요");
+    source.setStreamDown(true);
+    await act(async () => source.dropStreams());
+    await stepUi(LIVE_SETTLE_MS);
+    away = true;
+    source.core = APP_VERSION;
+    source.setStreamDown(false);
+    await stepUi(10 * 60_000);
+    expect(source.stream.at(-1)?.open).toBe(true);
+    expect(view.getByTestId("connection-banner")).toBeTruthy();
+    // A version read sent during the outage can fail after the to-dos are back.
+    holding = true;
+    await stepUi(BACKOFF_MAX_MS);
+    away = false;
+    await stepUi(BACKOFF_MAX_MS);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    failHeld();
+    await stepUi(BACKOFF_MAX_MS);
+    expect(view.queryByTestId("version-notice")).toBeNull();
+  });
+
+  test("a kept copy opened on a core that never answers shows the banner after the settle", async () => {
+    const { copyIn } = keptCopies();
+    const first = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const stop = new Live(new Store(first, { stored: copyIn() })).start();
+    await stepUi(100);
+    stop();
+    setWide(true);
+    window.history.replaceState(null, "", "/app/#/todos");
+    const source = new SyntheticSource({ scene: first.scene });
+    source.changes = () => ({ close() {} });
+    const view = render(<App store={new Store(source, { stored: copyIn() })} />);
+    await stepUi(LIVE_SETTLE_MS - 1);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    await stepUi(1);
+    expect(view.getByTestId("connection-banner").textContent).toContain("실시간 연결을 다시 잇는 중");
+    expect(view.getByTestId("connection-status").textContent).toBe("연결 끊김");
+    expect(view.getAllByTestId("todo-row").length).toBeGreaterThan(0);
+  });
+
+  test("a read that never answers is given up, so the banner leaves once the core can be read again", async () => {
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const limit = new AbortController(); setTimeout(() => limit.abort(), ms); return limit.signal; });
+    const source = new SyntheticSource(), read = source.read.bind(source);
+    const dead = new HttpSource("web", { token: () => "token-a", fetch: (_, init) => new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted")))) });
+    let hanging = false;
+    source.read = ((name, id) => (hanging ? dead.read(name, id) : read(name, id))) as Source["read"];
+    const { store, view } = openUi(source);
+    await stepUi(5_000);
+    hanging = true;
+    void store.refresh();
+    await stepUi(10);
+    hanging = false;
+    source.setStreamDown(true);
+    await act(async () => source.dropStreams());
+    await stepUi(LIVE_SETTLE_MS);
+    expect(view.getByTestId("connection-banner")).toBeTruthy();
+    source.setStreamDown(false);
+    await stepUi(2 * 60_000);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    expect(store.live).toBe("open");
+  });
+
+  test("a connection that is closed gives up the ticket request it still waits for", async () => {
+    let asked: AbortSignal | null | undefined;
+    const source = new HttpSource("web", { token: () => "token-a", fetch: (_, init) => { asked = init?.signal; return new Promise(() => {}); } });
+    const connection = source.changes(null, { message: () => {}, closed: () => {} });
+    await vi.waitFor(() => expect(asked).toBeTruthy());
+    expect(asked!.aborted).toBe(false);
+    connection.close();
+    expect(asked!.aborted).toBe(true);
+  });
+
+  test("a read whose body stalls past the limit counts as no answer from the core", async () => {
+    const limit = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const body = new ReadableStream({ start: (stream) => limit.signal.addEventListener("abort", () => stream.error(new Error("aborted"))) });
+    const source = new HttpSource("web", { token: () => "token-a", fetch: async () => new Response(body, { status: 200 }) });
+    const read = source.read("items");
+    await Promise.resolve();
+    limit.abort();
+    expect(await read).toMatchObject({ kind: "failed", offline: true });
+  });
+
+  test("a reconnect that never answers is given up and tried again", async () => {
+    const source = new SyntheticSource(), changes = source.changes.bind(source);
+    const { store, view } = openUi(source);
+    await stepUi(5_000);
+    source.changes = () => ({ close() {} });
+    await act(async () => source.dropStreams());
+    await stepUi(LIVE_SETTLE_MS + BACKOFF_MAX_MS);
+    expect(view.getByTestId("connection-banner")).toBeTruthy();
+    source.changes = changes;
+    await stepUi(2 * 60_000);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    expect(store.live).toBe("open");
+  });
+
+  test("to-dos confirmed unchanged keep the time of that answer across a reload", async () => {
+    vi.setSystemTime(new Date(2026, 6, 29, 8, 0, 0));
+    const { copyIn } = keptCopies(), source = new SyntheticSource();
+    const store = new Store(source, { stored: copyIn() }), stop = new Live(store).start();
+    await stepUi(60 * 60_000);
+    source.read = (async () => ({ kind: "unchanged", at: nowSeconds() })) as Source["read"];
+    await store.refresh();
+    await store.caughtUp("later");
+    stop();
+    expect(clock(store.lastOk!)).toBe("09:00");
+    expect(new Store(source, { stored: copyIn() }).lastOk).toBe(store.lastOk);
+  });
+
+  test("an outage is announced once when the stream returns before the to-dos can be read", async () => {
+    const source = new SyntheticSource(), read = source.read.bind(source);
+    let away = false;
+    // Slow to fail, and stepped faster than that below: an outage that ends before the answer is drawn as ended.
+    source.read = ((name, id) => (away ? new Promise((resolve) => setTimeout(() => resolve({ kind: "failed", offline: true, at: nowSeconds() }), 500)) : read(name, id))) as Source["read"];
+    const { store, view } = openUi(source);
+    await stepUi(5_000);
+    const region = view.getByTestId("connection-status"), said = trackWords(view.container, () => region.textContent ?? "");
+    source.setStreamDown(true);
+    await act(async () => source.dropStreams());
+    await stepUi(20_000);
+    away = true;
+    source.setStreamDown(false);
+    for (let ms = 0; ms < 60_000; ms += 100) await stepUi(100);
+    expect(source.stream.at(-1)?.open).toBe(true);
+    expect(said).toEqual(["", "연결 끊김"]);
+    away = false;
+    await stepUi(BACKOFF_MAX_MS);
+    expect(said).toEqual(["", "연결 끊김", ""]);
+    expect(store.live).toBe("open");
+  });
+
+  test("an outage is announced once, however often the to-dos are left and reopened", async () => {
+    const source = new SyntheticSource();
+    const { view } = openUi(source, "#/todos", false);
+    await stepUi(5_000);
+    const region = view.getByTestId("connection-status"), said = trackWords(view.container, () => region.textContent ?? "");
+    source.setStreamDown(true);
+    await act(async () => source.dropStreams());
+    await stepUi(LIVE_SETTLE_MS);
+    for (const hash of ["#/items/T4", "#/todos"]) {
+      await go(hash);
+      await stepUi(1_000);
+    }
+    expect(view.getByTestId("connection-banner").closest("[role=status], [aria-live]")).toBeNull();
+    expect(view.getByTestId("connection-status")).toBe(region);
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    source.setStreamDown(false);
+    await stepUi(BACKOFF_MAX_MS);
+    expect(said).toEqual(["", "연결 끊김", ""]);
+  });
+
   test("kept copy two minutes old draws rows immediately and updates freshness after catchup", async () => {
-    const items = new Map<string, string>();
-    const copyIn = () => storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), {
-      storage: () => ({ getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), removeItem: (k) => void items.delete(k) }),
-      origin: "https://hub.test",
-      app: "test-1",
-    });
+    const { items, copyIn } = keptCopies();
     const first = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const stop = new Live(new Store(first, { stored: copyIn() })).start();
     await stepUi(100);
@@ -418,11 +645,14 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     const words = trackWords(view.container, line);
     expect(view.getAllByTestId("todo-row").length).toBeGreaterThan(0);
     expect(read).not.toHaveBeenCalled();
+    expect(view.queryByTestId("connection-banner")).toBeNull();
     await stepUi(LIVE_SETTLE_MS * 2);
     expect(line()).toBe("갱신 지연");
+    expect(view.getByTestId("connection-banner").textContent).toContain(`마지막 갱신 ${clockAt(kept.routes.items.receivedAt, nowSeconds())}`);
     source.setStreamDown(false);
     await stepUi(LIVE_SETTLE_MS * 10);
     expect(line()).toBe("");
+    expect(view.queryByTestId("connection-banner")).toBeNull();
     expect(words).toEqual(["갱신 지연", ""]);
   });
 

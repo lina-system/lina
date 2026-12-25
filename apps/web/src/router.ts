@@ -159,6 +159,7 @@ export function pageOf(hash: string) {
   if (route.name === "feed" && page === "compose") return page;
   if (route.name === "setting" && route.page === "me" && (page === "profile" || page === "notices")) return page;
   if ((route.name === "nodes" || (route.name === "setting" && route.page === "device")) && page === "join") return page;
+  if (route.name === "setting" && route.page === "devices" && page === "pair") return page;
   return route.name === "setting" && isFrame(route) && ["rename", "keeper", "renew", "remove"].includes(page) ? page : null;
 }
 const relatedIn = (hash: string) => new URLSearchParams(hash.split("?")[1]).get("goal");
@@ -205,9 +206,9 @@ function remember(tab: Destination, stack: readonly string[]) {
   paths = { ...paths, [tab]: stack };
   writeJson("session", sessionKey, { active, paths });
 }
-/** Drops where this tab has been; the screen it stands on stays. */
+/** Drops where this tab has been; the screen it stands on stays, for an address that only carries something in to give way to. */
 export function forgetPaths() {
-  paths = {}; recent = {}; positions.clear();
+  paths = { [active]: currentPath().slice(-1) }; recent = {}; positions.clear();
   writeJson("session", sessionKey, null);
 }
 /** An address of Settings as it reads today, so that no entry Back returns to keeps one of a removed page. */
@@ -339,6 +340,11 @@ export function navigate(to: Route | string, options: { replace?: boolean; direc
   const sibling = !search && !options.again && here.name === "talk" && next.name === "talk" && here.id !== next.id && !next.message && !next.card;
   const stack = nextPath((options.replace && (!search || pageOf(hash) === "search")) || switchView || sibling ? from.slice(0, -1) : from, hash);
   move(tab, stack, options.direction ?? directionOf(path, stack));
+}
+/** An address that only carried something in: its entry stands for where the app already was, one step above that entry. */
+export function stayHere(): void {
+  shownDepth += 1;
+  history.replaceState({ i: shownDepth }, "", currentPath().at(-1));
 }
 export function openTodoPanel(panel: TodoPanel): void {
   const shown = parse(currentHash());

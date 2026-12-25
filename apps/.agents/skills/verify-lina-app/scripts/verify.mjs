@@ -179,7 +179,7 @@ async function checkInstance(state) {
   const chromium = await loadChromium();
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const page = await browser.newPage({ locale: "ko-KR", viewport: { width: 1280, height: 800 } });
     // Probe a weekday. The sample adds a personal to-do to today's count on Sundays.
     await page.clock.setFixedTime(new Date(2026, 11, 16, 12));
     await page.goto(state.url + APP_PATH);
@@ -374,22 +374,28 @@ async function serveScene(page, sourceOptions = {}, edit = () => {}) {
     return body === undefined ? route.fulfill({ status: 404, json: { detail: "not found" } }) : route.fulfill({ json: body });
   });
   // `tail(cursor)` sends the stream's next message with no events, as the hub does between changes: the page writes its
-  // kept copy at that cursor.
+  // kept copy at that cursor. `cut(true)` drops the stream and refuses every reconnect until `cut(false)`.
   let stream = null;
+  let down = false;
   await page.routeWebSocket(
     (url) => url.pathname === api.EVENTS_PATH,
     (socket) => {
+      if (down) return void socket.close();
       stream = socket;
       socket.send(JSON.stringify({ cursor: "c1", events: [] }));
     },
   );
-  return { turns: talk.turns, scene, tail: (cursor) => stream?.send(JSON.stringify({ cursor, events: [] })) };
+  const cut = async (lost) => {
+    down = lost;
+    if (lost) await stream.close();
+  };
+  return { turns: talk.turns, scene, cut, tail: (cursor) => stream?.send(JSON.stringify({ cursor, events: [] })) };
 }
 
 // A context like the drive's, with touch, to send the touches a finger would.
 async function touchContext(page, options = {}) {
   const { width, height } = page.viewportSize();
-  const context = await page.context().browser().newContext({ baseURL: new URL(page.url()).origin, viewport: { width, height }, deviceScaleFactor: 1, hasTouch: true, ...options });
+  const context = await page.context().browser().newContext({ baseURL: new URL(page.url()).origin, locale: "ko-KR", viewport: { width, height }, deviceScaleFactor: 1, hasTouch: true, ...options });
   return context;
 }
 
@@ -1384,28 +1390,66 @@ const drivers = {
 
   async settings(page, step) {
     const header = page.getByRole("banner");
-    await step("turn every device's notifications off and on in the profile menu", async () => {
+    await step("open the profile menu from the owner's card; it starts on its notices row", async () => {
       await openApp(page, "#/talk");
-      const toggle = page.getByTestId("notification-switch");
-      check(!await toggle.count(), "the notification switch shows on Home");
+      check(!await page.getByTestId("notification-switch").count(), "the notification switch shows on Home");
       await page.getByRole("button", { name: "나", exact: true }).click();
       await page.getByTestId("person").click();
-      await toggle.waitFor();
-      if (page.viewportSize().width > 900) check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its notification switch");
-      for (const [on, word] of [[false, "꺼짐"], [true, "켜짐"]]) {
-        await toggle.click();
-        await page.locator('[data-testid="notification-switch"][aria-checked="' + on + '"]').waitFor();
-        check((await toggle.innerText()).includes(word), "the switch does not say " + word);
-        check((await page.getByRole("dialog").count()) === (page.viewportSize().width > 900 ? 1 : 0), "the switch opened another dialog");
-      }
-      return "off, then on";
+      const menu = page.getByTestId("profile-menu"), bell = menu.getByTestId("bell");
+      await bell.waitFor();
+      if (page.viewportSize().width > 900) check(await bell.evaluate((element) => element === document.activeElement), "the menu did not open on its notices row");
+      if (page.viewportSize().width > 900) await page.keyboard.press("Escape"); else await page.goBack();
+      await menu.waitFor({ state: "detached" });
+      check(await page.getByTestId("person").evaluate((element) => element === document.activeElement), "closing the menu did not return the focus to the owner's card");
+      await page.getByTestId("person").click();
+      await bell.waitFor();
+      return "opened, closed and opened again";
     });
-    await step("choose the dark scheme and the light one in the same menu", async () => {
-      for (const scheme of ["dark", "light"]) {
+    await step("turn every device's notifications off in the profile menu and on again on Me; both always show the same", async () => {
+      const wide = page.viewportSize().width > 900, menu = page.getByTestId("profile-menu"), me = page.getByTestId("me-quick");
+      const press = async (from, before, after, on) => {
+        // The keyboard passes from the notices to the switch and on to the scheme.
+        await before.focus();
+        await page.keyboard.press("Tab");
+        const toggle = from.getByTestId("notification-switch"), word = on ? "켜짐" : "꺼짐";
+        check(await toggle.evaluate((element) => element === document.activeElement), "Tab did not go from the notices to the switch");
+        await page.keyboard.press("Space");
+        for (const place of [menu, me]) {
+          if (!await place.count()) continue;
+          // A phone's profile page covers Me, so its switch is read without being seen.
+          await place.locator('[data-testid="notification-switch"][aria-checked="' + on + '"]').waitFor({ state: "attached" });
+          check((await place.getByTestId("notification-switch").textContent()).includes(word), "a switch does not say " + word);
+        }
+        check(await page.getByRole("dialog").count() === (wide && from === menu ? 1 : 0), "the switch opened another dialog");
+        await page.keyboard.press("Tab");
+        check(await after.evaluate((element) => element === document.activeElement), "Tab did not go from the switch to the scheme");
+      };
+      await press(menu, menu.getByTestId("bell"), page.getByTestId("theme-light"), false);
+      if (wide) await page.keyboard.press("Escape"); else await page.goBack();
+      await menu.waitFor({ state: "detached" });
+      await press(me, page.getByTestId("me-bell"), page.getByTestId("me-theme-light"), true);
+      await page.getByTestId("person").click();
+      check(await menu.getByTestId("notification-switch").getAttribute("aria-checked") === "true", "the menu does not show what was chosen on Me");
+      return "off in the menu, on again on Me";
+    });
+    await step("choose each scheme in the same menu; Me shows the choice, a reload keeps it and the system scheme stores none", async () => {
+      const chosen = () => page.evaluate(() => [document.documentElement.dataset.theme ?? null, localStorage.getItem("lina-app:theme")]);
+      for (const scheme of ["dark", "light", "system"]) {
         await page.getByTestId("theme-" + scheme).click();
-        check((await page.evaluate(() => document.documentElement.dataset.theme)) === scheme, "the page did not take the " + scheme + " scheme");
+        const want = scheme === "system" ? null : scheme, read = await chosen();
+        check(read.every((value) => value === want), "after " + scheme + " the page and the store hold " + JSON.stringify(read));
+        check(await page.getByTestId("me-theme-" + scheme).getAttribute("aria-pressed") === "true", "Me does not show the " + scheme + " scheme");
       }
-      return "dark, then light";
+      for (const scheme of ["light", "dark"]) {
+        await page.getByTestId("theme-" + scheme).click();
+        await page.reload();
+        // A phone keeps the profile page over the card.
+        await page.getByTestId(page.viewportSize().width > 900 ? "person" : "theme-" + scheme).waitFor();
+        check((await chosen())[0] === scheme, "a reload lost the " + scheme + " scheme");
+        if (page.viewportSize().width > 900) await page.getByTestId("person").click();
+      }
+      await page.getByTestId("theme-system").click();
+      return "dark, light, system; light and dark after a reload";
     });
     await step("open the notice switch and inspect usage, connections and the gateway", async () => {
       await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
@@ -1565,6 +1609,47 @@ const drivers = {
         else check(!await notice.count(), "a core at " + core + " shows " + (await notice.allInnerTexts()).join());
       }
       return "코어 업데이트 필요, 앱 업데이트 필요, none, none";
+    });
+  },
+
+  async "pair-device"(page, step) {
+    const sheet = page.getByTestId("pair-sheet"), qr = page.getByRole("img", { name: "기기 연결 QR" });
+    await step("the devices page makes a QR for a named device and says how long it is valid", async () => {
+      await openApp(page, "#/settings/devices");
+      await page.getByTestId("device-pair").click();
+      await page.getByRole("textbox", { name: "기기 이름" }).fill("거실 태블릿");
+      await page.getByTestId("pair-start").click();
+      await qr.waitFor({ timeout: 3_000 });
+      check(/^[A-HJ-NP-Z2-9]{10}$/.test(await page.getByTestId("pair-code").innerText()), "the code does not stand under the QR");
+      const line = await page.getByTestId("pair-state").innerText();
+      check(line === "거실 태블릿 · 10분 동안 유효", "the state reads " + line);
+      return line;
+    });
+    await step("once a device has used the QR it is gone and the pairing stands under its name", async () => {
+      await sheet.and(page.locator("[data-step=joined]")).waitFor({ timeout: 10_000 });
+      check(await qr.count() === 0, "the used QR is still drawn");
+      const line = await page.getByTestId("pair-done").innerText();
+      check(line === "거실 태블릿 · 연결됨", "the pairing reads " + line);
+      return line;
+    });
+    await step("the pairing can be ended there", async () => {
+      await page.getByTestId("pair-remove").click();
+      await sheet.waitFor({ state: "detached", timeout: 3_000 });
+      const notice = await page.getByTestId("toast").innerText();
+      check(notice === "거실 태블릿 연결 해제됨", "the notice reads " + notice);
+      return notice;
+    });
+    await step("a code nobody made stops at the code check, and the address drops it", async () => {
+      const code = "ABCDEFGHJK";
+      await page.goto("about:blank");
+      await page.goto(APP_PATH + "#pair=" + code);
+      await page.getByTestId("pair-checks").waitFor({ timeout: 3_000 });
+      const states = await page.getByTestId("pair-checks").locator("li").evaluateAll((rows) => rows.map((row) => row.dataset.state));
+      check(states.join() === "done,done,failed", "the checks read " + states.join());
+      const line = await page.getByRole("alert").innerText();
+      check(line === "쓸 수 없는 코드 · 새 QR 필요", "the alert reads " + line);
+      check(!page.url().includes(code), "the address still holds the code");
+      return line;
     });
   },
 
@@ -1880,6 +1965,46 @@ const drivers = {
       check(rows.length === 1 && rows[0] === "todo waiting", "the record holds " + JSON.stringify(rows));
       return "row 영수증 정리, record " + rows[0];
     });
+  },
+
+  async connection(page, step) {
+    await openApp(page, "#/todos");
+    // Its own context with the service worker blocked: the app's worker passes reads past page.route.
+    const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
+    try {
+      const own = await context.newPage();
+      const { cut } = await serveScene(own);
+      const banner = own.getByTestId("connection-banner");
+      const said = own.getByTestId("connection-status");
+      const rows = own.getByTestId("todo-row");
+      let count = 0;
+      await step("connected: the to-dos carry no banner", async () => {
+        await own.goto("/app/#/todos");
+        await freshnessReads(own, "");
+        count = await rows.count();
+        check(count > 0, "no to-do row");
+        check((await banner.count()) === 0, "a banner over a live list");
+        check((await text(said)) === "", "an outage is read out over a live list");
+        return count + " rows, no banner";
+      });
+      await step("the stream is lost: the banner says so with the last update, over the same rows", async () => {
+        await cut(true);
+        await waitCheck(banner.waitFor({ timeout: 10_000 }), "no banner");
+        const words = await text(banner);
+        check(/실시간 연결을 다시 잇는 중\s*마지막 갱신 \d{2}:\d{2}$/.test(words), "the banner reads " + words);
+        check((await text(said)) === "연결 끊김", "read out: " + (await text(said)));
+        check((await rows.count()) === count, "the rows changed");
+        return words;
+      });
+      await step("the stream returns: the banner leaves", async () => {
+        await cut(false);
+        await waitCheck(banner.waitFor({ state: "detached", timeout: 40_000 }), "the banner stayed");
+        check((await text(said)) === "", "the outage is still read out");
+        return "no banner";
+      });
+    } finally {
+      await context.close();
+    }
   },
 
   async scenarios(page, step) {
@@ -3128,6 +3253,71 @@ const drivers = {
     });
   },
 
+  async language(page, step) {
+    const DRAFT = "보내지 않고 둔 말", choices = page.getByTestId("settings-language");
+    const reads = async (where, lang, name) => {
+      await where.locator('html[lang="' + lang + '"]').waitFor({ state: "attached", timeout: 10_000 });
+      await where.getByRole("heading", { name, exact: true }).first().waitFor();
+    };
+    const find = async (query, href) => {
+      await page.getByTestId("settings-search").fill(query);
+      const found = page.getByTestId("settings-result").first().getByRole("link");
+      check((await found.getAttribute("href")) === href, query + " finds " + (await found.getAttribute("href")) + " first");
+      return found;
+    };
+    const choose = async (name, lang, heading) => {
+      const loaded = page.waitForEvent("load");
+      await choices.getByRole("radio", { name, exact: true }).click();
+      await loaded;
+      await reads(page, lang, heading);
+      await choices.getByRole("radio", { name, exact: true, checked: true }).waitFor();
+    };
+    const field = page.locator(".agent-talk-form textarea");
+    await step("leave a draft in Pesk's chat and choose English under 설정, found by its name", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await field.fill(DRAFT);
+      await page.evaluate(() => { location.hash = "#/settings"; });
+      await reads(page, "ko", "설정");
+      await (await find("영어", "#/settings/language")).click();
+      await choose("English", "en", "Language");
+      return hashOf(page) + ", lang en, English checked";
+    });
+    await step("the service worker keeps its address and is told English", async () => {
+      await waitCheck(page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.scriptURL.endsWith("/sw.js") && (await (await caches.match("/app/language"))?.text()) === "en", null, { timeout: 15_000 }), "no active worker told English");
+      return "sw.js, en";
+    });
+    await step("the draft is still in Pesk's chat", async () => {
+      await page.evaluate(() => { location.hash = "#/talk/ag-1"; });
+      await field.waitFor();
+      check((await field.inputValue()) === DRAFT, "the field holds " + JSON.stringify(await field.inputValue()));
+      return (await field.getAttribute("placeholder")) + ": " + DRAFT;
+    });
+    await step("English holds after a reload, and 한국어 brings Korean back", async () => {
+      await openApp(page, "#/settings");
+      await reads(page, "en", "Settings");
+      const found = await find("알람", "#/settings/alerts"), line = await found.innerText();
+      check(line.includes("Notifications"), "알람 finds " + line);
+      await page.evaluate(() => { location.hash = "#/settings/language"; });
+      await choose("한국어", "ko", "언어");
+      return "알람 finds Notifications, then 언어";
+    });
+    await step("with nothing chosen, an English browser shows English and a French one Korean", async () => {
+      const shown = [];
+      for (const [locale, lang, settings] of [["en-US", "en", "Settings"], ["fr-FR", "ko", "설정"]]) {
+        const context = await touchContext(page, { locale });
+        try {
+          const own = await context.newPage();
+          await openApp(own, "#/settings");
+          await reads(own, lang, settings);
+          shown.push(locale + " " + settings);
+        } finally {
+          await context.close();
+        }
+      }
+      return shown.join(", ");
+    });
+  },
+
   async install(page, step) {
     await step("open the app", async () => {
       await openApp(page, "#/");
@@ -3204,6 +3394,18 @@ const drivers = {
       await settled(page);
       return hashOf(page);
     });
+    await step("open the notices from their row on Me and close them back to it", async () => {
+      await openApp(page, "#/me");
+      const row = page.getByTestId("me-bell");
+      await row.click();
+      await rows.nth(2).waitFor();
+      if (wide) await page.keyboard.press("Escape"); else await page.goBack();
+      await list.waitFor({ state: "detached" });
+      check(await row.evaluate((el) => el === document.activeElement), "the focus did not return to the notices row");
+      const left = await text(row);
+      check(/읽지 않음 0/.test(left), `the row reads ${left} after its notices were opened`);
+      return left;
+    });
   },
 };
 
@@ -3253,7 +3455,7 @@ async function drive(args) {
       for (const width of WIDTHS) {
         const dir = path.join(evidenceRoot, id);
         mkdirSync(dir, { recursive: true });
-        const context = await browser.newContext({ baseURL: state.url, viewport: { width, height: width > 600 ? 800 : 844 }, deviceScaleFactor: 1 });
+        const context = await browser.newContext({ baseURL: state.url, locale: "ko-KR", viewport: { width, height: width > 600 ? 800 : 844 }, deviceScaleFactor: 1 });
         const page = await context.newPage();
         const steps = [];
         let defect = null;

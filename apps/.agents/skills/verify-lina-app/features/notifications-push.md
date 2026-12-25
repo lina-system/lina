@@ -21,9 +21,11 @@ A pushed notice opens the app at what it is about (lina#33): the character's cha
 - Showing a report, expanding a row of the to-do list, or opening a listed to-do or goal card in the list's chat panel sends `POST /outgoing/seen` once per opening. A report that has not loaded sends nothing. The core drops the rows of an item whose detail it serves, so the detail screens send nothing; an item opened again is read again. An item that changes while no screen shows it takes its new row from the lists, and is read by itself only when they do not hold it.
 - A refused seen call is logged and the screen stays as it is. While the item stays open, the call goes again whenever the app reads the number for one of the first three reasons above.
 - A floor approval card is never answered by a reply typed to its notice or by chat text: the notice opens the card, and only `승인` or `거절` on the card ends it. Words sent to it are refused (`400 not_an_option`); a reply to a to-do that has closed meanwhile is refused (`409 not_open`).
+- `알림` opens from its row on `나` or from the profile menu. Closing it returns the focus to where it was opened; Back in a list opened from the menu goes to the menu. On a phone, a list opened from the profile page closes to that page with the focus on its Back button.
 
 ## Sub-features
 
+- `notice-list` opens the notices from `나` and from the profile menu.
 - `notice-card` opens the chat of the card's agent at the card, with the field ready.
 - `notice-unloaded` opens the right chat for an item the app has not loaded.
 - `notice-first-row` opens the list of what waits at its first row.
@@ -52,6 +54,7 @@ Preconditions:
 - **Card alone.** Load `/app/?source=synthetic&cards=demo#/talk?card=G7`. The address becomes `#/talk/ag-1?card=G7` and the card is marked as above.
 - **First row.** Load `/app/?source=synthetic#/todos?at=first`. The address becomes `#/todos` and the first row's button has the focus.
 - **Notice list.** Load `/app/?source=synthetic#/me`, open the profile menu and choose `알림`. The tabs read `전체 3` and `안 읽음 2`, two rows carry the unread dot, and `안 읽음` leaves those two. Go back and choose `알림` again: `안 읽음 0` and no dot, because opening marked them. The first row opens `#/talk/ag-1?card=G1`.
+- **From Me.** Load `/app/?source=synthetic#/me` and choose the `알림` row. Escape, or Back on a phone, returns the focus to the row, which then reads `읽지 않음 0`.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/notifications-push/notifications-push-1280.png` and `-390.png`, with the step log in the matching `.json`.
 
 ## Gotchas

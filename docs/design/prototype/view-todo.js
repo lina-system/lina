@@ -33,7 +33,7 @@ function todo() {
   const groups = (grouped ? [...new Set(mine.map(group))] : ['오늘', '이번 주', '나중']).filter((g) =>
     mine.some((t) => group(t) === g),
   )
-  return `<div class="page todos"><form class="inline quick" id="add"><input required name="title" placeholder="새 할 일" autocomplete="off"><select name="agent" aria-label="담당"><option value="">담당</option>${names.map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select><button aria-label="추가">${icon('plus')}</button></form>
+  return `<div class="page todos">${connectionBanner()}<form class="inline quick" id="add"><input required name="title" placeholder="새 할 일" autocomplete="off"><select name="agent" aria-label="담당"><option value="">담당</option>${names.map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select><button aria-label="추가">${icon('plus')}</button></form>
     <div class="inline"><h2>내 할 일</h2><small class="grow">${mine.length}</small><div class="filters">${['날짜', '목표'].map((s, i) => btn('group:' + i, s, i === +grouped ? 'active' : '')).join('')}</div></div>
     ${groups
       .map(
