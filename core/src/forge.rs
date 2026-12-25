@@ -27,6 +27,7 @@ use crate::talk::{self, Notice};
 pub mod ci;
 pub mod jobs;
 pub mod pulls;
+pub mod sign_in;
 pub mod sync;
 
 pub const INBOX: &str = "inbox";
@@ -288,9 +289,10 @@ impl Git {
     }
 
     /// The inverse of [`Self::url`]: the repository `url` is this forge's address of. A `file://` address and the
-    /// plain absolute path of the same folder name the same place, as in [`Self::local_folder`].
+    /// plain absolute path of the same folder name the same place, as in [`Self::local_folder`]. The sign-in is no part of it.
     pub fn repo_named(&self, url: &str) -> Option<String> {
-        let (prefix, suffix) = self.url.split_once("{repo}")?;
+        let own = sign_in::bare(&self.url);
+        let (prefix, suffix) = own.split_once("{repo}")?;
         let other = match url.strip_prefix("file://") {
             Some(path) => path.to_owned(),
             None => format!("file://{url}"),
@@ -1147,7 +1149,8 @@ async fn git_out(
 ) -> Result<Output, ForgeError> {
     let name = args[0].to_owned();
     let mut cmd = Command::new("git");
-    cmd.current_dir(dir).args(args);
+    cmd.current_dir(dir);
+    sign_in::arguments(&mut cmd, args);
     for (k, v) in [
         ("GIT_TERMINAL_PROMPT", "0"),
         // Paths from requests are literal, never pathspec magic.
