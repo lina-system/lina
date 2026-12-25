@@ -957,6 +957,10 @@ export class TailBuffer {
 // OutputSink — line-buffered output with file spill support
 // =============================================================================
 
+/** A control sequence that is not complete at the end of a line's text: an escape, CSI, OSC, or another string. */
+const OPEN_CONTROL = /\x1b(?:[ -/]*|\[[^@-~\x1b\n]*|\][^\x07\x1b\n]*\x1b?|[PX^_][^\x1b\n]*\x1b?)$/;
+const OPEN_CONTROL_MAX_CHARS = 4096;
+
 /** Captures bounded inline output while optionally preserving a full artifact. */
 export class OutputSink {
 	#buffer = "";
@@ -974,6 +978,8 @@ export class OutputSink {
 	#lastChunkTime = 0;
 	#pendingChunk = "";
 	#pendingCarriageReturn = false;
+	/** A control sequence whose rest is in a later chunk. */
+	#openControl = "";
 	#pendingChunkTimer: Timer | undefined;
 
 	// Per-line column cap streaming state (persists across `push` calls so a
@@ -1111,10 +1117,33 @@ export class OutputSink {
 	 */
 	push(chunk: string, options?: { inline?: string; emitInline?: boolean }): void {
 		if (this.#finalized) return;
+		this.#ingest(this.#holdOpenControl(chunk), options);
+	}
+
+	/** Strips, masks and stores text that ends outside a control sequence. */
+	#ingest(chunk: string, options?: { inline?: string; emitInline?: boolean }): void {
 		chunk = sanitizeWithOptionalSixelPassthrough(chunk, text => sanitizeText(this.#normalizeCarriageReturns(text)));
 		// After the clean-up, which can join a value that control characters split.
 		if (this.#mask) chunk = this.#mask.push(chunk);
 		this.#take(chunk, options);
+	}
+
+	/**
+	 * Holds back a control sequence that the end of `chunk` cuts, up to the end of its line: stripped in two parts, its
+	 * second part would stay as text, also within a value that the mask then misses.
+	 */
+	#holdOpenControl(chunk: string): string {
+		const text = this.#openControl + chunk;
+		this.#openControl = "";
+		const line = text.lastIndexOf(NL) + 1;
+		if (text.indexOf("\x1b", line) === -1) return text;
+		const open = OPEN_CONTROL.exec(text.slice(line));
+		if (!open) return text;
+		const at = line + open.index;
+		// Too long to wait for: without its first character it is plain text, which the mask sees whole.
+		if (text.length - at > OPEN_CONTROL_MAX_CHARS) return text.slice(0, at) + text.slice(at + 1);
+		this.#openControl = text.slice(at);
+		return text.slice(0, at);
 	}
 
 	/** Stores one clean, masked chunk and tells the live callback. */
@@ -1557,6 +1586,8 @@ export class OutputSink {
 		this.#truncated = false;
 		this.#pendingChunk = "";
 		this.#pendingCarriageReturn = false;
+		this.#openControl = "";
+		this.#mask?.drop();
 	}
 
 	#clearPendingChunkTimer(): void {
@@ -1704,6 +1735,11 @@ export class OutputSink {
 	}
 
 	async dump(notice?: string): Promise<OutputSummary> {
+		if (this.#openControl && !this.#finalized) {
+			const open = this.#openControl;
+			this.#openControl = "";
+			this.#ingest(open);
+		}
 		if (this.#pendingCarriageReturn) {
 			this.#pendingCarriageReturn = false;
 			this.push(NL);

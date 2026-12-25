@@ -8,9 +8,11 @@ const h = useHarness();
 const SECRET = "Qz7vKx2WmR9tLp4Yc8Hd";
 /** Longer than a line may be. */
 const LONG = "Jw3nBf6Gs1".repeat(120);
+/** A value of several lines; the long one is wider than a line may be. */
+const KEYFILE = `{\n  "data": "${"Hs5Dv8Np2Z".repeat(90)}"\n}`;
 /** Whether any five characters of a secret are there. */
 const leaks = (text: string): boolean =>
-	[SECRET, LONG.slice(0, 14)].some(secret =>
+	[SECRET, LONG.slice(0, 14), KEYFILE.slice(13, 27)].some(secret =>
 		Array.from({ length: secret.length - 4 }, (_, at) => secret.slice(at, at + 5)).some(piece =>
 			text.includes(piece),
 		),
@@ -40,6 +42,13 @@ test.each([
 			timeout: 1,
 		},
 	],
+	["one line of a longer value is cut at", { command: `echo "$DEPLOY_FILE" | grep data` }],
+	[
+		"a colour code in two pieces stands at",
+		{
+			command: `printf '%s\\033[01;3' "\${DEPLOY_TOKEN:0:8}"; sleep 0.3; printf '1m%s\\n' "\${DEPLOY_TOKEN:8}"; echo "$DEPLOY_TOKEN"`,
+		},
+	],
 	["a background command's output is cut at", { command: `printf '%750s%s\\n' "" "$DEPLOY_TOKEN"`, async: true }],
 ])(
 	"a secret at the point %s leaves no piece",
@@ -48,7 +57,10 @@ test.each([
 		const lines = `for n in $(seq 230 270); do printf "%\${n}s%s\\n" "" "$DEPLOY_TOKEN" | tr ' ' x; done`;
 		await Bun.write(path.join(layout.project, "rsync"), `#!/bin/sh\n${lines}\n`);
 		await fs.chmod(path.join(layout.project, "rsync"), 0o755);
-		const engine = await h.open(layout, { async_jobs: true, env: { DEPLOY_TOKEN: SECRET, DEPLOY_KEY: LONG } });
+		const engine = await h.open(layout, {
+			async_jobs: true,
+			env: { DEPLOY_TOKEN: SECRET, DEPLOY_KEY: LONG, DEPLOY_FILE: KEYFILE },
+		});
 		h.recorder.script(call("bash", args), DONE, DONE);
 		engine.send(say("Run."));
 		await engine.driveTurn();

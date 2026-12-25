@@ -25,6 +25,19 @@ export class StreamMask {
 		return this.#masked || this.#held.length >= SURE_CHARS;
 	}
 
+	/** Whether a whole text holds a value, or ends in what looks like the start of one. */
+	finds(text: string): boolean {
+		const whole = new StreamMask(this.#values, this.#mask);
+		whole.push(text);
+		return whole.masked;
+	}
+
+	/** Forgets the held end, because the text it belongs to is replaced. */
+	drop(): void {
+		this.#held = "";
+		this.#told = 0;
+	}
+
 	push(piece: string): string {
 		const text = this.#held + piece;
 		// Where each value comes next; looked up again only once the text before it is done.

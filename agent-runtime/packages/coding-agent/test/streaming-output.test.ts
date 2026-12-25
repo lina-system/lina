@@ -348,6 +348,36 @@ describe("OutputSink", () => {
 			}
 		});
 
+		test("with a control sequence within it, wherever the stream is cut", async () => {
+			for (const control of [
+				"\x1b[01;31m\x1b[K",
+				"\x1b]8;;http://a.example\x07",
+				"\x1b]8;;http://a.example\x1b\\",
+				"\x1b(B",
+			]) {
+				const text = `a ${SECRET.slice(0, 8)}${control}${SECRET.slice(8)} b`;
+				for (let at = 1; at < text.length; at++) {
+					const sink = new OutputSink({ mask: mask() });
+					sink.push(text.slice(0, at));
+					sink.push(text.slice(at));
+					expect((await sink.dump()).output).toBe("a # b");
+				}
+			}
+			// One that never ends is given out as text, masked.
+			const sink = new OutputSink({ mask: mask() });
+			sink.push(`\x1b]8;;${"u".repeat(5000)}${SECRET.slice(0, 8)}`);
+			sink.push(`${SECRET.slice(8)} end`);
+			expect((await sink.dump()).output).toBe(`]8;;${"u".repeat(5000)}# end`);
+		});
+
+		test("and holds nothing of a text that is replaced", async () => {
+			const sink = new OutputSink({ mask: mask() });
+			sink.push("total Qz");
+			sink.replace("ok");
+			sink.push("\nfoot");
+			expect((await sink.dump()).output).toBe("ok\nfoot");
+		});
+
 		test("and leaves output without the secret, and every limit, as they are", async () => {
 			const options = { spillThreshold: 96, headBytes: 40, maxColumns: 24, artifactMaxBytes: 300 };
 			const run = async (extra: OutputSinkOptions) => {

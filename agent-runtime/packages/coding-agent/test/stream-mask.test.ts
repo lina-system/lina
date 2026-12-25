@@ -15,6 +15,16 @@ test("every way to split a text gives the same masked text", () => {
 	}
 });
 
+test("a whole text is searched apart from the stream", () => {
+	const stream = mask();
+	expect([stream.finds("x abc y"), stream.finds("x inven"), stream.finds("x in"), stream.masked]).toEqual([
+		true,
+		true,
+		false,
+		false,
+	]);
+});
+
 test("a pause hides the long start of a value, and what completes it later is masked", () => {
 	const stream = mask();
 	expect(stream.push("see invented-to") + stream.pause()).toBe("see #");

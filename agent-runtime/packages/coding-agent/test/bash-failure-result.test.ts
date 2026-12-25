@@ -4,13 +4,14 @@ import * as path from "node:path";
 import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import type { Skill } from "@lina-agent-runtime/coding-agent/extensibility/skills";
 import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
-import { BashTool } from "@lina-agent-runtime/coding-agent/tools/bash";
+import { BashTool, setHostCommandEnv } from "@lina-agent-runtime/coding-agent/tools/bash";
 import { formatRawOutputNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta-format";
 import { Shell } from "@lina-agent-runtime/natives";
 import { TempDir } from "@lina-agent-runtime/utils";
 
 afterEach(() => {
 	mock.restore();
+	setHostCommandEnv({});
 });
 
 function makeSession(settings: Record<string, unknown> = {}): ToolSession {
@@ -222,6 +223,41 @@ describe("BashTool execution results", () => {
 			expect(await Bun.file(temp.join("1.log")).text()).toBe(originalText);
 		},
 	);
+
+	it("keeps the masked output when a summary holds a secret that the stream did not deliver", async () => {
+		const secret = "Qz7vKx2WmR9tLp4Yc8Hd";
+		setHostCommandEnv({ DEPLOY_TOKEN: secret }, "#");
+		const originalText = `first\nkey ${secret}\n`;
+		const text = `key ${secret.slice(0, 9)}…\n`;
+		spyOn(Shell.prototype, "run").mockImplementation(async (_options, onChunk) => {
+			onChunk?.(null, "first\n");
+			return {
+				exitCode: 0,
+				cancelled: false,
+				timedOut: false,
+				workingDir: process.cwd(),
+				movedCwd: false,
+				errexit: false,
+				exited: false,
+				outputIncomplete: true,
+				minimized: {
+					filter: "lint",
+					text,
+					originalText,
+					inputBytes: originalText.length,
+					outputBytes: text.length,
+				},
+			};
+		});
+		using temp = TempDir.createSync("@bash-minimized-secret-");
+		const session = makeSession();
+		session.allocateOutputArtifact = async () => ({ id: "1", path: temp.join("1.log") });
+		const result = await new BashTool(session).execute("call-secret-summary", { command: "pnpm lint" });
+		expect(output(result)).toContain("first");
+		expect(output(result)).toContain("[output incomplete:");
+		expect(output(result)).not.toContain(secret.slice(0, 5));
+		expect(await Bun.file(temp.join("1.log")).exists()).toBe(false);
+	});
 
 	it("preserves final-stage output when a pipeline ends in head or tail", async () => {
 		const tool = new BashTool(makeSession());

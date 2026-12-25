@@ -19,7 +19,7 @@ import {
 	type ShellSpeech,
 } from "@lina-agent-runtime/natives";
 import { isShellTrace, type ShellTrace } from "@lina-agent-runtime/wire";
-import { logger } from "@lina-agent-runtime/utils";
+import { logger, sanitizeText } from "@lina-agent-runtime/utils";
 import { formatOutputIncompleteNotice, formatTimeoutNotice } from "../tools/details/bash";
 import { formatRawOutputNotice } from "../tools/output-meta-format";
 import { $env } from "@lina-agent-runtime/utils/env";
@@ -1094,8 +1094,12 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 		// only once the original is addressable — a caller that returns no id
 		// (or an unavailable allocator) must keep the raw stream rather than
 		// silently dropping the diagnostics the summary elided.
-		// The rewrite was cut from the raw bytes, so the masked stream stays when they held a value.
-		const minimized = options?.mask?.masked ? undefined : winner.result.minimized;
+		// The rewrite was cut from the raw bytes, so the masked stream stays when they held a value. The stream can have
+		// missed the end of them.
+		const mask = options?.mask;
+		const rewrite = winner.result.minimized;
+		const secret = mask?.masked || (rewrite && mask?.finds(sanitizeText(rewrite.originalText)));
+		const minimized = secret ? undefined : rewrite;
 		let minimizedMeta: MinimizedMeta | undefined;
 		if (minimized && minimized.text !== minimized.originalText) {
 			const info = {

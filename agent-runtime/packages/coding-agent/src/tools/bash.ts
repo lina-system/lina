@@ -34,7 +34,7 @@ import {
 	ShellDeadline,
 	shellBuiltins,
 } from "@lina-agent-runtime/natives";
-import { $which, isEnoent, logger, prompt, spillUrl } from "@lina-agent-runtime/utils";
+import { $which, isEnoent, logger, prompt, sanitizeText, spillUrl } from "@lina-agent-runtime/utils";
 import { $env } from "@lina-agent-runtime/utils/env";
 import {
 	compileNotifyPattern,
@@ -562,13 +562,18 @@ export function setHostCommandEnv(env: Record<string, string>, mask?: string): v
 	hostCommandValues = { values: values.sort((a, b) => b.length - a.length), mask: mask ?? "" };
 }
 
-/** Masks the host's values in the stream of one command; undefined when the host gave none to mask. */
+/**
+ * Masks the host's values in the stream of one command; undefined when the host gave none to mask. The long lines of a
+ * value and the way JSON writes it count too, as in what the node masks: a cut would hide them from it.
+ */
 function hostStreamMask(): StreamMask | undefined {
 	const { values, mask } = hostCommandValues;
-	// Also as the sink cleans output: with plain line ends.
-	return values.length === 0
-		? undefined
-		: new StreamMask([...values, ...values.map(value => value.replace(/\r\n?/g, "\n"))], mask);
+	if (values.length === 0) return undefined;
+	const lines = values.flatMap(value => (value.includes("\n") ? value.split("\n") : []));
+	const printed = [...values, ...lines.filter(line => line.length >= 8)];
+	const spelled = printed.flatMap(text => [text, JSON.stringify(text).slice(1, -1)]);
+	// Also as the sink cleans output: with plain line ends and without control characters.
+	return new StreamMask([...spelled, ...spelled.map(text => sanitizeText(text.replace(/\r\n?/g, "\n")))], mask);
 }
 
 /** `sanitize`, then the host's values masked; `sanitize` itself when the host gave none to mask. */
