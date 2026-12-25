@@ -215,6 +215,32 @@ it("shows no unmasked text of a long line that it cannot read whole", async () =
 	}
 });
 
+it("shows no unmasked text of a multiline match that it cannot read whole", async () => {
+	const file = path.join(dir, "large-lines.txt");
+	const filler = "filler\n".repeat(700_000);
+	const value = token(5, 900);
+	const words = (length: number) => "word ".repeat(length / 5);
+	for (const first of [6_000, 7_600])
+		for (let before = 8_300; before <= 8_800; before += 50) {
+			await Bun.write(
+				file,
+				`bb function a(){${words(first)}\n${words(before)}"kind":"note","token":"${value}"${words(30_000)}\nreturn 1}\n${filler}`,
+			);
+			expect(tornTokens(await grep(file, "function(?:.|\\n)*return|note", byField))).toBeNull();
+		}
+});
+
+it("shows no start of a torn value where a match stands just before it", async () => {
+	const file = path.join(dir, "large-edge.txt");
+	const filler = "filler\n".repeat(700_000);
+	for (const length of [7_800, 8_000, 8_100])
+		for (let before = 8_300; before <= 8_700; before += 20) {
+			const line = `... ${"w".repeat(before)}needle ${"w".repeat(180)}"token":"${token(5, length)}"${"w".repeat(30_000)}`;
+			await Bun.write(file, `${line}\n${filler}`);
+			expect(tornTokens(await grep(file, "needle", byField))).toBeNull();
+		}
+});
+
 it("shows no unmasked text behind a cut start that it cannot read whole", async () => {
 	const file = path.join(dir, "large-cut.jsonl");
 	const filler = "filler\n".repeat(700_000);

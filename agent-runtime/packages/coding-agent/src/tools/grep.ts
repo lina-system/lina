@@ -722,8 +722,18 @@ async function maskWideLines(
 		if (again?.lineNumber !== 1 || again.line !== match.line || again.column !== match.column) return undefined;
 		return { line: first(text)!.line, plain: first(text, DEFAULT_MAX_COLUMN)!.line };
 	};
-	/** The line to mask and `plain`, what the search shows of it when it holds nothing to mask. */
-	const prepare = async (match: GrepMatch): Promise<CutText & { plain: string }> => {
+	/** Offset in `text` of the first place the pattern finds in it, or 0. */
+	const foundAt = (text: string): number => {
+		const found = first(text, 1);
+		if (found?.column === undefined) return 0;
+		const line = fromLine(text, found.lineNumber) ?? text;
+		return text.length - line.length + columnOffset(line, found.column);
+	};
+	/**
+	 * The line to mask and `plain`, what the search shows of it when it holds nothing to mask. Without `plain` a window is
+	 * taken from the part between `from` and `to`.
+	 */
+	const prepare = async (match: GrepMatch): Promise<CutText & { plain: string | undefined }> => {
 		if (!match.truncated) {
 			const text = match.line;
 			const window = first(text, DEFAULT_MAX_COLUMN);
@@ -749,30 +759,10 @@ async function maskWideLines(
 		const cutEnd = tornEnd(match.line);
 		const text = match.line.slice(cutStart ? 3 : 0, cutEnd ? -3 : undefined);
 		const to = cutEnd ? marginStart(text) : undefined;
-		const window = first(text, DEFAULT_MAX_COLUMN);
-		if (!cutStart) {
-			const at = match.column === undefined ? 0 : columnOffset(text, match.column);
-			// Behind `to` a value can be torn without any trace.
-			if (at >= (to ?? text.length)) return { text, to, at, plain: MATCH_NOT_SHOWN };
-			const near = to === undefined || at + DEFAULT_MAX_COLUMN <= to;
-			// The pattern does not find the match again when the line's cut end took a part of it.
-			const plain =
-				near && window !== undefined && window.column === match.column
-					? window.line
-					: `${at > 0 ? "..." : ""}${head(text.slice(at, to), DEFAULT_MAX_COLUMN - 6)}...`;
-			return { text, to, at, plain };
-		}
-		const at = window?.column === undefined ? 0 : columnOffset(text, window.column);
-		const from = truncateHeadBytes(text, MASK_MARGIN_BYTES).text.length;
-		// The place found can be another than the search's own, and lie where a value is torn.
-		if (to !== undefined && at >= to) return { text, from, to, at, plain: MATCH_NOT_SHOWN };
-		// A match wider than the window is shown from its start, and has less than the margin before it.
-		if (at < from)
-			return { text, from, to, at: from, plain: `...${head(text.slice(from), DEFAULT_MAX_COLUMN - 6)}...` };
-		const plain = window?.line.startsWith("...")
-			? window.line
-			: `...${head(text.slice(at), DEFAULT_MAX_COLUMN - 6)}...`;
-		return { text, from, to, at, plain };
+		const from = cutStart ? truncateHeadBytes(text, MASK_MARGIN_BYTES).text.length : undefined;
+		const at = cutStart ? Math.max(from!, foundAt(text)) : columnOffset(text, match.column ?? 1);
+		// No `plain`: the search's own window could reach a value torn before `from` or behind `to`.
+		return { text, from, to, at, plain: to !== undefined && at >= to ? MATCH_NOT_SHOWN : undefined };
 	};
 	const parts = await Promise.all(found.map(prepare));
 	const contextParts = context.map(({ line }): CutText => {
@@ -785,8 +775,8 @@ async function maskWideLines(
 		const { from = 0, to, plain } = parts[index]!;
 		const shown = masked[index];
 		match.truncated = true;
-		if (!shown?.changed || plain === MATCH_NOT_SHOWN) {
-			match.line = shown ? plain : NOT_SHOWN;
+		if (!shown || plain === MATCH_NOT_SHOWN || (plain !== undefined && !shown.changed)) {
+			match.line = shown && plain !== undefined ? plain : NOT_SHOWN;
 			continue;
 		}
 		if (from === 0 && to === undefined && !wide(shown.text)) {
