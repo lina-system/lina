@@ -80,10 +80,14 @@ pub(crate) async fn read(tx: &Transaction<'_>, rows: &[Row]) -> Result<Vec<Said>
             }
             let (typed, attached) = split(content, r.get("typed"));
             Said {
-                // An option can be picked by its number, and an answer taken back is none.
-                words: match answer {
-                    Some(answer) if answer.is_empty() || typed.trim().parse::<usize>().is_ok() => {
-                        answer
+                // An answer taken back is none. A number stands for the option it picked; when it picked none, it is
+                // only a number, whatever the store kept as the answer.
+                words: match answered {
+                    Some(card) if card.answer.as_deref().unwrap_or_default().is_empty() => {
+                        String::new()
+                    }
+                    Some(card) if card.picked && typed.trim().parse::<usize>().is_ok() => {
+                        answer.unwrap_or_default()
                     }
                     _ => typed.to_owned(),
                 },
@@ -92,6 +96,11 @@ pub(crate) async fn read(tx: &Transaction<'_>, rows: &[Row]) -> Result<Vec<Said>
             }
         })
         .collect())
+}
+
+/// An answer the store holds, without the text of files and pages that older ones kept beside the words.
+pub(crate) fn answered_words(stored: &str) -> &str {
+    split(stored, None).0.trim_end()
 }
 
 /// Splits a message's text into what the person typed and what the core put after it: the quoted text, the names of

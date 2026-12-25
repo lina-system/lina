@@ -984,10 +984,16 @@ async fn close_checked(
         && query_col(tx, PLANNED, &[&todo.0]).await?;
     crate::permissions::write_grant::card_ended(tx, todo.0, approved).await?;
     if matches!(ended_by, EndedBy::Person)
+        && let Some(words) = answer
+        && let Some(once_key) = row.get::<_, Option<&str>>(3)
+    {
+        // An answer without words, such as a file alone, answers the question too.
+        record_question_answer(tx, once_key, row.get(4), row.get(5), words).await?;
+    }
+    if matches!(ended_by, EndedBy::Person)
         && let Some(words) = answer.filter(|w| !w.is_empty())
         && let Some(once_key) = row.get::<_, Option<&str>>(3)
     {
-        record_question_answer(tx, once_key, row.get(4), row.get(5), words).await?;
         super::acts::answered(tx, once_key, words).await?;
         super::outward::answered(tx, once_key, row.get(4), words).await?;
         if let Err(reason) =
@@ -1421,7 +1427,9 @@ pub async fn question_answered_before(
             &[&prefix, &once_key, &what, &options],
         )
         .await?;
-    Ok(row.map(|r| r.get(0)))
+    Ok(row
+        .map(|r| crate::talk::goals::answered_words(r.get(0)).to_owned())
+        .filter(|answer| !answer.is_empty()))
 }
 
 pub async fn todo_answered_before(

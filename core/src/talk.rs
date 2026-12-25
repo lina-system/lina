@@ -1294,6 +1294,7 @@ pub(crate) async fn admit_owner_turn(
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
+        &input.typed(),
         plain,
     )
     .await?;

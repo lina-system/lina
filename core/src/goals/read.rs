@@ -427,7 +427,8 @@ const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approva
 // The to-do holds its latest answer only. One given before `told_at` is the one that message brought: its turn is made right
 // after the answer, and a card answered again got that answer later.
 const PERSON_ANSWERS: &str = "SELECT told.todo_id, told.told_at, w.what,
-        CASE WHEN w.state = 'done' AND w.ended_by = 'person' AND w.state_at <= told.told_at THEN w.answer END
+        CASE WHEN w.state = 'done' AND w.ended_by = 'person' AND w.state_at <= told.told_at THEN w.answer END,
+        w.answer = ANY (w.options) IS TRUE
     FROM unnest($1::uuid[], $2::timestamptz[]) AS told (todo_id, told_at)
     JOIN goals.todos AS w ON w.todo_id = told.todo_id";
 const WENT: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos WHERE todo_id = $1";
@@ -934,6 +935,8 @@ pub async fn todo_told(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told
 pub(crate) struct CardAnswer {
     pub question: String,
     pub answer: Option<String>,
+    /// The answer is one of the card's options.
+    pub picked: bool,
 }
 
 /// The cards that messages answered, by the to-do each one names and the time it told the answer.
@@ -949,6 +952,7 @@ pub(crate) async fn person_answers(
             let card = CardAnswer {
                 question: r.get(2),
                 answer: r.get(3),
+                picked: r.get(4),
             };
             ((r.get(0), r.get(1)), card)
         })

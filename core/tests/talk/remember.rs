@@ -1006,6 +1006,28 @@ async fn remember_keeps_the_persons_answer_on_a_card() {
     assert_eq!(kept, [FACT]);
 }
 
+/// A number that is no option of the card says nothing, also when the file beside it states the fact.
+#[tokio::test]
+async fn remember_takes_no_fact_from_a_file_beside_a_number_on_a_card() {
+    let ask = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "It is free."});
+    let r = rs! {
+        call1("call_ask", "clarify", ask), says("I asked."),
+        rcall!("call_carded", remember {"text": FILED}), says("Done.")
+    };
+    let (db, m, core) = start_alpha("talk_remember_card_number", r);
+    say_ok(&core, "Plan the visit.").await;
+    let card = on_person(&core).await.remove(0);
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, FILED);
+    let body = json!({"parts": [
+        {"type": "text", "text": "9"},
+        {"type": "file", "name": "list.txt", "media_type": "text/plain", "data": data},
+    ]});
+    let url = format!("{}/goals/items/{}/talk", api(&core), vs(&card, "id"));
+    whole(go(client().post(url).json(&body)).await).await;
+    assert_eq!(res(&m.requests()[3], "call_carded")["kept"], Value::Null);
+    assert_eq!(db_cnt(&db, "memory.lines").await, 0);
+}
+
 /// More than a bare "No", and still nothing of what the question says.
 #[tokio::test]
 async fn remember_takes_no_part_of_the_question_the_person_corrects_on_a_card() {

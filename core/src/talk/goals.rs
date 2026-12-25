@@ -19,7 +19,7 @@ pub(crate) use super::history::{
 };
 pub(crate) use super::input::Input;
 pub(crate) use super::point::card as point_card;
-pub(crate) use super::said::Said as OwnerWords;
+pub(crate) use super::said::{Said as OwnerWords, answered_words};
 pub(crate) use super::speech::speech;
 pub(crate) use super::tool_calls::answered as question_answered;
 pub(crate) use super::{
