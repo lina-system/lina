@@ -23,7 +23,7 @@
 #     also after going back to the release that never finished, and the run which then finishes all print that same backup and restore command, however old the backup is, that the
 #     command gives back the previous release, and that the next upgrade which finishes removes the old backup;
 #   - runs the command on the upgraded server, and asserts that it removes a backup of more than 30 days ago;
-#   - removes a device, forgets a message and leaves a chat room out after the upgrade, and asserts that no restore brings one back: a
+#   - removes a device, forgets a message, excludes a detail and leaves a chat room out after the upgrade, and asserts that no restore brings one back: a
 #     previous release that cannot apply the list of them is refused, and the store in place stays; one that can comes back
 #     without them, also after a list of another installation, a restore that failed and one that was cut short, during
 #     which the server does not start and another backup is refused.
@@ -578,6 +578,9 @@ if [[ $("$(dirname "${old_restore#bash }")/release/lina-core" 2>&1 || true) != *
     [[ $(db "SELECT count(*) FROM memory.forgotten") == 1 ]] || fail "no message is recorded as forgotten"
     refused "$old_restore" "cannot repeat that (found: forgotten)" "after a message was forgotten"
     db "DELETE FROM memory.forgotten" >/dev/null
+    db "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'check-upgrade')" >/dev/null
+    refused "$old_restore" "cannot repeat that (found: exclusion)" "after a detail was excluded"
+    db "DELETE FROM memory.exclusions" >/dev/null
     owner_core keep channels leave-out talk t-check r-one >/dev/null
     [[ $(rooms heron) == 0 ]] || fail "the room is still there after it was left out"
     refused "$old_restore" "cannot repeat that (found: room)" "after a room was left out"
@@ -615,6 +618,7 @@ list_restore=$(printed "Restore it" "$tmp/list.out")
 list=$(dirname "$(printed Backup "$tmp/list.out")")/withdrawals.json
 person set --name After
 owner_core keep channels leave-out talk t-check r-two >/dev/null
+db "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'check-upgrade')" >/dev/null
 remove_device
 db "UPDATE permissions.passkeys SET removed_at = now() WHERE name = 'check-upgrade'" >/dev/null
 # Without a Brain repository a removal from it stays open, which must neither stop the way back nor be lost.
@@ -651,6 +655,7 @@ fi
 grep -qF "$list_restore" "$tmp/refused.out" || fail "that restore does not name the one to finish first"
 bash -c "$list_restore" >"$tmp/restore.out" 2>&1 || fail "the way back to a release that applies the list failed"
 [[ $(person show) == *Before* && $(rooms kettle) == 0 && $(rooms heron) == 0 && $(devices) == 0 && $(passkeys) == 0 ]] || fail "the restored store is not the one of the backup without what was withdrawn since: $(person show), $(rooms kettle), $(rooms heron), $(devices), $(passkeys)"
+[[ $(db "SELECT count(*) FROM memory.exclusions WHERE scope = 'check-upgrade' AND released_at IS NULL") == 1 ]] || fail "the restored store does not know what was excluded since"
 grep -q "^Settings are those of that backup" "$tmp/restore.out" || fail "the restore does not name the settings to look at again"
 heard || fail "the restored store lost what was said"
 [[ $("$root/lina-core" --version) == "$new_version" && $(systemctl --user is-active lina-server) == active && $(asides) == 0 ]] || fail "the way back did not end with the server of $new_version"

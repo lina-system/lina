@@ -2241,8 +2241,9 @@ async fn storage_reapply(folder: &Path) -> Result<(), Error> {
         .apply(&mut client, withdrawals::Brain::Kept, settings_at)
         .await?;
     println!(
-        "withdrawals since the backup: {} forgotten, {} rooms left out, {} access revoked, known through {}",
+        "withdrawals since the backup: {} forgotten, {} exclusions, {} rooms left out, {} access revoked, known through {}",
         applied.forgotten,
+        applied.excluded,
         applied.left_out,
         applied.revoked,
         kept.through.format("%F %H:%M:%S UTC")

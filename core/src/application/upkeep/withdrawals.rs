@@ -38,6 +38,8 @@ use crate::world::agent;
 pub const FILE: &str = "withdrawals.json";
 const LOCK: &str = ".withdrawals.lock";
 const FORMAT: u32 = 1;
+/// A list that holds exclusions. A program that knows only [`FORMAT`] would pass over them, so it has to refuse the list.
+const WITH_EXCLUSIONS: u32 = 2;
 
 const INSTALLATION: &str = "SELECT installation_id, copy_id FROM public.installation";
 /// Every sequence, so a restored store gives no new row an id that a withdrawal, or a row it lost, already had.
@@ -56,7 +58,9 @@ pub enum Error {
     File(#[from] io::Error),
     #[error("{FILE} cannot be read: {0}")]
     Unreadable(String),
-    #[error("{FILE} has format {0} and this program reads format {FORMAT}: use a newer lina-core")]
+    #[error(
+        "{FILE} has format {0} and this program reads up to format {WITH_EXCLUSIONS}: use a newer lina-core"
+    )]
     Format(u64),
     #[error("{0} holds the backups of another installation")]
     OtherInstallation(String),
@@ -158,7 +162,7 @@ pub fn read(folder: &Path) -> Result<Option<Withdrawals>, Error> {
     let json: Value = serde_json::from_str(&text).map_err(unreadable)?;
     // First, because another format can lack what this one reads.
     if let Some(format) = json["format"].as_u64()
-        && format != u64::from(FORMAT)
+        && !(u64::from(FORMAT)..=u64::from(WITH_EXCLUSIONS)).contains(&format)
     {
         return Err(Error::Format(format));
     }
@@ -271,6 +275,9 @@ impl Beside {
         };
         if let Some(kept) = self.kept.clone() {
             now.keep(&tx, kept, since).await?;
+        }
+        if !now.excluded.is_empty() {
+            now.format = WITH_EXCLUSIONS;
         }
         tx.commit().await?;
         Ok(now)

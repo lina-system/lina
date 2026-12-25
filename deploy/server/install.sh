@@ -357,14 +357,17 @@ lists() {
 can_apply() {
     lists "$1" && [[ -n $(sql "$2" "SELECT to_regclass('public.installation')") ]]
 }
-# What was forgotten, and the chat rooms left out. An older store reads a room it does not know, so one left out since counts also when that store never had it.
+# What was forgotten or excluded, and the chat rooms left out. An older store reads a room it does not know, so one left out since counts also when that store never had it.
 forgotten() {
-    local rooms=channels.rooms accounts=channels.accounts
+    local rooms=channels.rooms accounts=channels.accounts excluded
     if [[ -z $(sql "$1" "SELECT to_regclass('$rooms')") ]]; then
         rooms=memory.channel_rooms accounts=memory.channel_accounts
     fi
+    # The name of an excluded detail is the person's words, so only its digest is compared.
+    excluded=$(sql "$1" "SELECT to_regclass('memory.exclusions')") || return 1
+    [[ -z $excluded ]] || excluded="UNION ALL SELECT 'exclusion', holder, md5(scope), concat_ws(' ', excluded_at, released_at) FROM memory.exclusions"
     sql "$1" "SELECT 'room', own.channel, own.key, r.key FROM $rooms AS r JOIN $accounts AS own USING (account_id) WHERE r.left_out
-        UNION ALL SELECT 'forgotten', kind, target_key, forgotten_at::text FROM memory.forgotten" | LC_ALL=C sort
+        UNION ALL SELECT 'forgotten', kind, target_key, forgotten_at::text FROM memory.forgotten $excluded" | LC_ALL=C sort
 }
 # The access a store gives. A used approval gives none, and a messenger without a reader is not read.
 in_force() {
@@ -542,7 +545,7 @@ if [[ $phase != ready ]]; then
     fi
     if [[ -z $why && $phase == compare ]]; then
         since=$(withdrawn) || why="the store of the backup and the store in place could not be compared"
-        [[ -z $since ]] || why="something was forgotten, left out, revoked, switched off, lowered or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that (found: $(cut -d'|' -f1 <<<"$since" | sort -u | paste -sd, | sed 's/,/, /g'))"
+        [[ -z $since ]] || why="something was forgotten, excluded, left out, revoked, switched off, lowered or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that (found: $(cut -d'|' -f1 <<<"$since" | sort -u | paste -sd, | sed 's/,/, /g'))"
         close_unsaved || why="connections approved before the backup could not be closed"
     fi
     if [[ -z $why ]] && ! owed_by_brain; then

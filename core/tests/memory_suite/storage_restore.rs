@@ -861,6 +861,14 @@ async fn what_was_excluded_or_released_after_the_backup_is_so_in_the_restored_st
             .unwrap();
         ex! { r.c, "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1", turn };
     };
+    let folder = r.backups();
+    let listed = || {
+        cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+        fs::read_to_string(folder.join("withdrawals.json")).unwrap()
+    };
+    fs::create_dir_all(&folder).unwrap();
+    let list = listed();
+    ok! { list.contains("\"format\": 1,"), "an earlier program can apply it: {list}" };
     let keep_no_code = "From now on, don't keep my door code.";
     order("alpha:1", Exclusion::Exclude, "door code", keep_no_code).await;
     cli_ok(&r.backup());
@@ -874,9 +882,8 @@ async fn what_was_excluded_or_released_after_the_backup_is_so_in_the_restored_st
         keep_no_room,
     )
     .await;
-    let folder = r.backups();
-    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
-    let list = fs::read_to_string(folder.join("withdrawals.json")).unwrap();
+    let list = listed();
+    ok! { list.contains("\"format\": 2,"), "an earlier program would pass over the exclusions: {list}" };
     ok! { list.contains("studio room number") && !list.contains("QZ4471"), "{list}" };
 
     let said = cli_ok(&r.restore());
@@ -1423,7 +1430,7 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     for (damaged, advice) in [
         (&b"{"[..], "move it out of the folder"),
         (b"\xff", "move it out of the folder"),
-        (b"{\"format\": 2}", "use a newer lina-core"),
+        (b"{\"format\": 3}", "use a newer lina-core"),
     ] {
         fs::write(&list, damaged).unwrap();
         let said = cli_err(&accepted());
