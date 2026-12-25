@@ -248,11 +248,14 @@ export class SessionFolderGuard {
 	readonly #folder: string;
 	readonly #enabled: boolean;
 	#commandSeq = 0;
+	// Monotonic: once any command runs, every write batch ends with a full tree lock so loosened siblings cannot survive.
+	#commandSeen = false;
 	readonly #activeCommands = new Set<number>();
 	readonly #pausedCommands = new Map<number, number>();
 	readonly #activeWrites = new Set<string>();
 	#writeSeq = 0;
 	#writeScope: "none" | "targeted" | "full" = "none";
+	#fullUnlocked = false;
 	#primaryTargetedDir: string | undefined;
 	readonly #targetedDirs = new Set<string>();
 	readonly #targetedTargets: PendingWriteTarget[] = [];
@@ -408,6 +411,44 @@ export class SessionFolderGuard {
 		};
 	}
 
+	async #relockAfterFailure(): Promise<void> {
+		this.#writeScope = "none";
+		this.#fullUnlocked = false;
+		this.#clearTargeted();
+		this.#locked = false;
+		this.#rootVerifiedLocked = false;
+		if (await pathExists(this.#folder)) {
+			const state = { hasEntries: false };
+			await lockTree(this.#folder, state);
+			if (state.hasEntries) this.#createdForLock = false;
+			this.#locked = true;
+			this.#rootVerifiedLocked = true;
+		}
+	}
+
+	async #unlockAndTrack(key: string, unlock: () => Promise<void>, onFail?: () => void): Promise<void> {
+		let unlockError: { value: unknown } | undefined;
+		await this.#runTransition(async () => {
+			try {
+				await unlock();
+			} catch (error) {
+				this.#activeWrites.delete(key);
+				onFail?.();
+				// Relock before clearing #transition so waiting enterCommand() wakes onto a locked tree
+				// without inheriting this write's unlock error.
+				if (this.#activeWrites.size === 0) await this.#relockAfterFailure();
+				unlockError = { value: error };
+			}
+		});
+		if (unlockError) throw unlockError.value;
+	}
+
+	#dropTargetedTarget(target: PendingWriteTarget): void {
+		target.lockFile = undefined;
+		const idx = this.#targetedTargets.indexOf(target);
+		if (idx !== -1) this.#targetedTargets.splice(idx, 1);
+	}
+
 	#clearTargeted(): void {
 		for (const target of this.#targetedTargets) target.lockFile = undefined;
 		this.#targetedTargets.length = 0;
@@ -429,7 +470,9 @@ export class SessionFolderGuard {
 		this.#primaryTargetedDir = undefined;
 		if (files.length > 0) this.#createdForLock = false;
 		// Check root BEFORE locking `dirs` so a fresh guard on an unlocked tree catches unlocked siblings too.
-		if (!this.#rootVerifiedLocked) {
+		const rootWasVerified = this.#rootVerifiedLocked;
+		this.#rootVerifiedLocked = false;
+		if (!rootWasVerified) {
 			let rootStat;
 			try {
 				rootStat = await fs.lstat(this.#folder);
@@ -475,6 +518,12 @@ export class SessionFolderGuard {
 				release: () => {},
 				runCallback: fn => fn(),
 			};
+		}
+		this.#commandSeen = true;
+		if (this.#writeScope === "targeted") {
+			this.#writeScope = "full";
+			this.#rootVerifiedLocked = false;
+			this.#clearTargeted();
 		}
 		while (this.#activeWrites.size > 0 || this.#transition) {
 			if (signal?.aborted) throw abortError(signal);
@@ -537,82 +586,115 @@ export class SessionFolderGuard {
 		}
 		if (this.#activeWrites.has(key)) return;
 		const wasEmpty = this.#activeWrites.size === 0;
+		const effectiveTarget = this.#commandSeen ? undefined : target;
 		this.#activeWrites.add(key);
 		if (wasEmpty) {
-			if (target) {
+			if (effectiveTarget) {
 				this.#writeScope = "targeted";
-				this.#targetedTargets.push(target);
-				try {
-					await this.#runTransition(async () => {
-						const ok = await this.#unlockTargetedDir(target.dir);
+				this.#fullUnlocked = false;
+				this.#targetedTargets.push(effectiveTarget);
+				await this.#unlockAndTrack(
+					key,
+					async () => {
+						this.#locked = false;
+						const ok = await this.#unlockTargetedDir(effectiveTarget.dir);
 						if (!ok) {
 							this.#writeScope = "full";
+							this.#rootVerifiedLocked = false;
 							this.#clearTargeted();
 							if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
+							this.#fullUnlocked = true;
+						} else if (this.#commandSeen || this.#writeScope !== "targeted") {
+							this.#writeScope = "full";
+							this.#rootVerifiedLocked = false;
+							this.#clearTargeted();
 						} else {
-							this.#primaryTargetedDir = target.dir;
-							this.#attachLockFile(target);
+							this.#primaryTargetedDir = effectiveTarget.dir;
+							this.#attachLockFile(effectiveTarget);
 						}
-						this.#locked = false;
-					});
-				} catch (error) {
-					this.#activeWrites.delete(key);
-					this.#writeScope = "none";
-					this.#clearTargeted();
-					this.#wake();
-					throw error;
-				}
+					},
+					() => this.#dropTargetedTarget(effectiveTarget),
+				);
 				return;
 			}
 			this.#writeScope = "full";
-			try {
-				await this.#runTransition(async () => {
-					if (await pathExists(this.#folder)) {
-						await unlockSessionTree(this.#folder);
-					}
-					this.#locked = false;
-				});
-			} catch (error) {
-				this.#activeWrites.delete(key);
-				this.#writeScope = "none";
-				this.#wake();
-				throw error;
-			}
+			this.#fullUnlocked = false;
+			await this.#unlockAndTrack(key, async () => {
+				this.#locked = false;
+				this.#rootVerifiedLocked = false;
+				if (await pathExists(this.#folder)) {
+					await unlockSessionTree(this.#folder);
+				}
+				this.#fullUnlocked = true;
+			});
 			return;
 		}
 		if (this.#writeScope === "targeted") {
-			if (target) {
-				this.#targetedTargets.push(target);
-				this.#attachLockFile(target);
-				if (target.dir === this.#primaryTargetedDir || this.#targetedDirs.has(path.resolve(target.dir))) return;
-				try {
-					await this.#runTransition(async () => {
-						const ok = await this.#unlockTargetedDir(target.dir);
+			if (effectiveTarget) {
+				this.#targetedTargets.push(effectiveTarget);
+				if (
+					effectiveTarget.dir === this.#primaryTargetedDir ||
+					this.#targetedDirs.has(path.resolve(effectiveTarget.dir))
+				) {
+					this.#attachLockFile(effectiveTarget);
+					return;
+				}
+				await this.#unlockAndTrack(
+					key,
+					async () => {
+						if (this.#commandSeen || this.#writeScope !== "targeted") {
+							this.#writeScope = "full";
+							this.#rootVerifiedLocked = false;
+							this.#clearTargeted();
+							if (!this.#fullUnlocked) {
+								this.#locked = false;
+								if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
+								this.#fullUnlocked = true;
+							}
+							return;
+						}
+						this.#locked = false;
+						const ok = await this.#unlockTargetedDir(effectiveTarget.dir);
 						if (!ok) {
 							this.#writeScope = "full";
+							this.#rootVerifiedLocked = false;
 							this.#clearTargeted();
 							if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
+							this.#fullUnlocked = true;
+						} else if (this.#commandSeen || this.#writeScope !== "targeted") {
+							this.#writeScope = "full";
+							this.#rootVerifiedLocked = false;
+							this.#clearTargeted();
+							if (!this.#fullUnlocked) {
+								if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
+								this.#fullUnlocked = true;
+							}
+						} else {
+							this.#attachLockFile(effectiveTarget);
 						}
-					});
-				} catch (error) {
-					this.#activeWrites.delete(key);
-					this.#wake();
-					throw error;
-				}
+					},
+					() => this.#dropTargetedTarget(effectiveTarget),
+				);
 			} else {
 				// An unhinted write overlaps a targeted batch: escalate cleanly to full unlock/relock.
 				this.#writeScope = "full";
+				this.#rootVerifiedLocked = false;
 				this.#clearTargeted();
-				try {
-					await this.#runTransition(async () => {
-						if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
-					});
-				} catch (error) {
-					this.#activeWrites.delete(key);
-					this.#wake();
-					throw error;
-				}
+				await this.#unlockAndTrack(key, async () => {
+					this.#locked = false;
+					if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
+					this.#fullUnlocked = true;
+				});
 			}
+			return;
+		}
+		if (this.#writeScope === "full" && !this.#fullUnlocked) {
+			// enterCommand() escalated an in-flight targeted batch to "full" without unlocking siblings yet.
+			await this.#unlockAndTrack(key, async () => {
+				this.#locked = false;
+				if (await pathExists(this.#folder)) await unlockSessionTree(this.#folder);
+				this.#fullUnlocked = true;
+			});
 		}
 	}
 
@@ -635,11 +717,15 @@ export class SessionFolderGuard {
 		if (this.#activeWrites.size > 0) return;
 		const scope = this.#writeScope;
 		this.#writeScope = "none";
+		this.#fullUnlocked = false;
 		await this.#runTransition(async () => {
-			if (scope === "targeted") {
+			this.#locked = false;
+			if (scope === "targeted" && !this.#commandSeen) {
 				await this.#lockTargetedBatch();
 				return;
 			}
+			this.#rootVerifiedLocked = false;
+			this.#clearTargeted();
 			const state = { hasEntries: false };
 			await lockTree(this.#folder, state);
 			if (state.hasEntries) this.#createdForLock = false;

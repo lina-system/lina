@@ -41,7 +41,12 @@ import {
 	type SubagentLifecyclePayload,
 } from "../packages/coding-agent/src/task/types";
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
-import { kReadOriginals, type ReadOriginal, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
+import { createBrowserTool } from "../packages/coding-agent/src/tools/browser";
+import {
+	kReadOriginals,
+	type ReadOriginal,
+	type WithReadOriginals,
+} from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import type { BackgroundDelivery } from "../packages/coding-agent/src/tools/registry";
 import { setUnpackedAsarMembersEnabled } from "../packages/utils/src/ar/asar";
@@ -83,7 +88,7 @@ import {
 	NOT_MASKED,
 	Replies,
 } from "./host-tools";
-import type { McpOriginal, WithMcpOriginal } from "./mcp";
+import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import { Parts } from "./parts";
 import { ReportCards } from "./report-card";
 import { toolCatalog } from "./tool-search";
@@ -142,13 +147,7 @@ export class Engine {
 	readonly #deliveredBackgroundIds = new Set<string>();
 	readonly #settle: RpcSessionSettleWatcher;
 	readonly #send: (frame: EngineFrame) => void;
-	#mcp:
-		| {
-				manager: MCPManager;
-				end: (manager: MCPManager) => Promise<void>;
-				readOriginal: (details: unknown) => McpOriginal | undefined;
-		  }
-		| undefined;
+	#mcp: MCPManager | undefined;
 	#turn: Turn = { phase: "idle" };
 	#turnCount = 0;
 	#agentStarted = false;
@@ -338,22 +337,7 @@ export class Engine {
 		} else await sessionManager.ensureOnDisk();
 		setHostCommandEnv(open.env, SECRET_MASK);
 		setCommandRunGuard(signal => guard.enterCommand(signal));
-		let mcp: Engine["#mcp"];
-		if (open.mcp_servers.length > 0) {
-			const mcpMod = await import("./mcp");
-			const manager = await mcpMod.connectMcp(open.mcp_servers, cwd, sendFrame);
-			const originalKey = mcpMod.kMcpOriginal;
-			mcp = {
-				manager,
-				end: mcpMod.endMcp,
-				readOriginal: details => {
-					const rec = details as WithMcpOriginal | undefined;
-					const original = rec?.[originalKey];
-					if (original) delete rec[originalKey];
-					return original;
-				},
-			};
-		}
+		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd, sendFrame) : undefined;
 		let session: AgentSession;
 		const subagentEvents = new EventBus(),
 			gate = new SubagentGate(open.subagents),
@@ -371,12 +355,7 @@ export class Engine {
 					)
 				: undefined;
 		const browserTools = open.browser
-			? [
-					(await import("../packages/coding-agent/src/tools/browser")).createBrowserTool(
-						open.browser,
-						async text => (await keepMasked(masks, kept)([text]))?.[0],
-					),
-				]
+			? [createBrowserTool(open.browser, async text => (await keepMasked(masks, kept)([text]))?.[0])]
 			: [];
 		const hostedSubagents: HostedSubagents = {
 			modelForSize(size) {
@@ -452,7 +431,7 @@ export class Engine {
 				preloadedExtensionPaths: [],
 				hydrateStartupModelCaches: async () => {},
 				workspaceTree: { rootPath: cwd, rendered: "", truncated: false, totalLines: 0, agentsMdFiles: [] },
-				...(mcp && { enableMCP: true, mcpManager: mcp.manager, mcpTools: mcp.manager.getTools() }),
+				...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
 				hasUI: false,
 				autoTitle: false,
 				cacheWarming: "off",
@@ -461,7 +440,7 @@ export class Engine {
 		} catch (error) {
 			setCommandRunGuard(undefined);
 			await guard.close();
-			if (mcp) await mcp.end(mcp.manager);
+			if (mcp) await endMcp(mcp);
 			throw error;
 		}
 		session.agent.setSteerSkipsWaitingCalls(true);
@@ -563,8 +542,7 @@ export class Engine {
 		} else if (frame.type === "verdict") {
 			this.#gateResult(frame);
 			this.#verdicts.deliver(frame.id, frame);
-		}
-		else if (frame.type === "counted") this.#subagents.counted(frame.id);
+		} else if (frame.type === "counted") this.#subagents.counted(frame.id);
 		else if (frame.type === "continue") this.#releaseGate(frame.id, true);
 		else if (frame.type === "detach_accepted") this.#detaches.deliver(frame.id, frame);
 		else if (frame.type === "background_result") this.#enqueueBackground(frame.items);
@@ -572,7 +550,7 @@ export class Engine {
 	}
 
 	async endMcp(): Promise<void> {
-		if (this.#mcp) await this.#mcp.end(this.#mcp.manager);
+		if (this.#mcp) await endMcp(this.#mcp);
 	}
 	async close(): Promise<void> {
 		await this.endMcp();
@@ -865,15 +843,17 @@ export class Engine {
 					});
 				// A page with no text was still read; the core keeps that it was empty. A failed one has text when its source
 				// was read raw.
-				if (text !== "" || (kind === "web_page" && !failure)) this.#sendRead(tool, call, kind, source, text, original);
+				if (text !== "" || (kind === "web_page" && !failure))
+					this.#sendRead(tool, call, kind, source, text, original);
 			}
 			delete r?.details?.[kReadOriginals];
 		} else if ((tool === "web_search" || tool === "browser") && r?.details?.error === undefined) {
 			const text = (r?.content ?? []).flatMap(p => (p.type === "text" && p.text ? [p.text] : [])).join("\n");
 			if (text !== "") this.#sendRead(tool, call, "tool_result", tool, text);
-		} else if (this.#mcp) {
-			const o = this.#mcp.readOriginal(r?.details);
-			if (o) this.#sendRead(tool, call, o.kind, o.source, o.text);
+		} else if (r?.details?.[kMcpOriginal]) {
+			const o = r.details[kMcpOriginal];
+			this.#sendRead(tool, call, o.kind, o.source, o.text);
+			delete r.details[kMcpOriginal];
 		}
 	}
 
