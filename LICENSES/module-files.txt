@@ -55,6 +55,7 @@ covered core/src/world/tastes.rs
 
 excluded cognition-engine/Cargo.toml: package manifest
 excluded cognition-engine/README.md: documentation
+excluded core/src/memory/AGENTS.md: documentation
 excluded core/src/memory/admission.rs: text checks on what may enter memory
 excluded core/src/memory/admission/answers.rs: text checks on what may enter memory
 excluded core/src/memory/admission/senses.rs: text checks on what may enter memory
