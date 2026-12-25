@@ -369,3 +369,42 @@ async fn a_result_is_stored_masked_and_a_file_whose_name_looks_like_a_key_still_
         assert!(state.starts_with("proven"), "{name}: {state}");
     }
 }
+
+#[tokio::test]
+async fn a_file_name_that_looks_like_a_key_is_masked_in_the_reason_of_a_check() {
+    let db = db_init("goal_finish_masked_name", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = machine(&s).await;
+    let goal = open_goal(&s, "alpha", "Compare the libraries", None).await;
+    let secret = format!("ghp_{}.md", "a1B2c3".repeat(6));
+    for (title, name) in [("plain", "notes.md"), ("like a key", secret.as_str())] {
+        let spec = NewTask {
+            done_when: json!({"nonempty_files": [name]}).to_string(),
+            ..new_task(title, &[])
+        };
+        let task = plan(&s, goal, &[spec]).await[0];
+        let run = queue_with_brief(&s, task, None, title)
+            .await
+            .expect("a run");
+        let claimed =
+            sh! { &s, |tx| goals::run_claim(tx, m, &["codex".to_owned()], &[], LEASE).await }
+                .expect("a queued run");
+        let sha = lina_core::artifacts::sha256(b"");
+        ok! { sh! { &s, |tx| goals::artifact_add(tx, run, Some(claimed.claim), name, &sha, 0, false).await } };
+        let report =
+            format!("result: done\nstands: Compared.\nnext: Read it.\nartifacts: {name}\n");
+        let end = End {
+            result: Some(&report),
+            ..END
+        };
+        ok! { sh! { &s, |tx| goals::run_end(tx, run, claimed.claim, end).await } };
+        ex! { &s, "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1", run.0 };
+        goals::verify::one(&s, &std::env::temp_dir(), run, None)
+            .await
+            .unwrap();
+        let reasons: String = q1! { &s, "SELECT concat_ws(' | ', cause, verification_reason) FROM goals.runs WHERE run_id = $1", run.0 };
+        assert!(reasons.contains("is empty"), "{reasons}");
+        assert!(!reasons.contains("a1B2c3"), "{reasons}");
+        eq! { reasons.contains("exit: notes.md is empty"), name == "notes.md", "{reasons}" };
+    }
+}

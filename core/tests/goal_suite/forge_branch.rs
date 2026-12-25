@@ -115,6 +115,48 @@ async fn the_cause_of_a_run_keeps_its_workers_last_line_and_playbook_entry_maske
     }
 }
 
+#[tokio::test]
+async fn the_file_name_of_a_leak_is_masked_in_the_cause() {
+    let (db, s) = store("leak_name_masked").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let core = Core::start(&db, &keyed(vec![]));
+    let runner = Runner::new(&core, &token);
+    let secret = format!("ghp_{}.txt", "a1B2c3".repeat(6));
+    for (title, file) in [("Plain", "notes.txt"), ("Like a key", secret.as_str())] {
+        let (_, _, tasks) = open_goal(
+            &s,
+            "alpha",
+            title,
+            "Check totals",
+            &[new_task(title, other())],
+        )
+        .await;
+        shared(&s, async |tx| {
+            let new = NewRun {
+                brief: "Check the totals",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            goals::run_queue(tx, tasks[0], new).await
+        })
+        .await;
+        let given = runner.take().await;
+        let report = json!({"cause": "exit", "exit_code": 0, "result": null, "leak": {"item": "API_KEY", "file": file}});
+        assert_eq!(runner.end(&given, report).await, StatusCode::NO_CONTENT);
+        let cause = runs(&s, given.task).await.swap_remove(0).cause;
+        assert!(
+            cause.starts_with("secrets: the value of \"API_KEY\" was in "),
+            "{cause}"
+        );
+        assert!(!cause.contains("a1B2c3"), "{cause}");
+        assert_eq!(
+            cause.ends_with(" was in notes.txt"),
+            file == "notes.txt",
+            "{cause}"
+        );
+    }
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)

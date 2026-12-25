@@ -1504,3 +1504,68 @@ async fn ask_names_every_cached_dependency_as_evidence_when_nothing_is_cited() {
     refs.sort();
     eq!(deps, refs);
 }
+
+#[tokio::test]
+async fn ask_keeps_an_answer_masked_and_an_ordinary_one_as_it_is() {
+    let db = db_init("ask_cache_masked", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&o, "alpha", "app").await;
+    let turn = make_turn(&o, conv, "alpha").await;
+    let line: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, who, at, grade, text)
+         VALUES ('*', 'owner', '2026-12-01', 'owner', 'Standups happen on Tuesday.')
+         RETURNING line_id"
+    );
+    let secret = format!("ghp_{}", "a1B2c3".repeat(6));
+    let cited = [format!("line:{line}")];
+    let words = [
+        ("What day are standups?", "Tuesday standups.".to_owned()),
+        (
+            "Which day do standups happen?",
+            format!("Tuesday, opened with {secret}."),
+        ),
+    ];
+    let magpie = Magpie::start(
+        words
+            .iter()
+            .map(|(_, answer)| reply_json(answer, &cited, Some(answer)))
+            .collect(),
+    );
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    for (question, answer) in &words {
+        let found = search_candidates(&s, "alpha", question, None, None, None).await;
+        let mut given = Vec::new();
+        for _ in 0..2 {
+            let out = ask::answer(
+                &s,
+                &model,
+                &AgentId::new("alpha"),
+                conv,
+                turn,
+                question,
+                None,
+                found.clone(),
+                None,
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+            given.push(out);
+        }
+        eq!(given[1]["cached"], true);
+        eq!(given[0]["answer"], given[1]["answer"]);
+        let kept: String = q1!(
+            o,
+            "SELECT concat_ws(' | ', answer, unknown) FROM memory.ask_cache ORDER BY cache_id DESC LIMIT 1"
+        );
+        assert!(!kept.contains("a1B2c3"), "{kept}");
+        if !answer.contains(&secret) {
+            eq!(kept, format!("{answer} | {answer}"));
+        }
+    }
+}
