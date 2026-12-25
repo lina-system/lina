@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::Weak;
 use std::time::Duration;
 
 use serde_json::json;
@@ -27,6 +28,7 @@ use crate::talk::{self, Notice};
 pub mod ci;
 pub mod jobs;
 pub mod pulls;
+pub mod serving;
 pub mod sign_in;
 pub mod sync;
 
@@ -258,6 +260,20 @@ impl Branches {
     }
 }
 
+/// A repository the core serves to nodes ([`Git::served`]).
+pub struct Served {
+    pub area: String,
+    pub folder: PathBuf,
+}
+
+/// The other way to write the address of a folder on this machine: its plain path for a `file://` URL, and back.
+fn same_place(address: &str) -> String {
+    match address.strip_prefix("file://") {
+        Some(path) => path.to_owned(),
+        None => format!("file://{address}"),
+    }
+}
+
 pub struct Git {
     checks: HashMap<String, String>,
     pub url: String,
@@ -265,6 +281,8 @@ pub struct Git {
     pub inbox: PathBuf,
     /// Serializes writes across repositories and protects the inbox working copy.
     writes: Mutex<()>,
+    /// The turn of each run that pushes now ([`Git::turn`]).
+    pushes: std::sync::Mutex<HashMap<Uuid, Weak<Mutex<()>>>>,
 }
 
 impl Git {
@@ -275,6 +293,7 @@ impl Git {
             scratch: home.join("forge"),
             inbox: home.join("desk").join("inbox"),
             writes: Mutex::new(()),
+            pushes: std::sync::Mutex::default(),
         }
     }
 
@@ -293,14 +312,37 @@ impl Git {
     pub fn repo_named(&self, url: &str) -> Option<String> {
         let own = sign_in::bare(&self.url);
         let (prefix, suffix) = own.split_once("{repo}")?;
-        let other = match url.strip_prefix("file://") {
-            Some(path) => path.to_owned(),
-            None => format!("file://{url}"),
-        };
-        [url, other.as_str()].into_iter().find_map(|address| {
+        [url, &same_place(url)].into_iter().find_map(|address| {
             let repo = address.strip_prefix(prefix)?.strip_suffix(suffix)?;
             (!repo.is_empty() && !repo.contains('/')).then(|| repo.to_owned())
         })
+    }
+
+    /// The addresses [`Self::repo_named`] reads as the repository `repo`.
+    pub fn addresses(&self, repo: &str) -> [String; 2] {
+        let url = sign_in::bare(&self.url).replace("{repo}", repo);
+        let other = same_place(&url);
+        [url, other]
+    }
+
+    /// The area of `areas` whose repository `repo` names: by the area's own name, as a plan may write it, or by this
+    /// forge's address of it.
+    pub fn area_named(&self, repo: &str, areas: &[String]) -> Option<String> {
+        let addressed = self.repo_named(repo);
+        areas
+            .iter()
+            .find(|area| *area == repo || Some(*area) == addressed.as_ref())
+            .cloned()
+    }
+
+    /// The area repository `repo` names, when the core serves it to nodes itself: on a forge of its own machine, which
+    /// no other machine has a path to. Git decodes a file address, so a name with `%` could lead to another folder.
+    pub fn served(&self, repo: &str, areas: &[String]) -> Option<Served> {
+        let area = self
+            .area_named(repo, areas)
+            .filter(|area| crate::goals::valid_area(area) && !area.contains('%'))?;
+        let folder = PathBuf::from(self.local_folder(&area)?);
+        Some(Served { area, folder })
     }
 
     /// The name of the branch the repository opens on, and the tip of each of its branches.
@@ -1167,6 +1209,29 @@ fn rewrite_tag_object(raw: &[u8], target: &str, forget_message: bool) -> Vec<u8>
     out
 }
 
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir).kill_on_drop(true);
+    sign_in::arguments(&mut cmd, args);
+    for (k, v) in [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        // Paths from requests are literal, never pathspec magic.
+        ("GIT_LITERAL_PATHSPECS", "1"),
+        // A replacement would hide what a commit really holds, also from the rewrite that forgets a file.
+        ("GIT_NO_REPLACE_OBJECTS", "1"),
+        ("GIT_AUTHOR_NAME", "LINA"),
+        ("GIT_AUTHOR_EMAIL", CORE_EMAIL),
+        ("GIT_COMMITTER_NAME", "LINA"),
+        ("GIT_COMMITTER_EMAIL", CORE_EMAIL),
+    ] {
+        cmd.env(k, v);
+    }
+    for k in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        cmd.env_remove(k);
+    }
+    cmd
+}
+
 async fn git_in(
     dir: &Path,
     args: &[&str],
@@ -1189,30 +1254,11 @@ async fn git_out(
     envs: &[(&str, &OsStr)],
 ) -> Result<Output, ForgeError> {
     let name = args[0].to_owned();
-    let mut cmd = Command::new("git");
-    cmd.current_dir(dir);
-    sign_in::arguments(&mut cmd, args);
-    for (k, v) in [
-        ("GIT_TERMINAL_PROMPT", "0"),
-        // Paths from requests are literal, never pathspec magic.
-        ("GIT_LITERAL_PATHSPECS", "1"),
-        // A replacement would hide what a commit really holds, also from the rewrite that forgets a file.
-        ("GIT_NO_REPLACE_OBJECTS", "1"),
-        ("GIT_AUTHOR_NAME", "LINA"),
-        ("GIT_AUTHOR_EMAIL", CORE_EMAIL),
-        ("GIT_COMMITTER_NAME", "LINA"),
-        ("GIT_COMMITTER_EMAIL", CORE_EMAIL),
-    ] {
-        cmd.env(k, v);
-    }
-    for k in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-        cmd.env_remove(k);
-    }
+    let mut cmd = command(dir, args);
     cmd.envs(envs.iter().copied())
         .stdin(input.map_or_else(Stdio::null, |_| Stdio::piped()))
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     let stdin = child.stdin.take();
     // Written concurrently with reading output so interactive commands like `cat-file --batch` do not deadlock on pipe buffers.

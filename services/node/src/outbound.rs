@@ -9,7 +9,7 @@
 //! Kit writes need a declared operation. The gate binds deliveries to a one-shot `/act` decision
 //! and reports unknown operations to `/sends` without forwarding them.
 
-mod ca;
+pub(crate) mod ca;
 
 #[cfg(test)]
 use std::collections::HashMap;

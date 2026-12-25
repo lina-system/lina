@@ -11,8 +11,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -339,6 +338,7 @@ fn lose(p: &Passage, path: &str) -> u8 {
 
 async fn pass(
     State(p): State<Arc<Passage>>,
+    method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
@@ -403,15 +403,19 @@ async fn pass(
     };
     let mut request = p
         .client
-        .post(format!("{}{}", p.core, uri.path()))
-        .header(CONTENT_TYPE, "application/json")
+        .request(method, format!("{}{uri}", p.core))
         .body(body);
     // A join has no token yet.
-    if let Some(token) = headers.get(AUTHORIZATION) {
-        request = request.header(AUTHORIZATION, token);
-    }
-    if let Some(claim) = headers.get("x-lina-claim") {
-        request = request.header("x-lina-claim", claim);
+    for name in [
+        "authorization",
+        "content-type",
+        "content-encoding",
+        "git-protocol",
+        "x-lina-claim",
+    ] {
+        if let Some(value) = headers.get(name) {
+            request = request.header(name, value);
+        }
     }
     let resp = request.send().await.unwrap();
     if lost == 2 {
@@ -419,7 +423,7 @@ async fn pass(
         return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
     }
     let mut returned = HeaderMap::new();
-    for name in ["x-lina-end-digest", "x-lina-end-outcome"] {
+    for name in ["content-type", "x-lina-end-digest", "x-lina-end-outcome"] {
         if let Some(v) = resp.headers().get(name) {
             returned.insert(name, v.clone());
         }

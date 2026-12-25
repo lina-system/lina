@@ -24,6 +24,8 @@ mod support;
 mod activity;
 #[path = "node_suite/acts.rs"]
 mod acts;
+#[path = "node_suite/area_repository.rs"]
+mod area_repository;
 #[cfg(target_os = "linux")]
 #[path = "node_suite/browser.rs"]
 mod browser;

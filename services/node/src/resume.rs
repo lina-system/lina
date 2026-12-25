@@ -493,7 +493,7 @@ pub(super) async fn take_over(
     let clone = async {
         let mut pause = crate::PAUSE;
         loop {
-            match folder.checkout(given).await {
+            match folder.checkout(given, core.repository(given)).await {
                 Err(error)
                     if matches!(&error, SetUp::Git(step) if step == "clone")
                         || matches!(&error, SetUp::Io(e) if e.kind() == ErrorKind::StorageFull) =>
@@ -681,7 +681,7 @@ mod tests {
             given: &mut Given,
             limit: Duration,
         ) -> Result<(bool, Option<Checkout>), SetUp> {
-            let workspace = folder.checkout(given).await?;
+            let workspace = folder.checkout(given, self.core.repository(given)).await?;
             take_over(&self.core, folder, given, workspace, limit).await
         }
 
@@ -877,7 +877,9 @@ mod tests {
         // One claim is stopped between its two moves, and the next one right after its clone.
         node.set_aside(&node.opened_work().unwrap(), "stopped")
             .unwrap();
-        node.checkout(&claims.given(5, Some(&saved))).await.unwrap();
+        node.checkout(&claims.given(5, Some(&saved)), None)
+            .await
+            .unwrap();
         claims.restored(&node, 6, &saved).await;
     }
 
@@ -963,6 +965,27 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_run_sent_back_to_its_saved_revision_is_cloned_from_the_core_that_serves_it() {
+        let mut claims = Claims::new("restore_served");
+        let node = claims.node("node");
+        let saved = claims.saved(&node, 1).await;
+        let mut evicted = claims.given(2, Some(&saved));
+        claims.take(&node, &mut evicted).await.unwrap();
+        git(
+            claims.temp.path(),
+            &["clone", "-q", "--bare", "origin", "area.git"],
+        );
+        let bare = claims.temp.path().join("area.git");
+        git(&bare, &["update-server-info"]);
+        let mut next = claims.given(3, Some(&saved));
+        (next.repo, next.repo_from_core) = (Some("area".to_owned()), true);
+        claims.core = crate::test_support::serve(&bare, next.claim);
+        let limit = Duration::from_secs(30);
+        let (continued, checkout) = claims.take_within(&node, &mut next, limit).await.unwrap();
+        assert!(!continued && checkout.is_some() && node.work.join("tracked").exists());
+    }
+
     /// Each way clones or updates when the address is taken. The sign-in is made up. Git takes the query for a part of the
     /// folder's name, so no network is needed.
     #[tokio::test]
@@ -982,8 +1005,8 @@ mod tests {
             given
         };
 
-        let first = new.checkout(&given(3, None)).await.err();
-        let later = used.checkout(&given(3, None)).await.err();
+        let first = new.checkout(&given(3, None), None).await.err();
+        let later = used.checkout(&given(3, None), None).await.err();
         let mut back = given(4, Some(&saved));
         let restore = take_over(
             &claims.core,
@@ -1032,7 +1055,7 @@ mod tests {
             }))
             .unwrap();
             let folder = Folder::open(&temp.path().join("node"), task).unwrap();
-            folder.checkout(&given).await.unwrap();
+            folder.checkout(&given, None).await.unwrap();
             let base = git(&folder.work, &["rev-parse", "HEAD"]);
             git(
                 &folder.work,
@@ -1045,7 +1068,7 @@ mod tests {
             }))
             .unwrap();
             assert!(
-                folder.checkout(&given).await.unwrap().0,
+                folder.checkout(&given, None).await.unwrap().0,
                 "the set-up reaches the check"
             );
             let ran = temp.path().join("ran");
@@ -1073,7 +1096,7 @@ mod tests {
                     .join(&id[2..]),
             )
             .unwrap();
-            let end = folder.checkout(&given).await;
+            let end = folder.checkout(&given, None).await;
             assert!(
                 !ran.exists(),
                 "{missing} missing: a command of the worker ran outside its sandbox"
@@ -1138,7 +1161,7 @@ mod tests {
             fs::remove_file(&exclude).unwrap();
             if whole {
                 let given = claims.given(generation, Some(&saved));
-                node.checkout(&given).await.unwrap();
+                node.checkout(&given, None).await.unwrap();
             }
             let taken = tokio::time::timeout(Duration::from_secs(60), taking).await;
             let (continued, _) = taken.unwrap().unwrap();
@@ -1375,7 +1398,7 @@ mod tests {
         claims.take(&node, &mut evicted).await.unwrap();
         claims.session(&node);
         let mut next = claims.given(2, None);
-        let workspace = node.checkout(&next).await.unwrap();
+        let workspace = node.checkout(&next, None).await.unwrap();
         let (own, other) = (
             claims.temp.path().join("aside"),
             claims.temp.path().join("other"),

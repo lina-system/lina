@@ -251,10 +251,14 @@ async fn let_back(db: &Client, machine: MachineId, run: RunId) {
 }
 
 async fn queue_code(h: &Harness, brief: &str) -> (TaskId, RunId) {
+    let repo = lina_node::origin(&h.scratch.0).display().to_string();
+    queue_code_on(h, repo, brief).await
+}
+
+async fn queue_code_on(h: &Harness, repo: String, brief: &str) -> (TaskId, RunId) {
     for name in ["follow-playbook", "principle-prove-it-works", "tdd"] {
         skill(h, name);
     }
-    let repo = lina_node::origin(&h.scratch.0).display().to_string();
     let kind = TaskKind::Code { repo, base: None };
     let opts = TaskOpts {
         brief,
@@ -437,6 +441,16 @@ async fn starts_again(name: &str, container: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision() {
+    goes_back("evicted_saved", false).await;
+}
+
+/// The new clone is made after the start was accepted, so the node still has to know that the core serves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_run_on_an_area_repository_evicted_on_the_same_node_goes_back_too() {
+    goes_back("evicted_saved_area", true).await;
+}
+
+async fn goes_back(name: &str, served: bool) {
     let (broken_off, open) = held(Reply::Stream(vec!["Late.".into()], Some(usage(1, 1))));
     let steps = vec![
         committed("one", "1"),
@@ -447,8 +461,18 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
         reported(),
         at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
     ];
-    let (h, _gate) = start("evicted_saved", steps).await;
-    let (task, run) = queue_code(&h, "Finish all. evicted-brief").await;
+    let (h, _gate) = start(name, steps).await;
+    let brief = "Finish all. evicted-brief";
+    let (task, run) = if served {
+        let origin = lina_node::origin(&h.scratch.0);
+        let area = origin.file_stem().unwrap().to_str().unwrap().to_owned();
+        let sql = "INSERT INTO goals.area_repos (area) VALUES ($1)";
+        h.shared(async |tx| Ok(tx.execute(sql, &[&area]).await?))
+            .await;
+        queue_code_on(&h, area, brief).await
+    } else {
+        queue_code(&h, brief).await
+    };
     let (node, key) = h.join("machine").await;
     let _node = h.runner("machine", &key, 1, &[]);
     let db = owner(&h).await;
@@ -458,6 +482,12 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
     })
     .await;
     evict(&h, &db, (node, &key), (task, run), open).await;
+    let dir = h.task_dir("machine", task);
+    crate::eventually(
+        "the node made no new clone of the repository at the saved revision",
+        async || (dir.join("kept-work").exists() && dir.join("work/items").is_file()).then_some(()),
+    )
+    .await;
 
     let left = ended_after_eviction(&h, &db, task, run, 3).await;
     let requests = asks(&h);
@@ -467,7 +497,6 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
     assert_eq!(briefs.matches("evicted-brief").count(), 1);
     let tools = texts(resumed, &["tool"]).join(" ");
     assert!(tools.contains("one-output") && !tools.contains("two-output"));
-    let dir = h.task_dir("machine", task);
     assert_eq!(fs::read(dir.join("work/items")).unwrap(), b"13");
     // What the evicted claim did after the saved revision stays beside the restored folder.
     let mut kept = fs::read_dir(dir.join("kept-work")).unwrap();
