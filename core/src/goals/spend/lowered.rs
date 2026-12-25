@@ -29,6 +29,7 @@ const LIMITS_SINCE: &str = "SELECT to_jsonb(CASE WHEN by = $1 THEN coalesce((SEL
     FROM public.settings WHERE rev > coalesce((SELECT max(rev) FROM public.settings
         WHERE settings->'spending' IS DISTINCT FROM (SELECT settings->'spending' FROM public.settings
             ORDER BY rev DESC LIMIT 1)), 0)
+        AND EXISTS (SELECT FROM public.settings WHERE settings ? 'spending')
     ORDER BY rev LIMIT 1";
 /// Adds a newer approval with the lower amount, unless the store has one as new or none is lower. The core ends its
 /// to-do, so nobody reads it as an answer.
@@ -46,8 +47,8 @@ const LOWER: &str = "WITH held AS (
     INSERT INTO goals.spend_cards (todo_id, kind, service, amount, approved, answered_at)
     SELECT todo_id, 'standing', service, amount, true, answered_at FROM kept, low";
 
-/// The limits in force and when they were set, as an entry of the list. None before the first settings, when the defaults
-/// hold.
+/// The limits in force and when they were set, as an entry of the list. None while no revision ever had any: a revision
+/// about something else, which a restore can write too, does not make the defaults the person's newest choice.
 async fn limits(tx: &Transaction<'_>) -> Result<Option<Value>, StoreError> {
     let since = tx.query_opt(LIMITS_SINCE, &[&settings::upgrade()]).await?;
     let Some(since) = since else { return Ok(None) };
@@ -109,6 +110,9 @@ async fn lower_limits(tx: &Transaction<'_>, known: &Value) -> Result<bool, Store
             .and_then(|k| i32::try_from(k).ok())
             .map_or(held.margin_percent, |k| k.min(held.margin_percent)),
     };
+    if !low.can_be_saved() {
+        return Err(StoreError::InvalidSpending(known.to_string()));
+    }
     if low == held {
         return Ok(false);
     }

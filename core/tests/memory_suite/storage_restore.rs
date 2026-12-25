@@ -1935,6 +1935,53 @@ async fn limits_raised_before_the_backup_survive_an_older_list() {
 }
 
 #[tokio::test]
+async fn limits_lowered_after_a_backup_without_settings_stay_low_when_the_restore_writes_a_switch()
+{
+    let r = Rig::new("restore_limits_and_switch").await;
+    cli_ok(&r.backup());
+    let observe = serde_json::json!({"intake": {"accept_mode": {"agent": "observe"}}});
+    set_settings(&r.c, &observe).await;
+    set_limits(&r.c, [40, 600]).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    eq! { spending(&r.restored().await).await, ["caps 40 600 50"] };
+}
+
+#[tokio::test]
+async fn limits_the_list_knows_stay_in_it_when_a_store_without_any_changes_another_setting() {
+    let r = Rig::new("restore_limits_by_hand").await;
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let write = || cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    set_limits(&r.c, [40, 600]).await;
+    write();
+    // A store restored by hand from before the first settings.
+    ex! { r.c, "DELETE FROM public.settings" };
+    set_settings(&r.c, &serde_json::json!({"todos": {"ceiling": 4}})).await;
+    write();
+    let list = read_json(&folder.join("withdrawals.json"));
+    eq! { list["spending"][0]["day_cap"], 40, "{list}" };
+}
+
+#[tokio::test]
+async fn a_list_with_an_impossible_limit_stops_the_restore() {
+    let r = Rig::new("restore_impossible_limit").await;
+    cli_ok(&r.backup());
+    set_limits(&r.c, [40, 600]).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let list = folder.join("withdrawals.json");
+    let mut json = read_json(&list);
+    json["spending"][0]["day_cap"] = (-5).into();
+    fs::write(&list, json.to_string()).unwrap();
+
+    let said = cli_err(&r.restore());
+    ok! { said.contains("invalid spending limits") && !r.opened().await, "{said}" };
+}
+
+#[tokio::test]
 async fn limits_lowered_after_a_backup_that_kept_them_on_a_card_stay_low_when_the_restore_migrates_it()
  {
     let r = Rig::new("restore_card_limits").await;
