@@ -415,16 +415,26 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn only_a_browser_on_this_very_folder_keeps_the_profile() {
+        use std::io::BufRead as _;
+
         let dir = TempDir::new("browser-profile-other");
         let id = Uuid::new_v4();
         let folder = dir.path().join(PROFILES).join(id.to_string());
         let browser = |on: &Path| {
-            std::process::Command::new("/bin/sh")
-                .args(["-c", "read end", "chromium"])
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", "printf 'ready\\n'; read end", "chromium"])
                 .arg(format!("--user-data-dir={}", on.display()))
                 .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
                 .spawn()
-                .unwrap()
+                .unwrap();
+            // Wait until execve finishes so /proc/<pid>/cmdline holds the arguments before closed() scans it.
+            let mut line = String::new();
+            std::io::BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(line, "ready\n");
+            child
         };
         let close = |profile_generation| {
             closed(
