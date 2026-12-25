@@ -2904,7 +2904,9 @@ async function finalizeRunResult(args: FinalizeRunArgs): Promise<SingleResult> {
 		!signal?.aborted &&
 		!monitor.runtimeLimitExceeded() &&
 		rawOutput.trim().length > 0;
-	// LINA keeps subagent output in-memory so the core masks it directly instead of leaving an unmasked file.
+	// A launch that never held its id writes no `<id>.md` or `<id>.json`: they are the owner's.
+	// LINA: under the core the answer is the `task` result the core masks; a file here would hold it unmasked with
+	// nothing to remove it. Without `outputPath` the result carries the whole answer, never a pointer to a file.
 	if (
 		args.artifactsDir &&
 		discoversFromDisk &&
@@ -4305,6 +4307,7 @@ export async function runSubprocess(options: ExecutorOptions): Promise<SingleRes
 		};
 	}
 
+	// LINA: under the core the session's lines belong to the core, so a subagent's session stays in memory.
 	const subtaskSessionFile =
 		options.artifactsDir && discoversFromDisk ? path.join(options.artifactsDir, `${id}.jsonl`) : undefined;
 	const settings = options.settings ?? Settings.isolated();

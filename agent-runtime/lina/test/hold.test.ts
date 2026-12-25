@@ -1,5 +1,6 @@
 /** `hold` and `retry` on a reopened session over wire frames (docs/core/engine.md). */
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
 	call,
@@ -28,9 +29,7 @@ async function stopBg(layout: Layout): Promise<void> {
 	// Write `go` and reap the detached `sh` before onTestFinished unlinks `layout.project`,
 	// otherwise `sleep 0.05` wakes up after `go` is deleted and loops on an unlinked cwd.
 	await Bun.write(path.join(layout.project, "go"), "");
-	const pidText = await Bun.file(path.join(layout.project, "sh.pid"))
-		.text()
-		.catch(() => "");
+	const pidText = await Bun.file(path.join(layout.project, "sh.pid")).text().catch(() => "");
 	const pid = Number.parseInt(pidText.trim(), 10);
 	if (!Number.isInteger(pid) || pid <= 0) return;
 	try {
@@ -145,7 +144,7 @@ describe("hold", () => {
 			const tc = await engine.nextOfType("tool_call");
 			expect(h.recorder.chatBodies).toHaveLength(2);
 			expect(engine.framesOf("held")).toEqual([]);
-			await Bun.write(path.join(layout.project, "go"), "");
+			await fs.writeFile(path.join(layout.project, "go"), "");
 			await Bun.sleep(1_500);
 			engine.send(toolResult(tc.id, "Found."));
 			await engine.nextOfType("held");
@@ -324,9 +323,7 @@ describe("result gate", () => {
 
 	test("a gated verdict holds the request after the call's result, until continue or hold", async () => {
 		const engine = await open(await makeLayout());
-		h.recorder.script(call("bash", { command: "true" }), call("bash", { command: "echo again" }), {
-			text: "Never sent.",
-		});
+		h.recorder.script(call("bash", { command: "true" }), call("bash", { command: "echo again" }), { text: "Never sent." });
 		engine.send(say("run it twice"));
 		const first = await engine.nextOfType("ask");
 		engine.send({ type: "verdict", id: first.id, verdict: "allow", gate: true });
@@ -335,10 +332,7 @@ describe("result gate", () => {
 		engine.send({ type: "verdict", id: second.id, verdict: "allow", gate: true });
 		let line: Frame;
 		do line = await engine.nextOfType("line");
-		while (
-			JSON.parse(line.line as string).message?.role !== "toolResult" ||
-			!(line.line as string).includes("again")
-		);
+		while (JSON.parse(line.line as string).message?.role !== "toolResult" || !(line.line as string).includes("again"));
 		// Without the gate the third request is on its way before this frame arrives.
 		engine.send({ type: "hold" });
 		await engine.nextOfType("held");
