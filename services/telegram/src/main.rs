@@ -15,6 +15,7 @@ use std::{env, mem, panic};
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
+use reqwest::Url;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -27,13 +28,13 @@ mod inbound;
 mod outgoing;
 mod receipts;
 
-use client::Client;
+use client::{Client, Update};
 use error::Error;
 use outgoing::ReleasedCursor;
 use receipts::Receipts;
 
 const USAGE: &str = "usage: lina-telegram --core <url of /api/lina> --owner <telegram user id> \
---receipts <file> [--bot-api <url>] [--preview-after <seconds>] \
+--receipts <file> [--bot-api <url>] [--app <url of the app>] [--preview-after <seconds>] \
 (--agent <agent> | --bot <agent>=<environment variable with its bot token> [--bot ...])";
 const DEFAULT_BOT_API: &str = "https://api.telegram.org";
 const POLL_SECONDS: u64 = 30;
@@ -42,6 +43,7 @@ const RETRY: Duration = Duration::from_secs(1);
 const PREVIEW_AFTER: NonZeroU64 = NonZeroU64::new(45).unwrap();
 
 struct Config {
+    app: Option<Url>,
     bot_api: String,
     bots: Bots,
     core: String,
@@ -60,6 +62,7 @@ enum Bots {
 fn parse_config(args: &[String]) -> Result<Config, Error> {
     let (mut agent, mut bot_api, mut core, mut owner, mut receipts) =
         (None, None, None, None, None);
+    let mut app = None;
     let mut each = Vec::new();
     let mut preview_after = PREVIEW_AFTER;
     for pair in args.chunks(2) {
@@ -68,6 +71,7 @@ fn parse_config(args: &[String]) -> Result<Config, Error> {
         };
         match flag.as_str() {
             "--agent" => agent = Some(val.as_str()),
+            "--app" => app = Some(val.parse().map_err(|_| Error::Usage)?),
             "--bot" => {
                 let (agent, variable) = val.split_once('=').ok_or(Error::Usage)?;
                 each.push((agent.to_owned(), variable.to_owned()));
@@ -86,6 +90,7 @@ fn parse_config(args: &[String]) -> Result<Config, Error> {
         _ => return Err(Error::Usage),
     };
     Ok(Config {
+        app,
         bot_api: bot_api.unwrap_or(DEFAULT_BOT_API).to_owned(),
         bots,
         core: core.ok_or(Error::Usage)?.trim_end_matches('/').to_owned(),
@@ -132,6 +137,7 @@ fn clients(config: Config) -> Result<Vec<(Client, PathBuf)>, Error> {
             app_token: app_token.clone(),
             core: config.core.clone(),
             agent,
+            app: config.app.clone(),
             owner: config.owner,
             preview_after: config.preview_after,
         })
@@ -211,14 +217,12 @@ async fn serve(client: Client, receipts: PathBuf) -> Result<Infallible, Error> {
                     next = Some(id + 1);
                     let (accepted, behind) = oneshot::channel();
                     let ahead = mem::replace(&mut ahead, behind);
+                    let card = released_cursor.replied(client.owner, &update["message"]);
+                    let update = Update { id, card, update };
                     let (client, receipts, waiting) = (&client, &receipts, &waiting);
                     running.push(async move {
-                        (
-                            id,
-                            client
-                                .take(receipts, id, &update, ahead, accepted, waiting)
-                                .await,
-                        )
+                        let done = client.take(receipts, update, ahead, accepted, waiting);
+                        (id, done.await)
                     });
                 }
             }

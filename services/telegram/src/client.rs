@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use reqwest::{StatusCode, Url};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
@@ -15,6 +16,7 @@ use crate::delivery::{Delivery, Message};
 use crate::error::Error;
 use crate::files::{Body, Fetched};
 use crate::inbound::{Inbound, Origin};
+use crate::outgoing::Card;
 use crate::receipts::{Receipts, Record, lock};
 
 const MAX_MESSAGE_UTF16: usize = 4096;
@@ -22,8 +24,18 @@ const MAX_MESSAGE_UTF16: usize = 4096;
 const REFRESH: Duration = Duration::from_secs(5);
 /// The message that stops the replies the bridge is waiting for.
 const STOP: &str = "/stop";
+/// Goes with a reply to a message of the bot that shows no card the bridge knows. The core reads a message that is only
+/// an option as the answer to whichever question is open, and this reply may be about another one.
+const EARLIER: &str = "(This replies to an earlier message of yours.)";
 /// About 30 seconds of [`RETRY`]: a message the store can never take must not hold back the later ones.
 const MAX_CORE_FAILURES: u32 = 30;
+
+/// One update of the bot, with the card its message replies to.
+pub(crate) struct Update {
+    pub(crate) id: i64,
+    pub(crate) card: Option<Card>,
+    pub(crate) update: Value,
+}
 
 pub(crate) struct Client {
     pub(crate) http: reqwest::Client,
@@ -36,6 +48,8 @@ pub(crate) struct Client {
     pub(crate) app_token: String,
     pub(crate) core: String,
     pub(crate) agent: String,
+    /// Where the owner opens the app, for the cards only the app can answer.
+    pub(crate) app: Option<Url>,
     pub(crate) owner: i64,
     /// How long an answer may take before the chat shows its unfinished message.
     pub(crate) preview_after: Duration,
@@ -156,7 +170,7 @@ impl Client {
     /// `accepted` is dropped once the core has the message in its place, or will not take it.
     async fn talk(
         &self,
-        agent: &str,
+        route: &str,
         message: &Value,
         accepted: oneshot::Sender<()>,
         reply: &mut Delivery,
@@ -166,7 +180,7 @@ impl Client {
         let mut failures = 0;
         loop {
             match self
-                .ask_core(agent, message, &mut accepted, &mut failures, reply, record)
+                .ask_core(route, message, &mut accepted, &mut failures, reply, record)
                 .await
             {
                 Err(error @ Error::CoreFailed(_)) => {
@@ -188,7 +202,7 @@ impl Client {
 
     async fn ask_core(
         &self,
-        agent: &str,
+        route: &str,
         message: &Value,
         accepted: &mut Option<oneshot::Sender<()>>,
         failures: &mut u32,
@@ -196,7 +210,7 @@ impl Client {
         record: &Record<'_>,
     ) -> Result<Vec<Message>, Error> {
         let resp = self
-            .core_post(&format!("agents/{agent}/talk"))
+            .core_post(route)
             .json(message)
             .send()
             .await
@@ -232,7 +246,7 @@ impl Client {
                 match name.as_str() {
                     "talk.started" if data["delivery"] == "duplicate" => {
                         let message = data["message_id"].as_str().unwrap_or_default();
-                        return self.answered_before(agent, message, failures, record).await;
+                        return self.answered_before(route, message, failures, record).await;
                     }
                     // The core completes its own messages only when the turn ends, but starts one only after the last. One
                     // it broke off to start over for a correction looks the same and goes out as far as it came.
@@ -287,17 +301,13 @@ impl Client {
     /// `failures` back. The `duplicate` before it does not: a history that always fails must not hold back the bot.
     async fn answered_before(
         &self,
-        agent: &str,
+        route: &str,
         message: &str,
         failures: &mut u32,
         record: &Record<'_>,
     ) -> Result<Vec<Message>, Error> {
         loop {
-            let resp = self
-                .core_get(&format!("agents/{agent}/talk"))
-                .send()
-                .await
-                .map_err(Error::http)?;
+            let resp = self.core_get(route).send().await.map_err(Error::http)?;
             if !resp.status().is_success() {
                 return Err(refusal(resp).await);
             }
@@ -391,8 +401,7 @@ impl Client {
     pub(crate) async fn take(
         &self,
         receipts: &Mutex<Receipts>,
-        id: i64,
-        update: &Value,
+        Update { id, card, update }: Update,
         ahead: oneshot::Receiver<()>,
         accepted: oneshot::Sender<()>,
         waiting: &Mutex<BTreeMap<i64, Uuid>>,
@@ -419,19 +428,29 @@ impl Client {
             held: &held,
         };
         if reply.is_open() {
-            let answered = if inbound.is_only(STOP) {
+            let stop = inbound.is_only(STOP);
+            let card = card.filter(|_| !stop);
+            let answered = if stop {
                 let messages = lock(waiting).clone();
                 self.stop(&held.agent, messages, receipts)
                     .await
                     .map(|()| Vec::new())
             } else {
                 match self.parts(&inbound).await {
-                    Ok(parts) => {
+                    Ok(mut parts) => {
+                        let to = &msg["reply_to_message"]["from"]["id"];
+                        if card.is_none() && to.as_i64() == Some(self.bot_id) {
+                            parts.push(json!({"type": "text", "text": EARLIER}));
+                        }
                         let message = self.message_id(id, &inbound);
                         lock(waiting).insert(id, message);
+                        let route = match &card {
+                            Some(card) => format!("goals/items/{}/talk", card.item),
+                            None => format!("agents/{}/talk", held.agent),
+                        };
                         let body = json!({"id": message.to_string(), "parts": parts});
                         let answered = self
-                            .talk(&held.agent, &body, accepted, &mut reply, &record)
+                            .talk(&route, &body, accepted, &mut reply, &record)
                             .await;
                         lock(waiting).remove(&id);
                         answered
@@ -439,10 +458,22 @@ impl Client {
                     Err(error) => Err(error),
                 }
             };
+            let settled = matches!(answered, Err(Error::Settled));
             match answered {
                 Ok(said) => reply.finish(&said),
                 Err(error @ Error::Receipts(_)) => return Err(error),
                 Err(error) => reply.fail(&error),
+            }
+            let place = card.and_then(|card| {
+                if card.app_only {
+                    Some(self.in_app(&card.item))
+                } else {
+                    settled.then(|| self.outcome_in_app(&card.item))
+                }
+            });
+            if let Some(text) = place {
+                let id = String::new();
+                reply.push(&Message { id, text });
             }
         }
         let sent = loop {
@@ -461,8 +492,14 @@ impl Client {
 }
 
 pub(crate) async fn refusal(resp: reqwest::Response) -> Error {
-    let failed = resp.status().is_server_error();
+    let (conflict, failed) = (
+        resp.status() == StatusCode::CONFLICT,
+        resp.status().is_server_error(),
+    );
     let body: Value = resp.json().await.unwrap_or_default();
+    if conflict && body["error"]["code"] == "not_open" {
+        return Error::Settled;
+    }
     let msg = body["error"]["message"]
         .as_str()
         .unwrap_or("no reason given")
