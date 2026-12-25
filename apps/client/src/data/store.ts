@@ -216,6 +216,12 @@ export class Store {
         return true;
       }
       case "unchanged":
+        // The core leaves the reading's time out of its ETag, and a node's silence is judged by that time.
+        if (name === "devices" && before?.data !== undefined) {
+          const held = before.data as Routes["devices"], passed = Math.max(0, result.at - (before.receivedAt ?? result.at));
+          this.entries.set(key, { data: { ...held, at: held.at + passed }, receivedAt: result.at, status: "ok", mark });
+          return true;
+        }
         this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok", mark });
         return before?.status !== "ok" && before?.data !== undefined;
       case "missing": this.entries.set(key, { status: "missing" }); return before?.status !== "missing";

@@ -137,6 +137,8 @@
 .settings-empty-icon.is-error > .icon { width: 18px; height: 18px; }
 .settings-failure, .settings-room { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; padding: 18px var(--group-inset); }
 .settings-failure > .lines, .settings-room > .lines { flex: 1 1 12em; }
+.settings-room .sub { text-wrap: pretty; }
+.settings-room + .settings-columns { margin-top: var(--heading-before); }
 .settings-failure > .settings-plain { gap: 6px; }
 .settings-room-icon { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: var(--r-block); background: var(--label); color: var(--bg); }
 
@@ -223,7 +225,10 @@
 .settings-body .settings-group:not(.is-titled) > .group-card:not(.is-cards) + .write-error { padding-inline: var(--group-inset); }
 .settings-page .settings-choice[aria-checked="true"]:has(> .settings-radio) { background: var(--flat-select); color: var(--flat-ink); }
 .settings-body .settings-choice .title, .settings-page .settings-choice[aria-checked="true"] .title { font-weight: var(--w-strong); }
-.settings-body .settings-rule-form { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+.settings-body :is(.settings-rule-form, .settings-spending-form) { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+.settings-body .settings-spending-form { align-items: start; }
+.settings-spending-form > :is(.settings-save, .write-error) { grid-column: 1 / -1; }
+.settings-spending-form .sub { margin-top: 6px; overflow-wrap: anywhere; }
 .settings-body .settings-rule-form > .settings-plain { justify-self: start; }
 .settings-stepper { align-items: center; padding: 3px; border-radius: var(--r-block); background: var(--bg-2); }
 .settings-stepper > .text-button:not(:disabled) { background: var(--card-raised); color: var(--label); box-shadow: var(--shadow-raise); }

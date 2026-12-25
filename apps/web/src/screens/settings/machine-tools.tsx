@@ -7,7 +7,7 @@ import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { ErrorLine, useApp } from "../../ui/parts";
 import { SettingRow } from "../settings-parts";
 import { writeError } from "../write-error";
-import { useSettings } from "./state";
+import { useCoreNow, useSettings } from "./state";
 
 const DEVICE_LOGIN = "auth.openai.com/codex/device";
 
@@ -59,7 +59,7 @@ export function ToolSignIn({ machine, tool }: { machine: string; tool: MachineTo
 }
 
 export function MachineToolRow({ machine, tool }: { machine: string; tool: MachineTool }) {
-  const { now, wide } = useSettings(), look = wide ? "settings-plain" : "text-button", { ask, error, run, blocked, label, disabled, submit } = useSignIn(machine, tool);
+  const { wide } = useSettings(), now = useCoreNow(), look = wide ? "settings-plain" : "text-button", { ask, error, run, blocked, label, disabled, submit } = useSignIn(machine, tool);
   const [initiated, setInitiated] = useState<string>();
   const startDevice = async () => {
     const result = await run((source) => source.startCodexDevice(machine));

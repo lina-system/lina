@@ -1,7 +1,7 @@
 //! The optional passkey check on approvals (lina#84): off, the button approves; on, only a registered passkey that
 //! signed what the card asks for now does.
 
-use lina_core::goals::spend::Proposal;
+use lina_core::goals::spend::{Caps, Proposal};
 use lina_core::goals::{self, NewTodo, OpenedBy, TodoId};
 use lina_core::permissions::floor::RUN_WRITE;
 use lina_core::permissions::passkey::stand_in::StandIn;
@@ -195,6 +195,34 @@ async fn an_approval_needs_a_signed_passkey_only_while_the_owner_turned_the_chec
     assert_refused(&replayed, 403, "passkey_invalid");
     assert_eq!(o.state(folder).await, "open");
     assert_eq!(o.recorded(folder).await, [named]);
+}
+
+#[tokio::test]
+async fn limits_the_settings_refuse_leave_the_card_open_and_the_signature_for_it_used() {
+    let o = owned("passkey_limits", &FLAG).await;
+    let passkey = turned_on(&o.core).await;
+    let goal = open_goal(&o.s, "alpha", "Album", None).await;
+    let card = crate::spend::propose(&o.s, goal, Proposal::Caps(Caps::default()))
+        .await
+        .0;
+    let day_cap = async |day: i64| {
+        let sql = "UPDATE goals.spend_cards SET day_cap = $2 WHERE todo_id = $1";
+        shared(&o.s, async |tx| Ok(tx.execute(sql, &[&card, &day]).await?)).await;
+    };
+    day_cap(i64::MAX).await;
+    let signed = sign(&o.core, &passkey, card).await;
+    let refused = approve(&o.core, card, Some(&signed)).await;
+    assert_refused(&refused, 422, "invalid_settings");
+    assert_eq!(o.state(card).await, "open");
+    assert!(o.recorded(card).await.is_empty());
+
+    day_cap(1).await;
+    let replayed = approve(&o.core, card, Some(&signed)).await;
+    assert_refused(&replayed, 403, "passkey_invalid");
+    let signed = sign(&o.core, &passkey, card).await;
+    let (status, said) = approve(&o.core, card, Some(&signed)).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(o.state(card).await, "done|t");
 }
 
 #[tokio::test]
