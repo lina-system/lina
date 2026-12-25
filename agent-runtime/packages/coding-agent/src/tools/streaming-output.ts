@@ -1312,7 +1312,7 @@ export class OutputSink {
 		// chunk is mirrored to the artifact before any cap is applied.
 		const capped = this.#maxColumns > 0 ? this.#applyColumnCap(inlineChunk, firstLine) : inlineChunk;
 		const cappedBytes = capped === inlineChunk ? inlineBytes : Buffer.byteLength(capped, "utf-8");
-		const cappedThisChunk = cappedBytes < inlineBytes;
+		const cappedThisChunk = capped !== inlineChunk;
 		if (substituted) this.#truncated = true;
 
 		// Mirror the complete chunk to the artifact file whenever the inline
@@ -1390,6 +1390,11 @@ export class OutputSink {
 							const sliced = truncateHeadBytes(segment, headRoom);
 							kept = sliced.text;
 							keptBytes = sliced.bytes;
+							const end = this.#mask?.cutEnd(segment, kept.length) ?? kept.length;
+							if (end > kept.length) {
+								kept = segment.slice(0, end);
+								keptBytes = Buffer.byteLength(kept, "utf-8");
+							}
 							parts.push(kept);
 						}
 						parts.push(ELLIPSIS);
