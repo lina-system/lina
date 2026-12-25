@@ -2134,7 +2134,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::test_support::{TOKEN, TempDir, git as git_at, git_init, handed, opens, script, serve, write};
+    use crate::test_support::{TOKEN, TempDir, git as git_at, git_init, handed, hooks_in_settings, opens, script, serve, write};
 
     fn write_after(work: &Path, files: &[AfterFile], checkout: Option<&Path>, log: &File) -> io::Result<()> {
         super::write_after(&Dir::open(work, "")?, files, checkout, log)
@@ -2608,6 +2608,10 @@ exec "$REAL_GIT" "$@"
         assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
         assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "set-up: the checkout is not clean");
         assert_eq!(started(), [""; 0], "the look at the checkout");
+
+        let own = std::process::Command::new("git").current_dir(&folder.work).args(["checkout", "-q", "-b", "own"]).status();
+        assert!(own.unwrap().success());
+        assert_eq!(!started().is_empty(), hooks_in_settings(), "set-up: the hooks do not start by themselves");
     }
 
     #[tokio::test]

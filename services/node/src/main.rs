@@ -2058,6 +2058,13 @@ pub(crate) mod test_support {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, data).unwrap();
     }
+    /// Whether this machine's git takes hooks from its settings.
+    pub fn hooks_in_settings() -> bool {
+        let said = Command::new("git").arg("--version").output().unwrap().stdout;
+        let said = String::from_utf8(said).unwrap();
+        let mut numbers = said.trim_start_matches("git version ").split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+        (numbers.next().unwrap(), numbers.next().unwrap()) >= (2, 54)
+    }
     pub fn git_init(dir: &Path) { fs::create_dir_all(dir).unwrap(); git(dir, &["init", "-q"]); }
     pub fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git").current_dir(dir).args(args).envs([

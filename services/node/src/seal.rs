@@ -5,6 +5,7 @@ use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,9 @@ use crate::folder::{Dir, FILE, FILE_MAX, whole};
 pub const SEALS: &str = "seals";
 
 /// Every event that git 2.56 can start a hook for. From 2.54 on git also takes hooks from the settings of the node's user,
-/// which `core.hooksPath` does not switch off. Git has a switch for one hook and for one event, and none for all.
+/// which `core.hooksPath` does not switch off. Git has a switch for one hook and for one event, and none for all. [`Seal::git`]
+/// uses both: git ignores the one for an event that is also the name of a hook, and settings that count only for some
+/// repositories or branches can name a hook that was not there when the node asked for the names.
 const HOOKS: [&str; 28] = [
     "applypatch-msg",
     "commit-msg",
@@ -53,6 +56,11 @@ const HOOKS: [&str; 28] = [
     "sendemail-validate",
     "update",
 ];
+
+/// How the key of a hook's setting begins.
+const HOOK: &str = "hook.";
+/// The variable that holds the value of a hook's own switch.
+const OFF: &str = "LINA_GIT_HOOK_ENABLED";
 
 pub struct Seal {
     dir: PathBuf,
@@ -175,6 +183,30 @@ impl Seal {
     /// The one place that starts git: isolated from prompts, hooks, replace objects, grafts and background gc, and from
     /// a repository in a folder above, which a worker may have made.
     pub fn git(&self) -> Command {
+        let mut cmd = self.git_with_hooks_by_name();
+        let names = self
+            .git_with_hooks_by_name()
+            .args(["config", "-z", "--name-only", "--get-regexp", r"^hook\."])
+            .stderr(Stdio::null())
+            .output();
+        // No answer means no such setting, or settings that git cannot read, and then `cmd` fails by itself.
+        for key in names.iter().flat_map(|out| out.stdout.split(|&b| b == 0)) {
+            let Some(end) = key
+                .iter()
+                .rposition(|&b| b == b'.')
+                .filter(|&end| end >= HOOK.len())
+            else {
+                continue;
+            };
+            // Not `-c`: it would end the name at a `=`.
+            let switch = [b"--config-env=", &key[..end], b".enabled=", OFF.as_bytes()].concat();
+            cmd.arg(OsStr::from_bytes(&switch)).env(OFF, "false");
+        }
+        cmd
+    }
+
+    /// [`Self::git`], but with the hooks that the settings name.
+    fn git_with_hooks_by_name(&self) -> Command {
         let mut cmd = Command::new("git");
         cmd.args([
             "--no-replace-objects",
@@ -555,7 +587,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::test_support::{TempDir, git, git_init, write};
+    use crate::test_support::{TempDir, git, git_init, hooks_in_settings, write};
 
     fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let mut found = Vec::new();
@@ -567,35 +599,40 @@ mod tests {
         found
     }
 
-    /// Whether this machine's git takes hooks from its settings.
-    fn hooks_in_settings() -> bool {
-        let said = Command::new("git").arg("--version").output().unwrap().stdout;
-        let said = String::from_utf8(said).unwrap();
-        let mut numbers = said.trim_start_matches("git version ").split('.').map(|n| n.parse::<u32>().unwrap_or(0));
-        (numbers.next().unwrap(), numbers.next().unwrap()) >= (2, 54)
-    }
-
     #[test]
     fn a_hook_of_any_name_in_any_settings_starts_for_no_event() {
-        let temp = TempDir::new("seal-hooks");
-        let (dir, ran) = (temp.path(), temp.path().join("ran"));
+        let test = "seal::tests::a_hook_of_any_name_in_any_settings_starts_for_no_event";
+        let Some(dir) = std::env::var_os("LINA_TEST_HOOKS").map(PathBuf::from) else {
+            // Again in a child, whose git has these settings and none of the person's.
+            let temp = TempDir::new("seal-hooks");
+            let ran = Command::new(std::env::current_exe().unwrap()).args(["--exact", test])
+                .env("LINA_TEST_HOOKS", temp.path()).env_remove("GIT_CONFIG_NOSYSTEM")
+                .env("GIT_CONFIG_GLOBAL", temp.path().join("user")).env("GIT_CONFIG_SYSTEM", temp.path().join("system"))
+                .output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        };
+        let ran = dir.join("ran");
         let seal = Seal::create(&dir.join("node")).unwrap();
         assert!(seal.git().args(["init", "-q"]).status().unwrap().success());
         let hooks = |whose: &str| -> String {
             let hook = |event: &&str| {
-                format!("[hook \"{whose} {event}\"]\n\tcommand = \"echo '{whose} {event}' >> '{}'; :\"\n\tevent = {event}\n", ran.display())
+                format!("[hook \"{whose}=a.b {event}\"]\n\tcommand = \"echo '{whose} {event}' >> '{}'; :\"\n\tevent = {event}\n", ran.display())
             };
             HOOKS.iter().map(hook).collect()
         };
-        for whose in ["user", "system"] { write(&dir.join(whose), hooks(whose)); }
+        // An event can be the name of a hook too.
+        let names: String = HOOKS.iter().map(|event| format!("[hook \"{event}\"]\n\tparallel = true\n")).collect();
+        write(&dir.join("user"), hooks("user") + &names);
+        write(&dir.join("system"), hooks("system"));
         let own = seal.git_dir().join("config");
         let set = fs::read_to_string(&own).unwrap();
         write(&own, set + &hooks("repository"));
         let started = |make: &dyn Fn() -> Command| -> usize {
             for event in HOOKS {
                 let mut git = make();
-                git.args(["hook", "run", "--ignore-missing", event]).current_dir(seal.dir()).stdin(Stdio::null())
-                    .env_remove("GIT_CONFIG_NOSYSTEM").env("GIT_CONFIG_GLOBAL", dir.join("user")).env("GIT_CONFIG_SYSTEM", dir.join("system"));
+                git.args(["hook", "run", "--ignore-missing", event]).current_dir(seal.dir()).stdin(Stdio::null());
                 assert!(git.status().unwrap().success(), "{event}");
             }
             let all = fs::read_to_string(&ran).unwrap_or_default().lines().count();
