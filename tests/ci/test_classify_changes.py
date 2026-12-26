@@ -86,6 +86,7 @@ CASES = {
     "skill script → ci_scripts + library": (["toolbox/skills/dedash/scripts/find.mjs"], _lanes("ci_scripts", "library")),
     "skill reach script → ci_scripts": (["scripts/dev/skill_reach.py"], _lanes("ci_scripts")),
     "skill reach cases → ci_scripts": (["scripts/dev/skill_reach_cases.json"], _lanes("ci_scripts")),
+    "server installer → ci_scripts": (["deploy/server/install.sh"], _lanes("ci_scripts")),
     "CI test → ci_scripts alone": (["tests/ci/test_macos_lane.py"], _only("ci_scripts")),
     "review gate → ci_scripts alone": (["scripts/ci/codex_review_gate.py"], _only("ci_scripts")),
     "ci workflow → github lanes": ([".github/workflows/ci.yml"], _lanes(*GITHUB)),
