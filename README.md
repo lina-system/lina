@@ -44,7 +44,7 @@ The [core](core/README.md) keeps identity, permissions, records and the proof th
 
 <p align="center"><a href="docs/psyche-system.md"><img src="docs/assets/psyche/psyche-system.svg" alt="Psyche System and its six engines: Icarus, Pieria, Moirai, Cradle, Mnemosyne and Larnax" width="100%"></a></p>
 
-The engines that let LINA's agents act, think and live. They stand beside the core.
+The engines that let LINA's agents act, think and live. They stand beside the core. Icarus runs the agent engines Pieria, Moirai and Cradle. Mnemosyne and Larnax are the foundation engines beneath them.
 
 | Engine | What it does |
 | --- | --- |
@@ -53,7 +53,7 @@ The engines that let LINA's agents act, think and live. They stand beside the co
 | **Moirai** | Remembers and understands |
 | **Cradle** | Moves the world the agents live in |
 | **Mnemosyne** | Keeps and recovers what the core commits |
-| **Larnax** | Holds workflows, work kits and skills |
+| **Larnax** | Finds, assembles and pins the right method for a job |
 
 The system is decided and partly built. [Meet the engines](docs/psyche-system.md) and see what exists today.
 

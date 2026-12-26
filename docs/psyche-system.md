@@ -23,11 +23,11 @@ LINA gives each of those its own engine, so that one can change or stop without 
 
 ## How it fits together
 
-<p align="center"><img src="assets/psyche/structure.svg" alt="The core stands beside the Psyche System. Inside the system, the agent engines Pieria, Moirai and Cradle run on Icarus. Mnemosyne and Larnax sit next to them." width="100%"></p>
+<p align="center"><img src="assets/psyche/structure.svg" alt="The core stands beside the Psyche System. Inside it, the agent engines Pieria, Moirai and Cradle run on Icarus. Below them are the foundation engines Mnemosyne and Larnax." width="100%"></p>
 
 - **Psyche proposes. Core commits.** The core stands beside the system. It keeps identity, permissions, records and the proof that work is done. It hands the engines only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
 - **Three agent engines share one runtime.** Pieria, Moirai and Cradle run on Icarus and never depend on one another.
-- **Two more hold what lasts.** Mnemosyne keeps the records. Larnax keeps the ways of working.
+- **Two foundation engines carry what all agents stand on.** The agent engines hold what differs from one agent to the next. Mnemosyne holds the records and Larnax the methods, and both decide by fixed rules, without a model.
 
 [Decision 0033](decisions/0033-psyche-system.md) explains why it is built this way.
 
@@ -57,9 +57,9 @@ The place where the Muses were born. Pieria shapes how an agent acts, from its v
 
 <img src="assets/psyche/moirai.svg" alt="Moirai mark" width="104" align="left" hspace="16">
 
-The three Fates, who spin, measure and cut the thread of a life. Moirai remembers what happened, weighs how far to trust it, and works out what it means.
+The three Fates, who spin, measure and cut the thread of a life. Moirai remembers what happened, weighs how far to trust it, and works out what it means. Feelings and relationships belong here too, because they are what events mean to an agent.
 
-**Today:** [`cognition-engine/`](../cognition-engine/README.md) holds the trust ranking, the ontology rules and the packing of recalled memories. The parts that write to the database are in the core.
+**Today:** [`cognition-engine/`](../cognition-engine/README.md) holds the trust ranking, the ontology rules and the packing of recalled memories. The parts that write to the database are in the core. Affection, friendships and tastes are still in the world code and [will move here](https://github.com/lina-system/lina/issues/3069).
 
 <br clear="left">
 
@@ -73,7 +73,7 @@ The world the agents live in. Cradle moves its clock, records what happened ther
 
 <br clear="left">
 
-### Mnemosyne · storage
+### Mnemosyne · storage engine
 
 <img src="assets/psyche/mnemosyne.svg" alt="Mnemosyne mark" width="104" align="left" hspace="16">
 
@@ -83,13 +83,13 @@ The goddess of memory and the mother of the Muses. Mnemosyne keeps what the core
 
 <br clear="left">
 
-### Larnax · toolbox
+### Larnax · method engine
 
 <img src="assets/psyche/larnax.svg" alt="Larnax mark" width="104" align="left" hspace="16">
 
-The chest where Hephaestus put away his tools in the *Iliad*. Larnax holds the reviewed workflows, work kits and skills that agents reach for.
+The chest where Hephaestus put away his tools in the *Iliad*. Larnax finds the method that fits a job, puts its parts together and pins their versions for the run. Workflows, work kits and skills are its material.
 
-**Today:** [`toolbox/`](../toolbox/README.md) ships them with every release.
+**Today:** [`toolbox/`](../toolbox/README.md) ships the reviewed material with every release. The code that selects and reads methods is still in the core.
 
 <br clear="left">
 
