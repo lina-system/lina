@@ -13,6 +13,7 @@ work and convert results; the logic belongs in the crate they wrap. General crat
 | Pass a JavaScript filesystem to the shell | `src/shell/vfs.rs` |
 | Change the edit tool's boundary | `src/edit.rs` (engine: `agent-runtime/crates/edit/`) |
 | Change search or file discovery bindings | `src/grep.rs`, `src/glob.rs`, `src/fd.rs` |
+| Change the project tree and `AGENTS.md` files found at startup | `src/workspace.rs` |
 | Change git and Jujutsu bindings | `src/vcs.rs` |
 | Schedule work, cancel it or contain a panic | `src/task.rs` |
 | Count tokens for a model family | `src/tokens.rs`, `src/utok/`, vocabularies in `data/` |
