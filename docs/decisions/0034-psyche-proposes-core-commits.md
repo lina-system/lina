@@ -1,6 +1,6 @@
 # 0034. Psyche proposes, the core commits, and two foundation engines keep what lasts
 
-**Accepted, partly built** · [Decision index](README.md) · Extends [0033](0033-psyche-system.md)
+**Accepted, partly built** · [Decision index](README.md) · Extends [0033](0033-psyche-system.md) · Extended by [0035](0035-lina-is-built-on-psyche.md)
 
 ## The choice
 
