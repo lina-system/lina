@@ -58,7 +58,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, `.github/`, `core/tests/`, `core/Cargo.toml`, `storage/Cargo.toml`, `cognition-engine/Cargo.toml`, `services/node/Cargo.toml`, or `services/telegram/Cargo.toml` change. |
 | **Library script tests** | `ci.yml` | `check_library_tests.py` passes, and `node --test`, `bun test`, and `statechart` (with pinned TLC and Lean) pass when `toolbox/`, `tests/design-eval/`, `scripts/ci/check_library_tests.py`, `ci.yml`, or `.github/actions/` change. |
 | **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `services/helper/`, `ci.yml`, or `.github/actions/` change in a merge-queue entry or a `main-red-fix` (or `dev-red-fix`) pull request. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
-| **App (build, test and capture)** | `ci.yml` | In `apps/`: `check:personal`, `npm run generate` (clean git diff on `src/api`), `npm test`, `npm run build`, and Playwright captures pass. |
+| **App (build, test and capture)** | `ci.yml` | In `apps/`: `check:personal`, `npm run generate` (clean git diff on `src/api`), `npm test`, `npm run build`, and Playwright captures pass. Requires the [three parts](#app-parts) that run them. |
 | **Engine contract** | `ci.yml` | Requires both parallel jobs. One runs `engine_talk`, the other runs `python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only` for `node_suite`, `calendar_reader`, `worker_engine` and `transfer_general`. Each builds its own `lina-agent-runtime`. |
 | **Engine contract (goal)** | `ci.yml` | All three partitions of `goal_suite`, `voice`, `engine_contract`, `contract`, `engine_api` and `todo_suite` must pass against a built `lina-agent-runtime`. |
 | **Engine checks** | `ci.yml` | `bun lina/checks/provider-login.ts` and `bun run check:ts` pass when `agent-runtime/`, `tests/mock-gateway/`, `ci.yml`, or `.github/actions/` change. |
@@ -98,6 +98,10 @@ with `--exact` so they share one Postgres cluster per binary. `--limit SECONDS` 
 run. The forge timing test runs alone at the end of its partition. Only the required aggregate
 name can suppress a repeat on an identical queue tree. The macOS partitions share one build, which is kept for a day:
 after that, re-run all jobs instead of the failed ones.
+
+### App parts
+
+`App tests (core)` runs the checks and `npm test`, then the two browser specs that build and start a core. `App tests (browser-1)` and `App tests (browser-2)` share the other specs through Playwright's `--shard`, which keeps the tests of one file and project together. A new spec that imports `owner-core.ts` belongs in `CORE_SPECS` in `ci.yml`; `tests/ci/test_queue_tested.py` fails until it is there. Each part uploads its own `captures-<part>` and `playwright-failures-<part>`.
 
 ### Engine-only tests
 

@@ -17,7 +17,8 @@ from ruamel.yaml import YAML
 from tests.ci import _gha_expr as gha
 
 _REPO = Path(__file__).resolve().parents[2]
-_APP_JOBS = {"app", "app-glasses"}
+_APP_CHECK = {"app", "app_shard"}
+_APP_JOBS = _APP_CHECK | {"app-glasses"}
 _CORE_JOBS = {"rust", "rust-macos", "rust-arm64", "helper-macos"}
 _TALK_JOB = {"core-talk-smoke", "core-talk"}
 
@@ -43,7 +44,7 @@ def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
 
 @pytest.mark.parametrize(("event", "rust_jobs"), [("pull_request", set()), ("merge_group", {"rust"})])
 def test_an_app_change_adds_only_linux_rust_in_the_queue(event, rust_jobs):
-    assert _started(["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"], event) == {"app", "core-talk-smoke"} | rust_jobs
+    assert _started(["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"], event) == _APP_CHECK | {"core-talk-smoke"} | rust_jobs
     assert _started(["apps/glasses/src/lens.sim.ts"], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
 
 
@@ -66,7 +67,7 @@ def test_a_core_change_starts_no_app_job(event):
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_a_schema_change_starts_both_sides(event):
-    assert _started(["contracts/openapi/goals.yaml"], event) == {"rust", "app-glasses", "app", "core-talk-smoke"}
+    assert _started(["contracts/openapi/goals.yaml"], event) == _APP_JOBS | {"rust", "core-talk-smoke"}
 
 
 def test_a_failed_detect_skips_neither_required_side():

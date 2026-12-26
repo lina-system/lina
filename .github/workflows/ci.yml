@@ -899,14 +899,19 @@ jobs:
       - name: Build the app (ad-hoc signature)
         run: make -C services/helper/macos app
 
-  app:
+  app_shard:
     # The web client in apps/: its personal-data check, its API types against contracts/openapi, its tests,
     # its build and the captures at 1280 and 390 on the synthetic fixture (uploaded, never
     # committed). Runs on the `app` lane and when detect failed (fail open); skipped (which passes)
-    # otherwise.
-    name: App (build, test and capture)
+    # otherwise. The part `core` runs everything but the browser specs, and the specs that build a core;
+    # Playwright shares the other specs between the `browser` parts.
+    name: App tests (${{ matrix.part }})
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, browser-1, browser-2]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -927,6 +932,7 @@ jobs:
         run: npm ci
 
       - name: Check personal data
+        if: matrix.part == 'core'
         env:
           # Names have no reliable shape, so the check takes them from a secret:
           # variables are not masked in logs and this repository's logs are public.
@@ -936,6 +942,7 @@ jobs:
         run: npm run check:personal
 
       - name: The committed API types match contracts/openapi
+        if: matrix.part == 'core'
         # apps/client/src/api/*.generated.ts are generated from the core's schema files in this checkout.
         run: |
           npm run generate
@@ -945,6 +952,7 @@ jobs:
           }
 
       - name: Test
+        if: matrix.part == 'core'
         env:
           # Same secret, same fork behaviour, for the fixture scan in the tests.
           PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
@@ -961,17 +969,27 @@ jobs:
 
       # Both owner-core specs invoke Cargo. Finish rustup's first install before workers race for it.
       - name: Prepare the pinned Rust toolchain for browser tests
+        if: matrix.part == 'core'
         run: cargo --version
 
       # Chromium drops a page load (ERR_NETWORK_CHANGED) when a container's network interface comes or goes, so the
       # core behind the owner-core specs must not start its Postgres in a container (lina#2320).
       - name: Build pgvector for the runner's Postgres
+        if: matrix.part == 'core'
         uses: ./.github/actions/runner-postgres
 
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
         # The log lists every container event and interface change during the specs, so a page load that failed for one
         # of them can be told from another failure.
+        env:
+          PART: ${{ matrix.part }}
+          # The specs that build and start a core (apps/web/tests/owner-core.ts).
+          CORE_SPECS: (numbered-reply|oauth)\.spec\.ts
         run: |
+          case "$PART" in
+            core) select=(--grep "$CORE_SPECS") ;;
+            *) select=(--grep-invert "$CORE_SPECS" --shard="${PART#browser-}/2") ;;
+          esac
           docker events --filter type=container --filter type=network > "$RUNNER_TEMP/docker-events.log" 2>&1 &
           ip -o -ts monitor link > "$RUNNER_TEMP/link-changes.log" 2>&1 &
           # A network made and removed on purpose must show up in both lists, or an empty list proves nothing.
@@ -989,7 +1007,7 @@ jobs:
           }
           probe lina-probe-0 || true
           status=0
-          npx playwright test -c web/playwright.config.ts || status=$?
+          npx playwright test -c web/playwright.config.ts "${select[@]}" || status=$?
           probe lina-probe-1 || true
           kill %1 %2 || true
           for list in docker-events link-changes; do
@@ -1001,17 +1019,31 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: captures
+          name: captures-${{ matrix.part }}
           path: apps/captures/
-          if-no-files-found: error
+          # The specs that build a core take no captures.
+          if-no-files-found: ${{ matrix.part == 'core' && 'ignore' || 'error' }}
 
       # What a failed Playwright test left: its screenshot and its attachments.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: playwright-failures
+          name: playwright-failures-${{ matrix.part }}
           path: apps/test-results/
           if-no-files-found: ignore
+
+  app:
+    name: App (build, test and capture)
+    needs: [detect, app_shard]
+    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every part
+        if: always()
+        env:
+          RESULT: ${{ needs.app_shard.result }}
+        run: test "$RESULT" = success
 
   core-talk:
     # The app's browser test against a real core and the real engine, with a scripted model (apps/web/tests/core-talk.spec.ts,
