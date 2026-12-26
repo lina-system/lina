@@ -53,7 +53,6 @@ fn reads_every_part_of_the_example() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("example");
     let contract = Contract::read(&folder, &running("0.1.0-alpha.2")).unwrap();
     assert_eq!(contract.name, "Harbor");
-    assert_eq!(contract.former_names, ["Old Quay"]);
     assert!(contract.features.contains(&Feature::World));
     let [mara, oskar] = &contract.agents[..] else {
         panic!("two agents: {:?}", contract.agents)
@@ -134,10 +133,7 @@ fn one_refusal_names_every_wrong_file() {
 #[test]
 fn a_field_that_is_written_has_a_value() {
     let (files, text) = refused(&[
-        (
-            "product.yaml",
-            &format!("{PRODUCT}former_names: [Quay, ]\nfeatures:\n"),
-        ),
+        ("product.yaml", &format!("{PRODUCT}features:\n")),
         (
             "world.yaml",
             "setting: A harbor.\nplaces:\n  - # the quay\n",
@@ -197,10 +193,13 @@ fn a_contract_fits_the_version_it_was_made_for_and_later_ones_of_the_same_minor(
     for (version, remedy) in [
         (
             "0.1.0-alpha.1",
-            "raise the running version to 0.1.0-alpha.2",
+            "raise the running version to 0.1.0-alpha.2 or a later one of 0.1",
         ),
-        ("0.2.0", "raise made_for to a version of 0.2"),
-        ("1.1.0", "raise made_for to a version of 1.1"),
+        (
+            "0.2.0-alpha.1",
+            "raise made_for to 0.2.0-alpha.1 or an earlier one of 0.2",
+        ),
+        ("1.1.0", "raise made_for to 1.1.0 or an earlier one of 1.1"),
     ] {
         let text = Contract::read(&folder.0, &running(version))
             .unwrap_err()
@@ -210,9 +209,6 @@ fn a_contract_fits_the_version_it_was_made_for_and_later_ones_of_the_same_minor(
     let build = PRODUCT.replace("alpha.2", "alpha.2+zzz");
     let build = Folder::new(&[("product.yaml", &build)]).read();
     assert!(build.is_ok(), "a build of the same version: {build:?}");
-    let named = format!("{PRODUCT}former_names: [Quay, ' ']\n");
-    let (_, text) = refused(&[("product.yaml", &named)]);
-    assert!(text.contains("former_names must not be empty"), "{text}");
     let other = PRODUCT.replace("unstable-1", "unstable-9");
     let (_, text) = refused(&[("product.yaml", &other)]);
     assert!(text.contains("this core reads \"unstable-1\""), "{text}");

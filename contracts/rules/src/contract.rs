@@ -18,8 +18,6 @@ pub const FORMAT: &str = "unstable-1";
 pub struct Contract {
     /// The product's name, as a person and a model read it.
     pub name: String,
-    /// Names the product had before. What was stored under them is still read.
-    pub former_names: Vec<String>,
     /// The version the product was made for.
     pub made_for: Version,
     /// What the product may use. A switch the person has still decides.
