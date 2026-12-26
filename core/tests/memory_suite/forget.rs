@@ -3805,6 +3805,139 @@ async fn a_promotion_after_a_forget_of_its_channel_message_confirms_nothing() {
     promotion_beside_a_forgotten_channel_message("promote_after_forget", false).await;
 }
 
+/// Marking the room left out locks its lines by id. Confirm them in reverse order so that without
+/// the common forget lock each writer can hold the line the other needs (lina#2757).
+async fn promotion_beside_leaving_a_room_out(name: &str, promotion_first: bool) {
+    use lina_core::memory::{Promote, Refiner};
+
+    let db = db_init(name, &["a"]);
+    let c = owner(&db).await;
+    let page_gate = owner(&db).await;
+    let mut leaver = owner(&db).await;
+    let promoter = store(&db, 1).await;
+    let agent = AgentId::new("a");
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let (first, second, title): (i64, i64, String) = sc!(&promoter, "a", |tx| {
+        let page: String = tx
+            .query_one("SELECT memory.page_of('person:owner', false)", &[])
+            .await?
+            .get(0);
+        let add = "SELECT channels.add_line($1, NULL, current_date, $2, 3)";
+        let first = tx
+            .query_one(add, &[&page, &"Travels by ferry"])
+            .await?
+            .get(0);
+        let second = tx
+            .query_one(add, &[&page, &"Nine AM sailing"])
+            .await?
+            .get(0);
+        let title = tx
+            .query_one("SELECT title FROM memory.pages WHERE slug = $1", &[&page])
+            .await?
+            .get(0);
+        Ok((first, second, title))
+    });
+    assert!(first < second);
+    let conv = open_conv(&c, "a", "app").await;
+    insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "complete",
+        "a:ferry",
+        Some("person:owner"),
+        &format!("{title} takes the ferry at nine."),
+    )
+    .await;
+    let answer = json!({"confirm": [{"line": 2, "by": [3]}, {"line": 1, "by": [3]}]});
+    let mock = Magpie::start(vec![crate::magpie::Reply::Stream(
+        vec![answer.to_string()],
+        None,
+    )]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let job = Promote::default();
+    let batch = sc!(&promoter, "a", |tx| job.next(tx).await).unwrap();
+    let confirms = job.refine(&gateway, &agent, &batch).await.unwrap();
+    eq!(confirms.as_ref().map(Vec::len), Some(2));
+
+    let leaving: i32 = q1!(leaver, "SELECT pg_backend_pid()");
+    let promoting: i32 = sh!(&promoter, |tx| Ok(tx
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await?
+        .get(0)));
+    let page_pid: i32 = q1!(page_gate, "SELECT pg_backend_pid()");
+    batch!(
+        page_gate,
+        "BEGIN; SELECT FROM memory.pages WHERE slug = 'person:owner' FOR UPDATE"
+    );
+    let promotion = promoter.scoped(&agent, async |tx| job.store(tx, batch, confirms).await);
+    let leave = intake::leave_out(&mut leaver, "sample", "self", "b");
+    let release = async {
+        waiting(&c, 2).await;
+        if !promotion_first {
+            // Let the room take the first line. It must now reach either the second line
+            // (promotion holds it) or the page (promotion still waits for the forget lock).
+            batch!(c, "ROLLBACK");
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let blocked: bool = q1!(
+                        c,
+                        "SELECT pg_blocking_pids($1) && ARRAY[$2::int, $3::int]",
+                        leaving,
+                        promoting,
+                        page_pid
+                    );
+                    if blocked {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("leave_out did not reach the second line or the page");
+        }
+        batch!(page_gate, "ROLLBACK");
+    };
+    let (promoted, left) = if promotion_first {
+        tokio::join!(promotion, async {
+            waiting(&c, 1).await;
+            tokio::join!(leave, release).0
+        })
+    } else {
+        batch!(c, "BEGIN");
+        ex!(
+            c,
+            "SELECT FROM memory.lines WHERE line_id = $1 FOR UPDATE",
+            first
+        );
+        let (left, promoted) = tokio::join!(leave, async {
+            waiting(&c, 1).await;
+            tokio::join!(promotion, release).0
+        });
+        (promoted, left)
+    };
+    ok!(
+        promoted.is_ok() && left.is_ok(),
+        "promotion {promoted:?}, leave_out {left:?}"
+    );
+    eq!(cnt!(c, "memory.refine_marks WHERE refiner = 'promote'"), 1);
+    eq!(cnt!(c, "channels.messages WHERE message_id = 3"), 0);
+    eq!(
+        cnt!(c, "memory.lines WHERE line_id IN ($1, $2)", first, second),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_promotion_then_leaving_its_room_out_removes_both_lines() {
+    promotion_beside_leaving_a_room_out("promote_before_leave_out", true).await;
+}
+
+#[tokio::test]
+async fn leaving_a_room_out_then_promoting_its_lines_removes_both_lines() {
+    promotion_beside_leaving_a_room_out("promote_after_leave_out", false).await;
+}
+
 /// Stores what a tool answered in a turn, as the talk does.
 async fn keep_result(c: &Client, conv: Uuid, turn: Uuid, uid: &str, tool: &str, answer: &Value) {
     ex!(
