@@ -1,53 +1,31 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
 import { getProviderDefinition } from "@lina-agent-runtime/ai/registry";
 import { stream } from "@lina-agent-runtime/ai/stream";
 import type { Model } from "@lina-agent-runtime/ai/types";
 import { buildModel } from "@lina-agent-runtime/catalog/build";
-import { serializeCloudflareCredential } from "@lina-agent-runtime/catalog/wire/cloudflare";
-import {
-	CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL,
-	CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL,
-	CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
-} from "@lina-agent-runtime/catalog/wire/cloudflare-ai-gateway";
+import { parseCloudflareCredential, serializeCloudflareCredential } from "@lina-agent-runtime/catalog/wire/cloudflare";
+import { CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL } from "@lina-agent-runtime/catalog/wire/cloudflare-ai-gateway";
 import { withEnv } from "./helpers";
 
 const GATEWAY = "https://gateway.ai.cloudflare.com/v1/account-id/my-gateway";
-const gatewayModel = (
-	id: string,
-	api: "anthropic-messages" | "openai-completions",
-	baseUrl: string,
-	requestModelId?: string,
-): Model =>
+const gatewayModel = (id: string): Model =>
 	buildModel({
 		id,
 		name: id,
-		api,
+		api: "anthropic-messages",
 		provider: "cloudflare-ai-gateway",
-		baseUrl,
-		requestModelId,
+		baseUrl: CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL,
 		reasoning: false,
 		input: ["text"],
 		cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
 		contextWindow: 200_000,
 		maxTokens: 64_000,
 	});
-const ANTHROPIC_MODEL = gatewayModel(
-	"anthropic/claude-sonnet-4.5",
-	"anthropic-messages",
-	CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL,
-	"claude-sonnet-4-5",
-);
-const OPENAI_MODEL = gatewayModel(
-	"openai/gpt-5.4",
-	"openai-completions",
-	CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
-	"gpt-5.4",
-);
-const WORKERS_MODEL = gatewayModel(
-	"workers-ai/@cf/meta/llama-4-scout-17b-16e-instruct",
-	"openai-completions",
-	CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL,
-);
+const ANTHROPIC_MODEL = gatewayModel("anthropic/claude-sonnet-4.5");
+const OPENAI_MODEL = gatewayModel("openai/gpt-5.4");
+const WORKERS_MODEL = gatewayModel("workers-ai/@cf/meta/llama-4-scout-17b-16e-instruct");
 const CREDENTIAL = serializeCloudflareCredential({
 	token: "gateway-token",
 	accountId: "account-id",
@@ -57,6 +35,36 @@ const gateway = () => getProviderDefinition("cloudflare-ai-gateway");
 
 function prepareGatewayRequest(model: Model, apiKey?: string) {
 	return gateway()?.prepareRequest?.(gateway()?.prepareModel?.(model) ?? model, { apiKey });
+}
+
+/** Runs the provider's login answering prompts in order; returns the prompt messages and result. */
+async function login(provider: string, answers: string[]) {
+	const messages: string[] = [];
+	const result = await getProviderDefinition(provider)?.login?.({
+		onAuth: () => {},
+		onPrompt: async prompt => {
+			messages.push(prompt.message);
+			return answers.shift() ?? "";
+		},
+	});
+	return { messages, result: typeof result === "string" ? result : "" };
+}
+
+/** Logs in twice through AuthStorage with the same token; returns the one stored credential, parsed. */
+async function reloginStored(provider: string, answers: string[]) {
+	const store = new SqliteAuthCredentialStore(new Database(":memory:"));
+	try {
+		const authStorage = new AuthStorage(store);
+		const controller = { onAuth: () => {}, onPrompt: async () => answers.shift() ?? "" };
+		await authStorage.oauth.login(provider, controller);
+		await authStorage.oauth.login(provider, controller);
+		const credentials = store.listAuthCredentials(provider);
+		expect(credentials).toHaveLength(1);
+		const stored = credentials[0]?.credential;
+		return parseCloudflareCredential(stored?.type === "api_key" ? stored.key : "");
+	} finally {
+		store.close();
+	}
 }
 
 /** Streams through the gateway and returns the first request (answered with a 400). */
@@ -140,5 +148,18 @@ describe("Cloudflare AI Gateway", () => {
 		expect(prepared?.model.baseUrl).toBe(baseUrl);
 		expect(prepared?.model.requestModelId).toBe("claude-sonnet-4-5");
 		expect(prepared?.options.apiKey).toBe("legacy-token");
+	});
+
+	test("rebuilds the OpenAI-compat route when the source model's fields are replaced", () => {
+		const model: Model = { ...WORKERS_MODEL, headers: { "x-test": "old" } };
+		const first = gateway()?.prepareModel?.(model);
+		expect(first?.api).toBe("openai-completions");
+		expect(first?.headers).toEqual({ "x-test": "old" });
+		expect(gateway()?.prepareModel?.(model)).toBe(first);
+
+		model.headers = { "x-test": "new" };
+		const second = gateway()?.prepareModel?.(model);
+		expect(second).not.toBe(first);
+		expect(second?.headers).toEqual({ "x-test": "new" });
 	});
 });
