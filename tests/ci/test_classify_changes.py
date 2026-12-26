@@ -77,6 +77,7 @@ CASES = {
     "store migration → nothing": (["storage/postgres/migrations/0001_memory_messages.sql"], _lanes()),
     "storage crate → core + contract": (["storage/src/store.rs"], _lanes()),
     "LINA Helper source → helper": (["services/helper/macos/app/Sources/HelperApp/main.swift"], _lanes("helper")),
+    "shared masking inputs → core + helper": (["contracts/masking/inputs.json"], _lanes("helper")),
     "CI script → ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("ci_scripts")),
     "CI runner script → ci_scripts + core + contract": (["scripts/ci/cargo_test_parallel.py"], _lanes("ci_scripts")),
     "CI lint check → ci_scripts alone": (["scripts/ci/check_arch_doc_links.py"], _only("ci_scripts")),

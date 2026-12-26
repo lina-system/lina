@@ -118,7 +118,7 @@ fn digits(text: &str) -> Vec<u32> {
     text.chars().filter_map(|c| c.to_digit(10)).collect()
 }
 
-pub(crate) fn luhn(text: &str) -> bool {
+pub fn luhn(text: &str) -> bool {
     let numbers = digits(text);
     let sum: u32 = numbers
         .iter()

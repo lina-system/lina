@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 lina-core = { path = "../../core" }
+psyche-masking = { path = "../../contracts/masking" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base16ct = { version = "1.0.0", features = ["alloc"] }
 base64 = "0.23.1"

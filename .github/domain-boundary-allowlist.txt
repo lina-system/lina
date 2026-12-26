@@ -8,10 +8,6 @@ core/src/memory/people.rs use crate::goals::cards::keeper
 core/src/memory/people.rs use crate::goals::cards::open_identity
 core/src/memory/people.rs use crate::goals::cards::update_identity
 # Existing crossings found when coverage expanded to all core files, lina-node and SQL definitions (lina#1874).
-services/node/src/activity/masker.rs use lina_core::permissions::redact
-services/node/src/activity/masker.rs use lina_core::permissions::redact::Exact::labelled
-services/node/src/activity/masker.rs use lina_core::permissions::redact::SECRET
-services/node/src/drive.rs use lina_core::permissions::redact::Exact
 services/node/src/drive.rs use lina_core::permissions::secrets::in_a_file
 services/node/src/engine.rs use lina_core::RESULT_MAX
 services/node/src/engine.rs use lina_core::skills::GATED
@@ -29,14 +25,10 @@ services/node/src/protocol.rs use lina_core::artifacts
 services/node/src/protocol.rs use lina_core::artifacts::sha256
 services/node/src/protocol.rs use lina_core::forge::jobs::Job
 services/node/src/protocol.rs use lina_core::forge::jobs::Request
-services/node/src/resume.rs use lina_core::permissions::redact
-services/node/src/resume.rs use lina_core::permissions::redact::stored
 services/node/src/retention_tests.rs use lina_core::permissions::keep
 services/node/src/retention_tests.rs use lina_core::permissions::keep::FOLDER
 services/node/src/retention_tests.rs use lina_core::permissions::keep::store_size
 services/node/src/retention_tests.rs use lina_core::permissions::keep::stored
-services/node/src/secrets.rs use lina_core::permissions::redact::Exact
-services/node/src/secrets.rs use lina_core::permissions::redact::Exact::labelled
 services/node/src/skills.rs use lina_core::artifacts
 services/node/src/skills.rs use lina_core::artifacts::valid
 core/src/forge.rs read goals.artifacts 2

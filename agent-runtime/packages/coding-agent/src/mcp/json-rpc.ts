@@ -7,6 +7,7 @@
 import type { FetchImpl } from "@lina-agent-runtime/ai";
 import { isRecord, logger, readSseEvents } from "@lina-agent-runtime/utils";
 import { redactUrlForLog } from "../utils/redact-url";
+import { errorForLog } from "./errors";
 import type { JsonRpcResponse } from "./types";
 
 /** Hard ceiling on a single MCP HTTP request when the caller provides no signal. */
@@ -173,7 +174,7 @@ export async function callMCP(
 			throw options.onHttpError(response, await response.text());
 		}
 		const errorMsg = `MCP request failed: ${response.status} ${response.statusText}`;
-		logger.error(errorMsg, { url: redactUrlForLog(url), method, params });
+		logger.error(errorMsg, { url: redactUrlForLog(url), method });
 		throw new Error(errorMsg);
 	}
 
@@ -183,7 +184,7 @@ export async function callMCP(
 		logger.error("Failed to parse MCP response", {
 			url: redactUrlForLog(url),
 			method,
-			error: error instanceof Error ? error.message : String(error),
+			error: errorForLog(error),
 		});
 		throw options?.onParseError?.(error) ?? error;
 	}

@@ -8,7 +8,7 @@ import { normalizeSchemaForMCP } from "@lina-agent-runtime/ai/utils/schema";
 import { isEnoent, prompt } from "@lina-agent-runtime/utils";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
-import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
+import type { BashToolResultEvent, ToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
 import { resolveLocalUrlToPath } from "../packages/coding-agent/src/internal-urls/local-protocol";
 import { type LocalProtocolOptions, resolveLocalRoot } from "../packages/coding-agent/src/internal-urls/local-root";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
@@ -279,6 +279,8 @@ export function createSearchGate(verdicts: Replies<VerdictFrame>, searched: Map<
 
 // Shorter than the 30s tool_result handler timeout so unredacted results are suppressed instead of leaked.
 const MASK_WAIT_MS = 20_000,
+	// Before that handler timeout too, after which the engine shows a result as it is.
+	RESULT_WAIT_MS = 25_000,
 	SAVED_MAX_BYTES = 24 << 20,
 	// Below the 64 MiB the core reads as one frame.
 	REQUEST_MAX_BYTES = 56 << 20;
@@ -534,6 +536,7 @@ export function createMaskExtension(
 	searched: Map<string, Set<string>>,
 	kept: Set<string>,
 	guard?: SessionFolderGuard,
+	resultWaitMs = RESULT_WAIT_MS,
 ): ExtensionFactory {
 	const writers = new Writers(masks, kept, guard);
 	return pi => {
@@ -568,48 +571,57 @@ export function createMaskExtension(
 		pi.on("agent_end", (_event, ctx) => writers.end(ctx.agent.id));
 		pi.on("tool_result", async (event, ctx) => {
 			if (hostToolNames.has(event.toolName)) return undefined;
-			const files = sourceFiles(event, searched);
-			const saved = writers.end(ctx.agent.id, event.toolCallId);
-			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
-			if (texts.length === 0) {
-				await saved;
-				return undefined;
+			const hidden = {
+				content: [{ type: "text" as const, text: NOT_MASKED }],
+				...(event.details !== undefined && { details: {} }),
+				isError: true,
+			};
+			const late = Promise.withResolvers<typeof hidden>();
+			const timer = setTimeout(() => late.resolve(hidden), resultWaitMs);
+			try {
+				return await Promise.race([maskedResult(event, ctx.agent.id), late.promise]);
+			} catch {
+				return hidden;
+			} finally {
+				clearTimeout(timer);
 			}
+		});
+		const maskedResult = async (event: ToolResultEvent, agent: string) => {
+			const files = sourceFiles(event, searched);
+			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
 			// A tool's details stay in its session line, which the core stores: a read's hold the text the file held.
 			// Each string is masked as a text of its own, since in the details' JSON an escaped value would not match.
 			const details = event.details;
 			const sent = [...texts, ...strings(details)];
-			const source = outsideSource(event.toolName, event.details);
-			const quote: MaskQuote | undefined = source === undefined ? undefined : { source, count: texts.length };
-			try {
-				const [answer] = await Promise.all([
-					masks.request(
-						id => ({
-							type: "mask",
-							id,
-							texts: sent,
-							...(quote && { quote }),
-							...(files.length > 0 && { files }),
-						}),
-						AbortSignal.timeout(MASK_WAIT_MS),
-					),
-					saved,
-				]);
-				if (answer.texts.length !== sent.length) throw new Error("masked does not answer every text");
-				let next = 0;
-				const masked = () => answer.texts[next++]!;
-				return {
-					content: event.content.map(part => (part.type === "text" ? { ...part, text: masked() } : part)),
-					...(details !== undefined && { details: withStrings(details, masked) }),
-				};
-			} catch {
-				return {
-					content: [{ type: "text", text: NOT_MASKED }],
-					...(details !== undefined && { details: {} }),
-					isError: true,
-				};
+			const saved = writers.end(agent, event.toolCallId);
+			if (sent.length === 0) {
+				await saved;
+				return undefined;
 			}
-		});
+			const source = outsideSource(event.toolName, event.details);
+			const quote: MaskQuote | undefined =
+				source === undefined || texts.length === 0 ? undefined : { source, count: texts.length };
+			const [answer] = await Promise.all([
+				masks.request(
+					id => ({
+						type: "mask",
+						id,
+						texts: sent,
+						...(quote && { quote }),
+						...(files.length > 0 && { files }),
+					}),
+					AbortSignal.timeout(MASK_WAIT_MS),
+				),
+				saved,
+			]);
+			if (answer.texts.length !== sent.length) throw new Error("masked does not answer every text");
+			let next = 0;
+			const masked = () => answer.texts[next++]!;
+			return {
+				content: event.content.map(part => (part.type === "text" ? { ...part, text: masked() } : part)),
+				...(details !== undefined && { details: withStrings(details, masked) }),
+			};
+		};
 	};
 }
 
