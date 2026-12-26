@@ -469,4 +469,40 @@ describe("XlsxConverter", () => {
 			].join("\n"),
 		);
 	});
+
+	it("keeps the fractional seconds that a time format shows", async () => {
+		const fractionStyles = `<styleSheet xmlns="${NS}">
+<numFmts count="4">
+	<numFmt numFmtId="164" formatCode="[h]:mm:ss.000"/>
+	<numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm:ss.00"/>
+	<numFmt numFmtId="166" formatCode="hh:mm:ss"/>
+	<numFmt numFmtId="167" formatCode="hh:mm:ss&quot;.000&quot;"/>
+</numFmts>
+<cellXfs count="5"><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="166"/><xf numFmtId="47"/><xf numFmtId="167"/></cellXfs>
+</styleSheet>`;
+		const cases: Array<[style: number, serial: number, shown: string]> = [
+			[0, 0.123 / 86_400, "00:00:00.123"],
+			[0, 90_000.5 / 86_400, "25:00:00.500"],
+			[0, -1.25 / 86_400, "-00:00:01.250"],
+			[1, 46361 + 45_296.78 / 86_400, "2026-12-05 12:34:56.78"],
+			[1, 46361 + 86_399.999 / 86_400, "2026-12-06 00:00:00.00"],
+			[2, 1.4 / 86_400, "00:00:01"],
+			[3, 61.5 / 86_400, "00:01:01.5"],
+			[4, 1.4 / 86_400, "00:00:01"],
+		];
+		const input = await workbook(
+			[],
+			[
+				`<c r="A1" t="inlineStr"><is><t>Value</t></is></c>`,
+				...cases.map(([style, serial], i) => `<c r="A${i + 2}" s="${style}"><v>${serial}</v></c>`),
+			],
+			{ stylesXml: fractionStyles },
+		);
+
+		const { markdown } = await new XlsxConverter().convert(input, { extension: ".xlsx" });
+
+		expect(markdown).toBe(
+			["## Data", "", "| Value |", "| --- |", ...cases.map(([, , shown]) => `| ${shown} |`)].join("\n"),
+		);
+	});
 });

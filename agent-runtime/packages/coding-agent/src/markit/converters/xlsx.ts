@@ -32,6 +32,7 @@ const BUILTIN_TIME_FORMATS = new Set([18, 19, 20, 21, 32, 33, 45, 47]);
 const BUILTIN_LOCALE_DATE_OR_TIME_FORMATS = new Set([34, 35, 52, 53, 55, 56]);
 const BUILTIN_DATETIME_FORMAT = 22;
 const BUILTIN_ELAPSED_TIME_FORMAT = 46;
+const BUILTIN_TENTHS_FORMAT = 47;
 
 type ValueKind = "number" | "date" | "datetime" | "time" | "elapsed_time" | "date_or_time" | "ambiguous_date";
 
@@ -210,7 +211,8 @@ export class XlsxConverter implements Converter {
 		if (cell.v != null) {
 			if (cell["@_t"] === undefined || cell["@_t"] === "n") {
 				const kind = classifyCellStyle(cell["@_s"], styles, cell.v);
-				if (kind !== "number") return formatExcelSerial(cell.v, kind, date1904);
+				if (kind !== "number")
+					return formatExcelSerial(cell.v, kind, date1904, secondDecimals(cell["@_s"], styles));
 			}
 			return cell.v;
 		}
@@ -269,6 +271,15 @@ function classifyCellStyle(styleAttr: string | undefined, styles: StyleInfo, raw
 	if (BUILTIN_LOCALE_DATE_OR_TIME_FORMATS.has(numFmtId)) return "date_or_time";
 	if (numFmtId === BUILTIN_ELAPSED_TIME_FORMAT) return "elapsed_time";
 	return "number";
+}
+
+/** How many decimals of a second the cell's format shows; Excel allows up to three. */
+function secondDecimals(styleAttr: string | undefined, styles: StyleInfo): number {
+	const numFmtId = styles.cellXfs[Number(styleAttr)];
+	if (numFmtId === null || numFmtId === undefined) return 0;
+	const customCode = styles.customNumFmts.get(numFmtId);
+	if (customCode === undefined) return numFmtId === BUILTIN_TENTHS_FORMAT ? 1 : 0;
+	return /s\]?\.(0{1,3})/i.exec(stripFormatLiterals(customCode))?.[1]?.length ?? 0;
 }
 
 function classifyFormatCode(code: string, rawValue: string): ValueKind {
@@ -373,31 +384,33 @@ function classifyFormatSection(section: string): ValueKind {
 	return "number";
 }
 
-function formatExcelSerial(raw: string, kind: Exclude<ValueKind, "number">, date1904: boolean): string {
+function formatExcelSerial(
+	raw: string,
+	kind: Exclude<ValueKind, "number">,
+	date1904: boolean,
+	decimals: number,
+): string {
 	const serial = Number(raw);
+	const ticksPerDay = SECONDS_PER_DAY * 10 ** decimals;
 	if (!Number.isFinite(serial)) return raw;
 	if (kind === "ambiguous_date") return `${raw} (serial number)`;
 	if (kind === "date_or_time") {
-		if (serial >= 0 && serial < 1) return formatHms(Math.round(serial * SECONDS_PER_DAY) % SECONDS_PER_DAY);
+		if (serial >= 0 && serial < 1) return formatHms(Math.round(serial * ticksPerDay) % ticksPerDay, decimals);
 		const inBounds = date1904
 			? serial >= MIN_1904_SERIAL && serial <= MAX_1904_SERIAL
 			: serial >= 1 && serial <= MAX_1900_SERIAL;
 		if (!inBounds) return `${raw} (serial number)`;
 		if (Number.isInteger(serial)) return formatExcelDay(serial, date1904);
-		const totalSec = Math.round(serial * SECONDS_PER_DAY);
-		const day = Math.floor(totalSec / SECONDS_PER_DAY);
-		const secOfDay = ((totalSec % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;
-		return `${formatExcelDay(day, date1904)} ${formatHms(secOfDay)}`;
+		return formatExcelDateTime(serial, date1904, decimals);
 	}
 	if (kind === "elapsed_time") {
 		if (Math.abs(serial) > MAX_1900_SERIAL) return `${raw} (serial number)`;
 		const sign = serial < 0 ? "-" : "";
-		const totalSec = Math.round(Math.abs(serial) * SECONDS_PER_DAY);
-		return `${sign}${formatHms(totalSec)}`;
+		return `${sign}${formatHms(Math.round(Math.abs(serial) * ticksPerDay), decimals)}`;
 	}
 	if (kind === "time") {
 		const dayFrac = ((serial % 1) + 1) % 1;
-		return formatHms(Math.round(dayFrac * SECONDS_PER_DAY) % SECONDS_PER_DAY);
+		return formatHms(Math.round(dayFrac * ticksPerDay) % ticksPerDay, decimals);
 	}
 	if (date1904) {
 		if (serial < MIN_1904_SERIAL || serial > MAX_1904_SERIAL) return `${raw} (serial number)`;
@@ -406,10 +419,14 @@ function formatExcelSerial(raw: string, kind: Exclude<ValueKind, "number">, date
 		if (serial < minSerial || serial > MAX_1900_SERIAL) return `${raw} (serial number)`;
 	}
 	if (kind === "date") return formatExcelDay(Math.floor(serial), date1904);
-	const totalSec = Math.round(serial * SECONDS_PER_DAY);
-	const day = Math.floor(totalSec / SECONDS_PER_DAY);
-	const secOfDay = ((totalSec % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;
-	return `${formatExcelDay(day, date1904)} ${formatHms(secOfDay)}`;
+	return formatExcelDateTime(serial, date1904, decimals);
+}
+
+function formatExcelDateTime(serial: number, date1904: boolean, decimals: number): string {
+	const ticksPerDay = SECONDS_PER_DAY * 10 ** decimals;
+	const ticks = Math.round(serial * ticksPerDay);
+	const day = Math.floor(ticks / ticksPerDay);
+	return `${formatExcelDay(day, date1904)} ${formatHms(ticks - day * ticksPerDay, decimals)}`;
 }
 
 function formatExcelDay(day: number, date1904: boolean): string {
@@ -419,11 +436,15 @@ function formatExcelDay(day: number, date1904: boolean): string {
 	return `${String(date.getUTCFullYear()).padStart(4, "0")}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
 }
 
-function formatHms(totalSeconds: number): string {
+/** Clock text of a count of ticks, where one second is `10 ** decimals` ticks. */
+function formatHms(ticks: number, decimals: number): string {
+	const ticksPerSecond = 10 ** decimals;
+	const totalSeconds = Math.floor(ticks / ticksPerSecond);
 	const hours = Math.floor(totalSeconds / 3600);
 	const minutes = Math.floor((totalSeconds % 3600) / 60);
 	const seconds = totalSeconds % 60;
-	return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`;
+	const fraction = decimals > 0 ? `.${String(ticks % ticksPerSecond).padStart(decimals, "0")}` : "";
+	return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}${fraction}`;
 }
 
 function pad2(n: number): string {
