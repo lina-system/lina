@@ -49,7 +49,7 @@ enum CaptureMask {
     private static let value = #"(?:"([^"\n]+)|'([^'\n]+)|([^\s"',;&]+))"#
 
     /// Prefixes of keys that no ordinary name holds.
-    private static let keyPrefix = #"(?:ctx7sk-|bb_live_|glpat-|gh[pousr]_|github_pat_|[sr]k_(?:live|test)_|do[po]_v1_|tvly-|gsk_|xox[baprs]-|xapp-|ntn_|AIza|AKIA|gAAAA)"#
+    private static let keyPrefix = #"(?:ctx7sk-|bb_live_|glpat-|gh[pousr]_|github_pat_|[sr]k_(?:live|test)_|do[po]_v1_|tvly-|gsk_|whsec_|xox[baprs]-|xapp-|ntn_|AIza|AKIA|gAAAA)"#
     /// Prefixes whose letters ordinary names hold too: a language (`messages-sk-translations`), a
     /// country (`messages-en-SG.properties`), a tool or a product.
     private static let namePrefix = #"(?:sk-|fal_|SG\.|pypi-|hf_|r8_|npm_|xai-)"#
@@ -61,6 +61,8 @@ enum CaptureMask {
         // A hyphen can join a key to the word before it. An underscore joins the parts of one identifier.
         Rule(#"(?<=-)\#(keyPrefix)\#(keyBody)"#),
         Rule(#"(?<=-)\#(namePrefix)\#(keyBody)"#, accepts: { !readsAsName($0) }),
+        // "Asia" is a word, so its case and the length of the key count.
+        Rule(#"(?<![A-Za-z0-9_])(?-i:ASIA[A-Z0-9]{16})(?![A-Za-z0-9_-])"#),
         Rule(#"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){0,2}"#),
         Rule(#"[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s@/]+)@"#),
         Rule(#"[a-z][a-z0-9+.-]*://([^\s:@/]{8,})@"#),

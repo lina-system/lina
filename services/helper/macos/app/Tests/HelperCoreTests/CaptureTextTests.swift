@@ -1237,6 +1237,19 @@ final class CaptureTextTests: XCTestCase {
         }
     }
 
+    func testKeysOfMoreProvidersAreMaskedAndTheWordAsiaStays() {
+        let random = "q7Rk2Zp9Lw4Xv8Bn3Td6Yc5Hs1Mf0Jg8Ea2Uo4"
+        for key in ["whsec_" + random, "ASIA" + "Q7RK2ZP9LW4XV8BN", "rk_test_" + random, "GHP_" + random,
+                    "SG." + random + "." + random] {
+            for before in ["use ", "/srv/", "backup-"] {
+                XCTAssertEqual(CaptureMask.masked("\(before)\(key) now"), "\(before)\(CaptureMask.mask) now")
+            }
+        }
+        for text in ["asia-pacific-headquarters", "ASIAPACIFIC offices", "Asia1234567890123456"] {
+            XCTAssertEqual(CaptureMask.masked(text), text)
+        }
+    }
+
     func testANameThatHoldsTheLettersOfAPrefixAfterAHyphenStays() {
         for text in ["docs/risk-management-plan-2026.md", "desk-booking-overview and disk-space-report-20241215T101500",
                      "locales/messages-sk-translations.json", "dist/messages-sk-DfG3kLm9.js", "WEB-SK-MESSAGES-2024-01-15",

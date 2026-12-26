@@ -223,6 +223,19 @@ const PREFIX_GROUPS: &[(&str, &str)] = &[
     ("pk-lf-", "[A-Za-z0-9-]{8,}"),
 ];
 
+/// Prefixes that are looked for last, as [`masked_last`] says: in `ASIA…:secret` a field's rule hides both parts, and a
+/// mask on the first would leave it the second.
+#[rustfmt::skip]
+const LATE_PREFIX_GROUPS: &[(&str, &str)] = &[
+    ("rk_test_ whsec_", A10),
+    // With its second part, which [`masked_last`] adds to a key that stands by itself.
+    ("SG.", r"[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{20,})?"),
+    ("ASIA", "[A-Z0-9]{16}"),
+    // Capitals head names too (`GITHUB_PAT_FOR_RELEASES`), so only the length of a real key counts.
+    ("GHP_ GHO_ GHU_ GHS_ GHR_", "[A-Za-z0-9]{36,}"),
+    ("GITHUB_PAT_", "[A-Za-z0-9_]{36,}"),
+];
+
 fn token_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
 }
@@ -230,7 +243,8 @@ fn token_char(ch: char) -> bool {
 struct PrefixMatcher {
     starts: Box<[[u8; 128]; 128]>,
     buckets: Vec<Vec<usize>>,
-    rules: Vec<(&'static str, usize)>,
+    /// The prefix, its body and whether it is one of [`LATE_PREFIX_GROUPS`].
+    rules: Vec<(&'static str, usize, bool)>,
     bodies: Vec<Regex>,
 }
 
@@ -241,7 +255,10 @@ static PREFIX: LazyLock<PrefixMatcher> = LazyLock::new(|| {
     let mut buckets: Vec<Vec<usize>> = Vec::new();
     let mut rules = Vec::new();
     let mut bodies = Vec::new();
-    for &(group, body) in PREFIX_GROUPS {
+    let groups = PREFIX_GROUPS.iter().map(|group| (group, false));
+    let late_groups = LATE_PREFIX_GROUPS.iter().map(|group| (group, true));
+    // The late rules first, so that the late pass reads a prefix of both lists by its longer body.
+    for (&(group, body), late) in late_groups.chain(groups) {
         let body_idx = bodies.len();
         bodies.push(Regex::new(&format!(r"\A{body}")).unwrap());
         for prefix in group.split_ascii_whitespace() {
@@ -253,7 +270,7 @@ static PREFIX: LazyLock<PrefixMatcher> = LazyLock::new(|| {
                 *slot = u8::try_from(buckets.len()).expect("prefix bucket count fits in u8");
             }
             let rule_idx = rules.len();
-            rules.push((prefix, body_idx));
+            rules.push((prefix, body_idx, late));
             buckets[usize::from(*slot - 1)].push(rule_idx);
         }
     }
@@ -460,19 +477,46 @@ static FIELD_PATTERNS: LazyLock<(Vec<Quoted>, Regex)> = LazyLock::new(|| {
 
 /// Redacts `text` read from a file. `secret_file` also masks shell assignments (e.g. rc files).
 pub fn file_content(text: &str, secret_file: bool) -> String {
-    joined_keys(unjoined(text, secret_file))
+    masked_last(unjoined(text, secret_file))
 }
 
-/// [`prefixed`] for the keys a hyphen joins to a word. Every caller runs it last: a mask inside a longer secret would hide
-/// that one from the other rules and leave its rest readable.
-fn joined_keys(text: String) -> String {
-    match prefixed(&text, true) {
+/// The rules that every caller runs last: a mask inside a longer secret would hide that one from the other rules and leave
+/// its rest readable.
+fn masked_last(text: String) -> String {
+    let text = match bearer_tokens(&text) {
+        Cow::Owned(masked) => masked,
+        Cow::Borrowed(_) => text,
+    };
+    let text = match prefixed(&text, true) {
+        Cow::Owned(masked) => masked,
+        Cow::Borrowed(_) => text,
+    };
+    match SENDGRID_REST.replace_all(&text, "$1") {
         Cow::Owned(masked) => masked,
         Cow::Borrowed(_) => text,
     }
 }
 
-/// [`file_content`] without [`joined_keys`].
+/// The second part of a SendGrid key behind the mask of its first.
+static SENDGRID_REST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(«redacted:SG\.…»)\.[A-Za-z0-9_-]{20,}").unwrap());
+
+/// Masks the token after `Bearer` outside of a header too. Text can go on there as well (`bearer authentication`), so what
+/// reads as names stays.
+fn bearer_tokens(text: &str) -> Cow<'_, str> {
+    static BEARER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?-u:\b)(bearer[ \t]+)([A-Za-z0-9._~+/=-]{19,}[A-Za-z0-9_~+/=-])").unwrap()
+    });
+    BEARER.replace_all(text, |c: &Captures| {
+        if reads_as_name(&c[2]) {
+            c[0].to_owned()
+        } else {
+            format!("{}{SECRET}", &c[1])
+        }
+    })
+}
+
+/// [`file_content`] without [`masked_last`].
 fn unjoined(text: &str, secret_file: bool) -> String {
     let mut text = prefixed(text, false);
     for (pattern, mask) in PATTERNS.iter() {
@@ -1141,7 +1185,7 @@ pub fn stored(text: &str) -> String {
         Regex::new(r#"(?i)(?:^|\s)(?P<name>password|passwd|pw)=(?P<value>[^\s,;&|"']+)"#).unwrap()
     });
     let text = url_credentials(&unjoined(&key_blocks(&text.replace('\0', "")), true));
-    joined_keys(mask_fields(&text, &INLINE_PASSWORD, true).into_owned())
+    masked_last(mask_fields(&text, &INLINE_PASSWORD, true).into_owned())
 }
 
 /// Masks what [`stored`] does and also card, bank account and national ID numbers, for text a device collected.
@@ -1248,15 +1292,15 @@ fn url_param_label(name: &str) -> Option<Label> {
     known(&folded).or_else(|| known(&folded.replace('-', "_")))
 }
 
-/// Masks the keys that begin with a known prefix: those that stand by themselves or, when `joined`, those that a hyphen
-/// joins to the word before them.
+/// Masks the keys that begin with a known prefix: those that stand by themselves or, in the `late_pass`, those that a
+/// hyphen joins to the word before them and those of [`LATE_PREFIX_GROUPS`].
 /// An underscore joins no key: it holds the parts of one identifier together, and `sk_`, `am_` or `npm_` can be such a part.
-fn prefixed(text: &str, joined: bool) -> Cow<'_, str> {
+fn prefixed(text: &str, late_pass: bool) -> Cow<'_, str> {
     let matcher = &*PREFIX;
     let bytes = text.as_bytes();
     let mut out: Option<String> = None;
     let (mut last, mut i) = (0, 0);
-    let mut names = joined.then(|| vec![0; matcher.bodies.len()]);
+    let mut names = late_pass.then(|| vec![0; matcher.bodies.len()]);
     while i + 1 < bytes.len() {
         let (b0, b1) = (bytes[i] as usize, bytes[i + 1] as usize);
         if b0 < 128 && b1 < 128 {
@@ -1291,7 +1335,7 @@ fn prefixed(text: &str, joined: bool) -> Cow<'_, str> {
     }
 }
 
-/// The end of the key that begins at `i`. `names` is given for joined keys: for each kind of body, the end of the last one
+/// The end of the key that begins at `i`. `names` is given in the late pass: for each kind of body, the end of the last one
 /// that read as a name. A prefix whose text begins inside it is followed by a part of that name, so a long line is read only once.
 fn match_prefix_at(
     matcher: &PrefixMatcher,
@@ -1302,19 +1346,18 @@ fn match_prefix_at(
 ) -> Option<usize> {
     let rest = &text.as_bytes()[i..];
     for &idx in bucket {
-        let (prefix, body_idx) = matcher.rules[idx];
+        let (prefix, body_idx, late) = matcher.rules[idx];
         if !rest.starts_with(prefix.as_bytes()) {
             continue;
         }
         // Reject here so the caller advances one byte and a match inside a word (`task-a.sk-…`) cannot swallow a real key.
-        let before = text[..i].chars().next_back();
-        let starts = if names.is_some() {
-            before == Some('-')
-        } else {
-            !before.is_some_and(token_char)
+        let late_pass = names.is_some();
+        let starts = match text[..i].chars().next_back() {
+            Some('-') => late_pass,
+            before => late_pass == late && !before.is_some_and(token_char),
         };
         if !starts {
-            return None;
+            continue;
         }
         let name_end = names
             .as_deref_mut()
@@ -2356,6 +2399,58 @@ mod tests {
             let read = file_content(&line, false);
             assert!(started.elapsed() < std::time::Duration::from_secs(2), "{unit}: {:?}", started.elapsed());
             assert_eq!(read, line);
+        }
+    }
+
+    #[test]
+    fn the_shapes_of_more_providers_are_masked_whole() {
+        // Joined here so that no line of this file has the form of a key.
+        let (short, random) = ("q7Rk2Zp9Lw4Xv8Bn3Td6Yc", "q7Rk2Zp9Lw4Xv8Bn3Td6Yc5Hs1Mf0Jg8Ea2Uo4Ki9Pq3");
+        for (prefix, body) in [
+            ("SG.", format!("{short}.{random}")),
+            ("ASIA", "Q7RK2ZP9LW4XV8BN".to_owned()),
+            ("rk_test_", short.to_owned()),
+            ("whsec_", short.to_owned()),
+            ("GHP_", random[..36].to_owned()),
+            ("GITHUB_PAT_", format!("{short}_{random}")),
+        ] {
+            for before in ["use ", "/srv/", "backup-"] {
+                let text = format!("{before}{prefix}{body} now");
+                let masked = format!("{before}«redacted:{prefix}…» now");
+                assert_eq!(file_content(&text, false), masked);
+                assert_eq!(stored(&text), masked);
+            }
+        }
+        // A field's rule hides both parts of a pair, and still does.
+        assert_eq!(file_content(&["key: ASIA", "Q7RK2ZP9LW4XV8BN:q7Rk2Zp9"].concat(), false), format!("key: {SECRET}"));
+        // The second part ends where another secret begins.
+        assert_eq!(file_content(&format!("SG.{short}.{random} password: hunter2"), false), format!("«redacted:SG.…» password: {SECRET}"));
+        for text in [
+            "GITHUB_PAT_FOR_RELEASES=1 and GHS_CONFIGURATION",
+            "ASIA-PACIFIC and ASIAPACIFIC offices",
+            "messages-en-SG.translations-of-the-settings.properties",
+            "whsec_ and rk_test_ keys",
+        ] {
+            assert_eq!(stored(text), text);
+        }
+    }
+
+    #[test]
+    fn a_bearer_token_outside_of_a_header_is_masked_and_ordinary_text_stays() {
+        let token = ["q7Rk2Zp9Lw4Xv8Bn", "3Td6Yc5Hs1Mf.0Jg8/Ea2+Uo4=="].concat();
+        for (text, masked) in [
+            (format!("sent Bearer {token}, then waited"), "sent Bearer {S}, then waited"),
+            (format!("{{\"Authorization\": \"bearer {token}\"}}"), "{\"Authorization\": \"bearer {S}\"}"),
+            (format!("The bearer {token}."), "The bearer {S}."),
+        ] {
+            assert_eq!(file_content(&text, false), masked.replace("{S}", SECRET));
+        }
+        for text in [
+            "bearer authentication-and-authorization/middleware.rs",
+            "A bearer token-verification-and-signing step, since 2026-12-26.",
+            "Bearer $ACCESS_TOKEN and Bearer <token>",
+        ] {
+            assert_eq!(stored(text), text);
         }
     }
 
