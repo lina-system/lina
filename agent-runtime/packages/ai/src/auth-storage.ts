@@ -217,7 +217,7 @@ export class AuthStorage {
 
 	/** Open the SQLite store at `dbPath` and wrap it (standalone use, e.g. the pi-ai CLI). */
 	static async create(dbPath: string, options: AuthStorageOptions = {}): Promise<AuthStorage> {
-		const store = await SqliteAuthCredentialStore.open(dbPath);
+		const store = await SqliteAuthCredentialStore.open(dbPath, { signal: options.signal });
 		return new AuthStorage(store, options);
 	}
 
