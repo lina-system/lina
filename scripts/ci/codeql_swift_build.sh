@@ -6,6 +6,10 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 swift="${SWIFT:-swift}"
 package="$root/services/helper/macos/app"
 
+if [[ ${1:-} == release-onone ]]; then
+    exec "$swift" build --package-path "$package" -c release --disable-keychain -Xswiftc -Onone
+fi
+
 case "${1:-all}" in
     test|release|all) ;;
     *) echo 'Expected test, release or all' >&2; exit 2 ;;
