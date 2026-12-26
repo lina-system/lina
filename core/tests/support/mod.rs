@@ -262,7 +262,8 @@ fn local_postgres() -> Option<PathBuf> {
 }
 
 impl Store {
-    /// Every store is made here, so none runs on a PostgreSQL of another major version than the tests asked for.
+    /// Every store is made here, so none runs on a PostgreSQL of another major version than the tests asked for, or
+    /// with the client programs of another one, which the core and some tests find on PATH.
     fn new(postgres: Postgres, port: String, watchdog: Child) -> Self {
         let store = Self {
             postgres,
@@ -272,12 +273,25 @@ impl Store {
         let version = run(store
             .client("psql")
             .args(["-XAtc", "SHOW server_version", "postgres"]));
-        let major = version.split('.').next().unwrap();
+        let fits = |version: &str| {
+            let major = version.split('.').next().unwrap();
+            pinned().contains(&format!("-pg{major}-"))
+        };
         assert!(
-            pinned().contains(&format!("-pg{major}-")),
+            fits(&version),
             "the tests need the PostgreSQL of {}, and this one is {version}",
             pinned()
         );
+        // Without one, a test that needs it fails with the core's own message.
+        if let Ok(client) = Command::new("pg_dump").arg("--version").output() {
+            let client = String::from_utf8(client.stdout).unwrap();
+            let version = client.split_whitespace().nth(2).unwrap_or_default();
+            assert!(
+                fits(version),
+                "the tests need the client programs of {}, and pg_dump on PATH is {version:?}: scripts/ci/test_image.py takes them out of the image",
+                pinned()
+            );
+        }
         store
     }
 

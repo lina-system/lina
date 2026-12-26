@@ -10,6 +10,9 @@ With a cache dir the Actions cache restored, the image is loaded from it and kep
 a wait between attempts, and saved into the cache dir with its id. Either way it gets a local name the tests run
 (`LINA_TEST_IMAGE`, written to $GITHUB_ENV): a saved and loaded image may lose the digest it was pulled by, and the
 tests would pull it again.
+
+The core also runs pg_dump and pg_restore, which refuse a newer server, and the runner's own are older. So the image's
+client programs are put beside the cache dir and on $GITHUB_PATH: always those of the server the tests start.
 """
 
 from __future__ import annotations
@@ -27,6 +30,10 @@ INSTALLED = ROOT / "storage/postgres/compose.yaml"
 REPOSITORY = "pgvector/pgvector"
 # Seconds to wait after each failed pull; one more attempt than waits.
 WAITS = (15, 30, 60, 120)
+TOOLS = "pg_dump pg_restore psql"
+# The programs with every library they load and the loader itself, as one flat archive.
+PACK = f"""cd /usr/lib/postgresql/*/bin
+tar -chf - --transform 's,.*/,,' {TOOLS} $(for tool in {TOOLS}; do ldd $tool; done | grep -o '/[^ ]*' | sort -u)"""
 
 
 def pinned(pin: Path = PIN) -> str:
@@ -105,6 +112,21 @@ def pulled_into(cache: Path, image: str) -> str:
     return pulled
 
 
+def take_tools(name: str, place: Path) -> None:
+    """Puts the image's client programs into `place`. Each runs with the image's own libraries, whatever the runner has."""
+    packed = subprocess.run(["docker", "run", "--rm", "--entrypoint", "sh", name, "-ec", PACK], capture_output=True, check=False)
+    if packed.returncode != 0:
+        sys.exit(f"::error::could not take {TOOLS} out of {name}: {packed.stderr.decode(errors='replace').strip()}")
+    lib = place / "lib"
+    lib.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["tar", "-xf", "-", "-C", str(lib)], input=packed.stdout, check=True)
+    [loader] = lib.glob("ld-linux*")
+    for tool in TOOLS.split():
+        script = place / tool
+        script.write_text(f"#!/bin/sh\nexec '{loader}' --library-path '{lib}' '{lib / tool}' \"$@\"\n", encoding="utf-8")
+        script.chmod(0o755)
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--digest"]:
         print(digest(wanted()))
@@ -116,9 +138,13 @@ def main(argv: list[str]) -> int:
     ready = loaded or pulled_into(cache, image)
     name = local_name(image)
     print(f"test image {image} ready as {name} ({ready}, {'from the cache' if loaded else 'pulled'})")
-    if env := os.environ.get("GITHUB_ENV"):
-        with open(env, "a", encoding="utf-8") as out:
-            out.write(f"LINA_TEST_IMAGE={name}\n")
+    tools = cache.resolve().with_name(cache.name + "-tools")
+    take_tools(name, tools)
+    print(f"its client programs are in {tools}")
+    for variable, line in (("GITHUB_ENV", f"LINA_TEST_IMAGE={name}"), ("GITHUB_PATH", str(tools))):
+        if file := os.environ.get(variable):
+            with open(file, "a", encoding="utf-8") as out:
+                out.write(line + "\n")
     return 0
 
 
