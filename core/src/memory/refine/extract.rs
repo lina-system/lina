@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! One budget and one durable queue for turn sources, kept messages and channel messages.
 
 use std::time::{Duration, SystemTime};

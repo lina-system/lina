@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Live World engine runner for `pair_exchange` and `day_generation` (lina#1635).
 //!
 //! Calls `WorldClient` using `world::models::TABLE` routing (`world:pair_exchange` and

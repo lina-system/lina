@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Joins what happened between agents (`world::encounters`) with what it changed for each of them
 //! (`memory::friendships`): both are recorded in one transaction, or neither is.
 

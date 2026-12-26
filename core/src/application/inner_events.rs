@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Turns what the store records into the events an agent feels (lina#568): the person's messages, a goal of the agent
 //! that ended, a question or a first message of the agent left without an answer, and a long silence. It runs after a turn ends, at start
 //! and at the next due time, never on the reply path.

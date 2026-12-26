@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Replace the searchable vectors in batches. Each saved vector is its own checkpoint.
 
 use tokio::signal::unix::{SignalKind, signal};

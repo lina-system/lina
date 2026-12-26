@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Reads one episode of an agent: what it liked or disliked, where it was, and what the person said of either. The model
 //! points at messages and quotes them; code checks each quote, who said it and the label, and decides what kind of
 //! source it is. The gate functions of cognition and World record it.

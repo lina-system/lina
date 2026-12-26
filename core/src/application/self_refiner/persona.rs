@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! The first reading of a persona (lina#96, lina#179): how fast the agent's moods fade, how much of a feeling it shows,
 //! how it covers one, and the sentence that says how a held one slips out. Read once. A fixed rule of the person's
 //! (lina#89) wins over it, and is never read over.

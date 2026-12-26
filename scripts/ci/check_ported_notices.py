@@ -22,10 +22,14 @@ MARKER = re.compile(r"\b(vendored|adapted|ported) from\b", re.IGNORECASE)
 SPDX = re.compile(r"SPDX-Licen[cs]e-Identifier:\s*([^\n]*?)\s*(?:-->|\*/)?\s*$", re.IGNORECASE)
 OWN = "LicenseRef-Sustainable-Use-1.0"
 # The second licence of LINA's own code: its identifier, its text and the list of what it covers.
-MODULE = "LicenseRef-LINA-Module-1.0"
-MODULE_TEXT = "LICENSES/LINA-Module-1.0.txt"
+MODULE = "LicenseRef-LINA-Module-1.1"
+MODULE_TEXT = "LICENSES/LINA-Module-1.1.txt"
 MODULE_LIST = "LICENSES/module-files.txt"
 MODULE_FOLDERS = ("cognition-engine/", "core/src/memory/", "core/src/world/", "world-engine/")
+# Folders that hold code of the two modules beside other code, each with its parts that are not theirs: a file or a folder
+# by its name without the extension. They are named here and not in MODULE_LIST, because the terms cover every file of a
+# folder that list names.
+MIXED_FOLDERS = {"core/src/application/": {"capture", "evaluation", "intake", "services", "sessions", "upkeep"}}
 # Covered files that need no identifier: prompts and data, whose text is used as it is.
 MODULE_TEXTS = (".md", ".txt", ".json", ".jsonl")
 # Covered files must be LINA's own, so more wordings of an outside origin count there.
@@ -116,6 +120,10 @@ def check(root: Path) -> list[str]:
             if path.startswith(tuple(folders)) and path not in module | excluded:
                 errors.append(f"{path}: new in a folder of the LINA Module License; add it to {MODULE_LIST} as covered, "
                               "or as excluded with a reason")
+            for folder, others in MIXED_FOLDERS.items():
+                if path.startswith(folder) and path not in module and path[len(folder):].split("/")[0].split(".")[0] not in others:
+                    errors.append(f"{path}: new in {folder}, which holds code of the LINA Module License; add it to {MODULE_LIST} "
+                                  "as covered, or name its part in MIXED_FOLDERS of this script")
     # The binaries of lina-server hold the covered code, so that archive carries the text and the list.
     own = {"lina-server": {MODULE_TEXT, MODULE_LIST}}
 

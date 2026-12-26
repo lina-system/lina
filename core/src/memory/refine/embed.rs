@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! The embed refiner: embeds rows newest-first and records rows refused as too long.
 
 use crate::memory::refine::{self, Refiner};

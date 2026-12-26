@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! The `self` reading (lina#179): one tool-free call reads how an agent shows a held feeling, and whether silence after
 //! a message it sent first bothers it, from its own persona and from the fixed rules the person gave that agent (lina#89). It runs again only when either text changes.
 

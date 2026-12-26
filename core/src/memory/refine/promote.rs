@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! The promote refiner (lina#1412, R4): confirms unconfirmed external lines against person messages or second rooms.
 
 use serde_json::Value;

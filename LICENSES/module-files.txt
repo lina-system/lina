@@ -1,8 +1,8 @@
-# What the LINA Module License (LICENSES/LINA-Module-1.0.txt) covers.
+# What the LINA Module License (LICENSES/LINA-Module-1.1.txt) covers.
 #
 # folder PATH            every file in this folder is covered, a new one too, unless it is excluded below
 # planned PATH           the same, for a folder that does not exist yet
-# covered PATH           a covered file, inside or outside those folders; all but prompts and data start with "SPDX-License-Identifier: LicenseRef-LINA-Module-1.0"
+# covered PATH           a covered file, inside or outside those folders; all but prompts and data start with "SPDX-License-Identifier: LicenseRef-LINA-Module-1.1"
 # excluded PATH: REASON  a file in one of the folders that stays under LICENSE
 #
 # scripts/ci/check_ported_notices.py fails when a file in a folder is neither covered nor excluded.
@@ -21,8 +21,16 @@ covered cognition-engine/src/recall.rs
 covered cognition-engine/src/trust.rs
 covered core/src/application/affection.rs
 covered core/src/application/context.rs
+covered core/src/application/display_rule.rs
 covered core/src/application/friendships.rs
 covered core/src/application/inner_deriver.rs
+covered core/src/application/inner_events.rs
+covered core/src/application/inner_layer.rs
+covered core/src/application/inner_life.rs
+covered core/src/application/relationship_line.rs
+covered core/src/application/self_refiner.rs
+covered core/src/application/self_refiner/episodes.rs
+covered core/src/application/self_refiner/persona.rs
 covered core/src/application/tastes.rs
 covered core/src/memory/ask.rs
 covered core/src/memory/bonds.rs

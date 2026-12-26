@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Friendship between agents as each one feels it (lina#1635, lina#3069): its own stance and note toward a peer, and
 //! the observations they rest on. One direction says nothing of the other. No numeric gauge, no automatic change to
 //! `#179` affection, and no work authority.

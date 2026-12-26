@@ -4,7 +4,7 @@
 # lina-agent-runtime (macOS arm64: the engine alone).
 # scripts/ci/check_ported_notices.py checks this list.
 LICENSE lina-server lina-agent-runtime
-LICENSES/LINA-Module-1.0.txt lina-server
+LICENSES/LINA-Module-1.1.txt lina-server
 LICENSES/module-files.txt lina-server
 LICENSES/Hermes-MIT.txt lina-server
 LICENSES/LCM-X-MIT.txt lina-server

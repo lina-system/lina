@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Background work on what agents feel. It runs at start, when a turn ends and after
 //! a refiner pass, never on the reply path.
 

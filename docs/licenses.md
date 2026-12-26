@@ -13,20 +13,22 @@ This page is a record of what the tree holds and what LINA does about it. It is 
 
 | Module | Licence | What is allowed | What needs a separate written grant |
 | --- | --- | --- | --- |
-| Moirai (cognition engine) and Cradle (world engine) | [LINA Module License 1.0](../LICENSES/LINA-Module-1.0.txt) | Use as part of LINA, a modified LINA included, for every purpose `LICENSE` allows. Reading, study and tests within LINA. | Extraction from LINA and every use apart from LINA, internal business use and use as the backend of another product included |
+| Moirai (cognition engine) and Cradle (world engine) | [LINA Module License 1.1](../LICENSES/LINA-Module-1.1.txt) | Use as part of Psyche, as part of LINA or in a product built on Psyche as a whole, modified versions included, for every purpose `LICENSE` allows. Reading, study and tests within Psyche or LINA. | Extraction and every use apart from both Psyche and LINA, internal business use and use as the backend of another product included. Sale and paid services |
 | Everything else of LINA's own: core, goals, LINA's changes to the agent runtime (Icarus), storage (Mnemosyne), nodes, services, apps and LINA's text in `toolbox/` | [Sustainable Use License 1.0](../LICENSE) | Internal business, personal and non-commercial use and changes. Free, non-commercial sharing. | Commercial distribution, sale, and offering it to others as a service |
 | Third-party parts | Their own licences ([Slices](#slices)) | What each licence allows | Nothing from LINA |
 
 [`LICENSES/module-files.txt`](../LICENSES/module-files.txt) decides what belongs to the two modules. A new file in one of
-its folders is covered by default: it gets the line `SPDX-License-Identifier: LicenseRef-LINA-Module-1.0` and an entry, or
+its folders is covered by default: it gets the line `SPDX-License-Identifier: LicenseRef-LINA-Module-1.1` and an entry, or
 an exclusion with a reason. Moving or renaming a covered file does not change its terms, so the list changes in the same
 pull request. Outside code is not accepted in covered files ([CONTRIBUTING.md](../CONTRIBUTING.md)).
 
-The list also covers two files outside those folders: `core/src/application/inner_deriver.rs` (Moirai) and
-`core/src/talk/bond_guard.rs` (Cradle). It names no migration. The SQL of the two engines published in
-`storage/postgres/migrations/` so far stays under `LICENSE`, also where it repeats text of a covered file: among it the
-SQL for world events, bonds, friendships, tastes, inner notes, findings and learning reviews. That does not change the
-terms of the covered file, and covered code moved into SQL later stays covered.
+The list also covers files outside those folders: 13 in `core/src/application/` (Moirai) and
+`core/src/talk/bond_guard.rs` (Cradle). The other parts of `core/src/application/` are not covered. The check names them
+in `MIXED_FOLDERS` and fails on a new file beside them until someone decides where it belongs. The list names no
+migration. The SQL of the two engines published in `storage/postgres/migrations/` so far stays under `LICENSE`, also
+where it repeats text of a covered file: among it the SQL for world events, bonds, friendships, tastes, inner notes,
+findings and learning reviews. That does not change the terms of the covered file, and covered code moved into SQL later
+stays covered.
 
 Versions published before these terms keep the terms they were published with. Part of the covered code is in them.
 
@@ -57,7 +59,7 @@ How to read the columns:
 | Path | What it is |
 | --- | --- |
 | `LICENSE` | The Sustainable Use License 1.0 text with the licensor named, below a note on the files it does not cover. |
-| `LICENSES/LINA-Module-1.0.txt`, `LICENSES/module-files.txt` | The LINA Module License 1.0 and the list of what it covers. |
+| `LICENSES/LINA-Module-1.1.txt`, `LICENSES/module-files.txt` | The LINA Module License 1.1 and the list of what it covers. |
 | `apps/LICENSE` | The same text, kept with the app. |
 | `LICENSES/` | The licence texts the slices above name, and the release list. |
 | `README.md` | Names the inherited sources for a reader of the repository. |
@@ -72,7 +74,7 @@ same path, below a folder for licences, so that two files named `LICENSE` do not
 
 | Archive | Holds | Files |
 | --- | --- | --- |
-| `lina-server` | For each Linux target: `lina-core`, `lina-node`, `lina-telegram`, the `lina-agent-runtime` built for it and the web app's build (`app/`). | `LICENSE`, `LICENSES/LINA-Module-1.0.txt`, `LICENSES/module-files.txt`, `LICENSES/Hermes-MIT.txt`, `LICENSES/LCM-X-MIT.txt`, the five files of the engine row, `toolbox/NOTICES.md`, `LICENSES/Apache-2.0.txt`, the five files of the chat parts row, `LICENSES/Pretendard-OFL-1.1.txt`, `LICENSES/Lucide-ISC.txt`, and the two notice files the build makes (below) |
+| `lina-server` | For each Linux target: `lina-core`, `lina-node`, `lina-telegram`, the `lina-agent-runtime` built for it and the web app's build (`app/`). | `LICENSE`, `LICENSES/LINA-Module-1.1.txt`, `LICENSES/module-files.txt`, `LICENSES/Hermes-MIT.txt`, `LICENSES/LCM-X-MIT.txt`, the five files of the engine row, `toolbox/NOTICES.md`, `LICENSES/Apache-2.0.txt`, the five files of the chat parts row, `LICENSES/Pretendard-OFL-1.1.txt`, `LICENSES/Lucide-ISC.txt`, and the two notice files the build makes (below) |
 | `lina-agent-runtime` | For macOS arm64: `lina-agent-runtime` alone. | `LICENSE`, the five files of the engine row |
 
 There is no archive of the native app under `apps/native/`. Whether that app can go to TestFlight and the App Store
@@ -112,8 +114,9 @@ When code, text or data comes in from another project:
 
 The check fails on a licence, notice or source-record file outside every row, on a file outside every row that says it
 was vendored, adapted or ported from somewhere or carries an SPDX line other than `LicenseRef-Sustainable-Use-1.0` or,
-on a covered file, `LicenseRef-LINA-Module-1.0`, on a file in a folder of the two modules that
-`LICENSES/module-files.txt` neither covers nor excludes, on a file whose SPDX line and that list disagree, on a row
-with an empty cell or a path that does not exist, on a file in `LICENSES/` that no row names, and on a notice file of
-a shipped slice that the release list leaves out. On covered files it also fails on further wordings of an outside
-origin and on a file that is not readable text. It fails too when the list lacks one of the module folders.
+on a covered file, `LicenseRef-LINA-Module-1.1`, on a file in a folder of the two modules that
+`LICENSES/module-files.txt` neither covers nor excludes, on a file in a folder of `MIXED_FOLDERS` that is neither
+covered nor in a part named there, on a file whose SPDX line and that list disagree, on a row with an empty cell or a
+path that does not exist, on a file in `LICENSES/` that no row names, and on a notice file of a shipped slice that the
+release list leaves out. On covered files it also fails on further wordings of an outside origin and on a file that is
+not readable text. It fails too when the list lacks one of the module folders.

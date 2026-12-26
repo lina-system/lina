@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! The self refiner (lina#96): what an agent comes to like and where it spends its time, read each night from its own
 //! episodes. One tool-free call finds reactions and what the person says about them; a second checks each finding;
 //! code decides what each may count as, and World's adoption gate decides the rest. It runs only for an agent the owner

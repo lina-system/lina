@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Which tasks and reminders used a value that changed. PostgreSQL holds the answer (docs/store.md).
 
 use std::collections::BTreeSet;

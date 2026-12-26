@@ -108,6 +108,8 @@ def test_a_license_file_carried_by_release_list_for_package_deps_passes(tmp_path
     [
         ({"engine/new.rs": "fn new() {}\n"}, "engine/new.rs: new in a folder"),
         ({"engine/prompts/new.md": "Judge this.\n"}, "engine/prompts/new.md: new in a folder"),
+        ({"core/src/application/inner_new.rs": "fn new() {}\n"}, "core/src/application/inner_new.rs: new in core/src/application/"),
+        ({"core/src/application/refiner/new.rs": "fn new() {}\n"}, "core/src/application/refiner/new.rs: new in core/src/application/"),
         ({"engine/recall.rs": "fn recall() {}\n"}, "engine/recall.rs: "),
         ({"engine/view.sql": "SELECT 1;\n", cpn.MODULE_LIST: MODULE_LIST + "covered engine/view.sql\n"}, "engine/view.sql: "),
         ({cpn.MODULE_LIST: MODULE_LIST + "folder engin/\n"}, f"{cpn.MODULE_LIST}: the folder engin/ holds no file"),
@@ -148,9 +150,16 @@ def test_a_planned_folder_and_a_covered_prompt_pass(tmp_path):
     assert cpn.check(_tree(tmp_path, files)) == []
 
 
+def test_a_mixed_folder_takes_covered_files_and_its_other_parts(tmp_path):
+    files = {"core/src/application/inner_new.rs": MODULE_LINE, "core/src/application/intake.rs": "fn take() {}\n",
+             "core/src/application/intake/new.rs": "fn new() {}\n",
+             cpn.MODULE_LIST: MODULE_LIST + "covered core/src/application/inner_new.rs\n"}
+    assert cpn.check(_tree(tmp_path, files)) == []
+
+
 def test_linas_own_wording_in_a_covered_file_passes(tmp_path):
     own = ["The key is derived from sleep/activity signals.", "Copied from bonds/context so both agree.",
-           "Licensed under the LINA Module License 1.0.", "Copyright (c) 2026 LINA"]
+           "Licensed under the LINA Module License 1.1.", "Copyright (c) 2026 LINA"]
     files = {"engine/recall.rs": MODULE_LINE + "".join(f"// {line}\n" for line in own)}
     assert cpn.check(_tree(tmp_path, files)) == []
 

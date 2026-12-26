@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! How an agent's character shows a feeling: its pace, how much it reveals and how it covers, as its persona or the
 //! person's fixed rules say (lina#179, lina#89). These are settings of the agent's identity on `world.agents`, not
 //! feelings, and they hold with World off. The words come from a closed list that cognition reads.
