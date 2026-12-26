@@ -28,7 +28,7 @@ afterEach(() => fs.rm(folder, { recursive: true, force: true }));
 /** The extension's events, as the engine sends them for a call of `agent`. */
 interface Events {
 	begin(agent: string, call: string, toolName?: string): Promise<unknown>;
-	result(agent: string, call: string): Promise<unknown>;
+	result(agent: string, call: string, more?: Record<string, unknown>): Promise<unknown>;
 	executionEnd(agent: string, call: string): Promise<unknown>;
 	agentEnd(agent: string): Promise<unknown>;
 }
@@ -41,7 +41,7 @@ function extension(core: SlowCore): Events {
 	const fire = (name: string, agent: string, event: Record<string, unknown>) => Promise.resolve(handlers.get(name)!(event, ctx(agent)));
 	return {
 		begin: (agent: string, call: string, toolName = "bash") => fire("tool_call", agent, { toolName, toolCallId: call }),
-		result: (agent: string, call: string) => fire("tool_result", agent, { toolName: "bash", toolCallId: call, content: [{ type: "text", text: "ok" }] }),
+		result: (agent: string, call: string, more = {}) => fire("tool_result", agent, { toolName: "bash", toolCallId: call, content: [{ type: "text", text: "ok" }], ...more }),
 		executionEnd: (agent: string, call: string) => fire("tool_execution_end", agent, { toolName: "bash", toolCallId: call }),
 		agentEnd: (agent: string) => fire("agent_end", agent, {}),
 	};
@@ -118,5 +118,22 @@ describe("a call that never gets a result", () => {
 		await write("sub.txt", "RAW sub");
 		await events.result("Sub", "call_0");
 		expect(await read("sub.txt")).toBe("MASKED sub");
+	});
+});
+
+describe("a result that holds an image and no text", () => {
+	const image = { type: "image", data: "AAAA", mimeType: "image/png" };
+
+	test("has its details masked, and keeps the image", async () => {
+		const events = extension(new SlowCore(0));
+		expect(await events.result("Main", "call_0", { content: [image], details: { path: "RAW.png" } })).toEqual({ content: [image], details: { path: "MASKED.png" } });
+	});
+
+	test("loses its details and the image when the core does not mask them", async () => {
+		const core = new SlowCore(0);
+		core.request = () => Promise.reject(new Error("no answer"));
+		const answer = await extension(core).result("Main", "call_0", { content: [image], details: { path: "RAW.png" } });
+		expect(answer).toMatchObject({ details: {}, isError: true });
+		expect(JSON.stringify(answer)).not.toContain("RAW");
 	});
 });

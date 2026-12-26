@@ -571,16 +571,17 @@ export function createMaskExtension(
 			const files = sourceFiles(event, searched);
 			const saved = writers.end(ctx.agent.id, event.toolCallId);
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
-			if (texts.length === 0) {
-				await saved;
-				return undefined;
-			}
 			// A tool's details stay in its session line, which the core stores: a read's hold the text the file held.
 			// Each string is masked as a text of its own, since in the details' JSON an escaped value would not match.
 			const details = event.details;
 			const sent = [...texts, ...strings(details)];
+			if (sent.length === 0) {
+				await saved;
+				return undefined;
+			}
 			const source = outsideSource(event.toolName, event.details);
-			const quote: MaskQuote | undefined = source === undefined ? undefined : { source, count: texts.length };
+			const quote: MaskQuote | undefined =
+				source === undefined || texts.length === 0 ? undefined : { source, count: texts.length };
 			try {
 				const [answer] = await Promise.all([
 					masks.request(
