@@ -16,7 +16,34 @@ pub struct Role {
     login: bool,
     replication: bool,
     bypass_rls: bool,
+    /// Whether it inherits from its groups. Before PostgreSQL 16 this is the INHERIT option of its memberships.
+    #[serde(default = "inherits")]
+    inherit: bool,
     member_of: Vec<String>,
+}
+
+/// What a role is made with unless it is told otherwise.
+fn inherits() -> bool {
+    true
+}
+
+/// A membership of a role in a group, with what all its grantors together gave.
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+pub struct Membership {
+    role: String,
+    group: String,
+    admin: bool,
+    inherit: bool,
+    set: bool,
+}
+
+impl Membership {
+    fn line(&self) -> String {
+        format!(
+            "membership of {} in {} admin={} inherit={} set={}",
+            self.role, self.group, self.admin, self.inherit, self.set
+        )
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -24,9 +51,21 @@ pub struct Rights {
     pub roles: Vec<Role>,
     /// One line for each owner, grant and rule, as [`HELD`] words it.
     pub held: Vec<String>,
+    /// `None` in a set of an earlier version, which kept no options.
+    #[serde(default)]
+    pub members: Option<Vec<Membership>>,
     owner: String,
     grants: Vec<Grant>,
     settings: Vec<Setting>,
+}
+
+impl Rights {
+    /// What a restore compares: [`Self::held`], and with `members` each membership.
+    pub fn lines(&self, members: bool) -> Vec<String> {
+        let members = self.members.iter().flatten().filter(|_| members);
+        let members = members.map(Membership::line);
+        self.held.iter().cloned().chain(members).collect()
+    }
 }
 
 /// One grant on the database itself, which its dump does not restore under another name.
@@ -88,10 +127,18 @@ const HELD: &str = "SELECT name || ' owner ' || owner::regrole AS line FROM own
     UNION SELECT format('rule %I.%I %I %s %s %s using (%s) check (%s)', schemaname, tablename, policyname, permissive, cmd,
         (SELECT string_agg(r, ',' ORDER BY r) FROM unnest(roles) AS r), qual, with_check) FROM pg_policies
     ORDER BY 1";
-const ROLES: &str = "SELECT r.rolname::text, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolcanlogin, r.rolreplication, r.rolbypassrls,
+const ROLES: &str = "SELECT r.rolname::text, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolcanlogin, r.rolreplication, r.rolbypassrls, r.rolinherit,
         ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid ORDER BY 1)
     FROM pg_roles r WHERE r.oid IN (SELECT oid FROM named) AND r.rolname !~ '^pg_'
     ORDER BY 1";
+/// PostgreSQL has INHERIT and SET for each membership since version 16. Before, the role says whether it inherits, and a
+/// member can always take the group's place.
+const MEMBERS: &str = "SELECT u.rolname::text, g.rolname::text, bool_or(m.admin_option),
+        bool_or(coalesce((to_jsonb(m) ->> 'inherit_option')::boolean, u.rolinherit)),
+        bool_or(coalesce((to_jsonb(m) ->> 'set_option')::boolean, true))
+    FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles u ON u.oid = m.member
+    WHERE u.oid IN (SELECT oid FROM named) AND u.rolname !~ '^pg_'
+    GROUP BY 1, 2 ORDER BY 1, 2";
 /// The settings that hold a list of names, which PostgreSQL stores quoted already.
 const LISTS: [&str; 4] = [
     "local_preload_libraries",
@@ -108,6 +155,10 @@ const SETTINGS: &str = "SELECT r.rolname::text, s.setdatabase <> 0, split_part(c
     WHERE (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()))
         AND (s.setrole = 0 OR s.setrole IN (SELECT oid FROM named))
     ORDER BY 1, 2, 3";
+/// Whether a membership has INHERIT and SET of its own.
+const EACH: &str = "SELECT current_setting('server_version_num')::int >= 160000";
+const MEMBER: &str = "SELECT FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles u ON u.oid = m.member
+    WHERE g.rolname = $1 AND u.rolname = $2 LIMIT 1";
 const ROLE: &str =
     "SELECT rolsuper, rolcanlogin, rolbypassrls, rolcreaterole FROM pg_roles WHERE rolname = $1";
 
@@ -115,6 +166,7 @@ const ROLE: &str =
 pub async fn read(client: &impl GenericClient) -> Result<Rights, Error> {
     let held = client.query(&format!("{OBJECTS} {HELD}"), &[]).await?;
     let roles = client.query(&format!("{OBJECTS} {ROLES}"), &[]).await?;
+    let members = client.query(&format!("{OBJECTS} {MEMBERS}"), &[]).await?;
     let grants = client.query(&format!("{OBJECTS} {GRANTS}"), &[]).await?;
     let settings = client.query(&format!("{OBJECTS} {SETTINGS}"), &[]).await?;
     Ok(Rights {
@@ -128,10 +180,23 @@ pub async fn read(client: &impl GenericClient) -> Result<Rights, Error> {
                 login: r.get(4),
                 replication: r.get(5),
                 bypass_rls: r.get(6),
-                member_of: r.get(7),
+                inherit: r.get(7),
+                member_of: r.get(8),
             })
             .collect(),
         held: held.iter().map(|r| r.get(0)).collect(),
+        members: Some(
+            members
+                .iter()
+                .map(|r| Membership {
+                    role: r.get(0),
+                    group: r.get(1),
+                    admin: r.get(2),
+                    inherit: r.get(3),
+                    set: r.get(4),
+                })
+                .collect(),
+        ),
         owner: client.query_one(OWNER, &[]).await?.get(0),
         grants: grants
             .iter()
@@ -157,10 +222,10 @@ pub async fn read(client: &impl GenericClient) -> Result<Rights, Error> {
 /// password, and its password. A role that is there already keeps its password, and must have the same powers.
 pub async fn ensure(
     client: &impl GenericClient,
-    roles: &[Role],
+    rights: &Rights,
     login: (&str, &str),
 ) -> Result<(), Error> {
-    for role in roles {
+    for role in &rights.roles {
         if let Some(is) = client.query_opt(ROLE, &[&role.name]).await? {
             let powers = (is.get(0), is.get(1), is.get(2), is.get(3));
             let had = (
@@ -185,6 +250,7 @@ pub async fn ensure(
             (role.login, "LOGIN"),
             (role.replication, "REPLICATION"),
             (role.bypass_rls, "BYPASSRLS"),
+            (role.inherit, "INHERIT"),
         ] {
             sql += if has { " " } else { " NO" };
             sql += power;
@@ -194,11 +260,36 @@ pub async fn ensure(
         }
         client.batch_execute(&sql).await?;
     }
-    for role in roles {
-        for group in &role.member_of {
-            let sql = format!("GRANT {} TO {}", ident(group), ident(&role.name));
-            client.batch_execute(&sql).await?;
+    let Some(members) = &rights.members else {
+        for role in &rights.roles {
+            for group in &role.member_of {
+                let sql = format!("GRANT {} TO {}", ident(group), ident(&role.name));
+                client.batch_execute(&sql).await?;
+            }
         }
+        return Ok(());
+    };
+    let each: bool = client.query_one(EACH, &[]).await?.get(0);
+    for m in members {
+        // One that is there already stays as it is, like a role, and the comparison refuses it when it differs. Since
+        // version 16 a GRANT would change its options.
+        if client
+            .query_opt(MEMBER, &[&m.group, &m.role])
+            .await?
+            .is_some()
+        {
+            continue;
+        }
+        let options = match (each, m.admin) {
+            (true, _) => format!(
+                " WITH ADMIN {}, INHERIT {}, SET {}",
+                m.admin, m.inherit, m.set
+            ),
+            (false, true) => " WITH ADMIN OPTION".to_owned(),
+            (false, false) => String::new(),
+        };
+        let sql = format!("GRANT {} TO {}{options}", ident(&m.group), ident(&m.role));
+        client.batch_execute(&sql).await?;
     }
     Ok(())
 }
