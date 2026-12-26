@@ -105,6 +105,31 @@ async fn an_upgrade_keeps_every_row_and_its_history_and_a_second_run_changes_not
     let (again, same): (Value, Value) = (q1! { c, ledger }, q1! { c, AFTER });
     eq! { again, applied };
     eq! { same, before };
+
+    // A row lost from either half is a loss of the one table the older report names.
+    for half in ["world.whereabouts_events", "memory.taste_events"] {
+        batch! { c, &format!("SET session_replication_role = replica;
+            CREATE TEMP TABLE lost AS SELECT * FROM {half} ORDER BY event_id LIMIT 1;
+            DELETE FROM {half} WHERE event_id = (SELECT event_id FROM lost)") };
+        let path = taken.with_file_name("lost.json");
+        let _ = fs::remove_file(&path);
+        let out = lina_cli(
+            &[("LINA_STORE_OWNER_DSN", &store.owner_dsn("lina"))],
+            &[
+                "data",
+                "report",
+                path.to_str().unwrap(),
+                "--before",
+                taken.to_str().unwrap(),
+            ],
+        );
+        eq! { out.status.code(), Some(1), "{half}: {out:?}" };
+        let changed = read_json(&path)["compared"]["changed"].clone();
+        let row = &changed[0];
+        eq! { (changed.as_array().unwrap().len(), &row["table"]), (1, &serde_json::json!("memory.taste_events")), "{half}: {changed}" };
+        eq! { row["rows"].as_i64().unwrap() + 1, row["before_rows"].as_i64().unwrap(), "{half}" };
+        batch! { c, &format!("INSERT INTO {half} OVERRIDING SYSTEM VALUE SELECT * FROM lost; DROP TABLE lost; RESET session_replication_role") };
+    }
 }
 
 /// The next id of each kind, by the function that writes it.
