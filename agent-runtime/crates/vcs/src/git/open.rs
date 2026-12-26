@@ -283,16 +283,17 @@ struct DirTracked {
 	total:   u32,
 }
 pub(crate) struct CachedIndex {
-	stamp:             FileStamp,
-	pub index:         Arc<gix::index::File>,
-	pub tree_root_oid: Option<gix::ObjectId>,
-	pub has_unmerged:  bool,
-	has_gitlink:       bool,
-	has_skip_assume:   bool,
-	has_ita:           bool,
-	has_unsupported:   bool,
-	gitattr_paths:     Vec<BString>,
-	dirs:              OnceLock<Option<Vec<DirTracked>>>,
+	stamp:               FileStamp,
+	pub index:           Arc<gix::index::File>,
+	pub tree_root_oid:   Option<gix::ObjectId>,
+	pub has_unmerged:    bool,
+	pub has_unsafe_path: bool,
+	has_gitlink:         bool,
+	has_skip_assume:     bool,
+	has_ita:             bool,
+	has_unsupported:     bool,
+	gitattr_paths:       Vec<BString>,
+	dirs:                OnceLock<Option<Vec<DirTracked>>>,
 }
 impl CachedIndex {
 	fn dirs(&self) -> Option<&[DirTracked]> {
@@ -446,18 +447,23 @@ impl GitRepo {
 		}
 		let head_sk = FileStamp::from_path_kind(head_path);
 		let packed_sk = FileStamp::from_path_kind(&packed_path);
+		let mut unsafe_head_ref = false;
 		let ref_path = std::fs::read_to_string(head_path)
 			.ok()
 			.and_then(|s| s.trim().strip_prefix("ref:").map(|r| r.trim().to_owned()))
-			.map(|name| {
+			.and_then(|name| {
+				if !is_safe_index_path(name.as_bytes()) {
+					unsafe_head_ref = true;
+					return None;
+				}
 				let shared = name.starts_with("refs/heads/")
 					|| name.starts_with("refs/tags/")
 					|| name.starts_with("refs/remotes/");
-				if shared {
+				Some(if shared {
 					self.info().common_dir.join(name)
 				} else {
 					self.info().git_dir.join(name)
-				}
+				})
 			});
 		let ref_sk = ref_path.as_deref().and_then(FileStamp::from_path_kind);
 		let any_sym = head_sk.is_some_and(|(_, s)| s)
@@ -483,6 +489,7 @@ impl GitRepo {
 			None => repo.empty_tree().id,
 		};
 		let settled = !any_sym
+			&& !unsafe_head_ref
 			&& head_stamp.is_some_and(|s| s.is_fresh(now))
 			&& packed_stamp.is_none_or(|s| s.is_fresh(now))
 			&& ref_stamp.is_none_or(|s| s.is_fresh(now));
@@ -781,16 +788,20 @@ impl GitRepo {
 	}
 
 	#[cfg(unix)]
-	fn cached_attr_flags(&self, rel: &BString) -> Option<AttrFlags> {
+	fn cached_attr_flags(&self, rel: &BString, tracked: bool) -> Option<AttrFlags> {
 		use std::os::unix::ffi::OsStrExt;
 		let now = now_ns();
 		let full = self
 			.root()
 			.join(std::ffi::OsStr::from_bytes(rel.as_bytes()));
 		let Some((stamp, is_symlink)) = FileStamp::from_path_kind(&full) else {
-			return Some(AttrFlags::default());
+			lock(&self.cache).attrs.remove(&full);
+			// Git reads a tracked `.gitattributes` from the index when it is
+			// missing from the work tree; fall back to gix/git in that case.
+			return (!tracked).then(AttrFlags::default);
 		};
 		if is_symlink {
+			lock(&self.cache).attrs.remove(&full);
 			return None;
 		}
 		if stamp.is_fresh(now)
@@ -799,7 +810,17 @@ impl GitRepo {
 		{
 			return Some(*flags);
 		}
-		let flags = scan_attr_file_nofollow(&full)?;
+		let flags = match read_regular_nofollow(&full) {
+			NoFollowRead::Bytes(b) => AttrFlags::scan(&b),
+			NoFollowRead::Missing => {
+				lock(&self.cache).attrs.remove(&full);
+				return (!tracked).then(AttrFlags::default);
+			},
+			NoFollowRead::Fallback => {
+				lock(&self.cache).attrs.remove(&full);
+				return None;
+			},
+		};
 		if stamp.is_fresh(now) {
 			lock(&self.cache).attrs.insert(full, (stamp, flags));
 		} else {
@@ -891,9 +912,20 @@ fn scan_attr_file_nofollow(path: &Path) -> Option<AttrFlags> {
 	}
 }
 
+/// Reject index or ref paths that could leave the repository root or address
+/// `.git` metadata (empty, NUL, leading/trailing `/`, `//`, `.`, `..`, or
+/// `.git` in any ASCII case).
+pub(crate) fn is_safe_index_path(p: &[u8]) -> bool {
+	!p.is_empty()
+		&& !p.contains(&0)
+		&& p.split(|&b| b == b'/').all(|part| {
+			!part.is_empty() && part != b"." && part != b".." && !part.eq_ignore_ascii_case(b".git")
+		})
+}
+
 fn build_cached_index(stamp: FileStamp, index: gix::index::File) -> CachedIndex {
-	let (mut has_unmerged, mut has_gitlink, mut has_skip_assume, mut has_ita) =
-		(false, false, false, false);
+	let (mut has_unmerged, mut has_unsafe_path, mut has_gitlink, mut has_skip_assume, mut has_ita) =
+		(false, false, false, false, false);
 	let has_unsupported =
 		index.is_sparse() || index.link().is_some() || index.fs_monitor().is_some();
 	let tree_root_oid = index
@@ -909,6 +941,7 @@ fn build_cached_index(stamp: FileStamp, index: gix::index::File) -> CachedIndex 
 			.intersects(Flags::SKIP_WORKTREE | Flags::ASSUME_VALID);
 		has_ita |= e.flags.contains(Flags::INTENT_TO_ADD);
 		let p = e.path(&index);
+		has_unsafe_path |= !is_safe_index_path(p.as_bytes());
 		if p
 			.rsplit_once_str(b"/")
 			.map_or_else(|| p.as_bytes(), |(_, b)| b)
@@ -922,6 +955,7 @@ fn build_cached_index(stamp: FileStamp, index: gix::index::File) -> CachedIndex 
 		index: Arc::new(index),
 		tree_root_oid,
 		has_unmerged,
+		has_unsafe_path,
 		has_gitlink,
 		has_skip_assume,
 		has_ita,
@@ -947,6 +981,9 @@ fn build_tracked_dirs(index: &gix::index::File) -> Option<Vec<DirTracked>> {
 	};
 	for (idx, e) in index.entries().iter().enumerate() {
 		let p = e.path(index);
+		if !is_safe_index_path(p.as_bytes()) {
+			return None;
+		}
 		let (dir, base) = p
 			.rsplit_once_str(b"/")
 			.unwrap_or_else(|| (&[][..], p.as_bytes()));
@@ -1016,6 +1053,9 @@ pub(crate) fn read_delta_bytes(
 	expected_stamp: FileStamp,
 	big_file_threshold: u64,
 ) -> Option<Vec<u8>> {
+	if !is_safe_index_path(rel_path.as_bytes()) {
+		return None;
+	}
 	#[cfg(not(unix))]
 	{
 		let _ = (repo_root, rel_path, mode, expected_stamp, big_file_threshold);
@@ -1099,6 +1139,7 @@ fn fast_ready(repo: &GitRepo) -> Result<Option<(Arc<CachedIndex>, Arc<CachedConf
 		return Ok(None);
 	};
 	if cidx.has_unmerged
+		|| cidx.has_unsafe_path
 		|| cidx.has_gitlink
 		|| cidx.has_skip_assume
 		|| cidx.has_ita
@@ -1887,7 +1928,11 @@ pub(super) mod unix_walk {
 	) -> Option<AttrFlags> {
 		let mut flags = cfg.cfg_attrs;
 		for p in &cidx.gitattr_paths {
-			flags.merge(repo.cached_attr_flags(p)?);
+			let Some(f) = repo.cached_attr_flags(p, true) else {
+				lock(&repo.cache).status = StatusCache::default();
+				return None;
+			};
+			flags.merge(f);
 		}
 		Some(flags)
 	}
@@ -2244,7 +2289,7 @@ pub(super) mod unix_walk {
 					let ga_rel = join(rel, nb);
 					if !self.cidx.gitattr_paths.iter().any(|p| p == &ga_rel) {
 						self.saw_new_ga = true;
-						let Some(flags) = self.repo.cached_attr_flags(&ga_rel) else {
+						let Some(flags) = self.repo.cached_attr_flags(&ga_rel, false) else {
 							self.fallback = true;
 							break;
 						};
@@ -3912,5 +3957,309 @@ mod tests {
 			"swapped symlink target edit must be observed"
 		);
 		println!("SYMLINK_CFG_CHILD_OK");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn tracked_gitattributes_missing_in_worktree_matches_git_across_warm_cache() {
+		let exclusive = ExclusiveCounters::acquire();
+		let settle = || exclusive.advance_clock_past_racy_window();
+		let base = tempfile::tempdir().unwrap();
+
+		// 1. Root `.gitattributes` with `ident`: warm cache -> delete -> restore.
+		let r_ident = base.path().join("ident-root");
+		fs::create_dir_all(&r_ident).unwrap();
+		init_fast_repo(&r_ident);
+		fs::write(r_ident.join("a.txt"), "$Id$\n").unwrap();
+		fs::write(r_ident.join(".gitattributes"), "*.txt ident\n").unwrap();
+		git(&r_ident, &["add", "-A"]);
+		git(&r_ident, &["commit", "-q", "-m", "init"]);
+		fs::remove_file(r_ident.join("a.txt")).unwrap();
+		git(&r_ident, &["checkout", "--", "a.txt"]);
+		settle();
+		let repo = GitRepo::require(&r_ident).unwrap();
+		assert_eq!(
+			repo.status_summary().unwrap(),
+			StatusSummary { staged: 0, unstaged: 0, untracked: 0 },
+			"root ident warm initial status"
+		);
+		assert_eq!(
+			repo
+				.diff_text(&crate::types::DiffOptions::default())
+				.unwrap(),
+			""
+		);
+
+		fs::remove_file(r_ident.join(".gitattributes")).unwrap();
+		let before = fast_path_stats();
+		let status = repo.status_summary().unwrap();
+		let diff = repo
+			.diff_text(&crate::types::DiffOptions::default())
+			.unwrap();
+		let after = fast_path_stats();
+		assert_eq!(
+			status,
+			StatusSummary { staged: 0, unstaged: 1, untracked: 0 },
+			"missing tracked root .gitattributes (ident) must match git status"
+		);
+		assert!(!diff.contains("diff --git a/a.txt"), "ident file must not appear in diff:\n{diff}");
+		assert!(after.status_fallback > before.status_fallback, "status must fall back");
+		assert!(after.diff_fallback > before.diff_fallback, "diff must fall back");
+
+		fs::write(r_ident.join(".gitattributes"), "*.txt ident\n").unwrap();
+		settle();
+		assert_eq!(
+			repo.status_summary().unwrap(),
+			StatusSummary { staged: 0, unstaged: 0, untracked: 0 },
+			"restored root .gitattributes (ident) status"
+		);
+		assert_eq!(
+			repo
+				.diff_text(&crate::types::DiffOptions::default())
+				.unwrap(),
+			""
+		);
+
+		// 2. Root `.gitattributes` with `binary`: warm cache -> delete ->
+		//    restore.
+		let r_bin = base.path().join("binary-root");
+		fs::create_dir_all(&r_bin).unwrap();
+		init_fast_repo(&r_bin);
+		fs::write(r_bin.join("a.txt"), "one\n").unwrap();
+		fs::write(r_bin.join(".gitattributes"), "*.txt binary\n").unwrap();
+		git(&r_bin, &["add", "-A"]);
+		git(&r_bin, &["commit", "-q", "-m", "init"]);
+		fs::write(r_bin.join("a.txt"), "two\n").unwrap();
+		settle();
+		let repo_bin = GitRepo::require(&r_bin).unwrap();
+		let warm_diff = repo_bin
+			.diff_text(&crate::types::DiffOptions::default())
+			.unwrap();
+		assert!(warm_diff.contains("Binary files a/a.txt and b/a.txt differ"));
+		assert_eq!(repo_bin.status_summary().unwrap(), StatusSummary {
+			staged:    0,
+			unstaged:  1,
+			untracked: 0,
+		});
+
+		fs::remove_file(r_bin.join(".gitattributes")).unwrap();
+		assert_eq!(
+			repo_bin.status_summary().unwrap(),
+			StatusSummary { staged: 0, unstaged: 2, untracked: 0 },
+			"missing tracked root .gitattributes (binary) status"
+		);
+		let missing_diff = repo_bin
+			.diff_text(&crate::types::DiffOptions::default())
+			.unwrap();
+		assert!(
+			missing_diff.contains("Binary files a/a.txt and b/a.txt differ"),
+			"missing tracked binary .gitattributes must keep binary placeholder:\n{missing_diff}"
+		);
+		assert!(!missing_diff.contains("-one\n+two\n"), "must not emit text hunk:\n{missing_diff}");
+
+		fs::write(r_bin.join(".gitattributes"), "*.txt binary\n").unwrap();
+		settle();
+		assert!(
+			repo_bin
+				.diff_text(&crate::types::DiffOptions::default())
+				.unwrap()
+				.contains("Binary files a/a.txt and b/a.txt differ")
+		);
+
+		// 3. Subfolder `sub/.gitattributes` with `ident`: warm -> delete ->
+		//    restore.
+		let r_sub = base.path().join("ident-sub");
+		fs::create_dir_all(r_sub.join("sub")).unwrap();
+		init_fast_repo(&r_sub);
+		fs::write(r_sub.join("sub/a.txt"), "$Id$\n").unwrap();
+		fs::write(r_sub.join("sub/.gitattributes"), "*.txt ident\n").unwrap();
+		git(&r_sub, &["add", "-A"]);
+		git(&r_sub, &["commit", "-q", "-m", "init"]);
+		fs::remove_file(r_sub.join("sub/a.txt")).unwrap();
+		git(&r_sub, &["checkout", "--", "sub/a.txt"]);
+		settle();
+		let repo_sub = GitRepo::require(&r_sub).unwrap();
+		assert_eq!(repo_sub.status_summary().unwrap(), StatusSummary {
+			staged:    0,
+			unstaged:  0,
+			untracked: 0,
+		});
+		assert_eq!(
+			repo_sub
+				.diff_text(&crate::types::DiffOptions::default())
+				.unwrap(),
+			""
+		);
+
+		fs::remove_file(r_sub.join("sub/.gitattributes")).unwrap();
+		let before = fast_path_stats();
+		let status = repo_sub.status_summary().unwrap();
+		let diff = repo_sub
+			.diff_text(&crate::types::DiffOptions::default())
+			.unwrap();
+		let after = fast_path_stats();
+		assert_eq!(
+			status,
+			StatusSummary { staged: 0, unstaged: 1, untracked: 0 },
+			"missing tracked sub/.gitattributes (ident) must match git status"
+		);
+		assert!(!diff.contains("diff --git a/sub/a.txt"), "ident file must not appear:\n{diff}");
+		assert!(after.status_fallback > before.status_fallback, "sub status must fall back");
+		assert!(after.diff_fallback > before.diff_fallback, "sub diff must fall back");
+
+		fs::write(r_sub.join("sub/.gitattributes"), "*.txt ident\n").unwrap();
+		settle();
+		assert_eq!(repo_sub.status_summary().unwrap(), StatusSummary {
+			staged:    0,
+			unstaged:  0,
+			untracked: 0,
+		});
+		assert_eq!(
+			repo_sub
+				.diff_text(&crate::types::DiffOptions::default())
+				.unwrap(),
+			""
+		);
+
+		// 4. Untracked `.gitattributes` added then removed stays on the fast
+		//    path.
+		let r_untr = base.path().join("untracked-attr");
+		fs::create_dir_all(&r_untr).unwrap();
+		init_fast_repo(&r_untr);
+		fs::write(r_untr.join("a.txt"), "hello\n").unwrap();
+		git(&r_untr, &["add", "a.txt"]);
+		git(&r_untr, &["commit", "-q", "-m", "init"]);
+		fs::write(r_untr.join(".gitattributes"), "*.txt text\n").unwrap();
+		settle();
+		let repo_untr = GitRepo::require(&r_untr).unwrap();
+		assert_eq!(repo_untr.status_summary().unwrap(), StatusSummary {
+			staged:    0,
+			unstaged:  0,
+			untracked: 1,
+		});
+		fs::remove_file(r_untr.join(".gitattributes")).unwrap();
+		let before = fast_path_stats();
+		assert_eq!(repo_untr.status_summary().unwrap(), StatusSummary {
+			staged:    0,
+			unstaged:  0,
+			untracked: 0,
+		});
+		assert_eq!(
+			repo_untr
+				.diff_text(&crate::types::DiffOptions::default())
+				.unwrap(),
+			""
+		);
+		let after = fast_path_stats();
+		assert!(after.status_fast > before.status_fast, "untracked attr removal stays fast");
+		assert!(after.diff_fast > before.diff_fast, "untracked attr removal diff stays fast");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn unsafe_index_paths_bypass_fast_path_for_status_and_diff() {
+		let _exclusive = ExclusiveCounters::acquire();
+		let base = tempfile::tempdir().unwrap();
+		let dir = base.path().join("repo");
+		fs::create_dir_all(dir.join("zz")).unwrap();
+		init_fast_repo(&dir);
+		fs::write(dir.join("a.txt"), "one\n").unwrap();
+		fs::write(dir.join("zz/x"), "two\n").unwrap();
+		git(&dir, &["add", "-A"]);
+		git(&dir, &["commit", "-q", "-m", "init"]);
+		fs::write(base.path().join("x"), "OUTSIDE TEXT\n").unwrap();
+
+		// Rewrite the fixture entry path to test rejection of parent traversal.
+		let idx_path = dir.join(".git/index");
+		let mut raw = fs::read(&idx_path).unwrap();
+		let needle = b"zz/x";
+		let at = raw
+			.windows(needle.len())
+			.position(|w| w == needle)
+			.expect("entry path present");
+		raw[at..at + needle.len()].copy_from_slice(b"../x");
+		let body_len = raw.len() - 20;
+		let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+		hasher.update(&raw[..body_len]);
+		let digest = hasher.try_finalize().unwrap();
+		raw[body_len..].copy_from_slice(digest.as_bytes());
+		fs::write(&idx_path, &raw).unwrap();
+
+		let repo = GitRepo::require(&dir).unwrap();
+		let before = fast_path_stats();
+		let status = repo.status_summary().unwrap();
+		let diff = repo.diff_text(&crate::types::DiffOptions::default());
+		let cached_diff = repo.diff_text(&crate::types::DiffOptions {
+			cached: true,
+			..crate::types::DiffOptions::default()
+		});
+		let after = fast_path_stats();
+
+		assert_eq!(after.status_fast, before.status_fast, "status must not use fast path");
+		assert!(after.status_fallback > before.status_fallback, "status must fall back");
+		assert_eq!(after.diff_fast, before.diff_fast, "diff must not use fast path");
+		assert!(after.diff_fallback > before.diff_fallback, "diff must fall back");
+		assert_eq!(
+			status,
+			StatusSummary { staged: 1, unstaged: 1, untracked: 1 },
+			"status must match fallback result"
+		);
+		let err = diff.expect_err("diff must refuse path outside repo");
+		assert!(
+			!err.to_string().contains("OUTSIDE TEXT"),
+			"error must not expose outside content: {err}"
+		);
+		let _ = cached_diff;
+
+		for bad in [
+			&b""[..],
+			b"/a",
+			b"a/",
+			b"a//b",
+			b".",
+			b"./a",
+			b"a/./b",
+			b"..",
+			b"../x",
+			b"a/../b",
+			b".git",
+			b".git/config",
+			b"a/.GIT/x",
+			b"a/.Git",
+			b"a\0b",
+		] {
+			assert!(!is_safe_index_path(bad), "expected unsafe path: {:?}", BString::from(bad));
+		}
+		for good in [
+			&b"a.txt"[..],
+			b"sub/a.txt",
+			b".gitignore",
+			b".gitattributes",
+			b".gitmodules",
+			b"sub/.gitattributes",
+			b"..foo",
+			b"foo..bar",
+		] {
+			assert!(is_safe_index_path(good), "expected safe path: {:?}", BString::from(good));
+		}
+		let dummy_stamp = FileStamp::from_path_kind(&dir.join("a.txt")).unwrap().0;
+		assert!(
+			read_delta_bytes(&dir, "../x", gix::objs::tree::EntryKind::Blob.into(), dummy_stamp, 0)
+				.is_none(),
+			"read_delta_bytes must reject unsafe relative paths"
+		);
+
+		// Verify `cached_head_tree` refuses to cache an unsafe symbolic HEAD
+		// target.
+		let bad_head_dir = base.path().join("bad-head");
+		fs::create_dir_all(&bad_head_dir).unwrap();
+		init_fast_repo(&bad_head_dir);
+		fs::write(bad_head_dir.join("a.txt"), "ok\n").unwrap();
+		git(&bad_head_dir, &["add", "a.txt"]);
+		git(&bad_head_dir, &["commit", "-q", "-m", "init"]);
+		let head_repo = GitRepo::require(&bad_head_dir).unwrap();
+		fs::write(bad_head_dir.join(".git/HEAD"), "ref: refs/heads/../../outside\n").unwrap();
+		let _ = head_repo.cached_head_tree();
+		assert!(lock(&head_repo.cache).head.is_none(), "unsafe HEAD ref target must not be cached");
 	}
 }

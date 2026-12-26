@@ -173,6 +173,7 @@ impl GitRepo {
 			let cidx = self.cached_index()?;
 			if options.files.is_empty()
 				&& let Some(cidx) = &cidx
+				&& !cidx.has_unsafe_path
 				&& let Ok((_head_sha, head_tree_id)) = self.cached_head_tree()
 				&& cidx.tree_root_oid == Some(head_tree_id)
 			{
