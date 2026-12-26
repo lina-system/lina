@@ -1,4 +1,4 @@
-import { formatBytes, formatDuration, isRecord } from "@lina-agent-runtime/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import type { CapturedHttpErrorResponse } from "../utils/http-inspector";
 import { AbortError } from "./abort";
 import { networkFailureMessage } from "./network-cause";
@@ -181,38 +181,10 @@ export class AnthropicApiError extends ProviderHttpError {
 	}
 }
 
-/** How far a request got before its connection was lost. */
-export interface RequestUploadProgress {
-	bodyBytes: number;
-	bodySent: boolean;
-	elapsedMs: number;
-}
-
-/** An established connection lost before any response headers arrived, naming how far the body got. */
-export class ConnectionLostBeforeResponseError extends Error {
-	constructor(cause: unknown, { bodyBytes, bodySent, elapsedMs }: RequestUploadProgress) {
-		const after = `connection lost after ${formatDuration(elapsedMs)}`;
-		const code = isRecord(cause) && typeof cause.code === "string" ? ` (${cause.code})` : "";
-		const progress =
-			bodyBytes === 0
-				? `${after}, before any response${code}`
-				: bodySent
-					? `${after}, after the ${formatBytes(bodyBytes)} request body was written to the socket, before any response${code}`
-					: `${after} while uploading the ${formatBytes(bodyBytes)} request body; no response received${code}`;
-		super(progress, { cause });
-		this.name = "ConnectionLostBeforeResponseError";
-	}
-}
-
 /** Network-level failure (DNS, TLS, socket reset) after retries were exhausted. */
 export class AnthropicConnectionError extends Error {
 	constructor(cause: unknown, requestUrl?: string) {
-		super(
-			cause instanceof ConnectionLostBeforeResponseError
-				? `Connection error: ${cause.message}.`
-				: (networkFailureMessage(cause, requestUrl) ?? "Connection error."),
-			{ cause },
-		);
+		super(networkFailureMessage(cause, requestUrl) ?? "Connection error.", { cause });
 		this.name = "AnthropicConnectionError";
 	}
 }

@@ -1,5 +1,3 @@
-import { toNumber } from "@lina-agent-runtime/catalog/utils";
-import { ProviderHttpError } from "../error/classes";
 import type { UsageAmount, UsageStatus } from "../usage";
 
 /** Milliseconds in one hour. */
@@ -10,13 +8,6 @@ export const DAY_MS = 24 * HOUR_MS;
 
 /** Milliseconds in one seven-day week. */
 export const WEEK_MS = 7 * DAY_MS;
-
-/** Parses a finite positive epoch timestamp, tolerating seconds or milliseconds. */
-export function parsePositiveTimestamp(value: unknown): number | undefined {
-	const parsed = toNumber(value);
-	if (parsed === undefined || parsed <= 0) return undefined;
-	return parsed < 1_000_000_000_000 ? parsed * 1000 : parsed;
-}
 
 /** Parses an ISO timestamp into epoch milliseconds. */
 export function parseIsoTimestamp(value: unknown): number | undefined {
@@ -31,33 +22,6 @@ export function usageStatus(usedFraction: number | undefined): UsageStatus {
 	if (usedFraction >= 1) return "exhausted";
 	if (usedFraction >= 0.9) return "warning";
 	return "ok";
-}
-
-/** Builds a percent-unit amount from a used percentage, clamped to 0–100; shared by percent-reporting quota endpoints. */
-export function percentUsageAmount(usedPercent: number): UsageAmount {
-	const clamped = Math.min(Math.max(usedPercent, 0), 100);
-	const usedFraction = clamped / 100;
-	return {
-		used: clamped,
-		limit: 100,
-		remaining: Math.max(0, 100 - clamped),
-		usedFraction,
-		remainingFraction: Math.max(0, 1 - usedFraction),
-		unit: "percent",
-	};
-}
-
-/**
- * Throws `ProviderHttpError` for a 401/403 usage response so credential checks flag the key as bad
- * and cached quota is purged; other non-ok statuses stay on the caller's transient (`null`) path.
- */
-export function throwOnUsageAuthFailure(response: Response, endpointName: string): void {
-	if (response.status === 401 || response.status === 403) {
-		throw new ProviderHttpError(
-			`${endpointName} usage endpoint returned ${response.status} ${response.statusText}`.trim(),
-			response.status,
-		);
-	}
 }
 
 /**
