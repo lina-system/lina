@@ -652,7 +652,7 @@ body:has(#goal-board) .agent-panel {
 .g-strip {
   --name-at: calc(var(--rail-width) + var(--list-folded) + 8px);
 }
-:is(.g-mini, .g-strip) button[aria-label]:focus-visible::before {
+:is(.g-mini, .g-strip) button[aria-label]:focus-visible:not([data-beside])::before {
   content: attr(aria-label);
   position: fixed;
   z-index: 1;
@@ -671,7 +671,7 @@ body:has(#goal-board) .agent-panel {
   text-align: left;
   pointer-events: none;
 }
-:is(.g-mini > .g-brand, .g-mini nav button, .g-strip button):focus-visible::after {
+:is(.g-mini > .g-brand, .g-mini nav > button, .g-strip button):focus-visible:not([data-beside])::after {
   content: '';
   position: fixed;
   z-index: 1;

@@ -282,6 +282,81 @@ test("an icon in the rail or the folded list says its name beside itself while t
   }
 });
 
+test("keyboard names in the rail and folded list leave open menus clear", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
+  const open = async (hash: string) => {
+    await page.goto(origin + hash);
+    await page.evaluate(() => (window as typeof window & { setTheme(dark: boolean): void }).setTheme(matchMedia("(prefers-color-scheme: dark)").matches));
+  };
+  const tabTo = async (icon: ReturnType<typeof button>) => {
+    const stops = await page.locator("button, input, textarea, select, summary, a[href], [tabindex]").count();
+    for (let i = 0; i <= stops; i++) {
+      await page.keyboard.press("Tab");
+      if (await icon.evaluate((el) => el.matches(":focus-visible"))) return;
+    }
+    await expect(icon).toBeFocused();
+  };
+  const clear = async (menu: ReturnType<typeof button>, name: string) => {
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    const box = (await menu.boundingBox())!, radius = await menu.evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+    const clip = { x: Math.ceil(box.x), y: Math.ceil(box.y), width: Math.floor(box.width) - 1, height: Math.floor(box.height) - 1 };
+    const shown = await page.screenshot({ clip, animations: "disabled" });
+    const bare = await page.screenshot({ clip, animations: "disabled", style: ":focus-visible::before, :focus-visible::after { visibility: hidden !important; }" });
+    if (shown.equals(bare)) return;
+    // A shadow behind the rounded corners may show through outside the menu.
+    const unchanged = await page.evaluate(async ({ images, clip, box, radius }) => {
+      const pixels = await Promise.all(images.map(async (png) => {
+        const image = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: "image/png" }));
+        const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+        ctx.drawImage(image, 0, 0);
+        return new Uint32Array(ctx.getImageData(0, 0, image.width, image.height).data.buffer);
+      }));
+      return pixels[0].every((pixel, i) => {
+        if (pixel === pixels[1][i]) return true;
+        const x = clip.x - box.x + i % clip.width, y = clip.y - box.y + Math.floor(i / clip.width);
+        return Math.hypot(Math.max(0, radius - x, x + 1 - box.width + radius), Math.max(0, radius - y, y + 1 - box.height + radius)) > radius;
+      });
+    }, { images: [shown.toString("base64"), bare.toString("base64")], clip, box, radius });
+    expect.soft(unchanged, `${name} leaves the menu clear`).toBe(true);
+  };
+  await open("#desk");
+  await page.locator('[data-desk="filter"]').click();
+  const kinds = page.locator('[data-desk="kinds"]'), list = page.locator(".deskMenu");
+  await kinds.click();
+  await expect(list).toBeVisible();
+  await page.mouse.move(0, 0);
+  const rail = page.locator(".g-mini button:visible");
+  await expect(rail.first()).toHaveAccessibleName("LINA 홈");
+  const icons = await rail.all();
+  for (const opened of [true, false]) {
+    if (!opened) {
+      await kinds.press("Escape");
+      await expect(list).toHaveCount(0);
+    }
+    for (const icon of icons) {
+      await tabTo(icon);
+      // Tabbing through the files can scroll the filter away before reaching the rail.
+      if (icon === icons[0]) await page.locator(".deskPage").evaluate((el) => el.scrollIntoView({ block: "start" }));
+      const name = (await icon.getAttribute("aria-label"))!;
+      if (opened) await clear(list, name);
+      else expect(await icon.evaluate((el) => getComputedStyle(el, "::before").content)).toBe(`"${name}"`);
+    }
+  }
+
+  // Desk has no goal list. Open the goal's own menu beside a folded list.
+  await open("#goal/1");
+  await button(page, "목표 목록 접기").click();
+  const summary = page.locator(".gt-menu > summary"), menu = page.locator(".gt-menu > div");
+  const face = button(page, "이든 대화 · 목표 1");
+  await summary.click();
+  await tabTo(face);
+  await clear(menu, "이든");
+  await summary.click();
+  await expect(menu).toBeHidden();
+  await tabTo(face);
+  expect(await face.evaluate((el) => getComputedStyle(el, "::before").content)).toBe('"이든 대화 · 목표 1"');
+});
+
 test("desktop rail holds five destinations; the Feed holds its timeline, Nodes and Scenarios open from Me", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#desk");
