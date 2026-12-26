@@ -14,6 +14,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 | Task | Start here |
 | --- | --- |
 | Understand why a design choice was made | [Design decision records](decisions/README.md) |
+| Meet the engines behind the agents | [Psyche System](psyche-system.md) |
 | Find the responsible module | [Product modules](#product-modules) · [Module names](development/modules.md) · [Shared contracts](#shared-contracts) |
 | Follow a request | [Agents](#agents) · [Agent runtime](#agent-runtime-icarus) · [Verification](#from-request-to-verification) |
 | Trace a memory or simulated event | [Cognition](#cognition-engine-moirai) · [World simulation](#world-engine-cradle) · [Access](#authority-and-recovery) |
