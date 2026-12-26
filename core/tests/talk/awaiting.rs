@@ -147,12 +147,7 @@ async fn the_list_survives_a_turn_whose_engine_never_starts() {
     )
     .await;
     let mut queued = talk(&core, "alpha", typed_after("Queued first.")).await;
-    read(
-        &mut queued,
-        &mut String::new(),
-        Some("event: talk.started"),
-    )
-    .await;
+    read(&mut queued, &mut String::new(), Some("event: talk.started")).await;
     drop(core);
     let core = Core::start_with_args(&db, &m, &args);
 

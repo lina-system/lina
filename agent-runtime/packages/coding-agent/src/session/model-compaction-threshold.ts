@@ -2,17 +2,10 @@ import { promptBudgetTokens, resolveThresholdTokens } from "@lina-agent-runtime/
 import type { Model } from "@lina-agent-runtime/ai";
 import { isRecord } from "@lina-agent-runtime/utils";
 
-export interface ModelCompactionPoint {
-	tokens: number | undefined;
-	basis: string | undefined;
-	source: string;
-	draft?: string;
-}
 import {
 	applyCompactionThresholdPair,
 	applyModelCompactionThreshold,
 	type CompactionThresholdPair,
-	formatCompactionPointInput,
 	matchModelCompactionThreshold,
 	parseCompactionPointInput,
 	parseModelCompactionEntry,
@@ -37,24 +30,6 @@ export function resolveModelCompactionSettings(
 		? cfgCompactionModelThresholds.get(scope)
 		: undefined;
 	return applyModelCompactionThreshold(cfgCompaction.get(scope), thresholds, model);
-}
-
-/** Where auto-compaction triggers for `model` and which setting decides it, for the model hub preview. */
-export function describeModelCompactionPoint(scope: ScopeLike, model: Model): ModelCompactionPoint {
-	const configured = cfgCompaction.get(scope);
-	const thresholds = cfgCompactionModelThresholdsEnabled.get(scope)
-		? cfgCompactionModelThresholds.get(scope)
-		: undefined;
-	const match = matchModelCompactionThreshold(thresholds, model);
-	const settings = applyModelCompactionThreshold(configured, thresholds, model);
-	const contextWindow = model.contextWindow ?? 0;
-	const trigger = settings.enabled && contextWindow > 0 ? resolveTrigger(settings, contextWindow) : undefined;
-	return {
-		tokens: trigger?.tokens,
-		basis: trigger && formatBasis(trigger),
-		source: match?.key ?? (configured.thresholdTokens > 0 || configured.thresholdPercent > 0 ? "global" : "default"),
-		draft: match?.key === `${model.provider}/${model.id}` ? formatCompactionPointInput(match.threshold) : undefined,
-	};
 }
 
 /** A window size as the hub's one-line notices show it: `272K`, `1.05M`. */
@@ -183,39 +158,6 @@ function summarizePlan(plan: ModelCompactionEntryPlan): string | undefined {
 		return `compacts at exactly ${formatWindow(trigger.tokens)}`;
 	}
 	return `compacts at ${formatWindow(trigger.tokens)} · ${formatBasis(trigger)}`;
-}
-
-/** Parse and plan typed hub input; undefined when it does not parse or fit. */
-function planInput(
-	settings: Settings,
-	model: Model,
-	input: string,
-	tiers: ContextWindowTiers | undefined,
-): { reset: boolean; plan: ModelCompactionEntryPlan } | undefined {
-	let entry: number | string | null;
-	try {
-		entry = parseCompactionPointInput(input);
-	} catch {
-		return undefined;
-	}
-	const plan = planModelCompactionEntry(settings, model, entry ?? undefined, tiers);
-	return plan.error ? undefined : { reset: entry === null, plan };
-}
-
-/**
- * Live preview line of a typed compaction limit for the hub field:
- * `compacts at 340K · 85% of 400K base`, prefixed `resets:` for empty input.
- */
-export function previewModelCompactionPoint(
-	settings: Settings,
-	model: Model,
-	input: string,
-	tiers: ContextWindowTiers | undefined,
-): string | undefined {
-	const planned = planInput(settings, model, input, tiers);
-	if (!planned) return undefined;
-	const summary = summarizePlan(planned.plan);
-	return planned.reset && summary ? `resets: ${summary}` : summary;
 }
 
 /**

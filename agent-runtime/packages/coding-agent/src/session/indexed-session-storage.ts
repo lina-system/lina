@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { toError } from "@lina-agent-runtime/utils";
+import { purgeDeletedSessionRows } from "./session-db-purge";
 import {
 	directChildKeyName,
 	SessionWriteConflictError,
@@ -17,7 +18,6 @@ import {
 	type SessionTitleUpdate,
 	titleUpdateFromSlot,
 } from "./session-title-slot";
-import { purgeDeletedSessionRows } from "./session-db-purge";
 
 export interface SessionStorageIndexEntry {
 	path: string;
@@ -33,10 +33,6 @@ export interface SessionStorageBackend {
 	loadIndex(): Promise<Iterable<SessionStorageIndexEntry>>;
 	readFull(path: string): Promise<string | null>;
 	readSlices(path: string, prefixBytes: number, suffixBytes: number): Promise<[string, string]>;
-	/**
-	 * Replace content, atomically rejecting when the shared backend's current
-	 * UTF-8 byte length differs from `expectedSize`.
-	 */
 	writeFull(
 		path: string,
 		content: string,
@@ -57,71 +53,37 @@ interface IndexEntry {
 	title?: string;
 	titleSource?: SessionTitleUpdate["source"];
 	titleUpdatedAt?: string;
-	/**
-	 * Set on an entry restored after a failed removal: the backend may have
-	 * deleted part of the path (Redis deletes the file key before the
-	 * metadata), so only a later full write confirms it again.
-	 */
+	/** Restored after a failed removal: content may be partially deleted until next full write. */
 	unconfirmed?: true;
 }
 
-interface EnqueueOptions {
-	trackDrain: boolean;
-	/**
-	 * Chain on the uncaught per-path pending op so an op queued behind a
-	 * failed one fail-fasts instead of running. Only positional publishes
-	 * with no backend CAS token (backend.append) opt in: absolute publishes
-	 * carry their own backend validation and run to converge (e.g. a
-	 * superseding title update over a failed one).
-	 */
-	abortOnPredecessorFailure?: boolean;
-}
-
-/** Optimistic index entry a queued append installed, kept for failure rollback. */
 interface IndexAppend {
 	mtimeMs: number;
 	previous: IndexEntry | undefined;
-	/** Set when the queued op removes the path (unlink, delete, rename source). */
 	removal?: true;
 }
 
 const RESOLVED = Promise.resolve();
 
-function matchesGlob(name: string, pattern: string): boolean {
-	if (pattern === "*") return true;
-	if (pattern.startsWith("*.")) return name.endsWith(pattern.slice(1));
-	return name === pattern;
+export function normalizeTitleSource(value: unknown): SessionTitleUpdate["source"] | undefined {
+	return value === "auto" || value === "user" ? value : undefined;
 }
 
 function byteLength(text: string): number {
-	return Buffer.byteLength(text, "utf-8");
+	return Buffer.byteLength(text, "utf8");
 }
 
-function normalizeByteLimit(maxBytes: number): number {
-	if (!(maxBytes > 0)) return 0;
-	return Math.trunc(maxBytes);
+function matchesGlob(name: string, pattern: string): boolean {
+	return pattern === "*" || (pattern.startsWith("*.") ? name.endsWith(pattern.slice(1)) : name === pattern);
 }
 
-function uniquePaths(paths: readonly string[]): string[] {
-	const out: string[] = [];
-	const seen = new Set<string>();
-	for (const path of paths) {
-		if (seen.has(path)) continue;
-		seen.add(path);
-		out.push(path);
-	}
-	return out;
-}
 function titleUpdateForIndex(entry: IndexEntry): SessionTitleUpdate | undefined {
-	if (!entry.titleUpdatedAt) return undefined;
-	return { title: entry.title, source: entry.titleSource, updatedAt: entry.titleUpdatedAt };
+	return entry.titleUpdatedAt
+		? { title: entry.title, source: entry.titleSource, updatedAt: entry.titleUpdatedAt }
+		: undefined;
 }
 
 export class IndexedSessionStorage implements SessionStorage {
-	/**
-	 * Sync writes only update {@link #index} and queue the remote publish, so a
-	 * caller tracking a durable byte size must wait for {@link drain}.
-	 */
 	readonly defersSyncPublish = true;
 	readonly #backend: SessionStorageBackend;
 	readonly #index = new Map<string, IndexEntry>();
@@ -129,28 +91,20 @@ export class IndexedSessionStorage implements SessionStorage {
 	readonly #pathTails = new Map<string, Promise<void>>();
 	readonly #pathPending = new Map<string, Promise<void>>();
 	readonly #drainPending = new Set<Promise<void>>();
-	/**
-	 * Live optimistic index frames per path, oldest first. Every synchronous
-	 * index update whose backend op is still queued pushes a frame; settlement
-	 * drops it (success) or drops it and every frame queued behind it and
-	 * restores the earliest dropped frame's entry (failure). Rolling back to
-	 * the last durable entry instead of the immediately previous one keeps a
-	 * failed op in a chain from stranding later recovery rewrites on an
-	 * unreachable CAS token (rJDg).
-	 */
+	// Per-path optimistic frames oldest first; failures rebase subsequent frames onto
+	// the last durable entry so recovery rewrites never inherit a dead CAS token (rJDg).
 	readonly #pendingFrames = new Map<string, IndexAppend[]>();
 	#nextMtimeMs = 0;
 	#firstDrainError: Error | undefined;
-	#assertExpectedSize(path: string, expectedSize: number | null | undefined): void {
-		if (expectedSize === undefined) return;
-		const actualSize = this.#index.get(path)?.size ?? null;
-		if (actualSize !== expectedSize) {
-			throw new SessionWriteConflictError(path, expectedSize, actualSize);
-		}
-	}
 
 	constructor(backend: SessionStorageBackend) {
 		this.#backend = backend;
+	}
+
+	#assertExpectedSize(fpath: string, expectedSize: number | null | undefined): void {
+		if (expectedSize === undefined) return;
+		const actualSize = this.#index.get(fpath)?.size ?? null;
+		if (actualSize !== expectedSize) throw new SessionWriteConflictError(fpath, expectedSize, actualSize);
 	}
 
 	async initialize(): Promise<void> {
@@ -171,11 +125,7 @@ export class IndexedSessionStorage implements SessionStorage {
 	}
 
 	async drain(): Promise<void> {
-		// Quiesce EVERY pending backend operation, not just the drain-tracked
-		// fire-and-forget publishes: an atomic write whose commit guard passed
-		// just before a terminal seal is still on the wire with
-		// `trackDrain: false`, and a graceful shutdown (SessionManager.close)
-		// must not return while it can still publish under a reopened path.
+		// Quiesce both drain-tracked publishes and atomic writes (`trackDrain: false`).
 		while (this.#drainPending.size > 0 || this.#pathPending.size > 0) {
 			await Promise.allSettled([...this.#drainPending, ...this.#pathPending.values()]);
 		}
@@ -184,67 +134,55 @@ export class IndexedSessionStorage implements SessionStorage {
 		if (error) throw error;
 	}
 
-	ensureDirSync(_dir: string): void {
-		// Indexed backends are flat: directories are derived from key prefixes.
+	ensureDirSync(_dir: string): void {}
+
+	existsSync(fpath: string): boolean {
+		return this.#index.has(fpath);
 	}
 
-	existsSync(path: string): boolean {
-		return this.#index.has(path);
-	}
-
-	existsConfirmedSync(path: string): boolean {
-		const frames = this.#pendingFrames.get(path);
+	existsConfirmedSync(fpath: string): boolean {
+		const frames = this.#pendingFrames.get(fpath);
 		if (!frames) {
-			const entry = this.#index.get(path);
+			const entry = this.#index.get(fpath);
 			return entry !== undefined && !entry.unconfirmed;
 		}
-		// A removal in flight can delete the content before its op settles (Redis deletes the
-		// file key before the metadata), so the path is unconfirmed until the removal settles.
 		if (frames.some(frame => frame.removal)) return false;
-		// The oldest live frame's previous entry is the last state the backend confirmed.
 		const confirmed = frames[0]?.previous;
 		return confirmed !== undefined && !confirmed.unconfirmed;
 	}
 
-	/**
-	 * Resolve once the publishes queued for `path` have settled, rejecting when
-	 * one failed. The path tail is installed synchronously by `#enqueuePaths`,
-	 * so a caller confirming immediately after `writeTextSync` observes its own
-	 * write rather than a later one.
-	 */
-	confirmWrites(path: string): Promise<void> {
-		return this.#awaitPath(path);
+	confirmWrites(fpath: string): Promise<void> {
+		return this.#awaitPath(fpath);
 	}
 
-	writeTextSync(path: string, content: string, options?: SessionStorageWriteOptions): void {
-		this.#assertExpectedSize(path, options?.expectedSize);
-		const { mtimeMs, title } = this.#indexWrite(path, content);
-		const write = this.#enqueuePath(
-			path,
-			() => this.#backend.writeFull(path, content, mtimeMs, title, options?.expectedSize),
+	writeTextSync(fpath: string, content: string, options?: SessionStorageWriteOptions): void {
+		this.#assertExpectedSize(fpath, options?.expectedSize);
+		const { mtimeMs, title } = this.#indexWrite(fpath, content);
+		const write = this.#enqueuePaths(
+			[fpath],
+			() => this.#backend.writeFull(fpath, content, mtimeMs, title, options?.expectedSize),
 			{ trackDrain: true },
 		);
-		this.#trackFrame(path, mtimeMs, write);
+		this.#trackFrame(fpath, mtimeMs, write);
 	}
 
-	async updateSessionTitle(path: string, title: SessionTitleUpdate): Promise<void> {
-		await this.#awaitPath(path);
-		const previous = this.#index.get(path);
-		if (!previous) throw enoent(path);
+	async updateSessionTitle(fpath: string, title: SessionTitleUpdate): Promise<void> {
+		await this.#awaitPath(fpath);
+		const previous = this.#index.get(fpath);
+		if (!previous) throw enoent(fpath);
 		const mtimeMs = this.#allocMtimeMs();
-		const next = {
+		this.#index.set(fpath, {
 			...previous,
 			title: title.title,
 			titleSource: title.source,
 			titleUpdatedAt: title.updatedAt,
 			mtimeMs,
-		};
-		this.#index.set(path, next);
-		this.#pushFrame(path, { mtimeMs, previous });
-		const pending = this.#enqueuePath(path, () => this.#backend.updateSessionTitle(path, title, mtimeMs), {
+		});
+		this.#pushFrame(fpath, { mtimeMs, previous });
+		const pending = this.#enqueuePaths([fpath], () => this.#backend.updateSessionTitle(fpath, title, mtimeMs), {
 			trackDrain: false,
 		});
-		this.#trackFrame(path, mtimeMs, pending);
+		this.#trackFrame(fpath, mtimeMs, pending);
 		try {
 			await pending;
 		} catch (err) {
@@ -252,14 +190,10 @@ export class IndexedSessionStorage implements SessionStorage {
 		}
 	}
 
-	statSync(path: string): SessionStorageStat {
-		const entry = this.#index.get(path);
-		if (!entry) throw enoent(path);
-		return {
-			size: entry.size,
-			mtimeMs: entry.mtimeMs,
-			mtime: new Date(entry.mtimeMs),
-		};
+	statSync(fpath: string): SessionStorageStat {
+		const entry = this.#index.get(fpath);
+		if (!entry) throw enoent(fpath);
+		return { size: entry.size, mtimeMs: entry.mtimeMs, mtime: new Date(entry.mtimeMs) };
 	}
 
 	listFilesSync(dir: string, pattern: string): string[] {
@@ -267,95 +201,86 @@ export class IndexedSessionStorage implements SessionStorage {
 		const out: string[] = [];
 		for (const key of this.#index.keys()) {
 			const name = directChildKeyName(resolvedDir, key);
-			if (name === undefined || !matchesGlob(name, pattern)) continue;
-			out.push(key);
+			if (name !== undefined && matchesGlob(name, pattern)) out.push(key);
 		}
 		return out;
 	}
 
-	exists(path: string): Promise<boolean> {
-		return Promise.resolve(this.existsSync(path));
+	exists(fpath: string): Promise<boolean> {
+		return Promise.resolve(this.existsSync(fpath));
 	}
 
-	async readText(path: string): Promise<string> {
-		const entry = this.#index.get(path);
-		if (!entry) throw enoent(path);
-		await this.#awaitPath(path);
-		const content = await this.#backend.readFull(path);
-		if (content === null) throw enoent(path);
+	async readText(fpath: string): Promise<string> {
+		const entry = this.#index.get(fpath);
+		if (!entry) throw enoent(fpath);
+		await this.#awaitPath(fpath);
+		const content = await this.#backend.readFull(fpath);
+		if (content === null) throw enoent(fpath);
 		const title = titleUpdateForIndex(entry);
 		return title ? overlayTitleSlotContent(content, title) : content;
 	}
 
-	async readTextSlices(path: string, prefixBytes: number, suffixBytes: number): Promise<[string, string]> {
-		const entry = this.#index.get(path);
-		if (!entry) throw enoent(path);
-		const prefixLimit = normalizeByteLimit(prefixBytes);
-		const suffixLimit = normalizeByteLimit(suffixBytes);
+	async readTextSlices(fpath: string, prefixBytes: number, suffixBytes: number): Promise<[string, string]> {
+		const entry = this.#index.get(fpath);
+		if (!entry) throw enoent(fpath);
+		const prefixLimit = prefixBytes > 0 ? Math.trunc(prefixBytes) : 0;
+		const suffixLimit = suffixBytes > 0 ? Math.trunc(suffixBytes) : 0;
 		if (prefixLimit === 0 && suffixLimit === 0) return ["", ""];
-		await this.#awaitPath(path);
-		const [prefix, suffix] = await this.#backend.readSlices(path, prefixLimit, suffixLimit);
+		await this.#awaitPath(fpath);
+		const [prefix, suffix] = await this.#backend.readSlices(fpath, prefixLimit, suffixLimit);
 		const title = titleUpdateForIndex(entry);
 		return [title ? overlayTitleSlotPrefix(prefix, prefixLimit, title) : prefix, suffix];
 	}
 
-	async scanLines(path: string, visit: (line: string) => boolean): Promise<void> {
-		for (const line of (await this.readText(path)).split("\n")) {
+	async scanLines(fpath: string, visit: (line: string) => boolean): Promise<void> {
+		for (const line of (await this.readText(fpath)).split("\n")) {
 			if (visit(line)) return;
 		}
 	}
 
-	async writeText(path: string, content: string): Promise<void> {
-		await this.#awaitPath(path);
-		const { mtimeMs, title } = this.#indexWrite(path, content);
-		const pending = this.#enqueuePath(path, () => this.#backend.writeFull(path, content, mtimeMs, title), {
+	async writeText(fpath: string, content: string): Promise<void> {
+		await this.#awaitPath(fpath);
+		const { mtimeMs, title } = this.#indexWrite(fpath, content);
+		const pending = this.#enqueuePaths([fpath], () => this.#backend.writeFull(fpath, content, mtimeMs, title), {
 			trackDrain: false,
 		});
-		this.#trackFrame(path, mtimeMs, pending);
+		this.#trackFrame(fpath, mtimeMs, pending);
 		await pending;
 	}
 
-	async writeTextAtomic(path: string, content: string, options?: WriteTextAtomicOptions): Promise<void> {
+	async writeTextAtomic(fpath: string, content: string, options?: WriteTextAtomicOptions): Promise<void> {
 		const commitGuard = options?.commitGuard;
 		if (commitGuard && !commitGuard()) return;
-		await this.#awaitPath(path);
-		// A concurrent flushSync (writeTextSync) may have taken over during the
-		// awaitPath yield and bumped the epoch. Re-check before touching the
-		// index or enqueueing the backend publish.
+		await this.#awaitPath(fpath);
 		if (commitGuard && !commitGuard()) return;
-		this.#assertExpectedSize(path, options?.expectedSize);
-		const { previous, mtimeMs, title } = this.#indexWrite(path, content);
+		this.#assertExpectedSize(fpath, options?.expectedSize);
+		const { previous, mtimeMs, title } = this.#indexWrite(fpath, content);
 		try {
-			await this.#enqueuePath(
-				path,
+			await this.#enqueuePaths(
+				[fpath],
 				async () => {
-					// Final guard immediately before the backend actually publishes.
-					// If a concurrent writer has advanced the index past our
-					// optimistic entry, leave that newer state alone; otherwise
-					// restore the pre-write snapshot so readers do not observe a
-					// body we never wrote.
+					// Re-check commitGuard after `#awaitPath` yields in case a concurrent sync flush bumped epoch.
 					if (commitGuard && !commitGuard()) {
-						const current = this.#index.get(path);
-						if (current?.mtimeMs === mtimeMs) this.#restoreIndex(path, previous);
-						this.#abandonFrame(path, mtimeMs);
+						if (this.#index.get(fpath)?.mtimeMs === mtimeMs) this.#restoreIndex(fpath, previous);
+						const dropped = this.#dropFrame(fpath, mtimeMs);
+						if (dropped?.next) dropped.next.previous = dropped.frame.previous;
 						return;
 					}
-					await this.#backend.writeFull(path, content, mtimeMs, title, options?.expectedSize);
+					await this.#backend.writeFull(fpath, content, mtimeMs, title, options?.expectedSize);
 				},
 				{ trackDrain: false },
 			);
-			this.#dropFrame(path, mtimeMs);
+			this.#dropFrame(fpath, mtimeMs);
 		} catch (err) {
 			const error = toError(err);
+			// Verify backend readback before rolling back in case the write actually landed.
 			try {
-				if ((await this.#backend.readFull(path)) === content) {
-					this.#dropFrame(path, mtimeMs);
+				if ((await this.#backend.readFull(fpath)) === content) {
+					this.#dropFrame(fpath, mtimeMs);
 					return;
 				}
-			} catch {
-				// Preserve the original write failure; verification was unavailable.
-			}
-			this.#failFrame(path, mtimeMs);
+			} catch {}
+			this.#failFrame(fpath, mtimeMs);
 			throw error;
 		}
 	}
@@ -366,7 +291,7 @@ export class IndexedSessionStorage implements SessionStorage {
 		const entry = this.#index.get(src);
 		if (!entry) throw enoent(src);
 		if (src === dst) {
-			await this.#enqueuePath(src, () => this.#backend.move(src, dst, entry.mtimeMs), { trackDrain: false });
+			await this.#enqueuePaths([src], () => this.#backend.move(src, dst, entry.mtimeMs), { trackDrain: false });
 			return;
 		}
 		const dstPrevious = this.#index.get(dst);
@@ -385,17 +310,17 @@ export class IndexedSessionStorage implements SessionStorage {
 		}
 	}
 
-	async unlink(path: string): Promise<void> {
-		await this.#awaitPath(path);
-		const previous = this.#index.get(path);
-		if (!previous) throw enoent(path);
-		this.#index.delete(path);
-		this.#pushFrame(path, { mtimeMs: previous.mtimeMs, previous, removal: true });
+	async unlink(fpath: string): Promise<void> {
+		await this.#awaitPath(fpath);
+		const previous = this.#index.get(fpath);
+		if (!previous) throw enoent(fpath);
+		this.#index.delete(fpath);
+		this.#pushFrame(fpath, { mtimeMs: previous.mtimeMs, previous, removal: true });
 		try {
-			await this.#enqueuePath(path, () => this.#backend.remove([path]), { trackDrain: false });
-			this.#dropFrame(path, previous.mtimeMs);
+			await this.#enqueuePaths([fpath], () => this.#backend.remove([fpath]), { trackDrain: false });
+			this.#dropFrame(fpath, previous.mtimeMs);
 		} catch (err) {
-			this.#failFrame(path, previous.mtimeMs);
+			this.#failFrame(fpath, previous.mtimeMs);
 			throw toError(err);
 		}
 	}
@@ -407,43 +332,35 @@ export class IndexedSessionStorage implements SessionStorage {
 		await this.#awaitPath(sessionPath);
 		const sessionEntry = this.#index.get(sessionPath);
 		if (!sessionEntry) throw enoent(sessionPath);
-		// Capture the transcript before removal. History/stats are purged only
-		// after the backend remove succeeds, so a failed delete does not drop
-		// rows for a session that is still listed. An unreadable transcript
-		// still deletes; its id cannot be resolved.
+		// Capture the transcript before removal so history/stats rows are purged only after
+		// backend removal succeeds; a failed delete must not drop rows for a live session.
 		let content: string | undefined;
 		try {
 			content = await this.readText(sessionPath);
 		} catch {}
-
 		const artifactsDir = sessionPath.slice(0, -6);
 		const prefix = artifactsDir.endsWith("/") ? artifactsDir : `${artifactsDir}/`;
 		const paths = [sessionPath];
 		for (const key of this.#index.keys()) {
 			if (key.startsWith(prefix)) paths.push(key);
 		}
-
-		for (const path of paths) await this.#awaitPath(path);
-
+		for (const p of paths) await this.#awaitPath(p);
 		const previous = new Map<string, IndexEntry>();
-		for (const path of paths) {
-			const entry = this.#index.get(path);
-			if (entry) previous.set(path, entry);
-			this.#index.delete(path);
+		for (const p of paths) {
+			const entry = this.#index.get(p);
+			if (entry) previous.set(p, entry);
+			this.#index.delete(p);
 		}
-		for (const [path, entry] of previous) {
-			this.#pushFrame(path, { mtimeMs: sessionEntry.mtimeMs, previous: entry, removal: true });
+		for (const [p, entry] of previous) {
+			this.#pushFrame(p, { mtimeMs: sessionEntry.mtimeMs, previous: entry, removal: true });
 		}
-
 		try {
 			await this.#enqueuePaths(paths, () => this.#backend.remove(paths), { trackDrain: false });
-			for (const [path] of previous) this.#dropFrame(path, sessionEntry.mtimeMs);
+			for (const [p] of previous) this.#dropFrame(p, sessionEntry.mtimeMs);
 		} catch (err) {
-			for (const [path] of previous) this.#failFrame(path, sessionEntry.mtimeMs);
+			for (const [p] of previous) this.#failFrame(p, sessionEntry.mtimeMs);
 			throw toError(err);
 		}
-
-		// Best-effort: a busy dashboard store never fails the delete itself.
 		try {
 			purgeDeletedSessionRows(sessionPath, {
 				content,
@@ -453,8 +370,8 @@ export class IndexedSessionStorage implements SessionStorage {
 		} catch {}
 	}
 
-	openWriter(path: string, options?: { flags?: "a" | "w"; onError?: (err: Error) => void }): SessionStorageWriter {
-		const writer = new IndexedSessionStorageWriter(this, path, options);
+	openWriter(fpath: string, options?: { flags?: "a" | "w"; onError?: (err: Error) => void }): SessionStorageWriter {
+		const writer = new IndexedSessionStorageWriter(this, fpath, options);
 		this.#writers.add(writer);
 		return writer;
 	}
@@ -463,73 +380,67 @@ export class IndexedSessionStorage implements SessionStorage {
 		this.#writers.delete(writer);
 	}
 
-	_truncateForWriter(path: string): number {
+	_truncateForWriter(fpath: string): number {
 		const mtimeMs = this.#allocMtimeMs();
-		this.#pushFrame(path, { mtimeMs, previous: this.#index.get(path) });
-		this.#setIndex(path, 0, mtimeMs, null);
+		this.#pushFrame(fpath, { mtimeMs, previous: this.#index.get(fpath) });
+		this.#setIndex(fpath, 0, mtimeMs, null);
 		return mtimeMs;
 	}
 
-	_queueTruncate(path: string, mtimeMs: number, getError?: () => Error | undefined): Promise<void> {
-		const tracked = this.#enqueuePath(
-			path,
+	_queueTruncate(fpath: string, mtimeMs: number, getError?: () => Error | undefined): Promise<void> {
+		const tracked = this.#enqueuePaths(
+			[fpath],
 			async () => {
 				const error = getError?.();
 				if (error) throw error;
-				await this.#backend.truncate(path, mtimeMs);
+				await this.#backend.truncate(fpath, mtimeMs);
 			},
 			{ trackDrain: true },
 		);
-		this.#trackFrame(path, mtimeMs, tracked);
+		this.#trackFrame(fpath, mtimeMs, tracked);
 		return tracked;
 	}
 
-	_appendForWriter(path: string, line: string): IndexAppend {
+	_appendForWriter(fpath: string, line: string): IndexAppend {
 		const mtimeMs = this.#allocMtimeMs();
-		const previous = this.#index.get(path);
-		const size = (previous?.size ?? 0) + byteLength(line);
-		this.#setIndex(path, size, mtimeMs);
+		const previous = this.#index.get(fpath);
+		this.#setIndex(fpath, (previous?.size ?? 0) + byteLength(line), mtimeMs);
 		return { mtimeMs, previous };
 	}
 
-	_queueAppend(path: string, line: string, append: IndexAppend, getError?: () => Error | undefined): Promise<void> {
-		const { mtimeMs } = append;
-		this.#pushFrame(path, append);
-		const tracked = this.#enqueuePath(
-			path,
+	_queueAppend(fpath: string, line: string, append: IndexAppend, getError?: () => Error | undefined): Promise<void> {
+		this.#pushFrame(fpath, append);
+		const tracked = this.#enqueuePaths(
+			[fpath],
 			async () => {
 				const error = getError?.();
 				if (error) throw error;
-				await this.#backend.append(path, line, mtimeMs);
+				await this.#backend.append(fpath, line, append.mtimeMs);
 			},
 			{ trackDrain: true, abortOnPredecessorFailure: true },
 		);
-		this.#trackFrame(path, mtimeMs, tracked);
+		this.#trackFrame(fpath, append.mtimeMs, tracked);
 		return tracked;
 	}
 
-	#restoreIndex(path: string, entry: IndexEntry | undefined): void {
-		if (entry) {
-			this.#index.set(path, entry);
-		} else {
-			this.#index.delete(path);
-		}
+	#restoreIndex(fpath: string, entry: IndexEntry | undefined): void {
+		if (entry) this.#index.set(fpath, entry);
+		else this.#index.delete(fpath);
 	}
 
 	#setIndex(
-		path: string,
+		fpath: string,
 		size: number,
 		mtimeMs: number,
 		title: SessionTitleUpdate | null | undefined = undefined,
 	): void {
-		const current = title === undefined ? this.#index.get(path) : undefined;
-		this.#index.set(path, {
+		const current = title === undefined ? this.#index.get(fpath) : undefined;
+		this.#index.set(fpath, {
 			size,
 			mtimeMs,
 			title: title === undefined ? current?.title : (title?.title ?? undefined),
 			titleSource: title === undefined ? current?.titleSource : (title?.source ?? undefined),
 			titleUpdatedAt: title === undefined ? current?.titleUpdatedAt : (title?.updatedAt ?? undefined),
-			// An append extends the current content, so it does not restore what a failed removal deleted.
 			...(current?.unconfirmed ? { unconfirmed: true } : {}),
 		});
 		if (mtimeMs > this.#nextMtimeMs) this.#nextMtimeMs = mtimeMs;
@@ -537,147 +448,104 @@ export class IndexedSessionStorage implements SessionStorage {
 
 	#allocMtimeMs(): number {
 		const now = Date.now();
-		const next = now > this.#nextMtimeMs ? now : this.#nextMtimeMs + 1;
-		this.#nextMtimeMs = next;
-		return next;
+		this.#nextMtimeMs = now > this.#nextMtimeMs ? now : this.#nextMtimeMs + 1;
+		return this.#nextMtimeMs;
 	}
 
-	#enqueuePath(path: string, task: () => Promise<void>, options: EnqueueOptions): Promise<void> {
-		return this.#enqueuePaths([path], task, options);
-	}
-
-	/**
-	 * Index `content` at `path` optimistically under a fresh mtime and queue its frame; returns the entry it
-	 * replaced, the mtime and the title slot update the backend publish carries.
-	 */
 	#indexWrite(
-		path: string,
+		fpath: string,
 		content: string,
 	): { previous: IndexEntry | undefined; mtimeMs: number; title: SessionTitleUpdate | undefined } {
-		const previous = this.#index.get(path);
+		const previous = this.#index.get(fpath);
 		const mtimeMs = this.#allocMtimeMs();
 		const title = titleUpdateFromSlot(parseTitleSlotFromContent(content));
-		this.#setIndex(path, byteLength(content), mtimeMs, title ?? null);
-		this.#pushFrame(path, { mtimeMs, previous });
+		this.#setIndex(fpath, byteLength(content), mtimeMs, title ?? null);
+		this.#pushFrame(fpath, { mtimeMs, previous });
 		return { previous, mtimeMs, title };
 	}
 
-	#pushFrame(path: string, frame: IndexAppend): void {
-		const frames = this.#pendingFrames.get(path);
+	#pushFrame(fpath: string, frame: IndexAppend): void {
+		const frames = this.#pendingFrames.get(fpath);
 		if (frames) frames.push(frame);
-		else this.#pendingFrames.set(path, [frame]);
+		else this.#pendingFrames.set(fpath, [frame]);
 	}
 
-	/** Remove the frame queued at `mtimeMs`; returns it with the frame queued after it, or undefined when none is. */
-	#dropFrame(path: string, mtimeMs: number): { frame: IndexAppend; next: IndexAppend | undefined } | undefined {
-		const frames = this.#pendingFrames.get(path);
+	#dropFrame(fpath: string, mtimeMs: number): { frame: IndexAppend; next: IndexAppend | undefined } | undefined {
+		const frames = this.#pendingFrames.get(fpath);
 		if (!frames) return undefined;
-		const index = frames.findIndex(frame => frame.mtimeMs === mtimeMs);
-		if (index < 0) return undefined;
-		const [frame] = frames.splice(index, 1);
-		const next = frames[index];
-		if (frames.length === 0) this.#pendingFrames.delete(path);
+		const idx = frames.findIndex(f => f.mtimeMs === mtimeMs);
+		if (idx < 0) return undefined;
+		const [frame] = frames.splice(idx, 1);
+		const next = frames[idx];
+		if (frames.length === 0) this.#pendingFrames.delete(fpath);
 		return frame ? { frame, next } : undefined;
 	}
 
-	/**
-	 * Drop the frame of an op that never published. A newer frame was queued
-	 * on top of this op's unpublished entry, so it inherits this frame's
-	 * previous entry, keeping the oldest live frame's previous durable state.
-	 */
-	#abandonFrame(path: string, mtimeMs: number): void {
-		const dropped = this.#dropFrame(path, mtimeMs);
-		if (dropped?.next) dropped.next.previous = dropped.frame.previous;
-	}
-
-	/**
-	 * Settle a failed optimistic frame. The frame drops; when newer frames
-	 * are still live their publishes will converge the backend past this
-	 * failure, so the next frame rebases onto this frame's previous instead
-	 * of restoring it. When no newer frame lives, restore this frame's
-	 * previous unless a newer mutation committed meanwhile: a failure that
-	 * settles outside the queue (the atomic write's gated readback) can
-	 * land after a newer write committed and dropped its frame, and
-	 * restoring then would clobber newer durable state (F1). Index mtimes
-	 * are unique per mutation, so a live entry carrying a different mtime
-	 * proves a newer commit won; an absent entry (unlink/rename-src
-	 * bookkeeping) or our own optimistic entry still restores. Rebased
-	 * chains stay exact: the oldest live frame's previous is always
-	 * durable state. A failed removal may have deleted part of the path
-	 * before it failed, so the entry it hands on is marked unconfirmed.
-	 */
-	#failFrame(path: string, mtimeMs: number): void {
-		const dropped = this.#dropFrame(path, mtimeMs);
+	#failFrame(fpath: string, mtimeMs: number): void {
+		const dropped = this.#dropFrame(fpath, mtimeMs);
 		if (!dropped) return;
 		const { frame: failed, next } = dropped;
+		// A failed removal may have deleted part of the path (e.g. Redis file key before metadata).
 		const previous =
 			failed.removal && failed.previous ? { ...failed.previous, unconfirmed: true as const } : failed.previous;
 		if (next === undefined) {
-			const current = this.#index.get(path);
-			if (current === undefined || current.mtimeMs === mtimeMs) this.#restoreIndex(path, previous);
-		} else next.previous = previous;
+			// Only restore when no newer mutation committed since; unique mtimes distinguish commits (F1).
+			const current = this.#index.get(fpath);
+			if (current === undefined || current.mtimeMs === mtimeMs) this.#restoreIndex(fpath, previous);
+		} else {
+			// Newer live frames will converge past this failure, so rebase onto durable `previous`.
+			next.previous = previous;
+		}
 	}
 
-	/**
-	 * Settle an optimistic frame when its queued backend op settles: success
-	 * drops the frame (its entry is durable), failure folds it via #failFrame.
-	 */
-	#trackFrame(path: string, mtimeMs: number, tracked: Promise<void>): void {
+	#trackFrame(fpath: string, mtimeMs: number, tracked: Promise<void>): void {
 		void tracked.then(
-			() => this.#dropFrame(path, mtimeMs),
-			() => this.#failFrame(path, mtimeMs),
+			() => this.#dropFrame(fpath, mtimeMs),
+			() => this.#failFrame(fpath, mtimeMs),
 		);
 	}
 
-	#enqueuePaths(paths: readonly string[], task: () => Promise<void>, options: EnqueueOptions): Promise<void> {
-		const unique = uniquePaths(paths);
-		// Predecessor choice (rJDg): a positional publish with no backend CAS
-		// token (backend.append) chains on the uncaught pending op so it
-		// fail-fasts behind a failed op instead of landing on a body the
-		// backend never accepted. Absolute publishes carry their own backend
-		// validation and chain on the caught tail, so a superseding publish
-		// still runs to converge (e.g. a newer title update over a failed one).
+	#enqueuePaths(
+		paths: readonly string[],
+		task: () => Promise<void>,
+		options: { trackDrain: boolean; abortOnPredecessorFailure?: boolean },
+	): Promise<void> {
+		const unique = [...new Set(paths)];
+		// Positional appends (no CAS token) chain on the uncaught tail to fail-fast behind a failure;
+		// absolute publishes chain on the caught tail so recovery writes still converge (rJDg).
 		const previous = unique.map(
-			path =>
-				(options.abortOnPredecessorFailure ? this.#pathPending.get(path) : this.#pathTails.get(path)) ?? RESOLVED,
+			p => (options.abortOnPredecessorFailure ? this.#pathPending.get(p) : this.#pathTails.get(p)) ?? RESOLVED,
 		);
-		const operation = Promise.all(previous).then(task);
-		const tracked = operation.catch(err => {
-			const error = toError(err);
-			if (options.trackDrain && !this.#firstDrainError) this.#firstDrainError = error;
-			throw error;
-		});
+		const tracked = Promise.all(previous)
+			.then(task)
+			.catch(err => {
+				const error = toError(err);
+				if (options.trackDrain && !this.#firstDrainError) this.#firstDrainError = error;
+				throw error;
+			});
 		const tail = tracked.catch(() => {});
-		for (const path of unique) {
-			this.#pathTails.set(path, tail);
-			this.#pathPending.set(path, tracked);
+		for (const p of unique) {
+			this.#pathTails.set(p, tail);
+			this.#pathPending.set(p, tracked);
 		}
 		tail.finally(() => {
-			for (const path of unique) {
-				if (this.#pathTails.get(path) === tail) this.#pathTails.delete(path);
-			}
+			for (const p of unique) if (this.#pathTails.get(p) === tail) this.#pathTails.delete(p);
 		});
 		tracked
 			.finally(() => {
-				for (const path of unique) {
-					if (this.#pathPending.get(path) === tracked) this.#pathPending.delete(path);
-				}
+				for (const p of unique) if (this.#pathPending.get(p) === tracked) this.#pathPending.delete(p);
 			})
 			.catch(() => {});
 		tracked.catch(() => {});
 		if (options.trackDrain) {
 			this.#drainPending.add(tracked);
-			tracked
-				.finally(() => {
-					this.#drainPending.delete(tracked);
-				})
-				.catch(() => {});
+			tracked.finally(() => this.#drainPending.delete(tracked)).catch(() => {});
 		}
 		return tracked;
 	}
 
-	#awaitPath(path: string): Promise<void> {
-		return this.#pathPending.get(path) ?? RESOLVED;
+	#awaitPath(fpath: string): Promise<void> {
+		return this.#pathPending.get(fpath) ?? RESOLVED;
 	}
 }
 
@@ -691,23 +559,16 @@ class IndexedSessionStorageWriter implements SessionStorageWriter {
 
 	constructor(
 		storage: IndexedSessionStorage,
-		path: string,
+		fpath: string,
 		options?: { flags?: "a" | "w"; onError?: (err: Error) => void },
 	) {
 		this.#storage = storage;
-		this.#path = path;
+		this.#path = fpath;
 		this.#onError = options?.onError;
 		if ((options?.flags ?? "a") === "w") {
-			const mtimeMs = storage._truncateForWriter(path);
-			this.#trackPromise(storage._queueTruncate(path, mtimeMs, () => this.#error));
+			const mtimeMs = storage._truncateForWriter(fpath);
+			this.#trackPromise(storage._queueTruncate(fpath, mtimeMs, () => this.#error));
 		}
-	}
-
-	#recordError(err: unknown): Error {
-		const error = toError(err);
-		if (!this.#error) this.#error = error;
-		this.#onError?.(error);
-		return error;
 	}
 
 	#trackPromise(promise: Promise<void>): Promise<void> {
@@ -716,7 +577,10 @@ class IndexedSessionStorageWriter implements SessionStorageWriter {
 			try {
 				await promise;
 			} catch (err) {
-				throw this.#recordError(err);
+				const error = toError(err);
+				if (!this.#error) this.#error = error;
+				this.#onError?.(error);
+				throw error;
 			}
 		});
 		this.#pendingChain = next.catch(() => {});
@@ -726,8 +590,6 @@ class IndexedSessionStorageWriter implements SessionStorageWriter {
 	appendSync(line: string): void {
 		if (this.#closed) throw new Error("Writer closed");
 		if (this.#error) throw this.#error;
-		// Local index is updated immediately; remote publish stays ordered on the
-		// path queue. Callers that need remote durability still await append()/flush().
 		const append = this.#storage._appendForWriter(this.#path, line);
 		void this.#trackPromise(this.#storage._queueAppend(this.#path, line, append, () => this.#error));
 	}

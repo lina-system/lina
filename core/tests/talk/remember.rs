@@ -573,11 +573,7 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
     )
     .await;
     say_ok(&core, "Okay, thanks.").await;
-    say_ok(
-        &core,
-        "No, Sunday afternoon instead, not Saturday morning.",
-    )
-    .await;
+    say_ok(&core, "No, Sunday afternoon instead, not Saturday morning.").await;
     let sent = m.requests();
     for (idx, call) in [(2, "p_chosen"), (2, "p_constraint"), (6, "c_chosen")] {
         assert!(
@@ -620,7 +616,8 @@ async fn remember_about_another_agent_shares_page_protects_sources_and_withdraws
     const OWNER_FACT: &str = "Rowan drinks chamomile tea.";
 
     let fwd = json!({"type": "forwarded", "text": FORWARDED, "from": "telegram user Ann Lee (@ann)", "date": "2026-12-21T05:00:00Z"});
-    let mixed = json!({"parts": [{"type": "text", "text": "I heard about the schedule."}, fwd.clone()]});
+    let mixed =
+        json!({"parts": [{"type": "text", "text": "I heard about the schedule."}, fwd.clone()]});
     let alone = json!({"parts": [fwd]});
 
     // 1. Write on agent:b, read from c, reject b/c reading a's private source, refuse self/unknown/case-mismatch.
@@ -635,12 +632,7 @@ async fn remember_about_another_agent_shares_page_protects_sources_and_withdraws
         rcall!("call_fwd_alone", remember {"text": FORWARDED, "about": "b"}), says("No."),
     };
     let (m1, core1) = run(&db, r1);
-    post(
-        &core1,
-        "a",
-        "By the way, agent b is away until Friday.",
-    )
-    .await;
+    post(&core1, "a", "By the way, agent b is away until Friday.").await;
     post(&core1, "a", "I drink chamomile tea.").await;
     post(&core1, "a", "Agent a is away until 2026-12-25.").await;
     post(&core1, "a", "Agent ghost is away until 2026-12-25.").await;
@@ -801,7 +793,9 @@ async fn remember_about_another_agent_shares_page_protects_sources_and_withdraws
     );
     let near = res(&sent3[3], "call_near");
     assert!(
-        near["similar"]["ref"] == away_ref && near["similar"]["text"] == AWAY && near.get("kept").is_none(),
+        near["similar"]["ref"] == away_ref
+            && near["similar"]["text"] == AWAY
+            && near.get("kept").is_none(),
         "{near}"
     );
     let beside_ref = kept(&res(&sent3[5], "call_keeps"));
@@ -851,7 +845,9 @@ async fn remember_about_another_agent_shares_page_protects_sources_and_withdraws
     let back_search = res(&sent4[1], "c_search_back");
     let back_hits = arr(&back_search["hits"]);
     assert!(
-        back_hits.iter().any(|h| h["ref"] == back_ref && h["page"] == "page:agent:b")
+        back_hits
+            .iter()
+            .any(|h| h["ref"] == back_ref && h["page"] == "page:agent:b")
             && back_hits.iter().all(|h| h["ref"] != away_ref),
         "{back_hits:?}"
     );
@@ -872,7 +868,10 @@ async fn remember_about_another_agent_shares_page_protects_sources_and_withdraws
             .any(|h| h["ref"] == invoice_ref && h["page"] == "page:agent:b")
     );
 
-    assert_eq!(res(&sent4[3], "forget_back")["forgotten"], json!([back_ref]));
+    assert_eq!(
+        res(&sent4[3], "forget_back")["forgotten"],
+        json!([back_ref])
+    );
     assert_eq!(
         res(&sent4[5], "forget_invoice_msg")["forgotten"],
         json!([format!("msg:{invoice_uid}")])
@@ -952,8 +951,7 @@ async fn remember_refuses_what_only_an_attached_file_states() {
         let result = remember_beside_file(&db, "Look at this.", args).await;
         assert_eq!(result["reason"], "forwarded", "{result}");
     }
-    let lines: Vec<String> =
-        db_col(&db, "SELECT state || ': ' || text FROM memory.lines").await;
+    let lines: Vec<String> = db_col(&db, "SELECT state || ': ' || text FROM memory.lines").await;
     assert_eq!(lines, [format!("current: {SAID}")]);
 }
 
@@ -975,7 +973,10 @@ async fn remember_keeps_what_the_person_says_beside_a_file() {
 /// The agent asks `question` on a card, the person picks `answer`, and the agent then calls remember with `fact`.
 /// Returns the texts of the lines that are stored, and the result of the call.
 async fn remember_after_card(
-    name: &str, question: &str, answer: &str, fact: &str,
+    name: &str,
+    question: &str,
+    answer: &str,
+    fact: &str,
 ) -> (Vec<String>, Value) {
     let ask = json!({"question": question, "choices": [answer, "Something else"], "recommend": "Something else",
         "reason": "It is not clear."});
@@ -995,14 +996,26 @@ async fn remember_after_card(
 #[tokio::test]
 async fn remember_takes_no_fact_from_the_agents_question_on_a_card() {
     const FACT: &str = "The person collects walnut spoons.";
-    let (kept, _) = remember_after_card("talk_remember_card_question", "Do you collect walnut spoons yourself?", "No", FACT).await;
+    let (kept, _) = remember_after_card(
+        "talk_remember_card_question",
+        "Do you collect walnut spoons yourself?",
+        "No",
+        FACT,
+    )
+    .await;
     assert_eq!(kept, Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn remember_keeps_the_persons_answer_on_a_card() {
     const FACT: &str = "The person collects walnut spoons.";
-    let (kept, _) = remember_after_card("talk_remember_card_answer", "What do you collect?", "Walnut spoons", FACT).await;
+    let (kept, _) = remember_after_card(
+        "talk_remember_card_answer",
+        "What do you collect?",
+        "Walnut spoons",
+        FACT,
+    )
+    .await;
     assert_eq!(kept, [FACT]);
 }
 
@@ -1032,7 +1045,13 @@ async fn remember_takes_no_fact_from_a_file_beside_a_number_on_a_card() {
 #[tokio::test]
 async fn remember_takes_no_part_of_the_question_the_person_corrects_on_a_card() {
     const FACT: &str = "The person collects walnut spoons.";
-    let (kept, _) = remember_after_card("talk_remember_card_corrected", "Do you collect walnut spoons yourself?", "No, my neighbour does", FACT).await;
+    let (kept, _) = remember_after_card(
+        "talk_remember_card_corrected",
+        "Do you collect walnut spoons yourself?",
+        "No, my neighbour does",
+        FACT,
+    )
+    .await;
     assert_eq!(kept, Vec::<String>::new());
 }
 
@@ -1040,7 +1059,13 @@ async fn remember_takes_no_part_of_the_question_the_person_corrects_on_a_card() 
 #[tokio::test]
 async fn remember_asks_for_the_fact_after_a_bare_yes_on_a_card() {
     const FACT: &str = "The person collects walnut spoons.";
-    let (kept, result) = remember_after_card("talk_remember_card_yes", "Do you collect walnut spoons yourself?", "Yes", FACT).await;
+    let (kept, result) = remember_after_card(
+        "talk_remember_card_yes",
+        "Do you collect walnut spoons yourself?",
+        "Yes",
+        FACT,
+    )
+    .await;
     assert_eq!(kept, Vec::<String>::new());
     assert_eq!(result["reason"], "acknowledgement", "{result}");
     has! { vs(&result, "error"); "Nothing was written", "ask them to say it in their own words", "Do not tell them that it was remembered" };
@@ -1050,9 +1075,16 @@ async fn remember_asks_for_the_fact_after_a_bare_yes_on_a_card() {
 #[tokio::test]
 async fn remember_keeps_a_plain_fact_after_a_yes_on_a_card_and_not_after_a_no() {
     const FACT: &str = "The person has a dog.";
-    let (kept, result) = remember_after_card("talk_remember_card_fact", "Do you have a dog?", "Yes", FACT).await;
+    let (kept, result) =
+        remember_after_card("talk_remember_card_fact", "Do you have a dog?", "Yes", FACT).await;
     assert_eq!(kept, [FACT], "{result}");
-    let (kept, _) = remember_after_card("talk_remember_card_no_fact", "Do you have a dog?", "No", FACT).await;
+    let (kept, _) = remember_after_card(
+        "talk_remember_card_no_fact",
+        "Do you have a dog?",
+        "No",
+        FACT,
+    )
+    .await;
     assert_eq!(kept, Vec::<String>::new());
 }
 
@@ -1066,7 +1098,10 @@ async fn remember_refuses_what_only_a_fetched_page_states() {
     );
     say_ok(&core, &format!("Look at @url:http://{addr}/ann.txt")).await;
     let sent = m.requests();
-    assert!(sent[0].body.to_string().contains(FILED), "the page was not read");
+    assert!(
+        sent[0].body.to_string().contains(FILED),
+        "the page was not read"
+    );
     let result = res(sent.last().unwrap(), "call_page");
     assert_eq!(result["reason"], "forwarded", "{result}");
 }

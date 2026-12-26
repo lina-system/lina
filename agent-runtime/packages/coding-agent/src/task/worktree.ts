@@ -1,4 +1,3 @@
-import { type NestedRepoPatch } from "./task-details";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -16,28 +15,24 @@ import {
 	Snowflake,
 } from "@lina-agent-runtime/utils";
 import type { SettingValueOf } from "../config/registry";
-
 import { patchSectionPaths, splitPatchSections } from "../utils/git-diff-paths";
 import { withRepoLock } from "../utils/repo-lock";
 import { needsNativeTeardown, writeIsolationOwner, writeRetainedBackend } from "./isolation-ownership";
 import { mapWithConcurrencyLimit } from "./parallel";
 import type { cfgIsolationBackend } from "./settings";
+import type { NestedRepoPatch } from "./task-details";
 
 const { IsoBackendKind } = natives;
+type IsoBackendKind = natives.IsoBackendKind;
 
 const TASK_ISOLATION_DIR_PREFIX = "t";
 const TASK_ISOLATION_DIR_DIGEST_CHARS = 9;
 const TASK_ISOLATION_MOUNT_DIR = "m";
 const GIT_NETWORK_TIMEOUT_MS = 30 * 60 * 1000;
-type IsoBackendKind = natives.IsoBackendKind;
-async function diffTreeOrEmpty(repo: VcsGitRepo, base: string, head: string): Promise<string> {
-	try {
-		return await repo.diffTree(base, head, true);
-	} catch (error) {
-		if (vcs.isVcsError(error)) return "";
-		throw error;
-	}
-}
+const GIT_NO_INDEX_NULL_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
+
+/** Maximum uncommitted bytes buffered per repo baseline (issue #8939). */
+export const ISOLATION_BASELINE_MAX_CONTENT_BYTES = 1024 * 1024 * 1024;
 
 /** Baseline state for a single git repository. */
 export interface RepoBaseline {
@@ -56,144 +51,45 @@ export interface WorktreeBaseline {
 	nested: Array<{ relativePath: string; baseline: RepoBaseline }>;
 }
 
+export interface DeltaPatchResult {
+	rootPatch: string;
+	nestedPatches: NestedRepoPatch[];
+}
+
+/** User-facing backend names exposed by the `isolation.backend` setting. */
+export type IsolationBackendSetting = SettingValueOf<typeof cfgIsolationBackend>;
+type ConcreteIsolationBackend = Exclude<IsolationBackendSetting, "auto">;
+
+const BACKEND_MAP: ReadonlyArray<readonly [ConcreteIsolationBackend, IsoBackendKind]> = [
+	["apfs", IsoBackendKind.Apfs],
+	["btrfs", IsoBackendKind.Btrfs],
+	["zfs", IsoBackendKind.Zfs],
+	["reflink", IsoBackendKind.LinuxReflink],
+	["overlayfs", IsoBackendKind.Overlayfs],
+	["projfs", IsoBackendKind.Projfs],
+	["block-clone", IsoBackendKind.WindowsBlockClone],
+	["rcopy", IsoBackendKind.Rcopy],
+];
+const BACKEND_BY_NAME = new Map<string, IsoBackendKind>(BACKEND_MAP);
+const NAME_BY_BACKEND = new Map<IsoBackendKind, ConcreteIsolationBackend>(
+	BACKEND_MAP.map(([name, kind]) => [kind, name]),
+);
+
 /**
- * The root of the git work tree holding `cwd`, which isolated tasks copy and
- * merge back into.
- *
- * Throws when `cwd` is in a pure Jujutsu workspace, outside any git
- * repository, or in a bare repository's directory — a container whose `.git`
- * is bare and whose work trees live elsewhere — which has no work tree to copy.
+ * Translate an {@link IsolationBackendSetting} to the native backend hint.
+ * `"auto"` returns `undefined`, allowing the PAL resolver to pick.
  */
-export async function getRepoRoot(cwd: string): Promise<string> {
-	// Pure-jj check runs first so a jj workspace nested under an unrelated
-	// outer Git checkout is rejected at its own root rather than silently
-	// mutating the surrounding Git tree behind jj's back.
-	if (vcs.isPureJj(cwd)) {
-		throw new Error(
-			"Isolated task execution requires a Git checkout, but this workspace is pure Jujutsu (`.jj/` without a colocated `.git/`). Run `jj git init --colocate` to add a Git checkout, or set `task.isolation.enabled: false` to disable task isolation.",
-		);
-	}
-
-	const repo = vcs.git(cwd);
-	if (!repo) throw new Error("Git repository not found for isolated task execution.");
-	const { repoRoot, gitDir, commonDir } = repo.info();
-	// A linked work tree's git dir differs from the common dir; git ignores
-	// `core.bare` there, so only the main git dir can be bare.
-	if (gitDir === commonDir && isGitTrue(await repo.configGet("core.bare"))) {
-		// The listing names the bare repository itself too, by its real path, and
-		// in git's forward-slash form on Windows; `path.resolve` normalizes both.
-		const own = new Set(
-			[repoRoot, gitDir, await fs.realpath(repoRoot), await fs.realpath(gitDir)].map(dir => path.resolve(dir)),
-		);
-		const worktrees = (await repo.worktrees()).map(entry => path.resolve(entry.path)).filter(dir => !own.has(dir));
-		const remedy =
-			worktrees.length > 0
-				? `Start the session in one of its work trees: ${worktrees.join(", ")}`
-				: "Add a work tree with `git worktree add` and start the session there";
-		throw new Error(
-			`Isolated task execution requires a Git work tree, but ${repoRoot} holds the bare repository ${gitDir} (core.bare=true). ${remedy}, or set \`task.isolation.enabled: false\` to disable task isolation.`,
-		);
-	}
-	return repoRoot;
+export function parseIsolationBackend(backend: IsolationBackendSetting): IsoBackendKind | undefined {
+	return backend === "auto" ? undefined : BACKEND_BY_NAME.get(backend);
 }
 
-/** Whether a git config value reads as true; unset and unparsable values count as false. */
-function isGitTrue(value: string | null | undefined): boolean {
-	if (!value) return false;
-	const normalized = value.trim().toLowerCase();
-	if (normalized === "true" || normalized === "yes" || normalized === "on") return true;
-	const number = Number(normalized);
-	return Number.isInteger(number) && number !== 0;
+export function formatIsolationBackend(backend: IsoBackendKind): ConcreteIsolationBackend {
+	return NAME_BY_BACKEND.get(backend)!;
 }
-
-const GIT_NO_INDEX_NULL_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
 
 export function getGitNoIndexNullPath(): string {
 	return GIT_NO_INDEX_NULL_PATH;
 }
-
-/** Real path of the git common dir owning `dir`, or `undefined` outside any repo. */
-async function realCommonDir(dir: string): Promise<string | undefined> {
-	const commonDir = vcs.gitInfo(dir)?.commonDir;
-	if (!commonDir) return undefined;
-	// git writes realpath'd admin pointers; match them across symlinked
-	// prefixes (macOS /var -> /private/var).
-	return fs.realpath(commonDir).catch(() => path.resolve(commonDir));
-}
-
-/**
- * Find nested git repositories (non-submodule) under `repoRoot`.
- *
- * A directory whose common dir belongs to one of `ownRepos` is a linked
- * worktree of the same repository, not a nested repo, and is skipped with
- * everything under it. A copied isolation carries every in-tree linked
- * worktree (e.g. gitignored `.claude/worktrees/*`) whose `.git` pointer still
- * targets the source checkout's admin dir; baselining each one re-hashes its
- * whole tree against a foreign index and froze the host (#16068).
- */
-async function discoverNestedRepos(repoRoot: string, ownRepos: readonly string[]): Promise<string[]> {
-	// Get submodule paths so we can exclude them
-	const submodulePaths = new Set(await vcs.requireGit(repoRoot).submodulePaths());
-	const ownCommonDirs = new Set(
-		(await Promise.all(ownRepos.map(realCommonDir))).filter((dir): dir is string => dir !== undefined),
-	);
-
-	// Find all .git dirs/files that aren't the root or known submodules
-	const result: string[] = [];
-	async function walk(dir: string): Promise<void> {
-		let entries: Dirent[];
-		try {
-			entries = await fs.readdir(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const entry of entries) {
-			if (entry.name === "node_modules" || entry.name === ".git") continue;
-			if (!entry.isDirectory()) continue;
-			const full = path.join(dir, entry.name);
-			const rel = path.relative(repoRoot, full);
-			// Check if this directory is itself a git repo
-			const gitDir = path.join(full, ".git");
-			let hasGit = false;
-			try {
-				await fs.access(gitDir);
-				hasGit = true;
-			} catch {}
-			if (hasGit && !submodulePaths.has(rel)) {
-				const commonDir = await realCommonDir(full);
-				if (commonDir && ownCommonDirs.has(commonDir)) continue;
-				result.push(rel);
-				// Don't recurse into nested repos — they manage their own tree
-				continue;
-			}
-			await walk(full);
-		}
-	}
-	await walk(repoRoot);
-	return result;
-}
-
-/**
- * Ceiling on the working-tree content a single repo baseline may buffer in
- * memory. Baseline capture embeds every uncommitted byte — staged/unstaged
- * binary diffs plus a `--no-index` binary diff of each untracked file — into
- * in-memory strings (see {@link captureUntrackedPatch}). A binary diff is
- * ~1.3x the raw bytes, so a multi-GB working tree produces a single string
- * that blows past the engine's string limit and the process's memory, taking
- * the whole host down (issue #8939). `git ls-files --others
- * --exclude-standard` already omits gitignored bulk, so this only trips on
- * pathological non-ignored content; when it does we refuse the isolated spawn
- * with an actionable error instead of trapping the host.
- *
- * The staged and unstaged diffs are rendered under this budget inside the
- * native renderer (`diffText({ maxBytes })`): their size is unknowable before
- * rendering and can dwarf the working tree itself (index-vs-HEAD of a jj
- * conflict commit exported to git spans every conflict side), so the cap has
- * to stop the renderer rather than measure its output afterwards. The budget
- * bounds content, not RSS: a patch is briefly held twice while it crosses the
- * native boundary, and each nested repo is captured against its own budget.
- */
-export const ISOLATION_BASELINE_MAX_CONTENT_BYTES = 1024 * 1024 * 1024;
 
 /**
  * Thrown when a repo's uncommitted content exceeds the isolation-snapshot
@@ -215,47 +111,150 @@ export class IsolationBaselineTooLargeError extends Error {
 				? `more than ${formatBytes(budgetBytes)} of uncommitted content`
 				: `${formatBytes(contentBytes)} of uncommitted content, over the ${formatBytes(budgetBytes)} isolation-snapshot budget`;
 		super(
-			`Working tree at ${repoRoot} carries ${measured}. ` +
-				`Isolated task snapshots buffer this content in memory, so proceeding would exhaust the host. ` +
-				`Commit or gitignore the bulk (untracked files that aren't ignored are the usual culprit), ` +
-				`or set \`task.isolation.enabled: false\` to run tasks without isolation.`,
+			`Working tree at ${repoRoot} carries ${measured}. Isolated task snapshots buffer this content in memory, so proceeding would exhaust the host. Commit or gitignore the bulk (untracked files that aren't ignored are the usual culprit), or set \`task.isolation.enabled: false\` to run tasks without isolation.`,
 		);
 		this.name = "IsolationBaselineTooLargeError";
 	}
 }
 
-/** Sum untracked entry sizes without following symlinks, skipping entries that vanished. */
-async function sumUntrackedBytes(repoRoot: string, untracked: readonly string[]): Promise<number> {
-	if (untracked.length === 0) return 0;
-	const { results } = await mapWithConcurrencyLimit([...untracked], 16, async entry => {
+async function diffTreeOrEmpty(repo: VcsGitRepo, base: string, head: string): Promise<string> {
+	try {
+		return await repo.diffTree(base, head, true);
+	} catch (error) {
+		if (vcs.isVcsError(error)) return "";
+		throw error;
+	}
+}
+
+/** Whether a git config value reads as true; unset and unparsable values count as false. */
+function isGitTrue(value: string | null | undefined): boolean {
+	if (!value) return false;
+	const normalized = value.trim().toLowerCase();
+	if (normalized === "true" || normalized === "yes" || normalized === "on") return true;
+	const num = Number(normalized);
+	return Number.isInteger(num) && num !== 0;
+}
+
+async function hasGitEntry(dir: string): Promise<boolean> {
+	try {
+		await fs.lstat(path.join(dir, ".git"));
+		return true;
+	} catch (error) {
+		if (isEnoent(error)) return false;
+		throw error;
+	}
+}
+
+/** Real path of the git common dir owning `dir`, or `undefined` outside any repo. */
+async function realCommonDir(dir: string): Promise<string | undefined> {
+	const commonDir = vcs.gitInfo(dir)?.commonDir;
+	if (!commonDir) return undefined;
+	// git writes realpath'd admin pointers; match them across symlinked
+	// prefixes (macOS /var -> /private/var).
+	return fs.realpath(commonDir).catch(() => path.resolve(commonDir));
+}
+
+/**
+ * The root of the git work tree holding `cwd`, which isolated tasks copy and
+ * merge back into.
+ *
+ * Throws when `cwd` is in a pure Jujutsu workspace, outside any git
+ * repository, or in a bare repository's directory — a container whose `.git`
+ * is bare and whose work trees live elsewhere — which has no work tree to copy.
+ */
+export async function getRepoRoot(cwd: string): Promise<string> {
+	// Reject pure-jj workspaces before outer git lookup so we never mutate an enclosing git tree.
+	if (vcs.isPureJj(cwd)) {
+		throw new Error(
+			"Isolated task execution requires a Git checkout, but this workspace is pure Jujutsu (`.jj/` without a colocated `.git/`). Run `jj git init --colocate` to add a Git checkout, or set `task.isolation.enabled: false` to disable task isolation.",
+		);
+	}
+	const repo = vcs.git(cwd);
+	if (!repo) throw new Error("Git repository not found for isolated task execution.");
+	const { repoRoot, gitDir, commonDir } = repo.info();
+	// A linked work tree's git dir differs from the common dir; git ignores
+	// `core.bare` there, so only the main git dir can be bare.
+	if (gitDir === commonDir && isGitTrue(await repo.configGet("core.bare"))) {
+		// The listing names the bare repository itself too, by its real path, and
+		// in git's forward-slash form on Windows; `path.resolve` normalizes both.
+		const own = new Set(
+			[repoRoot, gitDir, await fs.realpath(repoRoot), await fs.realpath(gitDir)].map(d => path.resolve(d)),
+		);
+		const worktrees = (await repo.worktrees()).map(e => path.resolve(e.path)).filter(d => !own.has(d));
+		const remedy =
+			worktrees.length > 0
+				? `Start the session in one of its work trees: ${worktrees.join(", ")}`
+				: "Add a work tree with `git worktree add` and start the session there";
+		throw new Error(
+			`Isolated task execution requires a Git work tree, but ${repoRoot} holds the bare repository ${gitDir} (core.bare=true). ${remedy}, or set \`task.isolation.enabled: false\` to disable task isolation.`,
+		);
+	}
+	return repoRoot;
+}
+
+/**
+ * Find nested git repositories (non-submodule) under `repoRoot`.
+ *
+ * A directory whose common dir belongs to one of `ownRepos` is a linked
+ * worktree of the same repository, not a nested repo, and is skipped with
+ * everything under it. A copied isolation carries every in-tree linked
+ * worktree (e.g. gitignored `.claude/worktrees/*`) whose `.git` pointer still
+ * targets the source checkout's admin dir; baselining each one re-hashes its
+ * whole tree against a foreign index and froze the host (#16068).
+ */
+async function discoverNestedRepos(repoRoot: string, ownRepos: readonly string[]): Promise<string[]> {
+	// Get submodule paths so we can exclude them
+	const submodulePaths = new Set(await vcs.requireGit(repoRoot).submodulePaths());
+	const ownCommonDirs = new Set(
+		(await Promise.all(ownRepos.map(realCommonDir))).filter((d): d is string => d !== undefined),
+	);
+	// Find all .git dirs/files that aren't the root or known submodules
+	const result: string[] = [];
+	const walk = async (dir: string): Promise<void> => {
+		let entries: Dirent[];
 		try {
-			const stat = await fs.lstat(path.join(repoRoot, entry));
-			return stat.isFile() ? stat.size : 0;
+			entries = await fs.readdir(dir, { withFileTypes: true });
 		} catch {
-			return 0;
+			return;
 		}
-	});
-	return results.reduce((total: number, size) => total + (size ?? 0), 0);
+		for (const entry of entries) {
+			if (entry.name === "node_modules" || entry.name === ".git" || !entry.isDirectory()) continue;
+			const full = path.join(dir, entry.name);
+			const rel = path.relative(repoRoot, full);
+			if (
+				(await fs.access(path.join(full, ".git")).then(
+					() => true,
+					() => false,
+				)) &&
+				!submodulePaths.has(rel)
+			) {
+				const commonDir = await realCommonDir(full);
+				// Skip linked worktrees belonging to the root repo so we never re-hash foreign indexes.
+				if (!commonDir || !ownCommonDirs.has(commonDir)) result.push(rel);
+				continue;
+			}
+			await walk(full);
+		}
+	};
+	await walk(repoRoot);
+	return result;
 }
 
 async function captureUntrackedPatch(
 	repoRoot: string,
 	untracked: readonly string[],
-	repo: VcsGitRepo = vcs.requireGit(repoRoot),
+	repo = vcs.requireGit(repoRoot),
 ): Promise<string> {
 	if (untracked.length === 0) return "";
-	const nullPath = getGitNoIndexNullPath();
-	// Bound concurrent native encodes so large untracked sets do not hold every
-	// file and binary patch in memory at once.
-	const { results: untrackedDiffs } = await mapWithConcurrencyLimit([...untracked], 8, async entry => {
+	const { results } = await mapWithConcurrencyLimit([...untracked], 8, async entry => {
 		try {
-			return await repo.diffNoIndex(nullPath, entry, true);
+			return await repo.diffNoIndex(GIT_NO_INDEX_NULL_PATH, entry, true);
 		} catch (error) {
 			if (vcs.isVcsError(error)) return "";
 			throw error;
 		}
 	});
-	return untrackedDiffs.filter((diff): diff is string => !!diff?.trim()).join("\n");
+	return results.filter((diff): diff is string => !!diff?.trim()).join("\n");
 }
 
 /**
@@ -283,29 +282,33 @@ async function captureRepoBaseline(repoRoot: string, budgetBytes: number): Promi
 		throw error;
 	}
 	const untracked = await repo.lsFiles(true, true);
-	// Gate before capturing the untracked patch: that step embeds every
-	// untracked byte into one in-memory string, so an oversized tree must be
-	// refused here rather than after buffering gigabytes (#8939). Untracked
-	// bytes come from stat (no reads); staged/unstaged are already rendered
-	// binary diffs, charged at their byte size.
-	const untrackedBytes = await sumUntrackedBytes(repoRoot, untracked);
-	const contentBytes = untrackedBytes + Buffer.byteLength(staged) + Buffer.byteLength(unstaged);
-	if (contentBytes > budgetBytes) {
-		throw new IsolationBaselineTooLargeError(repoRoot, contentBytes, budgetBytes);
-	}
-	const untrackedPatch = await captureUntrackedPatch(repoRoot, untracked, repo);
-	return { repoRoot, headCommit, staged, unstaged, untracked, untrackedPatch };
-}
-
-interface SyntheticTreeOptions {
-	readonly threeWay?: boolean;
+	const { results: sizes } =
+		untracked.length === 0
+			? { results: [] as (number | undefined)[] }
+			: await mapWithConcurrencyLimit([...untracked], 16, async entry =>
+					fs.lstat(path.join(repoRoot, entry)).then(
+						s => (s.isFile() ? s.size : 0),
+						() => 0,
+					),
+				);
+	const contentBytes =
+		sizes.reduce((sum: number, s) => sum + (s ?? 0), 0) + Buffer.byteLength(staged) + Buffer.byteLength(unstaged);
+	if (contentBytes > budgetBytes) throw new IsolationBaselineTooLargeError(repoRoot, contentBytes, budgetBytes);
+	return {
+		repoRoot,
+		headCommit,
+		staged,
+		unstaged,
+		untracked,
+		untrackedPatch: await captureUntrackedPatch(repoRoot, untracked, repo),
+	};
 }
 
 async function writeSyntheticTree(
 	repoDir: string,
 	baseTreeish: string,
 	patches: readonly string[],
-	options: SyntheticTreeOptions = {},
+	threeWay = false,
 ): Promise<string> {
 	const tempIndex = path.join(os.tmpdir(), `omp-task-index-${Snowflake.next()}`);
 	const repo = vcs.requireGit(repoDir);
@@ -313,11 +316,7 @@ async function writeSyntheticTree(
 		await repo.readTree(baseTreeish, tempIndex);
 		for (const patch of patches) {
 			if (!patch.trim()) continue;
-			await repo.applyPatch(patch, {
-				cached: true,
-				indexPath: tempIndex,
-				threeWay: options.threeWay,
-			});
+			await repo.applyPatch(patch, { cached: true, indexPath: tempIndex, threeWay });
 		}
 		return await repo.writeTree(tempIndex);
 	} finally {
@@ -377,38 +376,16 @@ export async function captureIsolationBaseline(
 	};
 }
 
-/**
- * The baseline untracked paths that the checkout a delta lands in no longer
- * holds: the path is absent, or a parent component is a regular file (ENOTDIR).
- * Any other lstat error is real and is rethrown. Empty when the delta stays in
- * the checkout it was captured from: there an absent path is the task's own
- * deletion.
- */
-async function parentVanishedUntracked(repoDir: string, rb: RepoBaseline): Promise<Set<string>> {
-	const vanished = new Set<string>();
-	if (repoDir === rb.repoRoot || rb.untracked.length === 0) return vanished;
-	await mapWithConcurrencyLimit([...rb.untracked], 16, async entry => {
-		try {
-			await fs.lstat(path.join(rb.repoRoot, entry));
-		} catch (error) {
-			if (!isEnoent(error) && !isEnotdir(error)) throw error;
-			vanished.add(entry);
-		}
-	});
-	return vanished;
+function selectPatchFiles(patch: string, files: ReadonlySet<string>, keep: boolean): string {
+	return splitPatchSections(patch)
+		.filter(section => patchSectionPaths(section).some(file => files.has(file)) === keep)
+		.join("");
 }
 
-/**
- * The vanished paths the task left as the isolation held them at baseline: their
- * section in the current untracked patch equals their baseline section. Those are
- * no change of the task's, so the delta leaves them out. A vanished path the task
- * modified or created keeps its section and lands as a creation.
- */
-function unchangedVanished(vanished: ReadonlySet<string>, baselinePatch: string, currentPatch: string): Set<string> {
-	if (vanished.size === 0) return new Set();
-	const baselineSections = patchSectionsByPath(baselinePatch);
-	const currentSections = patchSectionsByPath(currentPatch);
-	return new Set([...vanished].filter(file => currentSections.get(file) === baselineSections.get(file)));
+function patchTouchedFiles(patch: string): string[] {
+	const files = new Set<string>();
+	for (const section of splitPatchSections(patch)) for (const file of patchSectionPaths(section)) files.add(file);
+	return [...files];
 }
 
 /**
@@ -432,49 +409,38 @@ async function captureRepoDeltaPatch(repoDir: string, rb: RepoBaseline, objectRe
 	const currentHead = (await repo.headSha()) ?? "";
 	const currentStaged = await repo.diffText({ binary: true, cached: true });
 	const currentUnstaged = await repo.diffText({ binary: true });
-	const vanished = await parentVanishedUntracked(repoDir, rb);
-	const currentUntracked = await repo.lsFiles(true, true);
-	const currentUntrackedPatch = await captureUntrackedPatch(repoDir, currentUntracked, repo);
-	const unchanged = unchangedVanished(vanished, rb.untrackedPatch, currentUntrackedPatch);
+	const vanished = new Set<string>();
+	if (repoDir !== rb.repoRoot && rb.untracked.length > 0) {
+		await mapWithConcurrencyLimit([...rb.untracked], 16, async entry => {
+			try {
+				await fs.lstat(path.join(rb.repoRoot, entry));
+			} catch (error) {
+				if (!isEnoent(error) && !isEnotdir(error)) throw error;
+				vanished.add(entry);
+			}
+		});
+	}
+	const currentUntrackedPatch = await captureUntrackedPatch(repoDir, await repo.lsFiles(true, true), repo);
+	const unchanged = new Set<string>();
+	if (vanished.size > 0) {
+		const baseSections = patchSectionsByPath(rb.untrackedPatch);
+		const currSections = patchSectionsByPath(currentUntrackedPatch);
+		for (const file of vanished) if (currSections.get(file) === baseSections.get(file)) unchanged.add(file);
+	}
 	const committedPatch =
 		currentHead && currentHead !== rb.headCommit ? await diffTreeOrEmpty(repo, rb.headCommit, currentHead) : "";
-
 	const baselineTree = await writeSyntheticTree(objectRepoDir, rb.headCommit, [
 		rb.staged,
 		rb.unstaged,
-		vanished.size === 0 ? rb.untrackedPatch : omitPatchFiles(rb.untrackedPatch, vanished),
+		vanished.size === 0 ? rb.untrackedPatch : selectPatchFiles(rb.untrackedPatch, vanished, false),
 	]);
 	const currentTree = await writeSyntheticTree(objectRepoDir, rb.headCommit, [
 		committedPatch,
 		currentStaged,
 		currentUnstaged,
-		unchanged.size === 0 ? currentUntrackedPatch : omitPatchFiles(currentUntrackedPatch, unchanged),
+		unchanged.size === 0 ? currentUntrackedPatch : selectPatchFiles(currentUntrackedPatch, unchanged, false),
 	]);
-
 	return diffTreeOrEmpty(objectRepo, baselineTree, currentTree);
-}
-
-function patchTouchedFiles(patch: string): string[] {
-	const files = new Set<string>();
-	for (const section of splitPatchSections(patch)) {
-		for (const file of patchSectionPaths(section)) files.add(file);
-	}
-	return [...files];
-}
-
-export interface DeltaPatchResult {
-	rootPatch: string;
-	nestedPatches: NestedRepoPatch[];
-}
-
-async function hasGitEntry(dir: string): Promise<boolean> {
-	try {
-		await fs.lstat(path.join(dir, ".git"));
-		return true;
-	} catch (error) {
-		if (isEnoent(error)) return false;
-		throw error;
-	}
 }
 
 export async function captureDeltaPatch(isolationDir: string, baseline: WorktreeBaseline): Promise<DeltaPatchResult> {
@@ -485,30 +451,29 @@ export async function captureDeltaPatch(isolationDir: string, baseline: Worktree
 	// patch apply never creates one), so their objects go to the source root
 	// ODB — the only store that survives isolation cleanup.
 	const sourceRoot = baseline.root.repoRoot;
-	const relativePaths = new Set([
+	const submodulePaths = new Set([
 		...(await vcs.requireGit(sourceRoot).submodulePaths()),
 		...(await vcs.requireGit(isolationDir).submodulePaths()),
 	]);
-	for (const relativePath of relativePaths) {
+	for (const relativePath of submodulePaths) {
 		const isolatedDir = path.join(isolationDir, relativePath);
-		const sourceDir = path.join(sourceRoot, relativePath);
 		if (!(await hasGitEntry(isolatedDir))) continue;
+		const sourceDir = path.join(sourceRoot, relativePath);
 		await vcs.copyGitObjects(isolatedDir, (await hasGitEntry(sourceDir)) ? sourceDir : sourceRoot);
 	}
-	const rootPatch = await captureRepoDeltaPatch(isolationDir, baseline.root, baseline.root.repoRoot);
+	const rootPatch = await captureRepoDeltaPatch(isolationDir, baseline.root, sourceRoot);
 	const nestedPatches: NestedRepoPatch[] = [];
-
 	for (const { relativePath, baseline: nb } of baseline.nested) {
-		const nestedDir = path.join(isolationDir, relativePath);
-		try {
-			await fs.access(path.join(nestedDir, ".git"));
-		} catch {
+		if (
+			!(await fs.access(path.join(isolationDir, relativePath, ".git")).then(
+				() => true,
+				() => false,
+			))
+		)
 			continue;
-		}
-		const patch = await captureRepoDeltaPatch(nestedDir, nb, nb.repoRoot);
+		const patch = await captureRepoDeltaPatch(path.join(isolationDir, relativePath), nb, nb.repoRoot);
 		if (patch.trim()) nestedPatches.push({ relativePath, patch });
 	}
-
 	return { rootPatch, nestedPatches };
 }
 
@@ -540,21 +505,19 @@ export async function applyNestedPatches(
 	const byRepo = new Map<string, NestedRepoPatch[]>();
 	for (const p of patches) {
 		if (!p.patch.trim()) continue;
-		const group = byRepo.get(p.relativePath) ?? [];
-		group.push(p);
-		byRepo.set(p.relativePath, group);
+		(byRepo.get(p.relativePath) ?? byRepo.set(p.relativePath, []).get(p.relativePath)!).push(p);
 	}
-
 	for (const [relativePath, repoPatches] of byRepo) {
 		const nestedDir = path.join(repoRoot, relativePath);
-		try {
-			await fs.access(path.join(nestedDir, ".git"));
-		} catch {
+		if (
+			!(await fs.access(path.join(nestedDir, ".git")).then(
+				() => true,
+				() => false,
+			))
+		)
 			continue;
-		}
 		const combinedDiff = repoPatches.map(p => p.patch).join("\n");
 		const touchedFiles = [...new Set(repoPatches.flatMap(p => patchTouchedFiles(p.patch)))];
-
 		// Concurrent merge-backs would interleave stash/apply/commit on the
 		// same nested repo and drop each other's edits; serialize per repo.
 		await withRepoLock(nestedDir, async () => {
@@ -565,9 +528,7 @@ export async function applyNestedPatches(
 				? await repository.stashPush(`omp-isolation-${Snowflake.next()}`)
 				: false;
 			try {
-				for (const { patch } of repoPatches) {
-					await repository.applyPatch(patch, {});
-				}
+				for (const { patch } of repoPatches) await repository.applyPatch(patch, {});
 				if (await repository.isDirty()) {
 					if (touchedFiles.length === 0) {
 						throw new Error(`Nested repo patch for ${relativePath} did not include stageable file paths.`);
@@ -577,78 +538,16 @@ export async function applyNestedPatches(
 					await repository.commitCreate(msg, {});
 				}
 			} finally {
-				if (stashed) {
-					const restored = await repository.stashTryPop(true).catch(() => false);
-					if (!restored) {
-						logger.warn("Pre-existing nested-repo dirty state could not be auto-restored", {
-							nestedDir,
-						});
-						warnings.push(
-							`Pre-existing dirty state in nested repo \`${relativePath}\` could not be auto-restored after the agent commit; stash entry preserved.`,
-						);
-					}
+				if (stashed && !(await repository.stashTryPop(true).catch(() => false))) {
+					logger.warn("Pre-existing nested-repo dirty state could not be auto-restored", { nestedDir });
+					warnings.push(
+						`Pre-existing dirty state in nested repo \`${relativePath}\` could not be auto-restored after the agent commit; stash entry preserved.`,
+					);
 				}
 			}
 		});
 	}
 	return warnings;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Unified isolation lifecycle — picks the best backend via the PAL and
-// returns the merged-view path together with the resolved kind.
-// ═══════════════════════════════════════════════════════════════════════════
-
-/** User-facing backend names exposed by the `isolation.backend` setting. */
-export type IsolationBackendSetting = SettingValueOf<typeof cfgIsolationBackend>;
-
-/**
- * Translate an {@link IsolationBackendSetting} to the native backend hint.
- * `"auto"` returns `undefined`, allowing the PAL resolver to pick.
- */
-export function parseIsolationBackend(backend: IsolationBackendSetting): IsoBackendKind | undefined {
-	switch (backend) {
-		case "auto":
-			return undefined;
-		case "apfs":
-			return IsoBackendKind.Apfs;
-		case "btrfs":
-			return IsoBackendKind.Btrfs;
-		case "zfs":
-			return IsoBackendKind.Zfs;
-		case "reflink":
-			return IsoBackendKind.LinuxReflink;
-		case "overlayfs":
-			return IsoBackendKind.Overlayfs;
-		case "projfs":
-			return IsoBackendKind.Projfs;
-		case "block-clone":
-			return IsoBackendKind.WindowsBlockClone;
-		case "rcopy":
-			return IsoBackendKind.Rcopy;
-	}
-}
-
-/** Return the canonical setting label for a resolved native backend. */
-export function formatIsolationBackend(backend: IsoBackendKind): Exclude<IsolationBackendSetting, "auto"> {
-	switch (backend) {
-		case IsoBackendKind.Apfs:
-			return "apfs";
-		case IsoBackendKind.Btrfs:
-			return "btrfs";
-		case IsoBackendKind.Zfs:
-			return "zfs";
-		case IsoBackendKind.LinuxReflink:
-			return "reflink";
-		case IsoBackendKind.Overlayfs:
-			return "overlayfs";
-		case IsoBackendKind.Projfs:
-			return "projfs";
-		case IsoBackendKind.WindowsBlockClone:
-			return "block-clone";
-		case IsoBackendKind.Rcopy:
-			return "rcopy";
-	}
 }
 
 export interface IsolationHandle {
@@ -663,20 +562,15 @@ export interface IsolationHandle {
 }
 
 /**
- * Materialise `merged` for a single task. `preferred` is a hint — when
- * its prerequisites are missing the PAL silently falls back, and the
- * caller learns about that through `IsolationHandle.fellBack` +
- * `fallbackReason`.
- */
-
-/**
  * Deterministic task-isolation dir of one run (`repoRoot` + agent id) under the
  * worktrees dir: it holds the owner marker and either the native `m` mount or
  * the record of an ovnfs checkout (see `./ovnfs`).
  */
 export function taskIsolationBaseDir(repoRoot: string, id: string): string {
-	const key = `${path.resolve(repoRoot)}\0${id}`;
-	const digest = Bun.hash(key).toString(16).padStart(16, "0").slice(-TASK_ISOLATION_DIR_DIGEST_CHARS);
+	const digest = Bun.hash(`${path.resolve(repoRoot)}\0${id}`)
+		.toString(16)
+		.padStart(16, "0")
+		.slice(-TASK_ISOLATION_DIR_DIGEST_CHARS);
 	return getWorktreeDir(`${TASK_ISOLATION_DIR_PREFIX}${digest}`);
 }
 
@@ -686,17 +580,11 @@ export function taskIsolationBaseDir(repoRoot: string, id: string): string {
  * from parents down, then detach admin state from leaves up.
  */
 async function detachSubmodules(sourceRoot: string, isolationRoot: string): Promise<void> {
-	const paths = await vcs.requireGit(sourceRoot).submodulePaths();
 	const initialized: Array<{ sourceDir: string; isolatedDir: string; isFile: boolean }> = [];
-	for (const relativePath of paths) {
+	for (const relativePath of await vcs.requireGit(sourceRoot).submodulePaths()) {
 		const sourceDir = path.join(sourceRoot, relativePath);
 		const isolatedDir = path.join(isolationRoot, relativePath);
-		try {
-			await fs.lstat(path.join(sourceDir, ".git"));
-		} catch (error) {
-			if (isEnoent(error)) continue;
-			throw error;
-		}
+		if (!(await hasGitEntry(sourceDir))) continue;
 		let isolatedEntry;
 		try {
 			isolatedEntry = await fs.lstat(path.join(isolatedDir, ".git"));
@@ -730,7 +618,6 @@ export async function ensureIsolation(
 	const resolution = await natives.isoResolve(preferred ?? null);
 	const candidates = resolution.candidates.length > 0 ? resolution.candidates : [resolution.kind];
 	let fallbackReason = resolution.reason ?? null;
-
 	for (const candidate of candidates) {
 		await fs.rm(baseDir, { recursive: true, force: true });
 		// Claim ownership before the backend materialises `m`. Backends only
@@ -739,6 +626,7 @@ export async function ensureIsolation(
 		// `omp worktree clear` never sees this sandbox without a live owner,
 		// even while a large clone is still in progress.
 		await fs.mkdir(baseDir, { recursive: true });
+		// Claim ownership before `isoStart` so concurrent `worktree clear` never reaps an in-progress clone.
 		await writeIsolationOwner(baseDir, id);
 		try {
 			await natives.isoStart(candidate, repoRoot, mergedDir);
@@ -760,13 +648,10 @@ export async function ensureIsolation(
 		} catch (err) {
 			await fs.rm(baseDir, { recursive: true, force: true });
 			const message = errorMessage(err);
-			if (!natives.isoIsUnavailableError(message)) {
-				throw err;
-			}
+			if (!natives.isoIsUnavailableError(message)) throw err;
 			fallbackReason ??= message;
 		}
 	}
-
 	throw new Error(fallbackReason ?? "No isolation backend is available.");
 }
 
@@ -788,14 +673,12 @@ export async function cleanupIsolation(handle: IsolationHandle): Promise<void> {
 			retained: retain,
 		});
 		if (retain) {
-			try {
-				await writeRetainedBackend(baseDir, handle.backend);
-			} catch (writeErr) {
+			await writeRetainedBackend(baseDir, handle.backend).catch(writeErr =>
 				logger.warn("retained-backend record write failed; unmount the workspace manually", {
 					mergedDir: handle.mergedDir,
 					error: writeErr instanceof Error ? writeErr.message : String(writeErr),
-				});
-			}
+				}),
+			);
 			return;
 		}
 	}
@@ -805,22 +688,11 @@ export async function cleanupIsolation(handle: IsolationHandle): Promise<void> {
 // ═══════════════════════════════════════════════════════════════════════════
 // Branch-mode isolation
 // ═══════════════════════════════════════════════════════════════════════════
-
 export interface CommitToBranchResult {
 	branchName?: string;
-	/** Root delta the branch was built from; lets callers detect whether a later capture changed anything. */
 	rootPatch: string;
 	nestedPatches: NestedRepoPatch[];
-	/**
-	 * SHA of the parent-repo commit the task branch was created on top of, so
-	 * {@link mergeTaskBranches} can cherry-pick the range `baseSha..branchName`
-	 * and preserve every agent commit's message and author.
-	 */
 	baseSha?: string;
-}
-
-function baselineHasRootWip(baseline: RepoBaseline): boolean {
-	return !!(baseline.staged.trim() || baseline.unstaged.trim() || baseline.untrackedPatch.trim());
 }
 
 /**
@@ -835,41 +707,11 @@ interface BaselineWipContext {
 	readonly untrackedPatch: string;
 }
 
-function collectWipPatches(wip: BaselineWipContext | undefined): string[] {
-	if (!wip) return [];
-	return [wip.staged, wip.unstaged, wip.untrackedPatch].filter(p => p.trim());
+function baselineWipPatches(wip: BaselineWipContext | undefined): string[] {
+	return wip ? [wip.staged, wip.unstaged, wip.untrackedPatch].filter(p => p.trim()) : [];
 }
 
-/** Keep only the `diff --git` sections of `patch` that touch one of `files`. */
-function filterPatchFiles(patch: string, files: ReadonlySet<string>): string {
-	return splitPatchSections(patch)
-		.filter(section => patchSectionPaths(section).some(file => files.has(file)))
-		.join("");
-}
-
-/** Drop the `diff --git` sections of `patch` that touch one of `files`. */
-function omitPatchFiles(patch: string, files: ReadonlySet<string>): string {
-	return splitPatchSections(patch)
-		.filter(section => !patchSectionPaths(section).some(file => files.has(file)))
-		.join("");
-}
-
-/**
- * Resolve the tree `parentSha + patchText` in `repoDir` through a temporary
- * index — no checkout, so nothing lingers on disk if the process dies.
- *
- * Tries the two clean paths first; both yield an agent-only tree:
- *   1. Plain apply — works when the WIP context matches the parent.
- *   2. `--3way` — works when the WIP-side blob is tracked and in the ODB
- *      (captureDeltaPatch seeded it while writing the synthetic baseline
- *      tree); the 3-way merge subtracts the WIP.
- *
- * If both fail (untracked WIP files, staged-new WIP files, or overlap that
- * --3way can't resolve — see #4136), replay the WIP first so the delta's
- * context lines match, then rewind WIP-only files to the parent. Files touched
- * by BOTH WIP and delta keep their combined state; merge-back reconciles the
- * WIP side because the cherry-pick refuses to overwrite dirty paths.
- */
+/** Resolve `parentSha + patchText` via temporary index, falling back to `--3way` then WIP replay + rewind. */
 async function patchTree(
 	repoDir: string,
 	parentSha: string,
@@ -886,12 +728,12 @@ async function patchTree(
 	}
 	let threeWayErr: vcs.VcsError;
 	try {
-		return await writeSyntheticTree(repoDir, parentSha, [patchText], { threeWay: true });
+		return await writeSyntheticTree(repoDir, parentSha, [patchText], true);
 	} catch (err) {
 		if (!vcs.isVcsError(err)) throw err;
 		threeWayErr = err;
 	}
-	const wipPatches = collectWipPatches(baselineWip);
+	const wipPatches = baselineWipPatches(baselineWip);
 	const logContext = {
 		taskId,
 		threeWayStderr: threeWayErr.stderr.slice(0, 2000),
@@ -907,11 +749,9 @@ async function patchTree(
 		const withWip = await writeSyntheticTree(repoDir, parentSha, wipPatches);
 		const deltaFiles = new Set(patchTouchedFiles(patchText));
 		const wipOnly = new Set(wipPatches.flatMap(patchTouchedFiles).filter(f => !deltaFiles.has(f)));
-		// WIP-only files are untouched by the delta, so their post-delta state
-		// is the WIP state; diffing it back to the parent rewinds them.
 		const rewind =
 			wipOnly.size > 0
-				? filterPatchFiles(await diffTreeOrEmpty(vcs.requireGit(repoDir), withWip, parentSha), wipOnly)
+				? selectPatchFiles(await diffTreeOrEmpty(vcs.requireGit(repoDir), withWip, parentSha), wipOnly, true)
 				: "";
 		return await writeSyntheticTree(repoDir, parentSha, [...wipPatches, patchText, rewind]);
 	} catch (wipErr) {
@@ -936,7 +776,7 @@ async function commitPatch(
 	return vcs.requireGit(repoDir).commitTree(tree, [parentSha], message, author);
 }
 
-interface FilteredAgentReplayOptions {
+async function replayFilteredAgentCommits(opts: {
 	baseline: WorktreeBaseline;
 	commitMessage?: (diff: string) => Promise<string | null>;
 	fallbackMessage: string;
@@ -945,35 +785,13 @@ interface FilteredAgentReplayOptions {
 	repoRoot: string;
 	rootPatch: string;
 	taskId: string;
-}
-
-/**
- * `treeish` with the baseline WIP applied, or bare `treeish` when the WIP does
- * not apply there (it was captured against the baseline commit).
- */
-async function dirtyTreeAt(repoDir: string, treeish: string, baselineWip: readonly string[]): Promise<string> {
-	try {
-		return await writeSyntheticTree(repoDir, treeish, baselineWip);
-	} catch (error) {
-		if (!vcs.isVcsError(error)) throw error;
-		return writeSyntheticTree(repoDir, treeish, []);
-	}
-}
-
-/**
- * Rewrite each agent commit against the captured baseline WIP so user
- * staged/unstaged/untracked changes never enter the task history. Returns the
- * tip commit (the baseline sha when nothing survived filtering).
- */
-async function replayFilteredAgentCommits(opts: FilteredAgentReplayOptions): Promise<string> {
+}): Promise<string> {
 	const baselineSha = opts.baseline.root.headCommit;
 	const repo = vcs.requireGit(opts.repoRoot);
 	const isolationRepo = vcs.requireGit(opts.isolationDir);
 	const agentCommits = await isolationRepo.revListRange(baselineSha, opts.isolationHead);
 	const baselineWip = [opts.baseline.root.staged, opts.baseline.root.unstaged, opts.baseline.root.untrackedPatch];
-	// Seed the parent ODB with the dirty-side blobs needed by `git apply
-	// --3way`. Isolation repositories can read parent objects, but the parent
-	// cannot read objects created only inside isolation.
+	// Seed dirty-side blobs into parent ODB before `--3way` synthesis.
 	await writeSyntheticTree(opts.repoRoot, baselineSha, baselineWip);
 	const dirtyBaselineTree = await writeSyntheticTree(opts.isolationDir, baselineSha, baselineWip);
 	// The agent can branch from a commit older than the baseline (`git switch
@@ -981,10 +799,14 @@ async function replayFilteredAgentCommits(opts: FilteredAgentReplayOptions): Pro
 	// below also undoes what the baseline commit added since that fork.
 	const forkSha = (await isolationRepo.mergeBase(baselineSha, opts.isolationHead)) ?? baselineSha;
 	const dirtyForkTree =
-		forkSha === baselineSha ? dirtyBaselineTree : await dirtyTreeAt(opts.isolationDir, forkSha, baselineWip);
+		forkSha === baselineSha
+			? dirtyBaselineTree
+			: await writeSyntheticTree(opts.isolationDir, forkSha, baselineWip).catch(err => {
+					if (!vcs.isVcsError(err)) throw err;
+					return writeSyntheticTree(opts.isolationDir, forkSha, []);
+				});
 	let tip = baselineSha;
 	let previousFilteredTree = baselineSha;
-
 	for (const commitSha of agentCommits) {
 		const taskStatePatch = await diffTreeOrEmpty(isolationRepo, dirtyForkTree, `${commitSha}^{tree}`);
 		// The delta is captured against `HEAD + baseline WIP`, so synthesise the
@@ -1088,10 +910,8 @@ export async function commitToBranch(
 	delta?: DeltaPatchResult,
 ): Promise<CommitToBranchResult | null> {
 	const baselineSha = baseline.root.headCommit;
-	const isolationRepo = vcs.requireGit(isolationDir);
-	const isolationHead = (await isolationRepo.headSha()) ?? "";
+	const isolationHead = (await vcs.requireGit(isolationDir).headSha()) ?? "";
 	const agentCommitted = isolationHead !== "" && isolationHead !== baselineSha;
-
 	const { rootPatch, nestedPatches } = delta ?? (await captureDeltaPatch(isolationDir, baseline));
 	if (!rootPatch.trim() && nestedPatches.length === 0) return null;
 	if (!rootPatch.trim()) return { rootPatch, nestedPatches };
@@ -1100,9 +920,9 @@ export async function commitToBranch(
 	const repo = vcs.requireGit(repoRoot);
 	const branchName = `omp/task/${taskId}`;
 	const fallbackMessage = description || taskId;
-
+	const hasWip = baselineWipPatches(baseline.root).length > 0;
 	let tip: string;
-	if (agentCommitted && baselineHasRootWip(baseline.root)) {
+	if (agentCommitted && hasWip) {
 		tip = await replayFilteredAgentCommits({
 			baseline,
 			commitMessage,
@@ -1132,15 +952,25 @@ export async function commitToBranch(
 			untrackedPatch: "",
 		});
 		if (leftoverPatch.trim()) {
-			const msg = (commitMessage && (await commitMessage(leftoverPatch))) || fallbackMessage;
-			tip = await commitPatch(repoRoot, tip, taskId, leftoverPatch, msg);
+			tip = await commitPatch(
+				repoRoot,
+				tip,
+				taskId,
+				leftoverPatch,
+				(commitMessage && (await commitMessage(leftoverPatch))) || fallbackMessage,
+			);
 		}
 	} else {
-		const msg = (commitMessage && (await commitMessage(rootPatch))) || fallbackMessage;
-		const wip = baselineHasRootWip(baseline.root) ? baseline.root : undefined;
-		tip = await commitPatch(repoRoot, baselineSha, taskId, rootPatch, msg, undefined, wip);
+		tip = await commitPatch(
+			repoRoot,
+			baselineSha,
+			taskId,
+			rootPatch,
+			(commitMessage && (await commitMessage(rootPatch))) || fallbackMessage,
+			undefined,
+			hasWip ? baseline.root : undefined,
+		);
 	}
-
 	if (tip === baselineSha) return { rootPatch, baseSha: baselineSha, nestedPatches };
 	await repo.createBranch(branchName, tip, true);
 	return { branchName, baseSha: baselineSha, rootPatch, nestedPatches };
@@ -1176,13 +1006,10 @@ export async function mergeTaskBranches(
 		const merged: string[] = [];
 		for (const { branchName, baseSha } of branches) {
 			try {
-				const revisions = baseSha ? await repo.revListRange(baseSha, branchName) : [branchName];
-				for (const revision of revisions) {
-					try {
-						await repo.cherryPick(revision);
-					} catch (error) {
+				for (const revision of baseSha ? await repo.revListRange(baseSha, branchName) : [branchName]) {
+					await repo.cherryPick(revision).catch(error => {
 						if (!vcs.isEmptyCherryPick(error)) throw error;
-					}
+					});
 				}
 			} catch (error) {
 				const stderr = vcs.isVcsError(error)
@@ -1205,11 +1032,5 @@ export async function mergeTaskBranches(
 /** Clean up temporary task branches. */
 export async function cleanupTaskBranches(repoRoot: string, branches: string[]): Promise<void> {
 	const repo = vcs.requireGit(repoRoot);
-	for (const branch of branches) {
-		try {
-			await repo.deleteBranch(branch, true);
-		} catch {
-			// Best-effort cleanup matches the old façade's tryDelete semantics.
-		}
-	}
+	for (const branch of branches) await repo.deleteBranch(branch, true).catch(() => {});
 }

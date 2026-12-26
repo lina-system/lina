@@ -264,10 +264,16 @@ async fn a_promise_after_a_reset_wake_that_never_started_is_followed() {
         ..Default::default()
     };
     let long_due = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::days(3 * 366);
-    cron::set(&store(&db).await, &AgentId::new("alpha"), "yearly", routine, long_due)
-        .await
-        .unwrap()
-        .unwrap();
+    cron::set(
+        &store(&db).await,
+        &AgentId::new("alpha"),
+        "yearly",
+        routine,
+        long_due,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let _core = Core::start_with_args(&db, &m, &args);
     until("the rest of the reply", || async {
         (spoken(&db).await == ["Good morning.", "Give me a moment.", "The express."]).then_some(())

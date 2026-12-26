@@ -1,23 +1,4 @@
-/**
- * Reusable isolation lifecycle for subagent execution.
- *
- * Both `TaskTool` and the eval `agent()` bridge spawn subagents that can run
- * inside a copy-on-write worktree, capture their changes, and (optionally)
- * apply those changes back to the parent repo. The orchestration is identical
- * for both callers; this module hosts the shared lifecycle so eval `agent()`
- * does not need to round-trip through `TaskTool.#runSpawn`.
- *
- * Shape:
- *   1. {@link prepareIsolationContext} — resolve the git root.
- *   2. {@link runIsolatedSubprocess}    — start worktree, capture its
- *                                        baseline, run, capture changes, and
- *                                        transfer cleanup ownership.
- *   3. {@link mergeIsolatedChanges}     — apply captured changes back to the
- *                                        parent repo (skip when the caller
- *                                        opted out).
- *
- * Step 1 happens once per top-level call; steps 2 and 3 are per-spawn.
- */
+/** Shared isolation lifecycle: prepare repo root, run in isolated workspace, capture, and merge back. */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type * as natives from "@lina-agent-runtime/natives";
@@ -32,15 +13,15 @@ import {
 	releaseLaunchAfter,
 } from "../registry/agent-lifecycle";
 import { AgentRegistry } from "../registry/agent-registry";
-import { readSnapshot } from "../tools/file-changes";
 import type { FileChangeReport, ToolSession } from "../tools";
+import { readSnapshot } from "../tools/file-changes";
 import { generateCommitMessage } from "../utils/commit-message-generator";
 import { patchSectionPaths, splitPatchSections } from "../utils/git-diff-paths";
 import { trackLateCleanup } from "../utils/late-cleanup";
 import { withRepoLock } from "../utils/repo-lock";
-import type { ExecutorOptions } from "./executor";
-import { runSubprocess } from "./executor";
+import { type ExecutorOptions, runSubprocess } from "./executor";
 import { needsNativeTeardown, writeRetainedBackend } from "./isolation-ownership";
+import { cfgTaskIsolationCommits } from "./settings";
 import type { NestedRepoPatch, SingleResult } from "./task-details";
 import {
 	applyNestedPatches,
@@ -48,16 +29,14 @@ import {
 	captureIsolationBaseline,
 	cleanupIsolation,
 	cleanupTaskBranches,
-	type CommitToBranchResult,
 	commitToBranch,
+	type CommitToBranchResult,
 	type DeltaPatchResult,
 	ensureIsolation,
 	getRepoRoot,
 	mergeTaskBranches,
 	type WorktreeBaseline,
 } from "./worktree";
-
-import { cfgTaskIsolationCommits } from "./settings";
 
 type IsoBackendKind = natives.IsoBackendKind;
 
@@ -98,32 +77,17 @@ export function renderIsolationSummary(context: IsolationSummaryContext): string
  */
 function rememberAgentArtifacts(result: SingleResult): SingleResult {
 	const { outputPath, patchPath, branchName, nestedPatchPaths } = result;
-	if ([outputPath, patchPath, branchName, nestedPatchPaths].some(location => location !== undefined)) {
+	if ([outputPath, patchPath, branchName, nestedPatchPaths].some(v => v !== undefined)) {
 		AgentRegistry.global().setHistory(result.id, { outputPath, patchPath, branchName, nestedPatchPaths });
 	}
 	return { ...result, isolated: true };
 }
 
-/**
- * Decide the fate of a half-built task branch after apply-back threw.
- *
- * Returns the branch name when it carries at least one commit past `baseSha`
- * — the caller must keep it, because the isolation worktree that also held
- * those objects is about to be torn down. Returns `undefined` after deleting
- * a branch that is absent, empty, or still pinned at the baseline, preserving
- * the original stale-branch cleanup for the cases where nothing is at stake.
- *
- * `revList.range` throws when the branch does not exist, which is the common
- * "commitToBranch failed before it created anything" path; that is treated as
- * "nothing to rescue" only after confirming the ref is absent. Other probe
- * failures preserve the branch because deleting it could lose the only reachable
- * copy of the agent's commits.
- */
+/** Keep a task branch when it holds commits or probe fails; delete only confirmed empty/absent branches. */
 async function rescueTaskBranch(repoRoot: string, branchName: string, baseSha: string): Promise<string | undefined> {
 	const repo = vcs.git(repoRoot);
 	try {
-		const carriedCommits = (await vcs.requireGit(repoRoot).revListRange(baseSha, branchName)).length;
-		if (carriedCommits > 0) return branchName;
+		if ((await vcs.requireGit(repoRoot).revListRange(baseSha, branchName)).length > 0) return branchName;
 	} catch {
 		try {
 			if (await repo?.refExists(`refs/heads/${branchName}`)) return branchName;
@@ -132,11 +96,7 @@ async function rescueTaskBranch(repoRoot: string, branchName: string, baseSha: s
 			return branchName;
 		}
 	}
-	try {
-		await repo?.deleteBranch(branchName, true);
-	} catch {
-		// Best-effort cleanup matches the old façade's tryDelete semantics.
-	}
+	await repo?.deleteBranch(branchName, true).catch(() => {});
 	return undefined;
 }
 
@@ -178,12 +138,11 @@ export type BuildCommitMessage = () => undefined | ((diff: string) => Promise<st
  */
 export function makeIsolationCommitMessage(session: ToolSession): BuildCommitMessage {
 	return () => {
-		const style = cfgTaskIsolationCommits.get(session.settings);
-		if (style !== "ai" || !session.modelRegistry) return undefined;
+		if (cfgTaskIsolationCommits.get(session.settings) !== "ai" || !session.modelRegistry) return undefined;
 		const registry = session.modelRegistry;
 		const settings = session.settings;
 		const sessionId = session.getSessionId?.() ?? undefined;
-		return async (diff: string) =>
+		return async diff =>
 			generateCommitMessage(
 				diff,
 				registry,
@@ -207,9 +166,7 @@ export interface IsolatedRunOptions {
 	context: IsolationContext;
 	/** Materialises the run's workspace: {@link nativeWorkspace} or `ovnfsWorkspace` (`./ovnfs`). */
 	openWorkspace: OpenWorkspace;
-	/** Stable id used as the isolation worktree namespace and as the branch suffix. */
 	agentId: string;
-	/** Merge mode driving how changes are captured ("branch" commits, "patch" diffs). */
 	mergeMode: "patch" | "branch";
 	/** Output dir for `${agentId}.patch` artifacts (patch mode and branch-mode commit failures). */
 	artifactsDir: string;
@@ -261,15 +218,13 @@ export async function persistNestedPatches(
 	return saved;
 }
 
-interface IsolationPatchArtifacts {
-	patchPath: string;
-	hasRootChanges: boolean;
-	nestedPatches: NestedRepoPatch[];
-	nestedPatchPaths: string[];
-}
-
 interface IsolationPatchCapture {
-	artifacts: IsolationPatchArtifacts;
+	artifacts: {
+		patchPath: string;
+		hasRootChanges: boolean;
+		nestedPatches: NestedRepoPatch[];
+		nestedPatchPaths: string[];
+	};
 	/** The delta written. */
 	delta: DeltaPatchResult;
 	/** {@link deltaFingerprint} of the written delta. */
@@ -306,7 +261,6 @@ async function writeIsolationPatch(
 interface RunChanges {
 	/** Every change since the workspace opened. */
 	delta(): Promise<DeltaPatchResult>;
-	/** The baseline the workspace opened in, for branch commits. */
 	baseline(): Promise<WorktreeBaseline>;
 }
 
@@ -319,27 +273,20 @@ async function trackChanges(workspace: IsolationWorkspace, repoRoot: string): Pr
 	const start = workspace.start;
 	if (!start) {
 		const baseline = await captureIsolationBaseline(workspace.dir, repoRoot);
-		return {
-			delta: () => captureDeltaPatch(workspace.dir, baseline),
-			baseline: async () => baseline,
-		};
+		return { delta: () => captureDeltaPatch(workspace.dir, baseline), baseline: async () => baseline };
 	}
 	let pending: Promise<WorktreeBaseline> | undefined;
-	const baseline = (): Promise<WorktreeBaseline> => {
-		const read =
-			pending ??
-			start.baseline().catch((err: unknown) => {
-				pending = undefined;
-				throw err;
-			});
-		pending = read;
-		return read;
-	};
+	const baseline = (): Promise<WorktreeBaseline> =>
+		(pending ??= start.baseline().catch((err: unknown) => {
+			pending = undefined;
+			throw err;
+		}));
 	return {
 		delta: async () => {
 			const rootPatch = await start.rootPatch();
-			if (rootPatch !== undefined) return { rootPatch, nestedPatches: [] };
-			return captureDeltaPatch(workspace.dir, await baseline());
+			return rootPatch !== undefined
+				? { rootPatch, nestedPatches: [] }
+				: captureDeltaPatch(workspace.dir, await baseline());
 		},
 		baseline,
 	};
@@ -358,7 +305,6 @@ async function trackChanges(workspace: IsolationWorkspace, repoRoot: string): Pr
  * no metadata, and cleanup would traverse the live mount.
  */
 export interface RetainedWorkspace {
-	/** Workspace path to report (unique sibling on success, original dir when the move fails). */
 	dir: string;
 	/**
 	 * False when cleanup metadata is missing that `clear` would need: the
@@ -374,15 +320,13 @@ export async function retainIsolationWorkspace(
 	backend?: natives.IsoBackendKind,
 ): Promise<RetainedWorkspace> {
 	const baseDir = path.dirname(isolationDir);
-	const needsSidecar = backend !== undefined && needsNativeTeardown(backend);
-	let sidecarOk = !needsSidecar;
-	if (needsSidecar && backend !== undefined) {
-		try {
-			await writeRetainedBackend(baseDir, backend);
-			sidecarOk = true;
-		} catch {
-			sidecarOk = false;
-		}
+	let sidecarOk = true;
+	// Record mount metadata before renaming so a crash never leaves a live mount unclassified.
+	if (backend !== undefined && needsNativeTeardown(backend)) {
+		sidecarOk = await writeRetainedBackend(baseDir, backend).then(
+			() => true,
+			() => false,
+		);
 	}
 	const retainedBase = await vacateIsolationSlot(baseDir);
 	return { dir: retainedBase ? path.join(retainedBase, path.basename(isolationDir)) : isolationDir, sidecarOk };
@@ -419,7 +363,6 @@ export interface WorkspaceStart {
 	 * against {@link baseline}).
 	 */
 	rootPatch(): Promise<string | undefined>;
-	/** The baseline the workspace opened in, read from a copy of that state; for branch commits. */
 	baseline(): Promise<WorktreeBaseline>;
 }
 
@@ -453,8 +396,8 @@ export function nativeWorkspace(backend: IsoBackendKind | undefined): OpenWorksp
 		};
 	};
 }
-/** Context for `isolation-error.md`: the `result.error` text for a run whose changes could not be captured or landed. */
-interface IsolationErrorContext {
+
+function renderIsolationError(context: {
 	kind: "merge-failed" | "patch-capture-failed" | "nested-capture-failed";
 	message: string;
 	captureError?: string;
@@ -467,9 +410,7 @@ interface IsolationErrorContext {
 	 * unmount instead of advertising plain `worktree clear`.
 	 */
 	sidecarMissing?: boolean;
-}
-
-function renderIsolationError(context: IsolationErrorContext): string {
+}): string {
 	return prompt.render(isolationErrorTemplate, { ...context });
 }
 
@@ -513,49 +454,50 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 	let releaseIrcWakes: (() => void) | undefined;
 	/** The launch reservation of the id this launch holds, from the registry on main. */
 	let reservation: string | undefined;
+
 	const refusal = (): SingleResult => ({
 		...opts.buildFailureResult(new AgentIdOwnedError(opts.agentId)),
 		isolated: true,
 	});
-	const releaseBase = (): Promise<void> => {
-		baseReleasePromise ??= opts.baseOptions.onRelease?.() ?? Promise.resolve();
-		return baseReleasePromise;
-	};
-	const cleanupHandle = (): Promise<void> => {
-		cleanupPromise ??= (async () => {
+	const releaseBase = (): Promise<void> =>
+		(baseReleasePromise ??= opts.baseOptions.onRelease?.() ?? Promise.resolve());
+	const cleanupHandle = (): Promise<void> =>
+		(cleanupPromise ??= (async () => {
 			await releaseBase();
 			if (workspace && !retainWorkspace) await workspace.cleanup();
-		})();
-		return cleanupPromise;
+		})());
+	const retainWithError = async (
+		result: SingleResult,
+		ctx: Omit<Parameters<typeof renderIsolationError>[0], "retainedDir" | "sidecarMissing">,
+	): Promise<SingleResult> => {
+		retainWorkspace = true;
+		const retained = await workspace!.retain();
+		return rememberAgentArtifacts({
+			...result,
+			error: renderIsolationError({ ...ctx, retainedDir: retained.dir, sidecarMissing: !retained.sidecarOk }),
+		});
 	};
 	const releaseIsolation = (): Promise<void> => {
 		if (releasePromise) return releasePromise;
 		releasePromise = (async () => {
-			if (!workspace || !changes || retainWorkspace) {
-				await cleanupHandle();
-				return;
-			}
+			if (!workspace || !changes || retainWorkspace) return cleanupHandle();
 			try {
-				let capture: IsolationPatchCapture;
-				try {
-					capture = await writeIsolationPatch(changes, opts.artifactsDir, opts.agentId);
-				} catch (captureErr) {
-					retainWorkspace = true;
-					const retained = await workspace.retain();
-					throw new Error(
-						renderIsolationError({
-							kind: "patch-capture-failed",
-							message: captureErr instanceof Error ? captureErr.message : String(captureErr),
-							retainedDir: retained.dir,
-							sidecarMissing: !retained.sidecarOk,
-						}),
-					);
-				}
-				const patchResult = capture.artifacts;
-				AgentRegistry.global().setHistory(opts.agentId, {
-					patchPath: patchResult.patchPath,
-					nestedPatchPaths: patchResult.nestedPatchPaths,
-				});
+				const capture = await writeIsolationPatch(changes, opts.artifactsDir, opts.agentId).catch(
+					async captureErr => {
+						retainWorkspace = true;
+						const retained = await workspace!.retain();
+						throw new Error(
+							renderIsolationError({
+								kind: "patch-capture-failed",
+								message: captureErr instanceof Error ? captureErr.message : String(captureErr),
+								retainedDir: retained.dir,
+								sidecarMissing: !retained.sidecarOk,
+							}),
+						);
+					},
+				);
+				const { patchPath, nestedPatchPaths } = capture.artifacts;
+				AgentRegistry.global().setHistory(opts.agentId, { patchPath, nestedPatchPaths });
 				// Nothing changed since the run-end capture the caller already
 				// merged or applied: a branch now would only duplicate that work.
 				if (capture.fingerprint === handedOff) return;
@@ -568,9 +510,9 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 					capture.delta,
 				);
 				AgentRegistry.global().setHistory(opts.agentId, {
-					patchPath: patchResult.patchPath,
+					patchPath,
 					branchName: commitResult?.branchName,
-					nestedPatchPaths: patchResult.nestedPatchPaths,
+					nestedPatchPaths,
 				});
 			} finally {
 				await cleanupHandle();
@@ -587,6 +529,7 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 		void releasePromise.then(unregister, unregister);
 		return releasePromise;
 	};
+
 	try {
 		// The workspace slot is keyed by the id, and an agent holding the id owns the
 		// checkout there: the id must be free before the workspace opens. The launch
@@ -595,15 +538,12 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 		// holds that reservation.
 		const registry = AgentRegistry.global();
 		reservation = registry.reserveLaunch(opts.agentId);
-		if (reservation === undefined) return refusal();
-		if (!(await freeAgentIdForSpawn(registry, opts.agentId))) return refusal();
+		if (reservation === undefined || !(await freeAgentIdForSpawn(registry, opts.agentId))) return refusal();
 		workspace = await opts.openWorkspace(opts.context.repoRoot, opts.agentId);
-		const isolationDir = workspace.dir;
-		const runChanges = await trackChanges(workspace, opts.context.repoRoot);
-		changes = runChanges;
+		changes = await trackChanges(workspace, opts.context.repoRoot);
 		const result = await runSubprocess({
 			...opts.baseOptions,
-			worktree: isolationDir,
+			worktree: workspace.dir,
 			launchReservation: reservation,
 			preloadedExtensionPaths: undefined,
 			preloadedPreparedExtensions: undefined,
@@ -623,118 +563,78 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 			},
 		});
 		opts.onSubprocessResult?.(result);
-		// A successful result cannot be captured while deferred owner jobs or
-		// shutdown hooks may still write the worktree. Failed runs skip capture,
-		// so their cleanup remains asynchronous.
-		if (deferredCleanup && result.exitCode === 0) {
-			await deferredCleanup;
-		}
-		if (opts.mergeMode === "branch" && result.exitCode === 0) {
+		if (deferredCleanup && result.exitCode === 0) await deferredCleanup;
+		if (result.exitCode !== 0) return rememberAgentArtifacts(result);
+
+		if (opts.mergeMode === "branch") {
 			let commitResult: CommitToBranchResult | null;
 			let baseline: WorktreeBaseline | undefined;
 			try {
-				baseline = await runChanges.baseline();
+				baseline = await changes.baseline();
 				commitResult = await commitToBranch(
-					isolationDir,
+					workspace.dir,
 					baseline,
 					opts.agentId,
 					opts.description,
 					opts.buildCommitMessage?.(),
-					await runChanges.delta(),
+					await changes.delta(),
 				);
 			} catch (mergeErr) {
-				// Agent succeeded but the branch commit failed. `commitToBranch`
-				// is not atomic: the clean-baseline path fetches the agent's
-				// commits into the parent ODB and creates `omp/task/<id>` before
-				// it commits the leftover working-tree delta, so a throw from
-				// that trailing step leaves behind a branch that already holds
-				// every commit the agent made. The isolation worktree — the only
-				// other copy of those objects — is destroyed by the `finally`
-				// below, so deleting the branch unconditionally turned a
-				// recoverable merge conflict into permanent loss of committed
-				// work (#8868). Delete only when nothing is at stake. Without a
-				// baseline no branch was started.
-				const branchName = `omp/task/${opts.agentId}`;
+				// Preserve the task branch if it already carries agent commits before tearing down the workspace.
 				const rescueBranch = baseline
-					? await rescueTaskBranch(opts.context.repoRoot, branchName, baseline.root.headCommit)
+					? await rescueTaskBranch(opts.context.repoRoot, `omp/task/${opts.agentId}`, baseline.root.headCommit)
 					: undefined;
-				const msg = mergeErr instanceof Error ? mergeErr.message : String(mergeErr);
+				const message = mergeErr instanceof Error ? mergeErr.message : String(mergeErr);
 				try {
-					const capture = await writeIsolationPatch(runChanges, opts.artifactsDir, opts.agentId);
+					const capture = await writeIsolationPatch(changes, opts.artifactsDir, opts.agentId);
 					return rememberAgentArtifacts({
 						...result,
 						...capture.artifacts,
-						error: renderIsolationError({ kind: "merge-failed", message: msg, rescueBranch }),
+						error: renderIsolationError({ kind: "merge-failed", message, rescueBranch }),
 					});
 				} catch (patchErr) {
-					retainWorkspace = true;
-					const retained = await workspace.retain();
-					return rememberAgentArtifacts({
-						...result,
-						error: renderIsolationError({
-							kind: "merge-failed",
-							message: msg,
-							captureError: patchErr instanceof Error ? patchErr.message : String(patchErr),
-							rescueBranch,
-							retainedDir: retained.dir,
-							sidecarMissing: !retained.sidecarOk,
-						}),
+					return retainWithError(result, {
+						kind: "merge-failed",
+						message,
+						captureError: patchErr instanceof Error ? patchErr.message : String(patchErr),
+						rescueBranch,
 					});
 				}
 			}
 			handedOff = deltaFingerprint(commitResult?.rootPatch ?? "", commitResult?.nestedPatches ?? []);
-			// The branch holds the root-repo work, but nested-repo patches exist
-			// only in memory until written; the workspace goes away in `finally`.
+			const branchMeta = {
+				branchName: commitResult?.branchName,
+				branchBaseSha: commitResult?.baseSha,
+				nestedPatches: commitResult?.nestedPatches,
+			};
 			try {
 				const nestedPatchPaths = await persistNestedPatches(
 					opts.artifactsDir,
 					opts.agentId,
 					commitResult?.nestedPatches ?? [],
 				);
-				return rememberAgentArtifacts({
-					...result,
-					branchName: commitResult?.branchName,
-					branchBaseSha: commitResult?.baseSha,
-					nestedPatches: commitResult?.nestedPatches,
-					nestedPatchPaths,
-				});
+				return rememberAgentArtifacts({ ...result, ...branchMeta, nestedPatchPaths });
 			} catch (persistErr) {
-				retainWorkspace = true;
-				const retained = await workspace.retain();
-				return rememberAgentArtifacts({
-					...result,
-					branchName: commitResult?.branchName,
-					branchBaseSha: commitResult?.baseSha,
-					nestedPatches: commitResult?.nestedPatches,
-					error: renderIsolationError({
+				return retainWithError(
+					{ ...result, ...branchMeta },
+					{
 						kind: "nested-capture-failed",
 						message: persistErr instanceof Error ? persistErr.message : String(persistErr),
-						retainedDir: retained.dir,
-						sidecarMissing: !retained.sidecarOk,
-					}),
-				});
+					},
+				);
 			}
 		}
-		if (result.exitCode === 0) {
-			try {
-				const capture = await writeIsolationPatch(runChanges, opts.artifactsDir, opts.agentId);
-				handedOff = capture.fingerprint;
-				return rememberAgentArtifacts({ ...result, ...capture.artifacts });
-			} catch (patchErr) {
-				retainWorkspace = true;
-				const retained = await workspace.retain();
-				return rememberAgentArtifacts({
-					...result,
-					error: renderIsolationError({
-						kind: "patch-capture-failed",
-						message: patchErr instanceof Error ? patchErr.message : String(patchErr),
-						retainedDir: retained.dir,
-						sidecarMissing: !retained.sidecarOk,
-					}),
-				});
-			}
+
+		try {
+			const capture = await writeIsolationPatch(changes, opts.artifactsDir, opts.agentId);
+			handedOff = capture.fingerprint;
+			return rememberAgentArtifacts({ ...result, ...capture.artifacts });
+		} catch (patchErr) {
+			return retainWithError(result, {
+				kind: "patch-capture-failed",
+				message: patchErr instanceof Error ? patchErr.message : String(patchErr),
+			});
 		}
-		return rememberAgentArtifacts(result);
 	} catch (err) {
 		return rememberAgentArtifacts(opts.buildFailureResult(err));
 	} finally {
@@ -749,10 +649,7 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 			) {
 				if (deferredCleanup) {
 					lateCleanup = deferredCleanup.then(cleanupHandle);
-					trackLateCleanup(lateCleanup, {
-						agentId: opts.agentId,
-						resource: "isolation",
-					});
+					trackLateCleanup(lateCleanup, { agentId: opts.agentId, resource: "isolation" });
 				} else {
 					await cleanupHandle();
 				}
@@ -762,11 +659,8 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 				opts.baseOptions.deferIrcWakeRelease(releaseIrcWakes);
 			else releaseIrcWakes?.();
 		} finally {
-			// The id is this launch's until its run's deferred cleanup, and the workspace cleanup this `finally`
-			// hands on after it, have settled.
-			if (reservation !== undefined) {
+			if (reservation !== undefined)
 				releaseLaunchAfter(AgentRegistry.global(), opts.agentId, reservation, lateCleanup ?? deferredCleanup);
-			}
 		}
 	}
 }
@@ -785,27 +679,10 @@ export interface IsolationMergeOptions {
 	parentAgentId?: string;
 }
 
-/** Repo-relative paths a git patch touches (both sides of each `diff --git` header). */
-function patchPaths(patch: string): string[] {
-	const paths = new Set<string>();
-	for (const section of splitPatchSections(patch)) {
-		for (const file of patchSectionPaths(section)) paths.add(file);
-	}
-	return [...paths];
-}
-
 export interface IsolationMergeOutcome {
-	/** Trailing summary appended to the subagent's result text. May be empty. */
 	summary: string;
-	/**
-	 * Tri-state apply outcome:
-	 * - `true`  — merge ran (or had nothing to apply) and left the repo clean.
-	 * - `false` — merge attempted and failed; artifacts are preserved.
-	 * - `null`  — caller skipped the merge phase entirely (e.g. `apply=false`).
-	 */
 	changesApplied: boolean | null;
 	hadAnyChanges: boolean;
-	/** True iff the root branch actually merged — gates nested-repo patch application. */
 	mergedBranchForNestedPatches: boolean;
 }
 
@@ -835,16 +712,16 @@ export async function mergeIsolatedChanges(opts: IsolationMergeOptions): Promise
 					mergedBranchForNestedPatches: false,
 				};
 			}
-			const canApplyNestedOnly =
+			const nestedOnly =
 				!result.branchName && result.exitCode === 0 && !result.aborted && (result.nestedPatches?.length ?? 0) > 0;
 			if (!result.branchName || result.exitCode !== 0 || result.aborted) {
 				return {
-					summary: canApplyNestedOnly
+					summary: nestedOnly
 						? "\n\nNo root changes to apply; nested repository patches captured."
 						: "\n\nNo changes to apply.",
 					changesApplied: true,
-					hadAnyChanges: canApplyNestedOnly,
-					mergedBranchForNestedPatches: canApplyNestedOnly,
+					hadAnyChanges: nestedOnly,
+					mergedBranchForNestedPatches: nestedOnly,
 				};
 			}
 			const mergeResult = await mergeTaskBranches(repoRoot, [
@@ -855,87 +732,78 @@ export async function mergeIsolatedChanges(opts: IsolationMergeOptions): Promise
 					baseSha: result.branchBaseSha,
 				},
 			]);
-			const mergedBranchForNestedPatches = mergeResult.merged.includes(result.branchName);
+			const merged = mergeResult.merged.includes(result.branchName);
 			const changesApplied = mergeResult.failed.length === 0;
 			const hadAnyChanges = changesApplied && mergeResult.merged.length > 0;
-
-			let summary: string;
-			if (changesApplied) {
-				summary = hadAnyChanges ? `\n\nMerged branch: ${result.branchName}` : "\n\nNo changes to apply.";
-			} else {
-				// The nested patches are skipped when the branch did not merge; name
-				// their files so the parent can recover them alongside the branch.
-				summary = renderIsolationSummary({
-					kind: "branch-merge-failed",
-					branchName: result.branchName,
-					conflict: mergeResult.conflict,
-					nestedPatchPaths: result.nestedPatchPaths,
-				});
-			}
-
-			// Clean up the merged branch (keep failed ones for manual resolution)
-			if (changesApplied) {
-				await cleanupTaskBranches(repoRoot, [result.branchName]);
-			}
-			return { summary, changesApplied, hadAnyChanges, mergedBranchForNestedPatches };
+			if (changesApplied) await cleanupTaskBranches(repoRoot, [result.branchName]);
+			return {
+				summary: changesApplied
+					? hadAnyChanges
+						? `\n\nMerged branch: ${result.branchName}`
+						: "\n\nNo changes to apply."
+					: renderIsolationSummary({
+							kind: "branch-merge-failed",
+							branchName: result.branchName,
+							conflict: mergeResult.conflict,
+							nestedPatchPaths: result.nestedPatchPaths,
+						}),
+				changesApplied,
+				hadAnyChanges,
+				mergedBranchForNestedPatches: merged,
+			};
 		}
 
-		// Patch mode: apply the patch from a successful run. A failed or
-		// aborted run has nothing to apply and must not block the result.
-		let changesApplied: boolean;
-		let hadAnyChanges: boolean;
-		const succeeded = result.exitCode === 0 && !result.error && !result.aborted;
-		if (!succeeded) {
-			changesApplied = true;
-			hadAnyChanges = false;
-		} else if (!result.patchPath) {
-			changesApplied = false;
-			hadAnyChanges = false;
-		} else {
-			const patchText = await Bun.file(result.patchPath).text();
-			if (!patchText.trim()) {
-				changesApplied = true;
-				hadAnyChanges = false;
+		let changesApplied = true;
+		let hadAnyChanges = false;
+		if (result.exitCode === 0 && !result.error && !result.aborted) {
+			if (!result.patchPath) {
+				changesApplied = false;
 			} else {
-				const normalized = patchText.endsWith("\n") ? patchText : `${patchText}\n`;
-				const touched = opts.recordFileChange
-					? await Promise.all(
-							patchPaths(normalized).map(async file => {
-								const absolute = path.join(repoRoot, file);
-								return { absolute, before: await readSnapshot(absolute) };
-							}),
-						)
-					: [];
-				({ changesApplied, hadAnyChanges } = await applyRootPatch(repo, repoRoot, normalized));
-				if (changesApplied && hadAnyChanges) {
-					for (const { absolute, before } of touched) {
-						const after = await readSnapshot(absolute);
-						if (!before || !after || before.text === after.text) continue;
-						opts.recordFileChange?.({
-							path: absolute,
-							tool: "task",
-							before: before.text,
-							after: after.text,
-							agent: { agent: result.id, parent: opts.parentAgentId },
-						});
+				const patchText = await Bun.file(result.patchPath).text();
+				if (patchText.trim()) {
+					const normalized = patchText.endsWith("\n") ? patchText : `${patchText}\n`;
+					const touchedFiles = new Set<string>();
+					for (const section of splitPatchSections(normalized))
+						for (const file of patchSectionPaths(section)) touchedFiles.add(file);
+					const touched = opts.recordFileChange
+						? await Promise.all(
+								[...touchedFiles].map(async file => ({
+									absolute: path.join(repoRoot, file),
+									before: await readSnapshot(path.join(repoRoot, file)),
+								})),
+							)
+						: [];
+					({ changesApplied, hadAnyChanges } = await applyRootPatch(repo, repoRoot, normalized));
+					if (changesApplied && hadAnyChanges) {
+						for (const { absolute, before } of touched) {
+							const after = await readSnapshot(absolute);
+							if (!before || !after || before.text === after.text) continue;
+							opts.recordFileChange?.({
+								path: absolute,
+								tool: "task",
+								before: before.text,
+								after: after.text,
+								agent: { agent: result.id, parent: opts.parentAgentId },
+							});
+						}
 					}
 				}
 			}
 		}
-
-		let summary: string;
-		if (changesApplied) {
-			summary = hadAnyChanges ? "\n\nApplied patches: yes" : "\n\nNo changes to apply.";
-		} else {
-			// Nested apply is skipped when the root patch did not apply; the
-			// persisted nested patches are the parent's only pointer to that work.
-			summary = renderIsolationSummary({
-				kind: "not-applied",
-				rootPatchPath: result.patchPath,
-				nestedPatchPaths: result.nestedPatchPaths,
-			});
-		}
-		return { summary, changesApplied, hadAnyChanges, mergedBranchForNestedPatches: false };
+		return {
+			summary: changesApplied
+				? hadAnyChanges
+					? "\n\nApplied patches: yes"
+					: "\n\nNo changes to apply."
+				: renderIsolationSummary({
+						kind: "not-applied",
+						rootPatchPath: result.patchPath,
+						nestedPatchPaths: result.nestedPatchPaths,
+					}),
+			changesApplied,
+			hadAnyChanges,
+			mergedBranchForNestedPatches: false,
+		};
 	} catch (mergeErr) {
 		return {
 			summary: renderIsolationSummary({
@@ -980,23 +848,18 @@ async function applyRootPatch(
 		]);
 		if (alreadyApplied && !forwardApplies) return { changesApplied: true, hadAnyChanges: false };
 		if (!forwardApplies) return { changesApplied: false, hadAnyChanges: false };
-		try {
-			await repo.applyPatch(patch, {});
-			return { changesApplied: true, hadAnyChanges: true };
-		} catch {
-			return { changesApplied: false, hadAnyChanges: false };
-		}
+		return repo.applyPatch(patch, {}).then(
+			() => ({ changesApplied: true, hadAnyChanges: true }),
+			() => ({ changesApplied: false, hadAnyChanges: false }),
+		);
 	});
 }
 
 export interface NestedPatchApplyOptions {
-	/** Subagent result carrying `nestedPatches`/`exitCode`/`aborted`. */
 	result: SingleResult;
 	repoRoot: string;
 	mergeMode: "patch" | "branch";
-	/** Parent merge outcome — patch mode skips nested apply when this is `false`. */
 	changesApplied: boolean | null;
-	/** Branch mode gates nested apply on whether the root branch merged. */
 	mergedBranchForNestedPatches: boolean;
 	/** Optional AI commit-message callback for nested commits; falls back to a generic message. */
 	commitMessage?: (diff: string) => Promise<string | null>;
@@ -1013,18 +876,19 @@ export interface NestedPatchApplyOptions {
  */
 export async function applyEligibleNestedPatches(opts: NestedPatchApplyOptions): Promise<string> {
 	const { result, repoRoot, mergeMode, changesApplied, mergedBranchForNestedPatches, commitMessage } = opts;
-	if (mergeMode === "patch" && changesApplied === false) return "";
 	const nestedPatches = result.nestedPatches ?? [];
-	const eligible =
-		nestedPatches.length > 0 &&
-		result.exitCode === 0 &&
-		!result.aborted &&
-		(mergeMode !== "branch" || mergedBranchForNestedPatches);
-	if (!eligible) return "";
+	if (
+		(mergeMode === "patch" && changesApplied === false) ||
+		nestedPatches.length === 0 ||
+		result.exitCode !== 0 ||
+		result.aborted ||
+		(mergeMode === "branch" && !mergedBranchForNestedPatches)
+	) {
+		return "";
+	}
 	try {
 		const warnings = await applyNestedPatches(repoRoot, nestedPatches, commitMessage);
-		if (warnings.length === 0) return "";
-		return `\n\n<system-notification>${warnings.join("\n")}</system-notification>`;
+		return warnings.length === 0 ? "" : `\n\n<system-notification>${warnings.join("\n")}</system-notification>`;
 	} catch (applyErr) {
 		// Nested patch failures are non-fatal to the parent merge, but the patch
 		// files are the only surviving copy of that work — name them.

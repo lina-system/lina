@@ -2310,7 +2310,7 @@ fn serve_refuses_an_outside_address_with_no_repositories_and_does_not_repeat_it(
 
 #[test]
 fn the_outside_copy_needs_a_store_connection_of_its_own() {
-    let pool = ["--engine-limit", "2", "--store-pool", "17"];
+    let pool = ["--engine-limit", "2", "--store-pool", "20"];
     let copied = [
         "--forge",
         "file:///nowhere/{repo}.git",
@@ -2331,8 +2331,29 @@ fn the_outside_copy_needs_a_store_connection_of_its_own() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{said}");
     assert!(
-        said.contains("--store-pool 17 is below the required 18"),
+        said.contains("--store-pool 20 is below the required 21"),
         "{said}"
+    );
+    let mut ok_pool = Command::new(env!("CARGO_BIN_EXE_lina-core"));
+    ok_pool
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--engine",
+            "lina-agent-runtime",
+            "--engine-limit",
+            "2",
+            "--store-pool",
+            "21",
+        ])
+        .args(copied)
+        .env_remove("LINA_STORE_DSN");
+    let out_ok = ok_pool.output().unwrap();
+    let said_ok = String::from_utf8_lossy(&out_ok.stderr);
+    assert!(
+        said_ok.contains("LINA_STORE_DSN must be set"),
+        "expected --store-pool 21 to pass pool check, got: {said_ok}"
     );
 }
 

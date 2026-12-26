@@ -110,13 +110,6 @@ export function createTaskWidgetInputs(options: TaskWidgetInputsOptions): JobWid
 	};
 }
 
-export interface JobTextChunk {
-	start: number;
-	end: number;
-	text: string;
-	open: boolean;
-}
-
 const collapseCommand = (s: string): string => s.replace(/\s+/g, " ").trim();
 
 /** Text appended over time and kept as its newest `capacity` UTF-16 units. */

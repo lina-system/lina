@@ -521,8 +521,18 @@ async fn live_claim_wait_and_takeover_timing() {
             "chat"
         }
     };
-    let summary_count = |m: &Magpie| m.requests().into_iter().filter(|r| key(r) == "summary").count();
-    let chat_count = |m: &Magpie| m.requests().into_iter().filter(|r| key(r) == "chat").count();
+    let summary_count = |m: &Magpie| {
+        m.requests()
+            .into_iter()
+            .filter(|r| key(r) == "summary")
+            .count()
+    };
+    let chat_count = |m: &Magpie| {
+        m.requests()
+            .into_iter()
+            .filter(|r| key(r) == "chat")
+            .count()
+    };
 
     for (db_name, release_early) in [
         ("talk_claim_wait_released", true),
@@ -535,7 +545,10 @@ async fn live_claim_wait_and_takeover_timing() {
             ("chat", long(1, None)),
             ("chat", long(2, None)),
             ("chat", long(3, Some(usage(OVER, 3)))),
-            ("summary", Reply::Gated(vec!["앞의 두 턴 요약.".into()], gate)),
+            (
+                "summary",
+                Reply::Gated(vec!["앞의 두 턴 요약.".into()], gate),
+            ),
             ("summary", says("세 번째 턴 요약.")),
             ("chat", says("네 번째 답이에요.")),
         ];
@@ -610,7 +623,10 @@ async fn forget_in_middle_of_covered_turns_keeps_gap_raw() {
     });
     let core = Core::start(&db, &m);
     for t in 1..=4 {
-        ev_end(&say(&core, &format!("marker-t{t}")).await, "run.completed done");
+        ev_end(
+            &say(&core, &format!("marker-t{t}")).await,
+            "run.completed done",
+        );
     }
     let rows = db_rows(
         &db,
@@ -655,7 +671,10 @@ async fn forget_in_middle_of_covered_turns_keeps_gap_raw() {
     );
     assert_eq!(db_cnt(&db, "memory.summaries").await, 2);
 
-    ev_end(&say(&core, "What do you remember?").await, "run.completed done");
+    ev_end(
+        &say(&core, "What do you remember?").await,
+        "run.completed done",
+    );
     let row = db_row(
         &db,
         "SELECT after_turn, summary, stale FROM talk.conversations",

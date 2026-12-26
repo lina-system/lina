@@ -27,9 +27,9 @@ Use this procedure whenever you add or change an HTTP route, WebSocket frame, or
 2. Regenerate the web client types and verify the web suite passes:
 
 ```sh
-npm --prefix app run generate
-npm --prefix app test
-npm --prefix app run build
+npm --prefix apps run generate
+npm --prefix apps test
+npm --prefix apps run build
 ```
 
 3. Commit the regenerated files under `apps/client/src/api/` alongside the spec change. CI fails if

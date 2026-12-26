@@ -34,7 +34,8 @@ file as a top-level module on the next build. Put new helpers and child modules
 in a subdirectory and declare them from their parent.
 
 Format the file directly with `rustfmt --edition 2024 core/tests/talk/<name>.rs`.
-`cargo fmt` may miss modules declared through the generated include.
+Check formatting across the workspace and `core/tests/talk` (including
+subfolders) with `python3 scripts/ci/check_rust_fmt.py`.
 
 ## Check the documentation map
 

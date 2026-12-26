@@ -26,11 +26,17 @@ export interface NoticeRun {
   whole: boolean;
   missed: boolean;
 }
-interface NoticeMark extends NoticeUnread { readonly through: Notice; }
-/** The page as the core holds it after the mark. The app knows times by the second, so within one second the page's order tells which notice is newer. */
-function readThrough(page: Routes["notices"], { through, unread }: NoticeMark): Routes["notices"] {
+interface NoticeMark extends NoticeUnread { readonly through: Notice; readonly older: Set<string>; }
+const noticeCursor = (id?: string) => (id?.startsWith("before:") ? id.slice("before:".length) : undefined);
+/** The page as the core holds it after the mark. The app knows times by the second, so within one second the observed page order tells which notice is older. */
+function readThrough(page: Routes["notices"], { through, unread, older }: NoticeMark, cursor?: string): Routes["notices"] {
+  const allOlder = cursor !== undefined && older.has(cursor);
   const from = page.notices.findIndex((n) => n.id === through.id);
-  const notices = page.notices.map((n, i) => (!n.read && (n.at < through.at || (from >= 0 && i >= from)) ? { ...n, read: true } : n));
+  const notices = page.notices.map((n, i) => {
+    const covered = allOlder || n.at < through.at || (from >= 0 && i >= from) || older.has(n.id);
+    if (covered) older.add(n.id);
+    return !n.read && covered ? { ...n, read: true } : n;
+  });
   return { ...page, notices, unread: Math.max(unread, notices.filter((n) => !n.read).length) };
 }
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }
@@ -80,6 +86,7 @@ export class Store {
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
   private noticeRun: NoticeRun | null = null; private readonly noticeMarks: NoticeMark[] = [];
+  private readonly noticeAfter = new Map<string, Set<string>>();
   private readonly olderNotices = new Map<string, { readonly page: Promise<Routes["notices"] | undefined>; again: boolean }>();
   private asked = 0;
 
@@ -99,6 +106,7 @@ export class Store {
     for (const [key, route] of Object.entries(kept.routes)) {
       if (WORK_ONLY && AGENT_OPS_ROUTES.has(key.split(":")[0] as RouteName)) continue;
       this.entries.set(key, { data: route.data, receivedAt: route.receivedAt, status: "ok", mark });
+      if (key === "notices") this.noteNoticeOrder((route.data as Routes["notices"]).notices);
       const final = /^items:final:(\d+)$/.exec(key);
       if (final) this.finalLimit = Number(final[1]);
     }
@@ -122,7 +130,7 @@ export class Store {
     this.keptAt = { cursor: this.cursor, version: this.version, mark };
   }
 
-  private forget(): void { this.stored?.clear(); this.keptAt = null; this.refused = true; this.refusedAt = this.asked; this.allTalksNews = ++this.talkNews; this.talksDue.clear(); this.talksKept.clear(); }
+  private forget(): void { this.stored?.clear(); this.keptAt = null; this.refused = true; this.refusedAt = this.asked; this.allTalksNews = ++this.talkNews; this.talksDue.clear(); this.talksKept.clear(); this.noticeAfter.clear(); }
   /** Nothing read before the next sign-in is kept on this device, also when its answer arrives late. */
   signOut(): void { this.forget(); }
   /** Drops the saved copy whoever saved it: someone else signs in here. */
@@ -211,12 +219,24 @@ export class Store {
       this.offlineSince = result.kind === "failed" && result.offline ? (this.offlineSince ?? result.at) : null; this.boardFailed = result.kind === "failed";
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
-    // `readCore` runs beside the queue, so an answer to an older read can arrive last.
-    if (name === "status" && (before?.asked ?? 0) > asked) return false;
+    // `readCore` runs beside the queue, and `loadMissing` can overlap a refresh of the first notice page, so an answer to an older read must not replace a newer one.
+    if ((name === "status" || (name === "notices" && id === undefined)) && (before?.asked ?? 0) > asked) return false;
     switch (result.kind) {
       case "data": {
         // A read can still hold as unread what was marked after it set out, so every marking confirmed since then is applied.
-        const data = name === "notices" ? this.noticeMarks.slice(marked).reduce(readThrough, result.data as Routes["notices"]) : result.data;
+        const data = name === "notices" ? (() => {
+          const page = result.data as Routes["notices"], cursor = noticeCursor(id);
+          this.noteNoticeOrder(page.notices, cursor);
+          // A burst can replace the whole first page; link its tail to the newest known notice it pushed off.
+          const prevPage = before?.data as Routes["notices"] | undefined;
+          if (id === undefined && prevPage && page.notices.length === NOTICE_PAGE) {
+            const ids = new Set(page.notices.map((n) => n.id));
+            const prev = prevPage.notices.find((n) => !ids.has(n.id));
+            const last = page.notices[page.notices.length - 1];
+            if (prev && prev.at <= last.at) this.linkNotice(last.id, prev.id);
+          }
+          return this.noticeMarks.slice(marked).reduce((cur, mark) => readThrough(cur, mark, cursor), page);
+        })() : result.data;
         this.entries.set(key, { data, receivedAt: result.at, status: "ok", asked, mark });
         return true;
       }
@@ -420,13 +440,38 @@ export class Store {
   /** A retry pressed while an older page is being read joins that read, so if it fails the page is read once more. */
   retryOlderNotices(): void { for (const read of this.olderNotices.values()) read.again = true; }
 
+  private linkNotice(newer: string, older: string): void {
+    if (newer === older) return;
+    let next = this.noticeAfter.get(newer);
+    if (next?.has(older) || this.olderFrom(older).has(newer)) return;
+    if (!next) this.noticeAfter.set(newer, (next = new Set()));
+    next.add(older);
+  }
+  private noteNoticeOrder(notices: readonly Notice[], cursor?: string): void {
+    if (cursor && notices.length) this.linkNotice(cursor, notices[0].id);
+    for (let i = 0; i + 1 < notices.length; i += 1) this.linkNotice(notices[i].id, notices[i + 1].id);
+  }
+  private olderFrom(id: string): Set<string> {
+    const older = new Set([id]);
+    for (const cur of older) for (const next of this.noticeAfter.get(cur) ?? []) older.add(next);
+    return older;
+  }
+
   /** Marks every notice up to this one read. What the app holds follows as soon as the core confirms it, without waiting for the change stream. */
   async markNoticesRead(through: Notice): Promise<WriteResult<NoticeUnread>> {
     const result = await this.source.markNoticesRead(through.id);
     if (!result.ok) return result;
-    const mark = { through, unread: result.data.unread };
+    const mark: NoticeMark = { through, unread: result.data.unread, older: this.olderFrom(through.id) };
     this.noticeMarks.push(mark);
-    for (const [key, entry] of this.entries) if ((key === "notices" || key.startsWith("notices:")) && entry.data !== undefined) this.entries.set(key, { ...entry, data: readThrough(entry.data as Routes["notices"], mark) });
+    let before: number;
+    do {
+      before = mark.older.size;
+      for (const [key, entry] of this.entries) {
+        if ((key !== "notices" && !key.startsWith("notices:")) || entry.data === undefined) continue;
+        const cursor = key.startsWith("notices:") ? noticeCursor(key.slice("notices:".length)) : undefined;
+        this.entries.set(key, { ...entry, data: readThrough(entry.data as Routes["notices"], mark, cursor) });
+      }
+    } while (mark.older.size > before);
     this.changed();
     return result;
   }

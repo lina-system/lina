@@ -395,7 +395,8 @@ async fn todo_close_in_chat_and_engine_todo_list() {
 async fn todo_close_takes_the_typed_words_of_the_turn_and_not_the_text_of_a_file() {
     const FILED: &str = "Pay the full deposit today.";
     let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, FILED);
-    let file = json!({"type": "file", "name": "note.txt", "media_type": "text/plain", "data": data});
+    let file =
+        json!({"type": "file", "name": "note.txt", "media_type": "text/plain", "data": data});
     let typed = "No, wait until Monday.";
     let db = alpha_db("talk_close_typed_words");
     let new = NewTodo {
@@ -421,11 +422,19 @@ async fn todo_close_takes_the_typed_words_of_the_turn_and_not_the_text_of_a_file
         .0;
     let args = json!({"todo": asked, "answer": "Decided.", "source": "this_turn"});
     let close = |id: &str| call1(id, "todo_close", args.clone());
-    let (m, core) = run(&db, rs! { close("call_file"), says("Noted."), close("call_typed"), says("Noted.") });
-    done(&frames(&whole(talk(&core, "alpha", json!({"parts": [file]})).await).await));
+    let (m, core) = run(
+        &db,
+        rs! { close("call_file"), says("Noted."), close("call_typed"), says("Noted.") },
+    );
+    done(&frames(
+        &whole(talk(&core, "alpha", json!({"parts": [file]})).await).await,
+    ));
     let refused = result_of(&m.requests()[1].body, "call_file");
     assert!(refused["error"].is_string(), "{refused}");
-    assert_eq!(item_json(&core, &asked.to_string()).await["todo"]["answer"], Value::Null);
+    assert_eq!(
+        item_json(&core, &asked.to_string()).await["todo"]["answer"],
+        Value::Null
+    );
     let both = json!({"parts": [{"type": "text", "text": typed}, file]});
     done(&frames(&whole(talk(&core, "alpha", both).await).await));
     let closed = item_json(&core, &asked.to_string()).await;
@@ -458,7 +467,11 @@ async fn todo_close_finds_the_words_before_a_file_and_names_the_card_they_answer
     };
     let (deposit, hall) = (open("Pay the deposit?").await, open("Keep the hall?").await);
     let close = |id: &str, todo: uuid::Uuid| {
-        call1(id, "todo_close", json!({"todo": todo, "answer": "Decided.", "source": "this_turn"}))
+        call1(
+            id,
+            "todo_close",
+            json!({"todo": todo, "answer": "Decided.", "source": "this_turn"}),
+        )
     };
     let ask = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "It is free."});
     let (release, gate) = std::sync::mpsc::channel();
@@ -492,5 +505,8 @@ async fn todo_close_finds_the_words_before_a_file_and_names_the_card_they_answer
     })
     .await;
     assert_eq!(closed["todo"]["answer"], "Monday");
-    assert_eq!(closed["todo"]["note"], "Decided. (the person's answer to \"Which day?\")");
+    assert_eq!(
+        closed["todo"]["note"],
+        "Decided. (the person's answer to \"Which day?\")"
+    );
 }

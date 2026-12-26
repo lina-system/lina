@@ -1,38 +1,28 @@
-import type { AgentSource, SingleResult, TaskSize } from "./task-details";
-export { TASK_SUBAGENT_PROGRESS_CHANNEL, TASK_SUBAGENT_LIFECYCLE_CHANNEL } from "./session-observer-registry";
-export type { SubagentProgressPayload, SubagentLifecyclePayload, SubagentRunEnd } from "./session-observer-registry";
-import { type BaseType, type FluentType, type } from "@lina-agent-runtime/schema";
-import { $env, isRecord } from "@lina-agent-runtime/utils";
-
 import type { Agent, AgentPreModelCallStop, AgentToolResult } from "@lina-agent-runtime/agent-core";
 import type { Tool } from "@lina-agent-runtime/ai";
+import { type BaseType, type FluentType, type } from "@lina-agent-runtime/schema";
+import { $env, isRecord } from "@lina-agent-runtime/utils";
 import type { ServiceTierInheritSettingValue } from "../config/service-tier";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { AgentSessionEvent } from "../session/agent-session";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
+import type { AgentSource, SingleResult, TaskSize } from "./task-details";
 
-const parseNumber = (value: string | undefined, defaultValue: number): number => {
-	if (value) {
-		try {
-			const number = Number.parseInt(value, 10);
-			if (!Number.isNaN(number) && number > 0) {
-				return number;
-			}
-		} catch {}
-	}
-	return defaultValue;
+export { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "./session-observer-registry";
+export type { SubagentLifecyclePayload, SubagentProgressPayload, SubagentRunEnd } from "./session-observer-registry";
+
+const parsePositiveInt = (value: string | undefined, fallback: number): number => {
+	const parsed = value ? Number.parseInt(value, 10) : Number.NaN;
+	return !Number.isNaN(parsed) && parsed > 0 ? parsed : fallback;
 };
 
-/** Maximum output bytes per agent */
-export const MAX_OUTPUT_BYTES = parseNumber($env.PI_TASK_MAX_OUTPUT_BYTES, 500_000);
-
-/** Maximum output lines per agent */
-export const MAX_OUTPUT_LINES = parseNumber($env.PI_TASK_MAX_OUTPUT_LINES, 5000);
-
-/** EventBus channel for raw subagent events */
+/** Maximum output bytes per agent. */
+export const MAX_OUTPUT_BYTES = parsePositiveInt($env.PI_TASK_MAX_OUTPUT_BYTES, 500_000);
+/** Maximum output lines per agent. */
+export const MAX_OUTPUT_LINES = parsePositiveInt($env.PI_TASK_MAX_OUTPUT_LINES, 5000);
+/** EventBus channel for raw subagent events. */
 export const TASK_SUBAGENT_EVENT_CHANNEL = "task:subagent:event";
 
-/** Payload emitted on TASK_SUBAGENT_EVENT_CHANNEL */
 export interface SubagentEventPayload {
 	id: string;
 	event: AgentSessionEvent;
@@ -40,10 +30,11 @@ export interface SubagentEventPayload {
 	reasoningEffort?: string;
 }
 
-// Keep this explicit: ArkType serializes `unknown` as a boolean subschema, which llama.cpp grammars reject.
+// Keep explicit: ArkType serializes `unknown` as a boolean subschema, which llama.cpp grammars reject.
 const outputSchemaInputSchema = type("object | boolean | string | null");
 // Coarse per-spawn thinking effort; must stay in sync with TASK_EFFORTS in ../thinking.
 const effortRule = '"lo" | "med" | "hi"' as const;
+const TASK_AGENT_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /**
  * Keep a batch item's `model` key through undeclared-key deletion: argument
@@ -62,6 +53,94 @@ function keepItemModelKey<T, I>(item: FluentType<T, I>): FluentType<unknown, I> 
 	});
 }
 
+function guardBatchAgent(schema: BaseType): BaseType {
+	// Inspect before undeclared-key deletion can erase the requested top-level agent.
+	return schema.in
+		.narrow((params, ctx) => {
+			if (params !== null && typeof params === "object" && Object.hasOwn(params, "agent")) {
+				return ctx.reject("a batch with `agent` specified in `tasks[].agent`, not at the top level");
+			}
+			return true;
+		})
+		.pipe(schema);
+}
+
+interface TaskSchemaOptions {
+	isolationEnabled: boolean;
+	batchEnabled: boolean;
+	effortEnabled?: boolean;
+	sizeEnabled?: boolean;
+	evalToolsEnabled?: boolean;
+	structured?: boolean;
+	steps?: boolean;
+	defaultAgent?: string;
+	perCallModel?: boolean;
+	again?: boolean;
+	detach?: boolean;
+}
+
+function buildTaskSchema(
+	options: Required<Omit<TaskSchemaOptions, "sizeEnabled">> & { sizeEnabled: boolean },
+): BaseType {
+	const trimmed = options.defaultAgent.trim();
+	const agent = TASK_AGENT_NAME_PATTERN.test(trimmed) ? `string = '${trimmed}'` : "string";
+	const detachField = options.detach ? { "detach?": "boolean" } : {};
+	const isolatedField = options.isolationEnabled ? { "isolated?": "boolean" } : {};
+	const itemFields = {
+		"name?": "string",
+		agent,
+		...(options.steps ? { steps: "string[]" } : { task: "string" }),
+		solutionSpace: "string",
+		...(options.effortEnabled && { "effort?": effortRule }),
+		...(options.structured && { "outputSchema?": outputSchemaInputSchema, "schemaMode?": '"permissive" | "strict"' }),
+		...(options.evalToolsEnabled && { "tools?": "string[]" }),
+		// `model` is declared only when the caller may send it: a per-call selector
+		// while `task.perCallModel` allows task calls. An undeclared `model` still
+		// reaches preflight (root keys survive lenient validation; batch items keep
+		// it via keepItemModelKey) and is refused there.
+		...(options.perCallModel && { "model?": "string" }),
+		...(options.sizeEnabled && { "size?": '"S" | "M" | "L"' }),
+		...(options.again && { "again?": "string" }),
+	};
+	if (!options.batchEnabled) {
+		return type.raw({ ...itemFields, ...detachField, ...isolatedField, "+": "delete" });
+	}
+	return guardBatchAgent(
+		type.raw({
+			context: "string",
+			...detachField,
+			tasks: keepItemModelKey(type.raw({ ...itemFields, ...isolatedField, "+": "delete" })).array(),
+			"+": "delete",
+		}),
+	);
+}
+
+const taskSchemaCache = new Map<string, BaseType>();
+
+/** Build (and cache) the task wire schema for the current settings and spawn policy. */
+export function getTaskSchema(options: TaskSchemaOptions): TaskToolSchemaInstance {
+	const resolved = {
+		isolationEnabled: options.isolationEnabled,
+		batchEnabled: options.batchEnabled,
+		defaultAgent: options.defaultAgent ?? "task",
+		effortEnabled: options.effortEnabled ?? false,
+		sizeEnabled: options.sizeEnabled ?? false,
+		evalToolsEnabled: options.evalToolsEnabled ?? true,
+		structured: options.structured ?? true,
+		steps: options.steps ?? false,
+		perCallModel: options.perCallModel ?? false,
+		again: options.again ?? false,
+		detach: options.detach ?? false,
+	};
+	const key = `${resolved.sizeEnabled}:${resolved.isolationEnabled}:${resolved.batchEnabled}:${resolved.effortEnabled}:${resolved.evalToolsEnabled}:${resolved.structured}:${resolved.steps}:${resolved.perCallModel}:${resolved.again}:${resolved.detach}:${resolved.defaultAgent}`;
+	let schema = taskSchemaCache.get(key);
+	if (!schema) {
+		schema = buildTaskSchema(resolved);
+		taskSchemaCache.set(key, schema);
+	}
+	return schema;
+}
+
 export const taskItemSchema = type({
 	"name?": "string",
 	agent: "string = 'task'",
@@ -70,17 +149,6 @@ export const taskItemSchema = type({
 	"outputSchema?": outputSchemaInputSchema,
 	"schemaMode?": '"permissive" | "strict"',
 	"tools?": "string[]",
-	"+": "delete",
-});
-const taskItemSchemaIsolated = type({
-	"name?": "string",
-	agent: "string = 'task'",
-	task: "string",
-	solutionSpace: "string",
-	"outputSchema?": outputSchemaInputSchema,
-	"schemaMode?": '"permissive" | "strict"',
-	"tools?": "string[]",
-	"isolated?": "boolean",
 	"+": "delete",
 });
 
@@ -95,260 +163,31 @@ export const taskSchema = type({
 	"isolated?": "boolean",
 	"+": "delete",
 });
-const taskSchemaNoIsolation = type({
-	"name?": "string",
-	agent: "string = 'task'",
-	task: "string",
-	solutionSpace: "string",
-	"outputSchema?": outputSchemaInputSchema,
-	"schemaMode?": '"permissive" | "strict"',
-	"tools?": "string[]",
-	"+": "delete",
-});
-function guardBatchAgent(schema: BaseType): BaseType {
-	// Inspect the input before undeclared-key deletion can erase the requested agent.
-	return schema.in
-		.narrow((params, ctx) => {
-			if (params !== null && typeof params === "object" && Object.hasOwn(params, "agent")) {
-				return ctx.reject("a batch with `agent` specified in `tasks[].agent`, not at the top level");
-			}
-			return true;
-		})
-		.pipe(schema);
-}
 
-const taskSchemaBatch = guardBatchAgent(
-	type.raw({
-		context: "string",
-		tasks: keepItemModelKey(taskItemSchemaIsolated).array(),
-		"+": "delete",
-	}),
-);
-const taskSchemaBatchNoIsolation = guardBatchAgent(
-	type.raw({
-		context: "string",
-		tasks: keepItemModelKey(taskItemSchema).array(),
-		"+": "delete",
-	}),
-);
-const ALL_TASK_SCHEMAS = [taskSchema, taskSchemaNoIsolation, taskSchemaBatch, taskSchemaBatchNoIsolation] as const;
+/** Active task tool parameter schema for the current isolation / batch flags. */
+export type TaskToolSchemaInstance = typeof taskSchema | BaseType;
 
-type DynamicTaskSchema = (typeof ALL_TASK_SCHEMAS)[number];
-export type TaskSchema = typeof taskSchema;
-/** Active task tool parameter schema for the current isolation / batch flags */
-export type TaskToolSchemaInstance = DynamicTaskSchema | BaseType;
-
-const TASK_AGENT_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
-const taskSchemaCache = new Map<string, BaseType>();
-
-function taskAgentSchemaRule(defaultAgent: string): string {
-	const trimmed = defaultAgent.trim();
-	if (TASK_AGENT_NAME_PATTERN.test(trimmed)) {
-		return `string = '${trimmed}'`;
-	}
-	return "string";
-}
-
-function createTaskSchema(options: {
-	isolationEnabled: boolean;
-	batchEnabled: boolean;
-	defaultAgent: string;
-	effortEnabled: boolean;
-	sizeEnabled?: boolean;
-	evalToolsEnabled: boolean;
-	structured: boolean;
-	steps: boolean;
-	perCallModel: boolean;
-	again: boolean;
-	detach: boolean;
-}): BaseType {
-	const agent = taskAgentSchemaRule(options.defaultAgent);
-	const taskFields = options.steps ? { steps: "string[]" } : { task: "string" };
-	const effortField = options.effortEnabled ? { "effort?": effortRule } : {};
-	const schemaFields = options.structured
-		? { "outputSchema?": outputSchemaInputSchema, "schemaMode?": '"permissive" | "strict"' }
-		: {};
-	const toolsField = options.evalToolsEnabled ? { "tools?": "string[]" } : {};
-	// `model` is declared only when the caller may send it: a per-call selector
-	// while `task.perCallModel` allows task calls. An
-	// undeclared `model` still reaches preflight (root keys survive lenient
-	// validation; batch items keep it via keepItemModelKey) and is refused there.
-	const gatedFields = {
-		...(options.perCallModel && { "model?": "string" }),
-		...(options.sizeEnabled && { "size?": '"S" | "M" | "L"' }),
-		...(options.again && { "again?": "string" }),
-	};
-	const detachField = options.detach ? { "detach?": "boolean" } : {};
-	if (options.batchEnabled) {
-		if (options.isolationEnabled) {
-			const item = type.raw({
-				"name?": "string",
-				agent,
-				...taskFields,
-				solutionSpace: "string",
-				...effortField,
-				...schemaFields,
-				...toolsField,
-				...gatedFields,
-				"isolated?": "boolean",
-				"+": "delete",
-			});
-			return guardBatchAgent(
-				type.raw({
-					context: "string",
-					...detachField,
-					tasks: keepItemModelKey(item).array(),
-					"+": "delete",
-				}),
-			);
-		}
-		const item = type.raw({
-			"name?": "string",
-			agent,
-			...taskFields,
-			solutionSpace: "string",
-			...effortField,
-			...schemaFields,
-			...toolsField,
-			...gatedFields,
-			"+": "delete",
-		});
-		return guardBatchAgent(
-			type.raw({
-				context: "string",
-				...detachField,
-				tasks: keepItemModelKey(item).array(),
-				"+": "delete",
-			}),
-		);
-	}
-	if (options.isolationEnabled) {
-		return type.raw({
-			"name?": "string",
-			agent,
-			...taskFields,
-			solutionSpace: "string",
-			...effortField,
-			...schemaFields,
-			...toolsField,
-			...gatedFields,
-			...detachField,
-			"isolated?": "boolean",
-			"+": "delete",
-		});
-	}
-	return type.raw({
-		"name?": "string",
-		agent,
-		...taskFields,
-		solutionSpace: "string",
-		...effortField,
-		...schemaFields,
-		...toolsField,
-		...gatedFields,
-		...detachField,
-		"+": "delete",
-	});
-}
-
-/** Build the task wire schema for the current settings and spawn policy. */
-export function getTaskSchema(options: {
-	isolationEnabled: boolean;
-	batchEnabled: boolean;
-	effortEnabled?: boolean;
-	sizeEnabled?: boolean;
-	/** Advertise the `tools` field for eval-defined tools (`eval.tools.enabled`, default on). */
-	evalToolsEnabled?: boolean;
-	/** Advertise `outputSchema`/`schemaMode` (`task.structured`); default on. */
-	structured?: boolean;
-	/** Advertise `steps` instead of `task` (`task.steps`); default off. */
-	steps?: boolean;
-	defaultAgent?: string;
-	/** Advertise the per-call `model` field (`task.perCallModel` allows task calls); default off. */
-	perCallModel?: boolean;
-	/** Advertise `again`, the id of the run an item is given again for (`HostedSubagents.parts`); default off. */
-	again?: boolean;
-	/** Advertise `detach` for core-owned background research subagents (`HostedSubagents.detachTask`); default off. */
-	detach?: boolean;
-}): TaskToolSchemaInstance {
-	const defaultAgent = options.defaultAgent ?? "task";
-	const effortEnabled = options.effortEnabled ?? false;
-	const evalToolsEnabled = options.evalToolsEnabled ?? true;
-	const structured = options.structured ?? true;
-	const steps = options.steps ?? false;
-	const perCallModel = options.perCallModel ?? false;
-	const again = options.again ?? false;
-	const detach = options.detach ?? false;
-	if (
-		!options.sizeEnabled &&
-		defaultAgent === "task" &&
-		!effortEnabled &&
-		evalToolsEnabled &&
-		structured &&
-		!steps &&
-		!perCallModel &&
-		!again &&
-		!detach
-	) {
-		if (options.batchEnabled) return options.isolationEnabled ? taskSchemaBatch : taskSchemaBatchNoIsolation;
-		return options.isolationEnabled ? taskSchema : taskSchemaNoIsolation;
-	}
-	const key = `${options.sizeEnabled ? "size" : "plain"}:${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}:${again ? "again" : "once"}:${detach ? "detach" : "inline"}:${defaultAgent}`;
-	const cached = taskSchemaCache.get(key);
-	if (cached) return cached;
-	const schema = createTaskSchema({
-		...options,
-		steps,
-		effortEnabled,
-		evalToolsEnabled,
-		structured,
-		defaultAgent,
-		perCallModel,
-		again,
-		detach,
-	});
-	taskSchemaCache.set(key, schema);
-	return schema;
-}
-
-/**
- * Whether an agent at `taskDepth` may still spawn children — i.e. it currently
- * holds the `task` tool. Mirrors the task-tool availability gate;
- * `maxRecursionDepth < 0` disables the cap entirely.
- */
+/** Whether an agent at `taskDepth` may still spawn children (`maxRecursionDepth < 0` disables cap). */
 export function canSpawnAtDepth(maxRecursionDepth: number, taskDepth: number): boolean {
 	return maxRecursionDepth < 0 || taskDepth < maxRecursionDepth;
 }
 
-/**
- * A host that owns its sessions (LINA's core) runs each subagent as the session that starts it, narrowed: the same
- * system prompt followed by one subagent block, the same tools, and the host's limits.
- */
+/** Host-owned subagent runtime interface (e.g. LINA core). */
 export interface HostedSubagents {
 	modelForSize?(size?: TaskSize): string;
-	/** The host's agents, offered beside the bundled ones; one of a bundled agent's name replaces it. */
 	readonly agents: readonly AgentDefinition[];
-	/** The system prompt of a subagent whose agent's text is `role`, given the `task` call's shared `context`. */
 	systemPrompt(role: string, context: string): string[];
-	/** The host's tools as a subagent calls them. */
 	readonly customTools: readonly CustomTool[];
-	/** Awaited before each model request of subagent `id`; a stop ends its run with the stop's reason as its result. */
 	beforeRequest(
 		id: string,
 		agent: Agent,
 		signal?: AbortSignal,
 	): Promise<AgentPreModelCallStop | undefined> | AgentPreModelCallStop | undefined;
-	/** Each session builds its own catalog from the tools it received. */
-	toolCatalog?(tools: readonly Pick<CustomTool, "name" | "loadMode" | "mcpServerName">[]):
-		| {
-				search: CustomTool;
-				toolsForRequest(tools: Tool[]): Tool[];
-		  }
-		| undefined;
-	/** The session's last word on each tool result, a subagent's too (`CreateAgentSessionOptions.boundToolResult`). */
+	toolCatalog?(
+		tools: readonly Pick<CustomTool, "name" | "loadMode" | "mcpServerName">[],
+	): { search: CustomTool; toolsForRequest(tools: Tool[]): Tool[] } | undefined;
 	boundToolResult?(result: AgentToolResult<unknown>): AgentToolResult<unknown>;
 	readonly parts?: HostedParts;
-	/** Hand a non-blocking `task` spawn to the host so it outlives the turn and restarts. */
 	detachTask?(request: DetachTaskRequest, signal?: AbortSignal): Promise<{ jobId?: string; error?: string }>;
 }
 
@@ -371,7 +210,7 @@ export interface PartPlan {
 	agent?: string;
 	model?: string;
 	assignment?: string;
-	/** What is left of the part's time budget, which caps this start in place of `task.maxRuntimeMs`. */
+	/** Remaining part budget, overriding `task.maxRuntimeMs`. */
 	maxRuntimeMs?: number;
 }
 
@@ -380,11 +219,10 @@ export class PartRefused extends Error {}
 
 export interface HostedParts {
 	plan(item: { agent?: string; task: string; again?: string; size?: TaskSize }, spot: PartSpot): PartPlan | undefined;
-	/** A new plan replaces a failed start, after any wait it takes, which `signal` ends. An absent result releases a reservation after an exception. */
 	settled(result: SingleResult | undefined, spot: PartSpot, signal?: AbortSignal): Promise<PartPlan | undefined>;
 }
 
-/** The agents `task` offers: the host's first, then each bundled or discovered one the host's do not replace. */
+/** Offered agents: the host's first, then discovered ones not shadowed by name. */
 export function offeredAgents(
 	found: readonly AgentDefinition[],
 	hosted: HostedSubagents | undefined,
@@ -394,7 +232,7 @@ export function offeredAgents(
 	return [...hosted.agents, ...found.filter(agent => !names.has(agent.name))];
 }
 
-/** Agent definition (bundled or discovered) */
+/** Agent definition (bundled or discovered). */
 export interface AgentDefinition {
 	name: string;
 	description: string;
@@ -403,20 +241,15 @@ export interface AgentDefinition {
 	spawns?: string[] | "*";
 	model?: string[];
 	thinkingLevel?: ConfiguredThinkingLevel;
-	/** Service tier the user tagged on a model mention (`^model:fast`); outranks `task.agentServiceTierOverrides`. */
 	serviceTier?: ServiceTierInheritSettingValue;
 	output?: unknown;
 	blocking?: boolean;
-	/** `true` = task spawns keep this agent's `output` schema, and with it the `yield` tool, even when `task.structured` is off. */
+	/** Keeps this agent's `output` schema and `yield` tool even when `task.structured` is off. */
 	structured?: boolean;
 	autoloadSkills?: string[];
-	/** When `false`, the agent's `read` tool returns verbatim file content instead of structural summaries. */
 	readSummarize?: boolean;
-	/** When `false`, spawned sessions get no memory recall, memory tools, or autolearn, so they neither read nor write the memory bank. */
 	memory?: boolean;
-	/** Prewalk hand-off for the spawned session: `true` = switch to the default prewalk target at the first edit/write, string = custom target model pattern. */
 	prewalk?: boolean | string;
-	/** Advisor for spawned sessions of this agent: `true` = advise with the default advisor-role model, string = advise with that model pattern (optional `:level` suffix). Absent/`false` = no advisor. */
 	advisor?: boolean | string;
 	source: AgentSource;
 	filePath?: string;

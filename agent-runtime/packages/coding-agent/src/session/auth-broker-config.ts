@@ -42,15 +42,6 @@ import {
 } from "../config/model-settings";
 import { cfgRetryUsageReservePct } from "./settings";
 
-export interface AuthBrokerClientConfig {
-	url: string;
-	token: string;
-}
-
-export function getAuthBrokerTokenFilePath(): string {
-	return path.join(getAgentDir(), "..", "auth-broker.token");
-}
-
 function parseAuthAccountPolicies(value: unknown): AuthAccountPolicies {
 	if (value === undefined) return [];
 	if (!Array.isArray(value)) {
@@ -151,8 +142,7 @@ type AuthDiscoveryOptions = {
 	authStorageOptions?: Omit<AuthStorageOptions, "accountPolicies" | "configValueResolver" | "sourceLabel">;
 };
 
-/** Where auth discovery reads effective settings from; see {@link loadEffectiveAuthAccountPolicyConfig}. */
-export interface EffectiveSettingsScope {
+interface EffectiveSettingsScope {
 	/** Already-resolved settings; wins over every other source. */
 	settings?: Settings;
 	cwd?: string;
@@ -164,7 +154,7 @@ export interface EffectiveSettingsScope {
  * global instance when it targets the same agent dir (and cwd, when given), else a
  * read-only load so `--config`/`PI_CONFIG_FILES`/project overlays still apply.
  */
-export async function resolveEffectiveSettings({
+async function resolveEffectiveSettings({
 	settings,
 	cwd,
 	agentDir = getAgentDir(),
@@ -181,7 +171,7 @@ export async function resolveEffectiveSettings({
 	return Settings.loadReadOnly({ cwd, agentDir });
 }
 
-export async function loadEffectiveAuthAccountPolicyConfig(
+async function loadEffectiveAuthAccountPolicyConfig(
 	scope: EffectiveSettingsScope = {},
 ): Promise<AuthAccountPolicyConfig> {
 	const settings = await resolveEffectiveSettings(scope);
@@ -189,14 +179,6 @@ export async function loadEffectiveAuthAccountPolicyConfig(
 		accountPolicies: parseAuthAccountPolicies(cfgAuthAccountPolicies.get(settings)),
 		defaultReservePct: parseUsageReservePct(cfgRetryUsageReservePct.get(settings)),
 	};
-}
-
-export function resolveAuthBrokerConfig(): Promise<AuthBrokerClientConfig | null> {
-	return Promise.resolve(null);
-}
-
-export async function credentialStoreLabel(_provider: string): Promise<string> {
-	return getAgentDbPath();
 }
 
 /** Settings a long-lived auth storage follows (see {@link createAuthStorageSettingsSync}). */
@@ -214,14 +196,14 @@ const cfgAuthStorageSettings = combine({
  * read-only or resolved settings, with nothing bound, call this themselves, or the providers
  * stay paused there. Loaded credential pools refilter on their next read, so order does not matter.
  */
-export function applyUnpausedProviders(settings: Settings): void {
+function applyUnpausedProviders(settings: Settings): void {
 	const owner = effectsSettings();
 	if (owner !== undefined && owner !== settings) return;
 	setUnpausedProviders(cfgOperatorUnpausedProviders.get(settings));
 }
 
 /** Live link between settings and a long-lived `AuthStorage`; see {@link createAuthStorageSettingsSync}. */
-export interface AuthStorageSettingsSync {
+interface AuthStorageSettingsSync {
 	/** Resolves once every change delivered so far has been applied (or logged as failed). */
 	settled(): Promise<void>;
 	/** Stops following settings; session scopes stop on dispose without it. */
@@ -319,8 +301,4 @@ export async function discoverSessionAuthStorage(
 				parseUsageReservePct(cfgRetryUsageReservePct.get(effective)),
 		},
 	});
-}
-
-export async function describeAuthBrokerStartupError(_error: unknown): Promise<string | null> {
-	return null;
 }

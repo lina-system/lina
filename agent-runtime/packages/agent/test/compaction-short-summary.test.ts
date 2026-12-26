@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { ThinkingLevel } from "@lina-agent-runtime/agent-core";
-import { type CompactionSettings, compact, type SummaryOptions } from "@lina-agent-runtime/agent-core/compaction";
+import {
+	type CompactionSettings,
+	compact,
+	generateSummary,
+	type SummaryOptions,
+} from "@lina-agent-runtime/agent-core/compaction";
 import { type AssistantMessage, Effort, type Model } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
 import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { createAssistantMessage } from "./helpers";
 import { makePreparation, sonnet, textReply } from "./helpers/tagent2";
@@ -88,6 +94,59 @@ describe("compaction short summary isolation", () => {
 			return textReply(SHORT);
 		});
 		await expectAbort({ completeImpl }, controller);
+	});
+
+	test("a thrown AbortError with a live caller signal keeps the full summary and omits shortSummary", async () => {
+		const controller = new AbortController();
+		let calls = 0;
+		const result = await run(
+			{
+				completeImpl: async () => {
+					if (++calls === 1) return textReply(FULL_SUMMARY);
+					throw new AIError.AbortError("inner timeout abort");
+				},
+			},
+			sonnet(),
+			controller.signal,
+		);
+		expect(controller.signal.aborted).toBe(false);
+		expect(result.summary.startsWith(FULL_SUMMARY)).toBe(true);
+		expect("shortSummary" in result).toBe(false);
+	});
+
+	test("an empty previousSummary falls back to No prior history. when nothing is summarized", async () => {
+		const result = await compact(
+			{ ...makePreparation({}), messagesToSummarize: [], previousSummary: "" },
+			sonnet(),
+			"key",
+			undefined,
+			undefined,
+			{ oneshotRetry: false, completeImpl: async () => textReply(SHORT) },
+		);
+		expect(result.summary).toBe("No prior history.");
+	});
+
+	test("an empty promptOverride falls back to the default summarization prompt", async () => {
+		let captured = "";
+		await generateSummary(
+			[{ role: "user", content: "hello", timestamp: 1 }],
+			sonnet(),
+			2048,
+			"key",
+			undefined,
+			undefined,
+			undefined,
+			{
+				promptOverride: "",
+				oneshotRetry: false,
+				completeImpl: async (_model, ctx) => {
+					const block = ctx.messages[0]?.content?.[0];
+					captured = block && typeof block === "object" && "text" in block ? String(block.text) : "";
+					return textReply("ok");
+				},
+			},
+		);
+		expect(captured).toContain("You MUST summarize the conversation");
 	});
 });
 

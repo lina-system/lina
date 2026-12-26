@@ -565,13 +565,12 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
-    // The backup loop is not counted: it takes a connection for one short read or write, and nothing waits for it.
-    const BACKGROUND_CONNECTIONS: usize = 14;
+    // The two backup upkeep loops (`backup::run`: due-backup checks and keeping `withdrawals.json`
+    // current) are left out on purpose: each takes a connection for one short read or write, and
+    // nothing waits for them.
     const MESSAGE_ADMISSION: usize = 1;
-    // The outside copy runs in a loop of its own.
     let required_pool = usize::from(engine_limit.get())
-        + BACKGROUND_CONNECTIONS
-        + usize::from(sync_url.is_some())
+        + lina_core::serve::background_connections(sync_url.is_some())
         + MESSAGE_ADMISSION;
     let pool = store_pool.unwrap_or(required_pool);
     if pool > tokio::sync::Semaphore::MAX_PERMITS {

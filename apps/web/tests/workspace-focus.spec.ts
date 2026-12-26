@@ -689,6 +689,50 @@ test("Escape over a goal's detail closes the search first, then the recent scree
   await expect(byId(page, "detail-pane")).toHaveCount(0);
 });
 
+test("the recent screens list has a visible edge in the dark and light themes at 390 and 1440", async ({ page }) => {
+  const dark = await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches);
+  for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+    await page.setViewportSize({ width, height });
+    await openCore(page, "#/talk/ag-1");
+    if (width < 900) {
+      await byId(page, "chat-back").click();
+      await expect(byId(page, "agent-talk")).toBeHidden();
+      await expect(byId(page, "nav-home")).toBeVisible();
+    }
+    await holdForRecent(page, "nav-home");
+    const menu = page.locator(".recent-tabs");
+    const m = await menu.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const behind = document.querySelector(".goal-list, .phone-main, .content") ?? document.body;
+      const borderAlpha = (() => {
+        const match = /rgba?\(([^)]+)\)/.exec(style.borderTopColor);
+        if (!match) return 0;
+        const parts = match[1].split(",").map((s) => Number(s.trim()));
+        return parts.length === 4 ? parts[3] : 1;
+      })();
+      return {
+        bg: style.backgroundColor,
+        behindBg: getComputedStyle(behind).backgroundColor,
+        borderWidth: parseFloat(style.borderTopWidth),
+        borderAlpha,
+        shadow: style.boxShadow,
+      };
+    });
+    const label = `${dark ? "dark" : "light"} ${width} ${JSON.stringify(m)}`;
+    expect(m.bg !== m.behindBg || (m.borderWidth >= 1 && m.borderAlpha > 0), label).toBe(true);
+    if (dark) {
+      expect(m.bg, label).not.toBe(m.behindBg);
+      expect(m.borderWidth >= 1 && m.borderAlpha > 0, label).toBe(true);
+    } else {
+      expect(m.borderWidth >= 1 && m.borderAlpha > 0, label).toBe(true);
+      expect(m.shadow, label).not.toBe("none");
+    }
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(byId(page, "nav-home")).toBeFocused();
+  }
+});
+
 test("a resize across the layout switch keeps the keyboard on the LINA symbol", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openCore(page);

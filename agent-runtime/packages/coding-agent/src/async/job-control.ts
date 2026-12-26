@@ -5,7 +5,19 @@
  */
 
 import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
-
+import { formatDuration, formatNumber } from "@lina-agent-runtime/utils";
+import { renderStructuredJson, structuredStatusLabel, taskAgentHandles } from "../session/async-job-delivery";
+import { AGENT_KILL_LABEL, type InterruptReason } from "../session/messages";
+import type { StructuredSubagentOutput } from "../task/task-details";
+import { parseConfiguredThinkingLevel } from "../thinking/levels";
+import type { ToolSession } from "../tools";
+import {
+	type AgentActivitySnapshot,
+	type CancelOutcome,
+	type CoordinationDetails,
+	isWaitingPollDetails,
+	type JobSnapshot,
+} from "../tools/details/wait";
 import {
 	type AsyncJob,
 	type AsyncJobDetails,
@@ -15,40 +27,26 @@ import {
 	type EvictedJob,
 } from "./job-manager";
 
-import { renderStructuredJson, structuredStatusLabel, taskAgentHandles } from "../session/async-job-delivery";
-import { AGENT_KILL_LABEL, type InterruptReason } from "../session/messages";
-import type { StructuredSubagentOutput } from "../task/task-details";
-import { parseConfiguredThinkingLevel } from "../thinking/levels";
+const trimmedString = (value: unknown): string | undefined =>
+	typeof value === "string" ? value.trim() || undefined : undefined;
 
-import type { ToolSession } from "../tools";
-
-import { formatDuration, formatNumber } from "@lina-agent-runtime/utils";
-import type { AgentActivitySnapshot, CancelOutcome, CoordinationDetails, JobSnapshot } from "../tools/details/wait";
-
-import { isWaitingPollDetails } from "../tools/details/wait";
+const finiteNumber = (value: unknown): number | undefined =>
+	typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
 /**
- * Resolve a list of job ids to job records visible to the calling agent.
- * Drops missing ids and ids owned by other agents, preventing cross-agent inspection.
+ * Resolve job ids visible to `ownerId`, dropping missing or foreign-owned jobs.
  * An unowned caller (`ownerId` undefined) sees only unowned jobs.
  */
 export function visibleJobs(manager: AsyncJobManagerApi, ids: string[], ownerId: string | undefined): AsyncJob[] {
 	const out: AsyncJob[] = [];
 	for (const id of ids) {
 		const job = manager.getJob(id);
-		if (!job) continue;
-		if (job.ownerId !== ownerId) continue;
-		out.push(job);
+		if (job && job.ownerId === ownerId) out.push(job);
 	}
 	return out;
 }
 
-/**
- * Settled jobs owned by `ownerId` whose completion was accepted but has not
- * reached the owner yet: delivery queued or awaiting yield-queue injection,
- * dead-lettered, or skipped while a `wait` watched it. Consumed, acknowledged,
- * and currently watched results are excluded.
- */
+/** Settled jobs owned by `ownerId` whose completion has not been consumed or suppressed. */
 export function undeliveredJobs(manager: AsyncJobManagerApi, ownerId: string | undefined): AsyncJob[] {
 	return manager
 		.getAllJobs({ ownerId })
@@ -61,43 +59,26 @@ export function undeliveredJobs(manager: AsyncJobManagerApi, ownerId: string | u
 }
 
 /**
- * Running subagents from the registry that are not covered by one of the
- * caller's running jobs. Agents woken via peer messaging (idle wake / park
- * revival) and spawns owned by another agent run with no AsyncJobManager
- * entry, yet the UI's agent badge counts them — a snapshot must account for
- * that activity instead of implying the system is quiet. Existence is
- * already public via the peer roster, so listing ids here leaks nothing new;
- * job *control* stays owner-scoped.
- *
- * Reporting deliberately uses the claimed `status`, not the session-corroborated
- * `registry.isRunning` used by the wait-sustaining gates: a ref that claims
- * `running` with no live turn is exactly the stale entry an operator must see
- * here to cancel it (#8634). Hiding it would match the badge count to nothing
- * and remove the only discovery path for the id.
+ * Running subagents not covered by one of the caller's running jobs (e.g.
+ * woken via peer messaging or owned by another agent). Uses claimed `status`
+ * rather than session-corroborated `isRunning` so stale registrations stay
+ * visible to cancel (#8634).
  */
 export function runningAgentsOutsideJobs(session: ToolSession): AgentActivitySnapshot[] {
 	const registry = session.agentRegistry;
 	if (!registry) return [];
 	const selfId = session.getAgentId?.() ?? undefined;
-	// Cover = the caller's RUNNING jobs only. A settled job still sitting in
-	// delivery retention must not hide its agent if that agent was re-woken
-	// (e.g. via a peer message) and is running again without a job.
+	// Cover only RUNNING jobs so a settled job in retention cannot hide a re-woken agent.
 	const covered = new Set<string>();
-	const manager = session.asyncJobManager;
-	if (manager) {
-		for (const job of manager.getRunningJobs({ ownerId: selfId })) {
-			covered.add(job.id);
-			if (job.agentId) covered.add(job.agentId);
-		}
+	for (const job of session.asyncJobManager?.getRunningJobs({ ownerId: selfId }) ?? []) {
+		covered.add(job.id);
+		if (job.agentId) covered.add(job.agentId);
 	}
 	const now = Date.now();
-	// Accepted runs that never terminalized: reported as actionable state
-	// instead of a generic stale-registration hint (#11079).
 	const staleAccepted = new Set(registry.staleAcceptedRuns().map(ref => ref.id));
 	const out: AgentActivitySnapshot[] = [];
 	for (const ref of registry.list()) {
-		if (ref.kind !== "sub" || ref.status !== "running") continue;
-		if (ref.id === selfId || covered.has(ref.id)) continue;
+		if (ref.kind !== "sub" || ref.status !== "running" || ref.id === selfId || covered.has(ref.id)) continue;
 		const acceptedAt = staleAccepted.has(ref.id) ? ref.lifecycle?.acceptedAt : undefined;
 		out.push({
 			id: ref.id,
@@ -111,22 +92,14 @@ export function runningAgentsOutsideJobs(session: ToolSession): AgentActivitySna
 	return out;
 }
 
-/**
- * Suffix flagging a claimed-running agent with no turn in flight; empty for a
- * live one. Shared by `jobs`, empty-wait results, and the `proc://` roster so
- * every surface tells a finished-but-unterminalized run (#11079) from real work.
- */
+/** Suffix flagging a claimed-running agent with no turn in flight; empty for a live one. */
 export function agentStaleNote(agent: AgentActivitySnapshot): string {
 	if (agent.live) return "";
-	// An accepted final result with no turn in flight is the #11079 leak:
-	// the run is over but the ref never terminalized, so say so actionably
-	// instead of the generic stale-registration hint.
 	return agent.acceptedAt !== undefined
 		? ` — final result accepted ${formatDuration(Math.max(0, Date.now() - agent.acceptedAt))} ago but still running; clear it with \`write proc://${agent.id}/kill\``
 		: " — no turn in flight (stale registration?)";
 }
 
-/** Model-facing lines for the running-agents section shared by `jobs` and empty-wait results. */
 function describeAgents(agents: AgentActivitySnapshot[]): string[] {
 	const lines = [`## Running Agents (${agents.length}) — not job-backed\n`];
 	for (const agent of agents) {
@@ -151,7 +124,6 @@ interface TrackedJobLike {
 	type: AsyncJobType;
 	status: string;
 	label: string;
-	/** See {@link AsyncJob.intent}. */
 	intent?: string;
 	startTime: number;
 	endTime?: number;
@@ -159,63 +131,34 @@ interface TrackedJobLike {
 	resultText?: string;
 	errorText?: string;
 	structured?: StructuredSubagentOutput;
-	/** See {@link AsyncJob.agentOutputPublished}. */
 	agentOutputPublished?: boolean;
 }
 
 export function snapshotJobs(session: ToolSession, jobs: TrackedJobLike[], live = false): JobSnapshot[] {
 	const now = Date.now();
+	const manager = session.asyncJobManager;
 	return jobs.map(j => {
-		const current = session.asyncJobManager?.getJob(j.id);
+		const current = manager?.getJob(j.id);
 		const latest = current ?? j;
-		const resultConsumed = session.asyncJobManager?.isJobResultConsumed(latest.id) === true;
-		let resolvedModel: string | undefined;
+		const resultConsumed = manager?.isJobResultConsumed(latest.id) === true;
 		const exitCode = typeof latest.latestDetails?.exitCode === "number" ? latest.latestDetails.exitCode : undefined;
-		let resolvedModelIdentity: string | undefined;
-		let resolvedThinkingLevel: JobSnapshot["resolvedThinkingLevel"];
-		let advisor = false;
-		let completionPercent: number | undefined;
-		let stage: string | undefined;
-		let requests: number | undefined;
-		let cost: number | undefined;
-		let contextTokens: number | undefined;
-		let contextWindow: number | undefined;
-		if (latest.type === "task") {
-			// A collided job id is suffixed (`Foo-2`) while its agent id stays `Foo`.
-			const progressRecord = agentProgress(latest.latestDetails, current?.agentId ?? latest.id);
-			if (progressRecord) {
-				const modelValue = progressRecord?.resolvedModel;
-				if (typeof modelValue === "string") {
-					const trimmed = modelValue.trim();
-					if (trimmed) resolvedModel = trimmed;
-				}
-				const identityValue = progressRecord?.resolvedModelIdentity;
-				if (typeof identityValue === "string") {
-					const trimmed = identityValue.trim();
-					if (trimmed) resolvedModelIdentity = trimmed;
-				}
-				const thinkingValue = progressRecord?.resolvedThinkingLevel;
-				if (typeof thinkingValue === "string") {
-					resolvedThinkingLevel = parseConfiguredThinkingLevel(thinkingValue);
-				}
-				advisor = progressRecord?.advisor === true;
-				const completionValue = progressRecord?.completionPercent;
-				if (typeof completionValue === "number" && Number.isFinite(completionValue)) {
-					completionPercent = completionValue;
-				}
-				const stageValue = progressRecord?.stage;
-				if (typeof stageValue === "string") {
-					const trimmed = stageValue.trim();
-					if (trimmed) stage = trimmed;
-				}
-				requests = finiteNumber(progressRecord?.requests);
-				cost = finiteNumber(progressRecord?.cost);
-				contextTokens = finiteNumber(progressRecord?.contextTokens);
-				contextWindow = finiteNumber(progressRecord?.contextWindow);
-			}
-		}
+		const agentUrlId = latest.type === "task" ? (current?.agentId ?? latest.id) : undefined;
+		// A collided job id is suffixed (`Foo-2`) while its agent id stays `Foo`.
+		const progress = agentUrlId !== undefined ? agentProgress(latest.latestDetails, agentUrlId) : undefined;
+		const resolvedModel = trimmedString(progress?.resolvedModel);
+		const resolvedModelIdentity = trimmedString(progress?.resolvedModelIdentity);
+		const resolvedThinkingLevel =
+			typeof progress?.resolvedThinkingLevel === "string"
+				? parseConfiguredThinkingLevel(progress.resolvedThinkingLevel)
+				: undefined;
+		const completionPercent = finiteNumber(progress?.completionPercent);
+		const stage = trimmedString(progress?.stage);
+		const requests = finiteNumber(progress?.requests);
+		const cost = finiteNumber(progress?.cost);
+		const contextTokens = finiteNumber(progress?.contextTokens);
+		const contextWindow = finiteNumber(progress?.contextWindow);
 		const running = latest.status === "running";
-		const widget = current ? session.asyncJobManager?.widgets?.view(current) : undefined;
+		const widget = current ? manager?.widgets?.view(current) : undefined;
 		return {
 			id: latest.id,
 			type: latest.type,
@@ -229,7 +172,7 @@ export function snapshotJobs(session: ToolSession, jobs: TrackedJobLike[], live 
 			...(resolvedModel ? { resolvedModel } : {}),
 			...(resolvedModelIdentity ? { resolvedModelIdentity } : {}),
 			...(resolvedThinkingLevel !== undefined ? { resolvedThinkingLevel } : {}),
-			...(advisor ? { advisor: true } : {}),
+			...(progress?.advisor === true ? { advisor: true } : {}),
 			...(completionPercent !== undefined && running ? { completionPercent } : {}),
 			...(stage ? { stage } : {}),
 			...(requests !== undefined && running ? { requests } : {}),
@@ -241,24 +184,13 @@ export function snapshotJobs(session: ToolSession, jobs: TrackedJobLike[], live 
 			...(!resultConsumed && latest.errorText ? { errorText: latest.errorText } : {}),
 			...(!resultConsumed && latest.latestDetails?.meta ? { meta: latest.latestDetails.meta } : {}),
 			...(!resultConsumed && latest.structured ? { structured: latest.structured } : {}),
-			...(latest.type === "task" ? { agentUrlId: current?.agentId ?? latest.id } : {}),
+			...(agentUrlId !== undefined ? { agentUrlId } : {}),
 			...(latest.agentOutputPublished !== undefined ? { agentOutputPublished: latest.agentOutputPublished } : {}),
 		};
 	});
 }
 
-function finiteNumber(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-/**
- * Progress suffix for a running task row, e.g.
- * ` — 5h7m · 90 req · $18.40 · ctx 160K/1M · stage: implementing`, from the
- * fields {@link snapshotJobs} copies out of the task's latest progress record.
- * Returns `""` for any other row and for a running task without progress
- * fields, so those rows keep their plain shape; duration alone never makes a
- * suffix. Pass `duration: false` where the row already shows the run time.
- */
+/** Progress suffix for a running task row; returns `""` when no progress fields are set. */
 export function runningTaskProgressSuffix(job: JobSnapshot, options: { duration: boolean }): string {
 	if (job.type !== "task" || job.status !== "running") return "";
 	const parts: string[] = [];
@@ -290,49 +222,12 @@ export function settledJobIds(manager: AsyncJobManagerApi, ownerId: string | und
 
 /** Inputs that let a snapshot describe how a settled result reached its owner. */
 export interface JobResultOptions {
-	/**
-	 * Ids already settled when this call started, captured before its first
-	 * await. A settled job outside this set finished while the call was in
-	 * flight, so the call itself handed the result over. Membership is the
-	 * evidence — comparing timestamps would call a job settled in the same
-	 * millisecond as the call "delivered by it" (#16052 review).
-	 *
-	 * Absent for `jobs`, which never waits and therefore only ever reports
-	 * results it did not deliver.
-	 */
+	/** Ids already settled when this call started; membership avoids same-ms clock ambiguity (#16052). */
 	settledAtEntry?: ReadonlySet<string>;
-	/**
-	 * Epoch ms when this call started. Used only to state how long before the
-	 * call a genuinely late result had settled.
-	 */
+	/** Epoch ms when this call started, for reporting how long before the call a late result settled. */
 	startedAtMs?: number;
 }
 
-/**
- * Model-facing delivery line for one settled job. Three very different
- * situations used to read as the same "not auto-delivered" failure:
- *
- * - the job finished while this call was already running: the call is what
- *   handed the result over — the completion push was never lost, the call
- *   simply won the race;
- * - it had already finished and its push was still queued when this snapshot
- *   consumed it: the snapshot superseded that push, so the follow-up cannot
- *   arrive — promising one would make the model expect a duplicate;
- * - it had already finished and nothing is on the way: a genuinely late
- *   result, reported with how long before the call it settled.
- *
- * A queued push this snapshot consumed is always reported as superseded:
- * `consumeJobResults` re-checks `isDeliveryPending` per id before it
- * acknowledges the queue, so every pending push the snapshot reads lands in
- * the superseded set — a "push still on the way" line could never be reached.
- *
- * `watchedByWait` is the fallback evidence for a snapshot that did not capture
- * its entry state (a direct `buildJobResult` call): a suppressed delivery means
- * a `wait` was watching the job when it settled, so that wait handed the result
- * over. It keeps the wording #17040 gave it. Entry-state membership decides
- * whenever it is available, because a job suppressed by an earlier, interrupted
- * wait is settled at this call's entry and was not delivered by it.
- */
 function describeDelivery(
 	job: JobSnapshot,
 	op: "wait" | "cancel" | "jobs",
@@ -345,15 +240,13 @@ function describeDelivery(
 	if (options.settledAtEntry === undefined) {
 		if (watchedByWait) return "Delivery: delivered directly to wait.";
 	} else if (!options.settledAtEntry.has(job.id)) {
-		const surface = op === "wait" ? "this wait" : "this call";
-		const when = op === "wait" ? "it finished while you were waiting" : "it finished as the call ran";
-		return `Delivery: delivered by ${surface} — ${when}.`;
+		return `Delivery: delivered by ${op === "wait" ? "this wait" : "this call"} — ${
+			op === "wait" ? "it finished while you were waiting" : "it finished as the call ran"
+		}.`;
 	}
-	const settledAt = job.settledAtMs;
-	const startedAt = options.startedAtMs;
 	const age =
-		settledAt !== undefined && startedAt !== undefined && startedAt > settledAt
-			? formatDuration(startedAt - settledAt)
+		job.settledAtMs !== undefined && options.startedAtMs !== undefined && options.startedAtMs > job.settledAtMs
+			? formatDuration(options.startedAtMs - job.settledAtMs)
 			: undefined;
 	if (deliverySuperseded) {
 		const before = age === undefined ? "" : ` (it finished ${age} before this call)`;
@@ -375,33 +268,20 @@ export function buildJobResult(
 ): AgentToolResult<CoordinationDetails> {
 	// Deduplicate by id (cancelled jobs may also appear in the watched set).
 	const seen = new Set<string>();
-	const uniqueJobs = jobs.filter(j => {
-		if (seen.has(j.id)) return false;
-		seen.add(j.id);
-		return true;
-	});
+	const uniqueJobs = jobs.filter(j => (seen.has(j.id) ? false : (seen.add(j.id), true)));
 	const jobResults = snapshotJobs(session, uniqueJobs);
-	const alreadyConsumed = new Set(jobResults.filter(job => manager.isJobResultConsumed(job.id)).map(job => job.id));
+	const alreadyConsumed = new Set(jobResults.filter(j => manager.isJobResultConsumed(j.id)).map(j => j.id));
 	const watchedByWait = new Set(
 		op === "wait"
-			? jobResults
-					.filter(job => !alreadyConsumed.has(job.id) && manager.isDeliverySuppressed(job.id))
-					.map(job => job.id)
+			? jobResults.filter(j => !alreadyConsumed.has(j.id) && manager.isDeliverySuppressed(j.id)).map(j => j.id)
 			: [],
 	);
-
 	manager.consumeJobResults(jobResults.filter(j => j.status !== "running").map(j => j.id));
-
-	// Read AFTER `consumeJobResults`: that call is what supersedes a queued push,
-	// so reading before it would always miss the jobs this snapshot handed over
-	// and the line would promise a follow-up that cannot arrive (#16135 review).
-	const deliverySuperseded = new Set(
-		jobResults.filter(job => manager.isDeliverySuperseded(job.id)).map(job => job.id),
-	);
+	// Read AFTER `consumeJobResults`: that call is what supersedes a queued push (#16135 review).
+	const deliverySuperseded = new Set(jobResults.filter(j => manager.isDeliverySuperseded(j.id)).map(j => j.id));
 
 	const completed = jobResults.filter(j => j.status !== "running");
 	const running = jobResults.filter(j => j.status === "running");
-
 	const lines: string[] = [];
 
 	if (cancelOutcomes.length > 0) {
@@ -409,7 +289,6 @@ export function buildJobResult(
 		for (const o of cancelOutcomes) lines.push(`- ${o.message}`);
 		lines.push("");
 	}
-
 	if (completed.length > 0) {
 		lines.push(`## Completed (${completed.length})\n`);
 		for (const j of completed) {
@@ -436,21 +315,13 @@ export function buildJobResult(
 					),
 				);
 			}
-			if (j.resultText) {
-				lines.push("```", j.resultText, "```");
-			}
-			if (j.errorText) {
-				lines.push(`Error: ${j.errorText}`);
-			}
+			if (j.resultText) lines.push("```", j.resultText, "```");
+			if (j.errorText) lines.push(`Error: ${j.errorText}`);
 			if (j.structured) {
-				const hasData = Object.hasOwn(j.structured, "data");
 				let header = `Structured output: ${structuredStatusLabel(j.structured.status)}`;
 				if (j.structured.error) header += `: ${j.structured.error}`;
-				// Valid results never inline the JSON here — it duplicates the
-				// `<output>` block above (or breaks mid-JSON once truncated at
-				// 4k), which contradicts async-result.md's contract of pointing
-				// to `agent://<id>` instead (PR #10625 review).
-				if (hasData)
+				// Valid results point to `agent://<id>` rather than inlining duplicate JSON (PR #10625 review).
+				if (Object.hasOwn(j.structured, "data"))
 					header += `; full payload at agent://${j.agentUrlId}, fields via agent://${j.agentUrlId}/<field>`;
 				lines.push(header);
 				if (j.structured.status !== "valid") {
@@ -461,7 +332,6 @@ export function buildJobResult(
 			lines.push("");
 		}
 	}
-
 	if (running.length > 0) {
 		lines.push(`## Still Running (${running.length})\n`);
 		for (const j of running) {
@@ -471,21 +341,14 @@ export function buildJobResult(
 			);
 		}
 	}
-
 	if (agents.length > 0) {
 		if (lines.length > 0) lines.push("");
 		lines.push(...describeAgents(agents));
 	}
-
-	// A tool result must never be empty text — the model cannot tell "no
-	// jobs" from a malfunction (reported exactly that way in QA).
-	if (lines.length === 0) {
-		lines.push("No background jobs.");
-	}
+	if (lines.length === 0) lines.push("No background jobs.");
 
 	const details: CoordinationDetails = {
 		op,
-		// The report is complete even when an individual job's raw capture failed.
 		meta: { source: { type: "report", value: "background jobs snapshot" } },
 		jobs: jobResults,
 		...(cancelOutcomes.length ? { cancelled: cancelOutcomes.map(({ id, status }) => ({ id, status })) } : {}),
@@ -494,9 +357,6 @@ export function buildJobResult(
 	return {
 		content: [{ type: "text", text: lines.join("\n").trimEnd() }],
 		details,
-		// A wait where everything is still running carries no new information
-		// once a later wait exists — same predicate the TUI uses to displace
-		// stale waiting frames.
 		...(isWaitingPollDetails(details) ? { useless: true } : {}),
 	};
 }
@@ -509,49 +369,32 @@ export async function executeCancel(
 	ids: string[],
 	options: { startedAtMs?: number; settledAtEntry?: ReadonlySet<string> } = {},
 ): Promise<AgentToolResult<CoordinationDetails>> {
-	// Same rule as `wait`: a job that settled after this call began is one this
-	// call is handing over, not a lost completion push (#16052). The caller may
-	// pass its own start time — `write proc://<id>/kill` awaits a broker lookup
-	// first, so stamping here would miss a job that settled during that await.
 	const callStartedAt = options.startedAtMs ?? Date.now();
 	const settledAtEntry = options.settledAtEntry ?? settledJobIds(manager, ownerId);
 	const cancelOutcomes: CancelOutcome[] = [];
 	for (const id of ids) {
 		const existing = manager.getJob(id);
 		if (!existing || existing.ownerId !== ownerId) {
-			// No job by this id (or it belongs to another agent): a budget-aborted
-			// keep-alive subagent lives on as a jobless registration long after its
-			// job row is reaped, so let cancel reach the agent registration too.
 			cancelOutcomes.push(await cancelAgentRegistration(session, ownerId, id, AGENT_KILL_LABEL));
 			continue;
 		}
 		if (existing.status !== "running") {
-			// The job row settled but may still be inside the retention window.
-			// The agent registration behind it (job id == agent id for task
-			// spawns) can outlive the row as an idle/parked zombie — try the
-			// registration kill before reporting the row as already done.
+			// The agent registration behind a settled row may still outlive it as an idle/parked zombie.
 			const regOutcome = await cancelAgentRegistration(session, ownerId, id, AGENT_KILL_LABEL);
 			cancelOutcomes.push(
 				regOutcome.status === "cancelled"
 					? regOutcome
-					: {
-							id,
-							status: "already_completed",
-							message: `Background job ${id} is already ${existing.status}.`,
-						},
+					: { id, status: "already_completed", message: `Background job ${id} is already ${existing.status}.` },
 			);
 			continue;
 		}
-		// Cancelling a task job alone only aborts its current turn: the agent stays
-		// live and idle, and the next message queued for it starts it again. Kill
-		// the agent too, as an explicit kill, before its run observes the abort.
+		// Kill the agent before aborting its job so queued messages cannot restart it.
 		const runAgent = agentRunOf(existing);
 		const agentKill = runAgent
 			? await cancelAgentRegistration(session, ownerId, runAgent, AGENT_KILL_LABEL)
 			: undefined;
-		const cancelled = manager.cancel(id, { ownerId });
 		cancelOutcomes.push(
-			cancelled
+			manager.cancel(id, { ownerId })
 				? {
 						id,
 						status: "cancelled",
@@ -569,10 +412,7 @@ export async function executeCancel(
 	});
 }
 
-/**
- * What became of an evicted job, in one line: when it settled, whether its
- * result reached the owner, and why its row is gone.
- */
+/** One-line summary of an evicted job's outcome and why its row is gone. */
 export function describeEvictedJob(record: EvictedJob, now: number = Date.now()): string {
 	const settled = record.endTime === undefined ? "" : ` ${formatDuration(Math.max(0, now - record.endTime))} ago`;
 	const result = record.delivered
@@ -587,11 +427,7 @@ export function describeEvictedJob(record: EvictedJob, now: number = Date.now())
 	return `${record.id} [${record.type}] ${record.status}${settled} — ${record.label.replace(/\s+/g, " ")}; ${result}; ${gone}.`;
 }
 
-/**
- * The agent whose run `job` is: a spawned agent's job, or a later turn's job of
- * it, which takes the agent id with a `-N` collision suffix. Undefined for any
- * other job, including a workpool batch, which runs on a pool worker it does not own.
- */
+/** The agent whose run `job` is (matching exact id or `-N` collision suffix); undefined for pool batches. */
 export function agentRunOf(job: AsyncJob): string | undefined {
 	const agentId = job.agentId;
 	if (job.type !== "task" || !agentId) return undefined;
@@ -603,36 +439,8 @@ export function agentRunOf(job: AsyncJob): string | undefined {
 export type AgentKillScope = Pick<ToolSession, "agentRegistry" | "agentLifecycle">;
 
 /**
- * Stop agent `id` for good on its parent's behalf, as cancelling its task job
- * does (see {@link executeCancel}): kill its registration so no queued message
- * restarts it, then cancel the job that runs it, if one still runs.
- * `reason` goes to {@link cancelAgentRegistration}.
- */
-export async function stopAgentRun(
-	scope: AgentKillScope,
-	manager: AsyncJobManagerApi | undefined,
-	id: string,
-	reason: InterruptReason,
-): Promise<CancelOutcome> {
-	const outcome = await cancelAgentRegistration(scope, scope.agentRegistry?.get(id)?.parentId, id, reason);
-	let cancelledJob = false;
-	for (const job of manager?.getRunningJobs() ?? []) {
-		if (agentRunOf(job) === id && manager?.cancel(job.id, { ownerId: job.ownerId })) cancelledJob = true;
-	}
-	if (outcome.status === "cancelled" || !cancelledJob) return outcome;
-	return { id, status: "cancelled", message: `Cancelled the job running agent ${id}.` };
-}
-
-/**
- * Kill an agent registration named by `id`: abort any in-flight turn, then
- * release it from the lifecycle as an explicit kill (dispose the session and
- * keep a terminal `aborted` row, so no queued message wakes it, while a message
- * sent to it later reopens its transcript). It is the kill path for a task
- * job's agent and for a keep-alive subagent that was budget-aborted, went
- * `idle`/`parked`, and outlived its job row. The caller supplies `reason` to
- * control its interrupt label. Scope limits this function to the caller's own
- * descendants and blocks cross-agent kills. An unowned caller reaches only
- * parentless subs. The function never touches Main, the caller, or advisor transcripts.
+ * Abort and tombstone a subagent owned by `ownerId`, keeping its transcript at
+ * `history://<id>`. Scope blocks self-kills, cross-agent kills, and Main/advisor targets.
  */
 export async function cancelAgentRegistration(
 	session: AgentKillScope,
@@ -653,12 +461,9 @@ export async function cancelAgentRegistration(
 	}
 	const lifecycle = session.agentLifecycle?.();
 	try {
-		if (ref.status === "running" && ref.session) {
-			await ref.session.abort({ reason });
-		}
-		if (lifecycle) {
-			await lifecycle.release(id, undefined, { tombstone: true });
-		} else {
+		if (ref.status === "running" && ref.session) await ref.session.abort({ reason });
+		if (lifecycle) await lifecycle.release(id, undefined, { tombstone: true });
+		else {
 			await ref.session?.dispose();
 			registry?.unregister(id);
 		}
@@ -669,9 +474,5 @@ export async function cancelAgentRegistration(
 			message: `Agent ${id} could not be fully cancelled: ${error instanceof Error ? error.message : String(error)}.`,
 		};
 	}
-	return {
-		id,
-		status: "cancelled",
-		message: `Killed agent ${id}; its transcript stays at history://${id}.`,
-	};
+	return { id, status: "cancelled", message: `Killed agent ${id}; its transcript stays at history://${id}.` };
 }

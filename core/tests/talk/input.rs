@@ -360,7 +360,8 @@ async fn a_secret_in_any_part_reaches_neither_the_row_nor_the_model() {
 
 /// Owner decision on lina#2035: the words are masked, and a picture the owner attaches goes to the model as sent.
 #[tokio::test]
-async fn a_secret_in_the_words_is_masked_and_one_in_an_attached_picture_reaches_the_model_as_sent() {
+async fn a_secret_in_the_words_is_masked_and_one_in_an_attached_picture_reaches_the_model_as_sent()
+{
     // The picture shows "Deploy key" and `fake("ghp_", 36)`. Its size is within what the engine passes on unresized.
     let shown = format!(
         "data:image/png;base64,{}",
