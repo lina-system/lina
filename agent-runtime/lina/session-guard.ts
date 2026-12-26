@@ -262,6 +262,8 @@ export class SessionFolderGuard {
 	#createdForLock = false;
 	#locked = false;
 	#rootVerifiedLocked = false;
+	// Set while a lock runs and left set when it fails: what it missed is unknown, so the next lock covers the whole tree.
+	#lockIncomplete = false;
 	#transition: Promise<void> | undefined;
 	readonly #waiters: Array<() => void> = [];
 
@@ -404,10 +406,10 @@ export class SessionFolderGuard {
 		target.lockFile = async filePath => {
 			if (this.#writeScope !== "targeted") return;
 			this.#createdForLock = false;
-			target.created.delete(filePath);
 			await fs.chmod(filePath, FILE_LOCKED).catch(error => {
 				if (!isEnoent(error)) throw error;
 			});
+			target.created.delete(filePath);
 		};
 	}
 
@@ -417,6 +419,7 @@ export class SessionFolderGuard {
 		this.#clearTargeted();
 		this.#locked = false;
 		this.#rootVerifiedLocked = false;
+		this.#lockIncomplete = true;
 		if (await pathExists(this.#folder)) {
 			const state = { hasEntries: false };
 			await lockTree(this.#folder, state);
@@ -424,6 +427,7 @@ export class SessionFolderGuard {
 			this.#locked = true;
 			this.#rootVerifiedLocked = true;
 		}
+		this.#lockIncomplete = false;
 	}
 
 	async #unlockAndTrack(key: string, unlock: () => Promise<void>, onFail?: () => void): Promise<void> {
@@ -720,8 +724,11 @@ export class SessionFolderGuard {
 		this.#fullUnlocked = false;
 		await this.#runTransition(async () => {
 			this.#locked = false;
-			if (scope === "targeted" && !this.#commandSeen) {
+			const targeted = scope === "targeted" && !this.#commandSeen && !this.#lockIncomplete;
+			this.#lockIncomplete = true;
+			if (targeted) {
 				await this.#lockTargetedBatch();
+				this.#lockIncomplete = false;
 				return;
 			}
 			this.#rootVerifiedLocked = false;
@@ -731,6 +738,7 @@ export class SessionFolderGuard {
 			if (state.hasEntries) this.#createdForLock = false;
 			this.#locked = true;
 			this.#rootVerifiedLocked = true;
+			this.#lockIncomplete = false;
 		});
 	}
 
