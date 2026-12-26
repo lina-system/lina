@@ -1592,10 +1592,20 @@ pub(crate) async fn fail(
 ) {
     let res = turn
         .scoped(store, async |tx| {
-            records::lock_to_erase(tx, turn.id).await?;
-            if turn.routine {
-                tool_calls::lock_forgets(tx, turn.id).await?;
+            // A missing result can add a session line, whose foreign key locks the conversation.
+            // With no calls, defer may still need the person's message before the events lock.
+            let sent = "SELECT FROM talk.tool_calls WHERE turn_id = $1 AND state = 'staged'
+                AND writes AND dispatch <> 'not_sent' LIMIT 1";
+            if turn.routine || tx.query_opt(sent, &[&turn.id]).await?.is_some() {
+                // Asking whether the end needs the forget lock is not enough here. A forget that commits while this
+                // waits for the events lock can withdraw a result of the turn, and the end then takes the forget lock.
+                tx.execute(crate::memory::forget::LOCK, &[]).await?;
                 tx.execute(events::LOCK, &[]).await?;
+            } else {
+                records::lock_to_erase(tx, turn.id).await?;
+                tool_calls::lock_forgets(tx, turn.id).await?;
+            }
+            if turn.routine {
                 let active = tx
                     .query_opt(
                         "SELECT 1 FROM talk.turns WHERE turn_id = $1 AND state IN ('queued', 'running') FOR UPDATE",
@@ -1614,7 +1624,7 @@ pub(crate) async fn fail(
                     .await?;
                 }
             }
-            settle_turn_calls(tx, turn.id).await?;
+            tx.execute(SETTLE_TURN_CALLS, &[&turn.id]).await?;
             if tx
                 .execute(
                     FAIL,
