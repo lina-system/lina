@@ -10,7 +10,7 @@ Everything that does the work. **Psyche holds all that an agent service needs in
 
 | | Psyche | LINA |
 | --- | --- | --- |
-| Holds | The rules of a core. The shared parts a core is built from: conversations, goals, permissions, records, messengers, devices. Psyche Core, the default core built from them. The six engines. All storage with its tables. The programs that work on each device. The library of methods and the shared contracts. How these parts start, stop, upgrade and are backed up | LINA Core, built from the shared parts: how the nine agents behave, the domain of each, and what needs permission. The setting of their World. The apps and the whole experience of using them. How LINA is installed and run. Its name and brand |
+| Holds | The rules of a core. The shared parts a core is built from: conversations, goals, permissions, records, messengers. Psyche Core, the default core built from them. The six engines. All storage with its tables. The program that runs work, kept apart from everything else, on the computer Psyche is on, and the rules for running work elsewhere. The library of methods and the shared contracts. How these parts start, stop, upgrade and are backed up | LINA Core, built from the shared parts: how the nine agents behave, the domain of each, and what needs permission. The setting of their World. The system of several computers: how a computer joins, which one takes a piece of work, and how work moves between them. The apps and the whole experience of using them. How LINA is installed and run. Its name and brand |
 | Decides | How an agent remembers, acts, asks and stops | Who the agents are and how a person meets them |
 
 When a person gives LINA a goal, Psyche keeps the goal, does the work, asks for permission and remembers the result. LINA is the voice that answers and the screen it appears on.
@@ -39,7 +39,9 @@ A product can choose and add. It cannot leave out one of these duties.
 
 **Fix one core inside Psyche.** There would be nothing to choose. An agent service with other needs, such as another way to give permission, could then not use the engines at all.
 
-**Divide the records between Psyche and LINA.** Memories would be Psyche's, goals and approvals LINA's. But a goal, an approval and a connected device are part of any agent service, and keeping records is the work of Mnemosyne.
+**Divide the records between Psyche and LINA.** Memories would be Psyche's, goals and approvals LINA's. But a goal and an approval are part of any agent service, and keeping records is the work of Mnemosyne.
+
+**Give Psyche the system of several computers too.** Every product would get it for free. Psyche would then also have to look after machines it does not run on, and most products need only one.
 
 **Keep Psyche as the inside of LINA.** Nothing has to be separated. Every other use would then have to remove LINA first.
 
@@ -53,10 +55,12 @@ Psyche gets a repository of its own in the owner's personal account, and is fini
 
 Psyche must not depend on LINA. Nothing in it uses LINA's apps, agents or installation, and where a shared part says "LINA" to a person or to a model today, it takes the name from the product. LINA takes one fixed version of Psyche and is tested with it.
 
+Today one program, the node, both runs work and joins computers. It has to be divided: running work goes to Psyche, joining computers stays with LINA. Psyche alone does its work on one computer and never waits for another. A product that wants more computers builds that on Psyche's rules, as LINA does.
+
 Mnemosyne will run either on a PostgreSQL that Psyche ships or on one that already runs elsewhere. Every product can choose either. The terminal takes the first, so a person installs no database.
 
 The licence of Moirai and Cradle has to [allow their use as part of Psyche](https://github.com/lina-system/lina/issues/3088) before the repository becomes public.
 
 The rules stay unstable until a second core has been tried with them.
 
-A later change must not put a feature that any agent service could use into LINA, and must not put LINA's agents, setting or screens into Psyche.
+A later change must not put a feature that any agent service could use into LINA, apart from the system of several computers, and must not put LINA's agents, setting or screens into Psyche.
