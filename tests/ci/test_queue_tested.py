@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from itertools import product
@@ -168,10 +169,10 @@ def test_the_queue_skips_exactly_the_jobs_named_as_passed():
 ])
 def test_engine_contract_verdict(event, detect, lane, tested, skip):
     [gate] = [job for job in _JOBS.values() if job["name"] == "Engine contract"]
-    assert set(gate["needs"]) == {"detect"} | _PARTS
+    assert set(gate["needs"]) == {"detect", "installed_postgres"} | _PARTS
     started = _started(tested, detect, event=event, lanes={**_ALL_LANES, "contract": lane})
     assert started & _PARTS == (set() if skip else _PARTS)
-    [step] = gate["steps"]
+    step, _ = gate["steps"]
     for talk, extra in product(("success", "failure", "cancelled", "skipped"), repeat=2):
         ctx = {
             "github": {"event_name": event},
@@ -186,6 +187,22 @@ def test_engine_contract_verdict(event, detect, lane, tested, skip):
         result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=False)
         expected = talk == extra == "success" or (skip and talk == extra == "skipped")
         assert result.returncode == (0 if expected else 1), (talk, extra)
+
+
+@pytest.mark.parametrize("event", ["merge_group", "pull_request", "push", "schedule"])
+def test_the_store_tests_on_the_installed_postgres_judge_every_queue_entry(event: str) -> None:
+    names = json.dumps([job["name"] for job in _JOBS.values()])
+    nothing = {lane: "false" for lane in _ALL_LANES}
+    queued = event == "merge_group"
+    for started in (_started(names, event=event, lanes=nothing), _started("", "failure", event=event, lanes={})):
+        assert ("installed_postgres" in started) == queued and "engine_contract" in started
+    _, step = _JOBS["engine_contract"]["steps"]
+    for result in ("success", "failure", "cancelled", "skipped"):
+        ctx = {"github": {"event_name": event}, "needs": {"installed_postgres": {"result": result}},
+               "__status__": {"always": True, "cancelled": result == "cancelled"}}
+        assert gha.condition(step["if"], ctx) == queued
+        env = {key: gha.to_string(gha.render(value, ctx)) for key, value in step["env"].items()}
+        assert (subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=False).returncode == 0) == (result == "success")
 
 
 # macOS runners are few (lina#2003): a pull request skips its macOS jobs and its queue entry, the gate before the trunk,
@@ -319,7 +336,7 @@ def test_arm64_cache_is_saved_once_nightly_and_binaries_jobs_drop_unused_caches(
 # browser task suite only when its files change. The cache-warming jobs only save the trunk's caches on a push.
 def test_the_nightly_run_uses_full_talk_and_a_push_no_macos_job():
     assert _started("[]", event="schedule") == set(_JOBS) - {
-        "browser", "core-talk-smoke", "rust-cache-linux", "rust-cache-contract",
+        "browser", "core-talk-smoke", "installed_postgres", "rust-cache-linux", "rust-cache-contract",
     }
     assert not _started("[]", event="push") & _MACOS_JOBS
 
@@ -373,7 +390,7 @@ def test_engine_tests_skip_when_linux_native_build_fails():
 
 
 def test_workflow_dispatch_runs_every_suite_in_full():
-    assert _started("[]", event="workflow_dispatch") == set(_JOBS) - {"core-talk-smoke"}
+    assert _started("[]", event="workflow_dispatch") == set(_JOBS) - {"core-talk-smoke", "installed_postgres"}
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "pull_request", "merge_group"])

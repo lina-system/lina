@@ -365,9 +365,45 @@ jobs:
     env: *contract_env
     steps: *contract_steps
 
+  installed_postgres:
+    # An installed LINA still runs PostgreSQL 15, so the tests of its migrations, backup and restore also run on that.
+    # This job ends when LINA is built anew on Psyche, and does not go to Psyche's repository.
+    # It runs for every queue entry, also when the pull request passed Rust tests (Linux) on the same tree, on 18.
+    name: Store tests (installed PostgreSQL)
+    needs: detect
+    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+      LINA_TEST_POSTGRES: installed
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-linux
+          save-if: false
+      - name: Get the installed Postgres image
+        uses: ./.github/actions/test-image
+      - name: Run the tests of migrations, dumps, backup and restore
+        # Whole modules where all of it belongs here, so a new test is in by itself. A filter that matches nothing would pass, so each must match.
+        run: |
+          set -euo pipefail
+          tests=(cargo test --locked --workspace --features lina-node/test-tools --test memory_suite --)
+          filters=(migrate:: storage_ data_report:: summaries::migrate_ store::a_migration_)
+          for filter in "${filters[@]}"; do
+            "${tests[@]}" --list "$filter" | grep -c "^$filter.*: test$"
+          done
+          "${tests[@]}" "${filters[@]}"
+
   engine_contract:
     name: Engine contract
-    needs: [detect, engine_talk, engine_only]
+    # Required, and the only one of ci.yml's gates that runs for every queue entry, so installed_postgres blocks a merge through it.
+    needs: [detect, engine_talk, engine_only, installed_postgres]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -382,6 +418,11 @@ jobs:
           echo "talk=$TALK engine-only=$EXTRA skip=$SKIP"
           [[ "$TALK" == success && "$EXTRA" == success ]] ||
             [[ "$SKIP" == true && "$TALK" == skipped && "$EXTRA" == skipped ]]
+      - name: Require the store tests on the installed PostgreSQL in the queue
+        if: always() && github.event_name == 'merge_group'
+        env:
+          RESULT: ${{ needs.installed_postgres.result }}
+        run: test "$RESULT" = success
 
   goal_shard:
     name: Goal contracts (${{ matrix.partition }})
@@ -470,6 +511,10 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
+      - name: Get the installed Postgres image
+        uses: ./.github/actions/test-image
+        env:
+          LINA_TEST_POSTGRES: installed
 
   rust-cache-linux:
     # Builds what Rust tests (Linux) builds, with its environment, on a push to the trunk, so the trunk's cache under that key exists

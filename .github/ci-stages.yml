@@ -22,6 +22,7 @@ jobs:
   lint: {stages: [pull_request, merge_group, schedule], minutes: 2}
   rust_shard: {stages: [pull_request, merge_group, schedule], minutes: 10}
   rust: {stages: [pull_request, merge_group, schedule], minutes: 1}
+  installed_postgres: {stages: [merge_group], minutes: 12}
   engine_talk: {stages: [pull_request, merge_group, schedule], minutes: 18}
   engine_only: {stages: [pull_request, merge_group, schedule], minutes: 12}
   engine_contract: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
