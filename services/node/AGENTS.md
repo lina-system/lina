@@ -38,7 +38,7 @@ Each folder in `src/` holds the parts of the file with the same name.
 ## Conventions
 
 - `scripts/ci/check_domain_boundaries.py` lists the parts of `lina_core` a node may use (`NODE_API`). `goals::contract`, `nodes`, `wire`, `http_client` and `large_files` are the main ones. The node lines in `.github/domain-boundary-allowlist.txt` are old debt: do not add one to pass.
-- The `test-tools` feature adds the crash points in `src/owner.rs` and the test commands `outbound-gate` and `browser-profiles`. Release builds have none of them.
+- The `test-tools` feature adds the crash points in `src/owner.rs` and the test commands `outbound-gate` and `browser-profiles`. With it, `LINA_NODE_BUILD` makes the node report another version, for the version window tests. Release builds have none of them.
 - Unit tests sit in the module they test. Tests that need a core are in `core/tests/node_suite/`.
 - A change to the protocol changes `contracts/openapi/platform-node.yaml` too (`.agents/skills/api-contract/SKILL.md`). The core also accepts polls from nodes of the previous release ([version window](../../docs/core/nodes.md#versions-a-core-works-with)).
 - A build for macOS compiles `src/check/loopback.c` with `xcrun`, so it needs the Xcode command line tools.
