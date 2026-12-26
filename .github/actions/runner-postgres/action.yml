@@ -27,8 +27,9 @@ runs:
         sudo mkdir -p /etc/postgresql-common/createcluster.d
         echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.d/no-main-cluster.conf
         sudo apt-get update
-        # libpq is named too: apt would take the newest one of the archive, from a later major version.
-        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        # libpq is named too: apt would take the newest one of the archive, from a later major version. The runner already
+        # has such a newer libpq, so its downgrade to the named version has to be allowed.
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --allow-downgrades \
           "postgresql-18=$POSTGRES" "postgresql-client-18=$POSTGRES" "libpq5=$POSTGRES" "libpq-dev=$POSTGRES" \
           "postgresql-18-pgvector=$PGVECTOR" "postgresql-common=$COMMON" "postgresql-client-common=$COMMON"
         bin=/usr/lib/postgresql/18/bin
