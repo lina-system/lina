@@ -2,7 +2,7 @@
 
 [Documentation map](../README.md) · [Development](README.md)
 
-The [architecture](../ARCHITECTURE.md#product-modules) defines ten product modules. This table maps them to current source files, packages, programs and release archives (#2184). A program can combine several modules. The source paths describe this checkout. The four aliases appear only in documentation.
+The [architecture](../ARCHITECTURE.md#product-modules) defines ten product modules. This table maps them to current source files, packages, programs and release archives (#2184). A program can combine several modules. The source paths describe this checkout. The aliases appear only in documentation. The engine folders will move under `psyche/`, and `agents` becomes the behavior engine (Pieria), as [record 0033](../decisions/0033-psyche-system.md) decides. That move has not happened, so this page still shows the current places.
 
 | Module | Alias | Responsibility | Source today | Packages | Binaries | Shipped in |
 | --- | --- | --- | --- | --- | --- | --- |
