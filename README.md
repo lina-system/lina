@@ -61,7 +61,7 @@ Icarus runs the agent engines Pieria, Moirai and Cradle. Mnemosyne and Larnax ar
 | **Mnemosyne** | Keeps and recovers what the core commits |
 | **Larnax** | Finds, assembles and pins the right method for a job |
 
-The structure is decided and partly built. Psyche does not run without LINA yet. [Meet the engines](docs/psyche-system.md) and see what exists today.
+The structure is decided and partly built. Psyche is being finished in [a repository of its own](https://github.com/thisisjun786/psyche) and does not run without LINA yet. [Meet the engines](docs/psyche-system.md) and see what exists today.
 
 ## Install
 
