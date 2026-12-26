@@ -479,7 +479,11 @@ async fn a_save_that_ends_while_the_next_start_waits_for_it_is_reported_once() {
 
 #[tokio::test]
 async fn ending_an_unsaved_approval_does_not_claim_to_remove_another_connection_of_that_name() {
-    registration_chat("mcp_unsaved_shared", RegistrationCase::RemovedUnsavedNameInUse).await;
+    registration_chat(
+        "mcp_unsaved_shared",
+        RegistrationCase::RemovedUnsavedNameInUse,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -631,7 +635,10 @@ async fn open_page(core: &Core, path: &str, from: &str) -> reqwest::Response {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap()
-        .get(format!("{}{path}", api(core).strip_suffix("/api/lina").unwrap()))
+        .get(format!(
+            "{}{path}",
+            api(core).strip_suffix("/api/lina").unwrap()
+        ))
         .header("x-forwarded-for", from)
         .send()
         .await
@@ -849,10 +856,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         replies.truncate(16);
         let removal = json!({"action":"remove","url":format!("{base}/mcp"),"route":"fixture","account":"default"});
         let call = ("remove17".into(), "mcp_connection".into(), removal);
-        replies.extend([
-            Reply::GatedCalls(vec![call], may_remove),
-            says("Removed."),
-        ]);
+        replies.extend([Reply::GatedCalls(vec![call], may_remove), says("Removed.")]);
     }
     if matches!(reply, RegistrationCase::NewerWhileSaving) {
         replies.truncate(16);
@@ -1216,7 +1220,8 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 row(&newer, true).await;
                 hold.release.notify_one();
                 let response = sent.await.unwrap().unwrap();
-                let active = "SELECT account FROM permissions.mcp_registrations WHERE revoked_at IS NULL";
+                let active =
+                    "SELECT account FROM permissions.mcp_registrations WHERE revoked_at IS NULL";
                 assert_eq!(
                     db_col::<String>(&db, active).await,
                     [""; 0],
@@ -1249,10 +1254,14 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 .await;
                 // A turn that is older than the approval does not remove it, and none starts before the save has ended.
                 // So the approval is dated back, to have the removal in chat at this point at all.
-                db_batch(&db, "CREATE FUNCTION date_back() RETURNS trigger LANGUAGE plpgsql AS $$
+                db_batch(
+                    &db,
+                    "CREATE FUNCTION date_back() RETURNS trigger LANGUAGE plpgsql AS $$
                     BEGIN NEW.opened_at := NEW.opened_at - interval '1 hour'; RETURN NEW; END $$;
                     CREATE TRIGGER date_back BEFORE INSERT ON permissions.mcp_installs
-                    FOR EACH ROW EXECUTE FUNCTION date_back()").await;
+                    FOR EACH ROW EXECUTE FUNCTION date_back()",
+                )
+                .await;
             }
             hold.armed.store(true, SeqCst);
             let sent = tokio::spawn(answer());
@@ -1263,7 +1272,12 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 let_remove.send(()).unwrap();
                 // The stream stays open until the save has ended, so it is read only as far as the turn's end.
                 let mut said = String::new();
-                read(&mut removal.await.unwrap().unwrap(), &mut said, Some("event: done")).await;
+                read(
+                    &mut removal.await.unwrap().unwrap(),
+                    &mut said,
+                    Some("event: done"),
+                )
+                .await;
                 assert_eq!(parsed(&m, "remove17"), json!({"removed": true}));
             } else {
                 let removed = owner("/mcp/connections/remove")
@@ -1435,12 +1449,16 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 assert!(row["tools"].is_null() && row["read"].is_null(), "{row}");
             };
             unverified(&facts().await, "needed");
-            let grants = || fs::read_dir(dir.join("mcp-tokens/grants")).into_iter().flatten();
-            assert!(
-                !grants().any(|file| fs::read_to_string(file.unwrap().path())
+            let grants = || {
+                fs::read_dir(dir.join("mcp-tokens/grants"))
+                    .into_iter()
+                    .flatten()
+            };
+            assert!(!grants().any(|file| {
+                fs::read_to_string(file.unwrap().path())
                     .unwrap()
-                    .contains("fixture-grant-16"))
-            );
+                    .contains("fixture-grant-16")
+            }));
             let state = sign_in().await;
             let accepted = format!("/oauth/callback?state={state}&code=sample-code-16");
             let done = open_page(&core, &accepted, OTHER_ADDRESS).await;
@@ -1457,7 +1475,10 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 row["tools"]["items"],
                 json!([{"name":"look","access":"runs"}])
             );
-            assert_eq!((&row["read"]["ok"], &row["read"]["tool"]), (&json!(true), &json!(tool)));
+            assert_eq!(
+                (&row["read"]["ok"], &row["read"]["tool"]),
+                (&json!(true), &json!(tool))
+            );
             // A failed read is not a check, and the time of the last good one stays.
             upstream.failing.store(true, SeqCst);
             say_ok(&core, "Read it again.").await;
@@ -1503,7 +1524,11 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             assert_eq!(calls.load(SeqCst), 3);
             assert_eq!(facts().await["read"]["ok"], true);
             // A server taken off the agent's list cannot be signed in to again.
-            db_batch(&db, "UPDATE world.agents SET mcp_servers='{}' WHERE agent_id='alpha'").await;
+            db_batch(
+                &db,
+                "UPDATE world.agents SET mcp_servers='{}' WHERE agent_id='alpha'",
+            )
+            .await;
             assert_eq!(
                 refused(&link, OTHER_ADDRESS).await,
                 (400, "unknown_route".into())
@@ -1515,9 +1540,18 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 refused(&link, OTHER_ADDRESS).await,
                 (404, "unknown_connection".into())
             );
-            let sent = m.requests().iter().map(|r| r.body.to_string()).collect::<String>();
+            let sent = m
+                .requests()
+                .iter()
+                .map(|r| r.body.to_string())
+                .collect::<String>();
             let shown = sent + &core.stderr().join("\n") + &hist(&core).await.to_string();
-            for secret in ["fixture-grant-16", "fixture-renewal-16", "sample-code-16", &state] {
+            for secret in [
+                "fixture-grant-16",
+                "fixture-renewal-16",
+                "sample-code-16",
+                &state,
+            ] {
                 assert!(!shown.contains(secret), "{secret}");
             }
             server.abort();

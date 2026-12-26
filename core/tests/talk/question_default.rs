@@ -152,7 +152,8 @@ async fn numbered_replies_record_the_displayed_button_value() {
         let mut args = json!({"question": DAY, "choices": ["Monday", "Friday", "Sunday"]});
         if name == "day_judgement" {
             args["judgement"] = json!(true);
-            args["reason"] = json!("The room is nonrefundable; if the date slips, the booking is lost.");
+            args["reason"] =
+                json!("The room is nonrefundable; if the date slips, the booking is lost.");
         } else {
             args["recommend"] = json!("Friday");
             args["reason"] = json!("Everyone is free on Friday.");
@@ -238,8 +239,7 @@ async fn a_chat_shows_one_question_card_at_a_time() {
 #[tokio::test]
 async fn a_to_do_with_no_options_and_a_judgement_take_no_recommendation_and_never_go_ahead() {
     let drive = json!({"what": "Plug in the backup drive", "why": "The copy needs it."});
-    let pay =
-        json!({"question": "Pay the deposit?", "choices": ["Pay it", "Wait"], "judgement": true, "reason": "The deposit is nonrefundable."});
+    let pay = json!({"question": "Pay the deposit?", "choices": ["Pay it", "Wait"], "judgement": true, "reason": "The deposit is nonrefundable."});
     let mut chosen = pay.clone();
     chosen["recommend"] = json!("Wait");
     let (db, m, core) = start_alpha(
@@ -313,8 +313,7 @@ async fn a_to_do_asked_again_with_options_goes_ahead_like_a_new_one() {
 
 #[tokio::test]
 async fn two_questions_asked_in_one_reply_show_one_card() {
-    let day =
-        r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "Everyone is free on Monday."}"#;
+    let day = r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "Everyone is free on Monday."}"#;
     let room = r#"{"question": "Which room?", "choices": ["A", "B"], "recommend": "A", "reason": "A seats everyone."}"#;
     let both = Reply::Said(
         vec![],
@@ -393,7 +392,8 @@ async fn a_question_on_hold_outlasts_the_next_message_the_wait_and_a_restart_unt
     assert_eq!(todo_row(&db, DAY).await, open, "the next message ended it");
     let told = until_requests(&m, 3).await[2].body.to_string();
     assert!(
-        !told.contains("went ahead on your recommendation") && told.contains("On hold by the person"),
+        !told.contains("went ahead on your recommendation")
+            && told.contains("On hold by the person"),
         "{told}"
     );
     assert_eq!(a_day_later(&db).await, 0);
@@ -566,7 +566,11 @@ async fn deciding_later_beside_an_open_approval_card_is_no_hold() {
 
 #[tokio::test]
 async fn deciding_later_about_a_forwarded_text_or_another_message_is_no_hold() {
-    for name in ["hold_said_forward", "hold_said_to_other", "hold_said_to_missing"] {
+    for name in [
+        "hold_said_forward",
+        "hold_said_to_other",
+        "hold_said_to_missing",
+    ] {
         let (db, _m, core) = start_alpha(
             name,
             rs! { asks_day("call_ask"), says("I asked."), says("Noted.") },

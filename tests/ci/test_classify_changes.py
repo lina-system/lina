@@ -82,6 +82,7 @@ CASES = {
     "CI lint check → ci_scripts alone": (["scripts/ci/check_arch_doc_links.py"], _only("ci_scripts")),
     "library check → ci_scripts + library": (["scripts/ci/check_library_tests.py"],
                                              _lanes("ci_scripts", "library")),
+    "rust fmt check → ci_scripts + core + contract": (["scripts/ci/check_rust_fmt.py"], _lanes("ci_scripts")),
     "skill script → ci_scripts + library": (["toolbox/skills/dedash/scripts/find.mjs"], _lanes("ci_scripts", "library")),
     "skill reach script → ci_scripts": (["scripts/dev/skill_reach.py"], _lanes("ci_scripts")),
     "skill reach cases → ci_scripts": (["scripts/dev/skill_reach_cases.json"], _lanes("ci_scripts")),

@@ -368,7 +368,14 @@ async fn work_that_ends_the_check_of_a_reply_leaves_its_subagents_running() {
             ]});
             let mut made = vec![("call_task", "task", task)];
             if beside {
-                made.insert(0, ("call_ink", "todo_open", json!({"what": "Buy ink", "own": true})));
+                made.insert(
+                    0,
+                    (
+                        "call_ink",
+                        "todo_open",
+                        json!({"what": "Buy ink", "own": true}),
+                    ),
+                );
             }
             calls(&made)
         });

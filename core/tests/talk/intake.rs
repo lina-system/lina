@@ -392,7 +392,8 @@ async fn ordinary_owner_chat_standalone_todo_returns_stored_message_id_in_histor
 }
 
 #[tokio::test]
-async fn agent_message_while_target_busy_and_open_on_client_acks_immediately_and_queues_next_turn() {
+async fn agent_message_while_target_busy_and_open_on_client_acks_immediately_and_queues_next_turn()
+{
     let (release, gate) = std::sync::mpsc::channel();
     let r = rs! {
         Reply::Gated(vec!["Busy ".into(), "turn...".into()], gate),
@@ -400,7 +401,10 @@ async fn agent_message_while_target_busy_and_open_on_client_acks_immediately_and
     };
     let (db, m, core) = start_alpha("talk_intake_busy_target", r);
     // Start alpha's turn and hold the SSE stream open on a client so alpha is busy a whole turn.
-    let (mut open_stream, mut body) = (send(&core, "alpha", "First owner question.").await, String::new());
+    let (mut open_stream, mut body) = (
+        send(&core, "alpha", "First owner question.").await,
+        String::new(),
+    );
     read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
 
     // Send an agent message via HTTP /intake while alpha is blocked mid-turn.
@@ -469,7 +473,10 @@ async fn queue_note(db: &Database, core: &Core, key: &str, text: &str) {
         .await
         .unwrap();
     assert_eq!(resp.status(), 200);
-    assert_eq!(receipt(db, key).await, ("queued_next_turn".to_owned(), false));
+    assert_eq!(
+        receipt(db, key).await,
+        ("queued_next_turn".to_owned(), false)
+    );
 }
 
 /// The state of a delivery to alpha, and whether it was read.
@@ -505,7 +512,11 @@ async fn hold_turn(own: &Client, state: &str) {
 async fn settling(own: &Client) {
     let q = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
     until("the held turn to settle", || async {
-        own.query_one(q, &[]).await.unwrap().get::<_, bool>(0).then_some(())
+        own.query_one(q, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+            .then_some(())
     })
     .await;
 }
@@ -519,8 +530,19 @@ async fn an_agent_message_queued_behind_a_turn_is_read_once_after_a_restart() {
     };
     let (db, m, core) = start_alpha("talk_intake_queued_restart", r);
     let mut open_stream = send(&core, "alpha", "First owner question.").await;
-    read(&mut open_stream, &mut String::new(), Some("event: assistant.delta")).await;
-    queue_note(&db, &core, "restart-a2a-1", "Status update across a restart").await;
+    read(
+        &mut open_stream,
+        &mut String::new(),
+        Some("event: assistant.delta"),
+    )
+    .await;
+    queue_note(
+        &db,
+        &core,
+        "restart-a2a-1",
+        "Status update across a restart",
+    )
+    .await;
 
     drop(core);
     let core = Core::start(&db, &m);
@@ -554,8 +576,10 @@ async fn an_agent_message_the_person_stopped_stays_stopped_when_the_core_dies() 
             says("Handled."),
         };
         let (db, m, core) = start_alpha(name, r);
-        let (mut open_stream, mut body) =
-            (send(&core, "alpha", "First owner question.").await, String::new());
+        let (mut open_stream, mut body) = (
+            send(&core, "alpha", "First owner question.").await,
+            String::new(),
+        );
         read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
         queue_note(&db, &core, "stopped", "Stopped by the person").await;
         let own = owner(&db).await;
@@ -588,8 +612,10 @@ async fn stop_twice(name: &str, held: &str, first: &str, refused: bool) {
         says("Handled."),
     };
     let (db, m, core) = start_alpha(name, r);
-    let (mut open_stream, mut body) =
-        (send(&core, "alpha", "First owner question.").await, String::new());
+    let (mut open_stream, mut body) = (
+        send(&core, "alpha", "First owner question.").await,
+        String::new(),
+    );
     read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
     let opened = frames(&body);
     let target = vs(&opened[0].data, "message_id");
@@ -607,11 +633,17 @@ async fn stop_twice(name: &str, held: &str, first: &str, refused: bool) {
         .unwrap();
     }
     hold_turn(&own, held).await;
-    assert_eq!(stop_status(&core, target).await, if refused { 500 } else { 204 }, "{name}");
+    assert_eq!(
+        stop_status(&core, target).await,
+        if refused { 500 } else { 204 },
+        "{name}"
+    );
     queue_note(&db, &core, "later", "Sent after the stop").await;
     settling(&own).await;
     if refused {
-        own.batch_execute("SELECT pg_advisory_unlock(1090)").await.unwrap();
+        own.batch_execute("SELECT pg_advisory_unlock(1090)")
+            .await
+            .unwrap();
     }
     stop_reply(&core, target).await;
     drop(core);
@@ -636,7 +668,12 @@ async fn a_queued_agent_message_that_was_forgotten_does_not_run_after_a_restart(
     };
     let (db, m, core) = start_alpha("talk_intake_forgotten_restart", r);
     let mut open_stream = send(&core, "alpha", "First owner question.").await;
-    read(&mut open_stream, &mut String::new(), Some("event: assistant.delta")).await;
+    read(
+        &mut open_stream,
+        &mut String::new(),
+        Some("event: assistant.delta"),
+    )
+    .await;
     queue_note(&db, &core, "forgotten", "The person forgets this").await;
     let message = "SELECT m.uid FROM talk.messages m
         JOIN public.agent_deliveries d ON d.target_turn_id = m.turn_id AND m.role = 'user'";
@@ -668,8 +705,10 @@ async fn a_queued_agent_message_that_was_forgotten_does_not_run_after_a_restart(
 async fn a_stop_that_names_a_reply_marks_no_message_of_another_conversation() {
     let r = rs! { Reply::Hold(vec!["Busy ".into(), "turn...".into()]) };
     let (db, _m, core) = start_alpha("talk_intake_stop_other_conversation", r);
-    let (mut open_stream, mut body) =
-        (send(&core, "alpha", "First owner question.").await, String::new());
+    let (mut open_stream, mut body) = (
+        send(&core, "alpha", "First owner question.").await,
+        String::new(),
+    );
     read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
     queue_note(&db, &core, "here", "Behind the reply").await;
     // The same message, queued in another conversation of the agent.
@@ -688,7 +727,8 @@ async fn a_stop_that_names_a_reply_marks_no_message_of_another_conversation() {
          WHERE m.role = 'user'",
     )
     .await;
-    let marked = "SELECT coalesce(native ? 'carried', false) FROM talk.messages WHERE uid = 'elsewhere'";
+    let marked =
+        "SELECT coalesce(native ? 'carried', false) FROM talk.messages WHERE uid = 'elsewhere'";
     let own = owner(&db).await;
     own.batch_execute(
         "BEGIN; SELECT 1 FROM talk.turns JOIN talk.conversations USING (conversation_id)
@@ -723,8 +763,10 @@ async fn a_stop_that_names_a_reply_a_restart_ended_leaves_a_queued_agent_message
         says("Handled."),
     };
     let (db, m, core) = start_alpha("talk_intake_stop_restarted", r);
-    let (mut open_stream, mut body) =
-        (send(&core, "alpha", "First owner question.").await, String::new());
+    let (mut open_stream, mut body) = (
+        send(&core, "alpha", "First owner question.").await,
+        String::new(),
+    );
     read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
     queue_note(&db, &core, "one", "Note one").await;
     queue_note(&db, &core, "two", "Note two").await;
@@ -754,7 +796,12 @@ async fn a_stop_that_names_no_running_reply_leaves_a_queued_agent_message_to_the
     let (db, m, core) = start_alpha("talk_intake_stop_stale", r);
     let first = say_ok(&core, "First.").await;
     let mut open_stream = send(&core, "alpha", "Second.").await;
-    read(&mut open_stream, &mut String::new(), Some("event: assistant.delta")).await;
+    read(
+        &mut open_stream,
+        &mut String::new(),
+        Some("event: assistant.delta"),
+    )
+    .await;
     queue_note(&db, &core, "kept", "Nobody stopped this").await;
     let queued: String = db_one(
         &db,
@@ -784,7 +831,10 @@ async fn agent_reply_to_target_question_steers_running_turn_and_marks_read() {
     let (db, m, core) = start_alpha("talk_intake_live_reply_steer", r);
 
     // Start alpha's turn and hold it open mid-stream so a reply can steer the live run.
-    let (mut open_stream, mut body) = (send(&core, "alpha", "Waiting on beta.").await, String::new());
+    let (mut open_stream, mut body) = (
+        send(&core, "alpha", "Waiting on beta.").await,
+        String::new(),
+    );
     read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
     let first_turn_id: Uuid = db_one(
         &db,
@@ -925,7 +975,11 @@ async fn a_habit_a_feeling_or_a_regular_payment_runs_a_turn_and_a_repeated_check
     let (_db, m, core) = start_alpha("talk_intake_habits", told.map(|_| says("Noted.")).into());
     let mut swallowed = Vec::new();
     for (at, text) in told.into_iter().enumerate() {
-        let frames = sent(&core, &with_id(typed(text), &Uuid::from_u128(at as u128 + 1).to_string())).await;
+        let frames = sent(
+            &core,
+            &with_id(typed(text), &Uuid::from_u128(at as u128 + 1).to_string()),
+        )
+        .await;
         if events(&frames) != TURN_EVENTS {
             swallowed.push(text);
         }
@@ -933,7 +987,10 @@ async fn a_habit_a_feeling_or_a_regular_payment_runs_a_turn_and_a_repeated_check
     assert_eq!(swallowed, Vec::<&str>::new());
     assert_eq!(m.requests().len(), told.len());
 
-    for text in ["Check the backups every morning.", "매일 아침 백업 상태를 확인해 줘."] {
+    for text in [
+        "Check the backups every morning.",
+        "매일 아침 백업 상태를 확인해 줘.",
+    ] {
         let frames = sent(&core, &typed(text)).await;
         assert_eq!(frames[0].data["delivery"], "routed", "{text}");
     }

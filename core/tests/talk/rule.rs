@@ -281,9 +281,21 @@ async fn a_rule_on_feelings_sets_how_much_shows_until_it_is_changed_or_ended() {
         say_ok(&core, says).await;
         for (agent, shows, source) in [("alpha", shows, source), ("beta", "some", "persona")] {
             let id = AgentId::new(agent);
-            let state = s.scoped(&id, async |tx| bonds::read(tx, &id, bonds::OWNER_PERSON_ID, std::time::SystemTime::now().into()).await);
+            let state = s.scoped(&id, async |tx| {
+                bonds::read(
+                    tx,
+                    &id,
+                    bonds::OWNER_PERSON_ID,
+                    std::time::SystemTime::now().into(),
+                )
+                .await
+            });
             let rule = state.await.unwrap().display_rule.unwrap();
-            assert_eq!((rule.reveal.as_str(), rule.source.as_str()), (shows, source), "{agent} after {says}");
+            assert_eq!(
+                (rule.reveal.as_str(), rule.source.as_str()),
+                (shows, source),
+                "{agent} after {says}"
+            );
             assert_eq!(rule.covers, [bonds::CoverWay::Deny]);
         }
     }
@@ -322,7 +334,9 @@ async fn goal_rule_reaches_only_its_goal_and_settles_conflicts_without_narrowing
                 &[&conv],
             )
             .await?;
-            let goal = lina_core::goals::goal_open(tx, &alpha, conv, title, "Write drafts", None, None).await?;
+            let goal =
+                lina_core::goals::goal_open(tx, &alpha, conv, title, "Write drafts", None, None)
+                    .await?;
             Ok(goal.0)
         })
         .await
@@ -383,9 +397,16 @@ async fn goal_rule_reaches_only_its_goal_and_settles_conflicts_without_narrowing
     let app_prompt = sys(&sent[14]);
 
     // Goal 1 sees its narrower rule first, drops the contradicted draft-length rule, and keeps protected rules.
-    let short_pos = g1_prompt.find(SHORT_DRAFT).expect("g1 prompt must hold goal rule");
-    let floor_pos = g1_prompt.find(FLOOR_RULE).expect("g1 prompt must keep approval floor");
-    assert!(short_pos < floor_pos, "narrower goal rule must come before broader rule");
+    let short_pos = g1_prompt
+        .find(SHORT_DRAFT)
+        .expect("g1 prompt must hold goal rule");
+    let floor_pos = g1_prompt
+        .find(FLOOR_RULE)
+        .expect("g1 prompt must keep approval floor");
+    assert!(
+        short_pos < floor_pos,
+        "narrower goal rule must come before broader rule"
+    );
     assert!(!g1_prompt.contains(LONG_DRAFT));
     assert!(g1_prompt.contains(ACCESS_RULE));
     assert!(!g1_prompt.contains(FLOOR_BYPASS));
