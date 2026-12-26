@@ -189,4 +189,16 @@ describe("stripping schema and tool annotations", () => {
 		);
 		expect(JSON.stringify(schema)).toBe(before);
 	});
+
+	it("clears tool and parameter annotations without touching the original or cached schema", () => {
+		const original = tool(object({ path: { ...string, description: "where to read" } }, { required: ["path"] }));
+		const cached = toolWireSchema(original);
+		// The agent loop builds a pruned tool this way (`normalizeTools` in the agent package).
+		const stripped: Tool = { ...original, description: "", parameters: stripSchemaDescriptions(cached) };
+		expect(stripped.description).toBe("");
+		expect(toolWireSchema(stripped)).toEqual(object({ path: string }, { required: ["path"] }));
+		expect(original.description).toBe("tool annotation");
+		expect(cached).toHaveProperty("properties.path.description", "where to read");
+		expect(toolWireSchema(original)).toBe(cached);
+	});
 });
