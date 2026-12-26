@@ -15,7 +15,7 @@ import { launch } from "../src/egress.ts";
 import type { Result } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
 
-const CHECK = fileURLToPath(new URL("../../../toolbox/skills/browser-record/scripts/check.mjs", import.meta.url));
+const CHECK = fileURLToPath(new URL("./check.mjs", import.meta.url));
 
 interface Read { id: string; at: string; page: string; saw: string }
 interface Item { name: string; fits: boolean; read: string }

@@ -21,17 +21,5 @@ restore it in CI and remove its entry here in the same pull request.
 Runtime builds and tests, migration checks and library script tests belong with `agent-runtime/`,
 `storage/` and `toolbox/` in Psyche.
 
-## Checks that read files from Psyche
-
-These checks can run independently of a live server, but still need the listed inputs.
-
-| Check | What it reads |
-| --- | --- |
-| macOS helper, `MaskInputTests.testEverySharedInputIsMaskedAsItSays` | The test opens `contracts/masking/inputs.json` at the repository root. Both `make swift-test` and `scripts/ci/codeql_swift_build.sh` run it. The helper app build and `unlock` native checks do not read this fixture. Linux `make test` skips Swift. |
-| Browser host, `services/browser/test/kit.test.ts` | The cases that judge a run execute `toolbox/skills/browser-record/scripts/check.mjs` against the recorded actions. |
-
 The browser host's `npm run test:gate` also needs `LINA_NODE` pointing to a `lina-node` built
 with `test-tools`. The separate browser task suite in `tests/browser/` does not exercise that gate.
-
-Restore the helper fixture and browser check from the matching Psyche release before running those
-tests. The web and glasses clients still use the shared OpenAPI schemas in `contracts/openapi/`.

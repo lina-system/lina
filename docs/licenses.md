@@ -9,6 +9,18 @@ disagree.
 
 This page is a record of what the tree holds and what LINA does about it. It is not legal advice.
 
+## Test inputs retained after the split
+
+These files are unchanged copies of LINA's own work at
+[`5075d9bb5`](https://github.com/lina-system/lina/tree/5075d9bb562b6fdd7488013d9ede10d3bce24775).
+They remain under the [Sustainable Use License 1.0](../LICENSE).
+
+| Copy used by the test | Original path |
+| --- | --- |
+| [Helper masking cases](../services/helper/macos/app/Tests/HelperCoreTests/Fixtures/inputs.json) | `contracts/masking/inputs.json` |
+| [Design evaluation audio codec](../tests/design-eval/brief/synth.mjs) | `toolbox/skills/transcribe/scripts/synth.mjs` |
+| [Browser record checker](../services/browser/test/check.mjs) | `toolbox/skills/browser-record/scripts/check.mjs` |
+
 ## Licence policy
 
 | Module | Licence | What is allowed | What needs a separate written grant |
