@@ -58,10 +58,15 @@ def calls(fake: Path) -> list[str]:
     return (fake / "calls").read_text(encoding="utf-8").splitlines()
 
 
-def test_the_pinned_image_is_the_db_services_line_with_its_digest():
-    compose = (Path(test_image.ROOT) / "storage/postgres/compose.yaml").read_text(encoding="utf-8")
-    assert f"image: {PINNED}" in compose
+def test_the_local_name_comes_from_the_pinned_digest():
     assert DIGEST.startswith("sha256:") and LOCAL == "lina-test-postgres:" + DIGEST[7:23]
+
+
+@pytest.mark.parametrize("image", ["", "pgvector/pgvector:0.8.7-pg18-bookworm", PINNED.replace("pgvector/", "other/", 1), PINNED[:-1]])
+def test_an_image_without_a_whole_digest_or_of_another_repository_is_refused(tmp_path: Path, image: str):
+    (tmp_path / "pin").write_text(image + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        test_image.pinned(tmp_path / "pin")
 
 
 def test_a_failed_pull_is_tried_again_after_a_wait_and_the_log_names_the_pull(

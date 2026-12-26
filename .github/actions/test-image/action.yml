@@ -1,6 +1,6 @@
 name: The core tests' Postgres image
 description: >-
-  Gets the pinned pgvector image the core's tests start (storage/postgres/compose.yaml) from the Actions cache, or pulls
+  Gets the pinned pgvector image the core's tests start (core/tests/support/postgres-image) from the Actions cache, or pulls
   it by its digest with a wait between attempts, and names it LINA_TEST_IMAGE for the tests (scripts/ci/test_image.py,
   lina#708). A push to the trunk, nightly ARM run or manual run saves what it pulled, so pull requests and queue entries read it from the trunk's
   cache and one Docker Hub outage does not fail them.

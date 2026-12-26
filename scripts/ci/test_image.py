@@ -4,8 +4,8 @@
     python3 scripts/ci/test_image.py --digest      # the pinned digest, for the cache key
     python3 scripts/ci/test_image.py <cache dir>   # load or pull the image, then name it for the tests
 
-The image is the db service's line of storage/postgres/compose.yaml, pinned by digest, as the tests read it
-(core/tests/support/mod.rs). With a cache dir the Actions cache restored, the image is loaded from it and
+The image is the tests' own pin, core/tests/support/postgres-image, as the tests read it (core/tests/support/mod.rs).
+With a cache dir the Actions cache restored, the image is loaded from it and
 kept only when its id is the one recorded when it was pulled by its digest. Otherwise it is pulled by its digest, with
 a wait between attempts, and saved into the cache dir with its id. Either way it gets a local name the tests run
 (`LINA_TEST_IMAGE`, written to $GITHUB_ENV): a saved and loaded image may lose the digest it was pulled by, and the
@@ -15,27 +15,25 @@ tests would pull it again.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPOSE = ROOT / "storage/postgres/compose.yaml"
+PIN = ROOT / "core/tests/support/postgres-image"
 REPOSITORY = "pgvector/pgvector"
 # Seconds to wait after each failed pull; one more attempt than waits.
 WAITS = (15, 30, 60, 120)
 
 
-def pinned(compose: Path = COMPOSE) -> str:
-    """The db service's image, `pgvector/pgvector:<tag>@sha256:<digest>`."""
-    for line in compose.read_text(encoding="utf-8").splitlines():
-        image = line.strip().removeprefix("image: ")
-        if image != line.strip() and image.startswith(REPOSITORY + ":"):
-            if "@sha256:" not in image:
-                sys.exit(f"{compose}: the test image {image} is not pinned by a digest")
-            return image
-    sys.exit(f"{compose}: no {REPOSITORY} image line")
+def pinned(pin: Path = PIN) -> str:
+    """The tests' image, `pgvector/pgvector:<tag>@sha256:<digest>`."""
+    image = pin.read_text(encoding="utf-8").strip()
+    if not re.fullmatch(re.escape(REPOSITORY) + r":[\w.-]+@sha256:[0-9a-f]{64}", image):
+        sys.exit(f"{pin}: {image!r} is no {REPOSITORY} image pinned by a digest")
+    return image
 
 
 def digest(image: str) -> str:

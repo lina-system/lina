@@ -1,6 +1,7 @@
 //! A throwaway store for each test binary, bootstrapped as a real install bootstraps it, and one database for each
 //! test made from it. The store is a temporary cluster of the machine's own Postgres when that Postgres has the
-//! vector extension, as on the project's runners, which have no Docker; otherwise a container of the store's own image.
+//! vector extension, as on the project's runners, which have no Docker; otherwise a container of the tests' own image
+//! (`postgres-image`). Either way it has to be the major version that image has.
 
 use std::env;
 use std::ffi::OsStr;
@@ -138,24 +139,14 @@ fn owner_dsn(port: &str, database: &str) -> String {
     format!("host=127.0.0.1 port={port} user=lina password={OWNER_PASSWORD} dbname={database}")
 }
 
-/// The db service's image line, so the tests always run the image the store runs. On CI, `LINA_TEST_IMAGE` names the
-/// same image already on the runner (scripts/ci/test_image.py checks its digest), so a test never pulls it.
+/// The tests' own pin. An installed store stays on the image of storage/postgres/compose.yaml, because a new major
+/// version does not open its data.
+const IMAGE: &str = include_str!("postgres-image").trim_ascii();
+
+/// On CI, `LINA_TEST_IMAGE` names the pinned image already on the runner (scripts/ci/test_image.py checks its digest),
+/// so a test never pulls it.
 fn image() -> String {
-    if let Ok(local) = std::env::var("LINA_TEST_IMAGE") {
-        return local;
-    }
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../storage/postgres/compose.yaml"
-    ))
-    .lines()
-    .find_map(|line| {
-        line.trim()
-            .strip_prefix("image: ")
-            .filter(|image| image.starts_with("pgvector/pgvector:"))
-    })
-    .unwrap()
-    .to_owned()
+    env::var("LINA_TEST_IMAGE").unwrap_or_else(|_| IMAGE.to_owned())
 }
 
 fn initdb() -> PathBuf {
@@ -447,7 +438,7 @@ fn start_container(name: String) -> Store {
 
     run(docker(&["run", "--detach", "--rm", "--name", &name])
         .args(["--publish", "127.0.0.1::5432"])
-        .args(["--tmpfs", "/var/lib/postgresql/data"])
+        .args(["--tmpfs", "/var/lib/postgresql"])
         .args(["-e", "POSTGRES_USER=lina", "-e", "POSTGRES_DB=lina"])
         .args(["-e", &format!("POSTGRES_PASSWORD={OWNER_PASSWORD}")])
         .args(["-e", &format!("LINA_APP_PASSWORD={APP_PASSWORD}")])
@@ -519,10 +510,17 @@ pub fn store_name() -> String {
 /// A store as an install's first start leaves it, before any migration.
 fn start() -> Store {
     let name = store_name();
-    match local_postgres() {
+    let store = match local_postgres() {
         Some(bin) => start_local(bin, &name, free_port),
         None => start_container(name),
-    }
+    };
+    let version = run(store.client("psql").args(["-XAtc", "SHOW server_version"]));
+    let major = version.split('.').next().unwrap();
+    assert!(
+        IMAGE.contains(&format!("-pg{major}-")),
+        "the tests need the PostgreSQL of {IMAGE}, and this one is {version}"
+    );
+    store
 }
 
 fn migrate(store: &Store, database: &str) {

@@ -155,11 +155,12 @@ def test_what_writes_and_reads_the_macos_archive_runs_rust_on_macos(monkeypatch,
     (["docs/core/engine.md"], "true", "false"),
     (["contracts/openapi/goals.yaml"], "true", "true"),
     (["contracts/openapi/other.json"], "true", "false"),
-    (["storage/postgres/compose.yaml"], "true", "true"),
+    (["core/tests/support/postgres-image"], "true", "true"),
+    (["storage/postgres/compose.yaml"], "true", "false"),
     (["storage/postgres/migrations/0004_work.sql"], "true", "false"),
     (["core/src/lib.rs", "apps/client/src/api/goals.generated.ts"], "true", "true"),
     ([], "true", "true"),
-], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "postgres-image", "migration", "both", "empty-diff"])
+], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "tests-postgres-image", "installed-postgres-image", "migration", "both", "empty-diff"])
 def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):
     out = _main_output(monkeypatch, capsys, paths)
     assert f"core={core}" in out
