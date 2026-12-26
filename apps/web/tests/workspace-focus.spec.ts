@@ -733,6 +733,26 @@ test("the recent screens list has a visible edge in the dark and light themes at
   }
 });
 
+test("the Home label is not drawn over the recent screens list at 1280 and 1440", async ({ page }) => {
+  const dark = await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches);
+  for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
+    await page.setViewportSize({ width, height });
+    await openCore(page, "#/talk/ag-1");
+    await holdForRecent(page, "nav-home");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".recent-tabs")).toHaveCount(0);
+    await expect(byId(page, "nav-home")).toBeFocused();
+    const shown = await byId(page, "nav-home").evaluate((el) => getComputedStyle(el, "::after").content);
+    expect(shown, `${dark ? "dark" : "light"} ${width} after Escape`).not.toBe("none");
+    await holdForRecent(page, "nav-home");
+    await expect(page.locator(".recent-tabs")).toBeVisible();
+    const over = await byId(page, "nav-home").evaluate((el) => getComputedStyle(el, "::after").content);
+    expect(over, `${dark ? "dark" : "light"} ${width} while the list is open`).toBe("none");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".recent-tabs")).toHaveCount(0);
+  }
+});
+
 test("a resize across the layout switch keeps the keyboard on the LINA symbol", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openCore(page);
