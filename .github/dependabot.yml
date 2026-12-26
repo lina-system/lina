@@ -1,5 +1,5 @@
 version: 2
-# One pull request per group: every update takes a merge-queue place and a full CI run (lina#2004).
+# One pull request per group keeps related updates in one CI run (lina#2004).
 # A grouped pull request lists each dependency with the versions it moves from and to, so a major
 # bump stays visible. Majors of cargo and npm get their own group, because they more often need
 # code changes than the minor and patch batch.

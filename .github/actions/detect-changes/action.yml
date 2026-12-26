@@ -15,7 +15,7 @@ outputs:
     description: Run the full set of checks, including macOS.
     value: ${{ steps.classify.outputs.full }}
   helper:
-    description: Run the LINA Helper macOS job (services/helper/ changes).
+    description: Run the LINA Helper macOS job for helper inputs or full CI.
     value: ${{ steps.classify.outputs.helper }}
   dev_red_fix:
     description: Pull request carries the dev-red-fix or main-red-fix label.
@@ -51,12 +51,12 @@ runs:
         GH_TOKEN: ${{ inputs.github-token || github.token }}
         REPO: ${{ github.repository }}
         EVENT_NAME: ${{ github.event_name }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -euo pipefail
 
-        if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+        if [ "$EVENT_NAME" = "pull_request" ]; then
           # A rename out of a sensitive directory still changes that directory.
           paths='.files[]? | .filename, (.previous_filename // empty)'
           # Use the compare endpoint with the pinned base/head SHAs from the

@@ -82,7 +82,7 @@ The [module map](docs/development/modules.md) links each moved component to its 
   from the submitting account. Never infer approval from authorship.
 - For a user-visible change, add `changelog.d/<issue>.md` ([format](changelog.d/README.md)).
   Only the release pull request edits `CHANGELOG.md`.
-- **PRs:** bundle small related fixes, use the queue, and merge `main` into a branch only per
+- **PRs:** bundle small related fixes, use auto-merge, and merge `main` into a branch only per
   [delivery](docs/development/delivery.md).
 - **Guides and skills:** a path or link in an `AGENTS.md` or in `.agents/skills/` must exist.
   `scripts/ci/check_agent_text.sh` checks this. Update the guide when you move a file it names.

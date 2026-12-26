@@ -21,8 +21,8 @@ Scripts for CI, releases and local development. They are not part of the product
 
 ## Conventions
 
-- **Python scripts use the standard library only.** The exception is `scripts/ci/queue_trend.py`, whose workflow installs `ruamel.yaml`.
-- **Two import styles.** A script run as a file imports its neighbours by bare name, as the domain checks do. `revert_run.py` and `queue_trend.py` import `scripts.ci.<name>`, so run them from the root with `python3 -m scripts.ci.<name>`.
+- **Python scripts use the standard library only.** The exception is `scripts/ci/pr_trend.py`, whose workflow installs `ruamel.yaml`.
+- **Two import styles.** A script run as a file imports its neighbours by bare name, as the domain checks do. `revert_run.py` and `pr_trend.py` import `scripts.ci.<name>`, so run them from the root with `python3 -m scripts.ci.<name>`.
 - **The default branch** comes from `default_ref` in `scripts/trunk.py`. It works while the trunk is renamed from `dev` to `main`.
 - **A new check** needs a step in the `Lint` job, a test in `tests/ci/` and a mention in `docs/development/ci.md`. Name it `check_*`: the classifier then knows that the core and engine tests do not need to run for it.
 - **Most Python checks take the checkout as an option** (`--root` or `--repo`), so that a test can run them on a small tree.

@@ -33,7 +33,16 @@ def _starts(event: str, target_branch: str = "", changed: tuple[str, ...] = ()) 
     filters = triggers[event] or {}
     if "branches" in filters and not any(_glob(p, target_branch) for p in filters["branches"]):
         return False
-    return "paths" not in filters or any(_glob(p, f) for p in filters["paths"] for f in changed)
+    if "paths" not in filters:
+        return True
+    for file in changed:
+        selected = False
+        for pattern in filters["paths"]:
+            if _glob(pattern.removeprefix("!"), file):
+                selected = not pattern.startswith("!")
+        if selected:
+            return True
+    return False
 
 
 def _step(action: str) -> dict:
@@ -45,6 +54,7 @@ def _step(action: str) -> dict:
     ("pull_request", "dev", (_SWIFT,)),
     ("pull_request", "main", (_SWIFT,)),
     ("pull_request", "dev", ("README.md", _SWIFT)),
+    ("pull_request", "main", ("services/helper/macos/AGENTS.md", _SWIFT)),
     ("push", "dev", (_SWIFT,)),
     ("push", "main", (_SWIFT,)),
     ("schedule", "", ()),
@@ -52,20 +62,28 @@ def _step(action: str) -> dict:
 def test_a_run_starts_with_the_one_macos_job(event, branch, changed):
     assert _starts(event, branch, changed)
     jobs = _workflow()["jobs"].values()
-    assert [(job["name"], job["runs-on"]) for job in jobs] == [("Analyze (swift)", "macos-latest")]
+    assert [(job["name"], job["runs-on"]) for job in jobs] == [("Analyze (swift, ${{ matrix.part }})", "macos-latest")]
+    (job,) = jobs
+    assert job["strategy"] == {"fail-fast": False, "matrix": {"part": ["test", "release"]}}
+    assert job["timeout-minutes"] <= 15
+    assert _step("github/codeql-action/analyze")["with"]["category"] == "/language:swift/${{ matrix.part }}"
 
 
 @pytest.mark.parametrize(("event", "branch", "changed"), [
     ("pull_request", "dev", ("README.md",)),
+    ("pull_request", "main", ("services/helper/macos/AGENTS.md",)),
     ("pull_request", "dev", (".github/workflows/codeql-swift.yml",)),
     ("pull_request", "release", (_SWIFT,)),
     ("push", "dev", ("README.md",)),
     ("push", "release", (_SWIFT,)),
-    ("merge_group", "dev", (_SWIFT,)),
     ("workflow_dispatch", "dev", ()),
 ])
 def test_no_run_starts(event, branch, changed):
     assert not _starts(event, branch, changed)
+
+
+def test_only_pr_push_and_schedule_can_start_swift_analysis():
+    assert set(_workflow()["on"]) == {"pull_request", "push", "schedule"}
 
 
 def test_the_traced_build_compiles_the_helper_package(tmp_path, monkeypatch):
@@ -83,6 +101,16 @@ def test_the_traced_build_compiles_the_helper_package(tmp_path, monkeypatch):
         f"test --package-path {package} --disable-keychain",
         f"build --package-path {package} -c release --disable-keychain",
     ]
+    job = _workflow()["jobs"]["analyze"]
+    steps = job["steps"]
+    build = next(s for s in steps if "codeql_swift_build.sh" in s.get("run", ""))
+    assert steps.index(_step("github/codeql-action/init")) < steps.index(build) < steps.index(_step("github/codeql-action/analyze"))
+    assert build["env"]["PART"] == "${{ matrix.part }}"
+    for index, part in enumerate(job["strategy"]["matrix"]["part"]):
+        log.write_text("")
+        monkeypatch.setenv("PART", part)
+        subprocess.run(["bash", "-ec", build["run"]], check=True, cwd=root)
+        assert log.read_text().splitlines() == [calls[index]]
 
 
 def test_every_action_is_pinned_to_a_commit():

@@ -1,25 +1,23 @@
 # tests/ci/test_ci_stages.py checks the events, expected minutes and longest chain of jobs along `needs`.
-# Pull requests and queue entries run the selected lanes. Pushes and nightly runs select all lanes.
-# Retained estimates use the rounded p90 of successful runs on Dec 17–18, 2026. Browser service and
-# PR OK use initial estimates until enough runs are available.
+# PRs run selected lanes. Pushes and nightly runs select all lanes.
+# Estimates include the retained PR jobs measured on 26 December, including run 51931498051.
 budgets:
-  pull_request: 30
-  merge_group: 35
+  pull_request: 20
   push: 30
   schedule: 60
 
 # Observed elapsed time in minutes, independent of the longest job chain.
-merge_group_percentiles: {p50: 6, p90: 12}
+pull_request_percentiles: {p50: 15, p90: 20}
 
 jobs:
   quick-proof: {stages: [], minutes: 10} # dispatch only, calls quick.yml
-  detect: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
-  lint: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
-  ci-scripts: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
-  browser: {stages: [pull_request, merge_group, push, schedule], minutes: 4}
-  browser-service: {stages: [pull_request, merge_group, push, schedule], minutes: 5}
-  helper-macos: {stages: [pull_request, merge_group, push, schedule], minutes: 3}
-  app_shard: {stages: [pull_request, merge_group, push, schedule], minutes: 18}
-  app: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
-  app-glasses: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
-  pr-ok: {stages: [pull_request, merge_group], minutes: 1}
+  detect: {stages: [pull_request, push, schedule], minutes: 1}
+  lint: {stages: [pull_request, push, schedule], minutes: 3}
+  ci-scripts: {stages: [pull_request, push, schedule], minutes: 3}
+  browser: {stages: [pull_request, push, schedule], minutes: 4}
+  browser-service: {stages: [pull_request, push, schedule], minutes: 5}
+  helper-macos: {stages: [pull_request, push, schedule], minutes: 4}
+  app_shard: {stages: [pull_request, push, schedule], minutes: 12}
+  app: {stages: [pull_request, push, schedule], minutes: 1}
+  app-glasses: {stages: [pull_request, push, schedule], minutes: 2}
+  pr-ok: {stages: [pull_request], minutes: 1}

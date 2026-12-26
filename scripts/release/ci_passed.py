@@ -4,7 +4,7 @@ Usage: ci_passed.py --tag-runs <file> --trunk-runs <file> [<file> ...]
 
 --tag-runs holds the `workflow_runs` of ci.yml for the tagged commit, --trunk-runs those of ci.yml on the trunk (the
 default branch, `main`; `dev` before the switch), one file per event they were read by. A full run is a nightly (`schedule`) or manual
-(`workflow_dispatch`) one: only it carries the macOS checks a push to the trunk and the merge queue may skip
+(`workflow_dispatch`) one: only it carries the macOS checks a pull request and a push to the trunk may skip
 (docs/development/ci.md#nightly-run). The trunk's newest finished full run decides, so a manual run can stand in for
 the night, and a red one blocks until a newer full run passes.
 """

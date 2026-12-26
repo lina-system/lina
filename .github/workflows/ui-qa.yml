@@ -22,7 +22,7 @@ jobs:
     name: Browser QA on the feature map
     if: contains(github.event.pull_request.labels.*.name, 'ui')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       VERIFY_RUN_ID: pr-${{ github.event.pull_request.number }}
     defaults:

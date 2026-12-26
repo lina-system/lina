@@ -52,5 +52,5 @@ make -C unlock native-check
 ```
 
 - On Linux, `make test` skips the Swift tests and still passes. Only a Mac proves a Swift change.
-- The CI job `LINA Helper (macOS)` runs `swift-test`, `native-check` and `app`, and not on an ordinary pull request ([macOS jobs](../../../docs/development/ci.md#macos-jobs-run-in-the-merge-queue)). It does not run the Python tests in `tools/tests/`: run `make test` when you change `tools/`.
+- The CI job `LINA Helper (macOS)` runs the Python tests in `tools/tests/`, `swift-test`, `native-check` and `app` for [helper inputs and full checks](../../../docs/development/ci.md#when-ci-needs-macos). Use `make test` locally.
 - `make app` signs ad hoc. Such a build refuses every client unless `LINA_HELPER_DEV=1` is set.

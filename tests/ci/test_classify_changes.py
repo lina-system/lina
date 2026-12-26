@@ -60,6 +60,32 @@ def test_classify(files, selected):
     assert classifier.classify(files) == _flags(selected)
 
 
+GUIDES = ["apps/AGENTS.md", "apps/glasses/AGENTS.md", "apps/web/AGENTS.md",
+          "services/helper/macos/AGENTS.md", "services/browser/AGENTS.md", "tests/browser/AGENTS.md"]
+
+
+@pytest.mark.parametrize("guides", [[path] for path in GUIDES] + [GUIDES])
+def test_module_guides_alone_start_no_product_jobs(monkeypatch, capsys, guides):
+    assert classifier.classify(guides) == _flags(set())
+    assert _main_output(monkeypatch, capsys, guides) == _expected(set())
+
+
+@pytest.mark.parametrize("source", ["apps/web/src/app.tsx", "services/browser/src/main.ts",
+                                    "services/helper/macos/tools/sign.py", "tests/ci/test_pr_ok.py"])
+def test_guides_do_not_change_source_selection(monkeypatch, capsys, source):
+    assert classifier.classify([*GUIDES, source]) == classifier.classify([source])
+    assert _main_output(monkeypatch, capsys, [*GUIDES, source]) == _main_output(monkeypatch, capsys, [source])
+
+
+def test_lint_always_checks_guides():
+    lint = YAML(typ="safe").load(_REPO / ".github/workflows/ci.yml")["jobs"]["lint"]
+    from tests.ci import _gha_expr as gha
+    assert not {"needs", "continue-on-error"} & lint.keys()
+    assert gha.condition(lint.get("if"), {"github": {"event_name": "pull_request"}})
+    step, = [s for s in lint["steps"] if s.get("run") == "bash scripts/ci/check_agent_text.sh"]
+    assert not {"if", "continue-on-error"} & step.keys()
+
+
 def _main_output(monkeypatch, capsys, paths, event="pull_request", labels=()):
     monkeypatch.setattr(classifier, "pull_request_labels", lambda: labels)
     monkeypatch.setattr(sys, "stdin", io.StringIO("".join(f"{p}\n" for p in paths)))
@@ -75,19 +101,18 @@ def _expected(selected, *, full=False, red_fix=False):
     return {f"{key}={str(on).lower()}" for key, on in flags.items()}
 
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 @pytest.mark.parametrize("path", [
     ".github/ci-stages.yml", ".github/workflows/ci.yml", ".github/actions/detect-changes/action.yml",
     "rust-toolchain.toml", ".config/nextest.toml", "apps/native/.cargo/config.toml",
     "scripts/ci/check_old_names.py", "scripts/ci/codex_review_gate.py", "scripts/ci/revert_run.py",
-    "scripts/ci/queue_tested.py", "scripts/ci/flaky_checks.py", "scripts/ci/classify_changes.py",
+    "scripts/ci/flaky_checks.py", "scripts/ci/classify_changes.py",
     "scripts/ci/browser-apt.sh", "scripts/ci/new_runner.py", "deploy/server/install.sh",
     "services/helper/macos/app/Sources/HelperCore/excluded-apps.txt",
     ".github/workflows/release.yml", ".github/release-milestones.json",
     "scripts/release/about.toml", "LICENSES/release-notices.txt",
 ])
-def test_sensitive_changes_run_every_area(monkeypatch, capsys, event, path):
-    assert _main_output(monkeypatch, capsys, ["README.md", path], event) == _expected(LANES, full=True)
+def test_sensitive_changes_run_every_area(monkeypatch, capsys, path):
+    assert _main_output(monkeypatch, capsys, ["README.md", path]) == _expected(LANES, full=True)
 
 
 @pytest.mark.parametrize("path", [
@@ -103,9 +128,9 @@ def test_os_specific_pr_runs_every_area_beside_a_guide_and_a_check(monkeypatch, 
 
 
 @pytest.mark.parametrize("path,selected", [
-    ("services/helper/macos/AGENTS.md", {"helper"}),
+    ("services/helper/macos/AGENTS.md", set()),
     ("services/helper/macos/README.md", set()),
-    ("services/helper/macos/docs/capture.md", {"helper"}),
+    ("services/helper/macos/docs/capture.md", set()),
     (".github/actions/test-image/README.md", {"ci_scripts"}),
     ("scripts/ci/AGENTS.md", {"ci_scripts"}),
     ("deploy/server/README.md", set()),
@@ -115,7 +140,10 @@ def test_guides_in_sensitive_folders_do_not_expand_a_pr(monkeypatch, capsys, pat
     assert _main_output(monkeypatch, capsys, [path]) == _expected(selected)
 
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_masking_inputs_select_the_helper(monkeypatch, capsys):
+    assert _main_output(monkeypatch, capsys, ["contracts/masking/inputs.json"]) == _expected({"helper"})
+
+
 @pytest.mark.parametrize("path,selected", [
     ("scripts/ci/check_anti_slop.py", {"ci_scripts"}),
     ("tests/ci/test_classify_changes.py", {"ci_scripts"}),
@@ -129,8 +157,8 @@ def test_guides_in_sensitive_folders_do_not_expand_a_pr(monkeypatch, capsys, pat
     ("tests/browser/src/desktop/macos.ts", BROWSER),
     ("services/browser/src/gate.ts", BROWSER),
 ])
-def test_ordinary_changes_remain_selective(monkeypatch, capsys, path, selected, event):
-    assert _main_output(monkeypatch, capsys, [path], event) == _expected(selected)
+def test_ordinary_changes_remain_selective(monkeypatch, capsys, path, selected):
+    assert _main_output(monkeypatch, capsys, [path]) == _expected(selected)
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch", "unknown", ""])
@@ -154,7 +182,7 @@ def _event(tmp_path, monkeypatch, payload, name="pull_request"):
     monkeypatch.setenv("REPO", "lina-system/lina-next")
 
 
-@pytest.mark.parametrize("event", ["push", "merge_group", "pull_request"])
+@pytest.mark.parametrize("event", ["push", "pull_request"])
 def test_pull_request_changed_files_skips_without_pr_context(tmp_path, monkeypatch, event):
     _event(tmp_path, monkeypatch, {} if event == "pull_request" else {"pull_request": {"number": 7}}, event)
     monkeypatch.setattr(classifier, "_gh_lines", lambda *args: pytest.fail("unexpected PR files request"))
@@ -181,10 +209,9 @@ def test_main_recovers_pr_files_instead_of_fail_open(monkeypatch, capsys):
     assert _main_output(monkeypatch, capsys, []) == _expected({"app"})
 
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_main_still_fail_opens_when_recovery_is_empty(monkeypatch, capsys, event):
+def test_main_still_fail_opens_when_recovery_is_empty(monkeypatch, capsys):
     monkeypatch.setattr(classifier, "pull_request_changed_files", list)
-    assert _main_output(monkeypatch, capsys, [], event) == _expected(LANES, full=True)
+    assert _main_output(monkeypatch, capsys, []) == _expected(LANES, full=True)
 
 
 def test_a_capped_compare_list_classifies_the_pull_request_files(monkeypatch, capsys):
@@ -201,13 +228,12 @@ def test_a_capped_list_fails_open_when_recovery_is_incomplete(monkeypatch, capsy
     assert _main_output(monkeypatch, capsys, docs[:300]) == _expected(LANES, full=True)
 
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 @pytest.mark.parametrize("label,fix", [
     ("dev-red-fix", True), ("main-red-fix", True),
     ("dev-red-approved", False), ("main-red-approved", False),
 ])
-def test_only_fix_labels_force_the_red_fix_lanes(monkeypatch, capsys, event, label, fix):
-    out = _main_output(monkeypatch, capsys, ["README.md"], event, [label])
+def test_only_fix_labels_force_the_red_fix_lanes(monkeypatch, capsys, label, fix):
+    out = _main_output(monkeypatch, capsys, ["README.md"], labels=[label])
     assert out == _expected(LANES if fix else set(), full=fix, red_fix=fix)
 
 
@@ -222,14 +248,3 @@ def test_pull_request_labels_prefers_the_live_labels_over_the_replayed_event(tmp
     monkeypatch.setattr(classifier.subprocess, "run", lambda *a, **k: failed)
     _event(tmp_path, monkeypatch, {"pull_request": {"number": 7, "labels": [{"name": "dev-red-fix"}]}})
     assert classifier.pull_request_labels() == ["dev-red-fix"]
-
-
-def test_merge_group_reads_the_live_fix_label_for_its_pr(tmp_path, monkeypatch):
-    _event(tmp_path, monkeypatch, {"merge_group": {"head_ref": "refs/heads/gh-readonly-queue/main/pr-7-abcd"}}, "merge_group")
-
-    def fake_run(args, **kwargs):
-        assert args == ["gh", "api", "repos/lina-system/lina-next/pulls/7", "--jq", ".labels[].name"]
-        return subprocess.CompletedProcess(args, 0, stdout="main-red-fix\n")
-
-    monkeypatch.setattr(classifier.subprocess, "run", fake_run)
-    assert classifier.pull_request_labels() == ["main-red-fix"]

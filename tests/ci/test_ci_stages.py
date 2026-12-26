@@ -16,7 +16,7 @@ from tests.ci import _gha_expr as gha
 _REPO = Path(__file__).resolve().parents[2]
 _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
 _DECLARED = YAML(typ="safe").load((_REPO / ".github/ci-stages.yml").read_text(encoding="utf-8"))
-_STAGES = ("pull_request", "merge_group", "push", "schedule")
+_STAGES = ("pull_request", "push", "schedule")
 _LANES = {lane: "true" for lane in ("helper", "ci_scripts", "app", "browser", "browser_service", "glasses")}
 
 
@@ -24,7 +24,7 @@ def started(event: str) -> set[str]:
     """The jobs an event starts when every lane is on, the dependencies succeed and nothing passed before."""
     ctx = {"github": {"event_name": event, "ref": "refs/heads/main"},
            "needs": {**{name: {"result": "success"} for name in _JOBS},
-                     "detect": {"result": "success", "outputs": {**_LANES, "full": "true" if event in ("push", "schedule") else "false", "dev_red_fix": "false", "tested": "[]"}}},
+                     "detect": {"result": "success", "outputs": {**_LANES, "full": "true" if event in ("push", "schedule") else "false", "dev_red_fix": "false"}}},
            "__status__": {"cancelled": False, "always": True}}
     return {name for name, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
 
@@ -53,7 +53,15 @@ def test_every_job_has_one_row_with_its_stages_and_expected_minutes():
             limit = max(part["timeout-minutes"] for part in called.values())
         else:
             limit = job["timeout-minutes"]
-        assert 0 < row["minutes"] <= limit, name
+        assert 0 < row["minutes"] <= min(15, limit), name
+
+
+def test_pull_request_wait_and_job_limits():
+    assert _DECLARED["pull_request_percentiles"] == {"p50": 15, "p90": 20}
+    assert _DECLARED["budgets"]["pull_request"] <= 20
+    assert set(_DECLARED["budgets"]) == set(_STAGES)
+    for name in started("pull_request"):
+        assert _JOBS[name]["timeout-minutes"] <= 15, name
 
 
 @pytest.mark.parametrize("event", _STAGES)
