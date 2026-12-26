@@ -753,6 +753,84 @@ test("the Home label is not drawn over the recent screens list at 1280 and 1440"
   }
 });
 
+// A shadow behind a round corner can show through. Compare only pixels wholly on the list.
+async function listUnchanged(page: Page, list: Locator): Promise<boolean> {
+  const box = (await list.boundingBox())!, radius = await list.evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+  const clip = { x: box.x, y: box.y, width: Math.ceil(box.width), height: Math.ceil(box.height) };
+  const shown = await page.screenshot({ clip, animations: "disabled" });
+  const bare = await page.screenshot({ clip, animations: "disabled", style: ":focus-visible::before, :focus-visible::after { visibility: hidden !important; }" });
+  if (shown.equals(bare)) return true;
+  return page.evaluate(async ({ images, box, radius }) => {
+    const pixels = await Promise.all(images.map(async (png) => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: "image/png" }));
+      const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      ctx.drawImage(image, 0, 0);
+      return new Uint32Array(ctx.getImageData(0, 0, image.width, image.height).data.buffer);
+    }));
+    return pixels[0].every((pixel, i) => {
+      if (pixel === pixels[1][i]) return true;
+      const x = i % Math.ceil(box.width), y = Math.floor(i / Math.ceil(box.width));
+      const dx = Math.max(0, radius - x, x + 1 - box.width + radius);
+      const dy = Math.max(0, radius - y, y + 1 - box.height + radius);
+      return Math.hypot(dx, dy) > radius;
+    });
+  }, { images: [shown.toString("base64"), bare.toString("base64")], box, radius });
+}
+
+for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
+  test(`${width}: names leave recent screens clear and stay readable beside unobstructed icons`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.clock.setFixedTime(Date.now());
+    const core = await openCore(page, "#/threads/ag-1/G1");
+    await core.socket();
+    await byId(page, "toggle-goals").click();
+    const strip = byId(page, "goal-strip"), list = page.locator(".recent-tabs");
+    const agents = strip.locator('a[href^="#/talk/"]');
+    await expect(agents).toHaveCount(3);
+    const icons = ["brand-home", "nav-home", "nav-feed", "nav-desk", "chat-search", "nav-preferences", "nav-settings", "toggle-goals", "home-todos"].map((id) => byId(page, id));
+    icons.push(...await agents.all());
+    await holdForRecent(page, "nav-home");
+    await page.mouse.move(width - 1, height - 1);
+    await expect(list.getByRole("link", { name: "릴리스 노트 정리" })).toBeVisible();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    // The list stays open while Tab goes on behind it, to the to-dos of the folded goal list.
+    for (let tab = 1; tab <= 9; tab += 1) await page.keyboard.press("Tab");
+    await expect(byId(page, "home-todos")).toBeFocused();
+    expect.soft(await listUnchanged(page, list), "nine Tabs from Home leave the list alone").toBe(true);
+    const seen = new Set<string>();
+    for (const open of [true, false]) {
+      if (!open) {
+        await page.keyboard.press("Escape");
+        await expect(list).toHaveCount(0);
+      }
+      for (const icon of icons) {
+        await icon.focus();
+        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+        await settledAnimations(page);
+        await expect(icon.and(page.locator(":focus-visible"))).toHaveCount(1);
+        await expect(icon).toHaveAttribute("aria-label", /\S/);
+        const name = await icon.getAttribute("aria-label"), at = (await icon.boundingBox())!;
+        const when = `${name} ${open ? "with recent screens" : "after Escape"}`;
+        if (open) {
+          await expect(list).toBeVisible();
+          const box = (await list.boundingBox())!;
+          expect.soft(await listUnchanged(page, list), `${when} leaves the list alone`).toBe(true);
+          const clear = at.y >= box.y + box.height || at.y + at.height <= box.y;
+          seen.add(clear ? "clear" : "beside");
+          if (!clear) continue;
+        }
+        const label = await icon.evaluate((el) => getComputedStyle(el, "::after").content.replace(/^"|"( \/ "")?$/g, ""));
+        expect.soft(label, when).toBe(name);
+        const clip = { x: Math.ceil(at.x + at.width), y: Math.floor(at.y), width: 260, height: Math.ceil(at.height) };
+        const shown = await page.screenshot({ clip, animations: "disabled" });
+        const blank = await page.screenshot({ clip, animations: "disabled", style: ":focus-visible::after { color: transparent !important; }" });
+        expect.soft(shown.equals(blank), `${when} shows its name beside itself`).toBe(false);
+      }
+    }
+    expect(seen).toEqual(new Set(["clear", "beside"]));
+  });
+}
+
 test("a resize across the layout switch keeps the keyboard on the LINA symbol", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openCore(page);

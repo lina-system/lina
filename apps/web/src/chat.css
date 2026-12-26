@@ -274,6 +274,10 @@
 .talk-chip-remove { position: relative; display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: var(--r-round); color: var(--label-2); }
 /* The list of what @ can name floats 8px above the composer, as wide as it. */
 .talk-mention { position: absolute; z-index: 2; left: 0; right: 0; bottom: calc(100% + 8px); max-height: min(264px, 40vh); margin: 0; padding: 0; overflow-y: auto; list-style: none; border: var(--line) solid var(--separator); border-radius: var(--r-box); background: var(--bg); box-shadow: var(--shadow-float); }
+/* Where the name of an icon beside the chat (6) can reach it, an open list raises the controls over the name. They stay
+   under the menus (10), and beside the open goal list under its related work (5). */
+:is(.goal-list.is-folded ~ .content, .stack[data-rail]) .talk-controls:has(.talk-mention) { z-index: 7; }
+.stack[data-rail] .agent-talk:has(.talk-mention) { isolation: auto; }
 .talk-mention > li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); cursor: pointer; }
 .talk-mention > li.is-active { background: var(--soft); }
 .talk-mention svg { width: 16px; height: 16px; }
