@@ -1,0 +1,154 @@
+name: Quick
+
+# Every push needs its own result. A concurrency group would drop waiting runs.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      PERSONAL_DATA_NAMES:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Quick lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          fetch-depth: 2 # Compare each merge with its first parent.
+      - name: Store migration numbers
+        run: python3 scripts/ci/check_migration_numbers.py --base HEAD^1
+      - name: Store migrations remove no data
+        run: python3 scripts/ci/check_migration_data.py --base HEAD^1
+      - name: Released store migrations are immutable
+        run: |
+          from=refs/tags
+          if [[ "$GITHUB_REF_NAME" == lina-checks-* ]] && git ls-remote --exit-code origin 'refs/lina/tags/v*' > /dev/null; then
+            from=refs/lina/tags
+          fi
+          git fetch --no-tags --depth=2 origin "$from/v*:refs/tags/v*"
+          python3 scripts/ci/check_release_migrations.py
+      - name: Check the canonical web app design
+        run: |
+          node apps/scripts/design-tokens.mjs --check
+          node docs/design/prototype/check-canon.mjs
+      - &bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - name: Check the documentation viewer
+        run: |
+          bun test scripts/docs-viewer
+          bun scripts/docs-viewer/build.mjs --check
+      - name: Check personal data
+        env:
+          PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+        working-directory: apps
+        run: bun scripts/check-personal-data.ts
+      - name: Check module boundaries and contracts
+        run: |
+          python3 scripts/ci/check_scenarios.py --base HEAD^1
+          python3 scripts/ci/check_domain_boundaries.py
+          python3 scripts/ci/check_module_graph.py
+          python3 scripts/ci/check_role_baselines.py
+          bash scripts/ci/check_core_loop_stays_deleted.sh
+          python3 scripts/ci/check_core_calls.py
+          python3 scripts/ci/check_frame_drift.py
+      - name: Check repository conventions and notices
+        run: |
+          bash scripts/ci/check_agent_text.sh
+          python3 scripts/ci/check_arch_doc_links.py
+          python3 scripts/ci/check_ported_notices.py
+          python3 scripts/ci/check_skill_homes.py
+          python3 scripts/ci/check_old_names.py
+          python3 scripts/ci/check_anti_slop.py
+          bash scripts/ci/check_action_pins.sh
+          python3 scripts/ci/check_changelog.py
+          python3 scripts/ci/check_blob_size.py --base HEAD^1
+          bash scripts/ci/check_rust_toolchain_pin.sh
+      - name: Supply chain audit
+        run: |
+          set -euo pipefail
+          DIFF=$(git diff HEAD^1 HEAD -- . ':!*.lock' ':!package-lock.json' ':!yarn.lock')
+          ADDED=$(printf '%s\n' "$DIFF" | grep -n '^+' || true)
+          B64=$(printf '%s\n' "$ADDED" | grep -iE 'base64\.(b64decode|decodebytes|urlsafe_b64decode)' | grep -iE 'exec\(|eval\(' | head -10 || true)
+          PROC=$(printf '%s\n' "$ADDED" | grep -E 'subprocess\.(Popen|call|run)\s*\(' | grep -iE 'base64|\\x[0-9a-f]{2}|chr\(' | head -10 || true)
+          if [ -n "$B64$PROC" ]; then
+            [ -z "$B64" ] || printf '::error::base64 decode passed to exec/eval:\n%s\n' "$B64"
+            [ -z "$PROC" ] || printf '::error::subprocess with an encoded command:\n%s\n' "$PROC"
+            exit 1
+          fi
+      - name: Run pinned Ruff
+        env:
+          RUFF_VERSION: 0.15.13
+          RUFF_SHA256: 66ac0b0582c8d24badc210b8e933e9aa0ad6707414e236409c9b9ad638972fb9
+        run: |
+          set -euo pipefail
+          name=ruff-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ruff.tar.gz" "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/${name}.tar.gz"
+          echo "${RUFF_SHA256}  $RUNNER_TEMP/ruff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ruff.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$name/ruff" check .
+      - uses: ./.github/actions/check-clean-worktree
+
+  rust:
+    name: Quick Rust build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+    steps:
+      - &checkout
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-linux
+          save-if: "false"
+      - run: python3 scripts/ci/check_rust_fmt.py
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+  app:
+    name: Quick app types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps
+    steps:
+      - *checkout
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/package-lock.json
+      - run: npm ci
+      - name: Check the committed API types against contracts/openapi
+        run: |
+          npm run generate
+          git diff --exit-code -- client/src/api
+      - run: npm run typecheck
+
+  engine:
+    name: Quick engine types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: agent-runtime
+    steps:
+      - *checkout
+      - *bun
+      - run: bun lina/checks/provider-login.ts
+      - run: bun install --frozen-lockfile
+      - run: bun run check:ts

@@ -71,26 +71,26 @@ development nodes only. There is no separate test core.
 
 LINA is developed on one trunk, `main`:
 
-- Every change is a short-lived branch that reaches `main` through a pull request and the merge queue
-  ([delivery](delivery.md)). A feature that is not finished ships behind a switch that keeps it off, rather than
-  waiting on a long-lived branch.
+- Every change reaches `main` through a short-lived branch and a pull request with
+  [auto-merge](delivery.md#auto-merge). Keep unfinished features switched off.
 - A release is a tag on a commit of `main`. During the alpha there is no other branch to release from.
 - A tag `v<version>` is made for a release only. Tags are never moved or deleted: the repository's `release tags`
   ruleset refuses to update or delete any `v*` tag, with no bypass.
 
-The former trunk, `dev`, becomes `main` when its last push passes CI and the merge queue is empty. The
-`legacy-import` tag preserves the older history that previously occupied `main`. The next release waits until a
-nightly run on `main` passes on a later day. The Release workflow accepts trunk commits under either name to cover
+The `legacy-import` tag preserves the history that occupied `main` before the rename from `dev`.
+The first release after the rename waits for a passing nightly on `main` on a later day.
+The Release workflow accepts trunk commits under either name to cover
 tags created across the [switch](ci.md#the-switch-from-dev-to-main).
 
 ## From a change to the core
 
 A change travels one road, and each step has a gate:
 
-1. **Pull request.** A short-lived branch from an issue ([delivery](delivery.md)). Its CI runs the checks that
-   decide whether it may be enqueued ([required checks](ci.md#required-checks-on-main)).
-2. **Merge queue.** The queue tests each merge commit before it lands on the trunk, so the trunk only takes commits
-   that passed ([merge queue](ci.md#merge-queue-and-main-push-split)). A push to the trunk runs the post-merge checks.
+1. **Pull request.** Auto-merge requires [all required checks](ci.md#required-checks-on-main), including
+   `main green`. Sensitive PRs run full CI before merging.
+2. **Post-merge.** Quick checks run on every push to `main`. Full CI tests the newest `main` and may cover
+   several merges. `main green` refreshes asynchronously. If a run fails, pause releases and follow
+   [manual recovery](delivery.md#when-main-turns-red).
 3. **Nightly run.** Every night CI runs every check on the trunk, the slow ones a pull request skips included
    ([CI](ci.md); #2014 adds the schedule, and until then a manual run of `ci.yml` on the commit stands in), and the
    Release workflow builds and installs that night's installers ([Nightly builds](#nightly-builds)). A manual run of

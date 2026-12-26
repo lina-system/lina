@@ -120,24 +120,52 @@ def test_classify(files, expected):
     assert classify(files) == expected
 
 
-def _main_output(monkeypatch, capsys, paths: list[str]) -> list[str]:
-    """main() on a pull request diff with no labels: the lines it prints."""
+def _main_output(monkeypatch, capsys, paths: list[str], event="pull_request") -> list[str]:
+    """Lines printed by main() for a diff with no labels."""
     monkeypatch.setattr(_mod, "pull_request_labels", list)
     monkeypatch.setattr(sys, "stdin", io.StringIO("".join(f"{p}\n" for p in paths)))
-    monkeypatch.setenv("EVENT_NAME", "pull_request")
+    monkeypatch.setenv("EVENT_NAME", event)
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     assert main() == 0
     return capsys.readouterr().out.splitlines()
 
 
 @pytest.mark.parametrize("paths,ci_scripts", [
-    (["core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "false"),
-    (["storage/postgres/migrations/0004_work.sql", "storage/postgres/compose.yaml"], "false"),
+    (["core/src/lib.rs"], "false"),
+    (["core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "true"),
+    (["storage/postgres/migrations/0004_work.sql", "storage/postgres/compose.yaml"], "true"),
     ([".github/workflows/ci.yml"], "true"),
     (["tests/ci/test_classify_changes.py"], "true"),
-], ids=["rust-only", "store-only", "workflow", "ci-test"])
+], ids=["rust-only", "toolchain", "store-only", "workflow", "ci-test"])
 def test_main_starts_the_ci_script_tests_for_their_own_files(monkeypatch, capsys, paths, ci_scripts):
     assert f"ci_scripts={ci_scripts}" in _main_output(monkeypatch, capsys, paths)
+
+
+@pytest.mark.parametrize("path", [
+    "storage/postgres/migrations/0004_work.sql", ".github/ci-stages.yml", ".github/workflows/ci.yml",
+    ".github/actions/detect-changes/action.yml", "scripts/ci/classify_changes.py", "core/src/darwin_path.rs",
+    "services/helper/macos/Makefile", "storage/src/linux_path.rs", "scripts/release/pack_server.sh",
+    ".github/workflows/release.yml", ".github/release-milestones.json",
+    "scripts/release/about.toml", "LICENSES/release-notices.txt", "apps/native/app/macos/bundle.sh",
+    "apps/native/app/ios/Info.plist", "agent-runtime/packages/coding-agent/scripts/windows-branding.ts",
+    "agent-runtime/scripts/macos-entitlements.plist", "agent-runtime/packages/utils/src/linux.ts",
+    "apps/native/app/src/Helper.swift",
+])
+def test_sensitive_pr_runs_every_area(monkeypatch, capsys, path):
+    out = _main_output(monkeypatch, capsys, ["README.md", path])
+    assert set(out) == {f"{lane}=true" for lane in LANES} | {"full=true", "dev_red_fix=false"}
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_full_events_ignore_a_narrow_diff(monkeypatch, capsys, event):
+    out = _main_output(monkeypatch, capsys, ["README.md"], event)
+    assert set(out) == {f"{lane}=true" for lane in LANES} | {"full=true", "dev_red_fix=false"}
+
+
+def test_ordinary_pr_and_queue_entry_remain_selective(monkeypatch, capsys):
+    assert "full=false" in _main_output(monkeypatch, capsys, ["core/src/lib.rs"])
+    out = _main_output(monkeypatch, capsys, ["services/helper/macos/Makefile"], "merge_group")
+    assert {"full=false", "macos=true", "helper=true", "app=false"} <= set(out)
 
 
 def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
@@ -151,7 +179,8 @@ def test_what_writes_and_reads_the_macos_archive_runs_rust_on_macos(monkeypatch,
 
 
 @pytest.mark.parametrize("paths,core,app", [
-    (["apps/web/src/screens/talk.tsx", "apps/native/app/src/macos.rs", "apps/package-lock.json"], "false", "true"),
+    (["apps/web/src/screens/talk.tsx", "apps/native/app/src/macos.rs", "apps/package-lock.json"], "true", "true"),
+    (["apps/web/src/screens/talk.tsx", "apps/package-lock.json"], "false", "true"),
     (["core/src/lib.rs"], "true", "false"),
     (["README.md"], "false", "false"),
     (["docs/core/engine.md"], "true", "false"),
@@ -159,10 +188,10 @@ def test_what_writes_and_reads_the_macos_archive_runs_rust_on_macos(monkeypatch,
     (["contracts/openapi/other.json"], "true", "false"),
     (["core/tests/support/postgres-image"], "true", "true"),
     (["storage/postgres/compose.yaml"], "true", "false"),
-    (["storage/postgres/migrations/0004_work.sql"], "true", "false"),
+    (["storage/postgres/migrations/0004_work.sql"], "true", "true"),
     (["core/src/lib.rs", "apps/client/src/api/goals.generated.ts"], "true", "true"),
     ([], "true", "true"),
-], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "tests-postgres-image", "installed-postgres-image", "migration", "both", "empty-diff"])
+], ids=["platform-app", "app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "tests-postgres-image", "installed-postgres-image", "migration", "both", "empty-diff"])
 def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):
     out = _main_output(monkeypatch, capsys, paths)
     assert f"core={core}" in out
@@ -190,11 +219,12 @@ def test_a_browser_suite_path_named_for_macos_starts_no_macos_run(monkeypatch, c
     assert "browser=true" in out
 
 
-def test_an_app_change_starts_no_core_suite(monkeypatch, capsys):
-    """A path under apps/ is the app's alone, whatever its name: no Rust on Linux or macOS."""
-    out = _main_output(monkeypatch, capsys, ["apps/native/app/src/macos.rs", "apps/scripts/keychain.py"])
-    assert "core=false" in out
-    assert "macos=false" in out
+@pytest.mark.parametrize("event,expected", [("pull_request", "true"), ("merge_group", "false")])
+def test_platform_app_changes_expand_only_on_prs(monkeypatch, capsys, event, expected):
+    out = _main_output(monkeypatch, capsys, ["apps/native/app/src/macos.rs", "apps/scripts/keychain.py"], event)
+    assert f"core={expected}" in out
+    assert f"macos={expected}" in out
+    assert f"full={expected}" in out
 
 
 def test_every_lane_reaches_the_composite_action():
@@ -202,7 +232,8 @@ def test_every_lane_reaches_the_composite_action():
     yaml = YAML(typ="safe")
     action = yaml.load(
         (_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
-    assert set(action["outputs"]) == set(LANES) | {"dev_red_fix"}
+    assert set(action["outputs"]) == set(LANES) | {"dev_red_fix", "full"}
+    assert action["outputs"]["full"]["value"] == "${{ steps.classify.outputs.full }}"
     assert set(LANES) == set(classify(["README.md"]))
 
 

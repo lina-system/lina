@@ -1,6 +1,6 @@
 """The app and the core each run on their own paths (scripts/ci/classify_changes.py, ci.yml).
 
-An app-only PR skips the Rust suites. Its queue entry also needs Linux x64.
+An ordinary app-only PR skips the Rust suites. Its queue entry also needs Linux x64.
 A change to the core starts no app job.
 """
 
@@ -44,8 +44,14 @@ def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
 
 @pytest.mark.parametrize(("event", "rust_jobs"), [("pull_request", set()), ("merge_group", {"rust"})])
 def test_an_app_change_adds_only_linux_rust_in_the_queue(event, rust_jobs):
-    assert _started(["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"], event) == _APP_CHECK | {"core-talk-smoke"} | rust_jobs
+    assert _started(["apps/web/src/app.tsx"], event) == _APP_CHECK | {"core-talk-smoke"} | rust_jobs
     assert _started(["apps/glasses/src/lens.sim.ts"], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
+
+
+def test_platform_specific_app_code_runs_full_suites_before_merge():
+    paths = ["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"]
+    assert _started(paths, "pull_request") == _APP_JOBS | _CORE_JOBS | _TALK_JOB
+    assert _started(paths, "merge_group") == _APP_CHECK | {"rust", "core-talk-smoke"}
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])

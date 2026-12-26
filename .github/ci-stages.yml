@@ -18,43 +18,44 @@ budgets:
 merge_group_percentiles: {p50: 6, p90: 12}
 
 jobs:
+  quick-proof: {stages: [], minutes: 10} # dispatch only, calls quick.yml
   detect: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
-  lint: {stages: [pull_request, merge_group, schedule], minutes: 2}
-  rust_shard: {stages: [pull_request, merge_group, schedule], minutes: 10}
-  rust: {stages: [pull_request, merge_group, schedule], minutes: 1}
-  installed_postgres: {stages: [merge_group], minutes: 12}
-  engine_talk: {stages: [pull_request, merge_group, schedule], minutes: 18}
-  engine_only: {stages: [pull_request, merge_group, schedule], minutes: 12}
+  lint: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
+  rust_shard: {stages: [pull_request, merge_group, push, schedule], minutes: 10}
+  rust: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
+  installed_postgres: {stages: [merge_group, push], minutes: 12}
+  engine_talk: {stages: [pull_request, merge_group, push, schedule], minutes: 18}
+  engine_only: {stages: [pull_request, merge_group, push, schedule], minutes: 12}
   engine_contract: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
-  goal_shard: {stages: [pull_request, merge_group, schedule], minutes: 11}
-  engine_contract_goal: {stages: [pull_request, merge_group, schedule], minutes: 1}
+  goal_shard: {stages: [pull_request, merge_group, push, schedule], minutes: 11}
+  engine_contract_goal: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
   rust-cache-linux: {stages: [push], minutes: 15}
   rust-cache-contract: {stages: [push], minutes: 15}
   test-image: {stages: [push, schedule], minutes: 1}
-  rust_arm64_shard: {stages: [merge_group, schedule], minutes: 27}
-  rust-arm64: {stages: [merge_group, schedule], minutes: 1}
-  ci-scripts: {stages: [pull_request, merge_group, schedule], minutes: 1}
-  library: {stages: [pull_request, merge_group, schedule], minutes: 11}
-  browser: {stages: [pull_request, merge_group], minutes: 4}
-  rust_macos_build: {stages: [merge_group, schedule], minutes: 9}
-  rust_macos_shard: {stages: [merge_group, schedule], minutes: 14}
-  rust-macos: {stages: [merge_group, schedule], minutes: 1}
-  helper-macos: {stages: [merge_group, schedule], minutes: 3}
-  app_shard: {stages: [pull_request, merge_group, schedule], minutes: 18}
-  app: {stages: [pull_request, merge_group, schedule], minutes: 1}
-  core-talk: {stages: [schedule], minutes: 8}
+  rust_arm64_shard: {stages: [merge_group, push, schedule], minutes: 27}
+  rust-arm64: {stages: [merge_group, push, schedule], minutes: 1}
+  ci-scripts: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
+  library: {stages: [pull_request, merge_group, push, schedule], minutes: 11}
+  browser: {stages: [pull_request, merge_group, push], minutes: 4}
+  rust_macos_build: {stages: [merge_group, push, schedule], minutes: 9}
+  rust_macos_shard: {stages: [merge_group, push, schedule], minutes: 14}
+  rust-macos: {stages: [merge_group, push, schedule], minutes: 1}
+  helper-macos: {stages: [merge_group, push, schedule], minutes: 3}
+  app_shard: {stages: [pull_request, merge_group, push, schedule], minutes: 18}
+  app: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
+  core-talk: {stages: [push, schedule], minutes: 8}
   core-talk-smoke: {stages: [pull_request, merge_group], minutes: 8}
-  app-glasses: {stages: [pull_request, merge_group, schedule], minutes: 2}
-  binaries-x64: {stages: [schedule], minutes: 4}
-  binaries-arm64: {stages: [schedule], minutes: 4}
-  engine-check: {stages: [pull_request, merge_group, schedule], minutes: 1}
-  engine-check-rs: {stages: [pull_request, merge_group, schedule], minutes: 6}
+  app-glasses: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
+  binaries-x64: {stages: [push, schedule], minutes: 4}
+  binaries-arm64: {stages: [push, schedule], minutes: 4}
+  engine-check: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
+  engine-check-rs: {stages: [pull_request, merge_group, push, schedule], minutes: 6}
   engine-native-linux-x64: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
   engine-native-linux-arm64: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
-  engine-native-darwin-arm64: {stages: [merge_group, schedule], minutes: 10}
-  engine-test-lina: {stages: [pull_request, merge_group, schedule], minutes: 9}
-  engine-test-workspace: {stages: [pull_request, merge_group, schedule], minutes: 1}
-  engine-test-native-packages: {stages: [pull_request, merge_group, schedule], minutes: 1}
-  engine-test-coding-agent-singleton: {stages: [pull_request, merge_group, schedule], minutes: 2}
-  engine-test-coding-agent-runtime: {stages: [pull_request, merge_group, schedule], minutes: 1}
-  engine-test-coding-agent-native: {stages: [pull_request, merge_group, schedule], minutes: 3}
+  engine-native-darwin-arm64: {stages: [merge_group, push, schedule], minutes: 10}
+  engine-test-lina: {stages: [pull_request, merge_group, push, schedule], minutes: 9}
+  engine-test-workspace: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
+  engine-test-native-packages: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
+  engine-test-coding-agent-singleton: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
+  engine-test-coding-agent-runtime: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
+  engine-test-coding-agent-native: {stages: [pull_request, merge_group, push, schedule], minutes: 3}

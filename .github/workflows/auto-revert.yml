@@ -2,7 +2,7 @@ name: Auto revert
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Quick]
     types: [completed]
     # Both names while dev is renamed to main; the job acts only on the default branch.
     branches: [dev, main]
@@ -12,7 +12,9 @@ permissions: {}
 jobs:
   investigate:
     if: >-
-      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      (github.event.workflow_run.path == '.github/workflows/ci.yml' ||
+       (github.event.workflow_run.path == '.github/workflows/quick.yml' &&
+        github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push')) &&
       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
       github.event.workflow_run.conclusion == 'failure' &&
@@ -62,4 +64,35 @@ jobs:
           ISSUE: ${{ steps.check.outputs.issue }}
         run: |
           gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" \
-            --body "Could not verify or publish a clean revert. Check $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID before manual recovery."
+            --body "Investigation did not finish. Check $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID before manual recovery."
+
+  # A token-triggered retry may emit no workflow_run. Refresh even if the issue comment failed.
+  sweep:
+    needs: investigate
+    if: >-
+      always() && needs.investigate.result != 'skipped' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'
+    concurrency: merge-gates-all
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            scripts/ci/codex_review_gate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Refresh main gates after retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/ci/codex_review_gate.py --repo "$GITHUB_REPOSITORY" --trunk main --all \
+            --target-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

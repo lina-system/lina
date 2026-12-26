@@ -120,6 +120,6 @@ def test_ci_gates_the_platform_job_on_an_output_detect_declares(lane):
     action = yaml.load((_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
     job = ci["jobs"][f"rust-{lane}"]
     assert "detect" in job["needs"]
-    assert set(re.findall(r"needs\.detect\.outputs\.(\w+)", job["if"])) == {lane, "tested", "dev_red_fix"}
-    assert {lane, "tested", "dev_red_fix"} <= set(ci["jobs"]["detect"]["outputs"])
-    assert {lane, "dev_red_fix"} <= set(action["outputs"])
+    assert set(re.findall(r"needs\.detect\.outputs\.(\w+)", job["if"])) == {lane, "tested", "dev_red_fix", "full"}
+    assert {lane, "tested", "dev_red_fix", "full"} <= set(ci["jobs"]["detect"]["outputs"])
+    assert {lane, "dev_red_fix", "full"} <= set(action["outputs"])
