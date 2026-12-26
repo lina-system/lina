@@ -47,5 +47,14 @@ def test_a_cancelled_push_run_is_repeated_once():
     assert act([run("cancelled", attempt=2)]) == []
 
 
+def test_a_cancelled_replacement_is_repeated_once():
+    assert act([run("cancelled", "workflow_dispatch")]) == [("runs/7/rerun", None)]
+    assert act([run("cancelled", "workflow_dispatch", attempt=2)]) == []
+
+
+def test_the_push_run_is_repeated_before_its_replacement():
+    assert act([{**run("cancelled", "workflow_dispatch"), "id": 8}, run("cancelled")]) == [("runs/7/rerun", None)]
+
+
 def test_a_fresh_merge_is_left_alone():
     assert act([], age=timedelta(minutes=9)) == []
