@@ -129,23 +129,43 @@ impl GitRepo {
 				Ok(stdout)
 			};
 		}
-		// Fast worktree diff: stat cached index, read modified files once, skip
-		// filters.
+		// Fast worktree diff: stat cached index and stream same-size checks
+		// without retaining file contents across files; read one file at a time
+		// during rendering after checking `maxBytes`.
 		if !options.cached
 			&& options.base.is_none()
 			&& options.head.is_none()
-			&& let Some((deltas, algorithm)) = fast_worktree_deltas(self, &options.files)?
+			&& let Some((deltas, algorithm, big_file_threshold)) =
+				fast_worktree_deltas(self, &options.files)?
 		{
-			record_diff_fast();
 			if deltas.is_empty() {
+				record_diff_fast();
 				return Ok(String::new());
 			}
 			let repo = self.gix()?;
 			let mut out = String::new();
 			let opts =
 				RenderOpts::new(options.context.unwrap_or(3), options.binary, options.max_bytes);
-			render_fast_deltas(&repo, &mut out, &deltas, algorithm, opts, options.max_bytes)?;
-			return Ok(out);
+			match render_fast_deltas(
+				self,
+				&repo,
+				&mut out,
+				&deltas,
+				algorithm,
+				big_file_threshold,
+				opts,
+				options.max_bytes,
+			) {
+				Ok(true) => {
+					record_diff_fast();
+					return Ok(out);
+				},
+				Ok(false) => {},
+				Err(err) => {
+					record_diff_fast();
+					return Err(err);
+				},
+			}
 		}
 		// Reuse one index parse across the O(1) clean TREE-ext check and the
 		// fallback `index_changes` walk (a racily-clean index misses cache).
@@ -801,23 +821,61 @@ fn blob_size(repo: &gix::Repository, id: gix::ObjectId) -> usize {
 		.map_or(0, |h| usize::try_from(h.size()).unwrap_or(usize::MAX))
 }
 
+/// Render fast worktree deltas one file at a time, enforcing `max_bytes`
+/// before reading each file so peak memory never scales with the sum of all
+/// changed files. Returns `Ok(false)` when a file changed or failed fast-path
+/// validation between scanning and rendering so the caller falls back cleanly.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "fast diff renderer threads repo handle, gix handle, output, metadata, limits, and \
+	          config without an extra wrapper struct"
+)]
 fn render_fast_deltas(
+	repo_handle: &GitRepo,
 	repo: &gix::Repository,
 	out: &mut String,
 	deltas: &[FastWorktreeDelta],
 	algorithm: blob::Algorithm,
+	big_file_threshold: u64,
 	opts: RenderOpts,
 	max_bytes: Option<usize>,
-) -> Result<()> {
+) -> Result<bool> {
 	let mut attr_cache = None;
 	for delta in deltas {
-		let input =
-			blob_size(repo, delta.old_id).saturating_add(delta.new_bytes.as_ref().map_or(0, Vec::len));
+		let input = blob_size(repo, delta.old_id)
+			.saturating_add(usize::try_from(delta.new_size).unwrap_or(usize::MAX));
 		check_cap(out.len(), input, max_bytes)?;
+		let new_bytes = match (delta.new_mode, delta.stamp) {
+			(Some(new_mode), Some(stamp)) => {
+				let Some(bytes) = super::open::read_delta_bytes(
+					repo_handle.root(),
+					&delta.path,
+					new_mode,
+					stamp,
+					big_file_threshold,
+				) else {
+					return Ok(false);
+				};
+				Some(bytes)
+			},
+			(Some(_), None) => return Ok(false),
+			(None, _) => None,
+		};
+		#[cfg(test)]
+		let _new_guard = super::open::LiveBytesGuard::track(new_bytes.as_ref().map_or(0, Vec::len));
+		let new_id = if let Some(id) = delta.new_id {
+			id
+		} else {
+			let bytes = new_bytes.as_deref().unwrap_or(&[]);
+			super::open::hash_blob_bytes(repo.object_hash(), bytes)?
+		};
+		if delta.new_mode == Some(delta.old_mode) && new_id == delta.old_id {
+			continue;
+		}
 		let change = FileChange::same_path(
 			delta.path.clone(),
 			delta.old_id,
-			delta.new_id,
+			new_id,
 			Some(delta.old_mode),
 			delta.new_mode,
 			true,
@@ -835,22 +893,24 @@ fn render_fast_deltas(
 				);
 			}
 			let cache = attr_cache.as_mut().expect("initialized above");
-			render_change_with_new(repo, cache, out, &change, opts, delta.new_bytes.as_deref())?;
+			render_change_with_new(repo, cache, out, &change, opts, new_bytes.as_deref())?;
 			cache.clear_resource_cache_keep_allocation();
 			check_cap(out.len(), 0, max_bytes)?;
 			continue;
 		}
 		let old_bytes = object_bytes(repo, delta.old_id)?;
-		let new_bytes = delta.new_bytes.as_deref().unwrap_or(&[]);
+		#[cfg(test)]
+		let _old_guard = super::open::LiveBytesGuard::track(old_bytes.len());
+		let new_slice = new_bytes.as_deref().unwrap_or(&[]);
 		let is_binary = old_bytes.iter().take(8000).any(|&b| b == 0)
-			|| new_bytes.iter().take(8000).any(|&b| b == 0);
-		let content = DiffContent { is_binary, algorithm, old_data: &old_bytes, new_data: new_bytes };
+			|| new_slice.iter().take(8000).any(|&b| b == 0);
+		let content = DiffContent { is_binary, algorithm, old_data: &old_bytes, new_data: new_slice };
 		render_file_diff(out, &change, opts, None, content, || {
-			Ok((Cow::Borrowed(old_bytes.as_slice()), Cow::Borrowed(new_bytes)))
+			Ok((Cow::Borrowed(old_bytes.as_slice()), Cow::Borrowed(new_slice)))
 		})?;
 		check_cap(out.len(), 0, max_bytes)?;
 	}
-	Ok(())
+	Ok(true)
 }
 
 fn render_changes(
@@ -879,7 +939,10 @@ fn render_changes(
 	Ok(stats)
 }
 
-/// Best-effort byte size of both sides of `change` before loading content.
+/// Bytes `render_change` holds in memory for `change`: both blob sizes read
+/// from object headers, or the working-tree file's size for a side that lives
+/// there. Best effort — a side that cannot be sized counts as zero and is left
+/// to the post-render check.
 fn change_input_bytes(repo: &gix::Repository, change: &FileChange) -> usize {
 	let new_bytes = if change.worktree_new {
 		repo
@@ -1057,8 +1120,9 @@ fn append_metadata(out: &mut String, change: &FileChange, similarity: Option<u8>
 		},
 		_ => {},
 	}
-	// Binary patches require full blob ids even on mode-only changes (`git
-	// apply`).
+	// Binary patches name both blobs in full even when they are equal (a
+	// mode-only change). `git apply` rejects a binary patch without that line,
+	// and the applier compares it with the blob it is about to replace.
 	if change.old_id != change.new_id || full_ids {
 		out.push_str("index ");
 		push_display_id(out, change.old_id, full_ids);

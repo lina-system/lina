@@ -9,7 +9,10 @@ iso_backend!(
 	ProjfsBackend, Projfs, #[cfg(windows)],
 	"ProjFS isolation is only available on Windows",
 	probe: if x64_under_arm64_emulation() {
-		// ProjFS crashes under WOW64-on-ARM64 emulation; refuse early so `resolve()` falls back.
+		// ProjFS's native bindings misbehave when the process is x64 running
+		// under Windows ARM64 emulation — `LoadLibrary` succeeds but the
+		// callbacks crash on first invocation. Refuse early so `resolve()`
+		// falls back to a different backend instead of crashing.
 		crate::ProbeResult::unavailable(
 			"ProjFS is disabled on Windows ARM64 under x64 emulation (use a native ARM64 build)",
 		)

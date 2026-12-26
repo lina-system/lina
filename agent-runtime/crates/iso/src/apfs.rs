@@ -69,7 +69,10 @@ mod imp {
 				let file_type = entry.file_type().map_err(|err| {
 					IsoError::other(format!("file_type {}: {err}", entry.path().display()))
 				})?;
-				// Sockets/fifos/devices trigger EINVAL in `clonefile`.
+				// `clonefile` only accepts regular files, directories, and
+				// symlinks as a top-level source (EINVAL otherwise). Sockets,
+				// fifos, and devices are process-owned ephemera — skip them, as
+				// the recursive walkers on other platforms do.
 				if !(file_type.is_file() || file_type.is_dir() || file_type.is_symlink()) {
 					continue;
 				}

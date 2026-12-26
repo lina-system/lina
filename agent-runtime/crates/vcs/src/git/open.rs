@@ -58,7 +58,47 @@ pub fn fast_path_stats() -> FastPathStats {
 static FAST_READ_BYTES_CALLS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
+static FAST_DIFF_LIVE_BYTES: std::sync::atomic::AtomicUsize =
+	std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static FAST_DIFF_PEAK_LIVE_BYTES: std::sync::atomic::AtomicUsize =
+	std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn reset_peak_live_bytes() {
+	FAST_DIFF_LIVE_BYTES.store(0, Ordering::SeqCst);
+	FAST_DIFF_PEAK_LIVE_BYTES.store(0, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(crate) fn peak_live_bytes() -> usize {
+	FAST_DIFF_PEAK_LIVE_BYTES.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+pub(crate) struct LiveBytesGuard(usize);
+
+#[cfg(test)]
+impl LiveBytesGuard {
+	pub(crate) fn track(bytes: usize) -> Self {
+		let cur = FAST_DIFF_LIVE_BYTES.fetch_add(bytes, Ordering::SeqCst) + bytes;
+		FAST_DIFF_PEAK_LIVE_BYTES.fetch_max(cur, Ordering::SeqCst);
+		Self(bytes)
+	}
+}
+
+#[cfg(test)]
+impl Drop for LiveBytesGuard {
+	fn drop(&mut self) {
+		FAST_DIFF_LIVE_BYTES.fetch_sub(self.0, Ordering::SeqCst);
+	}
+}
+
+#[cfg(test)]
 static COUNTER_TEST_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(test)]
+static TEST_NOW_OFFSET_NS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 #[cfg(test)]
 thread_local! {
@@ -94,9 +134,17 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 	m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 fn now_ns() -> i128 {
-	SystemTime::now()
+	let base = SystemTime::now()
 		.duration_since(UNIX_EPOCH)
-		.map_or(0, |d| d.as_nanos() as i128)
+		.map_or(0, |d| d.as_nanos() as i128);
+	#[cfg(test)]
+	{
+		base + i128::from(TEST_NOW_OFFSET_NS.load(Ordering::Relaxed))
+	}
+	#[cfg(not(test))]
+	{
+		base
+	}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,10 +189,6 @@ impl FileStamp {
 		Some((stamp, is_symlink))
 	}
 
-	fn from_path(path: &Path) -> Option<Self> {
-		Self::from_path_kind(path).map(|(s, _)| s)
-	}
-
 	#[cfg(unix)]
 	#[allow(
 		clippy::unnecessary_cast,
@@ -171,8 +215,13 @@ impl FileStamp {
 	}
 
 	fn matches_fresh(cached: Option<Self>, path: &Path, now: i128) -> bool {
-		let cur = Self::from_path(path);
-		cur == cached && cur.is_none_or(|s| s.is_fresh(now))
+		match Self::from_path_kind(path) {
+			// Never validate a cached entry through a symlink: lstat only tracks
+			// the link itself, not target edits, chains, or atomic renames.
+			Some((_, true)) => false,
+			Some((cur, false)) => Some(cur) == cached && cur.is_fresh(now),
+			None => cached.is_none(),
+		}
 	}
 }
 
@@ -185,6 +234,8 @@ struct AttrFlags {
 	/// Contains `binary`, `-diff`, `!diff`, or `diff=` (can affect diff
 	/// rendering even when file bytes have no NUL).
 	diff_attr:      bool,
+	/// Contains `text`, `-text`, `!text`, `text=`, or `eol=`.
+	has_eol_attr:   bool,
 }
 impl AttrFlags {
 	fn scan(bytes: &[u8]) -> Self {
@@ -206,6 +257,12 @@ impl AttrFlags {
 				{
 					flags.diff_attr = true;
 				}
+				if matches!(tok, b"text" | b"-text" | b"!text")
+					|| tok.starts_with(b"text=")
+					|| tok.starts_with(b"eol=")
+				{
+					flags.has_eol_attr = true;
+				}
 			}
 		}
 		flags
@@ -214,6 +271,7 @@ impl AttrFlags {
 	const fn merge(&mut self, other: Self) {
 		self.complex_filter |= other.complex_filter;
 		self.diff_attr |= other.diff_attr;
+		self.has_eol_attr |= other.has_eol_attr;
 	}
 }
 
@@ -258,6 +316,7 @@ struct CachedHeadTree {
 }
 pub(crate) struct CachedConfig {
 	stamps:             Vec<(PathBuf, Option<FileStamp>)>,
+	cacheable:          bool,
 	no_cfg_filters:     bool,
 	cfg_attrs:          AttrFlags,
 	ignore_case:        bool,
@@ -325,7 +384,9 @@ impl GitRepo {
 		self.open_fresh(Permission::Deny)
 	}
 
-	/// Commit-path handle allowing `GIT_CONFIG_*`; never build pathspecs on it.
+	/// Commit-path handle allowing `GIT_CONFIG_*` (so global identity/hooks
+	/// take effect, #19819). Those same gates admit `GIT_*_PATHSPECS`, so never
+	/// build pathspecs on it.
 	pub(crate) fn gix_commit(&self) -> Result<gix::Repository> {
 		self.open_fresh(Permission::Allow)
 	}
@@ -343,10 +404,11 @@ impl GitRepo {
 	pub(crate) fn cached_index(&self) -> Result<Option<Arc<CachedIndex>>> {
 		let path = self.info().git_dir.join("index");
 		let now = now_ns();
-		let Some(stamp) = FileStamp::from_path(&path) else {
+		let Some((stamp, is_symlink)) = FileStamp::from_path_kind(&path) else {
 			return Ok(None);
 		};
-		if stamp.is_fresh(now)
+		if !is_symlink
+			&& stamp.is_fresh(now)
 			&& let Some(c) = lock(&self.cache).index.as_ref()
 			&& c.stamp == stamp
 		{
@@ -360,7 +422,7 @@ impl GitRepo {
 		};
 		let cached = Arc::new(build_cached_index(stamp, index));
 		let mut guard = lock(&self.cache);
-		guard.index = stamp.is_fresh(now).then(|| Arc::clone(&cached));
+		guard.index = (!is_symlink && stamp.is_fresh(now)).then(|| Arc::clone(&cached));
 		guard.status = StatusCache::default();
 		Ok(Some(cached))
 	}
@@ -369,7 +431,7 @@ impl GitRepo {
 		let head_path = &self.info().head_path;
 		let packed_path = self.info().common_dir.join("packed-refs");
 		let now = now_ns();
-		if let Some(head_stamp) = FileStamp::from_path(head_path)
+		if let Some((head_stamp, false)) = FileStamp::from_path_kind(head_path)
 			&& head_stamp.is_fresh(now)
 			&& let Some(hit) = lock(&self.cache).head.as_ref().and_then(|c| {
 				(c.head_stamp == head_stamp
@@ -382,8 +444,8 @@ impl GitRepo {
 			}) {
 			return Ok(hit);
 		}
-		let head_stamp = FileStamp::from_path(head_path);
-		let packed_stamp = FileStamp::from_path(&packed_path);
+		let head_sk = FileStamp::from_path_kind(head_path);
+		let packed_sk = FileStamp::from_path_kind(&packed_path);
 		let ref_path = std::fs::read_to_string(head_path)
 			.ok()
 			.and_then(|s| s.trim().strip_prefix("ref:").map(|r| r.trim().to_owned()))
@@ -397,7 +459,13 @@ impl GitRepo {
 					self.info().git_dir.join(name)
 				}
 			});
-		let ref_stamp = ref_path.as_deref().and_then(FileStamp::from_path);
+		let ref_sk = ref_path.as_deref().and_then(FileStamp::from_path_kind);
+		let any_sym = head_sk.is_some_and(|(_, s)| s)
+			|| packed_sk.is_some_and(|(_, s)| s)
+			|| ref_sk.is_some_and(|(_, s)| s);
+		let head_stamp = head_sk.map(|(s, _)| s);
+		let packed_stamp = packed_sk.map(|(s, _)| s);
+		let ref_stamp = ref_sk.map(|(s, _)| s);
 		let repo = self.gix()?;
 		let head_sha = repo
 			.head()
@@ -414,7 +482,8 @@ impl GitRepo {
 				.detach(),
 			None => repo.empty_tree().id,
 		};
-		let settled = head_stamp.is_some_and(|s| s.is_fresh(now))
+		let settled = !any_sym
+			&& head_stamp.is_some_and(|s| s.is_fresh(now))
 			&& packed_stamp.is_none_or(|s| s.is_fresh(now))
 			&& ref_stamp.is_none_or(|s| s.is_fresh(now));
 		if let Some(head_stamp) = head_stamp
@@ -478,12 +547,16 @@ impl GitRepo {
 		// bytes so a concurrent rewrite is never paired with an earlier file's
 		// content.
 		let mut unsupported_cfg = false;
+		let mut any_symlink = false;
 		let mut stamps: Vec<(PathBuf, Option<FileStamp>)> = watch
 			.into_iter()
 			.map(|p| {
 				let sk = FileStamp::from_path_kind(&p);
-				if sk.is_some_and(|(_, is_sym)| is_sym) && (p == info_attrs || p == info_exclude) {
-					unsupported_cfg = true;
+				if sk.is_some_and(|(_, is_sym)| is_sym) {
+					any_symlink = true;
+					if p == info_attrs || p == info_exclude {
+						unsupported_cfg = true;
+					}
 				}
 				(p, sk.map(|(s, _)| s))
 			})
@@ -611,6 +684,7 @@ impl GitRepo {
 		{
 			let sk = FileStamp::from_path_kind(&global_attrs);
 			if sk.is_some_and(|(_, is_sym)| is_sym) {
+				any_symlink = true;
 				unsupported_cfg = true;
 			} else if let Some(flags) = scan_attr_file_nofollow(&global_attrs) {
 				cfg_attrs.merge(flags);
@@ -628,6 +702,7 @@ impl GitRepo {
 		if let Some(global_excl) = cfg_file("core.excludesFile", "ignore", &mut unsupported_cfg) {
 			let sk = FileStamp::from_path_kind(&global_excl);
 			if sk.is_some_and(|(_, is_sym)| is_sym) {
+				any_symlink = true;
 				unsupported_cfg = true;
 			} else {
 				match read_regular_nofollow(&global_excl) {
@@ -650,8 +725,10 @@ impl GitRepo {
 			NoFollowRead::Missing => {},
 			NoFollowRead::Fallback => unsupported_cfg = true,
 		}
+		let cacheable = all_settled && !has_includes && !any_symlink;
 		let cfg = Arc::new(CachedConfig {
 			stamps,
+			cacheable,
 			no_cfg_filters: !truthy("core.autocrlf")
 				&& !truthy("core.eol")
 				&& !has_filter
@@ -666,7 +743,7 @@ impl GitRepo {
 			base_excludes: IgnoreLayer::new(excl_buf, PathBuf::from(".gitignore")).map(Arc::new),
 		});
 		let mut guard = lock(&self.cache);
-		guard.config = (all_settled && !has_includes).then(|| Arc::clone(&cfg));
+		guard.config = cacheable.then(|| Arc::clone(&cfg));
 		guard.status = StatusCache::default();
 		Ok(cfg)
 	}
@@ -908,12 +985,109 @@ fn build_tracked_dirs(index: &gix::index::File) -> Option<Vec<DirTracked>> {
 pub(crate) struct FastWorktreeDelta {
 	pub path:            String,
 	pub old_id:          gix::ObjectId,
-	pub new_id:          gix::ObjectId,
+	pub new_id:          Option<gix::ObjectId>,
 	pub old_mode:        gix::objs::tree::EntryMode,
 	pub new_mode:        Option<gix::objs::tree::EntryMode>,
-	pub new_bytes:       Option<Vec<u8>>,
+	pub new_size:        u64,
+	pub stamp:           Option<FileStamp>,
 	/// True when any active `.gitattributes` source mentions `binary`/`diff=`.
 	pub check_diff_attr: bool,
+}
+
+#[cfg(test)]
+impl FastWorktreeDelta {
+	pub(crate) const fn retained_content_bytes(&self) -> usize {
+		0
+	}
+}
+
+pub(crate) fn hash_blob_bytes(kind: gix::hash::Kind, bytes: &[u8]) -> Result<gix::ObjectId> {
+	gix::objs::compute_hash(kind, gix::objs::Kind::Blob, bytes).map_err(be("git diff"))
+}
+
+/// Re-read one deferred or changed worktree entry at render time, verifying it
+/// still matches the stamp captured during scanning so contents are never
+/// retained across files. Returns `None` on mismatch, error, oversized entry,
+/// or CR byte so the caller falls back cleanly to `gix`.
+pub(crate) fn read_delta_bytes(
+	repo_root: &Path,
+	rel_path: &str,
+	mode: gix::objs::tree::EntryMode,
+	expected_stamp: FileStamp,
+	big_file_threshold: u64,
+) -> Option<Vec<u8>> {
+	#[cfg(not(unix))]
+	{
+		let _ = (repo_root, rel_path, mode, expected_stamp, big_file_threshold);
+		None
+	}
+	#[cfg(unix)]
+	{
+		use std::{
+			io::Read,
+			os::{
+				fd::{AsRawFd, FromRawFd, OwnedFd},
+				unix::ffi::{OsStrExt, OsStringExt},
+			},
+		};
+
+		#[cfg(test)]
+		{
+			let _g = counter_test_read_guard();
+			FAST_READ_BYTES_CALLS.fetch_add(1, Ordering::Relaxed);
+		}
+		let full = repo_root.join(rel_path);
+		if mode.kind() == gix::objs::tree::EntryKind::Link {
+			let cpath = CString::new(full.as_os_str().as_bytes()).ok()?;
+			let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+			// SAFETY: `cpath` is NUL-terminated and `st` is writable.
+			if unsafe { libc::lstat(cpath.as_ptr(), st.as_mut_ptr()) } != 0 {
+				return None;
+			}
+			// SAFETY: `libc::lstat` returned 0, initializing `st`.
+			let st = unsafe { st.assume_init() };
+			if st.st_mode & libc::S_IFMT != libc::S_IFLNK
+				|| FileStamp::from_stat(&st) != expected_stamp
+			{
+				return None;
+			}
+			let target = std::fs::read_link(&full).ok()?;
+			let bytes = target.into_os_string().into_vec();
+			let len = bytes.len() as u64;
+			if len != expected_stamp.size || (big_file_threshold > 0 && len > big_file_threshold) {
+				return None;
+			}
+			return Some(bytes);
+		}
+		let cpath = CString::new(full.as_os_str().as_bytes()).ok()?;
+		// SAFETY: `cpath` is NUL-terminated; O_NOFOLLOW rejects symlink swaps.
+		let fd =
+			unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+		if fd < 0 {
+			return None;
+		}
+		// SAFETY: `fd >= 0` was just returned by `libc::open` and is uniquely
+		// owned here.
+		let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+		let st = unix_walk::fstat_fd(file.as_raw_fd())?;
+		if st.st_mode & libc::S_IFMT != libc::S_IFREG || FileStamp::from_stat(&st) != expected_stamp {
+			return None;
+		}
+		let size = st.st_size.max(0) as u64;
+		if big_file_threshold > 0 && size > big_file_threshold {
+			return None;
+		}
+		let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+		file.read_to_end(&mut buf).ok()?;
+		let st2 = unix_walk::fstat_fd(file.as_raw_fd())?;
+		if FileStamp::from_stat(&st2) != expected_stamp
+			|| buf.len() as u64 != expected_stamp.size
+			|| buf.contains(&b'\r')
+		{
+			return None;
+		}
+		Some(buf)
+	}
 }
 
 #[cfg(unix)]
@@ -1144,12 +1318,13 @@ fn diff_ext_tree(
 	Ok(true)
 }
 
-/// Fast worktree diff detection: parallel `fstatat` across tracked dirs, reads
-/// modified files ONCE, skips filter pipeline when no complex attributes/CR.
+/// Fast worktree diff detection: parallel `fstatat` across tracked dirs,
+/// streams same-size checks in a fixed 16 KiB buffer, and keeps only metadata
+/// (never file contents) so render-time reads stay bounded by one file.
 pub(crate) fn fast_worktree_deltas(
 	repo: &GitRepo,
 	files: &[String],
-) -> Result<Option<(Vec<FastWorktreeDelta>, gix::diff::blob::Algorithm)>> {
+) -> Result<Option<(Vec<FastWorktreeDelta>, gix::diff::blob::Algorithm, u64)>> {
 	#[cfg(not(unix))]
 	{
 		let _ = (repo, files);
@@ -1187,7 +1362,7 @@ pub(crate) fn fast_worktree_deltas(
 				}
 			}
 		}
-		Ok(Some((deltas, cfg.diff_algorithm)))
+		Ok(Some((deltas, cfg.diff_algorithm, cfg.big_file_threshold)))
 	}
 }
 
@@ -1290,7 +1465,7 @@ pub(super) mod unix_walk {
 	fn open_at(parent: libc::c_int, name: &CStr) -> Option<OwnedFd> {
 		open_at_res(parent, name).ok()
 	}
-	fn fstat_fd(fd: libc::c_int) -> Option<libc::stat> {
+	pub(super) fn fstat_fd(fd: libc::c_int) -> Option<libc::stat> {
 		let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
 		// SAFETY: valid fd and writable stat buffer.
 		if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
@@ -1331,7 +1506,12 @@ pub(super) mod unix_walk {
 				}),
 		}
 	}
-	fn read_bytes(dirfd: libc::c_int, name: &CStr, mode: Mode, hint: usize) -> Option<Vec<u8>> {
+	fn stream_hash_and_check_cr(
+		dirfd: libc::c_int,
+		name: &CStr,
+		mode: Mode,
+		hash_kind: gix::hash::Kind,
+	) -> Option<(gix::ObjectId, u64, bool)> {
 		#[cfg(test)]
 		{
 			let _g = super::counter_test_read_guard();
@@ -1349,21 +1529,54 @@ pub(super) mod unix_walk {
 				}
 				if (n as usize) < buf.len() {
 					buf.truncate(n as usize);
-					return Some(buf);
+					let oid = hash_blob(hash_kind, &buf)?;
+					return Some((oid, buf.len() as u64, false));
 				}
 				buf.resize(buf.len() * 2, 0);
 			}
 		}
-		// SAFETY: valid NUL-terminated name relative to dirfd.
-		let fd = unsafe { libc::openat(dirfd, name.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+		// SAFETY: valid NUL-terminated name relative to dirfd; O_NOFOLLOW avoids
+		// reading through a swapped symlink.
+		let fd = unsafe {
+			libc::openat(dirfd, name.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+		};
 		if fd < 0 {
 			return None;
 		}
 		// SAFETY: `fd >= 0` was just returned by `libc::openat` and is uniquely
 		// owned here.
 		let mut f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-		let mut buf = Vec::with_capacity(hint.min(16 * 1024 * 1024));
-		f.read_to_end(&mut buf).ok().map(|_| buf)
+		let st = fstat_fd(f.as_raw_fd())?;
+		if st.st_mode & libc::S_IFMT != libc::S_IFREG
+			|| st.st_size < 0
+			|| st.st_size >= i64::from(u32::MAX)
+		{
+			return None;
+		}
+		let expected = st.st_size as u64;
+		let mut hasher = gix::hash::hasher(hash_kind);
+		hasher.update(format!("blob {expected}\0").as_bytes());
+		let mut buf = [0u8; 16 * 1024];
+		let mut total = 0u64;
+		let mut has_cr = false;
+		loop {
+			let n = f.read(&mut buf).ok()?;
+			if n == 0 {
+				break;
+			}
+			let chunk = &buf[..n];
+			has_cr |= chunk.contains(&b'\r');
+			total = total.checked_add(n as u64)?;
+			if total > expected {
+				return None;
+			}
+			hasher.update(chunk);
+		}
+		if total != expected {
+			return None;
+		}
+		let oid = hasher.try_finalize().ok()?;
+		Some((oid, total, has_cr))
 	}
 	fn stat_clean(
 		st: &libc::stat,
@@ -1719,15 +1932,15 @@ pub(super) mod unix_walk {
 				return Some((true, true));
 			}
 		}
-		let bytes = read_bytes(dirfd, name, mode, st.st_size.max(0) as usize)?;
-		// Without `filter=`/`ident`/`working-tree-encoding`, clean conversion is
-		// guaranteed identity when no CR byte is present.
-		if mode != Mode::SYMLINK
-			&& (!cfg.no_cfg_filters || attrs.complex_filter || bytes.contains(&b'\r'))
-		{
+		if mode != Mode::SYMLINK && (!cfg.no_cfg_filters || attrs.complex_filter) {
 			return None;
 		}
-		let oid = hash_blob(hash_kind, &bytes)?;
+		let (oid, _len, has_cr) = stream_hash_and_check_cr(dirfd, name, mode, hash_kind)?;
+		// Without `filter=`/`ident`/`working-tree-encoding`, clean conversion is
+		// guaranteed identity when no CR byte is present.
+		if mode != Mode::SYMLINK && has_cr {
+			return None;
+		}
 		Some((oid != e.id, true))
 	}
 
@@ -2142,7 +2355,8 @@ pub(super) mod unix_walk {
 		let cached_dirs = {
 			let cache = lock(&repo.cache);
 			let sc = &cache.status;
-			let valid = sc.dirs.len() == cidx.dirs_slice().len()
+			let valid = cfg.cacheable
+				&& sc.dirs.len() == cidx.dirs_slice().len()
 				&& sc.index_stamp == Some(cidx.stamp)
 				&& sc.cfg_stamps == cfg.stamps
 				&& sc.ignore_files.iter().all(|(rel, old)| {
@@ -2205,7 +2419,8 @@ pub(super) mod unix_walk {
 				.dirs_out
 				.iter()
 				.all(|d| d.is_some_and(|cd| cd.stamp.is_fresh(now)));
-		if !ctx.saw_new_ga && ctx.cached_count == cidx.dirs_slice().len() && settled {
+		if cfg.cacheable && !ctx.saw_new_ga && ctx.cached_count == cidx.dirs_slice().len() && settled
+		{
 			lock(&repo.cache).status = StatusCache {
 				index_stamp:  Some(cidx.stamp),
 				cfg_stamps:   cfg.stamps.clone(),
@@ -2229,10 +2444,11 @@ pub(super) mod unix_walk {
 		Some(FastWorktreeDelta {
 			path: rel.to_str().ok()?.into(),
 			old_id: e.id,
-			new_id: null,
+			new_id: Some(null),
 			old_mode: e.mode.to_tree_entry_mode()?,
 			new_mode: None,
-			new_bytes: None,
+			new_size: 0,
+			stamp: None,
 			check_diff_attr,
 		})
 	}
@@ -2384,42 +2600,60 @@ pub(super) mod unix_walk {
 					wq.stop();
 					return;
 				}
-				let Some(bytes) = read_bytes(dfd, cbase, dm, st.st_size.max(0) as usize) else {
-					self.abort.store(true, Ordering::Relaxed);
-					wq.stop();
-					return;
-				};
-				let mut attrs = self.base_attrs;
-				if dm != Mode::SYMLINK
-					&& (!self.cfg.no_cfg_filters || bytes.contains(&b'\r') || attrs.complex_filter)
-				{
+				if dm != Mode::SYMLINK && (!self.cfg.no_cfg_filters || self.base_attrs.complex_filter) {
 					self.abort.store(true, Ordering::Relaxed);
 					wq.stop();
 					return;
 				}
 				// Check untracked ancestor `.gitattributes` for symlinks too so
 				// typechanges match `binary`/`-diff`/`diff=` attributes.
-				let Some(merged) = self.ancestor_attr_flags(dir, attrs) else {
+				let Some(attrs) = self.ancestor_attr_flags(dir, self.base_attrs) else {
 					self.abort.store(true, Ordering::Relaxed);
 					wq.stop();
 					return;
 				};
-				attrs = merged;
 				if dm != Mode::SYMLINK && attrs.complex_filter {
 					self.abort.store(true, Ordering::Relaxed);
 					wq.stop();
 					return;
 				}
-				let (Some(new_id), Some(old_mode), Some(new_mode)) =
-					(hash_blob(hash_kind, &bytes), e.mode.to_tree_entry_mode(), dm.to_tree_entry_mode())
+				if dm != Mode::SYMLINK && (st.st_size < 0 || st.st_size >= i64::from(u32::MAX)) {
+					self.abort.store(true, Ordering::Relaxed);
+					wq.stop();
+					return;
+				}
+				let (Some(old_mode), Some(new_mode)) =
+					(e.mode.to_tree_entry_mode(), dm.to_tree_entry_mode())
 				else {
 					self.abort.store(true, Ordering::Relaxed);
 					wq.stop();
 					return;
 				};
-				if new_id == e.id && new_mode == old_mode {
-					continue;
-				}
+				let stamp = FileStamp::from_stat(&st);
+				let size_or_mode_changed = !attrs.has_eol_attr
+					&& dm != Mode::SYMLINK
+					&& ((e.stat.size != 0 && st.st_size as u64 != u64::from(e.stat.size))
+						|| new_mode != old_mode);
+				let (new_id, new_size) = if size_or_mode_changed {
+					(None, st.st_size as u64)
+				} else {
+					let Some((oid, actual_len, has_cr)) =
+						stream_hash_and_check_cr(dfd, cbase, dm, hash_kind)
+					else {
+						self.abort.store(true, Ordering::Relaxed);
+						wq.stop();
+						return;
+					};
+					if dm != Mode::SYMLINK && has_cr {
+						self.abort.store(true, Ordering::Relaxed);
+						wq.stop();
+						return;
+					}
+					if oid == e.id && new_mode == old_mode {
+						continue;
+					}
+					(Some(oid), actual_len)
+				};
 				let Ok(path) = join(dir, cbase.as_bytes()).to_str().map(str::to_owned) else {
 					self.abort.store(true, Ordering::Relaxed);
 					wq.stop();
@@ -2431,7 +2665,8 @@ pub(super) mod unix_walk {
 					new_id,
 					old_mode,
 					new_mode: Some(new_mode),
-					new_bytes: Some(bytes),
+					new_size,
+					stamp: Some(stamp),
 					check_diff_attr: attrs.diff_attr,
 				});
 			}
@@ -2502,11 +2737,16 @@ pub(super) mod unix_walk {
 	}
 }
 
+/// Open the discovered `.git` entry (never the checkout root: gix treats any
+/// `*.git` path as the metadata dir itself, and needs the entry to derive the
+/// work tree for separate git dirs).
 fn open_discovered(repo: &GitRepo, options: Options) -> Result<gix::ThreadSafeRepository> {
 	options
 		.open(&repo.info().git_entry_path)
 		.map_err(be("git open"))
 }
+/// Read the index straight from disk, bypassing gix's shared mtime-gated
+/// snapshot so same-tick mutate-then-read sequences never see a stale index.
 pub(crate) fn load_index_or_head(
 	repo: &gix::Repository,
 	op: &'static str,
@@ -2520,6 +2760,8 @@ pub(crate) fn load_index_or_head(
 		Err(e) => Err(Error::backend(op, e)),
 	}
 }
+/// Read the index straight from disk (empty fallback when missing), bypassing
+/// gix's shared mtime-gated snapshot.
 pub(crate) fn load_index_or_empty(
 	repo: &gix::Repository,
 	op: &'static str,
@@ -2537,6 +2779,8 @@ fn is_missing_index(err: &gix::Error) -> bool {
 	err.downcast_any_ref::<gix::index::file::init::OpenError>()
 		.is_some_and(|e| e.source.kind() == std::io::ErrorKind::NotFound)
 }
+/// Supply the disk-loaded index directly: `gix::Repository::status` would
+/// otherwise reacquire the shared mtime-gated index snapshot internally.
 pub(crate) fn status_with_index<'r>(
 	repo: &'r gix::Repository,
 	op: &'static str,
@@ -2593,6 +2837,32 @@ mod tests {
 
 	use super::*;
 	use crate::types::StatusSummary;
+
+	struct ExclusiveCounters {
+		_guard: std::sync::RwLockWriteGuard<'static, ()>,
+	}
+
+	impl ExclusiveCounters {
+		fn acquire() -> Self {
+			let _guard = COUNTER_TEST_GATE
+				.write()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			OWNS_COUNTER_GATE.set(true);
+			TEST_NOW_OFFSET_NS.store(0, Ordering::SeqCst);
+			Self { _guard }
+		}
+
+		fn advance_clock_past_racy_window(&self) {
+			TEST_NOW_OFFSET_NS.fetch_add(10_000_000_000, Ordering::SeqCst);
+		}
+	}
+
+	impl Drop for ExclusiveCounters {
+		fn drop(&mut self) {
+			TEST_NOW_OFFSET_NS.store(0, Ordering::SeqCst);
+			OWNS_COUNTER_GATE.set(false);
+		}
+	}
 
 	fn git(dir: &Path, args: &[&str]) {
 		let out = Command::new("git")
@@ -3164,21 +3434,7 @@ mod tests {
 		//    `FAST_READ_BYTES_CALLS` by 0 and `diff_fast` by 0 while incrementing
 		//    `diff_fallback` (>= 1) and producing the binary diff marker.
 		{
-			struct ExclusiveCounters {
-				_guard: std::sync::RwLockWriteGuard<'static, ()>,
-			}
-			impl Drop for ExclusiveCounters {
-				fn drop(&mut self) {
-					OWNS_COUNTER_GATE.set(false);
-				}
-			}
-			let _exclusive = {
-				let _guard = COUNTER_TEST_GATE
-					.write()
-					.unwrap_or_else(std::sync::PoisonError::into_inner);
-				OWNS_COUNTER_GATE.set(true);
-				ExclusiveCounters { _guard }
-			};
+			let _exclusive = ExclusiveCounters::acquire();
 
 			// Positive control: below-threshold file hits fast path and invokes
 			// `read_bytes()`.
@@ -3325,5 +3581,336 @@ mod tests {
 				"{key}={val} diff_text must match original gix behavior"
 			);
 		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn fast_worktree_deltas_does_not_retain_file_contents_across_files() {
+		use crate::{error::Error, types::DiffOptions};
+
+		let _exclusive = ExclusiveCounters::acquire();
+
+		let t = tempfile::tempdir().unwrap();
+		let r = t.path();
+		init_fast_repo(r);
+		let file_size = 256 * 1024;
+		let line = "a".repeat(63) + "\n";
+		let base_body = line.repeat(file_size / line.len());
+		let changed_diff_size = format!("CHANGED-EXTRA-LINE\n{base_body}");
+		let changed_same_size = format!("B{}", &base_body[1..]);
+		assert_eq!(changed_same_size.len(), base_body.len());
+
+		for i in 0..20 {
+			fs::write(r.join(format!("f{i:02}.txt")), &base_body).unwrap();
+		}
+		git(r, &["add", "."]);
+		git(r, &["commit", "-q", "-m", "init"]);
+		for i in 0..20 {
+			let body = if i < 2 {
+				&changed_same_size
+			} else {
+				&changed_diff_size
+			};
+			fs::write(r.join(format!("f{i:02}.txt")), body).unwrap();
+		}
+
+		let repo = GitRepo::require(r).unwrap();
+		let (deltas, ..) = fast_worktree_deltas(&repo, &[])
+			.unwrap()
+			.expect("expected fast worktree deltas");
+		assert_eq!(deltas.len(), 20);
+		let retained: usize = deltas
+			.iter()
+			.map(FastWorktreeDelta::retained_content_bytes)
+			.sum();
+		assert_eq!(
+			retained, 0,
+			"fast_worktree_deltas must not retain file contents across files (retained={retained})"
+		);
+
+		reset_peak_live_bytes();
+		let stats0 = fast_path_stats();
+		let got = repo.diff_text(&DiffOptions::default()).unwrap();
+		let stats1 = fast_path_stats();
+		let peak_unbounded = peak_live_bytes();
+		assert!(stats1.diff_fast - stats0.diff_fast >= 1, "expected diff_fast to increment");
+		assert!(
+			peak_unbounded <= 3 * file_size,
+			"unbounded diff_text peak live bytes too high: {peak_unbounded}"
+		);
+		let git_out = Command::new("git")
+			.current_dir(r)
+			.args([
+				"diff",
+				"--no-ext-diff",
+				"--no-textconv",
+				"--no-color",
+				"--src-prefix=a/",
+				"--dst-prefix=b/",
+			])
+			.output()
+			.unwrap();
+		assert!(git_out.status.success(), "git diff failed");
+		assert_eq!(got, String::from_utf8(git_out.stdout).unwrap());
+
+		reset_peak_live_bytes();
+		let reads0 = FAST_READ_BYTES_CALLS.load(Ordering::Relaxed);
+		let capped =
+			repo.diff_text(&DiffOptions { max_bytes: Some(512 * 1024), ..DiffOptions::default() });
+		let reads1 = FAST_READ_BYTES_CALLS.load(Ordering::Relaxed);
+		let peak_capped = peak_live_bytes();
+		assert!(
+			matches!(capped, Err(Error::OutputTooLarge { limit: 524_288, .. })),
+			"expected OutputTooLarge(524288), got {capped:?}"
+		);
+		assert!(
+			reads1 - reads0 < 10,
+			"capped diff_text read too many files before stopping: {}",
+			reads1 - reads0
+		);
+		assert!(
+			peak_capped <= 3 * file_size,
+			"capped diff_text peak live bytes too high: {peak_capped}"
+		);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn read_delta_bytes_returns_none_when_file_changes_after_scan() {
+		let t = tempfile::tempdir().unwrap();
+		let r = t.path();
+		init_fast_repo(r);
+		fs::write(r.join("a.txt"), "old\n").unwrap();
+		git(r, &["add", "a.txt"]);
+		git(r, &["commit", "-q", "-m", "init"]);
+		fs::write(r.join("a.txt"), "new-longer-content\n").unwrap();
+
+		let repo = GitRepo::require(r).unwrap();
+		let (deltas, _, threshold) = fast_worktree_deltas(&repo, &[])
+			.unwrap()
+			.expect("expected fast worktree deltas");
+		assert_eq!(deltas.len(), 1);
+		let d = &deltas[0];
+		let stamp = d.stamp.expect("modified entry must carry stamp");
+		let mode = d.new_mode.expect("modified entry must carry mode");
+
+		// Mutate the file after the scan so size/stamp no longer match.
+		fs::write(r.join("a.txt"), "changed-again-after-scan-even-longer\n").unwrap();
+		assert!(
+			read_delta_bytes(repo.root(), &d.path, mode, stamp, threshold).is_none(),
+			"read_delta_bytes must reject a file whose stamp changed after scan"
+		);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn symlinked_git_config_changes_are_always_observed() {
+		let base = tempfile::tempdir().unwrap();
+		let fake_home = base.path().join("home");
+		let fake_xdg = base.path().join("xdg");
+		fs::create_dir_all(&fake_home).unwrap();
+		fs::create_dir_all(&fake_xdg).unwrap();
+		let out = Command::new(std::env::current_exe().unwrap())
+			.args(["--exact", "git::open::tests::symlinked_git_config_changes_child", "--nocapture"])
+			.env("LINA_VCS_SYMLINK_CFG_CHILD", "1")
+			.env("HOME", &fake_home)
+			.env("XDG_CONFIG_HOME", &fake_xdg)
+			.env("GIT_CONFIG_NOSYSTEM", "1")
+			.env_remove("GIT_CONFIG_GLOBAL")
+			.output()
+			.unwrap();
+		let stdout = String::from_utf8_lossy(&out.stdout);
+		let stderr = String::from_utf8_lossy(&out.stderr);
+		assert!(
+			out.status.success() && stdout.contains("SYMLINK_CFG_CHILD_OK"),
+			"child failed ({:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+			out.status
+		);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn symlinked_git_config_changes_child() {
+		use std::os::unix::fs::symlink;
+
+		if std::env::var_os("LINA_VCS_SYMLINK_CFG_CHILD").is_none() {
+			return;
+		}
+		let exclusive = ExclusiveCounters::acquire();
+		let fake_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+		let base = tempfile::tempdir().unwrap();
+
+		let settle = || exclusive.advance_clock_past_racy_window();
+		let setup_repo = |dir: &Path| {
+			fs::create_dir_all(dir).unwrap();
+			init_fast_repo(dir);
+			fs::write(dir.join("tracked.txt"), "hello\n").unwrap();
+			git(dir, &["add", "tracked.txt"]);
+			git(dir, &["commit", "-q", "-m", "init"]);
+			fs::write(dir.join("ignored.log"), "noise\n").unwrap();
+		};
+		let excl = base.path().join("excludes");
+		fs::write(&excl, "ignored.log\n").unwrap();
+		let cfg_with_excl = format!(
+			"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = \
+			 false\n\tlogallrefupdates = true\n\tignorecase = false\n\tprecomposeunicode = \
+			 false\n\tsymlinks = true\n\texcludesFile = {}\n",
+			excl.display()
+		);
+		let cfg_plain = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = \
+		                 false\n\tlogallrefupdates = true\n\tignorecase = \
+		                 false\n\tprecomposeunicode = false\n\tsymlinks = true\n";
+
+		// 1. Direct symlink `.git/config -> target` edited in place.
+		let d1 = base.path().join("r1");
+		setup_repo(&d1);
+		let t1 = base.path().join("cfg1-target");
+		fs::write(&t1, cfg_plain).unwrap();
+		fs::remove_file(d1.join(".git/config")).unwrap();
+		symlink(&t1, d1.join(".git/config")).unwrap();
+		settle();
+		let repo1 = GitRepo::require(&d1).unwrap();
+		assert_eq!(repo1.status_summary().unwrap().untracked, 1, "direct symlink initial");
+		fs::write(&t1, &cfg_with_excl).unwrap();
+		assert_eq!(
+			repo1.status_summary().unwrap().untracked,
+			0,
+			"direct symlink target edited in place must be observed"
+		);
+
+		// 2. Chain of symlinks `.git/config -> link1 -> link2 -> target`:
+		// edit target in place, then repoint link1 to target2.
+		let d2 = base.path().join("r2");
+		setup_repo(&d2);
+		let t2 = base.path().join("cfg2-target");
+		let t2b = base.path().join("cfg2-target2");
+		let link2 = base.path().join("cfg2-link2");
+		let link1 = base.path().join("cfg2-link1");
+		fs::write(&t2, cfg_plain).unwrap();
+		fs::write(&t2b, cfg_plain).unwrap();
+		symlink(&t2, &link2).unwrap();
+		symlink(&link2, &link1).unwrap();
+		fs::remove_file(d2.join(".git/config")).unwrap();
+		symlink(&link1, d2.join(".git/config")).unwrap();
+		settle();
+		let repo2 = GitRepo::require(&d2).unwrap();
+		assert_eq!(repo2.status_summary().unwrap().untracked, 1, "chain initial");
+		fs::write(&t2, &cfg_with_excl).unwrap();
+		assert_eq!(
+			repo2.status_summary().unwrap().untracked,
+			0,
+			"symlink chain target edited in place must be observed"
+		);
+		fs::remove_file(&link1).unwrap();
+		symlink(&t2b, &link1).unwrap();
+		assert_eq!(
+			repo2.status_summary().unwrap().untracked,
+			1,
+			"repointed intermediate symlink in chain must be observed"
+		);
+
+		// 3. Target replaced by atomic rename (symlink inode untouched).
+		let d3 = base.path().join("r3");
+		setup_repo(&d3);
+		let t3 = base.path().join("cfg3-target");
+		let t3_new = base.path().join("cfg3-target.new");
+		fs::write(&t3, cfg_plain).unwrap();
+		fs::remove_file(d3.join(".git/config")).unwrap();
+		symlink(&t3, d3.join(".git/config")).unwrap();
+		settle();
+		let repo3 = GitRepo::require(&d3).unwrap();
+		assert_eq!(repo3.status_summary().unwrap().untracked, 1, "rename initial");
+		fs::write(&t3_new, &cfg_with_excl).unwrap();
+		fs::rename(&t3_new, &t3).unwrap();
+		assert_eq!(
+			repo3.status_summary().unwrap().untracked,
+			0,
+			"symlink target replaced by rename must be observed"
+		);
+
+		// 4. Included configs (`include.path` and `includeIf`) pointing to
+		//    symlinks.
+		for (label, inc_section) in [
+			("include.path", "[include]\n\tpath = "),
+			("includeIf", "[includeIf \"gitdir:.git\"]\n\tpath = "),
+		] {
+			let d4 = base.path().join(format!("r4-{label}"));
+			setup_repo(&d4);
+			let inc_target = base.path().join(format!("inc-{label}-target"));
+			let inc_link = base.path().join(format!("inc-{label}-link"));
+			let inc_new = base.path().join(format!("inc-{label}-new"));
+			fs::write(&inc_target, "").unwrap();
+			symlink(&inc_target, &inc_link).unwrap();
+			fs::write(
+				d4.join(".git/config"),
+				format!("{cfg_plain}{inc_section}{}\n", inc_link.display()),
+			)
+			.unwrap();
+			settle();
+			let repo4 = GitRepo::require(&d4).unwrap();
+			assert_eq!(repo4.status_summary().unwrap().untracked, 1, "{label} initial");
+			fs::write(&inc_target, format!("[core]\n\texcludesFile = {}\n", excl.display())).unwrap();
+			assert_eq!(
+				repo4.status_summary().unwrap().untracked,
+				0,
+				"{label} symlink target edit must be observed"
+			);
+			fs::write(&inc_new, "").unwrap();
+			fs::rename(&inc_new, &inc_target).unwrap();
+			assert_eq!(
+				repo4.status_summary().unwrap().untracked,
+				1,
+				"{label} symlink target rename must be observed"
+			);
+		}
+
+		// 5. Symlinked global config (`$HOME/.gitconfig -> link -> target`).
+		let d5 = base.path().join("r5");
+		setup_repo(&d5);
+		let g_target = base.path().join("g-target");
+		let g_link = base.path().join("g-link");
+		let g_new = base.path().join("g-new");
+		let home_gitconfig = fake_home.join(".gitconfig");
+		fs::write(&g_target, "").unwrap();
+		symlink(&g_target, &g_link).unwrap();
+		symlink(&g_link, &home_gitconfig).unwrap();
+		settle();
+		let repo5 = GitRepo::require(&d5).unwrap();
+		assert_eq!(repo5.status_summary().unwrap().untracked, 1, "global symlink initial");
+		fs::write(&g_target, format!("[core]\n\texcludesFile = {}\n", excl.display())).unwrap();
+		assert_eq!(
+			repo5.status_summary().unwrap().untracked,
+			0,
+			"global symlink target edit must be observed"
+		);
+		fs::write(&g_new, "").unwrap();
+		fs::rename(&g_new, &g_target).unwrap();
+		assert_eq!(
+			repo5.status_summary().unwrap().untracked,
+			1,
+			"global symlink target rename must be observed"
+		);
+		fs::remove_file(&home_gitconfig).unwrap();
+
+		// 6. Regular `.git/config` cached while settled, then swapped to symlink,
+		// then target edited.
+		let d6 = base.path().join("r6");
+		setup_repo(&d6);
+		let t6 = base.path().join("cfg6-target");
+		fs::write(&t6, cfg_plain).unwrap();
+		settle();
+		let repo6 = GitRepo::require(&d6).unwrap();
+		assert_eq!(repo6.status_summary().unwrap().untracked, 1, "regular initial");
+		fs::remove_file(d6.join(".git/config")).unwrap();
+		symlink(&t6, d6.join(".git/config")).unwrap();
+		settle();
+		assert_eq!(repo6.status_summary().unwrap().untracked, 1, "swapped symlink initial");
+		fs::write(&t6, &cfg_with_excl).unwrap();
+		assert_eq!(
+			repo6.status_summary().unwrap().untracked,
+			0,
+			"swapped symlink target edit must be observed"
+		);
+		println!("SYMLINK_CFG_CHILD_OK");
 	}
 }

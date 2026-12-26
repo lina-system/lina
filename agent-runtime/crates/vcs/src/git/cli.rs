@@ -48,8 +48,13 @@ pub const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 pub const OUTPUT_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 
 const TERMINATE_GRACE: Duration = Duration::from_secs(5);
+/// Descendants can retain the pipes after git exits; do not wait for their EOF.
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
+/// Idle synchronous readers must notice output collection without waiting for
+/// EOF.
 const READER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Appended to capped subprocess output; callers must never treat it as
+/// complete data.
 pub(crate) const TRUNCATION_MARKER: &str =
 	"\n[git subprocess output truncated at the capture limit]\n";
 
@@ -148,6 +153,10 @@ fn hardened_args(args: &[String], read_only: bool) -> Vec<String> {
 	out
 }
 
+/// Environment sink for the two command builders. `std::process::Command` and
+/// `tokio::process::Command` share no trait, and duplicating the contract per
+/// builder is how the synchronous path silently lost the `LC_ALL` removal that
+/// [`is_dubious_ownership`] depends on.
 trait EnvSink {
 	fn set(&mut self, key: &str, value: &str);
 	fn unset(&mut self, key: &str);
