@@ -27,7 +27,7 @@ Read the [runtime guide](../AGENTS.md) first. `shell/`, `builtins/` and `natives
 | Change how a site or feed is read | `web/src/sites/`, `web/src/feed.rs`, `web/src/reader.rs` |
 | Change what the model reads about the edit tool | `edit/prompts/`, `edit/grammars/` |
 | Change an edit mode | `edit/src/modes/`, with fixtures in `edit/tests/fixtures/` |
-| Change search, glob or ignore behavior for every tool | `xfs/src/grep/`, `xfs/src/glob.rs`, `xfs/src/ignore/` |
+| Change search, glob or ignore behavior for every tool | `xfs/src/grep/`, `xfs/src/glob.rs`, `xfs/src/ignore.rs` |
 | Add a language or grammar | `ast/src/language/mod.rs` |
 | Add a crate, a shared dependency or a build profile | `agent-runtime/Cargo.toml` |
 | Change which tests must run alone | `agent-runtime/.config/nextest.toml` |

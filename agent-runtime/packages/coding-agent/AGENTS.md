@@ -28,7 +28,7 @@ The agent session and everything around it: built-in tools, subagents, MCP, sett
 | Add a built-in tool | `src/tools/builtin-names.ts`, then the factory map in `src/tools/registry.ts` |
 | Change what a tool tells the model | `src/prompts/tools/` |
 | Change approval of a call | `src/tools/approval.ts` |
-| Add a setting | The `src/*/settings.ts` of its domain; a new domain also goes in `src/config/all-settings.ts` |
+| Add a setting | The settings file of its domain, usually `src/*/settings.ts`. `src/config/all-settings.ts` imports every one; add a new file there |
 | Run a subagent | `src/task/executor.ts`; the host's limits are `HostedSubagents` in `src/task/types.ts` |
 | Build the program | `scripts/build-binary.ts` (its entry is `agent-runtime/lina/bin.ts`) |
 
@@ -40,7 +40,7 @@ The agent session and everything around it: built-in tools, subagents, MCP, sett
 - **`// LINA:` comments** mark where this copy differs from the fork on purpose. Read the reason before you change the line.
 - **Tests that call `setAgentDir()` or `setProfile()`** save the state with `__saveDirsForTests()` and call the function it returns. [DEVELOPMENT.md](DEVELOPMENT.md#local-development) has the cases.
 - **Fake timers** cover only the deadline under test. Restore real timers before a socket server starts, because Bun's mocked clock can delay its callbacks.
-- **CI test buckets** are chosen by file name and content in `agent-runtime/scripts/ci-test-ts.ts`. Markers of process-wide state, such as `Settings.init(` or `setAgentDir(`, put a file in the singleton bucket, whose files share one process.
+- **CI test buckets** are chosen by file name and content in `agent-runtime/scripts/ci-test-ts.ts`. Markers of process-wide state, such as `Settings.init(` or `setAgentDir(`, put a file in the singleton bucket, whose files share one process. The native bucket is decided first: a file that contains `bun:sqlite`, `Bun.spawn` or the word `native` goes there.
 
 ## Anti-patterns
 

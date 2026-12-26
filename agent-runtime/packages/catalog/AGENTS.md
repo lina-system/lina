@@ -8,7 +8,7 @@ What the runtime knows about models: bundled data, provider discovery, and the K
 | --- | --- |
 | `src/compat/rules/` | KDL sources: identity, model lines, hosts, runtime behaviour, keys |
 | `src/compat/` | The engine that reads the compiled rules |
-| `src/identity/` | Model id helpers, references, tokenizer and dialect choice |
+| `src/identity/` | Model id helpers, references and dialect choice. Tokenizer choice is in `src/model-tokenizer.ts` |
 | `src/provider-models/` | Provider descriptors and mapping of their model lists |
 | `src/discovery/` | Reading model lists from running endpoints |
 | `src/wire/` | Headers and wire details of single providers |
@@ -36,7 +36,7 @@ What the runtime knows about models: bundled data, provider discovery, and the K
 - **Order never breaks a tie.** Two rules of equal rank that set the same field are an error, whatever file or line they are in. Settle an intended overlap with `priority`.
 - **Commit `src/compat/rules.json` with its `.kdl` change.** No test or CI step compares the two, so a forgotten `gen:compat` passes unnoticed.
 - **Say in the pull request what changed.** `agent-runtime/.gitattributes` marks the three generated JSON files (`src/models.json`, `src/bundled-references.json`, `src/compat/rules.json`) as binary, so review shows no diff.
-- **Unregistered providers.** Those in `src/compat/unregistered-providers.ts` need a subscription sign-in. Their data stays, but no key, login or discovery reaches them.
+- **Unregistered providers.** Those in `src/compat/unregistered-providers.ts` need a subscription sign-in or posing as another vendor's client. Their data stays, but no key, login or discovery reaches them.
 
 ## Anti-patterns
 
@@ -44,7 +44,7 @@ What the runtime knows about models: bundled data, provider discovery, and the K
 - **Name checks in TypeScript** (`id.includes("claude")`, patterns, per-model tables). They miss renamed and re-hosted models, which the taxonomy handles.
 - **Bundling models of a local server.** It would ship one developer's endpoints. `agent-runtime/packages/ai/test/models-json-no-local-endpoints.test.ts` fails; `DISCOVERY_ONLY_PROVIDERS` in `scripts/generate-models.ts` lists such providers.
 - **Running `gen:models` for a rule change.** It reads provider lists from the network and can change many rows. For a rule change run `gen:compat`, and regenerate only the provider whose rows `compat-parity` names.
-- **Running `gen:proto`.** It reads `.proto` files that are no longer in the repository.
+- **Running `gen:proto`.** It fails: not all of its `.proto` inputs are in the repository. `src/discovery/cursor-models.proto` is.
 
 ## Commands
 

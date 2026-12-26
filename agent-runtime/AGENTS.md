@@ -24,7 +24,7 @@ Read the `AGENTS.md` of the folder you change, where it has one.
 
 - **Names from the fork stay.** Do not rename the `~/.omp` data and cache roots or the `OMP_*` and `PI_*` variables ([names that stay](../docs/development/modules.md#compatibility-and-history)).
 - **Look for a helper before you write one:** `packages/utils/`, `packages/coding-agent/src/utils/`, `@lina-agent-runtime/natives/vcs` and `packages/coding-agent/src/utils/active-repo-context.ts` for git and jj, and the modules next to your call. Extend the central helper instead of forking its logic.
-- **Catalog imports.** Import catalog values (bundled models, thinking helpers, identity, descriptors) from `@lina-agent-runtime/catalog/<module>`, never through `@lina-agent-runtime/ai`. `ai` re-exports only the model and effort types its own signatures use.
+- **Catalog imports.** Import catalog values (bundled models, thinking helpers, identity, descriptors) from `@lina-agent-runtime/catalog/<module>`, never through `@lina-agent-runtime/ai`. `ai` re-exports the catalog's `effort` and `types` modules for its own signatures, values included; do not import them from there.
 - **Types.** No `any` unless it cannot be avoided. Write the type's name, never `ReturnType<>`. Read `node_modules` for the types of an external API instead of guessing.
 - **Barrels.** Use `export * from "./module"`, also for a single name or a type. If two stars clash, remove the redundant path; do not keep duplicates.
 - **Classes.** Use `#private` fields and leave public members bare. The `private`, `protected` and `public` keywords are only for constructor parameter properties.
@@ -64,7 +64,7 @@ Use the Bun API where one exists, and `node:*` only for the rest:
 From `agent-runtime/`, after `bun install`:
 
 ```sh
-bun run check:ts      # lint, format, prompt declarations, types of packages/* (not lina/)
+bun run check:ts      # lint, prompt declarations; format and types skip lina/
 bun run test:ts       # TypeScript tests of packages/* (not lina/)
 bun run test:rs       # cargo nextest and doctests
 bun lina/build.ts     # development binary; --release for a release build

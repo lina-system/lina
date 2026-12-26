@@ -30,13 +30,13 @@ The streaming model client: it turns a context into a provider request and the r
 
 ## Conventions
 
-- **Three adapters are built in:** OpenAI completions, OpenAI Responses and Anthropic Messages. The other names in `src/api-registry.ts` are reserved, and `src/stream.ts` refuses them with `Unhandled API` unless a hook serves them.
+- **Three adapters are built in:** OpenAI completions, OpenAI Responses and Anthropic Messages. The other names in `src/api-registry.ts` are reserved, and `src/stream.ts` refuses them with `Unhandled API` unless a hook serves them. The exception is `openrouter`, which `src/stream.ts` routes itself.
 - **Barrel.** `src/index.ts` exports types and shared helpers. Import the runtime functions of an adapter from `@lina-agent-runtime/ai/providers/<name>`.
 - **Errors.** An adapter's catch block calls `finalize` from `src/error/finalize.ts` and applies the result with the helpers in `src/providers/assistant-stream.ts`. This sets the stop reason, status and message together.
 - **HTTP.** `src/stream.ts` wraps the request's fetch once with `src/utils/transport-fetch.ts`, which adds the user agent, extra certificates, proxy and request debugging. Use the fetch from the options.
 - **Tool schemas.** Read [CONSTRAINTS.md](src/utils/schema/CONSTRAINTS.md) before you change `src/utils/schema/`. A schema that cannot be made strict is sent unchanged and not marked strict.
 - **Judge questions.** The kind of a question follows from the shape of its `criteria` (`src/judgment/question-file.ts`).
-- **Tests** never call a real provider. Use the mock provider or `test/helpers/fetch-mock.ts`. `test/firepass.live.ts` is not named `.test.ts`, so `bun test` skips it.
+- **Tests** never call a real provider. Use the mock provider or `test/helpers/fetch-mock.ts`. The `test/*.live.ts` files are not named `.test.ts`, so `bun test` skips them.
 
 ## Anti-patterns
 
