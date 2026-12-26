@@ -29,9 +29,7 @@ def check(api: Api, repo: str, trunk: str, now: datetime) -> list[str]:
         elif not runs:
             api(f"{path}/dispatches", method="POST", body={"ref": trunk})
             action = "had no run, started one"
-        # Only a push run counts for `main green`, so repeat that one first.
-        elif run := next((run for run in sorted(runs, key=lambda run: run["event"] != "push")
-                          if run["run_attempt"] == 1), None):
+        elif run := next((run for run in runs if run["run_attempt"] == 1), None):
             api(f"repos/{repo}/actions/runs/{run['id']}/rerun", method="POST")
             action = "was cancelled, repeated once"
         else:

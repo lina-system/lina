@@ -341,6 +341,8 @@ def _bridge_api(monkeypatch, *, main_pushes: dict[str, Any] | None = None, defau
         f"repos/{REPO}/actions/workflows/quick.yml/runs?branch=main&event=push&per_page=20":
             {"workflow_runs": [_run("success")]},
         f"repos/{REPO}/actions/runs/3/attempts/1/jobs?per_page=1": {"total_count": 0},
+        **{f"repos/{REPO}/actions/workflows/{name}.yml/runs?branch=main&event=workflow_dispatch&per_page=20":
+           {"total_count": 0, "workflow_runs": []} for name in ("ci", "quick")},
         f"repos/{REPO}": {"default_branch": default},
         f"repos/{REPO}/git/ref/heads/main": {"object": ref if ref is not None else {"type": "commit", "sha": MAIN_HEAD}},
         f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=dev&event=push&head_sha={MAIN_HEAD}&per_page=100":
@@ -411,10 +413,34 @@ def test_any_main_push_run_ends_the_bridge(monkeypatch, pushes):
     reads = _bridge_api(monkeypatch, main_pushes=pushes)
     run, red = gate.latest_dev_run(REPO, "main")
     assert (run, red) == (None, frozenset())
-    expected = [f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20"]
+    runs = f"repos/{REPO}/actions/workflows/{{}}.yml/runs?branch=main&event={{}}&per_page=20"
+    expected = [runs.format("ci", "push"), runs.format("ci", "workflow_dispatch")]
     if any(run["conclusion"] == "cancelled" for run in pushes["workflow_runs"]):
         expected.append(f"repos/{REPO}/actions/runs/3/attempts/1/jobs?per_page=1")
-    assert reads == expected + [f"repos/{REPO}/actions/workflows/quick.yml/runs?branch=main&event=push&per_page=20"]
+    assert reads == expected + [runs.format("quick", "push"), runs.format("quick", "workflow_dispatch")]
+
+
+@pytest.mark.parametrize("workflow", ["ci", "quick"])
+@pytest.mark.parametrize("pushed,started,number,expected", [
+    ("success", "failure", 6, "failure"),
+    ("failure", "success", 6, "success"),
+    ("success", "failure", 4, "success"),
+    ("failure", "success", 4, "failure"),
+    (None, "failure", 6, "failure"),
+])
+def test_a_run_started_on_main_decides_like_a_push(monkeypatch, workflow, pushed, started, number, expected):
+    """main_tip.py starts a run when the push has none. Its failure must not hide behind an older green push."""
+    def get(path):
+        if f"/{workflow}.yml/" not in path:
+            return {"workflow_runs": [] if "event=workflow_dispatch" in path else [dict(_run("success"), run_number=5)]}
+        verdict, count = (started, number) if "event=workflow_dispatch" in path else (pushed, 5)
+        run = dict(_run(verdict, "completed" if verdict else "queued"), run_number=count, run_attempt=2)
+        return {"workflow_runs": [run] if verdict else [], "total_count": 1}
+
+    monkeypatch.setattr(gate, "gh_json", get)
+    monkeypatch.setattr(gate, "_gh", lambda *args: "Lint\tfailure\n")
+    run, red = gate.latest_dev_run(REPO, "main")
+    assert gate.dev_green_status(run, red, frozenset(), [], trunk="main").state == expected
 
 
 def test_dev_without_any_push_run_has_no_bridge(monkeypatch):
@@ -457,6 +483,8 @@ def test_main_interrupted_push(monkeypatch, workflow, conclusion, count, retryin
             return {"total_count": count}
         if path == f"repos/{REPO}/actions/runs/42/attempts/1":
             return attempt
+        if "?branch=main&event=workflow_dispatch" in path:
+            return {"workflow_runs": []}
         assert "?branch=main&event=push" in path
         runs = [latest] if f"/{workflow}.yml/" in path else []
         return {"workflow_runs": [*runs, _run("success", sha=OLD)]}
@@ -481,6 +509,8 @@ def _red_main(monkeypatch, workflow, labels=(), quick_job="Quick lint"):
             return {"total_count": 0}
         if path == f"repos/{REPO}/actions/runs/1/attempts/1":
             return dict(_run("failure"), run_attempt=1)
+        if "?branch=main&event=workflow_dispatch" in path:
+            return {"workflow_runs": []}
         assert "?branch=main&event=push" in path
         if f"/{workflow}.yml/" in path:
             return {"workflow_runs": [

@@ -260,7 +260,7 @@ def _record_investigation(repo: str, target_url: str) -> bool:
     return True
 
 
-def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str, Any] | None:
+def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any], event: str = "push") -> dict[str, Any] | None:
     """Walk push order, not completion order. A first failure awaits its failed-job retry."""
     page = 1
     while True:
@@ -289,7 +289,15 @@ def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str,
         if not runs or page * 20 >= pushes.get("total_count", len(runs)):
             return None
         page += 1
-        pushes = gh_json(f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&event=push&per_page=20&page={page}")
+        pushes = gh_json(f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&event={event}&per_page=20&page={page}")
+
+
+def _latest_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str, Any] | None:
+    """A run started on main, by hand or by main_tip.py, decides like the run of a push. The newer verdict counts."""
+    event = "workflow_dispatch"
+    started = gh_json(f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&event={event}&per_page=20")
+    found = (_main_verdict(repo, workflow, pushes), _main_verdict(repo, workflow, started, event))
+    return max(filter(None, found), key=lambda run: int(run.get("run_number") or 0), default=None)
 
 
 def latest_dev_run(repo: str, trunk: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
@@ -297,8 +305,8 @@ def latest_dev_run(repo: str, trunk: str) -> tuple[dict[str, Any] | None, frozen
     if trunk == "main" and not pushes["workflow_runs"] and pushes.get("total_count") == 0:
         return former_trunk_run(repo), frozenset()
     if trunk == "main":
-        full = _main_verdict(repo, "ci.yml", pushes)
-        quick = _main_verdict(repo, "quick.yml", gh_json(
+        full = _latest_verdict(repo, "ci.yml", pushes)
+        quick = _latest_verdict(repo, "quick.yml", gh_json(
             f"repos/{repo}/actions/workflows/quick.yml/runs?branch=main&event=push&per_page=20"))
         failures = [run for run in (full, quick) if run and run["conclusion"] != "success"]
         if failures:
