@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test, vi } from "bun:test";
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
@@ -77,6 +78,24 @@ test("lazy SqliteAuthCredentialStore reads return empty and observe external cre
 		await writer.saveApiKey("jina", "external-secret");
 		expect(reader.pollExternalChanges()).toBe(true);
 		expect(reader.getApiKey("jina")).toBe("external-secret");
+	} finally {
+		reader.close();
+		writer.close();
+	}
+});
+
+test("a synchronous read retries when the database appears while another process recovers it", async () => {
+	const dbPath = path.join(await makeTempDir(), "agent.db");
+	const reader = await SqliteAuthCredentialStore.open(dbPath);
+	const writer = await SqliteAuthCredentialStore.open(dbPath);
+	try {
+		await writer.saveApiKey("jina", "external-secret");
+		const pause = spyOn(Bun, "sleepSync").mockImplementation(() => {});
+		spyOn(Database.prototype, "run").mockImplementationOnce(() => {
+			throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY_RECOVERY" });
+		});
+		expect(reader.getApiKey("jina")).toBe("external-secret");
+		expect(pause).toHaveBeenCalledTimes(1);
 	} finally {
 		reader.close();
 		writer.close();

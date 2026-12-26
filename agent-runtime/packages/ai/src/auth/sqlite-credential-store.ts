@@ -544,6 +544,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 				}
 			},
 			{
+				retryBusy: true,
 				recoverCorruption: true,
 				onCorruptionPreserved: backupPath => {
 					preservedPath = backupPath;
