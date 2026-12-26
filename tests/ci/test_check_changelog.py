@@ -11,6 +11,9 @@ MANIFEST = '[workspace.package]\nversion = "1.0.0"\n'
 
 @pytest.mark.parametrize(("files", "allowed"), [
     ({"changelog.d/2.md": "### Added\n\n- New item (lina#2)\n"}, True),
+    ({"changelog.d/2-part.md": "### Added\n\n- New item (lina#2)\n"}, True),
+    ({"changelog.d/new-item.md": "### Added\n\n- New item (lina#2)\n"}, False),
+    ({"changelog.d/2.md": "- New item (lina#2)\n"}, False),
     ({"CHANGELOG.md": "New entry"}, False),
     ({"CHANGELOG.md": "New entry", "Cargo.toml": MANIFEST.replace('"', "'")}, False),
     ({"CHANGELOG.md": "New entry", "Cargo.toml": MANIFEST.replace("1.0.0", "1.1.0")}, True),

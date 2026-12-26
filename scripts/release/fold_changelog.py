@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 
 KINDS = ("Added", "Changed", "Fixed", "Removed")
+# One issue may have several fragments, `<issue>-<part>.md`.
+NAME = re.compile(r"([1-9][0-9]*)(-[a-z0-9-]+)?\.md")
 
 def bullets(text: str) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
@@ -21,9 +23,30 @@ def bullets(text: str) -> dict[str, list[str]]:
                 raise ValueError(f"a change before its ### heading: {line.strip()[:60]}")
             if line.startswith("- "):
                 found.setdefault(kind, []).append(line)
+            elif kind not in found:
+                raise ValueError(f"text before the first bullet of ### {kind}: {line.strip()[:60]}")
             else:
                 found[kind][-1] += "\n" + line
     return found
+
+def fragments(root: Path) -> list[Path]:
+    """The fragments of `root` by issue, then by name. scripts/ci/check_changelog.py holds pull requests to the same rules."""
+    found: list[tuple[int, str, Path]] = []
+    wrong: list[str] = []
+    for file in (root / "changelog.d").glob("*.md"):
+        if file.name == "README.md":
+            continue
+        try:
+            if (name := NAME.fullmatch(file.name)) is None:
+                raise ValueError("the name must be <issue>.md or <issue>-<part>.md")
+            bullets(file.read_text())
+        except ValueError as error:
+            wrong.append(f"changelog.d/{file.name}: {error}")
+        else:
+            found.append((int(name[1]), file.stem, file))
+    if wrong:
+        raise ValueError("; ".join(sorted(wrong)))
+    return [file for _, _, file in sorted(found)]
 
 def fold(changelog: str, version: str, fragments: list[str]) -> str:
     start = changelog.index(f"## [{version}]")
@@ -52,9 +75,10 @@ def fold(changelog: str, version: str, fragments: list[str]) -> str:
 def main() -> int:
     version = sys.argv[1] if len(sys.argv) > 1 else "Unreleased"
     root = Path(sys.argv[2] if len(sys.argv) > 2 else ".")
-    fragments = (file for file in (root / "changelog.d").glob("*.md") if file.name != "README.md")
-    # One issue may have several fragments, `<issue>-<part>.md`: they sort by issue, then by name.
-    files = sorted(fragments, key=lambda path: (int(path.stem.split("-", 1)[0]), path.stem))
+    try:
+        files = fragments(root)
+    except ValueError as error:
+        sys.exit(str(error))
     if files:
         path = root / "CHANGELOG.md"
         path.write_text(fold(path.read_text(), version, [file.read_text() for file in files]))
