@@ -15,7 +15,7 @@ Everything that does the work. **Psyche holds all that an agent service needs in
 
 When a person gives LINA a goal, Psyche keeps the goal, does the work, asks for permission and remembers the result. LINA is the voice that answers and the screen it appears on.
 
-**The core is a place with published rules, and each agent service attaches the core that suits it.** Psyche brings one, Psyche Core. Used alone, Psyche runs with Psyche Core and default settings. A product can take Psyche Core and set it up in its own way, or attach another core that keeps the rules.
+**The core is a place with published rules, and each agent service attaches the core that suits it.** Psyche brings one, Psyche Core. Used alone, Psyche runs with Psyche Core and default settings. A product can take Psyche Core and set it up in its own way, or attach another core that keeps the rules. **Changing the core is how a developer makes Psyche their own:** they name another core, and the engines run on it without a change.
 
 LINA takes Psyche Core. It says in a contract how it uses Psyche: which agents and domains it adds, which World, which features are on, and which version it was made for.
 
