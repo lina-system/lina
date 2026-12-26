@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fail when a part of the tree that came from another project has no row in docs/licenses.md, or when the files under
-the LINA Module License and the list of what it covers differ.
+the LINA Module License and the list of what it covers differ, or when its terms are not the approved text.
 
     python3 scripts/ci/check_ported_notices.py [--root <checkout>]
 """
@@ -8,6 +8,7 @@ the LINA Module License and the list of what it covers differ.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
@@ -24,6 +25,8 @@ OWN = "LicenseRef-Sustainable-Use-1.0"
 # The second licence of LINA's own code: its identifier, its text and the list of what it covers.
 MODULE = "LicenseRef-LINA-Module-1.1"
 MODULE_TEXT = "LICENSES/LINA-Module-1.1.txt"
+# The owner approved this exact text (lina#3117). Other terms need a new approval and a version of their own.
+MODULE_TEXT_SHA256 = "5500326fbe84eb89b52bb680097c5c9eafe66ef54c82522d5971d7a9e688436b"
 MODULE_LIST = "LICENSES/module-files.txt"
 MODULE_FOLDERS = ("cognition-engine/", "core/src/memory/", "core/src/world/", "world-engine/")
 # Folders that hold code of the two modules beside other code, each with its parts that are not theirs: a file or a folder
@@ -89,6 +92,8 @@ def check(root: Path) -> list[str]:
     for path in (MODULE_TEXT, MODULE_LIST):
         if not (root / path).is_file():
             errors.append(f"{path} is missing: it belongs to the LINA Module License")
+    if (root / MODULE_TEXT).is_file() and hashlib.sha256((root / MODULE_TEXT).read_bytes()).hexdigest() != MODULE_TEXT_SHA256:
+        errors.append(f"{MODULE_TEXT}: differs from the text the owner approved; restore it, or publish approved new terms as a new version")
     if (root / MODULE_LIST).is_file():
         folders, excluded = [], set()
         for line in (root / MODULE_LIST).read_text(encoding="utf-8").splitlines():

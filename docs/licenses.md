@@ -119,4 +119,5 @@ on a covered file, `LicenseRef-LINA-Module-1.1`, on a file in a folder of the tw
 covered nor in a part named there, on a file whose SPDX line and that list disagree, on a row with an empty cell or a
 path that does not exist, on a file in `LICENSES/` that no row names, and on a notice file of a shipped slice that the
 release list leaves out. On covered files it also fails on further wordings of an outside origin and on a file that is
-not readable text. It fails too when the list lacks one of the module folders.
+not readable text. It fails too when the list lacks one of the module folders, and when
+`LICENSES/LINA-Module-1.1.txt` is not the text the owner approved, by its SHA-256 in the script.

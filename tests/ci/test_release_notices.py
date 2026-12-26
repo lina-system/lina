@@ -19,6 +19,7 @@ ROW = "| Vendor | `vendor/` | example.org | MIT | `vendor/LICENSE` | None | `lin
 OWN = "| Path | What |\n| --- | --- |\n| `LICENSE` | Own. |\n"
 MODULE_CARRIED = f"{cpn.MODULE_TEXT} lina-server\n{cpn.MODULE_LIST} lina-server\n"
 RELEASE = "LICENSE lina-server lina-agent-runtime\nvendor/LICENSE lina-server\n" + MODULE_CARRIED
+TERMS = (REPO / cpn.MODULE_TEXT).read_text(encoding="utf-8")
 MODULE_LINE = f"// SPDX-License-Identifier: {cpn.MODULE}\n"
 MODULE_LIST = "".join(f"planned {f}\n" for f in cpn.MODULE_FOLDERS) + "# list\nfolder engine/\ncovered engine/recall.rs\nexcluded engine/README.md: documentation\n"
 
@@ -31,7 +32,7 @@ def _tree(root: Path, files: dict[str, str]) -> Path:
         "src/own.rs": "// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0\n",
         "engine/recall.rs": MODULE_LINE + "fn recall() {}\n",
         "engine/README.md": "How it works.\n",
-        cpn.MODULE_TEXT: "terms\n",
+        cpn.MODULE_TEXT: TERMS,
         cpn.MODULE_LIST: MODULE_LIST,
         cpn.TABLE: HEAD + ROW + "\n" + OWN,
         cpn.RELEASE_LIST: RELEASE,
@@ -143,6 +144,14 @@ def test_a_license_file_carried_by_release_list_for_package_deps_passes(tmp_path
 def test_the_module_license_and_its_list_agree_with_the_tree(tmp_path, files, named):
     errors = cpn.check(_tree(tmp_path, files))
     assert len(errors) == 1 and errors[0].startswith(named), errors
+
+
+@pytest.mark.parametrize("text", [TERMS.replace("written", "spoken", 1), TERMS + "\n", ""],
+                         ids=["a changed word", "an added line", "no text"])
+def test_terms_that_are_not_the_approved_text_fail(tmp_path, text):
+    assert text != TERMS
+    errors = cpn.check(_tree(tmp_path, {cpn.MODULE_TEXT: text}))
+    assert len(errors) == 1 and errors[0].startswith(f"{cpn.MODULE_TEXT}: differs from the text the owner approved"), errors
 
 
 def test_a_planned_folder_and_a_covered_prompt_pass(tmp_path):
