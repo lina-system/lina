@@ -1510,9 +1510,12 @@ function getPolicyCache(): LRUCache<string, CachedModelPolicy> {
 	return (policyCache ??= new LRUCache<string, CachedModelPolicy>({ max: 4096 }));
 }
 
-/** Cache key of a repeated model, or undefined when its policy is not kept. */
+/**
+ * Cache key of a repeated model, or undefined when its policy is not kept. A model with settings of its own is
+ * resolved every time: a key over all of them costs more than it saves.
+ */
 function repeatedPolicyKey(input: ModelSpec<Api>, route?: ResolveRoute): string | undefined {
-	if (isCascadeMemoBypassed()) return undefined;
+	if (isCascadeMemoBypassed() || input.compat !== undefined || input.thinking !== undefined) return undefined;
 	const known = resolvedIds.size;
 	resolvedIds.add(input.id);
 	if (resolvedIds.size === known) return buildPolicyCacheKey(input, route);
@@ -1539,47 +1542,12 @@ function shallowCloneWithNested<T extends object>(source: T, nested: readonly st
 	return copy as T;
 }
 
-function canonicalKeyValue(value: unknown, seen: Set<object>): string | undefined {
-	if (value === undefined) return "u";
-	if (value === null) return "n";
-	const t = typeof value;
-	if (t === "string") return `s${JSON.stringify(value)}`;
-	if (t === "boolean") return value ? "t" : "f";
-	if (t === "number") return Number.isFinite(value) ? `d${value}` : undefined;
-	if (t !== "object") return undefined;
-	if (seen.has(value)) return undefined;
-	seen.add(value);
-	try {
-		if (Array.isArray(value)) {
-			const parts: string[] = [];
-			for (let i = 0; i < value.length; i++) {
-				const encoded = canonicalKeyValue(value[i], seen);
-				if (encoded === undefined) return undefined;
-				parts.push(encoded);
-			}
-			return `[${parts.join(",")}]`;
-		}
-		const proto = Object.getPrototypeOf(value);
-		if (proto !== Object.prototype && proto !== null) return undefined;
-		const keys = Object.keys(value).sort();
-		const parts: string[] = [];
-		for (const key of keys) {
-			const encoded = canonicalKeyValue((value as Record<string, unknown>)[key], seen);
-			if (encoded === undefined) return undefined;
-			parts.push(`${JSON.stringify(key)}:${encoded}`);
-		}
-		return `{${parts.join(",")}}`;
-	} finally {
-		seen.delete(value);
-	}
-}
-
 function partKey(value: string | undefined): string {
 	return value === undefined ? "-1:" : `${value.length}:${value}`;
 }
 
-function buildPolicyCacheKey(input: ModelSpec<Api>, route?: ResolveRoute): string | undefined {
-	let key =
+function buildPolicyCacheKey(input: ModelSpec<Api>, route?: ResolveRoute): string {
+	return (
 		partKey(input.provider) +
 		partKey(input.providerType) +
 		partKey(input.api) +
@@ -1588,18 +1556,8 @@ function buildPolicyCacheKey(input: ModelSpec<Api>, route?: ResolveRoute): strin
 		partKey(input.baseUrl) +
 		partKey(input.kind) +
 		(input.reasoning === undefined ? "u" : input.reasoning ? "1" : "0") +
-		partKey(route?.upstream);
-	if (input.compat !== undefined) {
-		const compatKey = canonicalKeyValue(input.compat, new Set());
-		if (compatKey === undefined) return undefined;
-		key += `|c:${compatKey}`;
-	}
-	if (input.thinking !== undefined) {
-		const thinkingKey = canonicalKeyValue(input.thinking, new Set());
-		if (thinkingKey === undefined) return undefined;
-		key += `|t:${thinkingKey}`;
-	}
-	return key;
+		partKey(route?.upstream)
+	);
 }
 
 function clonePolicyValue(value: unknown): unknown {
