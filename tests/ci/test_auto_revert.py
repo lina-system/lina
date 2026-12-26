@@ -1,4 +1,4 @@
-"""Main pushes retry once. A nightly revert needs a unique merge and a repeated failure."""
+"""Only an isolated, independently reproduced failure may authorize a repair."""
 
 import json
 import subprocess
@@ -20,6 +20,105 @@ GREEN = {**RUN, "run_number": 10, "head_sha": "parent", "conclusion": "success"}
 MERGE = Merge("merge", ("parent", "topic"), (42,), ("apps/a",))
 
 
+@pytest.mark.parametrize("change", ["none", "tip", "retry", "diagnostic", "repair"])
+def test_recheck_evidence_and_test_the_repair(monkeypatch, change):
+    run = {**RUN, "id": 7}
+    probes = []
+
+    def api(path):
+        if "git/ref/" in path:
+            return {"object": {"sha": "later" if change == "tip" and probes else "merge"}}
+        if "workflows/" in path:
+            return {"workflow_runs": [{**GREEN, "run_number": 1, "head_sha": "old"}, GREEN]}
+        if "/attempts/" in path:
+            return {"jobs": [{"name": "Lint", "conclusion": "failure"}]}
+        assert path == "repos/o/r/actions/runs/7"
+        return {**run, "run_attempt": 3 if change == "retry" else 2, "status": "completed"}
+
+    def probe(api, repo, branch, sha, job):
+        assert (repo, branch, job) == ("o/r", "main", "Lint")
+        probes.append(sha)
+        return "failure" if sha == "merge" or change == "repair" else ""
+
+    def search(green, tip, check, evidence):
+        assert (green, tip, evidence) == ("parent", "merge", "failure")
+        assert check([tip]) == [evidence]
+        return tip
+
+    monkeypatch.setattr(revert_run, "search", search)
+    monkeypatch.setattr(revert_run.revert_probe, "probe", probe)
+    monkeypatch.setattr(revert_run.revert_probe, "signature",
+                        lambda api, repo, run_id, attempt, job: "other" if change == "diagnostic" and attempt == 2 else "failure")
+    if change in {"tip", "retry", "diagnostic"}:
+        with pytest.raises(revert_run.Unproved):
+            revert_run.identify(api, "o/r", run)
+        assert probes == (["merge"] if change == "tip" else [])
+        return
+    assert revert_run.identify(api, "o/r", run) == "merge"
+    if change == "repair":
+        with pytest.raises(revert_run.Unproved, match="still fails"):
+            revert_run.verify_repair(api, "o/r", run, "repair")
+    else:
+        revert_run.verify_repair(api, "o/r", run, "repair")
+    assert probes == ["merge", "repair"]
+
+
+@pytest.mark.parametrize("change", ["none", "head", "base", "fork", "ready", "moved", "refused"])
+def test_auto_merge_only_for_the_verified_draft(monkeypatch, change):
+    sha = "a" * 40
+    monkeypatch.setenv("SHA", sha)
+    monkeypatch.setenv("PULL", "43")
+    writes = []
+
+    def api(path, method="GET", body=None):
+        if path.endswith("/pulls/43"):
+            return {"node_id": "PR", "state": "open", "draft": True,
+                    "base": {"repo": {"full_name": "o/r"}, "ref": "main", "sha": "later" if change == "base" else "merge"},
+                    "head": {"repo": {"full_name": "fork/r" if change == "fork" else "o/r"},
+                             "ref": "revert/main-merge", "sha": "other" if change == "head" else sha}}
+        if path.endswith("/git/ref/heads/main"):
+            return {"object": {"sha": "later" if writes and change == "moved" else "merge"}}
+        assert path == "graphql" and method == "POST"
+        writes.append(body["variables"])
+        if len(writes) == 1:
+            assert "markPullRequestReadyForReview" in body["query"]
+            pr = {"id": "PR", "isDraft": change == "ready", "headRefOid": sha}
+            return {"data": {"markPullRequestReadyForReview": {"pullRequest": pr}}}
+        assert "expectedHeadOid:$sha" in body["query"] and "mergeMethod:MERGE" in body["query"]
+        request = None if change == "refused" else {"mergeMethod": "MERGE"}
+        pr = {"id": "PR", "headRefOid": sha, "autoMergeRequest": request}
+        return {"data": {"enablePullRequestAutoMerge": {"pullRequest": pr}}}
+
+    if change == "none":
+        revert_run.finish(api, "o/r", RUN)
+    else:
+        with pytest.raises(revert_run.Unproved):
+            revert_run.finish(api, "o/r", RUN)
+    count = 2 if change in {"none", "refused"} else int(change in {"ready", "moved"})
+    assert writes == [{"id": "PR"}, {"id": "PR", "sha": sha}][:count]
+
+
+def test_only_publish_and_finish_can_mint_app_tokens():
+    workflow = YAML(typ="safe").load(WORKFLOWS / "auto-revert.yml")
+    assert workflow["permissions"] == {}
+    jobs = workflow["jobs"]
+    for name, job in jobs.items():
+        assert job["permissions"].get("contents") in (None, "read")
+        tokens = [step for step in job["steps"] if "create-github-app-token" in step.get("uses", "")]
+        assert len(tokens) == int(name in {"publish", "finish"})
+        if tokens:
+            assert job["permissions"] == {"contents": "read"}
+            assert job["steps"][0]["with"]["persist-credentials"] is False
+            assert "ref" not in job["steps"][0]["with"]
+    assert jobs["verify"]["needs"] == "publish"
+    assert jobs["verify"]["permissions"] == {"contents": "read", "actions": "write"}
+    assert set(jobs["finish"]["needs"]) == {"publish", "verify"}
+    for result in ("success", "skipped", "failure", "cancelled"):
+        ctx = {"needs": {"publish": {"result": "success"}, "verify": {"result": result}},
+               "__status__": {"always": True}}
+        assert condition(jobs["finish"]["if"], ctx) is (result == "success")
+
+
 def test_only_the_previous_run_of_the_same_kind_can_clear_the_first_parent():
     assert blocker(RUN, [RUN, GREEN], MERGE) is None
     nightly = {**RUN, "event": "schedule"}
@@ -35,6 +134,7 @@ def test_only_the_previous_run_of_the_same_kind_can_clear_the_first_parent():
     ({"parents": ("parent",)}, "merge"), ({"pulls": ()}, "PR"), ({"pulls": (42, 43)}, "PR"),
     ({"tip": "later"}, "depend"), ({"paths": ()}, "clean"),
     ({"paths": ("new.sql", "storage/postgres/migrations/old.sql")}, "migration"),
+    ({"paths": (".github/workflows/quick.yml",)}, "workflow"),
 ])
 def test_no_candidate_when_unsafe(change, reason):
     assert reason in blocker(RUN, [GREEN], replace(MERGE, **change))
@@ -197,6 +297,7 @@ def test_candidate_restores_the_first_parent_on_a_new_branch_only(tmp_path, monk
     git("switch", "main")
     git("merge", "--no-ff", "topic", "-m", "merge")
     sha = git("rev-parse", "HEAD").strip()
+    side = git("rev-parse", "HEAD^2").strip()
     run = {**RUN, "event": "schedule", "head_sha": sha, "html_url": "https://ci/7"}
     writes = {}
 
@@ -205,17 +306,19 @@ def test_candidate_restores_the_first_parent_on_a_new_branch_only(tmp_path, monk
         if method == "POST":
             writes[route] = body
             if route == "pulls":
-                return {"number": 43, "base": {"sha": sha}, "head": {"sha": "inverse"}}
+                return {"number": 43, "base": {"sha": sha}, "head": {"sha": "inverse"}, "draft": True}
             return {"sha": "inverse"}
         if route == "git/ref/heads/main":
             return {"object": {"sha": sha}}
-        return [{"number": 42, "merged_at": "today", "base": {"ref": "main"}, "merge_commit_sha": sha},
+        return [{"number": 42, "merged_at": "today", "base": {"ref": "main"}, "merge_commit_sha": sha, "head": {"sha": side}},
                 {"number": 41, "merged_at": "today", "base": {"ref": "dev"}, "merge_commit_sha": sha}]
 
     merge = revert_run.candidate(api, "o/r", run)
     assert merge.paths == ("change",) and merge.pulls == (42,)
     monkeypatch.setenv("ISSUE", "9")
     monkeypatch.setenv("PULL", "42")
+    monkeypatch.setenv("CULPRIT", sha)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     revert_run.publish(api, "o/r", run)
     commit = writes["git/commits"]
     assert commit["tree"] == original and commit["parents"] == [sha]

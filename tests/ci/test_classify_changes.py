@@ -101,6 +101,14 @@ def _expected(selected, *, full=False, red_fix=False):
     return {f"{key}={str(on).lower()}" for key, on in flags.items()}
 
 
+@pytest.mark.parametrize("repo,full", [("o/r", True), ("fork/r", False)])
+def test_unlabelled_repair_selects_checks_without_a_gate_exception(monkeypatch, capsys, repo, full):
+    monkeypatch.setenv("REPO", "o/r")
+    head = {"ref": "revert/main-abc", "repo": {"full_name": repo}}
+    monkeypatch.setattr(classifier, "_event_payload", lambda: {"pull_request": {"head": head}})
+    assert _main_output(monkeypatch, capsys, ["README.md"]) == _expected(LANES if full else set(), full=full)
+
+
 @pytest.mark.parametrize("path", [
     ".github/ci-stages.yml", ".github/workflows/ci.yml", ".github/actions/detect-changes/action.yml",
     "rust-toolchain.toml", ".config/nextest.toml", "apps/native/.cargo/config.toml",

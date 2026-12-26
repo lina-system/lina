@@ -57,14 +57,15 @@ def test_required_app_check_requires_every_partition() -> None:
 @pytest.mark.parametrize("failing", [False, True])
 def test_the_app_parts_run_every_standalone_browser_spec_once(failing: bool, tmp_path: Path) -> None:
     job = _JOBS["app_shard"]
-    assert job["strategy"]["matrix"]["part"] == ["unit", "browser-1", "browser-2"]
+    parts = gha.render(job["strategy"]["matrix"]["part"], {})
+    assert parts == ["unit", "browser-1", "browser-2"]
     [step] = [s for s in job["steps"] if "npx playwright test" in s.get("run", "")]
     pattern = step["env"]["CORE_SPECS"]
     assert pattern == r"(numbered-reply|oauth)\.spec\.ts"
     for spec in (_REPO / "apps/web/tests").rglob("*.spec.ts"):
         assert bool(re.search(pattern, spec.name)) == ("owner-core" in spec.read_text(encoding="utf-8")), spec.name
     stubs = 'npx() { printf "%s\\n" "$@"; return "$FAIL"; }\n'
-    for index, part in enumerate(job["strategy"]["matrix"]["part"]):
+    for index, part in enumerate(parts):
         ctx = {"matrix": {"part": part}}
         assert gha.condition(step.get("if"), ctx) == (part != "unit")
         if part == "unit":
@@ -81,9 +82,10 @@ def test_the_app_parts_run_every_standalone_browser_spec_once(failing: bool, tmp
 
 def test_the_app_checks_and_tests_run_in_one_part() -> None:
     job = _JOBS["app_shard"]
+    parts = gha.render(job["strategy"]["matrix"]["part"], {})
     for command in ("npm run check:personal", "npm run generate", "npm test"):
         [step] = [s for s in job["steps"] if s.get("run", "").startswith(command)]
-        assert [p for p in job["strategy"]["matrix"]["part"] if gha.condition(step["if"], {"matrix": {"part": p}})] == ["unit"], command
+        assert [p for p in parts if gha.condition(step["if"], {"matrix": {"part": p}})] == ["unit"], command
 
 
 @pytest.mark.parametrize("lane", _CHECKS)

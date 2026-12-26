@@ -137,7 +137,11 @@ A cancelled or timed-out Quick or full CI push to `main` blocks ordinary merges 
 
 A failed Quick or CI push to `main` gets one retry of the failed jobs. A confirmed failure in either workflow blocks ordinary merges until that workflow passes again. The existing merge gate refreshes open PR heads when results arrive. This refresh is asynchronous. A merge can still complete before the status changes. Check failed refresh runs and rerun them immediately.
 
-For a red push, follow [manual recovery](delivery.md#when-main-turns-red). No push to `main` opens a revert. The nightly investigation can still propose a draft for a single verified merge. An applied migration needs a corrective migration.
+After the same job fails twice with the same diagnostic, Auto revert compares the last successful push of that workflow with every subsequent first-parent merge. This also applies to nightly CI failures. `revert-probe.yml` runs only the selected job from Quick or CI against an exact commit, without repository secrets or write access. These runs cannot serve as manual CI evidence for a release.
+
+The first failing merge must fail again in its own run and reproduce the diagnostic on its isolated PR head. Later PRs must pass independently. Migrations, workflow changes, conflicting paths, dependencies, joint failures and uncertain evidence require [manual recovery](delivery.md#when-main-turns-red).
+
+The GitHub App opens a draft restoring only the culprit's files and applies `main-red-fix`. A same-repository `revert/` head selects full PR checks even before the label arrives. Its name grants no gate exception. The failed job must pass on the repair before the App marks it ready and requests protected auto-merge for that exact head. Check the tracking issue if any step stops. An applied migration needs a corrective migration.
 
 ### The switch from `dev` to `main`
 
