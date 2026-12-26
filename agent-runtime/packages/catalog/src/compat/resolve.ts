@@ -1496,16 +1496,28 @@ interface CachedModelPolicy {
 	requestNested: readonly string[];
 }
 
-/** `null` marks a key resolved once: only a repeat pays for the isolated copy, since most models are resolved a single time. */
-let policyCache: LRUCache<string, CachedModelPolicy | null> | undefined;
+let policyCache: LRUCache<string, CachedModelPolicy> | undefined;
+/** Model ids resolved before. Most models are resolved once, so only a repeat pays for the key and the isolated copy. */
+const resolvedIds = new Set<string>();
+const RESOLVED_IDS_MAX = 4096;
 let policyCacheListenerAttached = false;
 
-function getPolicyCache(): LRUCache<string, CachedModelPolicy | null> {
+function getPolicyCache(): LRUCache<string, CachedModelPolicy> {
 	if (!policyCacheListenerAttached) {
 		policyCacheListenerAttached = true;
 		onCascadeRulesChange(() => policyCache?.clear());
 	}
-	return (policyCache ??= new LRUCache<string, CachedModelPolicy | null>({ max: 4096 }));
+	return (policyCache ??= new LRUCache<string, CachedModelPolicy>({ max: 4096 }));
+}
+
+/** Cache key of a repeated model, or undefined when its policy is not kept. */
+function repeatedPolicyKey(input: ModelSpec<Api>, route?: ResolveRoute): string | undefined {
+	if (isCascadeMemoBypassed()) return undefined;
+	const known = resolvedIds.size;
+	resolvedIds.add(input.id);
+	if (resolvedIds.size === known) return buildPolicyCacheKey(input, route);
+	if (known >= RESOLVED_IDS_MAX) resolvedIds.clear();
+	return undefined;
 }
 
 function objectNestedKeys(record: object | undefined): readonly string[] {
@@ -1645,7 +1657,7 @@ export function resolveModelPolicy<TApi extends Api>(
 	route?: ResolveRoute,
 ): ResolvedModelPolicy<TApi>;
 export function resolveModelPolicy(input: ModelSpec<Api>, route?: ResolveRoute): ResolvedModelPolicy<Api> {
-	const cacheKey = isCascadeMemoBypassed() ? undefined : buildPolicyCacheKey(input, route);
+	const cacheKey = repeatedPolicyKey(input, route);
 	const cached = cacheKey === undefined ? undefined : getPolicyCache().get(cacheKey);
 	if (cached) return cloneModelPolicy(cached);
 	const spec = input.thinking?.unverified ? { ...input, reasoning: undefined, thinking: undefined } : input;
@@ -1687,9 +1699,7 @@ export function resolveModelPolicy(input: ModelSpec<Api>, route?: ResolveRoute):
 		catalog: axes.catalog,
 		request: resolveRequestPolicy(axes),
 	};
-	if (cacheKey !== undefined) {
-		getPolicyCache().set(cacheKey, cached === null ? captureCachedPolicy(resolved) : null);
-	}
+	if (cacheKey !== undefined) getPolicyCache().set(cacheKey, captureCachedPolicy(resolved));
 	return resolved;
 }
 
