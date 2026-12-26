@@ -44,7 +44,9 @@ The core is a part you can swap. Psyche comes with the Psyche Core, and a servic
 
 <p align="center"><a href="docs/psyche-system.md"><img src="docs/assets/psyche/psyche-system.svg" alt="Psyche System and its six engines: Icarus, Pieria, Moirai, Cradle, Mnemosyne and Larnax" width="100%"></a></p>
 
-Everything an agent service needs in order to run: a core that is ready to use, six engines, storage and the programs on each device. LINA is a product made with it. LINA brings its own core, its nine agents and what each of them does, their world, the apps, and the way it is installed and run.
+Everything an agent service needs in order to run: a core that is ready to use, six engines, storage and the programs on each device. How an agent remembers, acts, asks and stops belongs to Psyche, and works in the same way in every product.
+
+LINA is one product made with it, and uses it as any other product would. LINA chooses the settings and adds its own content: a core built from the shared parts, nine agents and their domains, their world, the apps, and the way it is installed and run.
 
 Icarus runs the agent engines Pieria, Moirai and Cradle. Mnemosyne and Larnax are the foundation engines beneath them.
 
