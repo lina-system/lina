@@ -42,7 +42,7 @@ A World event is an original record. It is a fact inside World, nobody rewrites 
 
 The folders `storage/` and `toolbox/` take their new names in Psyche's own repository, [right after the code moves there](https://github.com/lina-system/lina/issues/3052), together with the code packages that carry LINA's name. This replaces the two names in 0033. Stored data and release archives stay as they are.
 
-Much of both foundation engines is still inside the core's code. Backup, restore and removal are there, and so are the code that selects and reads methods and the code that keeps agents' own skills. The core and the engines both [belong to Psyche](0035-lina-is-built-on-psyche.md), so this code can move to its engine step by step, and nothing waits for it. Checks of permission and completion stay in the core.
+Much of both foundation engines is still inside the core's code. Backup, restore and removal are there, and so are the code that selects and reads methods and the code that keeps agents' own skills. Psyche [takes these parts out of today's core](0035-lina-is-built-on-psyche.md), and from there they can move to their engine step by step. Checks of permission and completion stay in the core.
 
 Larnax does not yet test everything it hands out: a skill that an agent writes is [active at once](https://github.com/lina-system/lina/issues/2606). Official methods still change only [through a reviewed release](0020-library-layers-and-skill-ownership.md), whatever an agent learns.
 
