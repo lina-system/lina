@@ -1,6 +1,8 @@
 use super::super::{goals, run_state};
 use super::{Core, Harness, ScriptedRunner, StatusCode, TaskOpts, capacity, json, prepare};
 use lina_core::artifacts;
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group};
 
 async fn upload(
     node: &ScriptedRunner,
@@ -428,22 +430,17 @@ async fn an_evicted_run_whose_pinned_commit_is_missing_from_origin_backs_off_on_
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     first.kill();
-    // Kill the attempt-1 tool process left behind by SIGKILL on lina-node so first_again is not blocked by host sweep.
-    if let Ok(text) = fs::read_to_string(first_work.join("started.flag"))
-        && let Ok(pid) = text.trim().parse::<i32>()
-    {
-        if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
-            && let Some(rest) = stat.rsplit_once(") ").map(|(_, r)| r)
-            && let Some(pgid) = rest
-                .split_whitespace()
-                .nth(2)
-                .and_then(|s| s.parse::<i32>().ok())
-            && let Some(pgid) = rustix::process::Pid::from_raw(pgid)
-        {
-            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
-        } else if let Some(pid) = rustix::process::Pid::from_raw(pid) {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-        }
+    // SIGKILL on lina-node leaves the tool of attempt 1 running. The flag holds the pid of its shell, which leads the
+    // group. first_again takes no work while any process of that group lives, so all of it has to end.
+    let group = fs::read_to_string(first_work.join("started.flag")).unwrap();
+    let group = Pid::from_raw(group.trim().parse().unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while kill_process_group(group, Signal::KILL) != Err(Errno::SRCH) {
+        assert!(
+            Instant::now() < deadline,
+            "the tool of attempt 1 did not end"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
