@@ -59,12 +59,9 @@ dependency here through `[patch.crates-io]`. MIT licensed; see `LICENSE`.
   `BUILD.bazel` and `rustfmt.toml` are workspace wiring.
 - Unused optional-feature and WASI modules removed to keep vendored surface
   minimal (`src/lib.rs`, `src/bindgen_runtime/{callback_info,js_values,mod}.rs`,
-  `src/js_values/{mod,string/mod}.rs` edited accordingly): deleted
-  `src/bindgen_runtime/async_iterator.rs`,
-  `src/bindgen_runtime/js_values/{date,serde,stream}.rs`,
-  `src/bindgen_runtime/js_values/stream/{read,write}.rs`,
-  `src/js_values/{de,ser}.rs`, `src/js_values/string/latin1.rs`,
-  `src/wasi_heap_break.rs`, and `src/wasi_heap_sync.rs`.
+  `src/js_values/{mod,string/mod}.rs` edited accordingly): deleted the unused
+  async iterator, date/serde/stream, latin1, and WASI heap-break/heap-sync
+  module files.
 
 All remaining source files are byte-identical to the 3.16.3 release.
 
