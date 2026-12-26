@@ -29,13 +29,14 @@ button:disabled { cursor: default; }
 :where(:focus-visible) { border-radius: var(--r-ctl); }
 :is(.row > :is(a, .row-button, .profile-row), .todo-line > .row-button, .desk-row, .search-row, .report-version, .talk-waiting button, .code-copy, .desk-columns button, .output-card, .flat-row, .desk-file, summary):focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
 :is(.app-sidebar, .goal-list) :is(a, button):focus-visible { outline-width: 2px; outline-offset: -2px; }
-/* An icon that stands alone says its name beside itself while the keyboard is on it. Fixed, so its scrolling strip does not cut it. */
-:is(.app-sidebar[data-mode=rail]:not(:has(.recent-tabs)), .goal-list.is-folded) :is(a, button)[aria-label]:focus-visible::after {
-  content: attr(aria-label); position: fixed; z-index: 40; justify-self: start; align-self: center; box-sizing: border-box; width: max-content; max-width: 240px; margin-left: calc(var(--touch-min) + 8px); padding: 7px 10px;
+/* An icon that stands alone says its name beside itself while the keyboard is on it. Fixed, so its scrolling strip does not cut it.
+   The name lies over the page and under every layer a person opens. Beside the search or level with the recent screens it would show in pieces, so it stays away. */
+body:not(:has(.recent-tabs[data-beside], .search-palette)) :is(.app-sidebar[data-mode=rail], .goal-list.is-folded) :is(a, button)[aria-label]:focus-visible::after {
+  content: attr(aria-label); position: fixed; z-index: 6; justify-self: start; align-self: center; box-sizing: border-box; width: max-content; max-width: 240px; margin-left: calc(var(--touch-min) + 8px); padding: 7px 10px;
   border-radius: var(--r-ctl); background: var(--toast-bg); color: var(--on-toast); box-shadow: var(--shadow-float); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); text-align: left; word-break: keep-all; overflow-wrap: anywhere; pointer-events: none;
 }
-:is(.app-sidebar[data-mode=rail]:not(:has(.recent-tabs)), .goal-list.is-folded) :is(a, button)[aria-label]:focus-visible::before {
-  content: ""; position: fixed; z-index: 40; justify-self: start; align-self: center; width: 6px; height: 12px; margin-left: calc(var(--touch-min) + 2px); background: var(--toast-bg); clip-path: polygon(100% 0, 0 50%, 100% 100%); pointer-events: none;
+body:not(:has(.recent-tabs[data-beside], .search-palette)) :is(.app-sidebar[data-mode=rail], .goal-list.is-folded) :is(a, button)[aria-label]:focus-visible::before {
+  content: ""; position: fixed; z-index: 6; justify-self: start; align-self: center; width: 6px; height: 12px; margin-left: calc(var(--touch-min) + 2px); background: var(--toast-bg); clip-path: polygon(100% 0, 0 50%, 100% 100%); pointer-events: none;
 }
 .settings :is(button, input, select, textarea):focus-visible { outline-offset: 1px; }
 .is-red { color: var(--red-text); }
@@ -316,7 +317,8 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .stack > [inert], .talk-pane[inert] { visibility: hidden; pointer-events: none; }
 .talk-panes:has(> .phone-page) { position: relative; }
 .talk-panes > .phone-page { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
-.stack[data-rail] > .phone-page { inset: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); border-radius: var(--r-frame); overflow: hidden; }
+/* Beside the rail a page takes the place of the screen and its header, so the name of a rail icon still lies over it. */
+.stack[data-rail] > .phone-page { z-index: 5; inset: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); border-radius: var(--r-frame); overflow: hidden; }
 ::view-transition-group(phone-screen) { animation: none; }
 ::view-transition-old(phone-screen), ::view-transition-new(phone-screen) { animation-duration: 260ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); animation-fill-mode: both; mix-blend-mode: normal; }
 html[data-nav="push"]::view-transition-old(phone-screen) { animation-name: stack-under; }
