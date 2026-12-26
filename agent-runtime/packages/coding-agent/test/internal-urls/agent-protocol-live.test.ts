@@ -174,12 +174,13 @@ describe("agent:// for agents without a published output", () => {
 			peerSession,
 			sessionJsonl("peer", [{ type: "message", id: "m1", message: assistantText("peer is working") }]),
 		);
-		const peer = { pid: 4242, status: "running", sessionFile: peerSession, agents: [] };
+		const peerPid = process.pid + 1000;
+		const peer = { pid: peerPid, status: "running", sessionFile: peerSession, agents: [] };
 		vi.spyOn(mesh, "agentMesh").mockReturnValue({
 			peer: (pid: number) => (pid === peer.pid ? peer : undefined),
 		} as never);
 
-		const text = await read("agent://4242", Settings.isolated({ "task.crossInstance": true }));
+		const text = await read(`agent://${peerPid}`, Settings.isolated({ "task.crossInstance": true }));
 
 		expect(text).toContain("peer is working");
 		expect(text).not.toMatch(/No final output yet|until the run publishes/);
