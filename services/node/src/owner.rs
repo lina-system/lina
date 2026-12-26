@@ -503,6 +503,19 @@ impl Ledger {
         Ok((!live).then_some(claim))
     }
 
+    /// Whether any entry in the ledger for `(kind, id)` belongs to a live owner.
+    pub fn has_live_entry(
+        &self,
+        kind: ObjectKind,
+        id: &str,
+        is_live: impl Fn(&Owner) -> bool,
+    ) -> io::Result<bool> {
+        Ok(self
+            .read_all()?
+            .iter()
+            .any(|entry| entry.kind == kind && entry.id == id && is_live(&entry.owner)))
+    }
+
     /// Rewrites the ledger in place under its file lock, keeping only entries for which `keep` returns true.
     pub fn retain(&self, mut keep: impl FnMut(&LedgerEntry) -> bool) -> io::Result<()> {
         let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {

@@ -26,6 +26,16 @@ const ADD: &str = "INSERT INTO public.quota_samples (account, window_key, at, pe
     ON CONFLICT DO NOTHING";
 const FORGET: &str = "DELETE FROM public.quota_samples WHERE account = ANY($1)";
 const PRUNE: &str = "DELETE FROM public.quota_samples WHERE at < to_timestamp($1)";
+const ADD_SIGHT: &str = "INSERT INTO public.quota_reading_sights (account, read_at, first_seen_at)
+    SELECT DISTINCT w.account, to_timestamp(w.read_at), to_timestamp($3::float8)
+    FROM unnest($1::text[], $2::float8[]) AS w(account, read_at)
+    ON CONFLICT (account, read_at) DO NOTHING";
+const READ_SIGHTS: &str = "SELECT w.ord, extract(epoch FROM s.first_seen_at)::float8
+    FROM unnest($1::text[], $2::float8[]) WITH ORDINALITY AS w(account, read_at, ord)
+    JOIN public.quota_reading_sights s
+      ON s.account = w.account AND s.read_at = to_timestamp(w.read_at)";
+const PRUNE_SIGHTS: &str =
+    "DELETE FROM public.quota_reading_sights WHERE read_at < to_timestamp($1)";
 const LAST: &str = "SELECT extract(epoch FROM max(at))::float8 FROM public.quota_samples";
 const ALL: &str = "SELECT account, window_key, extract(epoch FROM at)::float8, percent,
         extract(epoch FROM resets_at)::float8
@@ -81,6 +91,41 @@ impl History {
     }
 }
 
+/// Records the first time the core saw any reading dated after `now`, and returns the stored first sight for each
+/// `(account, read_at)` pair in input order.
+pub async fn observe_readings(
+    tx: &Transaction<'_>,
+    now: f64,
+    readings: &[(&str, f64)],
+) -> Result<Vec<Option<f64>>, StoreError> {
+    if readings.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (mut future_accounts, mut future_times) = (Vec::new(), Vec::new());
+    for &(account, read_at) in readings {
+        if read_at > now {
+            future_accounts.push(account);
+            future_times.push(read_at);
+        }
+    }
+    if !future_accounts.is_empty() {
+        tx.execute(ADD_SIGHT, &[&future_accounts, &future_times, &now])
+            .await?;
+    }
+    let accounts: Vec<&str> = readings.iter().map(|&(account, _)| account).collect();
+    let times: Vec<f64> = readings.iter().map(|&(_, read_at)| read_at).collect();
+    let mut out = vec![None; readings.len()];
+    for row in tx.query(READ_SIGHTS, &[&accounts, &times]).await? {
+        let ord: i64 = row.get(0);
+        if let Ok(index) = usize::try_from(ord - 1)
+            && index < out.len()
+        {
+            out[index] = Some(row.get(1));
+        }
+    }
+    Ok(out)
+}
+
 /// Stores the readings that are not stored yet and removes the samples older than [`KEPT_FOR`]. The `twins`, ids that
 /// two cards share, lose their whole history: a step from the samples of one to those of the other would look like use.
 pub async fn record(
@@ -97,8 +142,9 @@ pub async fn record(
     let resets: Vec<Option<f64>> = readings.iter().map(|r| r.reset).collect();
     tx.execute(ADD, &[&accounts, &windows, &times, &percents, &resets])
         .await?;
-    tx.execute(PRUNE, &[&(now - KEPT_FOR.as_secs_f64())])
-        .await?;
+    let cutoff = now - KEPT_FOR.as_secs_f64();
+    tx.execute(PRUNE, &[&cutoff]).await?;
+    tx.execute(PRUNE_SIGHTS, &[&cutoff]).await?;
     Ok(())
 }
 
