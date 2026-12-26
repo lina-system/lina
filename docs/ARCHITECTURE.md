@@ -4,9 +4,13 @@ The [manifesto](MANIFESTO.md) describes the life LINA aims to support. This docu
 
 ## Product modules
 
-**Ground state and derived state.** Only the core commits ground state to storage: identities, grants, originals, goal and task state, and verification evidence. Summaries, Brain indexes, and interpretations from the cognition engine (Moirai), plus the app's unified board projection, are all derived state. So is the graph in Neo4j, which holds only links between records and can be rebuilt from PostgreSQL. Another way to find those links replaces it when measurements show that it works better. Stopping derived processing or the world engine (Cradle) preserves ground state, and withdrawing an original removes its derivatives.
+**Ground state and derived state.** Only the core commits ground state to storage: identities, grants, originals, goal and task state, and verification evidence. Summaries, Brain indexes, and interpretations from the cognition engine (Moirai), plus the app's unified board projection, are all derived state. So is the graph in Neo4j, which holds only links between records and can be rebuilt from PostgreSQL. Another way to find those links replaces it when measurements show that it works better. Stopping derived processing or the world engine (Cradle) preserves ground state, and withdrawing an original removes its derivatives. A World event is an original record of that world. It is backed up like any other original and never rewritten later, but it never becomes a real fact, promise or permission.
 
-Six of these modules form the **Psyche System**: the agent runtime (Icarus), the behavior engine (Pieria), the cognition engine (Moirai), the world engine (Cradle), storage (Mnemosyne), and the library (Larnax). The behavior, cognition, and world engines are together called the agent engines, and all three run on Icarus. The core stands beside the Psyche System, not inside it. These names appear only in documentation, except for `psyche/`, the folder that holds the six modules.
+Six of these modules form the **Psyche System**: the agent runtime (Icarus), the behavior engine (Pieria), the cognition engine (Moirai), the world engine (Cradle), storage (Mnemosyne), and the library (Larnax). The behavior, cognition, and world engines are the **agent engines**. They hold what differs between agents, which is behavior, understanding and a life, and all three run on Icarus. Mnemosyne and Larnax are the **foundation engines**. They hold the records and methods all agents share, by fixed rules and without a model. The core stands beside the Psyche System, not inside it. These names appear only in documentation, except for `psyche/`, the folder that holds the six modules.
+
+**LINA is a product built on Psyche.** Psyche is a complete agent system without LINA and gives the ability to act, remember, live and work. LINA decides which agents there are, what world they live in and how a person meets them. The engines hold none of LINA's names, agents or setting, and Psyche's code uses neither the core, the apps nor the services.
+
+**Psyche proposes, and the core commits.** The core is a place that a product fills by Psyche's rules. Any core has five duties. It defines the agents and whose word counts, provides the models, tools and material they may use, permits or refuses an act that needs a decision, commits only results it has checked, and stops a run at once. The core in this document is LINA Core, which LINA built by these rules. When an engine stops, identity, permissions, records and unfinished work remain in the core.
 
 ```mermaid
 flowchart TB
@@ -31,6 +35,8 @@ flowchart TB
   apps --> core
   helper --- core
   core --> storage
+  core -- "allowed material and permissions" --> psyche
+  psyche -- "proposals and results" --> core
   agents --> icarus
   moirai --> icarus
   cradle --> icarus
@@ -101,7 +107,7 @@ Icarus is the shared runtime that handles model calls, tool execution, input ord
 
 ### Cognition engine (Moirai)
 
-Moirai associates, learns from, and reflects on permitted experiences, proposing interpretations and items worth revisiting.
+Moirai associates, learns from, and reflects on permitted experiences, proposing interpretations and items worth revisiting. It also owns what an event means to an agent: affection for the person, friendship between agents, moods and tastes. Closeness to the person stays when World is off.
 
 - **Core-validated writes.** Moirai can run without an open conversation or goal and may finish without changing anything. Before recording any interpretation, the core checks its source, subject, validity, and access.
 - **One summary tree and trust ranking.** Each conversation or channel stream has one summary tree, and both Brain and private memory cite originals. The core ranks owner evidence above agent evidence and agent evidence above external material (including device observations). Outside facts need independent corroboration or owner confirmation before entering a briefing. Repeated recall adds no independent evidence, and conflicting evidence stays open for review.
@@ -112,7 +118,7 @@ Moirai associates, learns from, and reflects on permitted experiences, proposing
 
 ### World engine (Cradle)
 
-Cradle owns its simulation clock and state, recording shared events and per-participant observations.
+Cradle owns its simulation clock and state, recording shared events and per-participant observations. It owns what happened and who witnessed it, never what anyone felt.
 
 - **Events separated from interpretation.** Cradle records each shared event once and separates what each participant witnessed from what they heard. Cradle owns events and observations, Moirai interprets them per agent, and one participant's private interpretation never travels to another.
 - **Private encounter boundary.** A private encounter keeps only the meeting and permitted outcomes. It creates no conversation session, room, or transcript, and timeline publication is a separate decision.
@@ -122,7 +128,7 @@ Cradle owns its simulation clock and state, recording shared events and per-part
 
 ### Storage (Mnemosyne)
 
-Mnemosyne preserves the database, Forge, and large-file store where the core places them and recovers all three together.
+Mnemosyne is the storage engine. It preserves the database, Forge, and large-file store where the core places them, checks that they are intact, and restores all three to one moment. Withdrawn material never returns with a restore. The product decides which tables exist.
 
 - **Core-owned placement.** Structured records and indexes stay in the database, Desk work products and Brain history stay in Forge, and large files use content addresses transferred through short-lived signed URLs only. Replacing a device or scratch space preserves originals and history.
 - **Unified backup and withdrawal check.** Backups cover all three stores. After restore, verify references, actual files, and that withdrawn information stays inaccessible. Unused files are removed only after checking all references.
@@ -162,7 +168,7 @@ Shared contracts own the requests, events, data formats, and versions that cross
 
 ### Library (Larnax)
 
-The library versions reviewed workflows (playbooks), work kits, skills, and official scenarios.
+Larnax is the method engine. It finds and assembles the method for a job, pins its version for the run, and tests it before reuse. It never grants a permission or decides that work is done. Its material is the library: reviewed and versioned workflows (playbooks), work kits, skills, and official scenarios.
 
 - **Base rules take precedence.** Base rules always override conflicting playbooks, work kits, skills, scenarios, or plugins. The core loads only the parts needed and pins definitions for the run.
 - **Owner extensions and plugin isolation.** Personal skills, scenarios, connectors, and plugins cannot alter official assets or expand permissions. Third-party plugins require owner approval and pinned versions, and they run only inside isolated container slots.
