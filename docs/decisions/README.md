@@ -40,7 +40,7 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | [0032](0032-core-serves-apps-and-os.md) | The core is the server, and apps and LINA OS are its clients | Accepted |
 | [0033](0033-psyche-system.md) | Three agent engines run on one runtime, inside the Psyche System | Accepted, not built |
 | [0034](0034-psyche-proposes-core-commits.md) | Psyche proposes, the core commits, and two foundation engines keep what lasts | Accepted, partly built |
-| [0035](0035-lina-is-built-on-psyche.md) | LINA is a product built on the Psyche System, and a product brings its own core | Accepted, not built |
+| [0035](0035-lina-is-built-on-psyche.md) | LINA is built on Psyche's common core, and everything that runs an agent service is Psyche's | Accepted, not built |
 
 ## Adding a record
 
