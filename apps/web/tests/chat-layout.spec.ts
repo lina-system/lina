@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { type AgentTalkHistory, type CoreReportSummary, routePath, talkPath } from "../../client/src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
-import { drawnContrast, gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations } from "./helpers";
+import { drawnContrast, eventSocket, gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations } from "./helpers";
 import { longTalk } from "./long-talk";
 
 // The chat layout rules of docs/design/chat.md, measured on the drawn page in Chromium and WebKit (projects layout-*).
@@ -996,29 +996,156 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
     });
   }
 
-  test("1280: report cards that arrive under a goal's thread leave the latest answer in view", async ({ page }) => {
-    await page.setViewportSize(SIZES[1].viewport);
+  for (const size of [SIZES[2], SIZES[1]]) {
+    test(`${size.name}: report cards that arrive under a goal's thread leave the latest answer in view`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      const now = Math.floor(Date.now() / 1000), talk = longTalk("ag-1", now);
+      const reports = Array.from({ length: 6 }, (_, i): CoreReportSummary => ({ id: `rep_${i}`, agent: "ag-1", item_id: "G1", private: false, title: `보고서 ${i + 1}`, summary: "변경 목록", version: 1, createdAt: now, updatedAt: now }));
+      let release = () => {};
+      const held = new Promise<void>((done) => { release = done; });
+      await serveCore(page, {
+        routes: [...LIST_ROUTES, ["item", "G1"]],
+        onApi: async (route, url) => {
+          if (url.pathname === "/api/lina/reports") { await held; await route.fulfill({ json: { reports } }); return true; }
+          if (url.pathname !== talkPath("G1")) return false;
+          await route.fulfill({ json: { ...talk, session_id: "conv-G1" } });
+          return true;
+        },
+      });
+      await page.goto("/app/#/threads/ag-1/G1");
+      const thread = page.getByTestId("goal-thread"), scroller = page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns");
+      await expect(thread.getByTestId("talk-reply")).toHaveCount(talk.messages.length / 2);
+      await settledAnimations(page);
+      const top = () => scroller.evaluate(async (el) => {
+        for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done));
+        return el.scrollTop;
+      });
+      const before = await top();
+      expect(before).toBeGreaterThan(2000);
+      release();
+      await expect(thread.getByTestId("goal-outputs").getByRole("listitem")).toHaveCount(reports.length);
+      await settledAnimations(page);
+      expect(await top()).toBeCloseTo(before, 0);
+      await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
+    });
+  }
+
+  test("390: a phone chat at its end stays there when its waiting line or composer grows", async ({ page }) => {
+    await page.setViewportSize(SIZES[2].viewport);
+    await openLayout(page, false);
+    const scroller = page.locator(".phone-main");
+    const fromEnd = () => scroller.evaluate(async (el) => {
+      for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done));
+      return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);
+    });
+    const waiting = page.getByTestId("talk-waiting"), field = page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" });
+    await expect(waiting).toBeVisible();
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    const waitHeightBefore = (await waiting.boundingBox())!.height;
+    await waiting.getByRole("button").first().click();
+    await expect.poll(async () => (await waiting.boundingBox())!.height).toBeGreaterThan(waitHeightBefore);
+    await settledAnimations(page);
+    expect(await fromEnd()).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+    const formHeightBefore = (await page.locator(".agent-talk-form").boundingBox())!.height;
+    await field.fill(["첫째 줄", "둘째 줄", "셋째 줄", "넷째 줄", "다섯째 줄"].join("\n"));
+    await expect.poll(async () => (await page.locator(".agent-talk-form").boundingBox())!.height).toBeGreaterThan(formHeightBefore);
+    await settledAnimations(page);
+    expect(await fromEnd()).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+  });
+
+  test("390: a phone chat keeps the reading place and stays at its end when the waiting line disappears and reappears", async ({ page }) => {
+    await page.setViewportSize(SIZES[2].viewport);
     const now = Math.floor(Date.now() / 1000), talk = longTalk("ag-1", now);
+    const { socket, onSocket } = eventSocket();
+    let showTodos = true;
+    await serveCore(page, {
+      routes: LIST_ROUTES,
+      talk,
+      onSocket,
+      onApi: async (route, url, _source, bodies) => {
+        if (`${url.pathname}${url.search}` !== routePath("items") || showTodos) return false;
+        const data = bodies.get(routePath("items")) as { items: { kind: string }[] };
+        await route.fulfill({ json: { ...data, items: data.items.filter((row) => row.kind !== "todo") } });
+        return true;
+      },
+    });
+    await page.goto("/app/#/talk/ag-1");
+    const scroller = page.locator(".phone-main"), waiting = page.getByTestId("talk-waiting"), jump = page.getByTestId("talk-jump");
+    const fromEnd = () => scroller.evaluate(async (el) => {
+      for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done));
+      return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);
+    });
+    await expect(waiting).toBeVisible();
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    const opened = await socket();
+    // Scroll halfway up and anchor on the top visible group.
+    const key = await scroller.evaluate((el) => {
+      el.scrollTo({ top: Math.round((el.scrollHeight - el.clientHeight) / 2), behavior: "instant" });
+      const edge = el.getBoundingClientRect().top;
+      return [...el.querySelectorAll(".talk-group")].find((group) => group.getBoundingClientRect().bottom > edge + 1)!.getAttribute("data-thread-key")!;
+    });
+    const top = () => scroller.evaluate((el, key) => el.querySelector(`[data-thread-key="${key}"]`)!.getBoundingClientRect().top - el.getBoundingClientRect().top, key);
+    await expect(jump).toBeVisible();
+    const before = await top();
+    showTodos = false;
+    opened.send(JSON.stringify({ cursor: "c2", events: [{ source: "goals", kind: "item", id: "T1", at: now + 1 }] }));
+    await expect(waiting).toHaveCount(0);
+    await settledAnimations(page);
+    expect(Math.abs((await top()) - before), "waiting line removed while reading up").toBeLessThanOrEqual(1);
+    await expect(jump).toBeVisible();
+    showTodos = true;
+    opened.send(JSON.stringify({ cursor: "c3", events: [{ source: "goals", kind: "item", id: "T1", at: now + 2 }] }));
+    await expect(waiting).toBeVisible();
+    await settledAnimations(page);
+    expect(Math.abs((await top()) - before), "waiting line restored while reading up").toBeLessThanOrEqual(1);
+    await expect(jump).toBeVisible();
+    await jump.click();
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    await expect(jump).toHaveCount(0);
+    showTodos = false;
+    opened.send(JSON.stringify({ cursor: "c4", events: [{ source: "goals", kind: "item", id: "T1", at: now + 3 }] }));
+    await expect(waiting).toHaveCount(0);
+    await settledAnimations(page);
+    expect(await fromEnd(), "waiting line removed while at end").toBeLessThanOrEqual(1);
+    await expect(jump).toHaveCount(0);
+    showTodos = true;
+    opened.send(JSON.stringify({ cursor: "c5", events: [{ source: "goals", kind: "item", id: "T1", at: now + 4 }] }));
+    await expect(waiting).toBeVisible();
+    await settledAnimations(page);
+    expect(await fromEnd(), "waiting line restored while at end").toBeLessThanOrEqual(1);
+    await expect(jump).toHaveCount(0);
+  });
+
+  test("390: after report cards arrive, a new reply and composer growth keep the latest answer in view and scrolling to the cards is not pulled back by a resize", async ({ page }) => {
+    await page.setViewportSize(SIZES[2].viewport);
+    const now = Math.floor(Date.now() / 1000), base = longTalk("ag-1", now);
+    const messages: AgentTalkHistory["messages"] = base.messages.map((m, i) => ({ ...m, id: `m${i}` }));
     const reports = Array.from({ length: 6 }, (_, i): CoreReportSummary => ({ id: `rep_${i}`, agent: "ag-1", item_id: "G1", private: false, title: `보고서 ${i + 1}`, summary: "변경 목록", version: 1, createdAt: now, updatedAt: now }));
+    const { socket, onSocket } = eventSocket();
     let release = () => {};
     const held = new Promise<void>((done) => { release = done; });
     await serveCore(page, {
       routes: [...LIST_ROUTES, ["item", "G1"]],
+      onSocket,
       onApi: async (route, url) => {
         if (url.pathname === "/api/lina/reports") { await held; await route.fulfill({ json: { reports } }); return true; }
         if (url.pathname !== talkPath("G1")) return false;
-        await route.fulfill({ json: { ...talk, session_id: "conv-G1" } });
+        await route.fulfill({ json: { ...base, session_id: "conv-G1", messages } });
         return true;
       },
     });
     await page.goto("/app/#/threads/ag-1/G1");
-    const thread = page.getByTestId("goal-thread"), scroller = thread.locator(".agent-talk-turns");
-    await expect(thread.getByTestId("talk-reply")).toHaveCount(talk.messages.length / 2);
+    const thread = page.getByTestId("goal-thread"), scroller = page.locator(".phone-main"), jump = page.getByTestId("talk-jump");
+    await expect(thread.getByTestId("talk-reply")).toHaveCount(base.messages.length / 2);
     await settledAnimations(page);
+    const opened = await socket();
     const top = () => scroller.evaluate(async (el) => {
       for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done));
       return el.scrollTop;
     });
+    const below = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
     const before = await top();
     expect(before).toBeGreaterThan(2000);
     release();
@@ -1026,6 +1153,40 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
     await settledAnimations(page);
     expect(await top()).toBeCloseTo(before, 0);
     await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
+    await expect(jump).toHaveCount(0);
+    messages.push({ role: "assistant", content: "후속 답변이 도착했어요.\n\n- 첫째 항목\n- 둘째 항목", id: "later-reply", timestamp: now + 10 });
+    opened.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at: now + 10 }] }));
+    await expect(thread.getByTestId("talk-reply").last()).toContainText("후속 답변이 도착했어요.");
+    await settledAnimations(page);
+    await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
+    expect(await below(), "cards stay below after new reply").toBeGreaterThan(300);
+    await expect(jump).toHaveCount(0);
+    const field = thread.getByRole("textbox", { name: "메시지" });
+    const formHeightBefore = (await thread.locator(".agent-talk-form").boundingBox())!.height;
+    await field.fill(["첫째 줄", "둘째 줄", "셋째 줄", "넷째 줄", "다섯째 줄"].join("\n"));
+    await expect.poll(async () => (await thread.locator(".agent-talk-form").boundingBox())!.height).toBeGreaterThan(formHeightBefore);
+    await settledAnimations(page);
+    await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
+    expect(await below(), "cards stay below after composer growth").toBeGreaterThan(300);
+    await expect(jump).toHaveCount(0);
+    await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight; });
+    await expect.poll(below).toBeLessThanOrEqual(1);
+    await expect(thread.getByTestId("goal-outputs").getByRole("listitem").last()).toBeInViewport();
+    await expect(jump).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 780 });
+    const formHeightResized = (await thread.locator(".agent-talk-form").boundingBox())!.height;
+    await field.fill(["첫째 줄", "둘째 줄", "셋째 줄", "넷째 줄", "다섯째 줄", "여섯째 줄"].join("\n"));
+    await expect.poll(async () => (await thread.locator(".agent-talk-form").boundingBox())!.height).toBeGreaterThanOrEqual(formHeightResized);
+    await settledAnimations(page);
+    await expect(thread.getByTestId("goal-outputs").getByRole("listitem").last()).toBeInViewport();
+    await page.setViewportSize(SIZES[2].viewport);
+    await scroller.evaluate((el) => { el.scrollTo({ top: Math.round(el.scrollHeight / 2), behavior: "instant" }); });
+    await expect(jump).toBeVisible();
+    await jump.click();
+    await settledAnimations(page);
+    await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
+    expect(await below(), "jump button lands above the cards").toBeGreaterThan(300);
+    await expect(jump).toHaveCount(0);
   });
 });
 
