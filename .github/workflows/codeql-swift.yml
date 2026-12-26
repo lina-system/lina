@@ -2,7 +2,7 @@ name: Swift static analysis
 
 on:
   push:
-    branches: [trial/swift-exp2]
+    branches: [trial/swift-exp3]
 
 permissions:
   contents: read
@@ -21,10 +21,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - mode: macos15-release
-            runner: macos-15
-          - mode: macos15-test
-            runner: macos-15
           - mode: direct-release
             runner: macos-latest
           - mode: direct-release-parallel
@@ -52,10 +48,7 @@ jobs:
         env:
           MODE: ${{ matrix.mode }}
         run: |
-          if [[ -f "$RUNNER_TEMP/codeql_databases/temp/tracingEnvironment/end-tracing.sh" ]]; then
-            source "$RUNNER_TEMP/codeql_databases/temp/tracingEnvironment/end-tracing.sh"
-          fi
-          unset DYLD_INSERT_LIBRARIES SEMMLE_PRELOAD_libtrace SEMMLE_COPY_EXECUTABLES_ROOT
+          unset DYLD_INSERT_LIBRARIES SEMMLE_PRELOAD_libtrace SEMMLE_COPY_EXECUTABLES_ROOT CODEQL_RUNNER CODEQL_TRACER_LOG CODEQL_TRACER_LANGUAGES CODEQL_TRACER_DIAGNOSTICS_DIR
           echo "=== SYSTEM ==="
           sw_vers
           echo "uname -m: $(uname -m), hw.ncpu: $(sysctl -n hw.ncpu)"

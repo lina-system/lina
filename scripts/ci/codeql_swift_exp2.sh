@@ -20,11 +20,6 @@ case "$mode" in
         ;;
 esac
 
-end_tracing="${RUNNER_TEMP}/codeql_databases/temp/tracingEnvironment/end-tracing.sh"
-if [[ -f "$end_tracing" ]]; then
-    # shellcheck source=/dev/null
-    source "$end_tracing"
-fi
 unset DYLD_INSERT_LIBRARIES SEMMLE_PRELOAD_libtrace SEMMLE_COPY_EXECUTABLES_ROOT CODEQL_RUNNER CODEQL_TRACER_LOG CODEQL_TRACER_LANGUAGES CODEQL_TRACER_DIAGNOSTICS_DIR
 
 # Re-check required CodeQL extractor env vars after clearing tracer vars.
@@ -37,7 +32,7 @@ extractor="$CODEQL_EXTRACTOR_SWIFT_ROOT/tools/osx64/extractor"
 if [[ -d "$CODEQL_EXTRACTOR_SWIFT_ROOT/resource-dir/osx64" ]]; then
     codeql_resource_dir="$CODEQL_EXTRACTOR_SWIFT_ROOT/resource-dir/osx64"
 else
-    codeql_resource_dir="$(find "$CODEQL_EXTRACTOR_SWIFT_ROOT/resource-dir" -mindepth 1 -maxdepth 1 -type d | sort | head -n 1)"
+    codeql_resource_dir="$(find "$CODEQL_EXTRACTOR_SWIFT_ROOT/resource-dir" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) | sort | head -n 1)"
 fi
 : "${codeql_resource_dir:?Could not locate CodeQL Swift resource-dir}"
 
