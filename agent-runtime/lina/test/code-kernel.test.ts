@@ -1,7 +1,10 @@
 /** The \`kernel\` tool of a worker session: objects between cells, detached cells, limits and what ends it (lina#2002). */
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
+import * as net from "node:net";
+import * as os from "node:os";
 import * as path from "node:path";
+import pythonKernel from "../../packages/coding-agent/src/exec/code-kernel.py" with { type: "text" };
 import { call, type EngineProcess, type Frame, coreLines, makeLayout, say, textOf, useHarness } from "./engine-process";
 
 const h = useHarness();
@@ -636,3 +639,214 @@ test("a subagent is sent to bash instead of a kernel of its own", async () => {
 	const answers = h.recorder.chatBodies.flatMap(body => body.messages.filter(m => m.role === "tool").map(m => textOf(m.content)));
 	expect(answers.some(text => text.includes("belongs to the session that started you"))).toBe(true);
 }, 90_000);
+
+test("a Python cell that starts a task and awaits it on its last line shows that line's value (lina#2882)", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [ran, last] = await turn(
+		engine,
+		cell(
+			"python",
+			[
+				"import asyncio",
+				"async def work():",
+				"    return 42",
+				"task = asyncio.create_task(work())",
+				"await task",
+			].join("\n"),
+		),
+		cell("python", "_"),
+	);
+	expect(ran).toMatchObject({ isError: false, first: "42" });
+	expect(last).toMatchObject({ isError: false, first: "42" });
+}, 90_000);
+
+test("a Python cell with await in the middle keeps its pending tasks until its last line has run (lina#2882)", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [ran, steps] = await turn(
+		engine,
+		cell(
+			"python",
+			[
+				"import asyncio",
+				"ev = asyncio.Event()",
+				"steps = []",
+				"async def worker():",
+				"    steps.append('started')",
+				"    await ev.wait()",
+				"    steps.append('finished')",
+				"    return 'ok'",
+				"task = asyncio.create_task(worker())",
+				"await asyncio.sleep(0)",
+				"(ev.set(), await task)[1]",
+			].join("\n"),
+		),
+		cell("python", "steps"),
+	);
+	expect(ran).toMatchObject({ isError: false, first: "'ok'" });
+	expect(steps).toMatchObject({ isError: false, first: "['started', 'finished']" });
+}, 90_000);
+
+test("a Python cell without await, a mid-cell error, own asyncio.run, and a pending task at end behave consistently (lina#2882)", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [sync, saved, failed, ownRun, pending, observed] = await turn(
+		engine,
+		cell("python", "x = 2\nx + 3"),
+		cell("python", "_"),
+		cell("python", "import asyncio\nawait asyncio.sleep(0)\nprint('before')\n1 / 0\n99"),
+		cell("python", "import asyncio\nasyncio.run(asyncio.sleep(0, result=7))"),
+		cell(
+			"python",
+			[
+				"import asyncio",
+				"events = []",
+				"async def bg():",
+				"    events.append('started')",
+				"    try:",
+				"        await asyncio.Future()",
+				"    except asyncio.CancelledError:",
+				"        events.append('cancelled')",
+				"        raise",
+				"bg_task = asyncio.create_task(bg())",
+				"await asyncio.sleep(0)",
+				"events.append('last-expr') or 'done'",
+			].join("\n"),
+		),
+		cell("python", "(events, bg_task.cancelled())"),
+	);
+	expect(sync).toMatchObject({ isError: false, first: "5" });
+	expect(saved).toMatchObject({ isError: false, first: "5" });
+	expect(failed!.isError).toBe(true);
+	expect(failed!.text).toContain('File "<cell py-3>", line 4');
+	expect(failed!.text).not.toContain("\n99\n");
+	expect(ownRun).toMatchObject({ isError: false, first: "7" });
+	expect(pending).toMatchObject({ isError: false, first: "'done'" });
+	expect(observed).toMatchObject({ isError: false, first: "(['started', 'last-expr', 'cancelled'], True)" });
+}, 90_000);
+
+test("a detached Python cell sends output without line breaks once gathered text reaches the frame size (lina#2882)", async () => {
+	const engine = await h.open(await makeLayout(), DETACH_SOON);
+	const expectedHead = "000000000000000100000002";
+	const [detached, whileRunning, finished] = await turn(
+		engine,
+		cell(
+			"python",
+			[
+				"import os, sys, time",
+				"for i in range(4096):",
+				"    sys.stdout.write(f'{i:08d}')",
+				"open('wrote.new', 'w').close()",
+				"os.rename('wrote.new', 'wrote')",
+				"while not os.path.exists('go'):",
+				"    time.sleep(0.01)",
+				"sys.stdout.write('TAIL')",
+			].join("\n"),
+		),
+		call("bash", { command: "until [ -e wrote ]; do sleep 0.02; done" }),
+		act("wait", { cell: "py-1" }),
+		GO,
+		act("wait", { cell: "py-1" }),
+	);
+	expect(detached!.details.cells).toMatchObject([{ execution: "running", delivery: "detached" }]);
+	expect(whileRunning!.details.cells).toMatchObject([{ execution: "running", delivery: "detached" }]);
+	expect(whileRunning!.text).toContain(expectedHead);
+	expect(finished!.details.cells).toMatchObject([{ execution: "completed", delivery: "delivered" }]);
+	expect(finished!.text).toContain(expectedHead);
+}, 90_000);
+
+test("code-kernel.py flushes gathered text without line breaks strictly at FRAME_CHARS in exact order (lina#2882)", async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lina-k-"));
+	const sockPath = path.join(dir, "k.sock");
+	const wrote1 = path.join(dir, "wrote1");
+	const go1 = path.join(dir, "go1");
+	const go2 = path.join(dir, "go2");
+	const frames: Array<Record<string, unknown>> = [];
+	const waiters: Array<() => void> = [];
+	const notify = () => {
+		for (const wake of waiters.splice(0)) wake();
+	};
+	const waitForFrame = async (predicate: (frame: Record<string, unknown>) => boolean, label: string) => {
+		const deadline = Date.now() + 10_000;
+		for (;;) {
+			const match = frames.find(predicate);
+			if (match) return match;
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) throw new Error(`timed out waiting for ${label}`);
+			const { promise, resolve } = Promise.withResolvers<void>();
+			waiters.push(resolve);
+			const timer = setTimeout(resolve, remaining);
+			try {
+				await promise;
+			} finally {
+				clearTimeout(timer);
+			}
+		}
+	};
+	const waitForFile = async (filePath: string) => {
+		const deadline = Date.now() + 10_000;
+		while (!(await Bun.file(filePath).exists())) {
+			if (Date.now() >= deadline) throw new Error(`timed out waiting for ${filePath}`);
+			await Bun.sleep(10);
+		}
+	};
+	let socket: net.Socket | undefined;
+	const server = net.createServer(conn => {
+		socket = conn;
+		let pending = "";
+		conn.setEncoding("utf8");
+		conn.on("data", chunk => {
+			const lines = (pending + chunk).split("\n");
+			pending = lines.pop()!;
+			for (const line of lines) {
+				frames.push(JSON.parse(line) as Record<string, unknown>);
+			}
+			notify();
+		});
+	});
+	const listening = Promise.withResolvers<void>();
+	server.listen(sockPath, listening.resolve);
+	await listening.promise;
+	const proc = Bun.spawn(["python3", "-u", "-c", pythonKernel, sockPath, "frame-tok"], {
+		stdout: "ignore",
+		stderr: "ignore",
+	});
+	try {
+		await waitForFrame(frame => frame.type === "ready", "ready");
+		const send = (payload: Record<string, unknown>) => socket!.write(`${JSON.stringify(payload)}\n`);
+		const cellCode = [
+			"import os, sys, time",
+			"for i in range(4095):",
+			"    sys.stdout.write(f'{i:08d}')",
+			`open(${JSON.stringify(wrote1)}, 'w').close()`,
+			`while not os.path.exists(${JSON.stringify(go1)}):`,
+			"    time.sleep(0.01)",
+			"sys.stdout.write('00004095')",
+			`while not os.path.exists(${JSON.stringify(go2)}):`,
+			"    time.sleep(0.01)",
+			"_ = sys.stdout.write('TAIL')",
+		].join("\n");
+		send({ type: "run", id: "c1", code: cellCode });
+		await waitForFile(wrote1);
+		// A second cell's `done` frame orders everything `c1` sent before `wrote1` on the shared socket.
+		send({ type: "run", id: "c2", code: "print('ping')" });
+		await waitForFrame(frame => frame.type === "done" && frame.id === "c2", "c2 done");
+		expect(frames.filter(frame => frame.type === "out" && frame.id === "c1")).toEqual([]);
+		await Bun.write(go1, "");
+		const firstOut = await waitForFrame(frame => frame.type === "out" && frame.id === "c1", "c1 first out");
+		const expected32768 = Array.from({ length: 4096 }, (_, i) => String(i).padStart(8, "0")).join("");
+		expect(firstOut.text).toBe(expected32768);
+		await Bun.write(go2, "");
+		const done = await waitForFrame(frame => frame.type === "done" && frame.id === "c1", "c1 done");
+		expect(done.ok).toBe(true);
+		const allOut = frames
+			.filter(frame => frame.type === "out" && frame.id === "c1")
+			.map(frame => String(frame.text))
+			.join("");
+		expect(allOut).toBe(`${expected32768}TAIL`);
+	} finally {
+		socket?.destroy();
+		server.close();
+		proc.kill();
+		await proc.exited;
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+}, 30_000);

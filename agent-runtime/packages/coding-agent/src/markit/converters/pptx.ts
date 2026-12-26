@@ -1,6 +1,7 @@
 // Adapted from markit-ai (MIT). See ../NOTICE.
 import * as path from "node:path";
 import { type ConversionResult, type Converter, type StreamInfo, streamMatches } from "../types";
+import { formatMarkdownTable } from "./table";
 import { createConverterXmlParser } from "./xml";
 import { ZipPackage } from "@lina-agent-runtime/utils/ar";
 
@@ -301,14 +302,10 @@ export class PptxConverter implements Converter {
 		}
 		if (mdRows.length === 0) return null;
 		const [header, ...body] = mdRows;
-		const lines: string[] = [];
-		lines.push(`| ${header.join(" | ")} |`);
-		lines.push(`| ${header.map(() => "---").join(" | ")} |`);
 		for (const row of body) {
 			while (row.length < header.length) row.push("");
-			lines.push(`| ${row.join(" | ")} |`);
 		}
-		return lines.join("\n");
+		return formatMarkdownTable(mdRows);
 	}
 }
 

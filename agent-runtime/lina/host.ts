@@ -42,7 +42,11 @@ import {
 } from "../packages/coding-agent/src/task/types";
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { createBrowserTool } from "../packages/coding-agent/src/tools/browser";
-import { kReadOriginals, type ReadOriginal, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
+import {
+	kReadOriginals,
+	type ReadOriginal,
+	type WithReadOriginals,
+} from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import type { BackgroundDelivery } from "../packages/coding-agent/src/tools/registry";
 import { setUnpackedAsarMembersEnabled } from "../packages/utils/src/ar/asar";
@@ -197,9 +201,9 @@ export class Engine {
 		setUnpackedAsarMembersEnabled(false);
 		const index = open.models.findIndex(spec => spec.id === open.model);
 		const worker = open.tools.some(tool => tool.name === "lina_recall");
+		const bundledAgents = loadBundledAgents();
 		if (worker) {
-			const bundled = loadBundledAgents();
-			const clash = open.agents.find(agent => bundled.some(other => other.name === agent.name));
+			const clash = open.agents.find(agent => bundledAgents.some(other => other.name === agent.name));
 			if (clash) throw new FrameError("malformed", `A bundled agent already uses the name "${clash.name}".`);
 		}
 		const selector = (id: string, effort = open.effort) =>
@@ -241,7 +245,7 @@ export class Engine {
 			"tools.artifactHeadBytes": 10,
 			"tools.artifactTailBytes": 10,
 			"task.agentModelOverrides": Object.fromEntries(
-				[...loadBundledAgents(), ...open.agents].map(agent => [
+				[...bundledAgents, ...open.agents].map(agent => [
 					agent.name,
 					`lina-${index}/${open.model}:${THINKING[open.effort]}`,
 				]),
@@ -253,11 +257,12 @@ export class Engine {
 			"mcp.shared": false,
 			"tools.commands": false,
 		});
-		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
+		// Headless sessions register every model at runtime and store no provider tokens.
+		const authStorage = await AuthStorage.create(":memory:");
 		const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.yml"), {
 			ignoreLocalModelConfig: true,
 			settings,
-			cacheDbPath: path.join(agentDir, "models.db"),
+			cacheDbPath: ":memory:",
 		});
 		open.models.forEach((spec, i) => {
 			const provider = `lina-${i}`,
@@ -319,7 +324,7 @@ export class Engine {
 		});
 		if (stored.length > 0) {
 			if (open.worker_activity) sessionManager.setCwdWithoutRelocation(cwd);
-			const branch = sessionManager.getBranch();
+			const branch = sessionManager.getBranchView();
 			const abort = createInterruptedTurnAbortMessage(
 				branch,
 				{ api: model.api, provider: model.provider, model: model.id },
@@ -421,6 +426,11 @@ export class Engine {
 				],
 				sessionManager,
 				...DISKLESS_SESSION_OPTIONS,
+				// Headless sessions register every model at runtime and run no disk extension/tool/tree discovery.
+				preloadedCustomToolPaths: [],
+				preloadedExtensionPaths: [],
+				hydrateStartupModelCaches: async () => {},
+				workspaceTree: { rootPath: cwd, rendered: "", truncated: false, totalLines: 0, agentsMdFiles: [] },
 				...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
 				hasUI: false,
 				autoTitle: false,
@@ -532,8 +542,7 @@ export class Engine {
 		} else if (frame.type === "verdict") {
 			this.#gateResult(frame);
 			this.#verdicts.deliver(frame.id, frame);
-		}
-		else if (frame.type === "counted") this.#subagents.counted(frame.id);
+		} else if (frame.type === "counted") this.#subagents.counted(frame.id);
 		else if (frame.type === "continue") this.#releaseGate(frame.id, true);
 		else if (frame.type === "detach_accepted") this.#detaches.deliver(frame.id, frame);
 		else if (frame.type === "background_result") this.#enqueueBackground(frame.items);
@@ -834,7 +843,8 @@ export class Engine {
 					});
 				// A page with no text was still read; the core keeps that it was empty. A failed one has text when its source
 				// was read raw.
-				if (text !== "" || (kind === "web_page" && !failure)) this.#sendRead(tool, call, kind, source, text, original);
+				if (text !== "" || (kind === "web_page" && !failure))
+					this.#sendRead(tool, call, kind, source, text, original);
 			}
 			delete r?.details?.[kReadOriginals];
 		} else if ((tool === "web_search" || tool === "browser") && r?.details?.error === undefined) {

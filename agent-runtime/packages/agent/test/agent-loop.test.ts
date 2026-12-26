@@ -46,6 +46,7 @@ import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-
 import type { HarmonyDetection } from "@lina-agent-runtime/ai/utils/harmony-leak";
 import * as harmonyLeak from "@lina-agent-runtime/ai/utils/harmony-leak";
 import { INTENT_FIELD } from "@lina-agent-runtime/wire";
+import { logger } from "@lina-agent-runtime/utils";
 import {
 	createAssistantMessage,
 	createHarmonyMitigationModel,
@@ -1024,6 +1025,99 @@ describe("agentLoop with AgentMessage", () => {
 		expect(toolResults(messages)[0].isError).toBe(false);
 		const traced = assistants(messages)[0].content.find(content => content.type === "toolCall");
 		expect(traced?.type === "toolCall" ? traced.intent : undefined).toBe(expected);
+	});
+	it("preserves recorded toolCall.arguments when beforeToolCall mutates args without `i` under intent tracing", async () => {
+		const jsonSchemaTool: AgentTool = {
+			name: "plain",
+			label: "plain",
+			description: "plain",
+			parameters: {
+				type: "object",
+				properties: { value: { type: "string" } },
+				required: ["value"],
+			},
+			async execute() {
+				return { content: [{ type: "text", text: "ok" }] };
+			},
+		};
+		const { messages } = await runLoop({
+			tools: [jsonSchemaTool],
+			intentTracing: true,
+			beforeToolCall: ({ args }) => {
+				(args as Record<string, unknown>).value = "mutated";
+				return undefined;
+			},
+			responses: [{ content: [call("plain", { value: "original" }, "tool-1")] }, DONE],
+		});
+
+		const recorded = assistants(messages)[0].content.find(content => content.type === "toolCall");
+		expect(recorded?.type === "toolCall" ? recorded.arguments : undefined).toEqual({ value: "original" });
+	});
+	it("logs 'Input reached its model request' deliveryLaps phases matching baseline across start, steering, follow-up, and aside-only yield", async () => {
+		const capture = async (setup: LoopSetup) => {
+			const records: string[][] = [];
+			const spy = vi.spyOn(logger, "debug").mockImplementation((msg: unknown, ctx?: unknown) => {
+				if (msg === "Input reached its model request" && ctx && typeof ctx === "object") {
+					records.push(Object.keys(ctx as Record<string, unknown>));
+				}
+			});
+			try {
+				await runLoop(setup);
+			} finally {
+				spy.mockRestore();
+			}
+			return records;
+		};
+
+		const turnTail = ["syncContextMs", "prepareProviderMs", "beforeModelCallMs", "requestSetupMs", "totalMs"];
+
+		// 1. Run without getSteeringMessages still emits the initial delivery record.
+		expect(await capture({ responses: [DONE] })).toEqual([["count", "steeringMs", ...turnTail]]);
+
+		// 2. Mid-run steering after a tool turn records steeringMs + asidesMs.
+		let steers = 0;
+		expect(
+			await capture({
+				tools: [echoTool([])],
+				getSteeringMessages: async () => (++steers === 2 ? [createUserMessage("steer-now")] : []),
+				responses: [{ content: [call("echo", { value: "a" }, "tool-1")] }, DONE],
+			}),
+		).toEqual([
+			["count", "steeringMs", ...turnTail],
+			["count", "steeringMs", "asidesMs", ...turnTail],
+		]);
+
+		// 3. Follow-up at yield records beforeYieldMs, steeringMs, asidesMs, followUpMs.
+		let followUps = 0;
+		expect(
+			await capture({
+				getFollowUpMessages: async () => (++followUps === 1 ? [createUserMessage("follow-up")] : []),
+				responses: [DONE, DONE],
+			}),
+		).toEqual([
+			["count", "steeringMs", ...turnTail],
+			["count", "beforeYieldMs", "steeringMs", "asidesMs", "followUpMs", ...turnTail],
+		]);
+
+		// 4. Asides alone at yield do NOT emit a delivery record.
+		let stopAsides = 0;
+		expect(
+			await capture({
+				getAsideMessages: async boundary =>
+					boundary === "stop" && ++stopAsides === 1
+						? [
+								{
+									role: "custom",
+									customType: "note",
+									content: "aside-only",
+									display: false,
+									timestamp: Date.now(),
+								} as AgentMessage,
+							]
+						: [],
+				responses: [DONE, DONE],
+			}),
+		).toEqual([["count", "steeringMs", ...turnTail]]);
 	});
 	it("starts every call of a batch before any finishes and records results in call order", async () => {
 		const values = ["a", "b", "c"];

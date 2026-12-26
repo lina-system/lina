@@ -210,7 +210,7 @@ function isPositiveLimit(limit: unknown): limit is number {
 }
 
 /** Per-provider request limits floored to whole numbers ≥ 1; non-positive or non-numeric entries are dropped. */
-export function normalizeProviderMaxInFlightRequests(value: unknown): Record<string, number> {
+function normalizeProviderMaxInFlightRequests(value: unknown): Record<string, number> {
 	const normalized: Record<string, number> = {};
 	if (!isRecord(value)) return normalized;
 	for (const provider in value) {
@@ -614,7 +614,7 @@ function isUserTemplatePath(templatePath: unknown): templatePath is string {
  * @throws Error naming every blank model pattern (use SYSTEM.md / APPEND_SYSTEM.md for all models)
  * and every pattern whose template path is not absolute or `~/`-relative.
  */
-export function validateSystemPromptTemplates(value: unknown): Record<string, string> {
+function validateSystemPromptTemplates(value: unknown): Record<string, string> {
 	if (!isRecord(value)) return EMPTY_STRING_RECORD;
 	const blankPatterns: string[] = [];
 	const invalidPaths: string[] = [];

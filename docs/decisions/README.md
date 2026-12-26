@@ -38,6 +38,7 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | [0030](0030-judge-improvement-on-a-cheap-model.md) | An improvement counts when it shows on a cheap model in a paired comparison | Accepted |
 | [0031](0031-first-version-builds-itself.md) | 0.1.0 is complete when LINA can be used to develop LINA | Accepted |
 | [0032](0032-core-serves-apps-and-os.md) | The core is the server, and apps and LINA OS are its clients | Accepted |
+| [0033](0033-psyche-system.md) | Three agent engines run on one runtime, inside the Psyche System | Accepted, not built |
 
 ## Adding a record
 

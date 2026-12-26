@@ -1288,3 +1288,121 @@ describe("Agent — F3 in-place state mutation", () => {
 		expect(agent.state.messages.length).toBe(1);
 	});
 });
+
+describe("Agent — Cursor error/abort buffer handling", () => {
+	it("retains a Cursor result arriving while a provider-error transform await is pending", async () => {
+		const call1 = cursorCall("late-c1");
+		const call2 = cursorCall("late-c2");
+		const res1 = resultFor(call1, "first-original");
+		const res2 = resultFor(call2, "second-late");
+		const gate = Promise.withResolvers<void>();
+		const transformStarted = Promise.withResolvers<void>();
+		let lateCursorCallback: ((msg: ToolResultMessage) => unknown) | undefined;
+
+		const agent = scriptedAgent(
+			(stream, options) => {
+				lateCursorCallback = options?.cursorOnToolResult;
+				void options?.cursorOnToolResult?.(res1);
+				stream.push({ type: "start", partial: createAssistantMessage([call1, call2]) });
+				stream.fail(new Error("connection reset mid-transform"));
+			},
+			{
+				cursorOnToolResult: async message => {
+					if (message.toolCallId === call1.id) {
+						transformStarted.resolve();
+						await gate.promise;
+						return { ...message, content: [{ type: "text" as const, text: "first-transformed" }] };
+					}
+					return message;
+				},
+			},
+		);
+
+		const turn = agent.prompt("trigger");
+		await transformStarted.promise;
+		for (let i = 0; i < 30; i++) await Promise.resolve();
+		void lateCursorCallback?.(res2);
+		gate.resolve();
+		await turn;
+
+		expect(toolResults(agent)).toMatchObject([
+			{ toolCallId: call1.id, isError: false, content: [{ type: "text", text: "first-transformed" }] },
+			{ toolCallId: call2.id, isError: false, content: [{ type: "text", text: "second-late" }] },
+		]);
+		expect(agent.getPendingToolResults()).toEqual([]);
+	});
+
+	it.each(["error", "abort"] as const)(
+		"matches getPendingToolResults() snapshot sequence at every event and post-run (%s)",
+		async mode => {
+			const call = cursorCall(`pending-${mode}`);
+			const original = resultFor(call, "first-original");
+			const gate = Promise.withResolvers<void>();
+			const transformStarted = Promise.withResolvers<void>();
+
+			const agent = scriptedAgent(
+				(stream, options) => {
+					void options?.cursorOnToolResult?.(original);
+					stream.push({ type: "start", partial: createAssistantMessage([call]) });
+					stream.fail(new Error("boom"));
+				},
+				{
+					cursorOnToolResult: async message => {
+						transformStarted.resolve();
+						await gate.promise;
+						return { ...message, content: [{ type: "text" as const, text: "first-transformed" }] };
+					},
+				},
+			);
+
+			const seen: Array<{ event: string; role?: string; ids: string[] }> = [];
+			agent.subscribe(event => {
+				const role = "message" in event && event.message ? event.message.role : undefined;
+				seen.push({
+					event: event.type,
+					...(role ? { role } : {}),
+					ids: agent.getPendingToolResults().map(r => r.toolCallId),
+				});
+				if (mode === "abort" && event.type === "message_start" && role === "assistant") {
+					agent.abort("user-stop");
+				}
+			});
+
+			const turn = agent.prompt("trigger");
+			await transformStarted.promise;
+			for (let i = 0; i < 30; i++) await Promise.resolve();
+			expect(agent.getPendingToolResults().map(r => r.toolCallId)).toEqual([call.id]);
+			gate.resolve();
+			await turn;
+
+			const id = call.id;
+			if (mode === "error") {
+				expect(seen).toEqual([
+					{ event: "agent_start", ids: [] },
+					{ event: "turn_start", ids: [id] },
+					{ event: "message_start", role: "user", ids: [id] },
+					{ event: "message_end", role: "user", ids: [id] },
+					{ event: "message_start", role: "assistant", ids: [id] },
+					{ event: "message_end", role: "assistant", ids: [id] },
+					{ event: "message_start", role: "toolResult", ids: [] },
+					{ event: "message_end", role: "toolResult", ids: [] },
+					{ event: "turn_end", role: "assistant", ids: [] },
+					{ event: "agent_end", ids: [] },
+				]);
+				expect(agent.getPendingToolResults()).toEqual([]);
+			} else {
+				expect(seen).toEqual([
+					{ event: "agent_start", ids: [] },
+					{ event: "turn_start", ids: [id] },
+					{ event: "message_start", role: "user", ids: [id] },
+					{ event: "message_end", role: "user", ids: [id] },
+					{ event: "message_start", role: "assistant", ids: [id] },
+					{ event: "message_end", role: "assistant", ids: [id] },
+					{ event: "turn_end", role: "assistant", ids: [id] },
+					{ event: "agent_end", ids: [id] },
+				]);
+				expect(agent.getPendingToolResults().map(r => r.toolCallId)).toEqual([id]);
+			}
+		},
+	);
+});

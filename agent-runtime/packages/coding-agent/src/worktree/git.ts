@@ -5,7 +5,6 @@ import { getWorktreeDir, hashPath } from "@lina-agent-runtime/utils";
 import { cfgIsolationBackend, cfgWorktreeClone } from "../task/settings";
 import { parseIsolationBackend } from "../task/worktree";
 import type { WorktreeBackend } from "./backend";
-import { managedGitWorktrees } from "./git-managed";
 import { resolveAvailableWorktreePath } from "./paths";
 
 /** Linked Git worktree implementation. */
@@ -51,7 +50,6 @@ export const gitWorktree: WorktreeBackend = {
 			throw new Error(`Removed worktree ${wt.path} but failed to delete branch '${wt.branch}'.`);
 		}
 	},
-	managed: managedGitWorktrees,
 	async locations(cwd) {
 		const repo = vcs.git(cwd);
 		if (!repo) return [];

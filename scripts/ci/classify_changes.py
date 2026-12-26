@@ -128,7 +128,7 @@ def _is_ci_only(path: str) -> bool:
     """Lint checks, merge-gate scripts, and CI unit tests that core and engine tests never run."""
     if path.startswith("tests/ci/") or path in _CI_ONLY_SCRIPTS:
         return True
-    if path == "scripts/ci/check_library_tests.py":
+    if path in ("scripts/ci/check_library_tests.py", "scripts/ci/check_rust_fmt.py"):
         return False
     return path.startswith("scripts/ci/check_") and path.endswith((".py", ".sh"))
 

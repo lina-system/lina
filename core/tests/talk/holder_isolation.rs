@@ -11,7 +11,13 @@ struct HolderRefs {
     word: String,
 }
 
-async fn seed_holder(o: &Client, holder: &str, tag: &str, word: &str, person: Option<&str>) -> HolderRefs {
+async fn seed_holder(
+    o: &Client,
+    holder: &str,
+    tag: &str,
+    word: &str,
+    person: Option<&str>,
+) -> HolderRefs {
     let conv_id: uuid::Uuid = o
         .query_one(
             "INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
@@ -197,7 +203,14 @@ async fn a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are
     .await
     .unwrap();
 
-    let second = seed_holder(&o, &other_holder, "second", "cobaltsecret", Some(&other_holder)).await;
+    let second = seed_holder(
+        &o,
+        &other_holder,
+        "second",
+        "cobaltsecret",
+        Some(&other_holder),
+    )
+    .await;
     let group = seed_holder(&o, &foreign_group, "group", "onyxsecret", None).await;
 
     let goal_conv: uuid::Uuid = o
@@ -243,7 +256,11 @@ async fn a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are
         ("s-work", "search", json!({"query": "amberwork"})),
         ("o-goal", "open", json!({"ref": format!("goal:{goal_id}")})),
         ("o-todo", "open", json!({"ref": format!("todo:{todo_id}")})),
-        ("o-decision", "open", json!({"ref": format!("decision:{decision_id}")})),
+        (
+            "o-decision",
+            "open",
+            json!({"ref": format!("decision:{decision_id}")}),
+        ),
     ];
     let mut denied_ids = Vec::new();
     for (tag, item) in [("second", &second), ("group", &group)] {
@@ -254,7 +271,11 @@ async fn a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are
             ("sum", format!("sum:{}", item.summary_id)),
         ] {
             let id = format!("o-{tag}-{kind}");
-            tool_calls.push((Box::leak(id.clone().into_boxed_str()), "open", json!({"ref": reference})));
+            tool_calls.push((
+                Box::leak(id.clone().into_boxed_str()),
+                "open",
+                json!({"ref": reference}),
+            ));
             denied_ids.push(id);
         }
     }

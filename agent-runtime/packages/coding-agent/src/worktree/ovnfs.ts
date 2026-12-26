@@ -3,7 +3,7 @@ import * as path from "node:path";
 import * as vcs from "@lina-agent-runtime/natives/vcs";
 import { hashPath, isEnoent, logger, resolveEquivalentPath } from "@lina-agent-runtime/utils";
 import { checkoutStem, type NewReply, newCheckout, removeCheckout } from "../ovnfs/checkouts";
-import { callSocket, OvnfsError, socketFeatures } from "../ovnfs/client";
+import { callSocket, OvnfsError } from "../ovnfs/client";
 import { runningDaemon, startDaemon } from "../ovnfs/daemon";
 import type { OvnfsCheckout, SessionWorktree, WorktreeBackend } from "./backend";
 import { type OvnfsRecord, readOvnfsRecords, writeOvnfsRecord } from "./ovnfs-records";
@@ -93,13 +93,10 @@ async function checkoutExists(socket: string, record: OvnfsCheckout): Promise<bo
 	return found !== undefined && found.created === record.created;
 }
 
-async function removeRecorded(record: OvnfsRecord, options: { keepCommits?: boolean } = {}): Promise<void> {
+async function removeRecorded(record: OvnfsRecord): Promise<void> {
 	const { socket } = await startDaemon(record.command);
 	if (await checkoutExists(socket, record)) {
-		if (options.keepCommits && !(await socketFeatures(socket)).has("rm.keep_commits")) {
-			throw new Error("Update ovnfs before clearing worktrees: the daemon cannot protect unpublished commits.");
-		}
-		await removeCheckout(record.command, record.checkout, options);
+		await removeCheckout(record.command, record.checkout);
 	}
 	await writeOvnfsRecord({ ...record, removed: true });
 }
@@ -169,22 +166,6 @@ export function ovnfsWorktree(command?: string): WorktreeBackend {
 				await vcs.requireGit(wt.path).push({ remote: source.info().repoRoot, refspec: `${ref}:${ref}` });
 			}
 			await removeRecorded(record);
-		},
-		async managed() {
-			const entries = (await inventory(command)).filter(entry => entry.state !== "removed");
-			return Promise.all(
-				entries.map(async ({ record, state }) => ({
-					path: record.root,
-					kind: "ovnfs" as const,
-					parentRepo: record.source,
-					branch:
-						state === "live"
-							? ((await (await checkoutRepo(record.root))?.currentBranch()) ?? undefined)
-							: undefined,
-					orphanReason: state === "live" && !vcs.git(record.source) ? "source repository missing" : undefined,
-					remove: () => removeRecorded(record, { keepCommits: true }),
-				})),
-			);
 		},
 		async locations() {
 			return (await inventory(command)).map(({ record, state }) => ({

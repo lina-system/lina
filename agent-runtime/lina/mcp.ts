@@ -35,7 +35,8 @@ class FrameMcpManager extends MCPManager {
 }
 
 export type McpOriginal = { kind: "web_page" | "tool_result"; source: string; text: string };
-export const kMcpOriginal = Symbol("lina.mcp.original");
+// Global symbol so `host-tools.ts` can read it without eagerly importing MCP runtime dependencies.
+export const kMcpOriginal = Symbol.for("lina.mcp.original");
 export interface WithMcpOriginal { [kMcpOriginal]?: McpOriginal }
 
 const FETCH_TOOLS = new Set(["web_fetch_exa", "web_fetch"]);

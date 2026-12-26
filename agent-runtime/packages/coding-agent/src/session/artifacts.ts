@@ -62,6 +62,13 @@ export type WriteLock = <T>(fn: () => Promise<T>) => Promise<T>;
 export const MEDIA_ATTACHMENT_PREFIX = "attachment://media/";
 const MEDIA_ITEM_BYTES = 16 << 20;
 const MEDIA_TOTAL_BYTES = 64 << 20;
+const PENDING_WRITE_TARGET_KEY = Symbol.for("lina.sessionGuard.pendingWriteTarget");
+
+interface PendingWriteTarget {
+	readonly dir: string;
+	readonly created: Set<string>;
+	lockFile?: (filePath: string) => Promise<void>;
+}
 
 class SessionMedia {
 	readonly #items = new Map<string, { content: Buffer; contentType: string }>();
@@ -231,13 +238,14 @@ export class ArtifactManager implements ArtifactManagerApi {
 		return this.#claim();
 	}
 
-	async #claim(): Promise<{ id: string; path: string }> {
+	async #claim(created?: Set<string>): Promise<{ id: string; path: string }> {
 		await this.#ensureDir();
 		for (;;) {
 			const id = String(this.#nextId++);
 			const filePath = path.join(this.#dir, spillFileName(id));
 			try {
 				const handle = await fs.open(filePath, "wx");
+				created?.add(filePath);
 				await handle.close();
 				return { id, path: filePath };
 			} catch (err) {
@@ -250,11 +258,23 @@ export class ArtifactManager implements ArtifactManagerApi {
 	async save(content: string): Promise<string | undefined> {
 		const kept = await this.keep(content);
 		if (kept === undefined) return undefined;
-		return this.withWrite(async () => {
-			const { id, path } = await this.#claim();
-			await writeArtifact(path, kept);
-			return id;
-		});
+		const target: PendingWriteTarget = { dir: this.#dir, created: new Set<string>() };
+		const slot = globalThis as Record<symbol, PendingWriteTarget | undefined>;
+		const previous = slot[PENDING_WRITE_TARGET_KEY];
+		slot[PENDING_WRITE_TARGET_KEY] = target;
+		let result: Promise<string>;
+		try {
+			result = this.withWrite(async () => {
+				const { id, path: filePath } = await this.#claim(target.created);
+				await writeArtifact(filePath, kept);
+				if (target.lockFile) await target.lockFile(filePath);
+				return id;
+			});
+		} finally {
+			// Restored synchronously so unconsumed hints never leak to unrelated writeLock calls.
+			slot[PENDING_WRITE_TARGET_KEY] = previous;
+		}
+		return result;
 	}
 
 	async exists(id: string): Promise<boolean> {

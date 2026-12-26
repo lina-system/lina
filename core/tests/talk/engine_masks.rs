@@ -594,7 +594,10 @@ async fn on_linux_a_refused_outside_write_records_one_decision_and_repeats_follo
     assert_eq!(decisions.len(), 1, "{decisions:?}");
     let (decision_id, what, choice, evidence) = &decisions[0];
     assert_eq!(what, &cmd);
-    assert_eq!(choice, lina_core::permissions::decision::SCRATCH_ONLY_REASON);
+    assert_eq!(
+        choice,
+        lina_core::permissions::decision::SCRATCH_ONLY_REASON
+    );
     assert_eq!(
         evidence,
         &json!({
@@ -602,7 +605,10 @@ async fn on_linux_a_refused_outside_write_records_one_decision_and_repeats_follo
             "folder": scratch_dir.display().to_string(),
         })
     );
-    assert_eq!(db_one::<i64>(&db, "SELECT count(*) FROM goals.todos").await, 0);
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.todos").await,
+        0
+    );
 
     // Repeating the same command in the same conversation follows the first decision without asking or adding a row.
     say_ok(&c, "Try again.").await;
@@ -610,7 +616,10 @@ async fn on_linux_a_refused_outside_write_records_one_decision_and_repeats_follo
     has! { &result(&m, "call_second"); &format!("following decision {decision_id}"), "writes only in its scratch folder" };
     assert!(on_person(&c).await.is_empty());
     assert_eq!(refused_decisions(&db).await.len(), 1);
-    assert_eq!(db_one::<i64>(&db, "SELECT count(*) FROM goals.todos").await, 0);
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.todos").await,
+        0
+    );
 }
 
 #[cfg(target_os = "linux")]

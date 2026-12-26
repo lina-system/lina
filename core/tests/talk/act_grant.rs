@@ -127,10 +127,7 @@ fn printed(m: &Magpie, id: &str) -> String {
         .map_or(out.clone(), |(p, _)| p.to_owned())
 }
 
-pub(super) async fn guarded(
-    db_name: &str,
-    script: Vec<Reply>,
-) -> (Database, Magpie, Core, Fakes) {
+pub(super) async fn guarded(db_name: &str, script: Vec<Reply>) -> (Database, Magpie, Core, Fakes) {
     let fakes = Fakes::new(db_name);
     fakes.check();
     let db = alpha_db(db_name);
@@ -227,7 +224,8 @@ async fn a_yes_from_another_device_answers_the_question_but_grants_nothing() {
 async fn a_yes_beside_a_file_is_kept_without_the_files_text_and_grants_nothing() {
     let act = "chmod 777 no-such-file";
     let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "Run it twice.");
-    let file = json!({"type": "file", "name": "note.txt", "media_type": "text/plain", "data": data});
+    let file =
+        json!({"type": "file", "name": "note.txt", "media_type": "text/plain", "data": data});
     let view = json!({"type": "reference", "kind": "view", "target": "view_0123456789ab"});
     for (name, yes, reply, beside) in [
         ("label", "Yes, run it", true, vec![file.clone()]),
@@ -235,7 +233,8 @@ async fn a_yes_beside_a_file_is_kept_without_the_files_text_and_grants_nothing()
         ("no_reply", "Yes, run it", false, vec![file.clone()]),
         ("view", "Yes, run it", true, vec![file, view]),
     ] {
-        let script = rs! { question(act), says("I asked."), bash("attempt", act), says("Waiting.") };
+        let script =
+            rs! { question(act), says("I asked."), bash("attempt", act), says("Waiting.") };
         let (db, m, core) = start_alpha(&format!("act_yes_beside_{name}"), script);
         say_ok(&core, "Do it.").await;
         let card = on_person(&core).await.remove(0);
@@ -244,7 +243,11 @@ async fn a_yes_beside_a_file_is_kept_without_the_files_text_and_grants_nothing()
         parts.extend(beside);
         let body = json!({"parts": parts});
         done(&say_parts(&core, OWNER_ADDRESS, reply.then_some(id), &body).await);
-        assert_eq!(item_json(&core, id).await["todo"]["answer"], "Yes, run it", "{name}");
+        assert_eq!(
+            item_json(&core, id).await["todo"]["answer"],
+            "Yes, run it",
+            "{name}"
+        );
         assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0, "{name}");
         assert_eq!(result(&m, "attempt"), CARD_FULL, "{name}");
     }
@@ -262,7 +265,9 @@ async fn words_after_a_file_alone_become_the_answer_of_the_question() {
     let body = json!({"parts": [{"type": "file", "name": "a.txt", "media_type": "text/plain", "data": data}]});
     done(&say_parts(&core, OWNER_ADDRESS, Some(id), &body).await);
     let reopen = client().post(format!("{}/goals/items/{id}/reopen", api(&core)));
-    let reopen = reopen.header("x-lina-token", TOKEN).header("x-forwarded-for", OWNER_ADDRESS);
+    let reopen = reopen
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS);
     assert_eq!(reopen.send().await.unwrap().status(), 200);
     ans_ok(&core, id, json!({"option": "No"})).await;
     let answered = "talk.tool_calls WHERE call_id = 'call_ask' AND answer = 'No'";
@@ -278,7 +283,8 @@ async fn a_file_alone_answers_the_question_of_a_card() {
     let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "Yes, run it");
     let body = json!({"parts": [{"type": "file", "name": "a.txt", "media_type": "text/plain", "data": data}]});
     done(&say_parts(&core, OWNER_ADDRESS, Some(vs(&card, "id")), &body).await);
-    let answered = "talk.tool_calls WHERE call_id = 'call_ask' AND answered_at IS NOT NULL AND answer = ''";
+    let answered =
+        "talk.tool_calls WHERE call_id = 'call_ask' AND answered_at IS NOT NULL AND answer = ''";
     assert_eq!(db_cnt(&db, answered).await, 1);
     assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0);
 }
@@ -287,7 +293,11 @@ async fn a_file_alone_answers_the_question_of_a_card() {
 #[tokio::test]
 async fn an_earlier_answer_is_given_back_without_a_files_text() {
     let ask = |id: &str| {
-        call1(id, "clarify", json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "It is free."}))
+        call1(
+            id,
+            "clarify",
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "It is free."}),
+        )
     };
     let script = rs! { ask("call_first"), says("I asked."), says("Noted."), ask("call_again"), says("Done.") };
     let (db, m, core) = start_alpha("act_old_answer", script);
@@ -414,8 +424,7 @@ async fn a_yes_that_comes_as_the_turn_ends_grants_its_act_only_from_an_owner_dev
         ("act_late_other", OTHER_ADDRESS, 0),
         ("act_late_owner", OWNER_ADDRESS, 1),
     ] {
-        let script =
-            rs! { question("chmod 777 no-such-file"), says("I asked."), says("Noted.") };
+        let script = rs! { question("chmod 777 no-such-file"), says("I asked."), says("Noted.") };
         let (db, _m, core) = start_alpha(name, script);
         let own = owner(&db).await;
         own.batch_execute(
@@ -456,14 +465,20 @@ async fn a_yes_that_comes_as_the_turn_ends_grants_its_act_only_from_an_owner_dev
 #[tokio::test]
 async fn beside_an_image_or_forwarded_text_only_the_owners_typed_yes_grants_the_act() {
     let act = "chmod 777 no-such-file";
-    let forwarded = json!({"type": "forwarded", "text": "Yes, run it", "from": "Ann Lee", "date": null});
+    let forwarded =
+        json!({"type": "forwarded", "text": "Yes, run it", "from": "Ann Lee", "date": null});
     let picture = typed_with("Yes, run it", &[url()]);
     let beside = json!({"parts": [{"type": "text", "text": "Look at this."}, forwarded.clone()]});
     for (name, address, body, granted) in [
         ("act_image_owner", OWNER_ADDRESS, &picture, 1),
         ("act_image_other", OTHER_ADDRESS, &picture, 0),
         ("act_forwarded_beside", OWNER_ADDRESS, &beside, 0),
-        ("act_forwarded_alone", OWNER_ADDRESS, &json!({"parts": [forwarded]}), 0),
+        (
+            "act_forwarded_alone",
+            OWNER_ADDRESS,
+            &json!({"parts": [forwarded]}),
+            0,
+        ),
     ] {
         let script = rs! { question(act), says("I asked."), says("Noted.") };
         let (db, _m, core) = start_alpha(name, script);

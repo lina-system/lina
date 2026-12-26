@@ -40,6 +40,7 @@ import {
 	mcpOAuthCredentialId,
 } from "./oauth-flow";
 import type { AuthStorage } from "../session/auth-storage";
+import type { MaskParts } from "../tools/streaming-output";
 import type { MCPAuthChallenge, MCPAuthConfig, MCPServerConfig } from "./types";
 
 export function withTimeout<T>(
@@ -518,6 +519,8 @@ export interface McpOAuthFlowRunOptions extends McpOAuthFlowPresentation {
 	 * predecessor's UI over the live default.
 	 */
 	onClaimed?: () => void;
+	/** Core text mask for redacting registration refusal reasons before shortening them. */
+	maskParts?: MaskParts;
 }
 
 /**
@@ -588,6 +591,7 @@ export async function runMcpOAuthFlow(opts: McpOAuthFlowRunOptions): Promise<OAu
 				callbackPath: opts.callbackPath,
 				resource: opts.resource,
 				stripSameOriginResource: opts.stripSameOriginResource,
+				maskParts: opts.maskParts,
 			},
 			{
 				onAuth: opts.onAuth,
@@ -739,6 +743,8 @@ export interface McpReauthOptions extends McpOAuthFlowPresentation {
 	 * a superseded flow installs — and restores — nothing.
 	 */
 	onClaimed?: () => void;
+	/** Core text mask for redacting registration refusal reasons before shortening them. */
+	maskParts?: MaskParts;
 }
 
 export interface McpReauthOutcome {
@@ -876,6 +882,7 @@ export async function reauthorizeMcpServer(
 		onManualCodeInput: opts.onManualCodeInput,
 		onFlowComplete: opts.onFlowComplete,
 		releaseManualInput: opts.releaseManualInput,
+		maskParts: opts.maskParts,
 	});
 
 	// The flow overwrote (or minted) this profile's row; a superseded

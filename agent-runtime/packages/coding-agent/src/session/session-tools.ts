@@ -839,9 +839,7 @@ export class SessionTools {
 				return this.#skills;
 			}
 			const published = getActiveSkills() === this.#skills;
-			this.#skills = discovered.skills;
-			this.#skillWarnings = discovered.warnings;
-			this.#skillsSettings = skillsSettings;
+			this.#applyDiscoveredSkills(discovered, skillsSettings);
 			if (published) setActiveSkills(this.#skills);
 			this.#host.notifyCommandMetadataChanged();
 			return this.#skills;
@@ -988,14 +986,6 @@ export class SessionTools {
 		const base = this.#enabledToolNames.size > 0 ? [...this.#enabledToolNames] : this.getActiveToolNames();
 		if (!mountedNames || mountedNames.size === 0) return base;
 		return [...new Set([...base, ...mountedNames])];
-	}
-
-	/** Tool command state while the active `bash` tool runs the commands; undefined while tools present top-level. */
-	get activeToolCommands(): ToolCommandState | undefined {
-		if (!this.#toolCommands || !toolCommandHostAvailable(this.#builtInToolNames, this.#hasNativeTool)) {
-			return undefined;
-		}
-		return this.getActiveToolNames().includes("bash") ? this.#toolCommands : undefined;
 	}
 
 	/** Names currently presented as tool commands. */
@@ -1525,16 +1515,12 @@ export class SessionTools {
 						if (arrived.length === 0) return;
 						finishSteer(arrived);
 					};
-					if (steeringSignal.aborted) {
-						onLoopSteer();
-					} else {
-						steeringSignal.addEventListener("abort", onLoopSteer);
-					}
-					if (arrivalSignal.aborted) {
-						onArrival();
-					} else {
-						arrivalSignal.addEventListener("abort", onArrival);
-					}
+					const bindAbort = (targetSignal: AbortSignal, listener: () => void) => {
+						if (targetSignal.aborted) listener();
+						else targetSignal.addEventListener("abort", listener);
+					};
+					bindAbort(steeringSignal, onLoopSteer);
+					bindAbort(arrivalSignal, onArrival);
 					const settleApproval = await this.#announceAcpApproval(
 						toolCallId,
 						target.name,
@@ -1597,10 +1583,11 @@ export class SessionTools {
 						if (!selectedOption) {
 							throw new ToolError(`Tool permission response used unknown option ID: ${outcome.optionId}`);
 						}
-						if (cacheable && selectedOption.kind === "allow_always") {
-							this.#acpPermissionDecisions.set(permissionIntent.cacheKey, "allow_always");
-						} else if (cacheable && selectedOption.kind === "reject_always") {
-							this.#acpPermissionDecisions.set(permissionIntent.cacheKey, "reject_always");
+						if (
+							cacheable &&
+							(selectedOption.kind === "allow_always" || selectedOption.kind === "reject_always")
+						) {
+							this.#acpPermissionDecisions.set(permissionIntent.cacheKey, selectedOption.kind);
 						}
 						if (selectedOption.kind === "reject_once" || selectedOption.kind === "reject_always") {
 							throw new ToolError(`Tool call rejected by user (${target.name})`);
@@ -1768,6 +1755,13 @@ export class SessionTools {
 		const previousEnabledToolNames = this.#enabledToolNames;
 		const previousEvalBoundNames = this.#evalBoundNames;
 		const previousTransportDemotedNames = this.#transportDemotedNames;
+		const restoreSelection = () => {
+			this.#setMountedNames(previousMounted);
+			this.#setActiveToolNames?.(previousActiveToolNames);
+			this.#enabledToolNames = previousEnabledToolNames;
+			this.#evalBoundNames = previousEvalBoundNames;
+			this.#transportDemotedNames = previousTransportDemotedNames;
+		};
 		this.#enabledToolNames = new Set([...validToolNames, ...mountNames, ...evalBound]);
 		this.#evalBoundNames = evalBound;
 		this.#transportDemotedNames = transportDemotedNames;
@@ -1848,20 +1842,12 @@ export class SessionTools {
 			}
 			signal?.throwIfAborted();
 		} catch (error) {
-			this.#setMountedNames(previousMounted);
-			this.#setActiveToolNames?.(previousActiveToolNames);
-			this.#enabledToolNames = previousEnabledToolNames;
-			this.#evalBoundNames = previousEvalBoundNames;
-			this.#transportDemotedNames = previousTransportDemotedNames;
+			restoreSelection();
 			throw error;
 		}
 
 		if (this.#host.isDisposed()) {
-			this.#setMountedNames(previousMounted);
-			this.#setActiveToolNames?.(previousActiveToolNames);
-			this.#enabledToolNames = previousEnabledToolNames;
-			this.#evalBoundNames = previousEvalBoundNames;
-			this.#transportDemotedNames = previousTransportDemotedNames;
+			restoreSelection();
 			return;
 		}
 
@@ -1893,24 +1879,13 @@ export class SessionTools {
 			}
 			this.#baseSystemPrompt = rebuiltSystemPrompt;
 			this.#systemPromptSources = rebuiltSources;
-			this.#host.clearMemoryPromotionSnapshot();
-			this.#applyAgentSystemPrompt(this.#baseSystemPrompt);
-			invalidateToolSchemaMetadata(this.#host.agent.state.tools);
-			this.#lastAppliedToolSignature = rebuiltSignature;
-			this.#recordPromptRoster(validToolNames);
-			this.#promptModelKey = this.#currentPromptModelKey();
-			this.#promptHiddenSkillNames = this.#hiddenSkillNames;
-			this.#promptInlineDescriptors = this.#currentInlineDescriptors();
-			this.#promptTemplate = this.#currentPromptTemplate();
-			this.#setBasePromptToolCommandNames(rebuiltToolCommandCatalogNames);
-			// The rebuilt prompt is a fresh roster snapshot. Keep the complete
-			// pending delta for a turn override that hides it, while separately
-			// tracking any later frozen changes that must follow a delivered base.
-			this.#basePromptReflectsRosterDelta = true;
-			this.#pendingToolRosterDeltaAfterBase = undefined;
-			// Publish the exact surface the prompt rendered with — never
-			// re-derive from live settings, which could diverge mid-flight.
-			this.#promptSurface = candidateSurface ?? this.#promptSurface;
+			this.#syncPublishedBasePrompt();
+			this.#recordPromptCommit(
+				rebuiltSignature,
+				validToolNames,
+				rebuiltToolCommandCatalogNames,
+				candidateSurface ?? this.#promptSurface,
+			);
 		} else if (frozenSignature) {
 			this.#notifyToolRosterDelta(previousActiveToolNames, validToolNames);
 			this.#lastAppliedToolSignature = frozenSignature;
@@ -2063,6 +2038,34 @@ export class SessionTools {
 		const latest = this.#latestReply();
 		if (latest === undefined) return this.#capturedPromptDigest === undefined ? "free" : "frozen";
 		return latest === this.#restoredTranscript?.reply ? this.#restoredTranscript : "frozen";
+	}
+
+	#applyDiscoveredSkills(discovered: LoadSkillsResult, skillsSettings: SkillsSettings): void {
+		this.#skills = discovered.skills;
+		this.#skillWarnings = discovered.warnings;
+		this.#skillsSettings = skillsSettings;
+	}
+
+	#recordPromptCommit(
+		signature: string,
+		toolNames: readonly string[],
+		commandCatalogNames: readonly string[] | undefined,
+		surface: PromptSurface,
+	): void {
+		this.#lastAppliedToolSignature = signature;
+		this.#recordPromptRoster(toolNames);
+		this.#promptModelKey = this.#currentPromptModelKey();
+		this.#promptHiddenSkillNames = this.#hiddenSkillNames;
+		this.#promptInlineDescriptors = this.#currentInlineDescriptors();
+		this.#promptTemplate = this.#currentPromptTemplate();
+		this.#setBasePromptToolCommandNames(commandCatalogNames);
+		// The rebuilt prompt is a fresh roster snapshot. Keep the complete pending
+		// delta for a turn override that hides it, while separately tracking any
+		// later frozen changes that must follow a delivered base.
+		this.#basePromptReflectsRosterDelta = true;
+		this.#pendingToolRosterDeltaAfterBase = undefined;
+		// Publish the exact surface the prompt rendered with — never re-derive from live settings.
+		this.#promptSurface = surface;
 	}
 
 	/**
@@ -2263,6 +2266,26 @@ export class SessionTools {
 		return undefined;
 	}
 
+	#replayAnnouncedNotice(customType: string, keyField: string, valueField: string, known: Map<string, string>): void {
+		for (const message of this.#host.agent.state.messages) {
+			if (message.role !== "custom" || message.customType !== customType) continue;
+			const details = message.details;
+			if (!isRecord(details) || !Array.isArray(details.announced) || !Array.isArray(details.removed)) continue;
+			for (const entry of details.announced) {
+				if (isRecord(entry) && typeof entry[keyField] === "string" && typeof entry[valueField] === "string") {
+					known.set(entry[keyField], entry[valueField]);
+				}
+			}
+			for (const key of details.removed) if (typeof key === "string") known.delete(key);
+		}
+	}
+
+	#syncPublishedBasePrompt(): void {
+		this.#host.clearMemoryPromotionSnapshot();
+		this.#applyAgentSystemPrompt(this.#baseSystemPrompt);
+		invalidateToolSchemaMetadata(this.#host.agent.state.tools);
+	}
+
 	/**
 	 * Builds the hidden notice of MCP server instructions the live servers send that the
 	 * model has not seen: new or changed instructions in full, and servers whose
@@ -2274,17 +2297,7 @@ export class SessionTools {
 	 */
 	takeMcpInstructionsNotice(): CustomMessage<McpInstructionsNoticeDetails> | undefined {
 		const known = new Map(this.#promptSurface.mcpInstructions);
-		for (const message of this.#host.agent.state.messages) {
-			if (message.role !== "custom" || message.customType !== MCP_INSTRUCTIONS_NOTICE_MESSAGE_TYPE) continue;
-			const details = message.details;
-			if (!isRecord(details) || !Array.isArray(details.announced) || !Array.isArray(details.removed)) continue;
-			for (const entry of details.announced) {
-				if (isRecord(entry) && typeof entry.server === "string" && typeof entry.instructions === "string") {
-					known.set(entry.server, entry.instructions);
-				}
-			}
-			for (const server of details.removed) if (typeof server === "string") known.delete(server);
-		}
+		this.#replayAnnouncedNotice(MCP_INSTRUCTIONS_NOTICE_MESSAGE_TYPE, "server", "instructions", known);
 		const live = this.#getMcpServerInstructions?.() ?? new Map<string, string>();
 		const announced = [...live]
 			.filter(([server, instructions]) => known.get(server) !== instructions)
@@ -2410,17 +2423,7 @@ export class SessionTools {
 				.filter(skill => isSkillListed(skill, promptHidden))
 				.map(skill => [skill.name, skill.description]),
 		);
-		for (const message of this.#host.agent.state.messages) {
-			if (message.role !== "custom" || message.customType !== SKILL_NOTICE_MESSAGE_TYPE) continue;
-			const details = message.details;
-			if (!isRecord(details) || !Array.isArray(details.announced) || !Array.isArray(details.removed)) continue;
-			for (const entry of details.announced) {
-				if (isRecord(entry) && typeof entry.name === "string" && typeof entry.description === "string") {
-					known.set(entry.name, entry.description);
-				}
-			}
-			for (const name of details.removed) if (typeof name === "string") known.delete(name);
-		}
+		this.#replayAnnouncedNotice(SKILL_NOTICE_MESSAGE_TYPE, "name", "description", known);
 		const live = this.#skills.filter(skill => isSkillListed(skill, this.#hiddenSkillNames));
 		const liveNames = new Set(live.map(skill => skill.name));
 		const added = live.filter(skill => !known.has(skill.name));
@@ -2629,9 +2632,7 @@ export class SessionTools {
 		resetCapabilities();
 		if (!this.#skillsReloadable) return;
 		const { discovered, skillsSettings } = await this.#discoverSkills();
-		this.#skills = discovered.skills;
-		this.#skillWarnings = discovered.warnings;
-		this.#skillsSettings = skillsSettings;
+		this.#applyDiscoveredSkills(discovered, skillsSettings);
 		if (this.#host.agentKind() === "main") {
 			setActiveSkills(this.#skills);
 		}
@@ -2725,11 +2726,6 @@ export class SessionTools {
 			this.#runtimeSelectedToolNames = previousRuntimeSelectedToolNames;
 			throw error;
 		}
-	}
-
-	/** Replaces memory-backend tools while preserving unrelated selections. */
-	replaceMemoryTools(_tools: AgentTool[]): Promise<void> {
-		return Promise.resolve();
 	}
 
 	/** Think scratchpad is removed in LINA's headless engine. */
@@ -2832,25 +2828,13 @@ export class SessionTools {
 				if (this.#baseSystemPrompt !== previousBaseSystemPrompt) return true;
 				this.#baseSystemPrompt = built.systemPrompt;
 				this.#systemPromptSources = built.sources;
-				this.#promptSurface = candidate;
-				this.#setBasePromptToolCommandNames(built.toolCommandCatalogNames);
 				this.#host.clearMemoryPromotionSnapshot();
 				if (!samePromptBlocks(previousBaseSystemPrompt, this.#baseSystemPrompt)) {
 					this.#host.clearInheritedProviderPromptCacheKey();
 				}
 				this.#applyAgentSystemPrompt(this.#baseSystemPrompt);
 				invalidateToolSchemaMetadata(this.#host.agent.state.tools);
-				// The rebuilt prompt is a fresh roster snapshot. Keep the complete pending
-				// delta for a turn override that hides it, while separately tracking any
-				// later frozen changes that must follow a delivered base.
-				this.#basePromptReflectsRosterDelta = true;
-				this.#pendingToolRosterDeltaAfterBase = undefined;
-				this.#promptModelKey = this.#currentPromptModelKey();
-				this.#promptHiddenSkillNames = this.#hiddenSkillNames;
-				this.#promptInlineDescriptors = this.#currentInlineDescriptors();
-				this.#promptTemplate = this.#currentPromptTemplate();
-				this.#lastAppliedToolSignature = signature;
-				this.#recordPromptRoster(activeToolNames);
+				this.#recordPromptCommit(signature, activeToolNames, built.toolCommandCatalogNames, candidate);
 				return true;
 			},
 		};
@@ -2888,9 +2872,7 @@ export class SessionTools {
 				if (this.#host.isDisposed() || isCurrent?.() === false) return false;
 				if (this.#baseSystemPrompt !== previousBaseSystemPrompt) return true;
 				this.#promptSurface = candidate;
-				this.#host.clearMemoryPromotionSnapshot();
-				this.#applyAgentSystemPrompt(this.#baseSystemPrompt);
-				invalidateToolSchemaMetadata(this.#host.agent.state.tools);
+				this.#syncPublishedBasePrompt();
 				this.#promptModelKey = this.#currentPromptModelKey();
 				this.#promptHiddenSkillNames = this.#hiddenSkillNames;
 				this.#promptInlineDescriptors = this.#currentInlineDescriptors();

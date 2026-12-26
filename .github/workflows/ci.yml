@@ -265,7 +265,7 @@ jobs:
         # The first two partitions hold the world_matrix cases and one long engine_local timeout case each.
         # Formatting and Clippy run in the third, which has the least to do.
         if: strategy.job-index == 2
-        run: cargo fmt --all -- --check
+        run: python3 scripts/ci/check_rust_fmt.py
       - name: Run Clippy
         if: strategy.job-index == 2
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings

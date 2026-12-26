@@ -353,7 +353,11 @@ async fn insert_source_span(
 async fn forget_line_redacts_earlier_search_result_and_survives_restart() {
     const FACT_GONE: &str = "Rowan keeps cerulean glass buoys in the boathouse.";
     const FACT_KEPT: &str = "Rowan keeps brass lanterns in the boathouse.";
-    let (db, _, _) = start_agents("talk_forget_search_line", &["alpha", "beta", "gamma"], vec![]);
+    let (db, _, _) = start_agents(
+        "talk_forget_search_line",
+        &["alpha", "beta", "gamma"],
+        vec![],
+    );
     page(&db, PAGE, "*", "").await;
     let (_f, core) = run(&db, rs! { says("Noted.") });
     // Keep the person's original message in gamma so alpha's and beta's whole request bodies only see FACT_GONE via search.
@@ -489,7 +493,13 @@ async fn forget_source_span_and_page_redact_search_and_open_results() {
             (15, SRC_BODY.len() as i32),
         )
         .await;
-        let ext_line = line(&db, PAGE, "external", "velvet kelp drying crates sit on pier nine.").await;
+        let ext_line = line(
+            &db,
+            PAGE,
+            "external",
+            "velvet kelp drying crates sit on pier nine.",
+        )
+        .await;
         db_exec(
             &db,
             "INSERT INTO memory.line_sources (line_id, message_id, span_id, agent_id) VALUES ($1, $2, $3, '*')",
@@ -765,7 +775,10 @@ async fn forget_line_redacts_paginated_open_page_continuation_starting_mid_line(
     );
     say_ok(&core, "Read my person page.").await;
     let before = m.requests();
-    let p1_before = vs(paired_tool_result(&before[2], "call_open_page_p1"), "content");
+    let p1_before = vs(
+        paired_tool_result(&before[2], "call_open_page_p1"),
+        "content",
+    );
     let p1_before_parsed: Value = serde_json::from_str(p1_before).unwrap();
     // open repeats the originating [line:<id>] header on mid-line continuation slices.
     assert!(
@@ -823,9 +836,11 @@ async fn forget_line_preserves_paginated_open_page_continuation_in_kept_line() {
     );
     say_ok(&core, "Read my person page.").await;
     let before = m.requests();
-    let p1_before: Value =
-        serde_json::from_str(vs(paired_tool_result(&before[2], "call_open_kept_p1"), "content"))
-            .unwrap();
+    let p1_before: Value = serde_json::from_str(vs(
+        paired_tool_result(&before[2], "call_open_kept_p1"),
+        "content",
+    ))
+    .unwrap();
     assert!(
         vs(&p1_before, "text").starts_with(&format!("[{kept_ref}] ")),
         "expected kept line header on continuation slice: {p1_before}"
@@ -855,8 +870,20 @@ async fn forget_line_distinguishes_legacy_unheaded_page_slices_by_originating_en
     const FACT_KEPT_TAIL: &str = "Rowan keeps ivory whistles near the loft.";
     let db = alpha_db("talk_forget_legacy_slice");
     page(&db, PAGE, "*", "").await;
-    let gone_id = line(&db, PAGE, "agent", &format!("{} {FACT_GONE_TAIL}", "gone pad ".repeat(900))).await;
-    let kept_id = line(&db, PAGE, "agent", &format!("{} {FACT_KEPT_TAIL}", "kept pad ".repeat(900))).await;
+    let gone_id = line(
+        &db,
+        PAGE,
+        "agent",
+        &format!("{} {FACT_GONE_TAIL}", "gone pad ".repeat(900)),
+    )
+    .await;
+    let kept_id = line(
+        &db,
+        PAGE,
+        "agent",
+        &format!("{} {FACT_KEPT_TAIL}", "kept pad ".repeat(900)),
+    )
+    .await;
     let gone_ref = format!("line:{gone_id}");
 
     // Seed an earlier conversation turn carrying two pre-upgrade unheaded continuation slices.
@@ -887,12 +914,9 @@ async fn forget_line_distinguishes_legacy_unheaded_page_slices_by_originating_en
         "text": format!("t pad {FACT_KEPT_TAIL}"), "next": null
     })
     .to_string();
-    for (idx, (call_id, content)) in [
-        ("legacy_gone", legacy_gone),
-        ("legacy_kept", legacy_kept),
-    ]
-    .into_iter()
-    .enumerate()
+    for (idx, (call_id, content)) in [("legacy_gone", legacy_gone), ("legacy_kept", legacy_kept)]
+        .into_iter()
+        .enumerate()
     {
         c.execute(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
@@ -1013,8 +1037,8 @@ async fn forget_line_redacts_earlier_compiled_results_after_replacement() {
     .await;
     let c = owner(&db).await;
     c.batch_execute("BEGIN; SELECT set_config('lina.agent_id', 'alpha', true);")
-    .await
-    .unwrap();
+        .await
+        .unwrap();
     let (write_outcome, _new_id): (String, i64) = {
         let row = c
             .query_one(
@@ -1118,7 +1142,11 @@ async fn forget_line_selectively_redacts_externally_wrapped_open_tool_message() 
     let wrapped_before = vs(&opened_before, "external");
     has! { wrapped_before; PLAIN_GONE, PLAIN_KEPT, EXT_GONE, EXT_KEPT };
 
-    say_ok(&core, &format!("Forget {plain_gone_ref} and {ext_gone_ref}.")).await;
+    say_ok(
+        &core,
+        &format!("Forget {plain_gone_ref} and {ext_gone_ref}."),
+    )
+    .await;
     let after_forget = m.requests().last().unwrap().clone();
     lacks! { &after_forget.body.to_string(); PLAIN_GONE, EXT_GONE };
     has! { &after_forget.body.to_string(); PLAIN_KEPT, EXT_KEPT };
@@ -1287,9 +1315,11 @@ async fn forget_concurrent_lines_on_different_pages_keep_both_redactions() {
     let c1 = owner(&db).await;
     let c2 = owner(&db).await;
     let watcher = owner(&db).await;
-    c1.batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);")
-        .await
-        .unwrap();
+    c1.batch_execute(
+        "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+    )
+    .await
+    .unwrap();
     c1.query_one(
         "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
         &[&line_a, &orders[0]],
@@ -1299,9 +1329,11 @@ async fn forget_concurrent_lines_on_different_pages_keep_both_redactions() {
 
     let c2_order = orders[1];
     let second = tokio::spawn(async move {
-        c2.batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'beta', true);")
-            .await
-            .unwrap();
+        c2.batch_execute(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'beta', true);",
+        )
+        .await
+        .unwrap();
         let out: String = c2
             .query_one(
                 "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
@@ -1392,9 +1424,21 @@ async fn forget_line_preserves_kept_only_slice_of_paginated_large_search_result(
         kept_facts.push(fact);
     }
     let kept_pad = "topnote ".repeat(45);
-    line(&db, PAGE, "agent", &format!("detail {FACT_KEPT_TOP} {kept_pad}")).await;
+    line(
+        &db,
+        PAGE,
+        "agent",
+        &format!("detail {FACT_KEPT_TOP} {kept_pad}"),
+    )
+    .await;
     let gone_pad = "gonenote ".repeat(45);
-    let gone_id = line(&db, PAGE, "agent", &format!("detail {FACT_GONE} {gone_pad}")).await;
+    let gone_id = line(
+        &db,
+        PAGE,
+        "agent",
+        &format!("detail {FACT_GONE} {gone_pad}"),
+    )
+    .await;
     let gone_ref = format!("line:{gone_id}");
 
     let (_, core) = run(
@@ -1546,7 +1590,8 @@ async fn forget_line_preserves_kept_hit_sharing_suffix_in_paginated_search_slice
     lacks! { s1_before; GONE_HEAD };
     // Ensure slice 1 holds SHARED_END (so text-only suffix matching would wrongly redact it).
     assert!(
-        s1_before.contains("stays available for the next review.") || s1_before.contains("next review."),
+        s1_before.contains("stays available for the next review.")
+            || s1_before.contains("next review."),
         "expected slice 1 to hold part of SHARED_END, got {s1_before}"
     );
 
@@ -1844,7 +1889,13 @@ async fn forget_line_redacts_paginated_open_page_msg_copy() {
     // mid-way through the final forgotten line, so slice 0 holds SPLIT_HEAD and slice 1 holds SPLIT_TAIL.
     for i in 0..31 {
         let pad = format!("filler{i:02} ").repeat(22);
-        line(&db, PAGE, "agent", &format!("Kept filler line {i:02}: {pad}")).await;
+        line(
+            &db,
+            PAGE,
+            "agent",
+            &format!("Kept filler line {i:02}: {pad}"),
+        )
+        .await;
     }
     let gone_split_id = line(
         &db,
@@ -1906,12 +1957,22 @@ async fn forget_line_redacts_paginated_open_page_msg_copy() {
     );
     say_ok(&core, "Open both slices of the page result.").await;
     let before = m.requests();
-    let s0_before = vs(paired_tool_result(&before[2], "call_open_pmsg_0"), "content");
-    let s1_before = vs(paired_tool_result(&before[2], "call_open_pmsg_1"), "content");
+    let s0_before = vs(
+        paired_tool_result(&before[2], "call_open_pmsg_0"),
+        "content",
+    );
+    let s1_before = vs(
+        paired_tool_result(&before[2], "call_open_pmsg_1"),
+        "content",
+    );
     has! { s0_before; FACT_GONE_FIRST, FACT_KEPT_MID, SPLIT_HEAD };
     has! { s1_before; SPLIT_TAIL };
 
-    say_ok(&core, &format!("Forget {gone_first_ref} and {gone_split_ref}.")).await;
+    say_ok(
+        &core,
+        &format!("Forget {gone_first_ref} and {gone_split_ref}."),
+    )
+    .await;
     let after_forget = m.requests().last().unwrap().clone();
     let body_after = after_forget.body.to_string();
     lacks! { &body_after; FACT_GONE_FIRST, SPLIT_HEAD, SPLIT_TAIL };
@@ -2497,7 +2558,11 @@ async fn forget_in_alpha_revalidates_inflight_beta_search_before_delivery() {
         "SELECT kind FROM permissions.decisions WHERE evidence ->> 'call' = 'call_search_inflight'",
     )
     .await;
-    assert_eq!(verdicts, ["allowed"], "the search run again keeps its verdict");
+    assert_eq!(
+        verdicts,
+        ["allowed"],
+        "the search run again keeps its verdict"
+    );
 }
 
 #[tokio::test]
@@ -2543,7 +2608,10 @@ async fn a_search_whose_memory_freshness_cannot_be_read_stores_why_it_did_not_ru
     )
     .await;
     assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].get::<_, String>(0), "policy.block.memory_unverified");
+    assert_eq!(
+        stored[0].get::<_, String>(0),
+        "policy.block.memory_unverified"
+    );
     assert_eq!(
         db_cnt(&db, "talk.tool_calls WHERE call_id = 'call_unverified'").await,
         0
@@ -2650,17 +2718,27 @@ async fn forget_line_with_embedded_newline_line_header_is_fully_redacted() {
     let fallback_page: String = q1(
         &db,
         "SELECT talk.redact_page_text($1, $2, false, $3)",
-        &[&raw_page_entry, &vec![gone_ref.clone()], &vec![gone_entry.clone()]],
+        &[
+            &raw_page_entry,
+            &vec![gone_ref.clone()],
+            &vec![gone_entry.clone()],
+        ],
     )
     .await;
     lacks! { &fallback_page; GONE_LEAD, GONE_FAKE_TAIL };
     has! { &fallback_page; &format!("[{gone_ref}] This item was forgotten."), FACT_KEPT };
 
-    let env_slice = serde_json::json!({ "ref": page_ref, "kind": "page", "text": raw_page_entry }).to_string();
+    let env_slice =
+        serde_json::json!({ "ref": page_ref, "kind": "page", "text": raw_page_entry }).to_string();
     let fallback_slice: String = q1(
         &db,
         "SELECT talk.redact_tool_slice($1, $2, '{}', '{}', '{}', '{}', '{}', $3, $4)",
-        &[&env_slice, &vec![gone_ref.clone()], &vec![PAGE.to_owned()], &vec![gone_entry.clone()]],
+        &[
+            &env_slice,
+            &vec![gone_ref.clone()],
+            &vec![PAGE.to_owned()],
+            &vec![gone_entry.clone()],
+        ],
     )
     .await;
     lacks! { &fallback_slice; GONE_LEAD, GONE_FAKE_TAIL };
@@ -2669,7 +2747,12 @@ async fn forget_line_with_embedded_newline_line_header_is_fully_redacted() {
     let fallback_cont: String = q1(
         &db,
         "SELECT talk.redact_tool_slice($1, $2, '{}', '{}', '{}', '{}', '{}', $3, $4)",
-        &[&raw_page_entry.replace('\n', "\\n"), &vec![gone_ref], &vec![PAGE.to_owned()], &vec![gone_entry]],
+        &[
+            &raw_page_entry.replace('\n', "\\n"),
+            &vec![gone_ref],
+            &vec![PAGE.to_owned()],
+            &vec![gone_entry],
+        ],
     )
     .await;
     lacks! { &fallback_cont; GONE_LEAD, GONE_FAKE_TAIL };
@@ -2680,7 +2763,11 @@ async fn forget_line_with_embedded_newline_line_header_is_fully_redacted() {
 async fn forget_in_alpha_revalidates_inflight_beta_goal_search_before_delivery() {
     const FACT_GONE: &str = "Rowan keeps amber compasses in the loft.";
     const FACT_KEPT: &str = "Rowan keeps amber maps on the shelf.";
-    let (db, _, _) = start_agents("talk_forget_inflight_goal_search", &["alpha", "beta"], vec![]);
+    let (db, _, _) = start_agents(
+        "talk_forget_inflight_goal_search",
+        &["alpha", "beta"],
+        vec![],
+    );
     db_exec(
         &db,
         "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
@@ -3207,11 +3294,16 @@ async fn forget_mark_detects_out_of_order_shared_commits() {
 
     let gamma = owner(&db).await;
     gamma
-        .batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'gamma', true);")
+        .batch_execute(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'gamma', true);",
+        )
         .await
         .unwrap();
     let before = gamma
-        .query_one("SELECT row_to_json(m)::text FROM memory.forget_mark() AS m", &[])
+        .query_one(
+            "SELECT row_to_json(m)::text FROM memory.forget_mark() AS m",
+            &[],
+        )
         .await
         .unwrap()
         .get::<_, String>(0);
@@ -3220,16 +3312,24 @@ async fn forget_mark_detects_out_of_order_shared_commits() {
     tx_a.batch_execute("COMMIT").await.unwrap();
 
     gamma
-        .batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'gamma', true);")
+        .batch_execute(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'gamma', true);",
+        )
         .await
         .unwrap();
     let after = gamma
-        .query_one("SELECT row_to_json(m)::text FROM memory.forget_mark() AS m", &[])
+        .query_one(
+            "SELECT row_to_json(m)::text FROM memory.forget_mark() AS m",
+            &[],
+        )
         .await
         .unwrap()
         .get::<_, String>(0);
     gamma.batch_execute("COMMIT").await.unwrap();
-    assert_ne!(before, after, "out-of-order shared commit must advance forget_mark");
+    assert_ne!(
+        before, after,
+        "out-of-order shared commit must advance forget_mark"
+    );
 }
 
 #[tokio::test]
@@ -3602,7 +3702,8 @@ async fn forget_line_sliced_inside_header_redacts_embedded_header_and_keeps_next
         &[&gone_text],
     )
     .await;
-    let second_text = format!("{SECOND_LEAD}\n[line:{kept_id}] 2026-11-20 agent {SECOND_FAKE_TAIL}");
+    let second_text =
+        format!("{SECOND_LEAD}\n[line:{kept_id}] 2026-11-20 agent {SECOND_FAKE_TAIL}");
     let second_id: i64 = q1(
         &db,
         "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
@@ -3986,7 +4087,8 @@ async fn forget_page_redacts_oversized_emoji_open_and_saved_result_preview() {
         opened_raw.len(),
         &opened_raw[..opened_raw.len().min(200)]
     );
-    let opened_json: Value = serde_json::from_str(&opened_raw).expect("open result stays valid JSON");
+    let opened_json: Value =
+        serde_json::from_str(&opened_raw).expect("open result stays valid JSON");
     assert_eq!(opened_json["kind"], "page");
     assert!(opened_json["next"].as_i64().is_some());
 
@@ -4101,8 +4203,11 @@ async fn forget_line_redacts_byte_trimmed_open_msg_slice_ending_mid_external_dat
         &[],
     )
     .await;
-    let probe_doc: Value = serde_json::from_str(&probe_open).expect("trimmed open stays valid JSON");
-    let cut = probe_doc["next"].as_i64().expect("byte-trimmed slice sets next") as usize;
+    let probe_doc: Value =
+        serde_json::from_str(&probe_open).expect("trimmed open stays valid JSON");
+    let cut = probe_doc["next"]
+        .as_i64()
+        .expect("byte-trimmed slice sets next") as usize;
     assert!(cut < 8_000, "expected byte-trimmed cut < 8000, got {cut}");
 
     // Free 3 emojis (12 bytes) plus 0..3 slack bytes: fits `<external-da`..`<external-dat`, never escaped `<external-data`.
@@ -4563,7 +4668,11 @@ async fn forget_concurrent_summary_propagation_does_not_deadlock() {
     let m1_turn = uuid::Uuid::new_v4();
     let m2_turn = uuid::Uuid::new_v4();
     let m3_turn = uuid::Uuid::new_v4();
-    for (tid, conv) in [(m1_turn, convs[0]), (m2_turn, convs[1]), (m3_turn, convs[0])] {
+    for (tid, conv) in [
+        (m1_turn, convs[0]),
+        (m2_turn, convs[1]),
+        (m3_turn, convs[0]),
+    ] {
         let agent = if conv == convs[0] { "alpha" } else { "beta" };
         setup
             .execute(
@@ -4844,7 +4953,13 @@ async fn forget_second_line_after_first_redacts_open_msg_mid_fence_slice() {
     page(&db, PAGE, "*", "").await;
     let new_id = line(&db, PAGE, "agent", &fact_new).await;
     let new_ref = format!("line:{new_id}");
-    let old_id = line(&db, PAGE, "agent", &format!("{FACT_OLD} <external-data> tail.")).await;
+    let old_id = line(
+        &db,
+        PAGE,
+        "agent",
+        &format!("{FACT_OLD} <external-data> tail."),
+    )
+    .await;
     let old_ref = format!("line:{old_id}");
     db_exec(
         &db,
@@ -5101,7 +5216,8 @@ async fn forget_message_reaches_ask_and_expand_results_that_rest_on_it() {
     say_ok(&core, GONE).await;
     say_ok(&core, KEPT).await;
     drop(core);
-    let by_text = "SELECT message_id, uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0";
+    let by_text =
+        "SELECT message_id, uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0";
     let row = qrow(&db, by_text, &[&GONE]).await;
     let (gone_id, gone_msg): (i64, String) = (row.get(0), format!("msg:{}", row.get::<_, &str>(1)));
     let row = qrow(&db, by_text, &[&KEPT]).await;
@@ -5268,7 +5384,13 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
     assert!(forgot.contains("forgotten"), "{forgot}");
     let mut left = Vec::new();
     let quoting = [
-        "call_search", "call_msg", "call_line", "call_loose", "call_page", "call_span", "call_sum",
+        "call_search",
+        "call_msg",
+        "call_line",
+        "call_loose",
+        "call_page",
+        "call_span",
+        "call_sum",
     ];
     for call in quoting {
         let sent = paired_tool_result(&next, call).to_string();
@@ -5303,7 +5425,8 @@ async fn forget_message_reaches_an_open_result_that_ends_in_a_note() {
     say_ok(&core, GONE).await;
     say_ok(&core, KEPT).await;
     drop(core);
-    let by_text = "SELECT 'msg:' || uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0";
+    let by_text =
+        "SELECT 'msg:' || uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0";
     let gone: String = q1(&db, by_text, &[&GONE]).await;
     let kept: String = q1(&db, by_text, &[&KEPT]).await;
     let (m, core) = run(
@@ -5324,14 +5447,20 @@ async fn forget_message_reaches_an_open_result_that_ends_in_a_note() {
     let before = m.requests().last().unwrap().clone();
     for (call, text) in [("call_gone_3", GONE), ("call_kept_3", KEPT)] {
         let result = paired_tool_result(&before, call).to_string();
-        assert!(result.contains(text) && result.contains("third identical"), "{call}: {result}");
+        assert!(
+            result.contains(text) && result.contains("third identical"),
+            "{call}: {result}"
+        );
     }
 
     say_ok(&core, &format!("Forget {gone}.")).await;
     let next = m.requests().last().unwrap().clone();
     assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
     for call in ["call_kept_1", "call_kept_3"] {
-        assert_eq!(paired_tool_result(&next, call), paired_tool_result(&before, call));
+        assert_eq!(
+            paired_tool_result(&next, call),
+            paired_tool_result(&before, call)
+        );
     }
 }
 
@@ -5595,7 +5724,11 @@ async fn forget_channel_message_scrubs_earlier_search_and_open_results() {
         assert!(result.contains(quoted), "{call}: {result}");
     }
 
-    say_ok(&core, "I keep zither strings in the attic. I keep coral whistles in the shed.").await;
+    say_ok(
+        &core,
+        "I keep zither strings in the attic. I keep coral whistles in the shed.",
+    )
+    .await;
     let other = pair(m.requests().last().unwrap(), "call_other");
     assert_eq!(other.0, json!({"text": OTHER}));
     assert!(other.1.contains("line:"), "{}", other.1);
@@ -5632,7 +5765,11 @@ async fn forget_channel_message_scrubs_earlier_search_and_open_results() {
         }
     }
     assert_eq!(left, Vec::new());
-    assert!(paired_tool_result(&next, "call_search").to_string().contains(KEPT));
+    assert!(
+        paired_tool_result(&next, "call_search")
+            .to_string()
+            .contains(KEPT)
+    );
 }
 
 /// A page that no briefing shows, so a copy of its text in a request comes from a tool result.
@@ -5812,7 +5949,12 @@ async fn remembered_turn(db: &Database, said: &str, kept: &str) -> (String, Stri
     );
     say_ok(&core, said).await;
     drop(core);
-    let line: i64 = q1(db, "SELECT line_id FROM memory.lines WHERE text = $1", &[&kept]).await;
+    let line: i64 = q1(
+        db,
+        "SELECT line_id FROM memory.lines WHERE text = $1",
+        &[&kept],
+    )
+    .await;
     let uid: String = q1(
         db,
         "SELECT uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0",
@@ -5834,7 +5976,10 @@ async fn next_before_the_call(db: &Database, sum: &str) -> String {
     let req = m.requests().last().unwrap().clone();
     let text = vs(paired_tool_result(&req, "call_expand_first"), "content");
     let first: Value = serde_json::from_str(text).unwrap();
-    assert!(!text.contains("call remember"), "the first page must end before the call: {text}");
+    assert!(
+        !text.contains("call remember"),
+        "the first page must end before the call: {text}"
+    );
     first["next"].as_str().unwrap().to_owned()
 }
 
@@ -5854,7 +5999,12 @@ async fn result_copies(db: &Database, call: &str, text: &str) -> (i64, i64) {
 async fn forget_message_clears_an_expand_result_that_shows_its_calls() {
     const MARK: &str = "violet-9931";
     let db = alpha_db("talk_forget_expand_calls_message");
-    let (sum, msg, _) = remembered_turn(&db, "Keep this.", "violet-9931 opens the shed door at the far end of the yard.").await;
+    let (sum, msg, _) = remembered_turn(
+        &db,
+        "Keep this.",
+        "violet-9931 opens the shed door at the far end of the yard.",
+    )
+    .await;
     let (_, core) = run(&db, rs! { says("Fine.") });
     say_ok(&core, "The ferry leaves at noon.").await;
     drop(core);
@@ -5880,7 +6030,11 @@ async fn forget_message_clears_an_expand_result_that_shows_its_calls() {
     say_ok(&core, &format!("Forget {msg}.")).await;
     let next = m.requests().last().unwrap().clone();
     for call in ["call_expand_calls", "call_expand_cut"] {
-        assert_eq!(vs(paired_tool_result(&next, call), "content"), "This item was forgotten.", "{call}");
+        assert_eq!(
+            vs(paired_tool_result(&next, call), "content"),
+            "This item was forgotten.",
+            "{call}"
+        );
         assert_eq!(result_copies(&db, call, MARK).await, (0, 0), "{call}");
     }
     assert_eq!(
@@ -5903,7 +6057,12 @@ async fn forget_line_clears_a_cut_expand_result_whose_summary_was_withdrawn_befo
 async fn forget_line_after_expands(name: &str, withdrawn: bool) {
     const MARK: &str = "violet-9931";
     let db = alpha_db(name);
-    let (sum, _, line) = remembered_turn(&db, "Keep this.", "violet-9931 opens the shed door at the far end of the yard.").await;
+    let (sum, _, line) = remembered_turn(
+        &db,
+        "Keep this.",
+        "violet-9931 opens the shed door at the far end of the yard.",
+    )
+    .await;
     let next = next_before_the_call(&db, &sum).await;
     let (m, core) = run(
         &db,
@@ -5920,7 +6079,10 @@ async fn forget_line_after_expands(name: &str, withdrawn: bool) {
     has! { vs(paired_tool_result(&before, "call_expand_calls"), "content"); "call remember", MARK, &line };
     let cut = vs(paired_tool_result(&before, "call_expand_cut"), "content");
     has! { cut; "call remember", MARK };
-    assert!(!cut.contains(&line), "the cut result must not name the line: {cut}");
+    assert!(
+        !cut.contains(&line),
+        "the cut result must not name the line: {cut}"
+    );
     if withdrawn {
         db_batch(&db, "DELETE FROM memory.summaries").await;
     }

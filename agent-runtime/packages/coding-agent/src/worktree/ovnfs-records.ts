@@ -3,8 +3,7 @@ import * as path from "node:path";
 import { getWorktreeDir, isEnoent, isRecord } from "@lina-agent-runtime/utils";
 import type { OvnfsCheckout } from "./backend";
 
-/** Reserved metadata directory in the managed worktree base. */
-export const OVNFS_RECORD_DIR = ".ovnfs";
+const OVNFS_RECORD_DIR = ".ovnfs";
 
 /** The source-to-checkout relationship outlives the checkout for session resumption. */
 export interface OvnfsRecord extends OvnfsCheckout {

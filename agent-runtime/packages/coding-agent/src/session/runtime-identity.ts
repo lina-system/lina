@@ -57,11 +57,6 @@ function resolveRuntimeIdentity(): RuntimeIdentity {
 	return current;
 }
 
-/** Adopt the main thread's build stamp for subagent workers. */
-export function adoptRuntimeIdentity(identity: RuntimeIdentity): void {
-	current = identity;
-}
-
 /** Build identity of this process, resolved when first needed. */
 export function currentRuntimeIdentity(): RuntimeIdentity {
 	return resolveRuntimeIdentity();
@@ -71,10 +66,7 @@ export function currentRuntimeIdentity(): RuntimeIdentity {
  * Whether two stamps can name the same build. An `unknown` diff matches any diff of the same commit:
  * entries written before the diff was read carry it, and it carries no information to tell builds apart.
  */
-export function sameRuntimeIdentity(
-	a: RuntimeIdentity | null | undefined,
-	b: RuntimeIdentity | null | undefined,
-): boolean {
+function sameRuntimeIdentity(a: RuntimeIdentity | null | undefined, b: RuntimeIdentity | null | undefined): boolean {
 	if (!a || !b) return !a && !b;
 	return (
 		a.version === b.version &&
@@ -111,14 +103,4 @@ export function runtimeIdentityHistory(entries: readonly SessionEntry[]): Array<
 		else if (last?.diff === UNKNOWN_DIFF && writer?.diff !== UNKNOWN_DIFF) history[history.length - 1] = writer;
 	}
 	return history;
-}
-
-/** One-line label, e.g. `18.10.4`, `18.10.4 will/topic@a1b2c3d4e5 +diff 3f2a9c01 "variant-a"`. */
-export function formatRuntimeIdentity(identity: RuntimeIdentity | null | undefined): string {
-	if (!identity) return "unknown";
-	let text = identity.version;
-	if (identity.commit) text += ` ${identity.branch ? `${identity.branch}@` : ""}${identity.commit.slice(0, 10)}`;
-	if (identity.diff) text += ` +diff ${identity.diff.slice(0, 8)}`;
-	if (identity.label) text += ` "${identity.label}"`;
-	return text;
 }
