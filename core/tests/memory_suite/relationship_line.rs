@@ -5,14 +5,15 @@ use super::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
 use crate::turn_extraction::wait_for;
 use crate::{db_init, open_conv, owner};
+use lina_core::application::affection;
+use lina_core::application::context::system_clock;
 use lina_core::application::display_rule::Reading;
 use lina_core::application::inner_life::Refusals;
 use lina_core::application::relationship_line;
+use lina_core::memory::bonds::{BondEventInput, EventKind};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::{Person, Refiner};
 use lina_core::store::{AgentId, Store};
-use lina_core::world::bonds::{self, BondEventInput, EventKind};
-use lina_core::world::context::system_clock;
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -23,9 +24,10 @@ const LINE: &str = "We sorted out that skipped backup together.";
 const NEW_LINE: &str = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
     SELECT 'a', slug, current_date, 'agent', 'They cook.' FROM memory.pages WHERE person = 'owner' AND agent_id = 'a'";
 
-/// Everything the World schema holds, as text.
-const WORLD: &str = "SELECT string_agg(query_to_xml(format('SELECT * FROM world.%I', table_name), true, false, '')::text, '')
-    FROM information_schema.tables WHERE table_schema = 'world' AND table_type = 'BASE TABLE'";
+/// Everything World and an agent's affection, friendships and tastes hold, as text.
+const WORLD: &str = "SELECT string_agg(query_to_xml(format('SELECT * FROM %I.%I', table_schema, table_name), true, false, '')::text, '')
+    FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND (table_schema = 'world'
+        OR (table_schema = 'memory' AND table_name ~ '^(bond|friendship|taste)'))";
 
 fn text(said: &str) -> Reply {
     Reply::Stream(vec![said.to_owned()], None)
@@ -111,7 +113,7 @@ async fn an_ended_quarrel_is_one_line_of_the_pairs_memory_and_none_of_world() {
     let kept: Vec<String> = rows! { o, "SELECT l.text FROM memory.lines AS l JOIN memory.pages AS p ON p.slug = l.page_slug
     WHERE p.person = 'owner' AND p.agent_id = 'a' AND l.state = 'current'" };
     assert_eq!(kept, [QUARREL]);
-    // The hurt names the message it came from. World keeps its two short phrases and none of what the message said.
+    // The hurt names the message it came from. Memory keeps its two short phrases and none of what the message said.
     let said: (i64, String) = o
         .query_one(
             "SELECT message_id, message_id::text || ':' || xmin::text FROM talk.messages WHERE uid = 'quarrel-0'",
@@ -128,7 +130,7 @@ async fn an_ended_quarrel_is_one_line_of_the_pairs_memory_and_none_of_world() {
     hurt.about_phrase = Some("a sharp word in the evening".to_owned());
     hurt.expected_phrase = Some("a calmer tone".to_owned());
     sc!(&s, "a", |tx| {
-        bonds::apply(tx, &hurt).await.unwrap();
+        affection::apply(tx, &hurt).await.unwrap();
         Ok(())
     });
     let world: String = q1!(o, WORLD);

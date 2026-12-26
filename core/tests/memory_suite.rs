@@ -49,6 +49,8 @@ macro_rules! srows {
     ($s:expr, $a:expr, $sql:expr $(, $p:expr)*) => { srows! { $s, $a, $sql $(, $p)* => |r| r.get(0) } };
 }
 
+#[path = "memory_suite/affection_moves.rs"]
+mod affection_moves;
 #[path = "memory_suite/agent_effort.rs"]
 mod agent_effort;
 #[path = "memory_suite/ask.rs"]

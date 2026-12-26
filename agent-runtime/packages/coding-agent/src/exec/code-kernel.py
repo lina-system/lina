@@ -30,19 +30,26 @@ class Cell:
         self.send = send
         self.lock = threading.RLock()
         self.pending = []
+        self.pending_chars = 0
         self.running = False
         self.interrupted = False
 
     def write(self, text):
+        if not text:
+            return
         with self.lock:
             self.pending.append(text)
-            if "\n" in text or len(text) >= FRAME_CHARS:
+            self.pending_chars += len(text)
+            if "\n" in text or self.pending_chars >= FRAME_CHARS:
                 self.flush()
 
     def flush(self):
         with self.lock:
+            if not self.pending:
+                return
             text = "".join(self.pending)
             self.pending.clear()
+            self.pending_chars = 0
             for start in range(0, len(text), FRAME_CHARS):
                 self.send(type="out", id=self.id, text=text[start : start + FRAME_CHARS])
 
@@ -248,14 +255,25 @@ def main():
 
     def execute(source, name):
         tree = ast.parse(source, name)
-        last = ast.Expression(tree.body.pop().value) if tree.body and isinstance(tree.body[-1], ast.Expr) else None
-        await_allowed = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
-        evaluate(compile(tree, name, "exec", await_allowed, True))
-        if last is not None:
-            value = evaluate(compile(last, name, "eval", await_allowed, True))
-            if value is not None:
-                names["_"] = value
-                print(repr(value))
+        slot = None
+        if tree.body and isinstance(tree.body[-1], ast.Expr):
+            last = tree.body[-1]
+            # Unique per active tree so concurrent cells sharing `__main__` never collide.
+            slot = f"__lina_cell_result_{id(tree)}__"
+            tree.body[-1] = ast.copy_location(
+                ast.Assign(targets=[ast.Name(id=slot, ctx=ast.Store())], value=last.value),
+                last,
+            )
+            ast.fix_missing_locations(tree.body[-1])
+        code = compile(tree, name, "exec", ast.PyCF_ALLOW_TOP_LEVEL_AWAIT, True)
+        sentinel = object()
+        try:
+            evaluate(code)
+        finally:
+            value = names.pop(slot, sentinel) if slot is not None else sentinel
+        if value is not sentinel and value is not None:
+            names["_"] = value
+            print(repr(value))
 
     def run(cell, source):
         name = f"<cell {cell.id}>"

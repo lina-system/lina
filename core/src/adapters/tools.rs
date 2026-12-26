@@ -746,7 +746,7 @@ mod tests {
             inner_life: tokio::sync::Notify::new(), refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
             summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
-            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+            world_state: std::sync::Arc::new(crate::application::context::Disabled),
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
         let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true, mode: crate::talk::Mode::App };
@@ -794,7 +794,7 @@ mod tests {
             inner_life: tokio::sync::Notify::new(), refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
             summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
-            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+            world_state: std::sync::Arc::new(crate::application::context::Disabled),
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
         let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true, mode: crate::talk::Mode::App };
@@ -831,7 +831,7 @@ mod tests {
             inner_life: tokio::sync::Notify::new(), refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
             summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
-            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+            world_state: std::sync::Arc::new(crate::application::context::Disabled),
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
         let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true, mode: crate::talk::Mode::App };
@@ -874,7 +874,7 @@ mod tests {
             inner_life: tokio::sync::Notify::new(), refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
             summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
-            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+            world_state: std::sync::Arc::new(crate::application::context::Disabled),
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
         let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true, mode: crate::talk::Mode::App };

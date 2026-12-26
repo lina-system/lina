@@ -64,6 +64,31 @@ describe("credential regex literal prefilter", () => {
 		}
 	});
 
+	it("redacts a key that a hyphen joins to the word before it", () => {
+		const gated = new SecretObfuscator(builtinCredentialSecretEntries(), KEY);
+		const { BearerToken: _bearer, PrivateKey: _pem, ...prefixed } = TOKENS;
+		for (const [name, tokens] of Object.entries(prefixed)) {
+			for (const token of tokens) {
+				const redacted = gated.obfuscate(`open /srv/backup-${token}/notes.txt`);
+				expect(redacted, `${name}: ${token}`).toMatch(/^open \/srv\/backup-\$\$[^/]+\$\$\/notes\.txt$/);
+			}
+		}
+	});
+
+	it("keeps an ordinary name that holds the letters of a prefix after a hyphen", () => {
+		const gated = new SecretObfuscator(builtinCredentialSecretEntries(), KEY);
+		for (const name of [
+			"docs/risk-management-plan-for-the-second-half-of-the-year-2026-and-later.md",
+			"locales/messages-sk-translations-for-the-settings-and-the-first-run-screens.json",
+			"dist/messages-SK-translations-for-the-settings-and-the-first-run-DfG3kLm9.js",
+			"backup-sk-notes-of-the-meeting-about-the-new-office-building-20241215T101500",
+			"run-npm_configuration.log",
+			"messages-en-SG.properties",
+		]) {
+			expect(gated.obfuscate(name)).toBe(name);
+		}
+	});
+
 	it("skips the regex over text with no candidate prefix and leaves it untouched", () => {
 		const gated = new SecretObfuscator(builtinCredentialSecretEntries(), KEY);
 		const text = "token_expiry_seconds = 3600; nothing credential-shaped here";

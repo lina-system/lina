@@ -25,12 +25,12 @@ LINA's own layer over the forked packages: the program's entry, the frames it ex
 ## Conventions
 
 - **Turn a fork feature off by setting.** `Engine.start` in `host.ts` passes the session's switches to `Settings.isolated`. The fork's repeat guards, retries and reminders are off there: the core counts the calls of a turn and sends `retry` itself.
-- **Imports.** Modules of `coding-agent` are imported by relative path, the other packages by name. Outside `agent-runtime/`, only `contracts/` may be imported: `scripts/ci/check_module_graph.py` scans this folder.
+- **Imports.** Modules of `coding-agent` are imported by relative path, the other packages by name; `host.ts` loads `agent-runtime/packages/utils/src/ar/asar.ts` by path. Outside `agent-runtime/`, only `contracts/` may be imported: `scripts/ci/check_module_graph.py` scans this folder.
 - **Reasoning efforts** come from `contracts/models/efforts.json`. Do not write a second list.
 - **Text the model reads** is in the `.md` files here. `bun run gen:prompts` does not scan this folder, so a template error shows only when a test renders the file.
 - **Prompt size.** `test/prompt-contract.test.ts` limits the length of `subagent-block.md` and `tool-search.md` and refuses old LINA names in them.
 - **The tool list and prompt prefix keep the same bytes** through a session. A discovered tool's schema arrives in a tool result, never in the list. The same test holds this.
-- **Types are not checked here.** `bun run check:ts` lints this folder but type-checks only `agent-runtime/packages/*`. Run the tests that load your change.
+- **Types are not checked here.** `bun run check:ts` lints this folder but does not check its format, and type-checks only `agent-runtime/packages/*`. Run the tests that load your change.
 - **Most tests** start `bin.ts` as a child process and wait for frames with `nextOfType` or `untilSettled`. The model is `lina-mock-magpie` ([mock.md](../../docs/core/mock.md)).
 
 ## Anti-patterns

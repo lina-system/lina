@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { acquireFileLock } from "../src/file-lock";
 import {
 	isSqliteCorruptionError,
 	openSqliteDatabase,
@@ -10,6 +11,7 @@ import {
 	SALVAGE_MAX_IMAGE_BYTES,
 } from "../src/sqlite";
 import { TempDir } from "../src/temp";
+import { waitForReadyFile } from "./helpers/Uutils2";
 
 type Leaf = { page: number; ids: number[] };
 
@@ -501,4 +503,157 @@ describe("readSalvageableRows", () => {
 		expect(ids.filter(id => id <= 4 || (id >= 13 && id <= 16))).toEqual([]);
 		expect(new Set(ids).size).toBe(ids.length);
 	});
+});
+
+function spawnSqliteOpener(args: string[]): Bun.Subprocess<"ignore", "pipe", "pipe"> {
+	return Bun.spawn([process.execPath, path.join(import.meta.dir, "fixtures/sqlite-opener.ts"), ...args], {
+		cwd: path.resolve(import.meta.dir, "../../.."),
+		env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+}
+
+async function readOpenerResult(
+	proc: Bun.Subprocess<"ignore", "pipe", "pipe">,
+): Promise<{ ok: boolean; count: number }> {
+	const [stdout, stderr, code] = await Promise.all([
+		new Response(proc.stdout).text(),
+		new Response(proc.stderr).text(),
+		proc.exited,
+	]);
+	expect(code, stderr).toBe(0);
+	return JSON.parse(stdout) as { ok: boolean; count: number };
+}
+
+describe("concurrent startup initialization", () => {
+	test("four concurrent openers in a fresh directory all succeed when creation takes more than 5 seconds", async () => {
+		await using dir = await TempDir.create("@omp-sqlite-slow-create-");
+		const dbPath = dir.join("store.db");
+		const readyPath = dir.join("ready");
+		const releasePath = dir.join("release");
+
+		const creator = spawnSqliteOpener(["creator", dbPath, readyPath, releasePath]);
+		await waitForReadyFile(readyPath, creator);
+
+		const peers = [1, 2, 3].map(i => spawnSqliteOpener(["opener", dbPath, `peer-${i}`]));
+		await Bun.sleep(5_500);
+		await Bun.write(releasePath, "go");
+
+		const results = await Promise.all([creator, ...peers].map(readOpenerResult));
+		for (const result of results) expect(result.ok).toBe(true);
+		using db = new Database(dbPath, { readonly: true });
+		expect(db.query<{ count: number }, []>("SELECT count(*) AS count FROM entries").get()?.count).toBe(4);
+	}, 30_000);
+
+	test("a cancelled waiter rejects immediately while creation is still held", async () => {
+		await using dir = await TempDir.create("@omp-sqlite-cancel-");
+		const dbPath = dir.join("store.db");
+		const readyPath = dir.join("ready");
+		const releasePath = dir.join("release");
+
+		const creator = spawnSqliteOpener(["creator", dbPath, readyPath, releasePath]);
+		try {
+			await waitForReadyFile(readyPath, creator);
+			const controller = new AbortController();
+			const waiting = openSqliteDatabase(
+				dbPath,
+				db => {
+					db.run("CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
+					return db;
+				},
+				{ signal: controller.signal },
+			);
+			await Bun.sleep(150);
+			const t0 = Date.now();
+			controller.abort();
+			await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+			expect(Date.now() - t0).toBeLessThan(500);
+		} finally {
+			await Bun.write(releasePath, "go").catch(() => {});
+			await creator.exited;
+		}
+	}, 20_000);
+
+	test("SIGKILL of the creating process releases the lock so waiting peers open cleanly", async () => {
+		await using dir = await TempDir.create("@omp-sqlite-crash-");
+		const dbPath = dir.join("store.db");
+		const readyPath = dir.join("ready");
+		const releasePath = dir.join("release");
+
+		const creator = spawnSqliteOpener(["creator", dbPath, readyPath, releasePath]);
+		await waitForReadyFile(readyPath, creator);
+		const peers = [1, 2, 3].map(i => spawnSqliteOpener(["opener", dbPath, `peer-${i}`]));
+		await Bun.sleep(200);
+
+		process.kill(creator.pid, "SIGKILL");
+		await creator.exited;
+
+		const results = await Promise.all(peers.map(readOpenerResult));
+		for (const result of results) expect(result.ok).toBe(true);
+		using db = new Database(dbPath, { readonly: true });
+		expect(db.query<{ count: number }, []>("SELECT count(*) AS count FROM entries").get()?.count).toBe(3);
+	}, 20_000);
+
+	test("a broken home or hung initializer fails with its error in bounded time", async () => {
+		await using dir = await TempDir.create("@omp-sqlite-broken-");
+
+		// dbPath is an existing directory
+		const dirAsDb = dir.join("is-a-dir.db");
+		await fs.promises.mkdir(dirAsDb);
+		const dirFailure = await failureOf(() =>
+			openSqliteDatabase(dirAsDb, db => db.run("CREATE TABLE t (id INTEGER)")),
+		);
+		expect(dirFailure.message).toContain(dirAsDb);
+
+		// read-only directory (skip permission check when running as root)
+		if (process.getuid?.() !== 0) {
+			const roDir = dir.join("ro");
+			await fs.promises.mkdir(roDir, { mode: 0o500 });
+			try {
+				const roDb = path.join(roDir, "store.db");
+				const roFailure = await failureOf(() =>
+					openSqliteDatabase(roDb, db => db.run("CREATE TABLE t (id INTEGER)")),
+				);
+				expect(roFailure.message).toContain(roDb);
+			} finally {
+				await fs.promises.chmod(roDir, 0o700);
+			}
+		}
+
+		// hung holder of the initialization lock times out cleanly with SQLITE_BUSY
+		const hungDb = dir.join("hung.db");
+		const held = await acquireFileLock(`${hungDb}.init`, { retries: 1, retryDelayMs: 0 });
+		try {
+			const t0 = Date.now();
+			const hungFailure = await failureOf(() =>
+				openSqliteDatabase(hungDb, db => db.run("CREATE TABLE t (id INTEGER)"), {
+					initLockTimeoutMs: 300,
+				}),
+			);
+			expect(Date.now() - t0).toBeLessThan(2_000);
+			expect(hungFailure.message).toContain(hungDb);
+			expect((hungFailure as { code?: unknown }).code).toBe("SQLITE_BUSY");
+		} finally {
+			held.release();
+		}
+	}, 20_000);
+
+	test("four concurrent openers succeed when the database already exists", async () => {
+		await using dir = await TempDir.create("@omp-sqlite-warm-");
+		const dbPath = dir.join("store.db");
+		using seed = new Database(dbPath);
+		seed.run("PRAGMA journal_mode=WAL");
+		seed.run("CREATE TABLE entries (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
+		seed.run("INSERT INTO entries (value) VALUES ('seed')");
+		seed.close();
+
+		const results = await Promise.all(
+			[1, 2, 3, 4].map(i => readOpenerResult(spawnSqliteOpener(["opener", dbPath, `warm-${i}`]))),
+		);
+		for (const result of results) expect(result.ok).toBe(true);
+		using db = new Database(dbPath, { readonly: true });
+		expect(db.query<{ count: number }, []>("SELECT count(*) AS count FROM entries").get()?.count).toBe(5);
+	}, 20_000);
 });

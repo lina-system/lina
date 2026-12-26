@@ -4,7 +4,7 @@
 //! It holds the durable queue, cursor and timer orchestration, cross-session `episode_key`
 //! deduplication, lease-based resume after an interruption, one tool-free `WorldClient` call
 //! (`WorldStep::InnerJudgment`), strict `deny_unknown_fields` answer validation against the single
-//! `world::bonds::KINDS` table, code-only record facts and atomic commit, correction, forget and
+//! `memory::bonds::KINDS` table, code-only record facts and atomic commit, correction, forget and
 //! delete safety. The numbers in `AppraisalConfig` and the starting strengths in `KINDS` are a
 //! replaceable baseline: how experience should shape a reading is open research (`#2166`).
 
@@ -16,7 +16,9 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::application::affection;
 use crate::goals;
+use crate::memory::bonds::{self, ApplyResult, BondError, BondEventInput, EventKind, SourceOrigin};
 use crate::memory::exclusion;
 use crate::memory::inner::{
     self, InnerError, InnerNoteRecord, InnerSource, InnerState, NewInnerNote,
@@ -31,9 +33,9 @@ use crate::scheduler;
 use crate::settings::ModelChoice;
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk::records;
-use crate::world::bonds::{self, ApplyResult, BondError, BondEventInput, EventKind, SourceOrigin};
-use crate::world::friendships;
+use crate::world::character;
 use crate::world::models::{WorldModels, WorldStep};
+use crate::world::switch;
 
 /// The baseline numbers of the job in one place (not tuned).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +96,7 @@ const EXCLUDED_NATIVE_KEYS: &[&str] = &[
     "irreversible",
 ];
 
-/// Builds the single placeholder system prompt carrying `world::bonds::KINDS` definitions verbatim.
+/// Builds the single placeholder system prompt carrying `memory::bonds::KINDS` definitions verbatim.
 pub fn appraisal_system_prompt() -> String {
     let definitions = bonds::render_kind_definitions();
     let record_facts = bonds::KINDS
@@ -161,7 +163,7 @@ pub struct AppraisalAnswer {
     pub reluctance: bool,
 }
 
-/// Validated appraisal ready for atomic commit through `memory::inner` and `world::bonds`.
+/// Validated appraisal ready for atomic commit through `memory::inner` and `memory::bonds`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedAppraisal {
     pub kind: Option<EventKind>,
@@ -419,7 +421,7 @@ fn shape_fault(raw: &str) -> String {
     }
 }
 
-/// Parses and validates a raw JSON appraisal reply against `world::bonds::KINDS` and `named`.
+/// Parses and validates a raw JSON appraisal reply against `memory::bonds::KINDS` and `named`.
 pub fn parse_and_validate_answer(
     raw_json: &str,
     named: &Named,
@@ -516,7 +518,7 @@ pub async fn enqueue_new_owner_messages(
     store
         .scoped(agent, async |tx| {
             let prev_cursor = inner_deriver::read_cursor(tx, person_id, stream).await?;
-            let Some(active_since) = friendships::active_since(tx).await? else {
+            let Some(active_since) = switch::active_since(tx).await? else {
                 return Ok(ScanOutcome {
                     cursor: prev_cursor,
                     ..ScanOutcome::default()
@@ -674,7 +676,7 @@ pub async fn enqueue_event(
     store
         .scoped(agent, async |tx| {
             // The switch before the message and job rows; the store refuses the new row while World is off.
-            friendships::active_since(tx).await?;
+            switch::active_since(tx).await?;
             inner_deriver::enqueue(tx, input).await
         })
         .await
@@ -693,13 +695,13 @@ pub async fn apply_record_fact(
     }
     store
         .scoped_attempt(agent, async |tx| {
-            if friendships::active_since(tx)
+            if switch::active_since(tx)
                 .await?
                 .is_none_or(|since| input.occurred_at < since)
             {
                 return Ok(Err(DeriverError::WorldOff));
             }
-            match bonds::apply(tx, input).await {
+            match affection::apply(tx, input).await {
                 Ok(applied) => Ok(Ok(applied)),
                 Err(BondError::Store(store_err)) => Err(store_err),
                 Err(other) => Ok(Err(DeriverError::Bond(other))),
@@ -720,7 +722,7 @@ pub async fn fire_due_timers(
     store
         .scoped_attempt(agent, async |tx| {
             let mut outcome = TimerFireOutcome::default();
-            if friendships::active_since(tx).await?.is_none() {
+            if switch::active_since(tx).await?.is_none() {
                 return Ok(Ok(outcome));
             }
             let fired = inner_deriver::fire_due_timers(tx, person_id, now).await?;
@@ -736,7 +738,7 @@ pub async fn fire_due_timers(
                         ev.person_id = person_id.to_owned();
                         ev.message_id = timer.source_message_id;
                         ev.source_revision = timer.source_revision.clone();
-                        match bonds::apply(tx, &ev).await {
+                        match affection::apply(tx, &ev).await {
                             Ok(_) => {}
                             Err(BondError::Store(s)) => return Err(s),
                             Err(other) => return Ok(Err(DeriverError::Bond(other))),
@@ -744,7 +746,7 @@ pub async fn fire_due_timers(
                         outcome.no_answer_recorded += 1;
                     }
                     TimerKind::MoodDecay => {
-                        // Continuous decay is computed by code in `world::bonds::read` with no model.
+                        // Continuous decay is computed by code in `memory::bonds::read` with no model.
                         outcome.mood_decay_due += 1;
                     }
                     TimerKind::AfterGap => {
@@ -912,7 +914,7 @@ async fn is_past(
     now: DateTime<Utc>,
 ) -> Result<bool, StoreError> {
     let too_old = job.occurred_at < now - TimeDelta::hours(MAX_JOB_AGE_HOURS);
-    let active_since = friendships::active_since(tx).await?;
+    let active_since = switch::active_since(tx).await?;
     Ok(too_old || active_since.is_some_and(|on| job.occurred_at < on))
 }
 
@@ -931,8 +933,8 @@ async fn prepare_context(
                 inner_deriver::withdraw_claimed(tx, job.job_id, job.claim_token, now).await?;
                 return Ok(None);
             }
-            let persona = bonds::read_persona(tx).await?;
-            let bond_state = bonds::read(tx, agent, person_id, now).await?;
+            let persona = character::read_persona(tx).await?;
+            let bond_state = affection::read(tx, agent, person_id, now).await?;
             let notes = inner::list_for_person(tx, person_id).await?;
             let (held_notes, held_revisions) = build_held_inputs(&notes);
             let let_go_notes = let_go_inputs(&notes, config.earlier_items);
@@ -1213,7 +1215,7 @@ pub async fn run_once(
         .scoped_attempt(agent, async |tx| {
             // The switch comes before any row lock (0427_world_switch.sql). Turned off, or off and on again, while
             // the call ran: the switch has withdrawn this job.
-            if friendships::active_since(tx)
+            if switch::active_since(tx)
                 .await?
                 .is_none_or(|since| job.occurred_at < since)
             {
@@ -1259,7 +1261,7 @@ pub async fn run_once(
             // every note the request carried unconditionally (including null-kind appraisals, whose
             // correction leaves bond revision unchanged) before writing anything.
             bonds::lock_pair(tx, person_id).await?;
-            let current_bond = bonds::read(tx, agent, person_id, now).await?;
+            let current_bond = affection::read(tx, agent, person_id, now).await?;
             if current_bond.revision != prepared.bond_revision {
                 return Ok(Err(CommitAbort::Retry {
                     reason: "prior bond state changed during appraisal".to_owned(),
@@ -1371,7 +1373,7 @@ pub async fn run_once(
                 ev.turn_id = prepared.source_turn_id;
                 ev.message_id = Some(*message_id);
                 ev.source_revision = Some(revision.clone());
-                match bonds::apply(tx, &ev).await {
+                match affection::apply(tx, &ev).await {
                     Ok(_) => {}
                     Err(BondError::Store(store_err)) => return Err(store_err),
                     Err(other) => {
@@ -1412,7 +1414,7 @@ pub async fn run_once(
                 ev.expected_phrase = validated.expected.clone();
                 ev.message_id = Some(*message_id);
                 ev.source_revision = Some(revision.clone());
-                let applied = match bonds::apply(tx, &ev).await {
+                let applied = match affection::apply(tx, &ev).await {
                     Ok(ok) => ok,
                     Err(BondError::Store(store_err)) => return Err(store_err),
                     Err(other) => {

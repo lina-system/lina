@@ -136,6 +136,15 @@ fn masked(given: &[String], held: &redact::Held, text: &str) -> String {
     redact::file_content(&held.mask(&blocks), false)
 }
 
+fn mask_engine_error(secrets: &[String], raw: &str) -> String {
+    // Mask raw text first so secrets containing dropped control chars still match,
+    // then strip dropped controls (keeping line ends and tabs for multi-line key blocks)
+    // and mask again so a dropped control char cannot split a secret.
+    let raw_masked = redact::exact(secrets, raw);
+    let stripped = redact::strip_dropped_controls(&raw_masked);
+    redact::exact(secrets, &stripped)
+}
+
 fn draft_text(given: &[String], text: &str) -> String {
     let mut secrets = redact::Exact::new(given.iter().map(String::as_str));
     let visible = secrets.push(text.replace('\0', "").as_bytes());
@@ -204,7 +213,10 @@ impl Session {
         if matches!(self.phase, Phase::Ended) { return Vec::new(); }
         let emit = |e| vec![Act::Emit(e)];
         match frame {
-            FromEngine::Error { name, message } => self.end(End::Engine { name, message }),
+            FromEngine::Error { name, message } => self.end(End::Engine {
+                name: mask_engine_error(&self.secrets, &name),
+                message: mask_engine_error(&self.secrets, &message),
+            }),
             FromEngine::Hello { version, .. } => self.hello(version),
             _ if matches!(self.phase, Phase::Starting { .. }) => self.end(End::OutOfOrder),
             FromEngine::Line { line } => emit(Event::Line(line)),
@@ -664,5 +676,56 @@ mod tests {
         assert!(s.frame(FromEngine::Hello { version: VERSION, build: None }).is_empty());
         assert!(s.say("hi", When::Now, None).is_empty());
         assert!(s.output_closed().is_empty());
+    }
+
+    #[test]
+    fn engine_error_masks_exact_session_secrets() {
+        let mut s = started(CommandEnv(
+            [
+                ("DEPLOY_TOKEN".into(), "invented-token-77".into()),
+                (
+                    "MULTILINE_TOKEN".into(),
+                    "multiline-part1\nmultiline-part2".into(),
+                ),
+                ("CTRL_TOKEN".into(), "ctrl-part1\x07ctrl-part2".into()),
+            ]
+            .into(),
+        ));
+        for sep in ["\0", "\x1b", "\x7f", "\u{0085}"] {
+            let split = format!("invented-{sep}token-77");
+            let acts = s.frame(FromEngine::Error {
+                name: format!("failed {split}"),
+                message: format!("boom {split}"),
+            });
+            assert_eq!(
+                acts,
+                vec![Act::End(End::Engine {
+                    name: format!("failed {}", redact::SECRET),
+                    message: format!("boom {}", redact::SECRET),
+                })],
+                "sep={sep:?}"
+            );
+            s = started(CommandEnv(
+                [
+                    ("DEPLOY_TOKEN".into(), "invented-token-77".into()),
+                    (
+                        "MULTILINE_TOKEN".into(),
+                        "multiline-part1\nmultiline-part2".into(),
+                    ),
+                    ("CTRL_TOKEN".into(), "ctrl-part1\x07ctrl-part2".into()),
+                ]
+                .into(),
+            ));
+        }
+        assert_eq!(
+            s.frame(FromEngine::Error {
+                name: "line1\nline2\tcol".into(),
+                message: "multiline-part1\nmultiline-part2 multiline-\x1bpart1\nmultiline-part2 ctrl-part1\x07ctrl-part2".into(),
+            }),
+            vec![Act::End(End::Engine {
+                name: "line1\nline2\tcol".into(),
+                message: format!("{} {} {}", redact::SECRET, redact::SECRET, redact::SECRET),
+            })]
+        );
     }
 }

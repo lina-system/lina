@@ -826,6 +826,119 @@ describe("external command writes without OS sandboxing", () => {
 		await guard.close();
 	});
 
+	test.each([
+		{ name: "a new file", isTarget: (target: string) => target.endsWith(".log"), locked: 0o400 },
+		{ name: "its folder", isTarget: (target: string) => target.endsWith("local-a"), locked: 0o500 },
+	])("locks $name before a command starts when its first lock failed and another folder was written since", async ({
+		isTarget,
+		locked,
+	}) => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-lock-fails-once");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const [dirA, dirB] = ["local-a", "local-b"].map(name => path.join(sessionFolder, name)) as [string, string];
+		const [first, second] = [dirA, dirB].map(
+			dir =>
+				new ArtifactManager(
+					dir,
+					sessionFolder,
+					undefined,
+					async texts => [...texts],
+					fn => guard.withWrite(fn),
+				),
+		) as [ArtifactManager, ArtifactManager];
+		await guard.withWrite(async () => {
+			await fs.mkdir(dirA, { recursive: true });
+			await fs.mkdir(dirB, { recursive: true });
+		});
+
+		const realChmod = fs.chmod.bind(fs);
+		let failed: string | undefined;
+		spyOn(fs, "chmod").mockImplementation(async (target, mode) => {
+			if (failed === undefined && Number(mode) === locked && isTarget(String(target))) {
+				failed = String(target);
+				throw new Error("injected-lock-failure");
+			}
+			return realChmod(target, mode);
+		});
+
+		await expect(first.save(`${MASKED} first\n`)).rejects.toThrow("injected-lock-failure");
+		await second.save(`${MASKED} second\n`);
+
+		const lease = await guard.enterCommand();
+		try {
+			expect((await fs.lstat(failed!)).mode & 0o777).toBe(locked);
+			const write = await runShell(`for f in '${dirA}'/*; do printf '${RAW}' >> "$f"; done; printf '${RAW}' > '${dirA}/leak'`);
+			expect(write.exitCode).not.toBe(0);
+			for (const name of await fs.readdir(dirA)) {
+				expect(await Bun.file(path.join(dirA, name)).text()).not.toContain(RAW);
+			}
+		} finally {
+			lease.release();
+		}
+		await guard.close();
+	});
+
+	test.each(["a lock that failed", "an unhinted write", "a targeted write"])(
+		"makes and locks the session folder before a command when it was gone at the end of %s",
+		async kind => {
+			const sessionFolder = path.join(engineHome, "sessions", "conversation-folder-gone");
+			const dir = path.join(sessionFolder, "local");
+			const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+			const remove = async () => {
+				await unlockSessionTree(sessionFolder);
+				await fs.rm(sessionFolder, { recursive: true, force: true });
+			};
+			let removeInWrite = kind === "a targeted write";
+			const artifacts = new ArtifactManager(
+				dir,
+				sessionFolder,
+				undefined,
+				async texts => [...texts],
+				fn =>
+					guard.withWrite(async () => {
+						const result = await fn();
+						if (removeInWrite) await remove();
+						return result;
+					}),
+			);
+			await guard.withWrite(async () => {
+				await fs.mkdir(dir, { recursive: true });
+			});
+
+			if (kind === "a lock that failed") {
+				const realChmod = fs.chmod.bind(fs);
+				let fail = true;
+				spyOn(fs, "chmod").mockImplementation(async (target, mode) => {
+					if (fail && Number(mode) === 0o400) {
+						fail = false;
+						throw new Error("injected-lock-failure");
+					}
+					return realChmod(target, mode);
+				});
+				await expect(artifacts.save(`${MASKED} first\n`)).rejects.toThrow("injected-lock-failure");
+				await remove();
+				await guard.withWrite(async () => {});
+			} else if (kind === "an unhinted write") {
+				await guard.withWrite(remove);
+			} else {
+				await artifacts.save(`${MASKED} first\n`);
+				removeInWrite = false;
+			}
+			expect(await fs.exists(sessionFolder)).toBe(false);
+
+			const lease = await guard.enterCommand();
+			try {
+				expect((await fs.lstat(sessionFolder)).mode & 0o777).toBe(0o500);
+				const write = await runShell(`mkdir -p '${sessionFolder}'; printf '${RAW}' > '${sessionFolder}/leak'`);
+				expect(write.exitCode).not.toBe(0);
+				expect(await fs.readdir(sessionFolder)).toEqual([]);
+			} finally {
+				lease.release();
+			}
+			await guard.close();
+		},
+	);
+
 	test("re-locks the whole tree before waking enterCommand when the first write fails mid-unlock", async () => {
 		const sessionFolder = path.join(engineHome, "sessions", "conversation-first-unlock-fail");
 		const localDir = path.join(sessionFolder, "local");

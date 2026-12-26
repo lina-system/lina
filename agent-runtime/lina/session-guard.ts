@@ -49,11 +49,20 @@ async function mapBatched<T>(items: readonly T[], fn: (item: T) => Promise<void>
 	}
 }
 
-async function chmodIfNeeded(target: string, currentMode: number, desiredMode: number): Promise<void> {
-	if ((currentMode & MODE_BITS) === desiredMode) return;
-	await fs.chmod(target, desiredMode).catch(error => {
-		if (!isEnoent(error)) throw error;
-	});
+/** Sets the mode unless `target` already has it. Returns `false` when `target` is gone. */
+async function chmodIfNeeded(target: string, currentMode: number, desiredMode: number): Promise<boolean> {
+	return (currentMode & MODE_BITS) === desiredMode || (await chmodIfPresent(target, desiredMode));
+}
+
+/** Returns `false` when `target` is gone. */
+async function chmodIfPresent(target: string, mode: number): Promise<boolean> {
+	try {
+		await fs.chmod(target, mode);
+		return true;
+	} catch (error) {
+		if (isEnoent(error)) return false;
+		throw error;
+	}
 }
 
 function relativeWithin(root: string, target: string): string | undefined {
@@ -127,30 +136,28 @@ async function classifyEntries(
 	return { dirs, files };
 }
 
-async function lockTree(root: string, state?: { hasEntries: boolean }, isRoot = true): Promise<void> {
+/** Returns `false` when `root` is gone or a symlink, so nothing was locked. */
+async function lockTree(root: string, state?: { hasEntries: boolean }, isRoot = true): Promise<boolean> {
 	let stat;
 	try {
 		stat = await fs.lstat(root);
 	} catch (error) {
-		if (isEnoent(error)) return;
+		if (isEnoent(error)) return false;
 		throw error;
 	}
-	if (stat.isSymbolicLink()) return;
+	if (stat.isSymbolicLink()) return false;
 	if (!stat.isDirectory()) {
-		await chmodIfNeeded(root, stat.mode, FILE_LOCKED | (stat.mode & OWNER_EXEC_BIT));
-		return;
+		return chmodIfNeeded(root, stat.mode, FILE_LOCKED | (stat.mode & OWNER_EXEC_BIT));
 	}
 	// Ensure directory is readable/searchable before descending in case of a partial prior lock.
 	if ((stat.mode & DIR_LOCKED) !== DIR_LOCKED) {
-		await fs.chmod(root, DIR_WRITABLE).catch(error => {
-			if (!isEnoent(error)) throw error;
-		});
+		await chmodIfPresent(root, DIR_WRITABLE);
 	}
 	let entries: nodeFs.Dirent[];
 	try {
 		entries = await fs.readdir(root, { withFileTypes: true });
 	} catch (error) {
-		if (isEnoent(error)) return;
+		if (isEnoent(error)) return false;
 		throw error;
 	}
 	if (isRoot && state && entries.length > 0) state.hasEntries = true;
@@ -171,15 +178,15 @@ async function lockTree(root: string, state?: { hasEntries: boolean }, isRoot = 
 	for (const dir of dirs) {
 		await lockTree(dir, state, false);
 	}
-	await chmodIfNeeded(root, (stat.mode & DIR_LOCKED) !== DIR_LOCKED ? DIR_WRITABLE : stat.mode, DIR_LOCKED);
+	return chmodIfNeeded(root, (stat.mode & DIR_LOCKED) !== DIR_LOCKED ? DIR_WRITABLE : stat.mode, DIR_LOCKED);
 }
 
 /**
  * Locks a directory tree read-only bottom-up (0400/0500 files preserving owner execute, 0500 dirs),
  * never following symlinks.
  */
-export function lockSessionTree(root: string): Promise<void> {
-	return lockTree(root);
+export async function lockSessionTree(root: string): Promise<void> {
+	await lockTree(root);
 }
 
 /**
@@ -262,6 +269,8 @@ export class SessionFolderGuard {
 	#createdForLock = false;
 	#locked = false;
 	#rootVerifiedLocked = false;
+	// Set while a lock runs and left set when it fails: what it missed is unknown, so the next lock covers the whole tree.
+	#lockIncomplete = false;
 	#transition: Promise<void> | undefined;
 	readonly #waiters: Array<() => void> = [];
 
@@ -344,10 +353,19 @@ export class SessionFolderGuard {
 				await fs.mkdir(this.#folder, { recursive: true });
 				this.#createdForLock = true;
 			}
-			await lockSessionTree(this.#folder);
-			this.#locked = true;
-			this.#rootVerifiedLocked = true;
+			await this.#lockFolder();
+			if (!this.#locked) throw new Error("The session folder could not be locked");
 		});
+	}
+
+	/** Locks the whole session folder. It counts as locked only when it was there and was locked. */
+	async #lockFolder(): Promise<void> {
+		const state = { hasEntries: false };
+		const locked = await lockTree(this.#folder, state);
+		if (state.hasEntries) this.#createdForLock = false;
+		this.#locked = locked;
+		this.#rootVerifiedLocked = locked;
+		this.#lockIncomplete = false;
 	}
 
 	/**
@@ -404,10 +422,8 @@ export class SessionFolderGuard {
 		target.lockFile = async filePath => {
 			if (this.#writeScope !== "targeted") return;
 			this.#createdForLock = false;
+			await chmodIfPresent(filePath, FILE_LOCKED);
 			target.created.delete(filePath);
-			await fs.chmod(filePath, FILE_LOCKED).catch(error => {
-				if (!isEnoent(error)) throw error;
-			});
 		};
 	}
 
@@ -417,13 +433,8 @@ export class SessionFolderGuard {
 		this.#clearTargeted();
 		this.#locked = false;
 		this.#rootVerifiedLocked = false;
-		if (await pathExists(this.#folder)) {
-			const state = { hasEntries: false };
-			await lockTree(this.#folder, state);
-			if (state.hasEntries) this.#createdForLock = false;
-			this.#locked = true;
-			this.#rootVerifiedLocked = true;
-		}
+		this.#lockIncomplete = true;
+		await this.#lockFolder();
 	}
 
 	async #unlockAndTrack(key: string, unlock: () => Promise<void>, onFail?: () => void): Promise<void> {
@@ -481,28 +492,23 @@ export class SessionFolderGuard {
 				throw error;
 			}
 			if (rootStat.isSymbolicLink() || (rootStat.mode & MODE_BITS) !== DIR_LOCKED) {
-				const state = { hasEntries: false };
-				await lockTree(this.#folder, state);
-				if (state.hasEntries) this.#createdForLock = false;
-				this.#rootVerifiedLocked = true;
-				this.#locked = true;
+				await this.#lockFolder();
 				return;
 			}
 			this.#rootVerifiedLocked = true;
 		}
 		if (files.length > 0) {
 			await mapBatched(files, async file => {
-				await fs.chmod(file, FILE_LOCKED).catch(error => {
-					if (!isEnoent(error)) throw error;
-				});
+				await chmodIfPresent(file, FILE_LOCKED);
 			});
 		}
+		let present = true;
 		for (const dir of dirs) {
-			await fs.chmod(dir, DIR_LOCKED).catch(error => {
-				if (!isEnoent(error)) throw error;
-			});
+			if (!(await chmodIfPresent(dir, DIR_LOCKED))) present = false;
 		}
-		this.#locked = true;
+		// A missing folder may mean the session folder went with it, so the next command checks the whole tree.
+		this.#locked = present;
+		if (!present) this.#rootVerifiedLocked = false;
 	}
 
 	/**
@@ -720,17 +726,16 @@ export class SessionFolderGuard {
 		this.#fullUnlocked = false;
 		await this.#runTransition(async () => {
 			this.#locked = false;
-			if (scope === "targeted" && !this.#commandSeen) {
+			const targeted = scope === "targeted" && !this.#commandSeen && !this.#lockIncomplete;
+			this.#lockIncomplete = true;
+			if (targeted) {
 				await this.#lockTargetedBatch();
+				this.#lockIncomplete = false;
 				return;
 			}
 			this.#rootVerifiedLocked = false;
 			this.#clearTargeted();
-			const state = { hasEntries: false };
-			await lockTree(this.#folder, state);
-			if (state.hasEntries) this.#createdForLock = false;
-			this.#locked = true;
-			this.#rootVerifiedLocked = true;
+			await this.#lockFolder();
 		});
 	}
 

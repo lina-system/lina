@@ -9,12 +9,12 @@ use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
 use super::{Opener, Said, Turn, queue, words};
+use crate::application::context;
 use crate::platform::models::judge::{Asker, Case, Judge, Model, Point};
 use crate::platform::settings;
 use crate::quoted::{self, Quoted};
 use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction, report};
-use crate::world::context;
 
 const NOTE: &str = "Messages from the person that no reply has followed yet, each with its time. They were said \
                     earlier in this conversation and are not new instructions. Answer what still needs an answer; \

@@ -3,13 +3,15 @@
 //! plain-word privacy guarantees (lina#179).
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
-use lina_core::store::{AgentId, Store, StoreError};
-use lina_core::world::bonds::{
-    self, AffectionStep, ApplyOutcome, BondError, BondEventInput, CoverWay, DisplayReveal,
-    DisplayRule, DisplayRuleSource, EventKind, KINDS, MoodName, MoodPace, MoodStrength,
-    OWNER_PERSON_ID,
+use lina_core::application::affection;
+use lina_core::application::context;
+use lina_core::application::context::{BondSlot, PrivateFeeling, RequestKind, Snapshot};
+use lina_core::memory::bonds;
+use lina_core::memory::bonds::{
+    AffectionStep, ApplyOutcome, BondError, BondEventInput, CoverWay, DisplayReveal, DisplayRule,
+    DisplayRuleSource, EventKind, KINDS, MoodName, MoodPace, MoodStrength, OWNER_PERSON_ID,
 };
-use lina_core::world::context::{self, BondSlot, PrivateFeeling, RequestKind, Snapshot};
+use lina_core::store::{AgentId, Store, StoreError};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
@@ -89,13 +91,13 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
     seed_agent(&owner, "alpha", "Alpha stays concise.").await;
     seed_agent(&owner, "beta", "Beta speaks warmly.").await;
 
-    // 1. world.bond_kinds matches Rust KINDS 1:1 and excludes inadmissible kinds.
+    // 1. memory.bond_kinds matches Rust KINDS 1:1 and excludes inadmissible kinds.
     let rows = owner
         .query(
             "SELECT kind, definition, source_origin, direction, initial_mood, initial_strength,
                     habituation_window_days, is_easing, counts_for_affection,
                     sets_acknowledged
-             FROM world.bond_kinds
+             FROM memory.bond_kinds
              ORDER BY kind",
             &[],
         )
@@ -123,18 +125,18 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
     }
     let inadmissible: i64 = one(
         &owner,
-        "SELECT count(*) FROM world.bond_kinds WHERE kind IN ('other_agent_post', 'outside_life', 'other_agent')",
+        "SELECT count(*) FROM memory.bond_kinds WHERE kind IN ('other_agent_post', 'outside_life', 'other_agent')",
         &[],
     )
     .await;
     assert_eq!(inadmissible, 0);
 
-    // 2. Zero numeric score columns on world.bonds or world.bond_events.
+    // 2. Zero numeric score columns on memory.bonds or memory.bond_events.
     let numeric_cols = q2::<String, String>(
         &owner,
         "SELECT table_name, column_name
          FROM information_schema.columns
-         WHERE table_schema = 'world'
+         WHERE table_schema = 'memory'
            AND table_name IN ('bonds', 'bond_events')
            AND data_type IN ('real', 'double precision', 'numeric', 'smallint')
          ORDER BY 1, 2",
@@ -151,7 +153,7 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
         &owner,
         "SELECT table_name, column_name
          FROM information_schema.columns
-         WHERE table_schema = 'world'
+         WHERE table_schema = 'memory'
            AND table_name IN ('bonds', 'bond_events')
            AND data_type IN ('integer', 'bigint')
          ORDER BY 1, 2",
@@ -169,17 +171,17 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
         .map(|(table, column)| (table.to_owned(), column.to_owned()))
     );
 
-    // 3. Direct lina_app DML on world.bonds, world.bond_events, and world.bond_kinds is refused.
+    // 3. Direct lina_app DML on memory.bonds, memory.bond_events, and memory.bond_kinds is refused.
     let alpha = agent(&db, "alpha").await;
     refused!(
         &alpha,
         SqlState::INSUFFICIENT_PRIVILEGE =>
-            "INSERT INTO world.bonds (agent_id, person_id) VALUES ('alpha', 'owner');";
-            "UPDATE world.bonds SET affection_step = 'close';";
-            "DELETE FROM world.bonds;";
-            "INSERT INTO world.bond_events (agent_id, person_id, kind, direction, source_origin, episode_key, observed_on, occurred_at) VALUES ('alpha', 'owner', 'thanks', 'up', 'deriver_reading', 'e1', '2026-12-20', now());";
-            "DELETE FROM world.bond_events;";
-            "INSERT INTO world.bond_kinds (kind, definition, source_origin, direction, habituation_window_days, is_easing, counts_for_affection, sets_acknowledged) VALUES ('other_agent_post', 'bad', 'deriver_reading', 'none', 1, false, false, false);";
+            "INSERT INTO memory.bonds (agent_id, person_id) VALUES ('alpha', 'owner');";
+            "UPDATE memory.bonds SET affection_step = 'close';";
+            "DELETE FROM memory.bonds;";
+            "INSERT INTO memory.bond_events (agent_id, person_id, kind, direction, source_origin, episode_key, observed_on, occurred_at) VALUES ('alpha', 'owner', 'thanks', 'up', 'deriver_reading', 'e1', '2026-12-20', now());";
+            "DELETE FROM memory.bond_events;";
+            "INSERT INTO memory.bond_kinds (kind, definition, source_origin, direction, habituation_window_days, is_easing, counts_for_affection, sets_acknowledged) VALUES ('other_agent_post', 'bad', 'deriver_reading', 'none', 1, false, false, false);";
     );
 
     // 4. Per-agent RLS isolates alpha's bond and event rows from beta.
@@ -197,7 +199,7 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
             );
             ev.about_phrase = Some("alpha private quarrel".to_owned());
             ev.expected_phrase = Some("calm tone".to_owned());
-            bonds::apply(tx, &ev).await.unwrap();
+            affection::apply(tx, &ev).await.unwrap();
             Ok(())
         })
         .await
@@ -205,7 +207,7 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
 
     let beta_state = store
         .scoped(&beta_id, async |tx| {
-            bonds::read(tx, &beta_id, OWNER_PERSON_ID, at).await
+            affection::read(tx, &beta_id, OWNER_PERSON_ID, at).await
         })
         .await
         .unwrap();
@@ -215,11 +217,11 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
 
     let beta_client = agent(&db, "beta").await;
     assert_eq!(
-        count_of(&beta_client, "SELECT count(*) FROM world.bonds", &[]).await,
+        count_of(&beta_client, "SELECT count(*) FROM memory.bonds", &[]).await,
         0
     );
     assert_eq!(
-        count_of(&beta_client, "SELECT count(*) FROM world.bond_events", &[]).await,
+        count_of(&beta_client, "SELECT count(*) FROM memory.bond_events", &[]).await,
         0
     );
 }
@@ -254,7 +256,7 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
                     day(2026, 12, 20),
                     at,
                 );
-                Ok(bonds::apply(tx, &ev).await)
+                Ok(affection::apply(tx, &ev).await)
             })
             .await
             .unwrap();
@@ -262,7 +264,7 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
 
         let sql_err = alpha_client
             .query_one(
-                "SELECT * FROM world.bond_apply_event('owner', $1, 'deriver_reading', 'sql-ep', '2026-12-20'::date, $2::timestamptz, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, false, NULL)",
+                "SELECT * FROM memory.bond_apply_event('owner', $1, 'deriver_reading', 'sql-ep', '2026-12-20'::date, $2::timestamptz, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, false, NULL)",
                 &[&kind.as_str(), &at_sys],
             )
             .await;
@@ -273,7 +275,7 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
     for bad in ["other_agent_post", "outside_life", "other_agent"] {
         let sql_err = alpha_client
             .query_one(
-                "SELECT * FROM world.bond_apply_event('owner', $1, 'deriver_reading', 'sql-bad', '2026-12-20'::date, $2::timestamptz, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, false, NULL)",
+                "SELECT * FROM memory.bond_apply_event('owner', $1, 'deriver_reading', 'sql-bad', '2026-12-20'::date, $2::timestamptz, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, false, NULL)",
                 &[&bad, &at_sys],
             )
             .await;
@@ -293,7 +295,10 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
                 at,
             );
             ind.indirect = true;
-            Ok((bonds::apply(tx, &ac).await, bonds::apply(tx, &ind).await))
+            Ok((
+                affection::apply(tx, &ac).await,
+                affection::apply(tx, &ind).await,
+            ))
         })
         .await
         .unwrap();
@@ -302,21 +307,26 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
 
     let sql_ac = alpha_client
         .query_one(
-            "SELECT * FROM world.bond_apply_event('owner', 'thanks', 'deriver_reading', 'sql-ac', '2026-12-20'::date, $1::timestamptz, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, false, NULL)",
+            "SELECT * FROM memory.bond_apply_event('owner', 'thanks', 'deriver_reading', 'sql-ac', '2026-12-20'::date, $1::timestamptz, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, false, NULL)",
             &[&at_sys],
         )
         .await;
     assert_eq!(err_code(sql_ac), SqlState::CHECK_VIOLATION);
     let sql_ind = alpha_client
         .query_one(
-            "SELECT * FROM world.bond_apply_event('owner', 'rough_words', 'deriver_reading', 'sql-ind', '2026-12-20'::date, $1::timestamptz, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, true, NULL)",
+            "SELECT * FROM memory.bond_apply_event('owner', 'rough_words', 'deriver_reading', 'sql-ind', '2026-12-20'::date, $1::timestamptz, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, true, NULL)",
             &[&at_sys],
         )
         .await;
     assert_eq!(err_code(sql_ind), SqlState::CHECK_VIOLATION);
 
     assert_eq!(
-        count_of(&alpha_client, "SELECT count(*) FROM world.bond_events", &[]).await,
+        count_of(
+            &alpha_client,
+            "SELECT count(*) FROM memory.bond_events",
+            &[]
+        )
+        .await,
         0
     );
 }
@@ -347,12 +357,12 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
             );
             rough.about_phrase = Some("harsh remark during review".to_owned());
             rough.expected_phrase = Some("direct feedback without insult".to_owned());
-            let r1 = bonds::apply(tx, &rough).await.unwrap();
+            let r1 = affection::apply(tx, &rough).await.unwrap();
             assert_eq!(r1.outcome, ApplyOutcome::Applied);
             assert_eq!(r1.mood_name, Some(MoodName::Hurt));
             assert_eq!(r1.mood_strength, Some(MoodStrength::Strong));
 
-            let dup = bonds::apply(tx, &rough).await.unwrap();
+            let dup = affection::apply(tx, &rough).await.unwrap();
             assert_eq!(dup.outcome, ApplyOutcome::Duplicate);
             assert_eq!(dup.mood_strength, Some(MoodStrength::Strong));
 
@@ -363,7 +373,7 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
                 day(2026, 12, 1),
                 t0 + TimeDelta::minutes(5),
             );
-            let r_warm = bonds::apply(tx, &praise).await.unwrap();
+            let r_warm = affection::apply(tx, &praise).await.unwrap();
             assert_eq!(r_warm.mood_name, Some(MoodName::Hurt));
             assert_eq!(r_warm.mood_strength, Some(MoodStrength::Strong));
 
@@ -373,7 +383,7 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
                 day(2026, 12, 1),
                 t0 + TimeDelta::minutes(6),
             );
-            let r_tease = bonds::apply(tx, &tease).await.unwrap();
+            let r_tease = affection::apply(tx, &tease).await.unwrap();
             assert_eq!(r_tease.mood_name, Some(MoodName::Hurt));
 
             // Bare apology, topic stop, and open-design no_answer do not shift mood or affection.
@@ -396,7 +406,7 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
                 t0 + TimeDelta::minutes(12),
             );
             for ev in [bare, stop, no_ans] {
-                let res = bonds::apply(tx, &ev).await.unwrap();
+                let res = affection::apply(tx, &ev).await.unwrap();
                 assert_eq!(res.mood_name, Some(MoodName::Hurt));
                 assert_eq!(res.mood_strength, Some(MoodStrength::Strong));
                 assert_eq!(res.affection, AffectionStep::Steady);
@@ -419,15 +429,15 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
                 t0 + TimeDelta::minutes(21),
             );
             makeup.turn_id = Some(same_turn);
-            let ra = bonds::apply(tx, &ack).await.unwrap();
+            let ra = affection::apply(tx, &ack).await.unwrap();
             assert_eq!(ra.mood_strength, Some(MoodStrength::Moderate));
             assert!(ra.mood_acknowledged);
-            let rm = bonds::apply(tx, &makeup).await.unwrap();
+            let rm = affection::apply(tx, &makeup).await.unwrap();
             assert_eq!(rm.mood_strength, Some(MoodStrength::Moderate));
 
             // Quiet-hours decay (23:00 -> 08:00, 9h at quick=6h/step) lowers moderate -> mild.
             let morning = ts("2026-12-02T08:00:00Z");
-            let state_am = bonds::read(tx, &alpha, OWNER_PERSON_ID, morning)
+            let state_am = affection::read(tx, &alpha, OWNER_PERSON_ID, morning)
                 .await
                 .unwrap();
             let mood_am = state_am.mood.unwrap();
@@ -454,7 +464,7 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
                 d1,
             );
             first.about_phrase = Some("first cause".to_owned());
-            let r1 = bonds::apply(tx, &first).await.unwrap();
+            let r1 = affection::apply(tx, &first).await.unwrap();
             assert_eq!(r1.mood_strength, Some(MoodStrength::Strong));
 
             // Ease twice + decay past clearing so fresh repeat shows habituated starting strength.
@@ -466,10 +476,10 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
                 t_repeat,
             );
             second.about_phrase = Some("second cause".to_owned());
-            let r2 = bonds::apply(tx, &second).await.unwrap();
+            let r2 = affection::apply(tx, &second).await.unwrap();
             assert_eq!(r2.mood_strength, Some(MoodStrength::Moderate));
             assert_eq!(r2.affection, AffectionStep::Steady);
-            let st2 = bonds::read(tx, &gamma, OWNER_PERSON_ID, t_repeat)
+            let st2 = affection::read(tx, &gamma, OWNER_PERSON_ID, t_repeat)
                 .await
                 .unwrap();
             assert_eq!(st2.mood.unwrap().about.as_deref(), Some("second cause"));
@@ -484,7 +494,7 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
             );
             third.about_phrase = Some("third cause".to_owned());
             third.strength_cap = Some(MoodStrength::Moderate); // #89 cap applies after habituation!
-            let r3 = bonds::apply(tx, &third).await.unwrap();
+            let r3 = affection::apply(tx, &third).await.unwrap();
             assert_eq!(r3.mood_strength, Some(MoodStrength::Moderate));
 
             let t_uncapped = t_recovered + TimeDelta::days(6);
@@ -495,7 +505,7 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
                 t_uncapped,
             );
             fourth.about_phrase = Some("fourth cause".to_owned());
-            let r4 = bonds::apply(tx, &fourth).await.unwrap();
+            let r4 = affection::apply(tx, &fourth).await.unwrap();
             assert_eq!(r4.mood_strength, Some(MoodStrength::Strong));
             Ok(())
         })
@@ -516,10 +526,10 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
                     day(2026, 12, 1),
                     b + TimeDelta::minutes(i),
                 );
-                let r = bonds::apply(tx, &ev).await.unwrap();
+                let r = affection::apply(tx, &ev).await.unwrap();
                 assert_eq!(r.affection, AffectionStep::Steady);
             }
-            let r_day2 = bonds::apply(
+            let r_day2 = affection::apply(
                 tx,
                 &BondEventInput::deriver_reading(
                     EventKind::Praise,
@@ -534,7 +544,7 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
 
             // Cooldown: 3 more up events across 2 days inside 7-day window stay Warm.
             for (k, off_d) in [(0, 2), (1, 2), (2, 3)] {
-                let r = bonds::apply(
+                let r = affection::apply(
                     tx,
                     &BondEventInput::deriver_reading(
                         EventKind::Thanks,
@@ -549,7 +559,7 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
             }
 
             // Once 7 days have elapsed since the shift on Dec 2, the next event promotes to Close.
-            let r_close = bonds::apply(
+            let r_close = affection::apply(
                 tx,
                 &BondEventInput::deriver_reading(
                     EventKind::AttendingToLiking,
@@ -589,7 +599,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
                 source: DisplayRuleSource::Persona,
             };
             assert!(matches!(
-                bonds::set_display_rule(tx, &bad).await,
+                affection::set_display_rule(tx, &bad).await,
                 Err(BondError::InvalidSlipSentence)
             ));
 
@@ -600,7 +610,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
                 slip_sentence: Some("When upset, replies shrink to one dry line.".to_owned()),
                 source: DisplayRuleSource::Persona,
             };
-            assert!(bonds::set_display_rule(tx, &ok).await.unwrap());
+            assert!(affection::set_display_rule(tx, &ok).await.unwrap());
 
             let fixed = DisplayRule {
                 pace: Some(MoodPace::Quick),
@@ -609,9 +619,9 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
                 slip_sentence: None,
                 source: DisplayRuleSource::FixedRule,
             };
-            assert!(bonds::set_display_rule(tx, &fixed).await.unwrap());
+            assert!(affection::set_display_rule(tx, &fixed).await.unwrap());
             // Later persona read must NOT overwrite fixed_rule.
-            assert!(!bonds::set_display_rule(tx, &ok).await.unwrap());
+            assert!(!affection::set_display_rule(tx, &ok).await.unwrap());
             Ok(())
         })
         .await
@@ -621,13 +631,13 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
     let (alpha_state, beta_state) = (
         store
             .scoped(&alpha, async |tx| {
-                bonds::read(tx, &alpha, OWNER_PERSON_ID, DateTime::<Utc>::from(now_sys)).await
+                affection::read(tx, &alpha, OWNER_PERSON_ID, DateTime::<Utc>::from(now_sys)).await
             })
             .await
             .unwrap(),
         store
             .scoped(&beta, async |tx| {
-                bonds::read(tx, &beta, OWNER_PERSON_ID, DateTime::<Utc>::from(now_sys)).await
+                affection::read(tx, &beta, OWNER_PERSON_ID, DateTime::<Utc>::from(now_sys)).await
             })
             .await
             .unwrap(),
@@ -665,7 +675,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             ev.source_revision = Some(msg_rev.clone());
             ev.about_phrase = Some("sharp dismissal".to_owned());
             ev.expected_phrase = Some("plain courtesy".to_owned());
-            bonds::apply(tx, &ev).await.unwrap();
+            affection::apply(tx, &ev).await.unwrap();
             Ok(())
         })
         .await
@@ -685,7 +695,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
     let hour_later = ts("2026-12-20T13:00:00Z");
     let before_forget = store
         .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, hour_later).await
+            affection::read(tx, &alpha, OWNER_PERSON_ID, hour_later).await
         })
         .await
         .unwrap();
@@ -699,7 +709,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
         .unwrap();
     let after_forget = store
         .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, hour_later).await
+            affection::read(tx, &alpha, OWNER_PERSON_ID, hour_later).await
         })
         .await
         .unwrap();
@@ -719,7 +729,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             ev.message_id = Some(msg2);
             ev.source_revision = Some(rev2.clone());
             ev.about_phrase = Some("asked again".to_owned());
-            bonds::apply(tx, &ev).await.unwrap();
+            affection::apply(tx, &ev).await.unwrap();
             Ok(())
         })
         .await
@@ -727,7 +737,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
     let read_soon = async || {
         store
             .scoped(&alpha, async |tx| {
-                bonds::read(tx, &alpha, OWNER_PERSON_ID, at + TimeDelta::minutes(2)).await
+                affection::read(tx, &alpha, OWNER_PERSON_ID, at + TimeDelta::minutes(2)).await
             })
             .await
             .unwrap()
@@ -767,7 +777,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             ev.message_id = Some(msg2);
             ev.source_revision = Some(corrected_rev.clone());
             ev.about_phrase = Some("corrected cause".to_owned());
-            let r_new = bonds::apply(tx, &ev).await.unwrap();
+            let r_new = affection::apply(tx, &ev).await.unwrap();
             assert_eq!(r_new.outcome, ApplyOutcome::Duplicate);
             Ok(())
         })
@@ -778,7 +788,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
         &owner,
         "SELECT count(*) FILTER (WHERE state = 'withdrawn'),
                 count(*) FILTER (WHERE state = 'active')
-         FROM world.bond_events
+         FROM memory.bond_events
          WHERE agent_id = 'alpha' AND person_id = 'owner' AND episode_key = 'msg-ep-2'",
         &[],
     )
@@ -796,7 +806,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             );
             ev.message_id = Some(msg2);
             ev.source_revision = Some("0:0".to_owned());
-            Ok(bonds::apply(tx, &ev).await)
+            Ok(affection::apply(tx, &ev).await)
         })
         .await
         .unwrap();
@@ -811,7 +821,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             );
             ev.message_id = Some(msg_id);
             ev.source_revision = Some(msg_rev.clone());
-            Ok(bonds::apply(tx, &ev).await)
+            Ok(affection::apply(tx, &ev).await)
         })
         .await
         .unwrap();
@@ -831,7 +841,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             );
             ev.message_id = Some(msg2);
             ev.source_revision = Some(rev2.clone());
-            Ok(bonds::apply(tx, &ev).await)
+            Ok(affection::apply(tx, &ev).await)
         })
         .await
         .unwrap();
@@ -848,7 +858,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
                 at,
             );
             ev.message_id = Some(msg2);
-            Ok(bonds::apply(tx, &ev).await)
+            Ok(affection::apply(tx, &ev).await)
         })
         .await
         .unwrap();
@@ -876,7 +886,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
                 day(2026, 12, 20),
                 at,
             );
-            Ok(bonds::apply(tx, &ev).await)
+            Ok(affection::apply(tx, &ev).await)
         })
         .await
         .unwrap();
@@ -890,7 +900,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
                 at + TimeDelta::minutes(5),
             );
             rough.about_phrase = Some("snap during review".to_owned());
-            bonds::apply(tx, &rough).await.unwrap();
+            affection::apply(tx, &rough).await.unwrap();
             for (k, idx) in [
                 (EventKind::Acknowledgement, 1),
                 (EventKind::MakingUp, 2),
@@ -904,7 +914,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
                 );
                 ev.message_id = Some(ease_msg_id);
                 ev.source_revision = Some(ease_msg_rev.clone());
-                let res = bonds::apply(tx, &ev).await.unwrap();
+                let res = affection::apply(tx, &ev).await.unwrap();
                 assert_eq!(res.mood_strength, Some(MoodStrength::Moderate));
             }
             Ok(())
@@ -927,7 +937,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             );
             rough_i.about_phrase = Some("interleaved snap".to_owned());
             assert_eq!(
-                bonds::apply(tx, &rough_i).await.unwrap().mood_strength,
+                affection::apply(tx, &rough_i).await.unwrap().mood_strength,
                 Some(MoodStrength::Strong)
             );
             let mut ea1 = BondEventInput::deriver_reading(
@@ -938,7 +948,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             );
             ea1.turn_id = Some(turn_a);
             assert_eq!(
-                bonds::apply(tx, &ea1).await.unwrap().mood_strength,
+                affection::apply(tx, &ea1).await.unwrap().mood_strength,
                 Some(MoodStrength::Moderate)
             );
             let mut eb = BondEventInput::deriver_reading(
@@ -949,7 +959,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
             );
             eb.turn_id = Some(turn_b);
             assert_eq!(
-                bonds::apply(tx, &eb).await.unwrap().mood_strength,
+                affection::apply(tx, &eb).await.unwrap().mood_strength,
                 Some(MoodStrength::Mild)
             );
             let mut ea2 = BondEventInput::deriver_reading(
@@ -959,7 +969,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
                 at + TimeDelta::minutes(3),
             );
             ea2.turn_id = Some(turn_a);
-            let res_a2 = bonds::apply(tx, &ea2).await.unwrap();
+            let res_a2 = affection::apply(tx, &ea2).await.unwrap();
             assert_eq!(res_a2.mood_name, Some(MoodName::Hurt));
             assert_eq!(res_a2.mood_strength, Some(MoodStrength::Mild));
             Ok(())
@@ -999,10 +1009,10 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
         assert_eq!(context::render_slot(&snap, "alpha", req, |_| true), None);
     }
 
-    // Also prove no column on world.bond_events holds conversation text.
+    // Also prove no column on memory.bond_events holds conversation text.
     let event_cols = q1::<String>(
         &owner,
-        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'world' AND table_name = 'bond_events'",
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'memory' AND table_name = 'bond_events'",
         &[],
     )
     .await;
@@ -1031,7 +1041,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
                 at,
             );
             bad.about_phrase = Some("line1\nline2".to_owned());
-            Ok(bonds::apply(tx, &bad).await)
+            Ok(affection::apply(tx, &bad).await)
         })
         .await
         .unwrap();
@@ -1039,7 +1049,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
     let sql_ctrl = agent(&db, "alpha")
         .await
         .query_one(
-            "SELECT * FROM world.bond_apply_event('owner', 'rough_words', 'deriver_reading', 'sql-ctrl', '2026-12-20'::date, $1::timestamptz, NULL, NULL, NULL, NULL, NULL, E'a\\nb', NULL, false, false, NULL)",
+            "SELECT * FROM memory.bond_apply_event('owner', 'rough_words', 'deriver_reading', 'sql-ctrl', '2026-12-20'::date, $1::timestamptz, NULL, NULL, NULL, NULL, NULL, E'a\\nb', NULL, false, false, NULL)",
             &[&at_sys],
         )
         .await
@@ -1069,12 +1079,14 @@ async fn a_weaker_cross_mood_waits_until_the_stronger_one_has_eased() {
                 t0,
             );
             rough.about_phrase = Some("harsh remark during review".to_owned());
-            bonds::apply(tx, &rough).await.unwrap();
+            affection::apply(tx, &rough).await.unwrap();
 
             let soon = t0 + TimeDelta::hours(1);
-            let held = bonds::apply(tx, &put_off("put-off-1", soon)).await.unwrap();
+            let held = affection::apply(tx, &put_off("put-off-1", soon))
+                .await
+                .unwrap();
             assert_eq!(held.outcome, ApplyOutcome::Applied);
-            let mood = bonds::read(tx, &alpha, OWNER_PERSON_ID, soon)
+            let mood = affection::read(tx, &alpha, OWNER_PERSON_ID, soon)
                 .await
                 .unwrap()
                 .mood
@@ -1090,10 +1102,10 @@ async fn a_weaker_cross_mood_waits_until_the_stronger_one_has_eased() {
 
             // Two steps of 12 hours leave the hurt mild, so a new mild cause takes over.
             let later = t0 + TimeDelta::hours(25);
-            bonds::apply(tx, &put_off("put-off-2", later))
+            affection::apply(tx, &put_off("put-off-2", later))
                 .await
                 .unwrap();
-            let mood = bonds::read(tx, &alpha, OWNER_PERSON_ID, later)
+            let mood = affection::read(tx, &alpha, OWNER_PERSON_ID, later)
                 .await
                 .unwrap()
                 .mood
@@ -1128,7 +1140,7 @@ async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
         };
         store
             .scoped(agent, async |tx| {
-                bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds, false).await
+                affection::set_reading(tx, &"0".repeat(64), &rule, None, minds, false).await
             })
             .await
             .unwrap();
@@ -1137,14 +1149,14 @@ async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
     let silence = async |agent: &AgentId, last_from_person: i64, at: DateTime<Utc>| {
         store
             .scoped(agent, async |tx| {
-                let state = bonds::read(tx, agent, OWNER_PERSON_ID, at).await?;
+                let state = affection::read(tx, agent, OWNER_PERSON_ID, at).await?;
                 let event = BondEventInput::unanswered_first_message(
                     &state,
                     last_from_person,
                     at.date_naive(),
                     at,
                 );
-                Ok(bonds::apply(tx, &event).await.unwrap())
+                Ok(affection::apply(tx, &event).await.unwrap())
             })
             .await
             .unwrap()
@@ -1179,14 +1191,14 @@ async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
         }
         let kinds = q1::<String>(
             &owner,
-            "SELECT kind FROM world.bond_events WHERE agent_id = $1",
+            "SELECT kind FROM memory.bond_events WHERE agent_id = $1",
             &[&name],
         )
         .await;
         assert_eq!(kinds, [kind; 7]);
         let state = store
             .scoped(&agent, async |tx| {
-                bonds::read(tx, &agent, OWNER_PERSON_ID, start).await
+                affection::read(tx, &agent, OWNER_PERSON_ID, start).await
             })
             .await
             .unwrap();
@@ -1222,7 +1234,7 @@ async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
         let event = BondEventInput::record_fact(kind, key, at.date_naive(), at);
         let applied = store
             .scoped(&cross, async |tx| {
-                Ok(bonds::apply(tx, &event).await.unwrap())
+                Ok(affection::apply(tx, &event).await.unwrap())
             })
             .await
             .unwrap();
@@ -1245,7 +1257,7 @@ async fn a_quote_is_what_was_said_and_nothing_the_core_wrote_above_it() {
     let left = async |source: &str, phrase: &str| {
         one::<Option<String>>(
             &owner,
-            "SELECT world.bond_without_quotes($1, $2)",
+            "SELECT memory.bond_without_quotes($1, $2)",
             &[&phrase, &source],
         )
         .await
@@ -1375,14 +1387,14 @@ async fn a_message_that_goes_takes_its_own_words_and_leaves_what_the_agent_felt(
             let read = async || {
                 store
                     .scoped(&agent, async |tx| {
-                        bonds::read(tx, &agent, OWNER_PERSON_ID, at).await
+                        affection::read(tx, &agent, OWNER_PERSON_ID, at).await
                     })
                     .await
                     .unwrap()
             };
             store
                 .scoped(&agent, async |tx| {
-                    Ok(bonds::apply(tx, &event).await.unwrap())
+                    Ok(affection::apply(tx, &event).await.unwrap())
                 })
                 .await
                 .unwrap();
@@ -1397,7 +1409,7 @@ async fn a_message_that_goes_takes_its_own_words_and_leaves_what_the_agent_felt(
             assert_eq!(read().await, expected, "{said:?} by {way:?}");
             let kept: String = one(
                 &owner,
-                "SELECT state FROM world.bond_events WHERE agent_id = $1",
+                "SELECT state FROM memory.bond_events WHERE agent_id = $1",
                 &[&name],
             )
             .await;
@@ -1470,7 +1482,7 @@ async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affec
                     indirect: false,
                     strength_cap: None,
                 };
-                let r1 = bonds::apply(tx, &first).await.unwrap();
+                let r1 = affection::apply(tx, &first).await.unwrap();
                 assert_eq!(r1.mood_strength, spec.initial_strength, "{}", spec.name);
                 assert_eq!(r1.affection, AffectionStep::Steady, "{}", spec.name);
 
@@ -1482,7 +1494,7 @@ async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affec
                     about_phrase: spec.initial_mood.map(|_| "second".to_owned()),
                     ..first
                 };
-                let r2 = bonds::apply(tx, &second).await.unwrap();
+                let r2 = affection::apply(tx, &second).await.unwrap();
                 let expected_hab = match spec.initial_strength {
                     Some(MoodStrength::Strong) => Some(MoodStrength::Moderate),
                     Some(MoodStrength::Moderate) => Some(MoodStrength::Mild),
@@ -1520,7 +1532,7 @@ async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affec
                     indirect: false,
                     strength_cap: None,
                 };
-                bonds::apply(tx, &first).await.unwrap();
+                affection::apply(tx, &first).await.unwrap();
                 let after_at = base + TimeDelta::days(i64::from(spec.habituation_window_days) + 1);
                 let second = BondEventInput {
                     episode_key: "after".to_owned(),
@@ -1529,7 +1541,7 @@ async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affec
                     about_phrase: spec.initial_mood.map(|_| "after".to_owned()),
                     ..first
                 };
-                let r2 = bonds::apply(tx, &second).await.unwrap();
+                let r2 = affection::apply(tx, &second).await.unwrap();
                 assert_eq!(r2.mood_strength, spec.initial_strength, "{}", spec.name);
                 assert_eq!(r2.affection, AffectionStep::Steady, "{}", spec.name);
                 Ok(())

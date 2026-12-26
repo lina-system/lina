@@ -170,6 +170,22 @@ pub(crate) async fn store_below(next: &str) -> (support::Unmigrated, Client) {
     (store, c)
 }
 
+/// `sql`, written for a store below 0461, with the tables and functions 0461 moved to memory under their names now.
+pub(crate) fn now_in_memory(sql: &str) -> String {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../storage/postgres/renames.tsv"
+    ))
+    .lines()
+    .map(|line| line.split('\t').collect::<Vec<_>>())
+    .filter(|row| {
+        matches!(row[0], "table" | "function")
+            && row[1].starts_with("world.")
+            && row[2].starts_with("memory.")
+    })
+    .fold(sql.to_owned(), |sql, row| sql.replace(row[1], row[2]))
+}
+
 /// Moves the ledger to where a later `lina-core migrate` keeps it, which a backup of that time reads.
 pub(crate) async fn move_ledger(c: &Client) {
     batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public" };
@@ -184,7 +200,7 @@ fn lost_only_the_unread_pace(report: &Output) {
         .lines()
         .filter(|l| l.starts_with("missing") || l.starts_with("changed"))
         .collect();
-    eq! { lost, ["missing columns: world.bond_kinds (recovery_pace_days)"], "{out}{}", String::from_utf8_lossy(&report.stderr) };
+    eq! { lost, ["missing columns: memory.bond_kinds (recovery_pace_days)"], "{out}{}", String::from_utf8_lossy(&report.stderr) };
 }
 
 pub(crate) async fn alpha_1_store() -> (support::Unmigrated, Client) {
@@ -869,7 +885,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .map(|(table, rows)| (moved(&table), rows))
         .collect();
     // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
-    // world.engine_state (0345 control row), world.bond_kinds (0358 closed-list reference rows),
+    // world.engine_state (0345 control row), memory.bond_kinds (0358 closed-list reference rows),
     // public.machine_roster (0403, one revision with the entry of the node this store holds) and
     // public.installation (0428 the id of this store).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
@@ -877,13 +893,13 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .partition(|(table, _)| stays.contains_key(table));
     ok! {
         made.get("world.engine_state") == Some(&1)
-            && made.get("world.bond_kinds") == Some(&19)
+            && made.get("memory.bond_kinds") == Some(&19)
             && made.get("public.machine_roster") == Some(&1)
             && made.get("public.installation") == Some(&1)
             && made.iter().all(|(table, &rows)| {
                 matches!(
                     table.as_str(),
-                    "world.engine_state" | "world.bond_kinds" | "public.machine_roster" | "public.installation"
+                    "world.engine_state" | "memory.bond_kinds" | "public.machine_roster" | "public.installation"
                 ) || rows == 0
             }),
         "{made:?}"
@@ -1879,13 +1895,13 @@ async fn the_world_friendships_migration_keeps_existing_world_rows_and_protects_
         FROM pg_class AS c
         JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE n.nspname || '.' || c.relname IN (
-            'world.engine_state', 'world.friendship_events', 'world.friendships'
+            'world.engine_state', 'memory.friendship_events', 'memory.friendships'
         )
         ORDER BY 1" => |r| (r.get(0), r.get(1)) };
     eq! { rls_tables, [
+        ("memory.friendship_events".to_owned(), true),
+        ("memory.friendships".to_owned(), true),
         ("world.engine_state".to_owned(), true),
-        ("world.friendship_events".to_owned(), true),
-        ("world.friendships".to_owned(), true),
     ] };
 }
 
@@ -1909,15 +1925,15 @@ async fn the_world_tastes_migration_keeps_existing_legacy_taste_rows_and_extends
     store.migrate("lina");
 
     let after: Value = q1! { c, "SELECT jsonb_build_object(
-        'tastes', (SELECT jsonb_agg(jsonb_build_array(agent_id, target_kind, label, status::text, strength)) FROM world.tastes),
-        'evidence', (SELECT jsonb_agg(jsonb_build_array(agent_id, journal_uid, weight)) FROM world.taste_evidence),
-        'events', (SELECT jsonb_agg(jsonb_build_array(agent_id, reason, changed_by)) FROM world.taste_events)
+        'tastes', (SELECT jsonb_agg(jsonb_build_array(agent_id, target_kind, label, status::text, strength)) FROM memory.tastes),
+        'evidence', (SELECT jsonb_agg(jsonb_build_array(agent_id, journal_uid, weight)) FROM memory.taste_evidence),
+        'events', (SELECT jsonb_agg(jsonb_build_array(agent_id, reason, changed_by)) FROM memory.taste_events)
     )" };
     eq! { after, before };
     let modes: (String, bool) = {
         let row = c
             .query_one(
-                "SELECT t.entry_mode, e.is_legacy FROM world.tastes t JOIN world.taste_evidence e ON e.taste_id = t.id",
+                "SELECT t.entry_mode, e.is_legacy FROM memory.tastes t JOIN memory.taste_evidence e ON e.taste_id = t.id",
                 &[],
             )
             .await
@@ -1938,16 +1954,18 @@ async fn the_visit_reasons_migration_keeps_what_was_counted_and_asks_later_visit
         SELECT v.* FROM (VALUES ('old pier', date '2026-12-01'), ('old pier', '2026-12-02'), ('old pier', '2026-12-03'),
             ('new pier', '2026-12-01'), ('new pier', '2026-12-02')) AS seen(label, day), LATERAL {visit} AS v") };
     let rows = "SELECT jsonb_build_array(
-        (SELECT jsonb_agg(to_jsonb(t) - 'turned_after_seq' - 'turned_from' ORDER BY id) FROM world.tastes AS t),
-        (SELECT jsonb_agg(to_jsonb(e) - 'is_visit' - 'visit_reason' - 'lacks_only_reason' ORDER BY evidence_seq) FROM world.taste_evidence AS e),
-        (SELECT jsonb_agg(to_jsonb(h) ORDER BY event_id) FROM world.taste_events AS h))";
+        (SELECT jsonb_agg(to_jsonb(t) - 'turned_after_seq' - 'turned_from' - 'holder' ORDER BY id) FROM world.tastes AS t),
+        (SELECT jsonb_agg(to_jsonb(e) - 'is_visit' - 'visit_reason' - 'lacks_only_reason' - 'holder' ORDER BY evidence_seq) FROM world.taste_evidence AS e),
+        (SELECT jsonb_agg(to_jsonb(h) - 'holder' ORDER BY event_id) FROM world.taste_events AS h))";
     let before: Value = q1! { c, rows };
     eq! { before[1].as_array().unwrap().len(), 5 };
 
     store.migrate("lina");
 
-    let after: Value = q1! { c, rows };
+    let after: Value = q1! { c, &now_in_memory(rows) };
     eq! { after, before };
+    let visit = "memory.record_taste_evidence('place', label, 'like', 1::smallint, 'conversation:' || day,
+        'conversation', day, 'agent_reaction', 'msg:' || day, '1', NULL, NULL, NULL, NULL, 'real', false, '{}', NULL, NULL)";
     // One more visit of the kind that made the first a taste and the second nearly one: it changes neither.
     let later: Vec<(String, i32)> = rows! { c, &format!("SELECT v.status, v.support_episodes
         FROM (VALUES ('new pier', date '2026-12-04'), ('old pier', '2026-12-04')) AS seen(label, day), LATERAL {visit} AS v
@@ -1989,15 +2007,15 @@ async fn the_settled_tastes_migration_keeps_every_world_and_taste_row_and_ends_w
             'cloud', 'Went out later.', NULL, '{}', 'external', '{\"alpha\":\"Got cold.\"}', now());
         UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE uid = 'alpha:gone';" };
     let rows = "SELECT jsonb_build_array(
-        (SELECT jsonb_agg(to_jsonb(t) - 'turned_after_seq' - 'turned_from' ORDER BY id) FROM world.tastes AS t),
-        (SELECT jsonb_agg(to_jsonb(e) ORDER BY evidence_seq) FROM world.taste_evidence AS e),
-        (SELECT jsonb_agg(to_jsonb(h) ORDER BY event_id) FROM world.taste_events AS h),
+        (SELECT jsonb_agg(to_jsonb(t) - 'turned_after_seq' - 'turned_from' - 'holder' ORDER BY id) FROM world.tastes AS t),
+        (SELECT jsonb_agg(to_jsonb(e) - 'holder' ORDER BY evidence_seq) FROM world.taste_evidence AS e),
+        (SELECT jsonb_agg(to_jsonb(h) - 'holder' ORDER BY event_id) FROM world.taste_events AS h),
         (SELECT jsonb_agg(to_jsonb(s) ORDER BY event_id) FROM world.shared_events AS s),
         (SELECT jsonb_agg(to_jsonb(o) ORDER BY observation_id) FROM world.observations AS o),
         (SELECT jsonb_agg(to_jsonb(i) ORDER BY interpretation_id) FROM memory.world_interpretations AS i),
         (SELECT jsonb_agg(to_jsonb(p) ORDER BY post_id) FROM world.posts AS p),
-        (SELECT jsonb_agg(to_jsonb(f) ORDER BY agent_id, peer_agent_id) FROM world.friendships AS f),
-        (SELECT jsonb_agg(to_jsonb(f) ORDER BY entry_id) FROM world.friendship_events AS f))";
+        (SELECT jsonb_agg(to_jsonb(f) - 'holder' ORDER BY agent_id, peer_agent_id) FROM world.friendships AS f),
+        (SELECT jsonb_agg(to_jsonb(f) - 'holder' ORDER BY entry_id) FROM world.friendship_events AS f))";
     let before: Value = q1! { c, rows };
     // One of each kind was withdrawn, replaced or sent back under the old rule, and one of each stands.
     let standing: Value = q1! { c, "SELECT jsonb_build_array(
@@ -2012,7 +2030,7 @@ async fn the_settled_tastes_migration_keeps_every_world_and_taste_row_and_ends_w
 
     store.migrate("lina");
 
-    let after: Value = q1! { c, rows };
+    let after: Value = q1! { c, &now_in_memory(rows) };
     eq! { after, before };
     let gone = [
         "world.correct_event",
@@ -2032,8 +2050,8 @@ async fn the_settled_tastes_migration_keeps_every_world_and_taste_row_and_ends_w
     eq! { callers, Vec::<String>::new() };
     // The taste rests on that one message. Forgotten, it takes its words along and leaves the taste.
     batch! { c, "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE uid = 'alpha:cited'" };
-    let left: Value = q1! { c, "SELECT jsonb_build_array((SELECT status FROM world.tastes WHERE label = 'quiet jazz'),
-    (SELECT count(*) FROM world.taste_evidence), (SELECT count(*) FROM world.taste_evidence WHERE note IS NOT NULL))" };
+    let left: Value = q1! { c, "SELECT jsonb_build_array((SELECT status FROM memory.tastes WHERE label = 'quiet jazz'),
+    (SELECT count(*) FROM memory.taste_evidence), (SELECT count(*) FROM memory.taste_evidence WHERE note IS NOT NULL))" };
     eq! { left, serde_json::json!(["adopted", 3, 0]) };
 }
 
@@ -2049,20 +2067,20 @@ async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_ta
     let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first' - 'moods_start_stronger' - 'self_refiner' - 'feeling_rule' - 'feeling_rule_reveal') ORDER BY agent_id) FROM world.agents AS a" };
     eq! { agents_after, agents_before };
 
-    let kinds_count: i64 = q1! { c, "SELECT count(*) FROM world.bond_kinds" };
+    let kinds_count: i64 = q1! { c, "SELECT count(*) FROM memory.bond_kinds" };
     eq! { kinds_count, 19 };
 
     let rls_tables: Vec<(String, bool)> = rows! { c, "SELECT n.nspname || '.' || c.relname, c.relrowsecurity
         FROM pg_class AS c
         JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE n.nspname || '.' || c.relname IN (
-            'world.bond_events', 'world.bond_kinds', 'world.bonds'
+            'memory.bond_events', 'memory.bond_kinds', 'memory.bonds'
         )
         ORDER BY 1" => |r| (r.get(0), r.get(1)) };
     eq! { rls_tables, [
-        ("world.bond_events".to_owned(), true),
-        ("world.bond_kinds".to_owned(), true),
-        ("world.bonds".to_owned(), true),
+        ("memory.bond_events".to_owned(), true),
+        ("memory.bond_kinds".to_owned(), true),
+        ("memory.bonds".to_owned(), true),
     ] };
 }
 
@@ -2080,12 +2098,14 @@ async fn the_live_mood_migrations_keep_existing_display_rules_and_bonds() {
         (SELECT jsonb_agg(to_jsonb(l)) FROM memory.lines AS l))";
     let memory_before: Value = q1! { c, memory };
     let agents_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a)) FROM world.agents AS a" };
-    let bonds_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b" };
+    let bonds_before: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(b) - 'holder') FROM world.bonds AS b" };
 
     store.migrate("lina");
 
     let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first' - 'moods_start_stronger' - 'self_refiner' - 'feeling_rule' - 'feeling_rule_reveal') FROM world.agents AS a" };
-    let bonds_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b" };
+    let bonds_after: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(b) - 'holder') FROM memory.bonds AS b" };
     let memory_after: Value = q1! { c, memory };
     eq! { agents_after, agents_before };
     eq! { bonds_after, bonds_before };
@@ -2124,17 +2144,17 @@ async fn the_unanswered_first_message_migration_keeps_readings_and_events_and_le
     INSERT INTO world.bond_events (agent_id, kind, direction, source_origin, episode_key, observed_on, occurred_at)
         VALUES ('alpha', 'no_answer', 'none', 'record_fact', 'question', '2026-12-01', '2026-12-01T10:00:00Z');" };
     let rows = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(a) - 'minds_unanswered_first' - 'moods_start_stronger' - 'self_refiner' - 'feeling_rule' - 'feeling_rule_reveal') FROM world.agents AS a),
-        (SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b), (SELECT jsonb_agg(to_jsonb(e) - 'strength_raised') FROM world.bond_events AS e),
+        (SELECT jsonb_agg(to_jsonb(b) - 'holder') FROM world.bonds AS b), (SELECT jsonb_agg(to_jsonb(e) - 'strength_raised' - 'holder') FROM world.bond_events AS e),
         (SELECT jsonb_agg(to_jsonb(k) - 'recovery_pace_days' ORDER BY kind) FROM world.bond_kinds AS k
          WHERE kind NOT IN ('first_message_unanswered', 'misreading_cleared', 'absence_after_first_message')))";
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
 
-    let after: Value = q1! { c, rows };
+    let after: Value = q1! { c, &now_in_memory(rows) };
     eq! { after, before };
     let changed: bool = q1! { c, "SELECT minds_unanswered_first OR moods_start_stronger
-    OR EXISTS (SELECT 1 FROM world.bond_events WHERE strength_raised) FROM world.agents" };
+    OR EXISTS (SELECT 1 FROM memory.bond_events WHERE strength_raised) FROM world.agents" };
     eq! { changed, false };
 }
 
@@ -2152,20 +2172,21 @@ async fn the_kept_bonds_migration_keeps_every_row_and_lets_an_old_event_outlive_
     INSERT INTO world.bond_events (agent_id, kind, direction, source_origin, episode_key, observed_on, occurred_at, message_id, state, withdrawn_at)
         SELECT 'alpha', 'rough_words', 'down', 'deriver_reading', k.episode, '2026-12-01', '2026-12-01T10:00:00Z', m.message_id, k.state, k.at
         FROM talk.messages AS m, (VALUES ('taken back before', 'withdrawn', now()), ('kept', 'active', NULL)) AS k (episode, state, at);" };
-    let events = "SELECT jsonb_agg(to_jsonb(e) ORDER BY episode_key) FROM world.bond_events AS e";
+    let events =
+        "SELECT jsonb_agg(to_jsonb(e) - 'holder' ORDER BY episode_key) FROM world.bond_events AS e";
     let events_before: Value = q1! { c, events };
-    let bonds = "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b";
+    let bonds = "SELECT jsonb_agg(to_jsonb(b) - 'holder') FROM world.bonds AS b";
     let bonds_before: Value = q1! { c, bonds };
 
     store.migrate("lina");
 
-    let bonds_after: Value = q1! { c, bonds };
+    let bonds_after: Value = q1! { c, &now_in_memory(bonds) };
     eq! { bonds_after, bonds_before };
     batch! { c, "DELETE FROM talk.messages WHERE uid = 'm84'" };
-    let events_after: Value = q1! { c, events };
+    let events_after: Value = q1! { c, &now_in_memory(events) };
     eq! { events_after, events_before };
     let held: (String, String) = c
-        .query_one("SELECT mood_name, mood_about FROM world.bonds", &[])
+        .query_one("SELECT mood_name, mood_about FROM memory.bonds", &[])
         .await
         .map(|r| (r.get(0), r.get(1)))
         .unwrap();
@@ -2221,15 +2242,16 @@ async fn the_misreading_migration_adds_two_kinds_and_moves_no_recorded_state() {
         VALUES ('alpha', 'owner', 'warm', 'hurt', 'mild', 'sharp remark');
     INSERT INTO world.bond_events (agent_id, kind, direction, source_origin, episode_key, observed_on, occurred_at)
         VALUES ('alpha', 'long_absence', 'down', 'record_fact', 'absence:1', '2026-12-01', '2026-12-01T10:00:00Z');" };
-    let rows = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b),
-        (SELECT jsonb_agg(to_jsonb(e)) FROM world.bond_events AS e),
+    let rows =
+        "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(b) - 'holder') FROM world.bonds AS b),
+        (SELECT jsonb_agg(to_jsonb(e) - 'holder') FROM world.bond_events AS e),
         (SELECT jsonb_agg(to_jsonb(k) ORDER BY kind) FROM world.bond_kinds AS k
          WHERE kind NOT IN ('misreading_cleared', 'absence_after_first_message')))";
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
 
-    let after: Value = q1! { c, rows };
+    let after: Value = q1! { c, &now_in_memory(rows) };
     eq! { after, before };
 }
 

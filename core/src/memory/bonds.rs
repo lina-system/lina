@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
-//! Per-agent affection and mood toward the person, plus persona display rules (`docs/core/world.md`,
-//! lina#179).
+//! Per-agent affection and mood toward the person, and how a mood shows (`docs/core/world.md`, lina#179).
+//! The agent's settings come from the core (`application::affection`).
 //!
-//! Only this module reads and writes `world.bonds` and `world.bond_events`, through a narrow
+//! Only this module reads and writes `memory.bonds` and `memory.bond_events`, through a narrow
 //! two-call interface ([`read`] and [`apply`]). Writes go exclusively through `SECURITY DEFINER`
-//! gate functions in the `world` schema; direct `lina_app` DML is revoked. No numeric score is
+//! gate functions in the `memory` schema; direct `lina_app` DML is revoked. No numeric score is
 //! stored or rendered.
 
 use std::fmt::Write as _;
@@ -18,7 +18,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 /// Default person identifier for the primary owner relationship.
 pub const OWNER_PERSON_ID: &str = "owner";
 
-/// Maximum Unicode character length of each short plain phrase stored on `world.bonds`.
+/// Maximum Unicode character length of each short plain phrase stored on `memory.bonds`.
 pub const MAX_PHRASE_CHARS: usize = 160;
 
 /// Five qualitative affection steps. Never stored or exposed as a number or gauge.
@@ -51,7 +51,7 @@ impl AffectionStep {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "distant" => Self::Distant,
             "guarded" => Self::Guarded,
@@ -101,7 +101,7 @@ impl MoodName {
         matches!(self, Self::Glad | Self::Flustered)
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "annoyed" => Self::Annoyed,
             "hurt" => Self::Hurt,
@@ -149,7 +149,7 @@ impl MoodStrength {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "mild" => Self::Mild,
             "moderate" => Self::Moderate,
@@ -179,7 +179,7 @@ impl MoodPace {
         }
     }
 
-    /// Time elapsed for one strength word to decay (matches `world.bond_pace_interval`).
+    /// Time elapsed for one strength word to decay (matches `memory.bond_pace_interval`).
     pub const fn step_duration(self) -> TimeDelta {
         match self {
             Self::Quick => TimeDelta::hours(6),
@@ -188,7 +188,7 @@ impl MoodPace {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "quick" => Self::Quick,
             "steady" => Self::Steady,
@@ -226,7 +226,7 @@ impl DisplayReveal {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "low" => Self::Low,
             "some" => Self::Some,
@@ -276,7 +276,7 @@ impl CoverWay {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "suppress" => Self::Suppress,
             "deny" => Self::Deny,
@@ -381,7 +381,7 @@ impl DisplayRuleSource {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "persona" => Self::Persona,
             "fixed_rule" => Self::FixedRule,
@@ -439,7 +439,7 @@ impl EventKind {
     }
 }
 
-/// Single code-owned specification row mirroring `world.bond_kinds`.
+/// Single code-owned specification row mirroring `memory.bond_kinds`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KindSpec {
     pub kind: EventKind,
@@ -455,7 +455,7 @@ pub struct KindSpec {
     pub sets_acknowledged: bool,
 }
 
-/// Canonical closed-list table of all 19 admissible event kinds (mirrors `world.bond_kinds`).
+/// Canonical closed-list table of all 19 admissible event kinds (mirrors `memory.bond_kinds`).
 pub const KINDS: [KindSpec; 19] = [
     KindSpec {
         kind: EventKind::AdvicePassedOver,
@@ -738,6 +738,40 @@ pub struct DisplayRule {
     pub source: DisplayRuleSource,
 }
 
+/// What an agent's character gives its feelings. The core reads it from the agent's settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Character {
+    pub display_rule: Option<DisplayRule>,
+    pub pace: MoodPace,
+    pub minds_unanswered_first: bool,
+}
+
+impl Character {
+    /// From the stored words. A rule needs both how much shows and where it comes from.
+    pub fn from_words(
+        pace: Option<&str>,
+        reveal: Option<&str>,
+        covers: &[String],
+        slip_sentence: Option<String>,
+        source: Option<&str>,
+        minds_unanswered_first: bool,
+    ) -> Self {
+        let pace = pace.map(MoodPace::parse);
+        let display_rule = reveal.zip(source).map(|(reveal, source)| DisplayRule {
+            pace,
+            reveal: DisplayReveal::parse(reveal),
+            covers: covers.iter().map(|c| CoverWay::parse(c)).collect(),
+            slip_sentence,
+            source: DisplayRuleSource::parse(source),
+        });
+        Self {
+            display_rule,
+            pace: pace.unwrap_or(MoodPace::Steady),
+            minds_unanswered_first,
+        }
+    }
+}
+
 /// Current state returned by [`read`] after applying continuous quiet-hours decay.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BondState {
@@ -772,7 +806,7 @@ pub struct BondEventInput {
     pub expected_phrase: Option<String>,
     pub agent_caused: bool,
     pub indirect: bool,
-    /// Strength cap applied after habituation. `None` takes the cap of the agent's own fixed rules (#89).
+    /// Strength cap applied after habituation. The core fills in the cap of the agent's own fixed rules (#89) for `None`.
     pub strength_cap: Option<MoodStrength>,
 }
 
@@ -900,7 +934,7 @@ pub enum BondError {
     Store(#[from] StoreError),
 }
 
-/// Validates a short plain phrase before writing `world.bonds`.
+/// Validates a short plain phrase before writing `memory.bonds`.
 pub fn validate_phrase(phrase: &str) -> Result<String, BondError> {
     let trimmed = phrase.trim();
     if trimmed.is_empty()
@@ -953,14 +987,6 @@ pub(crate) fn holds_sentence(persona: &str, sentence: &str) -> bool {
     })
 }
 
-/// The calling agent's persona while no display rule stands: neither its first reading nor a fixed rule (#89).
-pub(crate) async fn unread_persona(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
-    let sql = "SELECT persona FROM world.agents
-        WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL
-            AND display_rule_source IS NULL AND btrim(persona) <> ''";
-    Ok(tx.query_opt(sql, &[]).await?.map(|row| row.get(0)))
-}
-
 /// The longest slip sentence `world.agents` stores.
 const SLIP_SENTENCE_MAX: usize = 400;
 
@@ -989,12 +1015,14 @@ pub fn decay_mood(mood: Option<HeldMood>, pace: MoodPace, now: DateTime<Utc>) ->
     Some(mood)
 }
 
-/// First of the two narrow interface calls on `world.bonds`: reads the bond state of `(agent, person)`
+/// First of the two narrow interface calls on `memory.bonds`: reads the bond state of `(agent, person)`, whose agent has
+/// this `character`,
 /// with continuous quiet-hours decay applied. Never inserts or mutates rows.
 pub async fn read(
     tx: &Transaction<'_>,
     agent: &AgentId,
     person: &str,
+    character: Character,
     now: DateTime<Utc>,
 ) -> Result<BondState, StoreError> {
     let person = person.trim();
@@ -1004,57 +1032,22 @@ pub async fn read(
         person
     };
 
-    let agent_row = tx
-        .query_opt(
-            "SELECT mood_pace, coalesce(feeling_rule_reveal, display_reveal), display_covers, display_slip_sentence,
-                    CASE WHEN feeling_rule_reveal IS NULL THEN display_rule_source ELSE 'fixed_rule' END,
-                    minds_unanswered_first
-             FROM world.agents
-             WHERE agent_id = $1 AND deleted_at IS NULL",
-            &[&agent.as_str()],
-        )
-        .await?;
-
-    let (pace, display_rule, minds_unanswered_first) = match agent_row {
-        Some(row) => {
-            let pace_opt: Option<String> = row.get(0);
-            let pace = pace_opt.as_deref().map(MoodPace::parse);
-            let reveal_opt: Option<String> = row.get(1);
-            let source_opt: Option<String> = row.get(4);
-            let display_rule = match (reveal_opt, source_opt) {
-                (Some(reveal), Some(source)) => {
-                    let covers_raw: Option<Vec<String>> = row.get(2);
-                    let covers = covers_raw
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|c| CoverWay::parse(&c))
-                        .collect();
-                    Some(DisplayRule {
-                        pace,
-                        reveal: DisplayReveal::parse(&reveal),
-                        covers,
-                        slip_sentence: row.get(3),
-                        source: DisplayRuleSource::parse(&source),
-                    })
-                }
-                _ => None,
-            };
-            (pace.unwrap_or(MoodPace::Steady), display_rule, row.get(5))
-        }
-        None => (MoodPace::Steady, None, false),
-    };
-
     let bond_row = tx
         .query_opt(
             "SELECT affection_step, mood_name, mood_strength, mood_about, mood_expected,
                     mood_acknowledged, mood_since, mood_decayed_at, last_spoke_at, revision
-             FROM world.bonds
+             FROM memory.bonds
              WHERE agent_id = $1 AND person_id = $2",
             &[&agent.as_str(), &person],
         )
         .await?;
 
     let has_shared_history = has_shared_history(tx, agent, person).await?;
+    let Character {
+        display_rule,
+        pace,
+        minds_unanswered_first,
+    } = character;
 
     let Some(row) = bond_row else {
         return Ok(BondState {
@@ -1120,7 +1113,7 @@ pub async fn has_shared_history(
     let row = tx
         .query_one(
             "SELECT EXISTS (
-                 SELECT 1 FROM world.bond_events
+                 SELECT 1 FROM memory.bond_events
                  WHERE agent_id = $1
                    AND person_id = $2
                    AND state = 'active'
@@ -1148,7 +1141,7 @@ pub async fn is_recorded(
     let row = tx
         .query_one(
             "SELECT EXISTS (
-                 SELECT 1 FROM world.bond_events
+                 SELECT 1 FROM memory.bond_events
                  WHERE agent_id = $1 AND person_id = $2 AND kind = $3 AND episode_key = $4 AND state = 'active'
              )",
             &[&agent.as_str(), &person, &kind.as_str(), &episode_key],
@@ -1157,8 +1150,8 @@ pub async fn is_recorded(
     Ok(row.get(0))
 }
 
-/// Second of the two narrow interface calls on `world.bonds`: applies one observed event through
-/// the `SECURITY DEFINER` SQL gate `world.bond_apply_event`.
+/// Second of the two narrow interface calls on `memory.bonds`: applies one observed event through
+/// the `SECURITY DEFINER` SQL gate `memory.bond_apply_event`.
 pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<ApplyResult, BondError> {
     if input.agent_caused {
         return Err(BondError::AgentCaused);
@@ -1206,9 +1199,8 @@ pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<Apply
     let row = tx
         .query_one(
             "SELECT outcome, entry_id, affection_step, mood_name, mood_strength, mood_acknowledged, revision
-             FROM world.bond_apply_event(
-                 $1, $2, $3, $4, $5::text::date, $6::text::timestamptz, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                 coalesce($16, (SELECT mood_strength_cap FROM world.agents WHERE agent_id = public.lina_current_agent()))
+             FROM memory.bond_apply_event(
+                 $1, $2, $3, $4, $5::text::date, $6::text::timestamptz, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
              )",
             &[
                 &input.person_id,
@@ -1235,7 +1227,7 @@ pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<Apply
     let outcome = match row.get::<_, &str>(0) {
         "applied" => ApplyOutcome::Applied,
         "duplicate" => ApplyOutcome::Duplicate,
-        other => panic!("world.bond_apply_event returned unexpected outcome {other:?}"),
+        other => panic!("memory.bond_apply_event returned unexpected outcome {other:?}"),
     };
     let mood_name: Option<String> = row.get(3);
     let mood_strength: Option<String> = row.get(4);
@@ -1268,7 +1260,7 @@ pub async fn request_messages(
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let rows = tx
         .query(
-            "SELECT message_id FROM world.bond_events
+            "SELECT message_id FROM memory.bond_events
              WHERE agent_id = $1 AND person_id = $2 AND kind = ANY($3) AND state = 'active'
                  AND message_id IS NOT NULL
              ORDER BY occurred_at DESC, entry_id DESC LIMIT $4",
@@ -1290,12 +1282,12 @@ pub async fn first_event_of(
 ) -> Result<Option<Uuid>, StoreError> {
     let row = tx
         .query_opt(
-            "SELECT entry_id FROM world.bond_events
+            "SELECT entry_id FROM memory.bond_events
              WHERE agent_id = $1 AND person_id = $2 AND kind = $3 AND state = 'active'
                  AND (message_id = ANY($4) OR entry_id = ANY($5))
                  AND ($3 <> 'making_up' OR occurred_at >= coalesce(
-                     (SELECT cause.occurred_at FROM world.bonds AS b
-                      JOIN world.bond_events AS cause ON cause.entry_id = b.mood_entry_id
+                     (SELECT cause.occurred_at FROM memory.bonds AS b
+                      JOIN memory.bond_events AS cause ON cause.entry_id = b.mood_entry_id
                       WHERE b.agent_id = $1 AND b.person_id = $2
                           AND b.mood_name IN ('annoyed', 'hurt', 'lonely')), occurred_at))
              ORDER BY occurred_at, entry_id LIMIT 1",
@@ -1311,137 +1303,11 @@ pub async fn first_event_of(
     Ok(row.map(|r| r.get(0)))
 }
 
-/// Reads the calling agent's own stored persona text for appraisal context (never another agent).
-pub async fn read_persona(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
-    let row = tx
-        .query_opt(
-            "SELECT persona FROM world.agents WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL",
-            &[],
-        )
-        .await?;
-    Ok(row.map(|r| r.get(0)))
-}
-
-/// Acquires the `(agent, person)` advisory lock matching `world.bond_apply_event` so a caller can
+/// Acquires the `(agent, person)` advisory lock matching `memory.bond_apply_event` so a caller can
 /// check the bond revision and apply an event atomically without racing a concurrent writer.
 pub async fn lock_pair(tx: &Transaction<'_>, person_id: &str) -> Result<(), StoreError> {
-    tx.execute("SELECT world.bond_lock_pair($1)", &[&person_id])
+    tx.execute("SELECT memory.bond_lock_pair($1)", &[&person_id])
         .await?;
-    Ok(())
-}
-
-/// Sets the calling agent's own pace and display rule on `world.agents`.
-/// Returns `false` if a `persona` read attempted to overwrite an existing `fixed_rule` (#89).
-pub async fn set_display_rule(tx: &Transaction<'_>, rule: &DisplayRule) -> Result<bool, BondError> {
-    if let Some(slip) = rule
-        .slip_sentence
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let persona: Option<String> = tx
-            .query_opt(
-                "SELECT persona FROM world.agents WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL",
-                &[],
-            )
-            .await
-            .map_err(StoreError::from)?
-            .map(|r| r.get(0));
-        if !validate_slip_sentence(persona.as_deref().unwrap_or(""), slip) {
-            return Err(BondError::InvalidSlipSentence);
-        }
-    }
-    let pace = rule.pace.map(MoodPace::as_str);
-    let covers: Vec<&str> = rule.covers.iter().map(|c| c.as_str()).collect();
-    let slip = rule
-        .slip_sentence
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let updated: bool = tx
-        .query_one(
-            "SELECT world.bond_set_display_rule($1, $2, $3, $4, $5)",
-            &[
-                &pace,
-                &rule.reveal.as_str(),
-                &covers,
-                &slip,
-                &rule.source.as_str(),
-            ],
-        )
-        .await
-        .map_err(StoreError::from)?
-        .get(0);
-    Ok(updated)
-}
-
-/// What a display-rule reading starts from: the persona, the agent's own model and the last reading's digest.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadingSource {
-    pub persona: String,
-    pub model: String,
-    pub effort: String,
-    pub last_digest: Option<String>,
-}
-
-pub async fn reading_source(tx: &Transaction<'_>) -> Result<Option<ReadingSource>, StoreError> {
-    Ok(tx
-        .query_opt(
-            "SELECT persona, model, reasoning_effort, display_rule_digest FROM world.agents
-             WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL
-                 AND model IS NOT NULL AND btrim(persona) <> ''",
-            &[],
-        )
-        .await?
-        .map(|row| ReadingSource {
-            persona: row.get(0),
-            model: row.get(1),
-            effort: row.get(2),
-            last_digest: row.get(3),
-        }))
-}
-
-/// Replaces the agent's display rule, its strength cap, whether an unanswered first message bothers it and whether its
-/// moods start one word stronger with one reading of its persona and its own fixed rules.
-pub async fn set_reading(
-    tx: &Transaction<'_>,
-    digest: &str,
-    rule: &DisplayRule,
-    strength_cap: Option<MoodStrength>,
-    minds_unanswered_first: bool,
-    moods_start_stronger: bool,
-) -> Result<(), StoreError> {
-    let covers: Vec<&str> = rule.covers.iter().map(|c| c.as_str()).collect();
-    tx.execute(
-        "SELECT world.bond_set_reading($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-        &[
-            &digest,
-            &rule.pace.map(MoodPace::as_str),
-            &rule.reveal.as_str(),
-            &covers,
-            &rule.slip_sentence,
-            &rule.source.as_str(),
-            &strength_cap.map(MoodStrength::as_str),
-            &minds_unanswered_first,
-            &moods_start_stronger,
-        ],
-    )
-    .await?;
-    Ok(())
-}
-
-/// Sets how much of a feeling the calling agent shows, as the person's fixed rule `rule_id` says (#89). It holds until that
-/// rule is changed, ended or forgotten. The persona's reading, which gives everything else, stays beside it.
-pub(crate) async fn set_feeling_rule(
-    tx: &Transaction<'_>,
-    rule_id: Uuid,
-    reveal: DisplayReveal,
-) -> Result<(), StoreError> {
-    tx.execute(
-        "SELECT world.set_feeling_rule($1, $2)",
-        &[&rule_id, &reveal.as_str()],
-    )
-    .await?;
     Ok(())
 }
 

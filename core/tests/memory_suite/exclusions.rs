@@ -4408,7 +4408,7 @@ async fn a_late_erasure_reaches_the_inner_notes_and_the_mood_made_from_the_turn(
          SELECT memory.record_inner_note('owner', 'timer', NULL, NULL, NULL, key, felt, 'I like the kiln.', 'the blue kiln', at)
          FROM (VALUES ('older', 'curious about QZ4471', now() - interval '1 hour'),
              ('since', 'still thinking of QZ4471', now()), ('unrelated', 'calm', now())) AS n(key, felt, at);
-         SELECT world.bond_apply_event('owner', 'thanks', 'deriver_reading', 'late', current_date, now(), m.id, m.revision,
+         SELECT memory.bond_apply_event('owner', 'thanks', 'deriver_reading', 'late', current_date, now(), m.id, m.revision,
              NULL, NULL, NULL, 'the way to QZ4471', 'the usual walk', false, false, NULL) {said};"
     );
     sc!(&b.s, "b", |tx| Ok(tx.batch_execute(&appraised).await?));
@@ -4445,7 +4445,7 @@ async fn a_late_erasure_reaches_the_inner_notes_and_the_mood_made_from_the_turn(
     eq!(receipts, ["calm\nthe blue kiln", "the blue kiln"]);
     let mood: String = q1!(
         b.c,
-        "SELECT concat_ws('|', mood_name, coalesce(mood_about, 'nothing'), mood_expected, revision) FROM world.bonds"
+        "SELECT concat_ws('|', mood_name, coalesce(mood_about, 'nothing'), mood_expected, revision) FROM memory.bonds"
     );
     eq!(mood, "glad|nothing|the usual walk|2");
     // The note from before the turn is an older record. Nothing else holds the value.
@@ -4472,7 +4472,7 @@ async fn a_late_erasure_waits_for_an_appraisal_that_is_being_stored() {
     batch!(
         appraising,
         &format!(
-            "BEGIN; SET LOCAL lina.agent_id = 'b'; SELECT world.bond_lock_pair('owner'); {}",
+            "BEGIN; SET LOCAL lina.agent_id = 'b'; SELECT memory.bond_lock_pair('owner'); {}",
             note("repeated")
         )
     );
@@ -5392,7 +5392,7 @@ async fn the_app_cannot_call_the_functions_that_erase_or_read_without_checking_t
         "SELECT talk.erase_withheld(gen_random_uuid())",
         "SELECT memory.erase_withheld_sources('{1}', '{room}')",
         "SELECT memory.erase_withheld_notes('a', 'owner', '{1}', now(), '{room}', '{NULL}', '{room}')",
-        "SELECT world.erase_withheld_mood('a', '{1}', now(), '{room}', '{NULL}', '{room}')",
+        "SELECT memory.erase_withheld_mood('a', '{1}', now(), '{room}', '{NULL}', '{room}')",
         "SELECT memory.corrects_work('a', '{a:x1}')",
         "SELECT goals.erase_withheld_requests(ARRAY[gen_random_uuid()], '{room}', '{QZ4471}', '{NULL}')",
         "SELECT talk.keep_from(1, 'room')",

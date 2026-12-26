@@ -17,18 +17,22 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
+use lina_core::application::affection;
+use lina_core::application::context;
+use lina_core::application::context::{
+    BondSlot, PrivateFeeling, Provider, Snapshot, SnapshotFuture, system_clock,
+};
+use lina_core::application::friendships;
 use lina_core::application::inner_layer::{LiveInner, StoredInner};
+use lina_core::memory::bonds;
+use lina_core::memory::bonds::{BondEventInput, EventKind, OWNER_PERSON_ID};
 use lina_core::outgoing::{self, Kind, NewOutgoing, Purpose};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::bond_guard::BondReplyBoundary;
 use lina_core::talk::presend::{
     self, Boundary, CheckOutcome, DraftReply, NeedsCheck, SafePath, TurnContext,
 };
-use lina_core::world::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
-use lina_core::world::context::{
-    self, BondSlot, PrivateFeeling, Provider, Snapshot, SnapshotFuture, system_clock,
-};
-use lina_core::world::friendships;
+use lina_core::world::switch;
 use serde_json::json;
 
 use world_matrix::{Feeling, Part, Place, Producer, Wiring, compare, report};
@@ -71,7 +75,7 @@ async fn world_rows(place: &Place<'_>) -> Snapshot {
             );
             reading.about_phrase = Some("the last talk".to_owned());
             reading.expected_phrase = Some("an ordinary word".to_owned());
-            bonds::apply(tx, &reading).await.unwrap();
+            affection::apply(tx, &reading).await.unwrap();
             outgoing::record(
                 tx,
                 NewOutgoing {
@@ -97,7 +101,7 @@ async fn world_rows(place: &Place<'_>) -> Snapshot {
             .await
             .unwrap();
             let mut snapshot = friendships::load_context_snapshot(tx, &place.agent).await?;
-            let state = bonds::read(tx, &place.agent, OWNER_PERSON_ID, place.at).await?;
+            let state = affection::read(tx, &place.agent, OWNER_PERSON_ID, place.at).await?;
             let upset = matches!(&state.mood, Some(mood) if mood.name == bonds::MoodName::Hurt);
             assert_eq!(upset, place.feeling == Feeling::Upset);
             snapshot.private_feeling = Some(PrivateFeeling {
@@ -199,7 +203,7 @@ struct PutOff(Store);
 impl Boundary for PutOff {
     /// Only while World is on, as `bond_reply` does: the run with World off is what the others are compared with.
     fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
-        Box::pin(async { self.0.shared(friendships::is_enabled).await.unwrap() })
+        Box::pin(async { self.0.shared(switch::is_enabled).await.unwrap() })
     }
 
     fn check<'a>(

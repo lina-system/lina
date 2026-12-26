@@ -9,18 +9,25 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use lina_core::application::context;
+use lina_core::application::friendships;
+use lina_core::application::friendships::Kept;
+use lina_core::memory::friendships as stances;
+use lina_core::memory::friendships::Stance;
 use lina_core::model::Magpie as Gateway;
 use lina_core::model::world::WorldClient;
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::talk;
-use lina_core::world::context::{self, FictionOrigin};
+use lina_core::world::encounters::{Effect, PeerUpdate};
+use lina_core::world::events::FictionOrigin;
 use lina_core::world::events::{self, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade};
-use lina_core::world::friendships::{self, Effect, EngineState, PeerUpdate, Stance};
 use lina_core::world::models::WorldModels;
 use lina_core::world::runner::{
     CycleOutcome, CyclePlan, DayOutcome, DaySpec, ExchangeOutcome, ExchangeSpec, RunnerError,
     ScheduleSource, WorldRunner,
 };
+use lina_core::world::switch;
+use lina_core::world::switch::EngineState;
 use lina_mock_magpie::{Magpie, Reply};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -123,7 +130,7 @@ fn runner_for(owner_store: OwnerStore, app_store: Store, magpie: &Magpie) -> Wor
         },
         app_store.clone(),
     ));
-    WorldRunner::new(owner_store, app_store, client)
+    WorldRunner::new(owner_store, app_store, client, Arc::new(Kept))
 }
 
 fn json_reply(payload: Value) -> Reply {
@@ -173,7 +180,7 @@ async fn pair_and_group_exchange_commits_world_state_and_day_generation_reflects
 
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -362,7 +369,7 @@ async fn pair_and_group_exchange_commits_world_state_and_day_generation_reflects
     // Asymmetric directional friendships; delta stays completely empty.
     let alpha_beta = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -371,7 +378,7 @@ async fn pair_and_group_exchange_commits_world_state_and_day_generation_reflects
         .unwrap();
     let beta_alpha = app_store
         .scoped(&AgentId::new("beta"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -480,8 +487,8 @@ async fn pair_and_group_exchange_commits_world_state_and_day_generation_reflects
                 "SELECT jsonb_build_array(
                      (SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events AS e),
                      (SELECT jsonb_agg(to_jsonb(o) ORDER BY observation_id) FROM world.observations AS o),
-                     (SELECT jsonb_agg(to_jsonb(f) ORDER BY agent_id, peer_agent_id) FROM world.friendships AS f),
-                     (SELECT jsonb_agg(to_jsonb(h) ORDER BY entry_id) FROM world.friendship_events AS h))",
+                     (SELECT jsonb_agg(to_jsonb(f) ORDER BY agent_id, peer_agent_id) FROM memory.friendships AS f),
+                     (SELECT jsonb_agg(to_jsonb(h) ORDER BY entry_id) FROM memory.friendship_events AS h))",
                 &[],
             )
             .await
@@ -529,7 +536,7 @@ async fn invalid_or_leaky_model_outputs_are_rejected_without_committing() {
     let (owner_store, app_store) = stores(&db).await;
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -589,7 +596,7 @@ async fn invalid_or_leaky_model_outputs_are_rejected_without_committing() {
         0
     );
     assert_eq!(
-        count_of(&owner, "SELECT count(*) FROM world.friendships").await,
+        count_of(&owner, "SELECT count(*) FROM memory.friendships").await,
         0
     );
 }
@@ -673,7 +680,7 @@ async fn disabled_mid_flight_and_restart_skip_replay_and_loop_respects_switch() 
     // 2. Enable, start an in-flight exchange, disable while waiting -> CancelledDisabled.
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -694,7 +701,7 @@ async fn disabled_mid_flight_and_restart_skip_replay_and_loop_respects_switch() 
     });
     wait_for_requests(&magpie, 1).await;
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, false, Some("2026-12-01T09:05:00Z"))
+    switch::set_enabled(&otx, false, Some("2026-12-01T09:05:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -706,7 +713,7 @@ async fn disabled_mid_flight_and_restart_skip_replay_and_loop_respects_switch() 
 
     // 3. Re-enable, start in-flight exchange, toggle OFF -> ON -> CancelledStaleGeneration.
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-02T08:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-02T08:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -726,10 +733,10 @@ async fn disabled_mid_flight_and_restart_skip_replay_and_loop_respects_switch() 
     });
     wait_for_requests(&magpie, 2).await;
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, false, Some("2026-12-02T09:05:00Z"))
+    switch::set_enabled(&otx, false, Some("2026-12-02T09:05:00Z"))
         .await
         .unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-05T09:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-05T09:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -796,7 +803,7 @@ async fn disabled_mid_flight_and_restart_skip_replay_and_loop_respects_switch() 
         1
     );
     assert_eq!(
-        count_of(&owner, "SELECT count(*) FROM world.friendships").await,
+        count_of(&owner, "SELECT count(*) FROM memory.friendships").await,
         1
     );
 }
@@ -817,10 +824,10 @@ impl ScheduleSource for BounceSchedule {
         }
         let mut oc = self.owner_store.client().await.unwrap();
         let otx = oc.transaction().await.unwrap();
-        friendships::set_enabled(&otx, false, Some("2026-12-02T08:05:00Z"))
+        switch::set_enabled(&otx, false, Some("2026-12-02T08:05:00Z"))
             .await
             .unwrap();
-        friendships::set_enabled(&otx, true, Some("2026-12-02T08:10:00Z"))
+        switch::set_enabled(&otx, true, Some("2026-12-02T08:10:00Z"))
             .await
             .unwrap();
         otx.commit().await.unwrap();
@@ -853,7 +860,7 @@ async fn run_cycle_pins_generation_across_steps_and_pending_schedule_stops_promp
 
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -904,10 +911,10 @@ async fn run_cycle_pins_generation_across_steps_and_pending_schedule_stops_promp
     });
     wait_for_requests(&magpie, 1).await;
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, false, Some("2026-12-01T09:05:00Z"))
+    switch::set_enabled(&otx, false, Some("2026-12-01T09:05:00Z"))
         .await
         .unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-02T08:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-02T08:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -1005,7 +1012,7 @@ async fn friendship_or_observation_changed_mid_flight_cancels_commit_and_what_wa
 
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -1099,7 +1106,7 @@ async fn friendship_or_observation_changed_mid_flight_cancels_commit_and_what_wa
     );
     let warm_check = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -1195,7 +1202,7 @@ async fn friendship_or_observation_changed_mid_flight_cancels_commit_and_what_wa
     );
     let alpha_beta = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()

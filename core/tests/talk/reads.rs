@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use lina_core::application::affection;
+use lina_core::application::context::system_clock;
 use lina_core::application::inner_deriver::AppraisalConfig;
 use lina_core::application::inner_events;
+use lina_core::memory::bonds::{
+    BondEventInput, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, EventKind,
+};
 use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::memory::reads::{self, InnerNote};
-use lina_core::world::bonds::{
-    self, BondEventInput, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, EventKind,
-};
-use lina_core::world::context::system_clock;
 use lina_core::{goals, skills, views};
 use uuid::Uuid;
 
@@ -71,8 +72,8 @@ pub(crate) async fn feel(db: &Database) -> Uuid {
     store(db)
         .await
         .scoped(&AgentId::new("alpha"), async |tx| {
-            bonds::set_display_rule(tx, &rule).await.unwrap();
-            bonds::apply(tx, &event).await.unwrap();
+            affection::set_display_rule(tx, &rule).await.unwrap();
+            affection::apply(tx, &event).await.unwrap();
             Ok(())
         })
         .await
