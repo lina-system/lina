@@ -39,7 +39,8 @@ jobs:
   rust_macos_shard: {stages: [merge_group, schedule], minutes: 14}
   rust-macos: {stages: [merge_group, schedule], minutes: 1}
   helper-macos: {stages: [merge_group, schedule], minutes: 3}
-  app: {stages: [pull_request, merge_group, schedule], minutes: 15}
+  app_shard: {stages: [pull_request, merge_group, schedule], minutes: 18}
+  app: {stages: [pull_request, merge_group, schedule], minutes: 1}
   core-talk: {stages: [schedule], minutes: 8}
   core-talk-smoke: {stages: [pull_request, merge_group], minutes: 8}
   app-glasses: {stages: [pull_request, merge_group, schedule], minutes: 2}
