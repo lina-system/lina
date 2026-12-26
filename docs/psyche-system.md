@@ -35,7 +35,7 @@ LINA gives each of those its own engine, so that one can change or stop without 
 
 ### Icarus · agent runtime
 
-<img src="assets/psyche/icarus.svg" alt="" width="104" align="left" hspace="16">
+<img src="assets/psyche/icarus.svg" alt="Icarus mark" width="104" align="left" hspace="16">
 
 The wings. Icarus runs every session, calls the models and works the tools. The other engines decide what should happen, and Icarus carries it out.
 
@@ -45,7 +45,7 @@ The wings. Icarus runs every session, calls the models and works the tools. The 
 
 ### Pieria · behavior engine
 
-<img src="assets/psyche/pieria.svg" alt="" width="104" align="left" hspace="16">
+<img src="assets/psyche/pieria.svg" alt="Pieria mark" width="104" align="left" hspace="16">
 
 The place where the Muses were born. Pieria shapes how an agent acts, from its voice and character to its role and the work it hands to others.
 
@@ -55,7 +55,7 @@ The place where the Muses were born. Pieria shapes how an agent acts, from its v
 
 ### Moirai · cognition engine
 
-<img src="assets/psyche/moirai.svg" alt="" width="104" align="left" hspace="16">
+<img src="assets/psyche/moirai.svg" alt="Moirai mark" width="104" align="left" hspace="16">
 
 The three Fates, who spin, measure and cut the thread of a life. Moirai remembers what happened, weighs how far to trust it, and works out what it means.
 
@@ -65,7 +65,7 @@ The three Fates, who spin, measure and cut the thread of a life. Moirai remember
 
 ### Cradle · world engine
 
-<img src="assets/psyche/cradle.svg" alt="" width="104" align="left" hspace="16">
+<img src="assets/psyche/cradle.svg" alt="Cradle mark" width="104" align="left" hspace="16">
 
 The world the agents live in. Cradle moves its clock, records what happened there and who saw it. Nothing in that world counts as a fact about yours.
 
@@ -75,7 +75,7 @@ The world the agents live in. Cradle moves its clock, records what happened ther
 
 ### Mnemosyne · storage
 
-<img src="assets/psyche/mnemosyne.svg" alt="" width="104" align="left" hspace="16">
+<img src="assets/psyche/mnemosyne.svg" alt="Mnemosyne mark" width="104" align="left" hspace="16">
 
 The goddess of memory and the mother of the Muses. Mnemosyne keeps what the core commits and brings it back after a failure.
 
@@ -85,7 +85,7 @@ The goddess of memory and the mother of the Muses. Mnemosyne keeps what the core
 
 ### Larnax · toolbox
 
-<img src="assets/psyche/larnax.svg" alt="" width="104" align="left" hspace="16">
+<img src="assets/psyche/larnax.svg" alt="Larnax mark" width="104" align="left" hspace="16">
 
 The chest where Hephaestus put away his tools in the *Iliad*. Larnax holds the reviewed workflows, work kits and skills that agents reach for.
 
