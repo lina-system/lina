@@ -143,6 +143,11 @@ def test_main_starts_the_ci_script_tests_for_their_own_files(monkeypatch, capsys
 
 @pytest.mark.parametrize("path", [
     "storage/postgres/migrations/0004_work.sql", ".github/ci-stages.yml", ".github/workflows/ci.yml",
+    "storage/postgres/renames.tsv", "core/src/adapters/wire/landlock.rs",
+    "rust-toolchain.toml", ".config/nextest.toml", "scripts/ci/cargo_test_parallel.py",
+    "scripts/ci/check_old_names.py", "scripts/ci/codex_review_gate.py", "scripts/ci/revert_run.py",
+    "scripts/ci/queue_tested.py", "scripts/ci/flaky_checks.py", "scripts/ci/test_image.py",
+    "services/helper/macos/app/Sources/HelperCore/excluded-apps.txt",
     ".github/actions/detect-changes/action.yml", "scripts/ci/classify_changes.py", "core/src/darwin_path.rs",
     "services/helper/macos/Makefile", "storage/src/linux_path.rs", "scripts/release/pack_server.sh",
     ".github/workflows/release.yml", ".github/release-milestones.json",
@@ -154,6 +159,49 @@ def test_main_starts_the_ci_script_tests_for_their_own_files(monkeypatch, capsys
 def test_sensitive_pr_runs_every_area(monkeypatch, capsys, path):
     out = _main_output(monkeypatch, capsys, ["README.md", path])
     assert set(out) == {f"{lane}=true" for lane in LANES} | {"full=true", "dev_red_fix=false"}
+
+
+@pytest.mark.parametrize("path", [
+    "services/helper/macos/AGENTS.md", "services/helper/macos/README.md",
+    "storage/postgres/migrations/AGENTS.md", "storage/postgres/migrations/README.md",
+    ".github/actions/test-image/README.md", "scripts/ci/AGENTS.md", "deploy/server/README.md",
+    "services/helper/macos/docs/capture.md", "scripts/release/notes.txt",
+])
+def test_guides_in_sensitive_folders_do_not_expand_a_pr(monkeypatch, capsys, path):
+    out = _main_output(monkeypatch, capsys, [path])
+    assert {"full=false", "macos=false", "arm64=false"} <= set(out)
+
+
+def test_standalone_lint_check_runs_only_ci_scripts_on_a_pr(monkeypatch, capsys):
+    out = _main_output(monkeypatch, capsys, ["scripts/ci/check_anti_slop.py"])
+    assert set(out) == {f"{lane}={str(lane == 'ci_scripts').lower()}" for lane in LANES} | {
+        "full=false", "dev_red_fix=false",
+    }
+
+
+def test_sensitive_code_still_runs_every_area_beside_a_guide_and_a_check(monkeypatch, capsys):
+    out = _main_output(monkeypatch, capsys, [
+        "scripts/ci/check_anti_slop.py", "services/helper/macos/AGENTS.md", "services/helper/macos/Makefile",
+    ])
+    assert {"full=true", "arm64=true", "macos=true", "app=true", "core=true"} <= set(out)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize("path,areas", [
+    ("services/node/src/main.rs", _lanes()),
+    ("core/src/goals/session.md", _lanes()),
+    ("core/src/goals.rs", _lanes()),
+    ("core/tests/goals_suite.rs", _lanes("ci_scripts")),
+    ("Cargo.lock", _lanes()),
+    ("agent-runtime/Cargo.lock", _only("contract", "engine", "engine_rs")),
+])
+def test_platform_risk_alone_adds_platform_jobs_only_in_the_queue(monkeypatch, capsys, event, path, areas):
+    out = _main_output(monkeypatch, capsys, [path], event)
+    if event == "merge_group":
+        areas = areas | {"macos": True, "arm64": True}
+    assert set(out) == {f"{lane}={str(on).lower()}" for lane, on in areas.items()} | {
+        "full=false", "dev_red_fix=false",
+    }
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
@@ -299,6 +347,8 @@ def test_main_recovers_pr_files_instead_of_fail_open(monkeypatch, capsys):
 
 
 def test_main_still_fail_opens_when_recovery_is_empty(monkeypatch, capsys):
+    monkeypatch.setenv("EVENT_NAME", "pull_request")
+    monkeypatch.setattr(_mod, "pull_request_labels", list)
     monkeypatch.setattr(_mod, "pull_request_changed_files", list)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
@@ -306,6 +356,7 @@ def test_main_still_fail_opens_when_recovery_is_empty(monkeypatch, capsys):
     assert main() == 0
     out = capsys.readouterr().out.splitlines()
     assert all(f"{lane}=true" in out for lane in LANES)
+    assert "full=true" in out
 
 
 def test_a_capped_compare_list_classifies_the_pull_request_files(monkeypatch, capsys):
@@ -320,13 +371,16 @@ def test_a_capped_list_fails_open_when_the_files_endpoint_is_capped_too(monkeypa
     monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: engine)
     out = _main_output(monkeypatch, capsys, engine[:300])
     assert all(f"{lane}=true" in out for lane in LANES)
+    assert "full=true" in out
 
 
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 @pytest.mark.parametrize("label,expected", [
     ("dev-red-fix", "true"), ("main-red-fix", "true"),
     ("dev-red-approved", "false"), ("main-red-approved", "false"),
 ])
-def test_only_fix_labels_force_the_red_fix_lanes(monkeypatch, capsys, label, expected):
+def test_only_fix_labels_force_the_red_fix_lanes(monkeypatch, capsys, event, label, expected):
+    monkeypatch.setenv("EVENT_NAME", event)
     monkeypatch.setattr(_mod, "pull_request_labels", lambda: [label])
     monkeypatch.setattr(sys, "stdin", io.StringIO("README.md\n"))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
@@ -334,6 +388,13 @@ def test_only_fix_labels_force_the_red_fix_lanes(monkeypatch, capsys, label, exp
     output = capsys.readouterr().out.splitlines()
     assert f"dev_red_fix={expected}" in output
     assert f"macos={expected}" in output
+    assert f"arm64={expected}" in output
+    if event == "pull_request":
+        assert f"full={expected}" in output
+        assert all(f"{lane}={expected}" in output for lane in LANES)
+    else:
+        assert "full=false" in output
+        assert "core=false" in output
 
 
 def test_pull_request_labels_prefers_the_live_labels_over_the_replayed_event(tmp_path, monkeypatch):

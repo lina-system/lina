@@ -173,6 +173,12 @@ The following checks stay in effect throughout the switch.
 
 ### macOS jobs run in the merge queue
 
+On a PR, `_full_pr_path()` selects the full suites for migrations, CI and release settings, and OS-specific code. Unknown diffs and red-fix PRs also run everything. Ordinary node and goal changes run their affected Linux jobs. The full push run covers macOS and Linux arm64 after merge.
+
+Contributor guides and other prose do not trigger full CI even in sensitive folders. `LICENSES/release-notices.txt` lists files to ship and the macOS helper embeds `excluded-apps.txt`, so both trigger full CI. Text used by a particular suite still selects that suite, including `docs/core/engine.md` and `core/src/goals/session.md`.
+
+Standalone `check_*` scripts run with CI script tests and their normal checks. `check_library_tests.py` also selects the library job and `check_rust_fmt.py` selects Linux Rust. `check_old_names.py` triggers full CI because both core and runtime prompt tests import it. Scripts that choose jobs, partition tests or judge results still trigger full CI.
+
 `platform_lane()` in `scripts/ci/classify_changes.py` sets both `macos` and `arm64`. Queue entries run Rust tests on macOS and Clippy and Rust tests on Linux arm64 for these changes, or when detection fails. Each job can reuse its own successful result on the same tree. Both run nightly, on manual runs and on repair PRs labeled `main-red-fix` or `dev-red-fix`. Both skip ordinary PRs.
 
 - Node capacity, placement, goals, workers, judge checks, scheduler scripts and their selected tests. Under `core/`, `_PLATFORM_CORE_PATHS` also includes `src/memory/pages/history.rs`, `src/memory/reembed.rs`, `src/platform/models/model/parts.rs`, `src/adapters/serve/oauth.rs`, `src/adapters/tools/skill_view.rs`, `tests/engine_local/reembed.rs` and the `tests/talk/secrets` prefix.

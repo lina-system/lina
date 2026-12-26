@@ -24,9 +24,13 @@ _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _FULL_PR_PATHS = (
     "storage/postgres/migrations/", "storage/postgres/renames.tsv",
-    ".github/workflows/", ".github/actions/", ".github/ci-stages.yml", "scripts/ci/",
-    ".github/release-milestones.json", "scripts/release/", "deploy/", "LICENSES/release-notices.txt",
+    ".github/workflows/", ".github/actions/", ".github/ci-stages.yml",
+    ".github/release-milestones.json", "scripts/release/", "deploy/",
 )
+_FULL_PR_TEXT = {
+    "LICENSES/release-notices.txt",
+    "services/helper/macos/app/Sources/HelperCore/excluded-apps.txt",
+}
 _CI_SCRIPT_PATHS = (
     "tests/ci/", "scripts/ci/", ".github/", "deploy/server/install.sh", "core/tests/", "core/Cargo.toml",
     "toolbox/skills/", "scripts/dev/skill_reach.py", "scripts/dev/skill_reach_cases.json",
@@ -86,7 +90,7 @@ _PLATFORM_PREFIXES = (
     ".config/", "scripts/ci/cargo_test_parallel.py",
 )
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
-_PR_OS_TOKENS = (*_MACOS_NAME_TOKENS, "windows", "win32", "linux", "android", "/ios/", "arm64", "aarch64")
+_PR_OS_TOKENS = (*_MACOS_NAME_TOKENS, "windows", "win32", "linux", "android", "/ios/", "arm64", "aarch64", "landlock", "seccomp")
 _RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
 # The node, goals and placement code whose tests start real nodes and read the machine's own capacity, which differs on
 # macOS: #1843 passed on Linux and turned the trunk's macOS run red only after it merged (lina#1947).
@@ -210,15 +214,22 @@ def platform_lane(files: list[str], *, red_fix: bool = False) -> bool:
 
 
 def _full_pr_path(path: str) -> bool:
+    if path.lower().endswith((".md", ".mdx", ".rst", ".txt")):
+        return path in _FULL_PR_TEXT
+    if path.startswith("scripts/ci/"):
+        # A standalone check runs in its own lane. Keep unknown CI infrastructure on the full path.
+        if path == "scripts/ci/check_old_names.py":
+            return True  # Both core and runtime prompt tests import its rules.
+        return not (path.startswith(("scripts/ci/check_", "scripts/ci/domain_")) and path.endswith((".py", ".sh")))
+    if path.rsplit("/", 1)[-1] == "rust-toolchain.toml" or path.endswith((".config/nextest.toml", ".cargo/config.toml")):
+        return True
     if path.startswith(_FULL_PR_PATHS):
         return True
     # The queue's Rust platform filter excludes apps and most runtime packages.
     if not path.startswith((_APP, _ENGINE, "core/", "storage/", "cognition-engine/", "services/")):
         return False
     name = path.lower()
-    return not _is_plain_doc(path) and (
-        name.endswith((".swift", ".plist", ".entitlements", ".ps1")) or any(t in name for t in _PR_OS_TOKENS)
-    )
+    return name.endswith((".swift", ".plist", ".entitlements", ".ps1")) or any(t in name for t in _PR_OS_TOKENS)
 
 
 def _event_payload() -> dict:
@@ -282,14 +293,13 @@ def main() -> int:
         print(f"compare API returned no files; recovered {len(recovered)} path(s) from the pull request files endpoint", file=sys.stderr)
         files = recovered if len(recovered) < _PULL_FILES_CAP else []
     red_fix = not RED_FIX_LABELS.isdisjoint(pull_request_labels())
-    platform = platform_lane(files, red_fix=red_fix)
     event = os.environ.get("EVENT_NAME")
     full = not files or event in ("push", "workflow_dispatch", "schedule") or (
-        event == "pull_request" and (platform or any(_full_pr_path(f.strip()) for f in files))
+        event == "pull_request" and (red_fix or any(_full_pr_path(f.strip()) for f in files))
     )
     # An empty diff already selects every area. Queue entries keep their own path filters.
     lanes = classify([] if full else files)
-    lanes["macos"] = lanes["arm64"] = full or platform
+    lanes["macos"] = lanes["arm64"] = full or (event != "pull_request" and platform_lane(files, red_fix=red_fix))
     lanes["full"] = full
     lanes["dev_red_fix"] = red_fix
     out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
