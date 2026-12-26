@@ -87,7 +87,7 @@ These workflows run outside `PR OK`.
 
 - `cargo-deny.yml` checks bans and sources when a manifest, lockfile, policy or workflow changes. It checks advisories daily and on root lockfile or policy changes. The three remaining workspace manifests resolve without compiling their sources.
 - `app-native.yml` builds, tests, runs Clippy and checks formatting for `apps/native/` on macOS when the workspace or its workflow changes, and on manual runs.
-- `codeql-swift.yml` analyzes `services/helper/macos/` on changes there and weekly. The test and release builds run in parallel with separate CodeQL categories. Each runner loads the package manifest before tracing target compilation. The test build runs the full suite once.
+- `codeql-swift.yml` analyzes `services/helper/macos/` on changes there and weekly. The test and release builds run in parallel with separate CodeQL categories. SwiftPM and `Package.swift` stay outside the tracer, so CodeQL reads the helper's targets and tests but not the manifest. The test build runs the full suite once.
 - `ui-qa.yml` runs the browser feature map in `apps/.agents/skills/verify-lina-app/` on `ui`-labelled pull requests.
 
 ### Workspace and goal partitions

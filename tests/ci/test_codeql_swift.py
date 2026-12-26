@@ -113,6 +113,31 @@ def test_the_traced_build_compiles_the_helper_package(tmp_path, monkeypatch):
         assert log.read_text().splitlines() == [calls[index]]
 
 
+def test_only_the_target_compilers_are_traced(tmp_path, monkeypatch):
+    """SwiftPM and the compile of Package.swift stay outside CodeQL's tracer; the compilers of the targets do not."""
+    def stub(name, body):
+        path = tmp_path / name
+        path.write_text(f"#!/bin/bash\n{body}\n")
+        path.chmod(0o755)
+        return path
+    log = tmp_path / "calls"
+    compiler = stub("swiftc", 'echo "compiled $1" >> "$CALLS"')
+    stub("xcrun", f'echo "{compiler}"')
+    # macOS drops DYLD variables for its own bash, so read what the wrapper hands to the compiler.
+    swift = stub("swift", 'echo "swiftpm ${DYLD_INSERT_LIBRARIES:-untraced}" >> "$CALLS"\n'
+                          'grep -c DYLD "$SWIFT_EXEC_MANIFEST" >> "$CALLS"\n'
+                          'grep DYLD "$SWIFT_EXEC" >> "$CALLS"\n'
+                          '"$SWIFT_EXEC_MANIFEST" manifest\n"$SWIFT_EXEC" target')
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("SWIFT", str(swift))
+    monkeypatch.setenv("CALLS", str(log))
+    monkeypatch.setenv("SEMMLE_PRELOAD_libtrace", "/tracer")
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(["bash", root / "scripts/ci/codeql_swift_build.sh", "release"], check=True, cwd=root)
+    assert log.read_text().splitlines() == [
+        "swiftpm untraced", "0", "export DYLD_INSERT_LIBRARIES=/tracer", "compiled manifest", "compiled target"]
+
+
 def test_every_action_is_pinned_to_a_commit():
     for action in ("actions/checkout", "github/codeql-action/init", "github/codeql-action/analyze"):
         assert re.fullmatch(r"[0-9a-f]{40}", _step(action)["uses"].split("@")[1])

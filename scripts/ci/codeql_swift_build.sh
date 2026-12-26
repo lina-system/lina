@@ -6,6 +6,17 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 swift="${SWIFT:-swift}"
 package="$root/services/helper/macos/app"
 
+# SwiftPM compiles Package.swift before the targets, which took seven minutes under CodeQL's tracer.
+# Leave SwiftPM untraced and hand the tracer to the compilers it starts for the targets.
+if [[ -n ${SEMMLE_PRELOAD_libtrace:-} ]]; then
+    compiler="$(xcrun -f swiftc)"
+    traced="$(mktemp -d)/swiftc"
+    printf '#!/bin/bash\nexport DYLD_INSERT_LIBRARIES=%q\nexec %q "$@"\n' "$SEMMLE_PRELOAD_libtrace" "$compiler" > "$traced"
+    chmod +x "$traced"
+    export SWIFT_EXEC="$traced" SWIFT_EXEC_MANIFEST="$compiler"
+    unset DYLD_INSERT_LIBRARIES
+fi
+
 case "${1:-all}" in
     test|release|all) ;;
     *) echo 'Expected test, release or all' >&2; exit 2 ;;
