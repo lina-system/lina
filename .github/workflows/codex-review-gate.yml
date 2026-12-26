@@ -17,9 +17,8 @@ name: Merge gates
 # workflow runs from the default branch when that signal completes, checks out the gate
 # script from the default branch, and judges that one pull request. A finished CI or Quick push run of the
 # default branch changes both trunk statuses for every open pull request, so it sets those two on them
-# all. A pull request's own finished CI run judges that pull request alone, and a merge
-# group's CI run judges nothing here: its merge_group event does (#451: a sweep for every
-# CI run spent the job token's hourly API limit). Codex edits one summary comment per
+# all. A pull request's own finished CI run judges that pull request alone. Sweeping for
+# every CI run spent the job token's hourly API limit (#451). Codex edits one summary comment per
 # pull request when it finishes a review without findings, hence issue_comment `edited`.
 
 on:
@@ -30,27 +29,22 @@ on:
   workflow_run:
     workflows: [CI, Quick, "Merge gate signal"]
     types: [completed]
-  # The merge queue waits for every required check on its own merge commit.
-  # The script still checks itself out from the default branch, so the queued change cannot rewrite the verdict.
-  merge_group:
-    types: [checks_requested]
-    branches: [dev, main]
 
 permissions: {}
 
 concurrency:
-  # A signal run queues with its own pull request, and so does a pull request's CI run: a
+  # A signal run shares a group with its pull request and that pull request's CI run. A
   # newer run of the group replaces a pending one, which judges the same pull request. Only a
   # default branch push's CI run sweeps, in `all`. A CI run that judges nothing gets a group of its own,
   # so it never replaces a pending sweep or a pull request's run (#451).
-  group: merge-gates-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.event.issue.number || (github.event.workflow_run.name == 'Merge gate signal' && (github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch)) || ((github.event.workflow_run.name == 'CI' || github.event.workflow_run.name == 'Quick') && (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch && 'all' || github.event.workflow_run.pull_requests[0].number || format('none-{0}', github.run_id))) || 'all' }}
+  group: merge-gates-${{ github.event.pull_request.number || github.event.issue.number || (github.event.workflow_run.name == 'Merge gate signal' && (github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch)) || ((github.event.workflow_run.name == 'CI' || github.event.workflow_run.name == 'Quick') && (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch && 'all' || github.event.workflow_run.pull_requests[0].number || format('none-{0}', github.run_id))) || 'all' }}
   cancel-in-progress: false
 
 jobs:
   gates:
     name: Set merge gate statuses
     if: >-
-      github.event_name == 'workflow_run' || github.event_name == 'merge_group' ||
+      github.event_name == 'workflow_run' ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request) ||
       (github.event_name != 'issue_comment' && github.event.pull_request.base.ref == github.event.repository.default_branch)
     runs-on: ubuntu-24.04
@@ -84,8 +78,6 @@ jobs:
           CI_PR: ${{ github.event.workflow_run.name == 'CI' && github.event.workflow_run.pull_requests[0].number || '' }}
           # Empty unless this run was started by Merge gate signal and the event named the pull request.
           SIGNAL_PR: ${{ github.event.workflow_run.name == 'Merge gate signal' && github.event.workflow_run.pull_requests[0].number || '' }}
-          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
-          QUEUE_SHA: ${{ github.event.merge_group.head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # The gate script comes from the default branch. Until the pull request that adds it has merged, a
@@ -123,6 +115,5 @@ jobs:
             esac
             PR=$CI_PR
           fi
-          if [ -n "$QUEUE_REF" ]; then WHICH=(--merge-group "$QUEUE_REF" --sha "$QUEUE_SHA")
-          elif [ -n "$PR" ]; then WHICH=(--pr "$PR"); else WHICH=(--all); fi
+          if [ -n "$PR" ]; then WHICH=(--pr "$PR"); else WHICH=(--all); fi
           python3 scripts/ci/codex_review_gate.py --repo "$REPO" --trunk "$TRUNK" "${WHICH[@]}" --target-url "$RUN_URL"

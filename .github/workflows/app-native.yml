@@ -7,7 +7,7 @@ name: App native
 on:
   pull_request:
     branches: [dev, main]
-    paths: ["apps/native/**", ".github/workflows/app-native.yml"]
+    paths: ["apps/native/**", "!apps/native/AGENTS.md", "!apps/native/**/AGENTS.md", ".github/workflows/app-native.yml"]
   push:
     branches: [dev, main]
     paths: ["apps/native/**", ".github/workflows/app-native.yml"]
@@ -24,7 +24,7 @@ jobs:
   native:
     name: Build, test and lint apps/native/
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/native

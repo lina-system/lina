@@ -50,7 +50,7 @@ class Repo:
     def before_comment(self, issue):
         pass
 
-    def run(self, run_id, tree, conclusion, jobs_per_attempt, event="merge_group", branch="main"):
+    def run(self, run_id, tree, conclusion, jobs_per_attempt, event="push", branch="main"):
         self.runs[run_id] = {"id": run_id, "run_attempt": len(jobs_per_attempt), "conclusion": conclusion,
                              "event": event, "head_branch": branch, "workflow_id": 7, "created_at": "2026-12-18T10:00:00Z",
                              "head_commit": {"tree_id": tree}, "html_url": f"https://ci/{run_id}"}
@@ -112,7 +112,7 @@ def test_the_test_names_of_each_runners_failure_lines():
                                  "tests/talk.spec.ts:22:3 › a to-do opens", "ledger keeps order"]
 
 
-def test_a_rerun_and_a_queue_entry_of_the_same_tree_are_recorded_and_the_repeat_gets_one_issue():
+def test_a_rerun_and_a_push_of_the_same_tree_are_recorded_and_the_repeat_gets_one_issue():
     repo = Repo()
     # A rerun: attempt 1 failed in Linux workspace (hash:1/3) and Core talk (browser), attempt 2 passed.
     repo.run(1, "tree-a", "success", [
@@ -128,7 +128,7 @@ def test_a_rerun_and_a_queue_entry_of_the_same_tree_are_recorded_and_the_repeat_
     # Recording the same run again writes nothing new.
     assert _record(repo, 1) == []
 
-    # A failed queue entry and a later one of another tree: only the same tree counts.
+    # Only a later push of tree-b can establish that the failed check recovered.
     repo.run(2, "tree-b", "failure", [[(21, "Linux workspace (hash:1/3)", "failure")]])
     repo.run(3, "tree-c", "success", [[(31, "Linux workspace (hash:1/3)", "success")]])
     assert _record(repo, 3) == []
@@ -244,12 +244,13 @@ def test_every_attempt_of_a_failed_run_of_the_same_tree_is_compared():
     assert sorted(line.split(" (job")[0] for line in wrote) == ["ledger: Lint", "ledger: Linux workspace (hash:1/3)"]
 
 
-def test_a_check_that_recovered_in_an_attempt_before_the_last_is_recorded():
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_a_check_that_recovered_in_an_attempt_before_the_last_is_recorded(event):
     repo = Repo()
     # Attempt 1 fails Rust tests and Lint, attempt 2 passes Rust tests but fails Lint, attempt 3 reruns only Lint.
     repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure"), (12, "Lint", "failure")],
                                       [(14, "Linux workspace (hash:1/3)", "success"), (21, "Lint", "failure")],
-                                      [(16, "Lint", "success")]])
+                                      [(16, "Lint", "success")]], event=event)
     wrote = _record(repo, 1)
     ledger = sorted(line.split(" (job")[0] for line in wrote if line.startswith("ledger: "))
     assert ledger == ["ledger: Lint", "ledger: Lint", "ledger: Linux workspace (hash:1/3)"]
@@ -331,9 +332,19 @@ def test_pull_request_runs_are_compared_only_with_their_own_attempts():
     assert [line.split(" (job")[0] for line in _record(repo, 1)] == ["ledger: Linux workspace (hash:1/3)"]
 
 
+def test_unrelated_events_neither_record_retries_nor_supply_failures_to_pushes():
+    repo = Repo()
+    repo.run(1, "tree-a", "success", [[(11, "Lint", "failure")], [(12, "Lint", "success")]], event="other")
+    repo.run(2, "tree-a", "failure", [[(21, "Lint", "failure")]], event="other")
+    repo.run(3, "tree-a", "success", [[(31, "Lint", "success")]])
+    assert _record(repo, 1) == []
+    assert _record(repo, 3) == []
+    assert repo.issues == []
+
+
 def test_a_gate_over_cancelled_or_failed_parts_is_not_recorded_itself():
     repo = Repo()
-    # The queue dropped this entry: its parts were cancelled and each gate over them failed.
+    # The run was cancelled and each gate over its cancelled parts failed.
     repo.run(2, "tree-b", "cancelled", [[(22, "App tests (unit)", "cancelled"),
                                          (12, "App (build, test and capture)", "failure"),
                                          (14, "PR OK", "failure")]])

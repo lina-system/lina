@@ -7,7 +7,7 @@ Tests and test tools that belong to no single module. Tests of the core are in [
 | Task | Path |
 | --- | --- |
 | Test a script of `scripts/ci/`, `scripts/dev/` or `scripts/release/` | `tests/ci/`, usually `test_<script>.py` |
-| Test which jobs a workflow starts | `tests/ci/test_ci_stages.py`, `tests/ci/test_merge_group_lanes.py`, `tests/ci/test_release_workflow.py` |
+| Test which jobs a workflow starts | `tests/ci/test_ci_stages.py`, `tests/ci/test_pr_lanes.py`, `tests/ci/test_release_workflow.py` |
 | Evaluate a workflow's `if:` in a test | `tests/ci/_gha_expr.py` |
 | Add a browser task | `tests/browser/src/tasks/`, with the types in `tests/browser/src/model.ts` |
 | Change how a browser under test is driven | `tests/browser/src/targets/` |
@@ -20,7 +20,7 @@ Tests and test tools that belong to no single module. Tests of the core are in [
 
 - **`tests/ci/`** uses `pytest` and `ruamel.yaml` only, the two packages CI installs. Most check tests build a small tree or Git repository in `tmp_path` and run the real script on it.
 - **`tests/browser/`** is an npm package of its own. Node 24 runs its TypeScript directly.
-- **`services/browser/test/` imports files from `tests/browser/src/`**, such as `gate.ts` and `world.ts`. CI does not run those tests, so run `npm test` in `services/browser/` after you change a shared file.
+- **`services/browser/test/` imports files from `tests/browser/src/`**, such as `gate.ts` and `world.ts`. CI runs both browser jobs for shared changes. Run `npm test` in `services/browser/` locally.
 - **The mock gateway** is maintained in [Psyche](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300). Core tests use it as a library. The engine's tests and `scripts/mock-core.sh` use the built program.
 - **`tests/design-eval/`** needs no packages. All people, results and recordings in it are invented, so its results say nothing about a real model. Its folders share `tests/design-eval/shared/` and the replay in `tests/design-eval/correction/`.
 

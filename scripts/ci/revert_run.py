@@ -123,7 +123,7 @@ def publish(api: Api, repo: str, run: Run) -> None:
     api(f"{root}/git/refs", method="POST", body={"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
     url = run["html_url"]
     body = (f"## Summary\nUndo #{pull} at `{sha}`.\n\nCloses #{issue}\n\n"
-            "## Done when\n- [ ] Normal PR checks pass and a maintainer verifies the repair before enqueueing.\n\n"
+            "## Done when\n- [ ] Normal PR checks pass and a maintainer verifies the repair before merging.\n\n"
             f"## Verification\n[Failed run]({url}/attempts/1) and [reproduction]({url}/attempts/2) "
             "failed the same jobs. The revert restores the first parent's tree.")
     pr = api(f"{root}/pulls", method="POST",

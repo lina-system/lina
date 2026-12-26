@@ -6,25 +6,26 @@ See [checks waiting for the new core](not-running-yet.md) for the missing checks
 
 ## Stages and budgets
 
-The workflows live in `.github/workflows/`. The budgets apply to the longest chain of jobs in `ci.yml`.
+The workflows live in `.github/workflows/`. The PR targets cover elapsed time for `ci.yml`. Push and nightly budgets cover the longest chain of jobs.
 
 | Stage | Event | What runs there | Budget |
 | --- | --- | --- | --- |
-| Pull request | `pull_request` | Detection, lint, selected jobs and `PR OK` | 30 min |
-| Merge queue | `merge_group` | Same, with identical-tree reuse | 35 min |
+| Pull request | `pull_request` | Detection, lint, selected jobs and `PR OK` | p50 15 min, p90 20 min, no job over 15 min |
 | After a merge | `push` to `main` | All six jobs plus detection and lint. Quick runs independently. | 30 min |
 | Nightly | `schedule` on `main` | All six jobs plus detection and lint | 60 min |
 
-`.github/ci-stages.yml` lists each job's stages and minutes. Existing estimates use the rounded p90 of passing runs. `Browser service` and `PR OK` have initial estimates. When adding or moving a job, update its row in the same change. `tests/ci/test_ci_stages.py` checks stage membership and the longest chain along `needs`. Move work that exceeds the budget to a later stage.
+`.github/ci-stages.yml` lists each job's stages and minutes. When adding or moving a job, update its row in the same change. `tests/ci/test_ci_stages.py` checks stage membership and the longest chain along `needs`. Split slow jobs into parallel parts and verify that the test count stays the same.
 
-Every Monday at 03:43 UTC, `queue-trend.yml` checks completed, non-cancelled `merge_group` CI runs created in the last seven days. It also accepts manual runs on the default branch. With fewer than 20 runs it writes only a job summary. Otherwise it compares elapsed time from `created_at` to `updated_at` against the nearest-rank p50 and p90 limits in `.github/ci-stages.yml` (`merge_group_percentiles`, in minutes). If either exceeds its limit, it opens or updates one `Upkeep` issue with the window, count, percentiles and five slowest runs. It comments and closes the issue when both return within budget.
+Every Monday at 03:43 UTC, `pr-trend.yml` checks completed, non-cancelled `pull_request` CI runs created in the last seven days. It also accepts manual runs on the default branch. `scripts/ci/pr_trend.py` reports elapsed time from `created_at` to `updated_at`, the longest job, jobs over 15 minutes, runner wait from job creation to start, and failed runs. It also reports how often both Quick and CI passed on the merge commit of a revert that week. Reverts without both verdicts count as unknown.
+
+With fewer than 20 runs the workflow writes only a job summary. Otherwise it compares the nearest-rank p50 and p90 with `pull_request_percentiles` in `.github/ci-stages.yml` (minutes). If either exceeds its limit, it opens or updates one `Upkeep` issue with the summary and five slowest runs. It comments and closes the issue when both return within budget.
 
 ### Where CI files its issues
 
 | Issue | Opened by | Milestone at open |
 | --- | --- | --- |
 | A test or check that is flaky twice in a week | `flaky_checks.py` | `Rolling` |
-| The merge queue is over its time budget | `queue_trend.py` | `Rolling`, with the `Upkeep` label |
+| Pull request CI exceeds its time budget | `pr_trend.py` | `Rolling`, with the `Upkeep` label |
 | A nightly run is red | `nightly_issue.py` | `Rolling` |
 | A push to the default branch failed CI | `revert_run.py` | `Rolling` |
 | The ledger of checks that failed and then passed | `flaky_checks.py` | none |
@@ -32,12 +33,11 @@ Every Monday at 03:43 UTC, `queue-trend.yml` checks completed, non-cancelled `me
 
 The first four find `Rolling` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None sets a milestone again later. They find their issue again by its title, so a person can move it to a [topic](delivery.md#issues-without-a-target-version) and the comments still arrive there.
 
-Renaming one of those four, or taking the `ci` label off the nightly or the push one, hides it from its script, which then opens a second issue the next time it reports the same failure. The push issue names one commit, so a failed push of another commit always opens its own. A queue or nightly issue can reopen as a new issue while the failure persists. A flaky test whose issue was closed gets only new ledger comments, so close it on its `## Done when` alone.
+Renaming one of those four, or taking the `ci` label off the nightly or the push one, hides it from its script, which then opens a second issue the next time it reports the same failure. The push issue names one commit, so a failed push of another commit always opens its own. A PR timing or nightly issue can reopen as a new issue while the failure persists. A flaky test whose issue was closed gets only new ledger comments, so close it on its `## Done when` alone.
 
 ## Required checks on `main`
 
-The proposed ruleset requires these five exact names. Changing the workflows alone does not update branch protection.
-`PR OK` reports the CI result. The four policy statuses remain separate.
+`PR OK` is the only required CI check. The four policy statuses below remain separate. Changing the workflows alone does not update branch protection.
 
 | Check | Source | Green when |
 | --- | --- | --- |
@@ -45,22 +45,22 @@ The proposed ruleset requires these five exact names. Changing the workflows alo
 | **Automated review** | `codex-review-gate.yml` | No unresolved P0 or P1 automated review findings on the current head. |
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
 | **main green** | `codex-review-gate.yml` | Quick and CI both passed their latest decided `main` pushes, or the pull request carries `main-red-fix` (fixing main's red without adding new failures) or `main-red-approved`. See [retry and refresh timing](#automatic-revert-proposals) and [the switch from dev to main](#the-switch-from-dev-to-main). |
-| **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for each changed document. The queue checks the reviewed editions again. |
+| **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for each changed document. |
 
-`merge-gate-signal.yml` signals pull request changes without checking out code. `codex-review-gate.yml` runs `scripts/ci/codex_review_gate.py` from the default branch to set the statuses on the pull request head or queue commit.
+`merge-gate-signal.yml` signals pull request changes without checking out code. `codex-review-gate.yml` runs `scripts/ci/codex_review_gate.py` from the default branch to set the statuses on the pull request head.
 
 ### How PR OK checks the results
 
-`PR OK` runs on pull requests and queue entries even when an earlier job failed. `Detect affected areas` and `Lint` must both succeed. Each of the six flags below must be `true` or `false`. A selected job must succeed and an unselected one must be skipped. Only the [queue](#merge-queue-and-main-push-split) may reuse a previous success for a selected job. A missing flag, failure, cancellation or unexpected skip fails the verdict.
+`PR OK` runs on pull requests even when an earlier job failed. `Detect affected areas` and `Lint` must both succeed. Each of the six flags below must be `true` or `false`. A selected job must succeed and an unselected one must be skipped. A missing flag, failure, cancellation or unexpected skip fails the verdict.
 
-`scripts/ci/classify_changes.py` reads both paths of a rename. The table shows ordinary path selection. An unavailable or incomplete diff that cannot be recovered, `main-red-fix` or `dev-red-fix`, and sensitive changes select all six jobs. Sensitive changes include workflows, shared actions, deployment and release scripts, toolchain settings and CI infrastructure. Most standalone `check_*` scripts select CI script tests alone. `check_old_names.py` selects everything. Platform-specific code under `apps/` or `services/` also selects everything on pull requests.
+`scripts/ci/classify_changes.py` reads both paths of a rename. The table shows ordinary path selection. An unavailable or incomplete diff that cannot be recovered, `main-red-fix` or `dev-red-fix`, and changes to workflows, shared actions, deployment and release scripts, toolchain settings or CI infrastructure select all six jobs. Most standalone `check_*` scripts select CI script tests alone. `check_old_names.py` selects everything. Platform-specific code under `apps/` or `services/` also selects everything on pull requests.
 
 | Job and flag | Inputs | What must pass |
 | --- | --- | --- |
 | **CI script tests** (`ci_scripts`) | `tests/ci/`, `tests/design-eval/`, `.github/`, `scripts/ci/`, `scripts/dev/`, `scripts/release/`, `scripts/trunk.py` and the server installer | `pytest tests/ci`, `node --test "tests/design-eval/**/*.test.mjs"` and the clean checkout check |
 | **App (build, test and capture)** (`app`) | App sources, OpenAPI YAML, root `Cargo.toml`, `contracts/models/efforts.json`, design tokens and browser setup | All three [app parts](#app-parts) |
 | **App glasses lens (simulator)** (`glasses`) | Lens sources, shared words, talk text, models, data, fixtures, API and schema inputs, build configuration, version and browser setup (`_GLASSES_PATHS` and `_GLASSES_FILES`) | `build:glasses`, `test:glasses` under Xvfb and the `glasses-lens` capture |
-| **LINA Helper (macOS)** (`helper`) | `services/helper/` and `contracts/masking/` | Swift tests, `unlock` native checks and the ad-hoc signed app build |
+| **LINA Helper (macOS)** (`helper`) | `services/helper/` and `contracts/masking/` | Python tool tests, Swift tests, `unlock` native checks and the ad-hoc signed app build |
 | **Browser task suite** (`browser`) | Either browser package or `scripts/ci/browser-apt.sh` | `npm run check` and `npm test` in `tests/browser/` with Chromium |
 | **Browser service** (`browser_service`) | Same as Browser task suite | Install the task fixtures and service, then run `npm run check` and `npm test` in `services/browser/` with Chromium |
 
@@ -87,7 +87,7 @@ These workflows run outside `PR OK`.
 
 - `cargo-deny.yml` checks bans and sources when a manifest, lockfile, policy or workflow changes. It checks advisories daily and on root lockfile or policy changes. The three remaining workspace manifests resolve without compiling their sources.
 - `app-native.yml` builds, tests, runs Clippy and checks formatting for `apps/native/` on macOS when the workspace or its workflow changes, and on manual runs.
-- `codeql-swift.yml` analyzes `services/helper/macos/` on changes there and weekly.
+- `codeql-swift.yml` analyzes `services/helper/macos/` on changes there and weekly. The test and release builds run in parallel with separate CodeQL categories. Each runner loads the package manifest before tracing target compilation. The test build runs the full suite once.
 - `ui-qa.yml` runs the browser feature map in `apps/.agents/skills/verify-lina-app/` on `ui`-labelled pull requests.
 
 ### Workspace and goal partitions
@@ -110,17 +110,14 @@ Only the owner approves the text. One explicit reply in conversation can cover s
 
 4. To withdraw a decision, remove its label immediately. Record a new decision only after the owner reviews the document again. A new head or a reapplied label needs a new record after checking the text. An edited or deleted comment no longer counts.
 
-GitHub verifies the current administrator, label event, comment author, revision and queued file contents. It cannot verify the private conversation or distinguish people using the same account. The delegate is responsible for recording the owner's actual decision and checking it again before enqueueing.
+GitHub verifies the current administrator, label event, comment author and revision. It cannot verify the private conversation or distinguish people using the same account. The delegate is responsible for recording the owner's actual decision and checking it again before enabling [auto-merge](delivery.md#auto-merge).
 
-## Merge queue and `main` push split
+## Pushes to `main` and manual runs
 
-Use [auto-merge](delivery.md#auto-merge). The `merge_group` hooks remain available for the transition and rollback.
-
-- **Merge queue.** `scripts/ci/queue_tested.py` requires a two-parent entry based on the expected base, a pull request head that includes that base and an identical tree. Only exact GitHub Actions check names with all successful results qualify. A missing or incomplete check list gives no reuse. The app needs its aggregate result. `cancel-dequeued-runs.yml` cancels older runs for deleted queue branches.
 - **Push to `main`.** `quick.yml` runs `Quick lint` and `Quick app types` independently on every push without a concurrency group. Quick repeats the [independent lint checks](#lint), including domain boundaries, and checks personal data. It regenerates the app API, checks the diff and runs `npm run typecheck`. Separately, CI finishes the active run and keeps the newest waiting push.
 - **Manual run.** `workflow_dispatch` on CI selects every standalone job and calls `quick.yml` as `Quick proof`. This also applies to `lina-checks-` branches for a [Forge merge candidate](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#current-storage-layout). Quick also accepts a direct manual run.
 
-After a passing CI run, `flaky-checks.yml` compares earlier attempts. For queue entries and pushes it also compares failed or cancelled queue and push runs on the same tree in the last seven days. A pull request run records the branch head, so only its own attempts count. `scripts/ci/flaky_checks.py` records failures and timeouts followed by success in the issue "CI: checks that failed and then passed on the same tree", with the runs and test names from logs. A repeat within seven days can open a separate [issue](#where-ci-files-its-issues). Forge candidate branches starting with `lina-checks-` are excluded.
+After a passing CI run, `flaky-checks.yml` compares earlier attempts. For push, scheduled and manual runs it also compares failed or cancelled runs of those kinds on the same tree in the last seven days. A pull request run records the branch head, so only its own attempts count. `scripts/ci/flaky_checks.py` records failures and timeouts followed by success in the issue "CI: checks that failed and then passed on the same tree", with the runs and test names from logs. A repeat within seven days can open a separate [issue](#where-ci-files-its-issues). Forge candidate branches starting with `lina-checks-` are excluded.
 
 ### Nightly run
 
@@ -128,7 +125,7 @@ Every night at 17:17 UTC (02:17 KST) `ci.yml` runs on the default branch, `main`
 
 Nightly Release is paused until 0.0.1. `release.yml` still runs on manual dispatch, on selected release and version changes in pull requests and on `v*` tags. `Version` checks the version, `Public text` checks the README, changelog and available release notes, and `App` builds and verifies the versioned bundle. The `app` artifact includes npm notices and lasts seven days.
 
-Tags still require release eligibility and a passing latest finished nightly or manual CI run on the trunk plus a passing nightly or manual CI run on the tagged commit (`scripts/release/ci_passed.py`). Push and queue runs never count. Even if these checks pass, **Server release unavailable** fails the tag until packaging, installation and upgrade checks return. No server archive or release page is published.
+Tags still require release eligibility and a passing latest finished nightly or manual CI run on the trunk plus a passing nightly or manual CI run on the tagged commit (`scripts/release/ci_passed.py`). Push runs never count. Even if these checks pass, **Server release unavailable** fails the tag until packaging, installation and upgrade checks return. No server archive or release page is published.
 
 Auto revert records the first nightly CI failure before requesting a retry. `nightly-ci.yml` reports subsequent results and will report nightly Release failures again when the schedule resumes. It opens or updates "CI: the nightly CI run on main is red" or "CI: the nightly Release run on main is red" with the failed jobs. The next green nightly run of the same workflow closes it. An issue still titled "on dev" from before the switch is the same issue.
 
@@ -144,16 +141,18 @@ For a red push, follow [manual recovery](delivery.md#when-main-turns-red). No pu
 
 ### The switch from `dev` to `main`
 
-Land the transition on `dev` first. Once its push checks pass and the queue is empty, rename the trunk to `main`.
+Land the transition on `dev` first. Once its push checks pass, rename the trunk to `main`.
 The following checks stay in effect throughout the switch.
 
-- The CI pull request, merge-queue, push and Release pull request filters name both branches. Quick runs on pushes to `main`. Auto revert, the nightly report and the merge gates compare a run's branch with the repository's default branch.
+- The CI pull request and push filters and the Release pull request filter name both branches. Quick runs on pushes to `main`. Auto revert, the nightly report and the merge gates compare a run's branch with the repository's default branch.
 - The merge gate posts one verdict as both `main green` and `dev green`, and takes `main-red-fix`/`dev-red-fix` and `main-red-approved`/`dev-red-approved` as the same labels, so the ruleset can move from `dev green` to `main green` without a gap.
 - Right after the rename `main` has no push run, and the merge that would start one waits for `main green`. Only while `ci.yml` has no push run on `main` at all (running, cancelled or finished), and only when the default branch is `main`, `scripts/ci/codex_review_gate.py` reads main's head commit and passes `main green` if every `ci.yml` push run of this repository on `dev` at that exact commit finished and passed. A missing, running, red, cancelled or mismatched run (another commit, branch, event, workflow or repository) leaves the gate pending. The first push run on `main` ends this for good.
 
-### macOS jobs run in the merge queue
+### When CI needs macOS
 
-`LINA Helper (macOS)` also runs on affected pull requests, pushes, nightly and manual CI runs. Helper and masking changes select it directly, except for the two helper module READMEs. The separate native app and Swift analysis workflows have their own [triggers](#advisory-checks).
+Module `AGENTS.md` files alone require lint and no product tests. Adding a guide to a source change leaves the source selection intact. The helper job runs `python3 -m unittest discover -s tools/tests -v` from `services/helper/macos/`. A failed test fails the job and `PR OK`. The runtime crate tests (`bun run test:rs`) and type checking of `agent-runtime/lina/` belong to Psyche now that the runtime has left this repository.
+
+Ordinary pull requests run on Linux only. Sensitive changes include helper and masking runtime inputs. These select `LINA Helper (macOS)` directly. Full CI also runs the helper on pull requests, pushes, nightly and manual runs. The separate native app and Swift analysis workflows have their own [triggers](#advisory-checks).
 
 ## The tests' Postgres image
 

@@ -1,4 +1,4 @@
-"""Classify pull request and merge queue changes into CI work lanes."""
+"""Classify pull request changes into CI work lanes."""
 
 from __future__ import annotations
 
@@ -48,12 +48,15 @@ _PR_OS_TOKENS = (
 def classify(files: list[str]) -> dict[str, bool]:
     files = [f.strip() for f in files if f.strip()]
     every = not files or any(f.startswith((".github/workflows/ci.yml", ".github/actions/")) and not f.lower().endswith(_PROSE) for f in files)
+    # An unknown diff runs everything. A known list of guides still runs lint.
+    scripts = every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files)
+    files = [f for f in files if f.rsplit("/", 1)[-1] != "AGENTS.md"]
     schema = any(f.startswith("contracts/openapi/") and f.endswith(".yaml") for f in files)
     # The service tests import browser task fixtures and the task suite drives the service.
     browser = every or any(f.startswith(_BROWSER_PATHS) or f == _BROWSER_SETUP for f in files)
     return {
         "helper": every or any(f.startswith(_HELPER_PATHS) and f not in _MODULE_READMES for f in files),
-        "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),
+        "ci_scripts": scripts,
         "app": every or schema or any((f.startswith("apps/") and f not in _MODULE_READMES) or f in _APP_FILES for f in files),
         "glasses": every or schema or any(f.startswith(_GLASSES_PATHS) or f in _GLASSES_FILES for f in files),
         "browser": browser,
@@ -61,7 +64,7 @@ def classify(files: list[str]) -> dict[str, bool]:
     }
 
 
-def _full_path(path: str, *, pr: bool) -> bool:
+def _full_path(path: str) -> bool:
     if path.lower().endswith(_PROSE):
         return path in _FULL_TEXT
     if path.startswith("scripts/ci/"):
@@ -73,8 +76,7 @@ def _full_path(path: str, *, pr: bool) -> bool:
         return True
     if path.startswith(_FULL_PATHS):
         return True
-    # Platform-specific PRs run every suite before merge. Queue entries follow the affected package.
-    if not pr or not path.startswith(("apps/", "services/")):
+    if not path.startswith(("apps/", "services/")):
         return False
     name = path.lower()
     return name.endswith((".swift", ".plist", ".entitlements", ".ps1")) or any(t in name for t in _PR_OS_TOKENS)
@@ -93,16 +95,8 @@ def _event_payload() -> dict:
 
 
 def _pr_context() -> tuple[str, str | None]:
-    payload = _event_payload()
-    if number := (payload.get("pull_request") or {}).get("number"):
-        pr = str(number)
-    elif os.environ.get("EVENT_NAME") == "merge_group":
-        name = str((payload.get("merge_group") or {}).get("head_ref") or "").rsplit("/", 1)[-1]
-        parsed, sep, sha = name[3:].partition("-") if name.startswith("pr-") else ("", "", "")
-        pr = parsed if sep and parsed.isdigit() and sha and all(c in "0123456789abcdef" for c in sha) else None
-    else:
-        pr = None
-    return (os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY") or ""), pr
+    number = (_event_payload().get("pull_request") or {}).get("number")
+    return (os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY") or ""), str(number) if number else None
 
 
 def _gh_lines(*args: str) -> list[str] | None:
@@ -125,7 +119,7 @@ def pull_request_changed_files() -> list[str]:
 
 
 def pull_request_labels() -> list[str]:
-    if os.environ.get("EVENT_NAME") not in ("pull_request", "merge_group"):
+    if os.environ.get("EVENT_NAME") != "pull_request":
         return []
     repo, pr = _pr_context()
     if repo and pr and (live := _gh_lines("api", f"repos/{repo}/pulls/{pr}", "--jq", ".labels[].name")) is not None:
@@ -147,10 +141,10 @@ def main() -> int:
         files = recovered if len(recovered) < _PULL_FILES_CAP else []
     red_fix = not RED_FIX_LABELS.isdisjoint(pull_request_labels())
     event = os.environ.get("EVENT_NAME")
-    full = not files or event not in ("pull_request", "merge_group") or red_fix or any(
-        _full_path(f.strip(), pr=event == "pull_request") for f in files
-    )
+    full = not files or event != "pull_request" or red_fix or any(_full_path(f.strip()) for f in files)
     lanes = classify([] if full else files)
+    # Local verification includes helper guides. Only runtime inputs need macOS on selective PRs.
+    lanes["helper"] = full or any(f.strip().startswith(_HELPER_PATHS) and not f.strip().lower().endswith(_PROSE) for f in files)
     lanes["full"] = full
     lanes["dev_red_fix"] = red_fix
     out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())

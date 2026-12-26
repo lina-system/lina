@@ -53,7 +53,7 @@ def test_reproduction_needs_the_same_failed_jobs_on_attempt_two():
 
 @pytest.mark.parametrize(("change", "starts"), [
     ({}, True), ({"event": "schedule"}, True), ({"event": "pull_request"}, False),
-    ({"event": "workflow_dispatch"}, False), ({"event": "merge_group"}, False),
+    ({"event": "workflow_dispatch"}, False), ({"event": "workflow_call"}, False),
     ({"head_branch": "dev"}, False), ({"head_branch": "feature/1-x"}, False), ({"conclusion": "success"}, False),
     ({"run_attempt": 2}, False), ({"path": ".github/workflows/other.yml"}, False),
 ])

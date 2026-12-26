@@ -3,7 +3,7 @@ name: Swift static analysis
 on:
   pull_request:
     branches: [dev, main]
-    paths: ["services/helper/macos/**"]
+    paths: ["services/helper/macos/**", "!services/helper/macos/AGENTS.md", "!services/helper/macos/**/AGENTS.md"]
   push:
     branches: [dev, main]
     paths: ["services/helper/macos/**"]
@@ -22,17 +22,27 @@ concurrency:
 
 jobs:
   analyze:
-    name: Analyze (swift)
+    name: Analyze (swift, ${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [test, release]
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      # Load SwiftPM's manifest before tracing. No target is built here.
+      - run: swift package --package-path services/helper/macos/app describe
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: swift
           build-mode: manual
       - name: Build the helper's Swift
-        run: scripts/ci/codeql_swift_build.sh
+        env:
+          PART: ${{ matrix.part }}
+        run: scripts/ci/codeql_swift_build.sh "$PART"
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          category: "/language:swift"
+          category: "/language:swift/${{ matrix.part }}"

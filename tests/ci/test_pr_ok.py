@@ -25,7 +25,9 @@ _REQUIRED = ("detect", "lint")
 @pytest.fixture(scope="module")
 def gate():
     workflow = YAML(typ="safe").load(_WORKFLOW)
-    assert {"pull_request", "merge_group"} <= workflow["on"].keys()
+    assert "pull_request" in workflow["on"]
+    assert "merge_group" not in workflow["on"]
+    assert "tested" not in workflow["jobs"]["detect"]["outputs"]
     job = workflow["jobs"]["pr-ok"]
     assert job["name"] == "PR OK"
     assert set(job["needs"]) == {*_REQUIRED, *_FLAGS}
@@ -42,9 +44,8 @@ def needs_for(*selected):
     }
 
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 @pytest.mark.parametrize("result", ["success", "skipped", "failure", "cancelled"])
-def test_gate_runs_even_after_unsuccessful_dependencies(gate, event, result):
+def test_gate_runs_even_after_unsuccessful_dependencies(gate, result):
     needs = needs_for(*_FLAGS)
     needs["app"]["result"] = result
     status = {
@@ -53,14 +54,14 @@ def test_gate_runs_even_after_unsuccessful_dependencies(gate, event, result):
         "failure": result == "failure",
         "cancelled": result == "cancelled",
     }
-    context = {"github": {"event_name": event}, "needs": needs, "__status__": status}
+    context = {"github": {"event_name": "pull_request"}, "needs": needs, "__status__": status}
     assert gha.condition(gate["if"], context)
     # Without an explicit status check Actions implicitly requires success().
     status["always"] = False
     assert not gha.condition(gate["if"], context)
 
 
-def run_gate(gate, tmp_path, needs, event="pull_request"):
+def run_gate(gate, tmp_path, needs):
     (step,) = gate["steps"]
     assert step.get("shell", "bash") == "bash"
     context = {"needs": needs, "__status__": {"success": True, "always": True}}
@@ -73,23 +74,17 @@ def run_gate(gate, tmp_path, needs, event="pull_request"):
     return subprocess.run(
         ["bash", "-eo", "pipefail", "-c", gha.render(step["run"], context)],
         cwd=tmp_path,
-        env={**os.environ, "NEEDS": payload, "GITHUB_EVENT_NAME": event},
+        env={**os.environ, "NEEDS": payload, "GITHUB_EVENT_NAME": "pull_request"},
         text=True,
         capture_output=True,
     )
 
 
-@pytest.mark.parametrize("event,tested,result,accepted", [
-    ("merge_group", ["Browser service"], "skipped", True),
-    ("merge_group", ["Browser task suite"], "skipped", False),
-    ("merge_group", ["Browser service"], "cancelled", False),
-    ("pull_request", ["Browser service"], "skipped", False),
-])
-def test_only_queue_entries_can_reuse_the_same_check(gate, tmp_path, event, tested, result, accepted):
+def test_prior_success_cannot_authorize_a_selected_job_skip(gate, tmp_path):
     needs = needs_for("browser-service")
-    needs["detect"]["outputs"]["tested"] = json.dumps(tested)
-    needs["browser-service"]["result"] = result
-    assert (run_gate(gate, tmp_path, needs, event).returncode == 0) == accepted
+    needs["detect"]["outputs"]["tested"] = json.dumps(["Browser service"])
+    needs["browser-service"]["result"] = "skipped"
+    assert run_gate(gate, tmp_path, needs).returncode != 0
 
 
 @pytest.mark.parametrize("selected", [(), tuple(_FLAGS), *((job,) for job in _FLAGS)])

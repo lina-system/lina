@@ -2,8 +2,8 @@
 
 Usage: flaky_checks.py <run id>   (GH_TOKEN, REPO; the Flaky checks workflow runs it after each CI run)
 
-A passed CI run is compared with the earlier attempts of the same run and, for a merge-queue or push run, with the
-failed or cancelled merge-queue and push runs of the last LOOKBACK days whose head commit has the same tree. Every job
+A passed CI run is compared with its earlier attempts. Push, scheduled and manual runs are also compared with
+failed or cancelled runs of those kinds in the last LOOKBACK days whose head commit has the same tree. Every job
 that failed or hit its time limit there and passed here is flaky: one comment in the ledger issue
 (LEDGER_TITLE) names the check, the failed and passed runs and the tests the failed log names. A test (or a check
 without test names) recorded REPEAT times within LOOKBACK days gets one Upkeep issue (lina#2005).
@@ -26,6 +26,7 @@ Api = Callable[..., object]
 LEDGER_TITLE = "CI: checks that failed and then passed on the same tree"
 ROLLING_MILESTONE = "Rolling"
 LOOKBACK, REPEAT = timedelta(days=7), 2
+HEAD_TREE_EVENTS = frozenset({"push", "schedule", "workflow_dispatch"})
 # Record failures of the jobs that did the work once, even when their result also fails both gates.
 GATES = frozenset({"App (build, test and capture)", "PR OK"})
 MARK = re.compile(r"<!-- flaky-check (\{.*?\}) -->")
@@ -165,17 +166,16 @@ def of_candidate(run: dict) -> bool:
 
 def failed_counterparts(api: Api, repo: str, run: dict, attempts: list[list[dict]]) -> list[tuple[dict, list[dict]]]:
     found = [({**run, "run_attempt": attempt}, jobs) for attempt, jobs in enumerate(attempts[:-1], 1)]
+    # A pull request tests a merge with a base its API record does not name. Only its own attempts test that merge.
+    if run["event"] == "pull_request":
+        return found
     since = (datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) - LOOKBACK).date().isoformat()
-    # A cancelled run (a pull request's newer push cancels its CI) can hold a job that failed before the cancel.
+    # A cancelled run can hold a job that failed before the cancel.
     others = [other for status in ("failure", "cancelled")
               for other in _paged(api, f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs?status={status}"
                                        f"&created=%3E%3D{since}", "workflow_runs", limit=500)]
-    # A pull request's run tests a merge with the base its API record does not name: its head tree is not what ran.
-    # Such a run is compared only with its own attempts, which test the same merge.
-    if run["event"] == "pull_request":
-        return found
     for other in others:
-        if (other["id"] != run["id"] and other["event"] != "pull_request" and not of_candidate(other)
+        if (other["id"] != run["id"] and other["event"] in HEAD_TREE_EVENTS and not of_candidate(other)
                 and other["head_commit"]["tree_id"] == run["head_commit"]["tree_id"]):
             # A failed or cancelled run is never recorded itself, so each of its attempts is read here.
             for attempt in range(1, int(other["run_attempt"]) + 1):
@@ -200,7 +200,7 @@ def milestone_number(api: Api, repo: str) -> int | None:
 
 def record(api: Api, log: Callable[[int], str], repo: str, run_id: int, now: datetime) -> list[str]:
     run = api(f"repos/{repo}/actions/runs/{run_id}")
-    if run.get("conclusion") != "success" or of_candidate(run):
+    if run.get("conclusion") != "success" or run["event"] not in HEAD_TREE_EVENTS | {"pull_request"} or of_candidate(run):
         return []
     attempts = [_paged(api, f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
                 for attempt in range(1, int(run["run_attempt"]) + 1)]
