@@ -271,7 +271,8 @@ def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str,
                     if end == "success" or end == "startup_failure":
                         return run
                     if end == "failure":
-                        if attempt >= 2 or (run is current and _retry_overdue(run)):
+                        # A retry cancelled before any job started leaves the first failure standing.
+                        if attempt >= 2 or (current["status"] == "completed" and _retry_overdue(current)):
                             return run
                     elif gh_json(f"{path}/{attempt}/jobs?per_page=1")["total_count"]:
                         # A superseded waiting push has no jobs. An interrupted job blocks immediately.

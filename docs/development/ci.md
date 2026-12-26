@@ -156,7 +156,7 @@ At 17:17 UTC the Release workflow runs on `main` as well: the whole release buil
 
 ### Automatic revert proposals
 
-A first failure has ten minutes to start its retry (`RETRY_GRACE_SECONDS`). If investigation ends without starting one, the existing sweep immediately marks that run red. Other refreshes treat it as red once the ten minutes have elapsed. A running or successful second attempt does not turn the first failure into a blocker.
+A first failure has ten minutes to start its retry (`RETRY_GRACE_SECONDS`). If investigation ends without starting one, the existing sweep immediately marks that run red. Other refreshes treat it as red once the ten minutes have elapsed. A running or successful second attempt does not turn the first failure into a blocker. A second attempt cancelled before any job started does not hide it, and the ten minutes then count from that cancellation.
 
 A cancelled or timed-out Quick or full CI push to `main` blocks ordinary merges immediately if a job started. A waiting push replaced before any job started has no verdict. A startup failure blocks even with zero jobs. A manual retry keeps the previous red verdict until the retry finishes.
 
