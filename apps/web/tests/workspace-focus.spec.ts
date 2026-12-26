@@ -831,6 +831,49 @@ for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
   });
 }
 
+test("the status strip stays over the composer while one of its lists is open beside the rail", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 800 });
+  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&cards=demo&live=down", "연결 중");
+  const list = page.locator(".talk-mention"), text = byId(page, "agent-talk").getByRole("textbox", { name: "메시지" });
+  const strip = page.locator(".bottombar"), words = strip.getByTestId("freshness-line");
+  const checkStrip = async (state: string, pushed = false) => {
+    await expect(words).toBeVisible();
+    await expect(words).toHaveText("연결 중", { useInnerText: true });
+    const { samples, unexpected } = await strip.evaluate((bar, pushed) => {
+      const box = bar.getBoundingClientRect(), style = getComputedStyle(bar);
+      const front = pushed ? document.querySelector(".stack[data-rail] > .phone-page") : bar;
+      const misses = new Set<string>();
+      let samples = 0;
+      // Stay inside the straight sides, clear of both rounded bottom corners.
+      const left = box.left + parseFloat(style.borderBottomLeftRadius), right = box.right - parseFloat(style.borderBottomRightRadius);
+      for (let x = left + 2; x < right; x += 8) for (let y = box.top + 2; y < box.bottom; y += 8) {
+        samples++;
+        const hit = document.elementFromPoint(x, y);
+        if (!front?.contains(hit)) misses.add(hit?.className ?? "no hit");
+      }
+      return { samples, unexpected: [...misses] };
+    }, pushed);
+    expect(samples, state).toBeGreaterThan(0);
+    expect(unexpected, state).toEqual([]);
+  };
+  await expect(list).toHaveCount(0);
+  await checkStrip("closed");
+  for (const opener of ["choose-goal", "talk-quote-open"]) {
+    await byId(page, opener).click();
+    await expect(list).toBeVisible();
+    await checkStrip(opener);
+    await byId(page, opener).click();
+    await expect(list).toHaveCount(0);
+  }
+  await text.pressSequentially("@");
+  await expect(list).toBeVisible();
+  await checkStrip("@");
+  await byId(page, "talk-panel").click();
+  await expect(byId(page, "side-panel")).toBeVisible();
+  await expect(page.locator(".phone-main[inert]").getByTestId("mention-list")).toHaveCount(1);
+  await checkStrip("pushed page", true);
+});
+
 test("a resize across the layout switch keeps the keyboard on the LINA symbol", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openCore(page);

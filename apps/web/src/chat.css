@@ -278,6 +278,8 @@
    under the menus (10), and beside the open goal list under its related work (5). */
 :is(.goal-list.is-folded ~ .content, .stack[data-rail]) .talk-controls:has(.talk-mention) { z-index: 7; }
 .stack[data-rail] .agent-talk:has(.talk-mention) { isolation: auto; }
+/* Keep the strip above the controls' backing. A pushed page can leave a list open in the inert chat. */
+.stack[data-rail]:has(> .phone-main:not([inert]) > .agent-talk .talk-mention) > .bottombar { z-index: 8; }
 .talk-mention > li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); cursor: pointer; }
 .talk-mention > li.is-active { background: var(--soft); }
 .talk-mention svg { width: 16px; height: 16px; }
