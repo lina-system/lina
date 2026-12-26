@@ -47,6 +47,8 @@ The engines that let LINA's agents act, think and live. The core stands beside t
 
 The system is decided and partly built. [Meet the engines](docs/psyche-system.md) and see what exists today.
 
+<p align="center"><a href="docs/psyche-system.md"><img src="docs/assets/psyche/powered-by.svg" alt="Powered by Psyche System" width="360"></a></p>
+
 ## Install
 
 On one Linux machine (x86_64 or arm64) with Docker and a Magpie model gateway:
