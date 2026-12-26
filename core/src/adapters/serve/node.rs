@@ -1410,7 +1410,7 @@ async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
     };
     let token = mint();
     let mut reports = app.reports.lock().await;
-    // The releases up to 0.1.0-alpha.2 join with the code alone. Their first poll names the version.
+    // Legacy nodes join with the code alone. Their first regular poll checks the version.
     if let Some(reason) = join
         .build
         .as_deref()
@@ -2354,6 +2354,15 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn a_legacy_alpha_gets_a_node_upgrade_even_if_its_number_sorts_higher() {
+        let reason = nodes::window::refusal(Some("0.1.0-alpha.2")).unwrap();
+        let error = refused(reason);
+        assert_eq!(error.status, StatusCode::UPGRADE_REQUIRED);
+        assert_eq!(error.code, "node_version");
+        assert!(error.message.contains("Upgrade the node"));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_read_the_vault_holds_past_the_limit_is_the_backend_away() {

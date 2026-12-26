@@ -1,250 +1,140 @@
-"""scripts/release/milestone_closed.py: which release tags docs/development/versioning.md allows."""
-
-from __future__ import annotations
+"""Exercise the release gate with GitHub milestone records and the actual CLI."""
 
 import json
 import subprocess
 import sys
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "release" / "milestone_closed.py"
-sys.path.insert(0, str(SCRIPT.parent))
+import pytest
 
-from milestone_closed import declaration_problem, problem
+from scripts.release.milestone_closed import problem
 
-DECLARED = SCRIPT.parents[2] / ".github" / "release-milestones.json"
-ON_TRUNK = {"main"}
-TAGS = {"v0.0.1-alpha.1", "v0.0.1-alpha.1.1"}
-# A release with one milestone, titled exactly with its version.
-ONE_EACH = {version: [version] for version in ("0.1.0", "0.1.1", "0.2.0")}
-
-
-def milestone(title: str, open_issues: int = 0, state: str = "closed") -> dict:
-    return {"title": title, "open_issues": open_issues, "state": state}
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/release/milestone_closed.py"
+DECLARATION = ROOT / ".github/release-milestones.json"
+POLICY = {"first_release": "First release"}
+LEGACY = {"v0.0.1-alpha.1", "v0.0.1-alpha.1.1", "v0.1.0-alpha.1", "v0.1.0-alpha.2"}
+FIRST = {"title": "First release", "open_issues": 0, "state": "closed"}
+ROLLING = {"title": "Rolling", "open_issues": 4, "state": "open"}
+NOTES = "# Changes\n\nDone: upgrade and rollback passed on both architectures.\n"
 
 
-def issue(number: int, state: str = "closed", milestone_title: str | None = "0.1.0") -> dict:
-    return {"number": number, "state": state, "milestone": milestone_title and {"title": milestone_title}}
+def check_first(records: object, declaration: object = POLICY) -> str | None:
+    return problem("0.0.1", NOTES, {"main"}, LEGACY | {"v0.0.1"}, records, declaration)
 
 
-def notes(heading: str, *rows: str) -> str:
-    table = "\n".join(f"| {row} |" for row in rows)
-    return f"# LINA\n\n## {heading}\n\n| What | State |\n| --- | --- |\n{table}\n\n## Install\n\n| #9 | Done: x |\n"
+def test_only_the_exact_first_release_milestone_gates_the_first_tag():
+    assert check_first([ROLLING, FIRST], json.loads(DECLARATION.read_text())) is None
+    assert check_first([FIRST, ROLLING]) is None
+    for title in ("Rolling", "0.0.1", "First release (later)", "first release", "First release "):
+        assert "exactly one" in check_first([{**FIRST, "title": title}])
 
 
-ALPHA_1 = notes("Epics", "#2070 Owed before Memory | Done: exit check run 1")
-ALPHA_2 = notes("Epics", "#2071 Domain boundaries | Done: run 2")
-EPICS = [issue(2070), issue(2071), issue(2072, "open")]
-TOPICS = ["Icarus | Sessions (0.1.0)", "Moirai | Memory (0.1.0)", "LINA | Acceptance (0.1.0)"]
-# What GitHub lists beside the topics of 0.1.0: the closed milestone they replaced, upkeep, work without a target
-# version and another version's topic.
-BESIDE = [milestone("0.1.0"), milestone("Rolling", 11, "open"), milestone("Feed | Sources (later)", 14, "open"),
-          milestone("World | Timeline (0.2.0)", 3, "open")]
+@pytest.mark.parametrize("state,count", [("open", 0), ("closed", 1), ("open", 3)])
+def test_closed_state_and_zero_open_issues_are_both_required(state, count):
+    incomplete = dict(FIRST, state=state, open_issues=count)
+    assert check_first([incomplete, ROLLING])
+    assert check_first([incomplete, FIRST])
+    assert check_first([FIRST, incomplete])
 
 
-def topic_rows(*titles: str) -> str:
-    return notes("Milestones", *(title.replace("|", r"\|") + " | Done: run 9" for title in titles))
+@pytest.mark.parametrize("records", [
+    [], [FIRST, FIRST], {"message": "Not Found"}, None, "failed", [False],
+    [{"title": "First release"}], [FIRST, {"title": "bad page"}],
+    [dict(FIRST, state="unknown")], [dict(FIRST, open_issues=False)],
+    [dict(FIRST, open_issues=-1)], [dict(FIRST, open_issues="0")],
+])
+def test_bad_or_duplicate_milestone_data_cannot_authorize_a_release(records):
+    assert check_first(records)
 
 
-def with_line(text: str, line: str) -> str:
-    """The notes with one more line at the end of their table."""
-    return text.replace("\n\n## Install", f"\n{line}\n\n## Install")
+@pytest.mark.parametrize("declared", [
+    None, [], {}, {"first_release": "Rolling"}, {"first_release": ["First release"]},
+    {"0.0.1": ["First release"]}, {**POLICY, "0.1.0": ["Some topic"]},
+])
+def test_the_declaration_cannot_substitute_or_add_topics(declared):
+    assert check_first([FIRST, ROLLING], declared)
 
 
-def topic_release(milestones: list[dict], text: str | None = None, titles: list[str] = TOPICS) -> str | None:
-    text = topic_rows(*TOPICS) if text is None else text
-    return problem("0.1.0", milestones, text, ON_TRUNK, TAGS, declared={"0.1.0": titles})
+@pytest.mark.parametrize("version", [
+    "0.1.0-alpha.0", "0.1.0-alpha.1", "0.1.0-alpha.2", "0.1.0-alpha.3.dev.4310+abc",
+    "0.1.0-alpha.3.dev", "0.1.0-alpha.3.nightly.20261220", "0.1.0-alpha.01",
+    "0.1.0-alpha.1.1", "0.2.0-alpha.1", "0.0.1-rc.1", "0.0.1-nightly.20261220",
+    "0.0.1-dev.5+abc", "0.0.1-dev", "0.0.1+abc", "0.0.1-alpha.1", "0.0.1-alpha.1.1",
+    "v0.0.1", "0.01.0", "00.0.1", "0.0.01", "0.0.0", "0.0.1\n", "0.0.١", "0.1", "",
+])
+def test_only_canonical_stable_versions_can_be_tagged(version):
+    assert "not a stable release" in problem(version, NOTES, {"main"}, LEGACY, [FIRST], POLICY)
 
 
-def test_an_alpha_follows_a_newly_closed_epic_of_0_1_0() -> None:
-    assert problem("0.1.0-alpha.1", [], ALPHA_1, ON_TRUNK, TAGS, EPICS) is None
-    assert problem("0.1.0-alpha.2", [], ALPHA_2, {"main"}, TAGS | {"v0.1.0-alpha.1"}, EPICS, [ALPHA_1]) is None
+@pytest.mark.parametrize("branches", [set(), {"dev"}, {"release/0.1"}, {"feature"}, {"main-old"}])
+@pytest.mark.parametrize("version", ["0.0.1", "0.0.2", "0.1.0", "1.0.0"])
+def test_each_kind_of_release_must_be_on_main(branches, version):
+    assert "not on main" in problem(version, NOTES, branches, {"v0.0.1"}, [FIRST], POLICY)
 
 
-def test_an_alpha_is_refused_without_a_new_closed_epic_with_its_evidence() -> None:
-    after = TAGS | {"v0.1.0-alpha.1"}
-    assert "names no epic" in problem("0.1.0-alpha.1", [], None, ON_TRUNK, TAGS, EPICS)
-    assert "names no epic" in problem("0.1.0-alpha.1", [], notes("Milestones", "0.1.0 | Done: x"), ON_TRUNK, TAGS, EPICS)
-    open_epic = notes("Epics", "#2072 Memory | Done: run 3")
-    assert "#2072, which is not closed" in problem("0.1.0-alpha.2", [], open_epic, ON_TRUNK, after, EPICS, [ALPHA_1])
-    assert "an earlier alpha already shipped" in problem("0.1.0-alpha.2", [], ALPHA_1, ON_TRUNK, after, EPICS, [ALPHA_1])
-    running = notes("Epics", "#2071 Domain boundaries | Open: running")
-    assert "is not 'Done: <evidence>'" in problem("0.1.0-alpha.2", [], running, ON_TRUNK, after, EPICS, [ALPHA_1])
-    elsewhere = [issue(2071, milestone_title="0.2.0")]
-    assert "not an epic of milestone 0.1.0" in problem("0.1.0-alpha.2", [], ALPHA_2, ON_TRUNK, after, elsewhere, [ALPHA_1])
-    assert "#2071, which is not an issue" in problem("0.1.0-alpha.2", [], ALPHA_2, ON_TRUNK, after, [], [ALPHA_1])
+@pytest.mark.parametrize("previous,version", [
+    ("0.0.1", "0.0.2"), ("0.0.9", "0.0.10"), ("0.0.2", "0.1.0"),
+    ("0.1.0", "0.1.1"), ("0.1.9", "0.2.0"), ("0.9.9", "0.10.0"),
+    ("0.0.1", "1.0.0"), ("1.2.3", "2.0.0"), ("1.0.0", "1.0.1"),
+])
+def test_later_releases_need_evidence_and_no_milestone_table(previous, version):
+    tags = LEGACY | {"v0.0.1", f"v{previous}", f"v{version}"}
+    assert problem(version, NOTES, {"main"}, tags, None, None) is None
+    assert problem(version, NOTES, {"main"}, tags, [ROLLING], {}) is None
 
 
-def test_an_alpha_follows_the_one_before_on_the_trunk() -> None:
-    assert "follows v0.1.0-alpha.1, which is not tagged" in problem("0.1.0-alpha.2", [], ALPHA_2, ON_TRUNK, TAGS, EPICS)
-    for branches in (set(), {"release/0.1"}, {"maint"}):
-        assert "not on main" in problem("0.1.0-alpha.1", [], ALPHA_1, branches, TAGS, EPICS)
+@pytest.mark.parametrize("tags,version", [
+    (LEGACY, "0.0.2"), (LEGACY, "0.1.0"), (LEGACY, "1.0.0"),
+    ({"v0.0.1"}, "0.0.3"), ({"v0.0.1"}, "0.2.0"), ({"v0.0.1"}, "0.1.1"),
+    ({"v0.0.1"}, "1.0.1"), ({"v0.0.1"}, "2.0.0"), ({"v0.0.2"}, "0.0.1"),
+    ({"v0.1.0", "v0.1.9", "v0.1.10"}, "0.1.8"),
+])
+def test_no_missing_predecessor_skipped_number_or_backwards_release(tags, version):
+    assert problem(version, NOTES, {"main"}, tags | {f"v{version}"}, [FIRST], POLICY)
 
 
-def test_a_release_closes_the_milestone_titled_exactly_with_its_version() -> None:
-    zero = notes("Milestones", "0.1.0 | Done: run 9")
-    done = [milestone("0.1.0"), milestone("0.2.0", 25, "open"), milestone("Native mobile app (later)", 5, "open")]
-    assert problem("0.1.0", done, zero, ON_TRUNK, TAGS, declared=ONE_EACH) is None
-    assert "'0.1.0', which still has 3 open issues" in problem("0.1.0", [milestone("0.1.0", 3, "open")], zero, ON_TRUNK, TAGS, declared=ONE_EACH)
-    assert "'0.1.0', which is not closed" in problem("0.1.0", [milestone("0.1.0", 0, "open")], zero, ON_TRUNK, TAGS, declared=ONE_EACH)
-    assert "no row for 0.1.0 whose" in problem("0.1.0", done, None, ON_TRUNK, TAGS, declared=ONE_EACH)
-    assert "no row for 0.1.0 whose" in problem("0.1.0", done, notes("Milestones", "0.1.0 | Open: x"), ON_TRUNK, TAGS, declared=ONE_EACH)
-    for other in (["0.1.0 Memory"], ["0.1.01", "0.10.0"], ["M5 Always on"]):
-        assert "0 milestones are titled '0.1.0'" in problem("0.1.0", [milestone(t) for t in other], zero, ON_TRUNK, TAGS, declared=ONE_EACH)
-    two = notes("Milestones", "0.2.0 | Done: run 11", "0.1.0 | Done: earlier")
-    assert "'0.1.0', which still has 1 open issues" in problem(
-        "0.2.0", [milestone("0.2.0"), milestone("0.1.0", 1, "open")], two, ON_TRUNK, TAGS, declared=ONE_EACH)
-    assert "not on main" in problem("0.2.0", [milestone("0.2.0")], two, {"release/0.1"}, TAGS, declared=ONE_EACH)
+@pytest.mark.parametrize("notes", [
+    "", "Done:", "Done:  \nmore", "Open: pending", "Not Done: pending",
+    "## Epics\n| #1 | Done: old |", "## Milestones\n| Rolling | Done: unrelated |",
+    "Done:\nDone: later", "Done: earlier\nDone:", "Done: one\nDone: two",
+])
+@pytest.mark.parametrize("version", ["0.0.1", "0.0.2"])
+def test_missing_ambiguous_or_table_evidence_is_refused(notes, version):
+    assert "evidence" in problem(version, notes, {"main"}, {"v0.0.1"}, [FIRST], POLICY)
 
 
-def test_a_fix_release_follows_the_one_before_on_its_release_branch() -> None:
-    fix = notes("Milestones", "0.1.1 | Done: run 13")
-    after = TAGS | {"v0.1.0"}
-    assert problem("0.1.1", [milestone("0.1.0"), milestone("0.1.1")], fix, {"release/0.1"}, after, declared=ONE_EACH) is None
-    assert "0 milestones are titled '0.1.1'" in problem("0.1.1", [milestone("0.1.0")], fix, {"release/0.1"}, after, declared=ONE_EACH)
-    assert "v0.1.0, which is not tagged" in problem("0.1.1", [milestone("0.1.1")], fix, {"release/0.1"}, TAGS, declared=ONE_EACH)
-    for branches in ({"main"}, {"dev"}, {"release/0.2"}, set()):
-        assert "not on release/0.1" in problem("0.1.1", [milestone("0.1.1")], fix, branches, after, declared=ONE_EACH)
+def test_cli_reads_only_the_inputs_required_for_that_release(tmp_path):
+    branches, tags = tmp_path / "branches", tmp_path / "tags"
+    notes, declared = tmp_path / "notes", tmp_path / "declared"
 
+    def run(version, payload=""):
+        return subprocess.run(
+            [sys.executable, SCRIPT, version, "--notes", notes, "--branches", branches,
+             "--tags", tags, "--declared", declared],
+            input=payload, capture_output=True, text=True, check=False,
+        )
 
-def test_a_release_closes_every_topic_declared_for_it() -> None:
-    done = [milestone(title) for title in TOPICS]
-    assert topic_release(done + BESIDE) is None
-    for index, title in enumerate(TOPICS):
-        others = done[:index] + done[index + 1:] + BESIDE
-        assert f"0 milestones are titled {title!r}" in topic_release(others)
-        assert f"{title!r}, which still has 2 open issues" in topic_release([*others, milestone(title, 2, "open")])
-        assert f"{title!r}, which is not closed" in topic_release([*others, milestone(title, 0, "open")])
-    assert "'0.1.0', which still has 1 open issues" in topic_release([*done, milestone("0.1.0", 1, "open")])
-
-
-def test_the_declared_topics_are_the_complete_set_each_once() -> None:
-    done = [milestone(title) for title in TOPICS] + BESIDE
-    first, second, third = TOPICS
-    assert f"declares {first!r} twice" in topic_release(done, titles=[first, second, first, third])
-    for titles in ([*TOPICS, "Rolling"], [*TOPICS, "Feed | Sources (later)"], [*TOPICS, "World (0.2.0)"],
-                   ["0.1.0", *TOPICS], ["0.1.0", "0.1.0"], ["(0.1.0)"]):
-        assert "not a topic of 0.1.0" in topic_release(done, titles=titles), titles
-    # GitHub's own list shows a topic left out of the declaration.
-    for titles, left_out in (([second, third], first), ([first, third], second), ([first, second], third)):
-        assert f"{left_out!r} carries 0.1.0 but is not declared" in topic_release(done, titles=titles)
-    assert "carries 0.1.0 but is not declared" in topic_release(done, titles=["0.1.0"])
-    assert "'Nodes (0.1.0)' carries 0.1.0 but is not declared" in topic_release([*done, milestone("Nodes (0.1.0)")])
-
-
-def test_a_release_without_a_declaration_is_refused() -> None:
-    closed = [milestone("0.2.0")]
-    two = notes("Milestones", "0.2.0 | Done: run 11")
-    for declared in ({}, {"0.1.0": TOPICS}, {"0.2.0": []}):
-        assert "declares no milestones for 0.2.0" in problem("0.2.0", closed, two, ON_TRUNK, TAGS, declared=declared)
-    for bad in ([], {"0.2.0": "0.2.0"}, {"0.2.0": [7]}):
-        assert "not lists of titles" in problem("0.2.0", closed, two, ON_TRUNK, TAGS, declared=bad)
-
-
-def test_the_notes_hold_the_evidence_of_every_topic_in_order() -> None:
-    done = [milestone(title) for title in TOPICS] + BESIDE
-    first, second, third = TOPICS
-    for index, title in enumerate(TOPICS):
-        assert f"no row for {title} whose" in topic_release(done, topic_rows(*TOPICS[:index], *TOPICS[index + 1:]))
-        assert f"no row for {title} whose" in topic_release(done, topic_rows(*TOPICS, title))
-    assert f"no row for {first} whose" in topic_release(done, notes("Milestones", "0.1.0 | Done: run 9"))
-    assert "not in the declared order" in topic_release(done, topic_rows(second, first, third))
-    for other in ("Rolling", "Feed | Sources (later)"):
-        assert f"names {other!r}, which is no version's milestone" in topic_release(done, topic_rows(*TOPICS, other))
-    assert "'World | Timeline (0.2.0)', which still has 3" in topic_release(
-        done, topic_rows(*TOPICS, "World | Timeline (0.2.0)"))
-
-
-def test_no_line_of_a_notes_table_is_skipped() -> None:
-    done = [milestone(title) for title in TOPICS] + BESIDE
-    first = TOPICS[0].replace("|", r"\|")
-    for state in ("", "-", "Open: failed"):
-        assert f"no row for {TOPICS[0]} whose" in topic_release(done, with_line(topic_rows(*TOPICS), f"| {first} | {state} |"))
-    for line in (f"| {TOPICS[0]} | Open: failed |", f"| {first} | Open: failed | note |", f"| {first} | Open: failed",
-                 f"{first} | Open: failed |", "| Feed | Sources (later) | Open: x |"):
-        assert f"{line!r}, which is not a row of two cells" in topic_release(done, with_line(topic_rows(*TOPICS), line))
-    assert "names 'Rolling', which is no version's" in topic_release(
-        done, with_line(topic_rows(*TOPICS), "| Rolling | |"))
-    for line, reason in (("| #2070 Owed | |", "is not 'Done: <evidence>'"),
-                         ("| #2072 Memory | Open: x | note |", "which is not a row of two cells")):
-        assert reason in problem("0.1.0-alpha.1", [], with_line(ALPHA_1, line), ON_TRUNK, TAGS, EPICS)
-
-
-def test_an_alpha_ships_an_epic_of_a_topic_declared_for_0_1_0() -> None:
-    def alpha(title: str, titles: list[str] = TOPICS) -> str | None:
-        epic = [issue(2070, milestone_title=title)]
-        return problem("0.1.0-alpha.1", [], ALPHA_1, ON_TRUNK, TAGS, epic, declared={"0.1.0": titles})
-
-    # The alphas released before the topics shipped epics of the milestone titled 0.1.0.
-    for title in ("0.1.0", *TOPICS):
-        assert alpha(title) is None
-    for title in ("Rolling", "Feed | Sources (later)", "World | Timeline (0.2.0)", "Nodes (0.1.0)"):
-        assert "not an epic of milestone 0.1.0" in alpha(title)
-    assert "not a topic of 0.1.0" in alpha("Rolling", [*TOPICS, "Rolling"])
-
-
-def test_the_repository_declares_well_formed_sets() -> None:
-    declared = json.loads(DECLARED.read_text())
-    assert "0.1.0" in declared
-    assert {version: declaration_problem(version, declared) for version in declared} == dict.fromkeys(declared)
-
-
-def test_builds_old_alpha_forms_and_1_0_are_never_tagged() -> None:
-    for version in ("0.1.0-alpha.0", "0.1.0-alpha.3.dev.4310+abc", "0.1.0-alpha.3.dev", "0.1.0-alpha.3.nightly.20261220",
-                    "0.1.0-alpha.01", "0.1.0-alpha.1.1", "0.2.0-alpha.1", "0.2.0-rc.1", "0.2.0-nightly.20261220",
-                    "0.2.0-dev.5+abc", "0.0.1-alpha.5", "0.0.1-alpha.1.2", "0.0.3", "0.0.4", "1.0.0", "v0.1.0", "0.01.0"):
-        assert "is not a release" in problem(version, [], ALPHA_1, ON_TRUNK, TAGS, EPICS), version
-
-
-def test_a_bad_read_fails() -> None:
-    for bad in ({"message": "Not Found"}, [{"title": "0.2.0"}], "x"):
-        assert "not a list of milestones" in problem("0.2.0", bad, None, ON_TRUNK, TAGS)
-        assert "not a list of issues" in problem("0.1.0-alpha.1", [], ALPHA_1, ON_TRUNK, TAGS, bad)
-
-
-def run(tmp_path: Path, *args: str, branches: str = "main\n") -> subprocess.CompletedProcess:
-    releases = tmp_path / "releases"
-    if not releases.exists():
-        releases.mkdir()
-        (releases / "0.1.0-alpha.1.md").write_text(ALPHA_1)
-        (releases / "0.1.0-alpha.2.md").write_text(ALPHA_2)
-    (tmp_path / "branches.txt").write_text(branches)
-    (tmp_path / "tags.txt").write_text("\n".join(sorted(TAGS | {"v0.1.0-alpha.1"})) + "\n")
-    (tmp_path / "issues.json").write_text(json.dumps(EPICS))
-    (tmp_path / "declared.json").write_text(json.dumps({"0.1.0": TOPICS}))
-    listed = json.dumps([milestone(title) for title in TOPICS] + BESIDE)
-    return subprocess.run([sys.executable, str(SCRIPT), *args], input=listed, capture_output=True, text=True, check=False)
-
-
-def check(tmp_path: Path, version: str, **kwargs: str) -> subprocess.CompletedProcess:
-    return run(tmp_path, version, "--notes", str(tmp_path / "releases" / f"{version}.md"), "--branches",
-               str(tmp_path / "branches.txt"), "--tags", str(tmp_path / "tags.txt"), "--issues",
-               str(tmp_path / "issues.json"), "--declared", str(tmp_path / "declared.json"), **kwargs)
-
-
-def test_the_command_reads_the_earlier_alphas_and_lists_the_epics(tmp_path: Path) -> None:
-    assert check(tmp_path, "0.1.0-alpha.2").returncode == 0
-    assert check(tmp_path, "0.1.0-alpha.2", branches="feat/1-x\n").returncode == 1
-    (tmp_path / "releases" / "0.1.0-alpha.2.md").write_text(ALPHA_1)
-    shipped = check(tmp_path, "0.1.0-alpha.2")
-    assert shipped.returncode == 1 and shipped.stdout.startswith("::error::") and "already shipped" in shipped.stdout
-    listed = run(tmp_path, "--epics-of", str(tmp_path / "releases" / "0.1.0-alpha.1.md"))
-    assert listed.returncode == 0 and listed.stdout.split() == ["2070"]
-    assert run(tmp_path, "--epics-of", str(tmp_path / "missing.md")).stdout.split() == []
-
-
-def test_the_command_checks_a_release_against_the_declared_topics(tmp_path: Path) -> None:
-    assert run(tmp_path, "--epics-of", str(tmp_path / "missing.md")).returncode == 0
-    (tmp_path / "releases" / "0.1.0.md").write_text(topic_rows(*TOPICS))
-    passed = check(tmp_path, "0.1.0")
-    assert passed.returncode == 0, passed.stdout + passed.stderr
-    (tmp_path / "releases" / "0.1.0.md").write_text(topic_rows(*TOPICS[:2]))
-    refused = check(tmp_path, "0.1.0")
-    assert refused.returncode == 1 and f"no row for {TOPICS[2]} whose" in refused.stdout
-
-
-def test_a_milestone_or_epic_named_twice_has_no_done_state() -> None:
-    twice = notes("Milestones", "0.2.0 | Open: running", "0.2.0 | Done: run 11")
-    assert "no row for 0.2.0 whose" in problem("0.2.0", [milestone("0.2.0")], twice, ON_TRUNK, TAGS, declared=ONE_EACH)
-    epic_twice = notes("Epics", "#2070 Owed | Open: running", "#2070 Owed before Memory | Done: run 1")
-    assert "is not 'Done: <evidence>'" in problem("0.1.0-alpha.1", [], epic_twice, ON_TRUNK, TAGS, EPICS)
+    branches.write_text("main\n")
+    tags.write_text("v0.1.0-alpha.2\nv0.0.1\n")
+    payload = json.dumps([ROLLING, FIRST])
+    notes.write_text(NOTES)
+    assert run("0.0.1", payload).returncode == 1
+    declared.write_text(json.dumps(POLICY))
+    notes.unlink()
+    assert run("0.0.1", payload).returncode == 1
+    notes.write_text("Done: \n")
+    assert run("0.0.1", payload).returncode == 1
+    notes.write_text(NOTES)
+    assert run("0.0.1", payload).returncode == 0
+    for bad in ("", "{", "[]", json.dumps([ROLLING]), json.dumps([dict(FIRST, state="open")])):
+        result = run("0.0.1", bad)
+        assert result.returncode == 1 and result.stdout.startswith("::error::")
+    declared.write_text("{")
+    assert run("0.0.1", payload).returncode == 1
+    notes.unlink()
+    assert run("0.0.2").returncode == 1
+    notes.write_text(NOTES)
+    assert run("0.0.2").returncode == 0
+    branches.write_text("topic\n")
+    assert run("0.0.2").returncode == 1

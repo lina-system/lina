@@ -179,8 +179,8 @@ test("a refused text field stays in the tab order and names its reason (lina#177
 });
 
 test("the work-only build names the side to update too (lina#2047)", async () => {
-  const { view } = await openWork("#/todos", new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }));
-  await waitFor(() => expect(view.getByTestId("version-notice").textContent).toBe("코어 업데이트 필요"));
+  const { view } = await openWork("#/todos", new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "99.0.0" }));
+  await waitFor(() => expect(view.getByTestId("version-notice").textContent).toBe("앱 업데이트 필요"));
 });
 
 describe("the work-only bell", () => {

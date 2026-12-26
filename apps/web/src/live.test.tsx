@@ -464,7 +464,7 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
   });
 
   test("the core version is asked again when the network returns after a long outage on an open stream", async () => {
-    const source = new SyntheticSource({ core: "0.0.1-alpha.1.1" }), read = source.read.bind(source);
+    const source = new SyntheticSource({ core: "99.0.0" }), read = source.read.bind(source);
     const failed = () => ({ kind: "failed", offline: true, at: nowSeconds() }) as const;
     let away = false, holding = false, failHeld = () => {};
     source.read = ((name, id) => {
@@ -473,7 +473,7 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     }) as Source["read"];
     const { view } = openUi(source);
     await stepUi(5_000);
-    expect(view.getByTestId("version-notice").textContent).toBe("코어 업데이트 필요");
+    expect(view.getByTestId("version-notice").textContent).toBe("앱 업데이트 필요");
     source.setStreamDown(true);
     await act(async () => source.dropStreams());
     await stepUi(LIVE_SETTLE_MS);

@@ -73,8 +73,8 @@ the "Chat parts" row of [licences and notices](../licenses.md). None of it is in
 - Commit `223380df5` (#1856, 2026-12-18) replaced AGPL-3.0 with the Sustainable Use License 1.0 (SUL) in both licence
   files and in every native source header. Of the 35 native commits, 6 came before it.
 - No file under `apps/` names the AGPL today, and no crate in the list does.
-- The public tags `legacy-import`, `v0.0.1-alpha.1` and `v0.0.1-alpha.1.1` carry the AGPL text. No release archive holds
-  the native app.
+- The tags `legacy-import`, `v0.0.1-alpha.1` and `v0.0.1-alpha.1.1` were public until 26 December 2026.
+  They carried the AGPL text. No release archive holds the native app.
 
 *Interpretation:* the tree shows no third-party AGPL code in the app build. Whether the earlier AGPL offer still matters
 is question 7.

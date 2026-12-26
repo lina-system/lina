@@ -10,25 +10,35 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { openApp } from "./test/helpers";
 import { APP_VERSION } from "./version";
 
+// Keep valid releases on both sides even when the manifest is the first release.
+vi.mock("./version", () => ({ APP_VERSION: "0.0.2", APP_BUILD: "0.0.2+abc1234567" }));
+
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("the core versions the app supports (docs/development/versioning.md)", () => {
   test("a core of the app's release is supported, the release on either side of it is not", () => {
-    const app = "0.1.0-alpha.10";
-    for (const core of [app, "0.1.0-alpha.10.dev", "0.1.0-alpha.10.dev.4400+abc1234567", "0.1.0-alpha.10.dev+abc1234567", "0.1.0-alpha.10.nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, null]);
-    for (const core of ["0.0.1-alpha.1.1", "0.0.1-alpha.1+dev", "0.0.1-alpha.1+dev.abc1234567", "0.0.1-alpha.1.1+dev.900.abc1234567", "0.1.0-alpha.2", "0.1.0-alpha.9", "0.1.0-alpha.9.dev.9999+abc1234567", "0.1.0-alpha.9.nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "core"]);
-    for (const core of ["0.1.0-alpha.11", "0.1.0-alpha.11.dev.1+abc1234567", "0.1.0", "0.1.1", "0.2.0-dev.5000+abc1234567", "1.0.0", "2.0.0-rc.1"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "app"]);
+    const app = "0.0.10";
+    for (const suffix of ["", "-dev", "-dev.4400+abc1234567", "-dev+abc1234567", "-nightly.20261220", "-rc.1"]) {
+      const core = `0.0.1${suffix}`;
+      expect([core, sideToUpdate("0.0.1", core), sideToUpdate(app, core), sideToUpdate(core, app)]).toEqual([core, null, "core", "app"]);
+    }
+    for (const core of ["0.0.2", "0.0.9", "0.0.9-dev.9999+abc1234567", "0.0.9-nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "core"]);
+    for (const core of ["0.0.11", "0.0.11-dev.1+abc1234567", "0.1.0", "0.1.1", "0.2.0-dev.5000+abc1234567", "1.0.0", "2.0.0-rc.1"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "app"]);
     for (const core of ["0.2.0", "0.2.0-dev", "0.2.0-dev.5000+abc1234567", "0.2.0-nightly.20270301", "0.2.0-rc.1"]) expect([core, sideToUpdate("0.2.0-dev.5100+def1234567", core)]).toEqual([core, null]);
     expect([sideToUpdate("0.2.0", "0.1.9"), sideToUpdate("0.2.0", "0.2.1"), sideToUpdate("0.10.0", "0.9.0"), sideToUpdate("1.0.0", "0.9.3"), sideToUpdate("1.0.0", "1.0.0-rc.1"), sideToUpdate("1.2.0", "1.10.0")]).toEqual(["core", "app", "core", "core", null, "app"]);
+    expect(sideToUpdate("10.0.0", "9.99.99")).toBe("core");
+    expect(sideToUpdate("1.0.9007199254740992", "1.0.9007199254740993")).toBe("app");
   });
 
   test("a version that cannot be read makes no claim", () => {
-    for (const core of [undefined, "", "unknown", "0.1", "0.1.0-beta.1", "0.1.0-alpha", "0.1.0-alpha.1 (old)", "v0.1.0"]) expect([core, sideToUpdate("0.1.0-alpha.2", core)]).toEqual([core, null]);
-    expect(sideToUpdate("dev", "0.1.0-alpha.2")).toBeNull();
+    expect(sideToUpdate(APP_VERSION, undefined)).toBeNull();
+    for (const bad of ["", "unknown", "dev", "0.1", "0.0.0", "0.0.0-dev", "01.0.0", "0.01.0", "0.0.01", "0.1.0-beta.1", "0.1.0-alpha", "0.1.0-alpha.1 (old)", "0.1.0-alpha.2", "0.0.1-alpha.1.1", "v0.1.0", "0.0.1+abc", "0.0.1-rc.0", "0.0.1-rc.01", "0.0.1-nightly.2026122", "0.0.1-dev.01+abc", "0.0.1-dev.1", "0.0.1-dev+xyz", "0.0.1-dev-rc.1"]) {
+      expect([bad, sideToUpdate(APP_VERSION, bad), sideToUpdate(bad, APP_VERSION)]).toEqual([bad, null, null]);
+    }
   });
 
   test("every screen names the side to update, and the notice leaves once a reconnect reads a supported core", async () => {
-    for (const [core, notice] of [["0.0.1-alpha.1.1", "코어 업데이트 필요"], ["0.99.0", "앱 업데이트 필요"], [APP_VERSION, null], ["unknown", null]] as const) {
+    for (const [core, notice] of [["0.0.1", "코어 업데이트 필요"], ["0.99.0", "앱 업데이트 필요"], [APP_VERSION, null], ["unknown", null]] as const) {
       for (const wide of [true, false]) {
         const view = await openApp("#/todos", { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000), core }) });
         await waitFor(() => expect(view.store.status("status")).toBe("ok"));
@@ -39,7 +49,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
         view.unmount();
       }
     }
-    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), view = await openApp("#/todos", { source });
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1" }), view = await openApp("#/todos", { source });
     await waitFor(() => expect(view.getByTestId("version-notice")).toBeTruthy());
     source.core = APP_VERSION;
     source.dropStreams();
@@ -66,7 +76,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
   });
 
   test("a version read that fails is asked again while the stream stays open", async () => {
-    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), read = source.read.bind(source);
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1" }), read = source.read.bind(source);
     let asked = 0;
     source.read = (async (name, id) => (name === "status" && (asked += 1) === 1 ? { kind: "failed", offline: false, at: 0 } : read(name, id))) as SyntheticSource["read"];
     const view = await openApp("#/todos", { source });
@@ -76,7 +86,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
 
   test("a version answer that arrives after a newer one is left out, whichever read asked for it", async () => {
     for (const older of ["reopen", "settings"] as const) {
-      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), read = source.read.bind(source), store = new Store(source);
+      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1" }), read = source.read.bind(source), store = new Store(source);
       await store.refresh();
       const answers: (() => void)[] = [];
       source.read = (async (name, id) => {
@@ -98,7 +108,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
   });
 
   test("a version answer that arrives late still shows when the newer read failed", async () => {
-    const status = await new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }).read("status"), body = status.kind === "data" ? status.data : null;
+    const status = await new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1" }).read("status"), body = status.kind === "data" ? status.data : null;
     let release = () => {}, asked = 0, opened = false;
     const source = new HttpSource("web", { fetch: async () => {
       if (!opened) return new Response(null, { status: 404 });
@@ -119,7 +129,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
   test("a left-out late answer does not keep later reads from what the core has now, whichever read asked for it", async () => {
     const status = await new SyntheticSource({ now: Math.floor(Date.now() / 1000) }).read("status"), body = status.kind === "data" ? status.data : null;
     for (const older of ["reopen", "settings"] as const) {
-      let core = "0.0.1-alpha.1.1", release = () => {}, asked = 0, opened = false;
+      let core = "0.0.1", release = () => {}, asked = 0, opened = false;
       const source = new HttpSource("web", { fetch: async (_url, init) => {
         if (!opened) return new Response(null, { status: 404 });
         if ((asked += 1) === 1) await new Promise<void>((resolve) => { release = resolve; });
@@ -181,7 +191,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
   });
 
   test("a failed read in settings keeps the notice, and a reconnect that finds the version unchanged clears the failure", async () => {
-    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), read = source.read.bind(source);
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1" }), read = source.read.bind(source);
     let answer: "read" | "failed" | "unchanged" = "read";
     source.read = (async (name, id) => (name !== "status" || answer === "read" ? read(name, id) : answer === "failed" ? { kind: "failed", offline: false, at: 0 } : { kind: "unchanged", at: 0 })) as SyntheticSource["read"];
     const view = await openApp("#/settings/advanced", { source });

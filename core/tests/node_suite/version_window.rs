@@ -16,7 +16,7 @@ use crate::{
 };
 
 const TOO_OLD: &str = "0.0.1-alpha.1";
-const AHEAD: &str = "0.99.0";
+const AHEAD: &str = "18446744073709551615.0.0";
 
 fn join(h: &Harness, core: &str, code: &str, home: &Path, build: &str) -> std::process::Command {
     let mut command = node_command(h, &["join", core, code], home, &[]);
@@ -173,7 +173,11 @@ async fn a_node_of_the_previous_release_does_not_end_a_lost_run_to_take_it_over(
 async fn a_join_outside_the_window_says_what_to_upgrade_and_leaves_the_code_unused() {
     let (h, _gate) = gated("window_join", &["--lease", LEASE]).await;
     let code = press(&h, "box").await;
-    for (build, upgrade) in [(TOO_OLD, "Upgrade the node"), (AHEAD, "Upgrade the core")] {
+    for (build, upgrade) in [
+        (TOO_OLD, "Upgrade the node"),
+        ("0.1.0-alpha.2", "Upgrade the node"),
+        (AHEAD, "Upgrade the core"),
+    ] {
         // A node the core takes goes on running, so without a bound a missing refusal would hang the test.
         let mut node = tokio::process::Command::from(join(
             &h,
@@ -231,7 +235,7 @@ async fn a_joined_node_outside_the_window_gets_no_new_work_and_the_reason_on_bot
     assert_eq!(node.end(id, claim, "shipped").await, StatusCode::NO_CONTENT);
 
     // A node too old to report its version reads only the status.
-    for build in [None, Some(TOO_OLD)] {
+    for build in [None, Some(TOO_OLD), Some("0.1.0-alpha.2.dev.9+abc")] {
         let (status, answer) = poll(&node, build, json!([])).await;
         assert_eq!(status, StatusCode::UPGRADE_REQUIRED, "{answer}");
         assert_eq!(answer["error"]["code"], "node_version");

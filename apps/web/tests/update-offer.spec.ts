@@ -204,7 +204,7 @@ const lastRowIsFree = (page: Page, rows: string) => page.evaluate((selector) => 
 }, rows);
 
 for (const [list, hash, screen, rows] of [["home", "#/talk", "goal-list", ".goal-agent, .goal-row"], ["the to-dos", "#/todos", "screen-todos", "[data-testid=todo-row], [data-testid=goal-row]"]] as const) {
-  for (const [beside, core] of [["", ""], [" with the version notice shown", "&core=0.0.1-alpha.1.1"]] as const) {
+  for (const [beside, core] of [["", ""], [" with the version notice shown", "&core=99.0.0"]] as const) {
     test(`on a phone the last row of ${list} scrolls clear of the offer${beside}`, async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       const { deploy } = await serveBuilds(page);

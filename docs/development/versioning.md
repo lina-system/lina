@@ -1,224 +1,159 @@
 # Versioning and releases
 
-The core and its binaries (`lina-core`, `lina-node`, `lina-telegram`) and the app carry one
-version. [Psyche maintains the engine](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md).
-Earlier LINA releases named the engine archive by the release version.
+The server, `lina-node`, `lina-telegram` and the app share one LINA version.
+[Psyche maintains the engine](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md).
+Server releases remain on hold until [the new core can run](not-running-yet.md).
+The integration must pin an exact Psyche version. That pin is still pending.
 
 ## Version numbers
 
-LINA follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). Until `0.1.0` it is in its alpha:
-nobody depends on it for daily use yet, each alpha follows a finished epic, and a fix waits for the next alpha.
+Start at `0.0.1`. Choose the next number by the effect of the changes since the last stable release.
+Use the highest applicable change and reset all lower numbers to zero.
 
-| Version | What it is |
-| --- | --- |
-| `0.1.0-alpha.N` | Alpha N (N = 1, 2, 3, ...): released when an epic of `0.1.0` is closed, with the owner's approval |
-| `0.1.0` | The release that closes the milestones of `0.1.0` and ends the alpha |
-| `0.M.0` (M of 2 or more) | The release that closes the milestones of `0.M.0` |
-| `0.M.P` (P of 1 or more) | The P-th fix release of `0.M.0`, closing the milestones of `0.M.P` ([After the alpha](#after-the-alpha)) |
-
-A build that is not a release sorts after the last release it is built on, and below the next one:
-
-| Build | During the alpha | After it |
+| What changes for someone using LINA | Number to increase | Example from `0.0.1` |
 | --- | --- | --- |
-| Development | `0.1.0-alpha.N.dev.<count>+<commit>` | `<next>-dev.<count>+<commit>` |
-| Nightly | `0.1.0-alpha.N.nightly.YYYYMMDD` | `<next>-nightly.YYYYMMDD` |
-| Candidate | none | `<next>-rc.K` |
+| The upgrade requires them to take action | First (major) | `1.0.0` |
+| They can do something new | Second (minor) | `0.1.0` |
+| Fixes only | Third (patch) | `0.0.2` |
 
-N is the last alpha released (`alpha.0` before the first), `<next>` the next release of the branch, `<count>`
-`git rev-list --count HEAD` and `<commit>` the short commit. None of them is ever tagged.
+Use the next intended stable number as the base for development. Builds of the same base sort
+in this order under [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-- The milestones of a version are declared, all of them and in order, in
-  [`.github/release-milestones.json`](../../.github/release-milestones.json). They are topics titled
-  `<Topic> (<version>)`, such as `LINA | Live World and standalone acceptance (0.1.0)`, or for a small release one
-  milestone titled exactly with its version (`0.1.1`). The order is the order of the list, not part of a title.
-  Adding, renaming or dropping one on GitHub changes the declaration in the same step, through a pull request: the
-  release fails while the two differ. A milestone whose title does not end in a version
-  (`Native apps | Shared client, desktop and mobile (later)`, `Rolling`) is not planned for a release and is
-  never declared.
-- Work with no target version goes to a topic milestone titled `<Topic> (later)`, such as
-  `Security: vault and post-quantum (later)`; there is no catch-all milestone. When a topic gets a target version, the
-  version replaces `(later)`; when only some of its issues do, they move into one of that version's milestones. A topic milestone left empty is closed, not deleted.
-- The alpha's milestones were first named by stage (`M3.5 ...`, `M4 ...`), then merged into one milestone `0.1.0`,
-  whose epics the first two alphas shipped. Topics replaced it. It stays closed as their record.
-- M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as the record of
-  the first alpha; every new version sorts above them.
-- `Rolling` holds maintenance that never finishes as a whole. It is neither a version's milestone nor a
-  topic. [Delivery](delivery.md#issues-without-a-target-version) says how to review it and the `(later)` topics.
+`0.0.1-dev.123+abcdef1234` < `0.0.1-nightly.20261226` < `0.0.1-rc.1` < `0.0.1`
 
-Semantic Versioning orders them:
+Numeric identifiers compare as numbers. The commit count orders development builds on `main`.
+The `+<commit>` metadata does not affect ordering.
 
-`0.0.1-alpha.1.1` < `0.1.0-alpha.0.dev.4310+…` < `0.1.0-alpha.1` < `0.1.0-alpha.1.dev.4400+…` <
-`0.1.0-alpha.1.nightly.20261220` < `0.1.0-alpha.2` < … < `0.1.0` < `0.2.0-dev.5000+…` < `0.2.0-nightly.20270301` <
-`0.2.0-rc.1` < `0.2.0` < `0.2.1`
-
-Pre-release identifiers compare as numbers when they are digits and as text when they are words (`dev` < `nightly` <
-`rc`), and a longer list of equal identifiers sorts later (`alpha.1` < `alpha.1.dev.…`). Build metadata (`+<commit>`)
-never orders: the commit count does, and it grows with every commit on `main`.
+Use `Rolling` for ongoing maintenance and `<Topic> (later)` for unscheduled topics.
+Neither gates a tag. See [delivery](delivery.md#issues-without-a-target-version) for issue review.
 
 ## Builds that are not releases
 
-- A build of a release tag's own commit reports the release version.
-- `LINA_PRERELEASE=nightly.YYYYMMDD` in the environment of a build makes it a nightly, and `LINA_PRERELEASE=rc.K` a
-  candidate after the alpha. Anything else in that variable, and a candidate during the alpha, fails the build.
-- Any other build is a development build, with the version in `Cargo.toml` as its base. A shallow clone, whose count
-  would be wrong, leaves the count out (`….dev+<commit>`), and a build without Git reports `….dev` (`-dev` after the
-  alpha).
+Only the matching release tag on `main` produces the stable version. Keep all other builds untagged.
 
-The server the owner uses every day runs releases only: the alphas until `0.1.0`. Development builds run on
-development nodes only. There is no separate test core.
+| Build | Example | How to make it |
+| --- | --- | --- |
+| Development | `0.0.1-dev.123+abcdef1234` | Use the default build with `git rev-list --count HEAD` and the short commit |
+| Daily | `0.0.1-nightly.20261226` | Set `LINA_PRERELEASE=nightly.YYYYMMDD` with the UTC date |
+| Candidate | `0.0.1-rc.1` | Run Release manually on `main` with `candidate: 1` to set `LINA_PRERELEASE=rc.1` |
+
+A shallow checkout omits the unreliable count (`0.0.1-dev+abcdef1234`). Without Git the build
+reports `0.0.1-dev`. Candidate numbers start at 1. Invalid prerelease settings fail the build.
+Candidates are previews only. Use development builds only on development nodes.
 
 ## Branches and tags
 
-LINA is developed on one trunk, `main`:
+Every change, including a fix, reaches `main` through a short-lived branch and a pull request with
+[auto-merge](delivery.md#auto-merge). Keep unfinished features switched off. Tag the approved commit
+on `main` as `v<version>`, for example `v0.0.1`. From `0.0.1` onward, never move or delete a
+published `v*` tag. The `release tags` ruleset has no bypass.
 
-- Every change reaches `main` through a short-lived branch and a pull request with
-  [auto-merge](delivery.md#auto-merge). Keep unfinished features switched off.
-- A release is a tag on a commit of `main`. During the alpha there is no other branch to release from.
-- A tag `v<version>` is made for a release only. Tags are never moved or deleted: the repository's `release tags`
-  ruleset refuses to update or delete any `v*` tag, with no bypass.
-
-The `legacy-import` tag preserves the history that occupied `main` before the rename from `dev`.
-The first release after the rename waits for a passing nightly on `main` on a later day.
-The Release workflow accepts trunk commits under either name to cover
-tags created across the [switch](ci.md#the-switch-from-dev-to-main).
+The first release after the [switch from `dev` to `main`](ci.md#the-switch-from-dev-to-main)
+waits for a passing nightly on `main` on a later day.
 
 ## From a change to the core
 
-A change travels one road, and each step has a gate:
-
-1. **Pull request.** Auto-merge requires [all required checks](ci.md#required-checks-on-main), including
-   `main green`. Sensitive PRs run full CI before merging.
-2. **Post-merge.** Quick checks run on every push to `main`. Full CI tests the newest `main` and may cover
-   several merges. `main green` refreshes asynchronously. If a run fails, pause releases and follow
+1. Auto-merge requires [all required checks](ci.md#required-checks-on-main), including `main green`.
+   Sensitive PRs run full CI before merging.
+2. Quick checks run on every push to `main`. Full CI tests the newest `main` and may cover several
+   merges. `main green` refreshes asynchronously. If a run fails, pause releases and follow
    [manual recovery](delivery.md#when-main-turns-red).
-3. **Nightly run.** Every night CI runs every check on the trunk, the slow ones a pull request skips included
-   ([CI](ci.md); #2014 adds the schedule, and until then a manual run of `ci.yml` on the commit stands in), and the
-   Release workflow builds and installs that night's installers ([Nightly builds](#nightly-builds)). A manual run of
-   `ci.yml` on the trunk runs the same checks and can stand in for the night before a release. Nothing is released
-   while the trunk's last nightly or manual run is red.
-4. **Release tag.** With the owner's approval, a commit whose nightly or manual CI run passed is tagged: an alpha after an epic
-   closes, later a release when its milestones close ([Making a release](#making-a-release)). The Release workflow
-   checks the tag ([below](#what-the-release-workflow-checks)) and makes a draft the owner publishes.
-5. **The core.** The server the owner uses every day is upgraded to the published release, with a backup first
-   ([the upgrade promise](#the-upgrade-promise)). Development and nightly builds never reach it.
-
-Which check runs at which step is decided by what it costs and what it catches, and is kept in [CI](ci.md).
+3. [Nightly CI](ci.md#nightly-run) runs all standalone checks. A manual run of
+   `ci.yml` on `main` can stand in. [Nightly Release](#nightly-builds) is paused.
+4. Once server releases resume, follow [Making a release](#making-a-release) to audit the commit, get owner approval and tag it.
+   The Release workflow checks the tag and prepares a draft for the owner to publish.
+5. Back up the owner's everyday server before upgrading it to a published stable release.
+   Keep development, daily and candidate builds off that server.
 
 ## What the Release workflow checks
 
-Before it builds anything for a tag, the Release workflow fails it (`scripts/release/milestone_closed.py`) when:
+Release checks the version and public text and builds the app. **Server release unavailable**
+blocks all tags even when those checks and the following gates pass. No server archives or release
+page are published during the hold.
 
-- The tag is not a release: a development build, a nightly, a candidate, `0.1.0-alpha.0`, an old `0.0.1-alpha` form and
-  `1.0.0` or later are never tagged.
-- `v0.1.0-alpha.N`: the tagged commit is not on the trunk (`main`, or `dev` for a commit from before the switch); N is above 1 and
-  `v0.1.0-alpha.(N-1)` is not tagged; or the `## Epics` table of `docs/releases/0.1.0-alpha.N.md` names no epic, or an
-  epic it names is not an issue of milestone `0.1.0` or of a topic declared for `0.1.0`, is not closed, has no
-  `Done: <evidence>` state or was already named by an earlier alpha's notes.
-- `v0.M.0`: the tagged commit is not on the trunk. `v0.M.P` with P above 0: it is not on `release/0.M`, or
-  `v0.M.(P-1)` is not tagged.
-- `v0.M.P`: `.github/release-milestones.json` declares no milestones for `0.M.P`, or declares something other than one
-  milestone titled `0.M.P` or topics of `0.M.P`, each once.
-- `v0.M.P`: a declared milestone is missing on GitHub, still has open issues or is not closed; or GitHub has another
-  milestone whose title ends in `(0.M.P)`, open or closed.
-- `v0.M.P`: the `## Milestones` table of `docs/releases/<version>.md` has no row whose state is `Done: <evidence>` for a
-  declared milestone, names one twice, or lists them out of order. Another version's milestone the table names must be
-  closed too, and it names no `(later)` topic or `Rolling`.
-- The `## Epics` table (alpha) or `## Milestones` table (`0.M.P`) has a line after its header that is not a row of two
-  cells, such as one whose title has a `|` that is not written `\|`.
-- The milestones, their declaration or the epics cannot be read.
-
-The tag must also equal the version the commit builds, and released store migrations must be unchanged
-(`scripts/ci/check_release_migrations.py`).
-It also fails any release tag while the trunk's last finished nightly or manual CI run is red or none has finished
-yet, or whose commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`,
-[Nightly run](ci.md#nightly-run)). A manual run on the trunk's head (`gh workflow run ci.yml --ref <trunk>`) meets
-both when that head is the commit to tag, so a release need not wait for the night; a red run blocks until a newer
-nightly or manual run passes.
+- The tag must be `v` followed by the stable version the commit builds. The commit must be on `main`.
+  Start with `v0.0.1`, then increase one number by one and reset lower numbers. Ignore historical alpha tags.
+- Every release, including `0.0.1`, needs `docs/releases/<version>.md` with exactly one line beginning `Done:` followed by
+  nonempty evidence of what ran and what it showed. No table is required.
+- `0.0.1` also requires exactly one GitHub milestone titled `First release`, closed with zero open issues.
+  Missing or unreadable milestone data blocks that release. The milestone is declared in
+  [`.github/release-milestones.json`](../../.github/release-milestones.json).
+  Closing the milestone does not trigger a release. Later releases have no milestone requirement.
+- The latest finished nightly or manual CI run on `main` must have passed, and the tagged commit
+  must have a passing nightly or manual run (`scripts/release/ci_passed.py`). Missing runs block
+  the release. A red run blocks until a newer full run passes. Running `gh workflow run ci.yml --ref main`
+  when the candidate is at the head of `main` can satisfy both checks.
 
 ## Making a release
 
-Every release needs the owner's approval. The steps for a release from the trunk; a fix release follows them on
-`release/0.M` ([After the alpha](#after-the-alpha)).
+Use this procedure only once server packaging, installation and upgrade checks return.
+Run [Psyche's migration checks](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/.agents/skills/store-migration/SKILL.md)
+at the exact revision the candidate ships.
 
-1. When an epic of `0.1.0` is closed (for an alpha) or every milestone declared for the release is (for `0.M.P`), open
-   the release pull request to `main`:
-   - Run `python3 scripts/release/fold_changelog.py` from the repository root: it groups the
-     [fragments](../../changelog.d/README.md) by heading in issue number order under `## [Unreleased]` in
-     `CHANGELOG.md` and removes the fragment files. Insert `## [<version>] - <date>` between `## [Unreleased]` and the
-     new entries.
-   - Add `docs/releases/<version>.md` and a row in [docs/releases/README.md](../releases/README.md). An alpha's notes
-     have an `## Epics` table: one row per epic it ships, `#<issue> <name>` and `Done: <evidence>` (where its exit
-     check ran and what it showed). A later release's notes have a `## Milestones` table with one such row for
-     each milestone `.github/release-milestones.json` declares for it, in that order and by its full title. A `|` in a
-     title is written `\|`: `| 01. Icarus \| Sessions, workers and recovery (0.1.0) | Done: <evidence> |`.
-     The core is built with the names of these files as its list of releases, which decides the nodes it works with
-     ([the upgrade promise](#the-upgrade-promise)).
-   - Set the version in `Cargo.toml`, `Cargo.lock`, `apps/package.json` and `apps/package-lock.json` to the release.
-2. After it merges, audit the commit. Run the pre-release audit
-   ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on its
-   archives (a manual run of the Release workflow on `main`), the upgrade from the previous release included, and
-   check that a nightly or manual CI run on that commit passed. After the alpha, build candidate K first: run the
-   Release workflow on `main` with `candidate: K`. A fix found here merges into `main` like any change and is audited
-   again.
-3. With the owner's approval, tag the audited commit `v<version>` and push the tag. The workflow builds the archives
-   from the tag, attests each archive's build provenance, and makes a draft release page (a pre-release for an alpha)
-   with the notes, every archive and `SHA256SUMS` already attached.
-4. The repository's releases are immutable: once published, a release's assets and its tag cannot change, so every
-   asset goes onto the draft and nothing is added afterwards. Before publishing, check the draft: each archive
-   verifies against `SHA256SUMS` and `gh attestation verify <archive> --repo lina-system/lina`. The owner then
-   publishes it. A published release that turns out wrong is followed by the next release, never edited.
-5. After `0.M.0`, move the version in a pull request to `main` to `0.(M+1).0`, so its builds head for it. During the
-   alpha the version stays at the alpha just released.
+1. Open a release pull request to `main` once the release scope is complete. For `0.0.1`, check
+   the [first-release condition](#what-the-release-workflow-checks).
+   - Run `python3 scripts/release/fold_changelog.py` from the repository root. It groups the
+     [fragments](../../changelog.d/README.md) by heading in issue number order under `## [Unreleased]`
+     in `CHANGELOG.md` and removes the fragment files. Insert `## [<version>] - <date>` between
+     `## [Unreleased]` and the new entries.
+   - Add `docs/releases/<version>.md` and a row in
+     [docs/releases/README.md](../releases/README.md). The core uses stable release filenames
+     to determine [node compatibility](#the-upgrade-promise). Include `Done: <evidence>` in every release's notes.
+   - Set `Cargo.toml`, `Cargo.lock`, `apps/package.json` and `apps/package-lock.json` to the same version.
+2. After merge, run Release manually on `main` with `candidate: K`. Run the
+   [pre-release audit](../../.agents/skills/release-upgrade-safety/SKILL.md) on the archives and
+   verify the evidence on that exact commit. Check full CI. Merge fixes through `main` and repeat
+   the audit whenever the candidate commit changes.
+3. Obtain the owner's approval. Tag that exact commit `v<version>` and push the tag. Release
+   builds from the tag, attests each archive's provenance and attaches the notes, every archive
+   and `SHA256SUMS` to a draft.
+4. Verify each archive against `SHA256SUMS` and run
+   `gh attestation verify <archive> --repo lina-system/lina` before the owner publishes the draft.
+   Published assets and tags are immutable. Ship corrections in the next release.
+5. Set the shared version to the next intended stable number in a pull request to `main`.
 
 ## After the alpha
 
-The alpha ends with `0.1.0`, when its milestones close, and LINA is then in daily use. Versions are `0.M.P`: the
-minor M counts releases in order (`0.1.0`, `0.2.0`, ...), and the patch P counts the fix releases of one; each release
-closes the milestones declared for it. `0.M.0` is still a tag on `main`. Only when `0.M.0` needs a fix is a
-branch `release/0.M` cut from its tag; every `0.M.P` with P above 0 is built and tagged there. A fix merges into `main`
-first and is picked onto `release/0.M` by a pull request; a fix that only the release line needs goes to `release/0.M`
-with a matching change to `main`. The notes of a fix release also go to `main` before the next `0.M.0` is tagged, so that
-its core knows which release came before it. `1.0.0` comes when the owner declares a stable release. Before the first fix
-release, `scripts/ci/check_release_migrations.py` takes its baseline from the release line being fixed, not from a
-newer release of `main`.
+The alpha releases and their four tags were withdrawn. Keep the notes and changelogs as history.
+Clones may still have alpha tags, so the release order check ignores them. The legacy `0.1.0-alpha.2` sorts above
+`0.0.1`. Keep the old installation intact and start a separate clean installation.
+Automatic downgrade refusal with a clear explanation is recommended but still unimplemented.
+There is no verified one-time migration. Such a migration would need explicit consent, a backup,
+compatibility checks and a tested rollback.
 
 ## The upgrade promise
 
-- Each release is tested upgrading from the release just before it (`0.0.1-alpha.1.1` before `0.1.0-alpha.1`, then
-  `0.1.0-alpha.1` before `0.1.0-alpha.2`), with a database backup first and the way back restored from it.
-- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes. With a core
-  one release ahead a node finishes the work it has and gets no new work until it is upgraded. The core refuses any
-  other node and says which side to upgrade ([Versions a core works with](../core/nodes.md#versions-a-core-works-with)).
-  A build that is not a release counts as the last release it is built on, so every development build after
-  `0.1.0-alpha.2` counts as `0.1.0-alpha.2`. Development builds and candidates of `0.1.0` made after its alphas are
-  accepted by every alpha core, because they do not name the alpha they follow. The core counts the releases between the
-  two versions from the files of `docs/releases` it was built with, so `0.1.0` works with the last alpha only, and `0.2.0` with the last `0.1.P` only.
-- The app supports a core of its own release, whatever build of it runs: the two ship in one archive. It tells its
-  user to update when the core it talks to is of another release.
-- Store migrations only go forward. The way back from an upgrade is the backup taken right before the core upgrades:
-  the [install command](../operations/install.md#upgrade) takes it by itself, stops when it fails, and prints the command
-  that restores it. The Release workflow's `Install` jobs upgrade the previous release to every build and restore that
-  backup under the previous release (`scripts/release/check_upgrade.sh`), so each release has done it once.
+- Starting with the second stable release, test an upgrade from the immediately preceding stable
+  release with a database backup and a restore under the previous binary. `0.0.1` has no previous
+  stable release. Keep [legacy installations](#after-the-alpha) separate.
+- Upgrade the core first, then the nodes. Nodes of the same release get new work. Nodes one stable
+  release behind may finish existing work only. The core refuses other releases.
+  See [Versions a core works with](../core/nodes.md#versions-a-core-works-with).
+- The app and server ship together. The app checks for the same release across build variants
+  and indicates which side needs updating on a mismatch. The server will advertise a minimum
+  accepted app version. That integration is pending, so keep the same-release check.
+- Store migrations only go forward. The [upgrade command](../operations/install.md#upgrade) must
+  take a backup first, stop on backup failure and print the restore command. Verify upgrade and
+  restore in the Release workflow's `Install` jobs (`scripts/release/check_upgrade.sh`).
 
 ## Nightly builds
 
-Every night CI runs every check on `main` ([CI](ci.md), from #2014), and at the same time the Release workflow
-builds the installers: the `lina-server` archives, the macOS engine and `SHA256SUMS`, reporting
-`0.1.0-alpha.N.nightly.YYYYMMDD` during the alpha and `<next>-nightly.YYYYMMDD` after it (the UTC date). It installs
-them on a clean machine as it does a release's and keeps them 7 days as the run's artifact `release-<that version>`. A
-nightly is never tagged, gets no release page and is never deployed.
+CI still runs nightly. Scheduled Release is paused until `0.0.1`. When it resumes on `main`,
+use `<next>-nightly.YYYYMMDD` with the UTC date. Build and install the archives on a clean machine
+and retain `release-<version>` as a workflow artifact for seven days. Daily builds stay separate from stable distribution.
+They get no tag, release page or deployment. Never publish a daily artifact as stable.
+Separate installation roots and update feeds still need integration.
 
 ## Where the version lives
 
 | Place | What it holds |
 | --- | --- |
-| `Cargo.toml` `[workspace.package] version` | During the alpha the last alpha (`0.1.0-alpha.0` before the first), after it the release `main` builds next; every crate takes it with `version.workspace = true` |
-| `apps/package.json` `version` (and `apps/package-lock.json`) | The same version; the app build fails when the two differ |
+| `Cargo.toml` `[workspace.package] version` and `Cargo.lock` | The next intended stable version, inherited with `version.workspace = true` |
+| `apps/package.json` `version` and `apps/package-lock.json` | The same version as the server |
 | Git tag | `v` + the release version, on the commit that release is built from |
 | `CHANGELOG.md` heading | `## [<version>] - <date>` |
 
-What reports it, by the rules above:
-
-- `lina-core --version`, `lina-node --version` and `lina-telegram --version` (`core/build.rs`).
-- `GET /api/lina/status/checks`, field `core_version` (`contracts/openapi/platform.yaml`).
-- The app's settings, page 고급, group 버전: the app's own version and the core's (`apps/scripts/version.ts`).
+The binaries report it through `lina-core --version`, `lina-node --version` and
+`lina-telegram --version` (`core/build.rs`). `GET /api/lina/status/checks` returns `core_version`
+(`contracts/openapi/platform.yaml`). The app's settings show both versions on page 고급,
+group 버전 (`apps/scripts/version.ts`).

@@ -34,6 +34,15 @@ if (($# != 3)); then
     exit 2
 fi
 previous=$1 candidate=$2 gateway=$3
+# Only check_install.sh can establish that no predecessor exists. A missing
+# download here is a failed upgrade check, even for the first release.
+shopt -s nullglob
+previous_archives=("$previous"/lina-server-*.tar.gz)
+shopt -u nullglob
+if ((${#previous_archives[@]} != 1)) || [[ ! -f $previous/SHA256SUMS ]]; then
+    echo "check_upgrade: expected one previous release archive and SHA256SUMS in $previous" >&2
+    exit 1
+fi
 root=$HOME/lina-server
 core=http://127.0.0.1:8642
 said="The spare key is under the blue flowerpot."

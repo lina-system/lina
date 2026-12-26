@@ -58,7 +58,7 @@ Preconditions: disposable synthetic instance, full app.
 - **Former model pages.** Open `#/settings/models`, `#/settings/fallback`, `#/settings/runner/codex/model` and `#/settings/runner/a%2Fb/model` in turn. Check each time that `설정` opens, the address reads `#/settings` and no row or menu item leads to a models page. Type `용도별 모델` and then `대체 모델` into `설정 검색` and check `settings-none`.
 - **Spending limits.** Open `#/settings/advanced`. Check that `지출 상한` reads 120, 600 and 50. Type `1.0000001` as the day and press Enter: the field names its range and nothing is written. Type `200.5` and press Enter: one write is accepted and the line `적용 중` goes. Type `90` as the month, change the limits from another client and check that the typed `90` stays over the new limit in force. Open the page with `&settings=refused`, type `200` as the day and save: the refusal shows, with `200` in the field over `적용 중 120`.
 - **Thinking.** Open `#/settings/runner/claude/effort`. Choose `없음`, then `최대`. Check each choice stays selected. Use Back before the title to return to the runner and check that it shows `Claude Code` and `최대`.
-- **Core version.** Add `&core=0.0.1-alpha.1.1` to the query and open `#/settings/advanced`: `코어 업데이트 필요` shows. With `&core=0.99.0`, `앱 업데이트 필요` shows. With a nightly of the app's own release, or `&core=unknown`, neither shows.
+- **Core version.** Add `&core=0.0.1` to the query and open `#/settings/advanced`. The first release shows no notice and later releases show `코어 업데이트 필요`. With `&core=99.0.0`, `앱 업데이트 필요` shows. With a nightly of the app's own release, or `&core=unknown`, neither shows.
 
 ## Gotchas
 
