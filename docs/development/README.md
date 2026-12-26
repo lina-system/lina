@@ -20,11 +20,11 @@
 
 | What do you want to check? | Guide |
 | --- | --- |
-| How does a turn run against scripted replies? | [Mock gateway and `scripts/mock-core.sh`](../core/mock.md) |
-| Do the answers match the agent's persona? | [`lina-core voice check`](../core/voice.md) |
+| How does a turn run against scripted replies? | [Mock gateway and `scripts/mock-core.sh`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/mock.md) |
+| Do the answers match the agent's persona? | [`lina-core voice check`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/voice.md) |
 | Did a goal run pass its checks and blind review? | [`lina-core goals grade`](../core/grade.md) |
 | Does the browser host complete the fixture tasks? | [Browser task suite and scorer](../core/browser.md) |
-| Where does a turn spend time? | [`turn_path` benchmark](../core/bench.md) |
+| Where does a turn spend time? | [`turn_path` benchmark](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/bench.md) |
 
 ## Add a talk test
 

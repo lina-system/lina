@@ -11,21 +11,21 @@ Any method combines with any target without a pairing table or pair-specific fil
 
 ## The table and part files
 
-[`toolbox/workflows/index.yaml`](../../toolbox/workflows/index.yaml) is the single table of methods, targets, label pieces, and disambiguation rules:
+Psyche’s [`toolbox/workflows/index.yaml`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/workflows/index.yaml) is the single table of methods, targets, label pieces, and disambiguation rules:
 
 - `how` (10 keys): `write`, `work-on`, `proceed`, `investigate`, `find-cause`, `organize`, `review`, `verify`, `sharpen`, `watch`. Each entry holds `key`, `when`, and `label` by language with two strings: `with` (containing `{what}`) and `alone`.
 - `what` (8 keys): `code`, `draft`, `document`, `operations`, `record`, `media`, `plan`, `topic`. Each entry holds `key`, `when`, and `label` by language (the piece substituted into `{what}`).
 - `rules` (7 entries): rules for telling methods, targets, and plain talk apart.
 
-Each key has one Markdown part file beside the table: [`toolbox/workflows/how/`](../../toolbox/workflows/how/) (`how/<key>.md`) and [`toolbox/workflows/what/`](../../toolbox/workflows/what/) (`what/<key>.md`). Every part file starts with YAML front matter between `---` lines holding `sources:`, which lists the `toolbox/skills/` folders it was translated from (or `[]` when written fresh), and `goal:`, the numbers of the body's list items that a goal plans and checks by, counted from 1. Leave out of `goal:` the steps only a conversation turn takes, such as when to open a goal. Source attribution and licences live in [`toolbox/NOTICES.md`](../../toolbox/NOTICES.md) and [`docs/licenses.md`](../licenses.md).
+Each key has one Markdown part file beside the table: [`toolbox/workflows/how/`](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/toolbox/workflows/how) (`how/<key>.md`) and [`toolbox/workflows/what/`](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/toolbox/workflows/what) (`what/<key>.md`). Every part file starts with YAML front matter between `---` lines holding `sources:`, which lists the `toolbox/skills/` folders it was translated from (or `[]` when written fresh), and `goal:`, the numbers of the body's list items that a goal plans and checks by, counted from 1. Leave out of `goal:` the steps only a conversation turn takes, such as when to open a goal. Source attribution and licences live in [`toolbox/NOTICES.md`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/NOTICES.md) and [`docs/licenses.md`](../licenses.md).
 
-`core/src/playbook.rs` embeds `toolbox/workflows/index.yaml` at compile time, and `core/build.rs` compiles every `how/*.md` and `what/*.md` file into the binary. Nothing under `LINA_HOME` is read for methods, targets, or playbooks, so a file written at runtime cannot add or alter one. Unit tests enforce that `how` and `what` keys are unique and disjoint, every key has a matching file and every file has a key, every entry carries `en` and `ko` labels, every part body after front matter is non-empty and at most 1,500 characters, and every part gives a goal at least one criterion.
+In Psyche, [`core/src/platform/assets/playbook.rs`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/core/src/platform/assets/playbook.rs) embeds `toolbox/workflows/index.yaml` at compile time, and `core/build.rs` compiles every `how/*.md` and `what/*.md` file into the binary. Nothing under `LINA_HOME` is read for methods, targets, or playbooks, so a file written at runtime cannot add or alter one. Unit tests enforce that `how` and `what` keys are unique and disjoint, every key has a matching file and every file has a key, every entry carries `en` and `ko` labels, every part body after front matter is non-empty and at most 1,500 characters, and every part gives a goal at least one criterion.
 
 ## Naming a pair and the turn playbook
 
 The agent's own model sorts the request inside its turn with the `kind` tool (`core/src/talk/tools/kind.rs`). There is no separate sorter and no model call before the turn's first one.
 
-- **Offered to.** Every conversation turn. Goal sessions do not have `kind`. It is one of the conversation's essential tools ([engine.md](engine.md#tool-discovery)): its schema is in every request, because the agent sorts a message by reading the tool's description before its first step.
+- **Offered to.** Every conversation turn. Goal sessions do not have `kind`. It is one of the conversation's essential tools ([engine.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#tool-discovery)): its schema is in every request, because the agent sorts a message by reading the tool's description before its first step.
 - **Arguments.** `how` (required, enum of the ten method keys), `what` (optional, enum of the eight target keys), `reading` (optional one-line statement when the request has two readings that lead to different work and the agent takes the likelier one without asking), and `corrects` (optional boolean, true when the message corrects how the previous request was sorted or handled). Any key outside the table is refused by name.
 - **Stored pair.** Stored on the person's newest message of the turn as `talk.messages.native.kind`: `{"how": "<key>", "what": "<key or null>"}`, plus `"reading": "<line>"` when `reading` is non-empty. A second `kind` call in the same turn replaces the first.
 - **Playbook.** `kind` returns `{"playbook": "[LINA playbook]\n\n<target part>\n\n<method part>"}` when `what` is given, or `{"playbook": "[LINA playbook]\n\n<method part>"}` when `what` is omitted. Front matter is stripped and each part begins with its own heading (`# Target: <key>`, `# Method: <key>`). The tool result budget is 4,000 characters.
@@ -52,12 +52,12 @@ The core stores the composed string as `native.kind_label` on the reply or card 
 
 ## Approval floor
 
-Sorting and permissions are separate ([permissions.md](permissions.md)).
+Sorting and permissions are separate ([permissions.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md)).
 
 - An act on the approval floor opens its card at once on the permission decision alone (`core/src/host.rs`). Naming a pair never grants an act, never skips a card, and never delays a card.
 - If the turn already named a pair with `kind`, the approval-floor card carries that pair's label. If the turn named nothing, or the person did not open the turn (such as a routine), the approval-floor card opens with no label.
 - Naming a pair after a card is open grants nothing.
-- Cards off the approval floor (non-floor permission cards and `clarify` questions) carry no kind label, nor do the cards whose act a yes to a question still grants ([permissions.md](permissions.md#the-code-of-an-approval-card)).
+- Cards off the approval floor (non-floor permission cards and `clarify` questions) carry no kind label, nor do the cards whose act a yes to a question still grants ([permissions.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md#the-code-of-an-approval-card)).
 
 ## Goals
 
@@ -127,7 +127,7 @@ The last four miss every budget by the time one call takes. That time does not d
 
 Both models named all ten review-only requests `review` and all ten review-and-fix requests `work-on`.
 
-**Assembled turns.** On 2026-12-12 turns that carried a playbook were measured on the engine against matching control turns with no `kind` tool, each agent in its own store, with the [voice check](voice.md). All five rules fixed before the run held. In 360 invented conversations across nine agents, every work request named a pair and no plain request did, and the 36 review-only requests named `review` while the 36 review-and-fix requests named `work-on`. Of the 104 goals opened, the direction carried what to reach in 104, what done looks like in 101 and the proof to bring in 92. Every direction without proof was a `watch`.
+**Assembled turns.** On 2026-12-12 turns that carried a playbook were measured on the engine against matching control turns with no `kind` tool, each agent in its own store, with the [voice check](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/voice.md). All five rules fixed before the run held. In 360 invented conversations across nine agents, every work request named a pair and no plain request did, and the 36 review-only requests named `review` while the 36 review-and-fix requests named `work-on`. Of the 104 goals opened, the direction carried what to reach in 104, what done looks like in 101 and the proof to bring in 92. Every direction without proof was a `watch`.
 
 **Chosen: in the turn.** The rule fixed beforehand keeps it unless the rule table costs less on the held-out requests with intervals that do not overlap. The rule table cost more. The tool adds 1,568 prompt tokens to each request of a turn, in the cached tool list.
 

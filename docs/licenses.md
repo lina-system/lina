@@ -108,7 +108,7 @@ The release job makes that file at build time. What each build links, as the loc
   repository must be read before a release names it.
 
 K-Skill ([NomaDamas/k-skill](https://github.com/NomaDamas/k-skill)) was read at a pinned commit for the
-[service reviews](../toolbox/reviews/README.md). None of its text or code is in the tree, so it has no row above. Its
+[service reviews](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/reviews/README.md). None of its text or code is in the tree, so it has no row above. Its
 default licence is MIT, and its proxy and dashboard are AGPL-3.0-only: bringing in any part needs a row first.
 
 The LCM-X row covers the table layout its migrations name. No file in this tree names Honcho as its source. The Honcho

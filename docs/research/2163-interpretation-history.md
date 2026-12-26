@@ -7,7 +7,7 @@ This note compares two ways for an agent to answer "what do you think", "what di
 
 All histories are invented. No model is called and no product behaviour changes. The result is a proposal: the owner decides.
 
-Base commit: `c6a85b0fb`. Harness: [`core/tests/interpretation_history_research.rs`](../../core/tests/interpretation_history_research.rs). #96 later removed the correction and withdrawal functions measured here, so the harness runs on a store migrated to just before that change.
+Base commit: `c6a85b0fb`. Harness: [`core/tests/interpretation_history_research.rs`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/core/tests/interpretation_history_research.rs). #96 later removed the correction and withdrawal functions measured here, so the harness runs on a store migrated to just before that change.
 
 ## 1. Protocol (fixed before the first run)
 
@@ -247,7 +247,7 @@ What stands against adopting it now:
 
 - **X6 fails.** A retelling of a corrected event can bring the old claim back as a fact.
 - **The copy list keeps deleted words.** Read strictly, no arm meets the reappearance limit with the rules on.
-- **It contradicts a written rule.** The proposal keeps the former view after a correction, and that view quotes the superseded words. [World](../core/world.md) says that a corrected message withdraws the "dependent interpretations tied to the superseded revision". `memory.withdraw_world_event_interpretations` blanks the text of such a view on purpose, on correction as well as on withdrawal. [Ontology](../core/ontology.md) says that an ordinary correction preserves history. The later rule below also differs from World on forgotten sources and excluded rooms. Adopting the proposal means changing the first rule and that function.
+- **It contradicts a written rule.** The proposal keeps the former view after a correction, and that view quotes the superseded words. [World](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/docs/core/world.md) says that a corrected message withdraws the "dependent interpretations tied to the superseded revision". `memory.withdraw_world_event_interpretations` blanks the text of such a view on purpose, on correction as well as on withdrawal. [Ontology](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/docs/core/ontology.md) says that an ordinary correction preserves history. The later rule below also differs from World on forgotten sources and excluded rooms. Adopting the proposal means changing the first rule and that function.
 
 The contract this points to:
 

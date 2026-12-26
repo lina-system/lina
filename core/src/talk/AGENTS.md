@@ -1,6 +1,6 @@
 # Talk
 
-Conversations with an agent: owner input, the turn queue, running a turn on the engine, history and notices. Read the [core guide](../../AGENTS.md) first, then the [talk page](../../../docs/core/talk.md). The frames between core and engine are on the [engine page](../../../docs/core/engine.md).
+Conversations with an agent: owner input, the turn queue, running a turn on the engine, history and notices. Read the [core guide](../../AGENTS.md) first, then the [talk page](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md). The frames between core and engine are on the [engine page](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md).
 
 The module root is `core/src/talk.rs`. It holds the turn state changes and most shared SQL.
 
@@ -13,12 +13,10 @@ The module root is `core/src/talk.rs`. It holds the turn state changes and most 
 | Queue and dispatch of turns | `core/src/adapters/serve/talk.rs` |
 | Message sent while a turn runs | `steer.rs` |
 | Edit of a queued message | `queued_edit.rs` |
-| Stored session lines | `kept.rs`, `lines.rs` |
-| Hold a reply until a check passes | `presend.rs` |
+| Stored session lines, pre-send checks and subagent limits | [Psyche source snapshot](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300) |
 | Messages that got no reply | `awaiting.rs`, `attempts.rs` |
 | History and its search | `history.rs`, `history/search.rs` |
 | Compaction and old tool results | `compact.rs`, `cold.rs` |
-| Limits of a subagent | `subagent.rs` |
 | Stream events for clients | `frames.rs`, `contracts/openapi/talk.yaml` |
 | Tools `calculate`, `clarify`, `kind`, `notice` | `tools/` |
 | Which agent answers in a group | `routing.rs`, `routing/panel.rs` |
@@ -37,15 +35,15 @@ The module root is `core/src/talk.rs`. It holds the turn state changes and most 
 ## ANTI-PATTERNS
 
 - **A turn loop, MCP client or hook runner in the core.** Turns run on the engine. `scripts/ci/check_core_loop_stays_deleted.sh` fails if the old modules return.
-- **Sending or storing part of a reply that waits for a pre-send check.** That includes history, notices and session lines. `core/tests/presend_check.rs` covers it.
+- **Sending or storing part of a reply that waits for a pre-send check.** That includes history, notices and session lines.
 - **Adding a `Step` in `frames.rs` alone.** A unit test in `core/src/adapters/tools.rs` compares the list with `ToolStep` in `contracts/openapi/talk.yaml`.
-- **Giving a subagent a tool that writes or asks the person.** The list in `subagent.rs` is read-only on purpose. `core/tests/talk/subagent_rules.rs` covers the refusals.
+- **Giving a subagent a tool that writes or asks the person.** The tool list is read-only on purpose. `core/tests/talk/subagent_rules.rs` covers the refusals.
 - **Keeping the text of a provider's error.** It can repeat what the request held, so `failure.rs` keeps only the status, the size and the core's own reason. `core/tests/talk/failure.rs` covers it.
 - **Changing the first line of a message (`FIRST_LINE`) alone.** The stored function `memory.bond_without_quotes` strips that line, so it needs a migration too.
 
 ## COMMANDS
 
-Run from the repository root. The files in `core/tests/talk/` are one target, `engine_talk`, and need the [engine binary](../../../docs/core/engine.md#build):
+Run from the repository root. The files in `core/tests/talk/` are one target, `engine_talk`, and need the [engine binary](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#build):
 
 ```sh
 # The channel tests start the Telegram bridge.
@@ -54,4 +52,4 @@ LINA_AGENT_RUNTIME=<absolute path to lina-agent-runtime> \
   cargo test --locked --package lina-core --features engine --test engine_talk <test name>
 ```
 
-`core/build.rs` finds new files in that folder, so they need no `mod` line. These targets need no engine build: `talk_queued_edits`, `talk_routing`, `presend_check`.
+`core/build.rs` finds new files in that folder, so they need no `mod` line. These targets need no engine build: `talk_queued_edits`, `talk_routing`.

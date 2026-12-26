@@ -62,7 +62,7 @@ GitHub can merge immediately if all requirements are met. Confirm `MERGED` with 
 Merge `main` into a branch only when:
 
 1. it conflicts with `main`;
-2. a migration number must move above `main`'s ([Store migrations](../../storage/postgres/migrations/README.md));
+2. a migration number must move above `main`'s ([Store migrations](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/migrations/README.md));
 3. `main` carries a fix or change the branch needs;
 4. the branch depends on a change that just merged.
 

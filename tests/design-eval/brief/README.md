@@ -47,5 +47,5 @@ So far two agents have filled in the forms and a third has applied the correctio
 - Whether a reader understood these things or only followed the headings. The right answers come from the brief, so a reader who follows a wrongly placed item counts as right.
 - Whether a sentence that stayed the same after a correction is still true.
 - What is wrong with a brief whose lists hold something other than objects, such as `required: [null]`. The command may stop with an error and exit 1, and it does not notice a surplus entry in `checked`.
-- Whether a step is approved. Approval belongs to the core at the time of the act ([permissions](../../../docs/core/permissions.md)), and no case here exercises it.
+- Whether a step is approved. Approval belongs to the core at the time of the act ([permissions](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md)), and no case here exercises it.
 - Whether the shortened speech sounds right. The voice is made of tones, and the measure covers only the order and length of the gaps.
