@@ -8,9 +8,32 @@ import { readLines } from "@lina-agent-runtime/utils/stream";
 import { disableDocumentCache } from "../packages/coding-agent/src/utils/markit";
 import { useOwnBlobsDir } from "./blobs";
 import { moveFramesOffStdout } from "./channel";
-import { FrameError, PROTOCOL_VERSION, parseCoreFrame, sendFrame, sendFramesTo } from "./frames";
+import { type CoreFrame, FrameError, PROTOCOL_VERSION, parseCoreFrame, sendFrame, sendFramesTo } from "./frames";
 import { Engine } from "./host";
 import { prepareState } from "./state";
+
+type FollowingFrame = Exclude<CoreFrame, { type: "open" | "line" }>;
+
+export function stopStartupQueue(queued: readonly FollowingFrame[]): {
+	dropped: number;
+	steeredAcks: string[];
+	kept: FollowingFrame[];
+} {
+	let dropped = 0;
+	const steeredAcks: string[] = [];
+	const kept: FollowingFrame[] = [];
+	for (const pending of queued) {
+		if (pending.type === "say" || pending.type === "retry" || pending.type === "note") {
+			dropped++;
+			if (pending.type === "say" && pending.ack !== undefined) {
+				steeredAcks.push(pending.ack);
+			}
+		} else {
+			kept.push(pending);
+		}
+	}
+	return { dropped, steeredAcks, kept };
+}
 
 function fail(error: unknown): never {
 	sendFrame({
@@ -73,18 +96,87 @@ export async function runLinaAgentRuntime(): Promise<void> {
 		const readyHome = home!;
 		const decoder = new TextDecoder();
 		const stored: string[] = [];
-		for await (const bytes of readLines(Bun.stdin.stream())) {
-			const frame = parseCoreFrame(decoder.decode(bytes));
+		const lines = readLines(Bun.stdin.stream())[Symbol.asyncIterator]();
+		let openFrame: Extract<CoreFrame, { type: "open" }> | undefined;
+		for (;;) {
+			const next = await lines.next();
+			if (next.done) return process.exit(0);
+			const frame = parseCoreFrame(decoder.decode(next.value));
 			if (frame.type === "line") {
-				if (engine) throw new FrameError("malformed", "a line came after open");
 				stored.push(frame.line);
 			} else if (frame.type === "open") {
-				if (engine) throw new FrameError("malformed", "a session is already open");
-				engine = await Engine.start(frame, readyHome, stored);
-			} else if (engine) engine.handle(frame);
-			else throw new FrameError("malformed", `frame "${frame.type}" came before open`);
+				openFrame = frame;
+				break;
+			} else {
+				throw new FrameError("malformed", `frame "${frame.type}" came before open`);
+			}
 		}
-		await engine?.close();
+
+		const startAbort = new AbortController();
+		const queued: FollowingFrame[] = [];
+		let startupEof = false;
+		let startupError: unknown;
+		const reader = (async () => {
+			try {
+				for (;;) {
+					const next = await lines.next();
+					if (next.done) {
+						if (!engine) {
+							startupEof = true;
+							startAbort.abort(new Error("input closed"));
+						}
+						return;
+					}
+					const frame = parseCoreFrame(decoder.decode(next.value));
+					if (frame.type === "line") {
+						throw new FrameError("malformed", "a line came after open");
+					}
+					if (frame.type === "open") {
+						throw new FrameError("malformed", "a session is already open");
+					}
+					if (!engine) {
+						if (frame.type === "stop") {
+							const { dropped, steeredAcks, kept } = stopStartupQueue(queued);
+							queued.length = 0;
+							queued.push(...kept);
+							for (const ack of steeredAcks) sendFrame({ type: "steered", ack });
+							if (dropped > 0) sendFrame({ type: "settled", says: dropped, outcome: "stopped" });
+							continue;
+						}
+						queued.push(frame);
+					} else {
+						engine.handle(frame);
+					}
+				}
+			} catch (error) {
+				if (!engine) {
+					startupError = error;
+					startAbort.abort(error);
+					return;
+				}
+				throw error;
+			}
+		})();
+		void reader.catch(() => {});
+
+		try {
+			engine = await Engine.start(openFrame, readyHome, stored, startAbort.signal);
+		} catch (error) {
+			if (startupError !== undefined) throw startupError;
+			if (startupEof && startAbort.signal.aborted) {
+				await reader.catch(() => {});
+				process.exit(0);
+			}
+			throw error;
+		}
+		if (startupError !== undefined) throw startupError;
+		if (startupEof) {
+			await engine.close();
+			process.exit(0);
+		}
+		for (const frame of queued.splice(0)) engine.handle(frame);
+		await reader;
+		await engine.close();
 	} catch (error) {
 		await engine?.endMcp();
 		fail(error);

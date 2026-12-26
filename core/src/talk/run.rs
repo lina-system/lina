@@ -1727,7 +1727,6 @@ async fn assemble_open_prompt_with_slots(
         })
         .await
         .map_err(Failure::store)?;
-    let base = crate::permissions::redact::stored(&base);
     let slot = world_slot(
         store,
         world_state,
@@ -5015,9 +5014,52 @@ fn too_long(failed: &frame::Failed) -> bool {
             || model::TOO_LONG.iter().any(|w| msg.contains(w)))
 }
 
+const ENGINE_ERROR_NAME_LIMIT: usize = 64;
+const ENGINE_ERROR_MESSAGE_LIMIT: usize = 512;
+
+fn clean_engine_error_part(raw: &str, limit: usize) -> String {
+    // Strip dropped controls before masking so they cannot split a secret, while keeping
+    // line ends and tabs until after masking so multi-line key blocks stay intact.
+    // Mask before cutting so a secret straddling the length limit cannot survive in part.
+    let cleaned = redact::strip_dropped_controls(raw);
+    let masked = redact::stored(&redact::cut_key_blocks(&cleaned));
+    let one_line = masked
+        .chars()
+        .map(|c| match c {
+            '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
+            c => c,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    truncate_chars(&one_line, limit)
+}
+
+fn truncate_chars(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn engine_error_text(name: &str, message: &str) -> String {
+    let name = clean_engine_error_part(name, ENGINE_ERROR_NAME_LIMIT);
+    let message = clean_engine_error_part(message, ENGINE_ERROR_MESSAGE_LIMIT);
+    match (name.is_empty(), message.is_empty()) {
+        (false, false) => format!("the engine session ended: engine ({name}): {message}"),
+        (false, true) => format!("the engine session ended: engine ({name})"),
+        (true, false) => format!("the engine session ended: engine: {message}"),
+        (true, true) => "the engine session ended: engine".to_owned(),
+    }
+}
+
 fn ended_early(end: &End) -> Failure {
     match end {
         End::Store => fail(Cause::Store, STORE_FAILED),
+        End::Engine { name, message } => fail(Cause::EndedEarly, engine_error_text(name, message)),
         _ => fail(
             Cause::EndedEarly,
             format!("the engine session ended: {}", end.name()),
@@ -5691,8 +5733,9 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Allowed, Answer, HeldOutputs, Label, STOPPED, Stream, changed_scoped_term,
-        clear_held_state, frame, kept_at_stop, opener_missing, rewrite_goal_tool_lines, saved,
+        Allowed, Answer, Cause, ENGINE_ERROR_MESSAGE_LIMIT, ENGINE_ERROR_NAME_LIMIT, End,
+        HeldOutputs, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, ended_early,
+        frame, kept_at_stop, opener_missing, redact, rewrite_goal_tool_lines, saved,
         scrub_tool_line_json, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
@@ -6142,5 +6185,231 @@ mod tests {
             r#"{"id":"22222222-2222-4222-8222-222222222222","status":"active","scope":"person+subject"}"#
         ));
         assert!(!changed_scoped_term("rule", false, "not json"));
+    }
+
+    #[test]
+    fn ended_early_formats_sanitizes_limits_and_masks_engine_errors() {
+        let f = ended_early(&End::Engine {
+            name: "failed".into(),
+            message: "database is locked".into(),
+        });
+        assert_eq!(f.cause, Cause::EndedEarly);
+        assert_eq!(
+            f.text,
+            "the engine session ended: engine (failed): database is locked"
+        );
+
+        assert_eq!(
+            ended_early(&End::Engine {
+                name: "failed".into(),
+                message: "".into(),
+            })
+            .text,
+            "the engine session ended: engine (failed)"
+        );
+        assert_eq!(
+            ended_early(&End::Engine {
+                name: "".into(),
+                message: "boom".into(),
+            })
+            .text,
+            "the engine session ended: engine: boom"
+        );
+        assert_eq!(
+            ended_early(&End::Engine {
+                name: "  \n\x07 ".into(),
+                message: "\t\r\n".into(),
+            })
+            .text,
+            "the engine session ended: engine"
+        );
+
+        let dirty = ended_early(&End::Engine {
+            name: "bad\nname\r\t\x07\x1b[31m\x7f\u{0085}\u{2028}\u{2029}end".into(),
+            message: "line1\nline2\r\nline3\0with\x07ctrl\u{2028}sep\u{2029}end".into(),
+        });
+        assert!(
+            !dirty.text.chars().any(char::is_control),
+            "{:?}",
+            dirty.text
+        );
+        assert!(!dirty.text.contains('\u{2028}') && !dirty.text.contains('\u{2029}'));
+        assert!(
+            dirty.text.contains("(bad name [31m end)"),
+            "{:?}",
+            dirty.text
+        );
+        assert!(
+            dirty.text.contains("line1 line2 line3withctrl sep end"),
+            "{:?}",
+            dirty.text
+        );
+
+        let long_name = "n".repeat(120);
+        let long_msg = "m".repeat(700);
+        let capped = ended_early(&End::Engine {
+            name: long_name,
+            message: long_msg,
+        });
+        let rest = capped
+            .text
+            .strip_prefix("the engine session ended: engine (")
+            .unwrap();
+        let (kept_name, kept_msg) = rest.split_once("): ").unwrap();
+        assert_eq!(kept_name.chars().count(), ENGINE_ERROR_NAME_LIMIT);
+        assert_eq!(kept_msg.chars().count(), ENGINE_ERROR_MESSAGE_LIMIT);
+        assert!(kept_name.ends_with('…') && kept_msg.ends_with('…'));
+
+        let sk = format!("sk-{}", "a".repeat(36));
+        let url = "https://alice:TopSecretPass99@db.example.invalid/app";
+        let (pem_begin, pem_end) = (
+            ["-----BEGIN ", "PRIVATE KEY-----"].concat(),
+            ["-----END ", "PRIVATE KEY-----"].concat(),
+        );
+        let pem_body = "c3ludGhldGljS2V5Qm9keU1hdGVyaWFs";
+        let masked = ended_early(&End::Engine {
+            name: format!("err {sk}"),
+            message: format!(
+                "{sk} {url} password=InlinePass99\n{pem_begin}\n{pem_body}\n{pem_end}"
+            ),
+        });
+        for leaked in [
+            sk.as_str(),
+            &sk[..16],
+            "TopSecretPass99",
+            "InlinePass99",
+            pem_body,
+        ] {
+            assert!(
+                !masked.text.contains(leaked),
+                "leaked {leaked:?}: {:?}",
+                masked.text
+            );
+        }
+        assert!(masked.text.contains(redact::SECRET), "{:?}", masked.text);
+        assert!(masked.text.contains(redact::KEY_MASK), "{:?}", masked.text);
+
+        // Unclosed private key block is still masked before collapsing lines.
+        let unclosed = ended_early(&End::Engine {
+            name: "failed".into(),
+            message: format!("boom\n{pem_begin}\n{pem_body}"),
+        });
+        assert!(!unclosed.text.contains(pem_body), "{:?}", unclosed.text);
+        assert!(
+            unclosed.text.contains(redact::KEY_MASK),
+            "{:?}",
+            unclosed.text
+        );
+
+        // Secrets straddling the 512-char boundary are masked BEFORE cutting.
+        let boundary_sk = format!("sk-{}", "b".repeat(40));
+        let at_edge = ended_early(&End::Engine {
+            name: "failed".into(),
+            message: format!("{} {boundary_sk} tail", "x".repeat(503)),
+        });
+        assert!(
+            !at_edge.text.contains(&boundary_sk) && !at_edge.text.contains(&boundary_sk[..7]),
+            "{:?}",
+            at_edge.text
+        );
+        let at_edge_msg = at_edge
+            .text
+            .strip_prefix("the engine session ended: engine (failed): ")
+            .unwrap();
+        assert_eq!(at_edge_msg.chars().count(), ENGINE_ERROR_MESSAGE_LIMIT);
+
+        let boundary_url = "https://alice:BoundaryUrlSecret99@db.example.invalid/path";
+        let url_edge = ended_early(&End::Engine {
+            name: "failed".into(),
+            message: format!("{} {boundary_url} tail", "x".repeat(492)),
+        });
+        assert!(
+            !url_edge.text.contains("BoundaryUrlSecret99")
+                && !url_edge.text.contains("BoundaryUrl")
+                && !url_edge.text.contains("alice:Boun"),
+            "{:?}",
+            url_edge.text
+        );
+        assert!(url_edge.text.contains("***:***@"), "{:?}", url_edge.text);
+
+        // Dropped control characters (NUL, ESC, DEL, C1) must be removed before masking
+        // so they cannot split pattern secrets or multi-line key blocks.
+        let split_sk = format!("sk-{}", "c".repeat(36));
+        for sep in ["\0", "\x1b", "\x7f", "\u{0085}"] {
+            let broken = format!("{}{sep}{}", &split_sk[..6], &split_sk[6..]);
+            let res = ended_early(&End::Engine {
+                name: format!("err {broken}"),
+                message: format!("msg {broken}"),
+            });
+            assert!(
+                !res.text.chars().any(char::is_control),
+                "sep={sep:?} ctrl leaked: {:?}",
+                res.text
+            );
+            for leaked in [split_sk.as_str(), &split_sk[..12], &split_sk[..7]] {
+                assert!(
+                    !res.text.contains(leaked),
+                    "sep={sep:?} leaked {leaked:?}: {:?}",
+                    res.text
+                );
+            }
+            assert!(
+                res.text.contains("«redacted:"),
+                "sep={sep:?} missing mask: {:?}",
+                res.text
+            );
+        }
+
+        let split_pem = format!(
+            "-----BEGIN \x1bPRIVATE\x7f KEY-----\0\nc3ludGhldGlj\x1bS2V5\x7fQm9keU1hdGVyaWFs\n{pem_end}"
+        );
+        let pem_res = ended_early(&End::Engine {
+            name: "failed".into(),
+            message: format!("boom\n{split_pem}"),
+        });
+        assert!(
+            !pem_res.text.chars().any(char::is_control),
+            "{:?}",
+            pem_res.text
+        );
+        assert!(
+            !pem_res.text.contains(pem_body) && !pem_res.text.contains("c3ludGhldGlj"),
+            "{:?}",
+            pem_res.text
+        );
+        assert!(
+            pem_res.text.contains(redact::KEY_MASK),
+            "{:?}",
+            pem_res.text
+        );
+
+        let split_boundary_sk = format!("sk-{}", "d".repeat(40));
+        let split_boundary_input =
+            format!("{}\x1b{}", &split_boundary_sk[..6], &split_boundary_sk[6..]);
+        let split_edge = ended_early(&End::Engine {
+            name: "failed".into(),
+            message: format!("{} {split_boundary_input} tail", "x".repeat(503)),
+        });
+        assert!(
+            !split_edge.text.chars().any(char::is_control),
+            "{:?}",
+            split_edge.text
+        );
+        for leaked in [
+            split_boundary_sk.as_str(),
+            &split_boundary_sk[..11],
+            &split_boundary_sk[..7],
+        ] {
+            assert!(
+                !split_edge.text.contains(leaked),
+                "leaked {leaked:?}: {:?}",
+                split_edge.text
+            );
+        }
+        let split_edge_msg = split_edge
+            .text
+            .strip_prefix("the engine session ended: engine (failed): ")
+            .unwrap();
+        assert_eq!(split_edge_msg.chars().count(), ENGINE_ERROR_MESSAGE_LIMIT);
     }
 }

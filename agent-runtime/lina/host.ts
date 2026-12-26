@@ -195,7 +195,7 @@ export class Engine {
 		session.agent.addBeforeModelCall((_ctx, signal) => this.#gate(signal));
 	}
 
-	static async start(open: OpenFrame, agentDir: string, stored: readonly string[]): Promise<Engine> {
+	static async start(open: OpenFrame, agentDir: string, stored: readonly string[], signal?: AbortSignal): Promise<Engine> {
 		setCommandConfigValuesEnabled(false);
 		setReadPathVariantsEnabled(false);
 		setUnpackedAsarMembersEnabled(false);
@@ -258,7 +258,11 @@ export class Engine {
 			"tools.commands": false,
 		});
 		// Headless sessions register every model at runtime and store no provider tokens.
-		const authStorage = await AuthStorage.create(":memory:");
+		const authStorage = await AuthStorage.create(":memory:", { signal });
+		if (signal?.aborted) {
+			authStorage.close();
+			signal.throwIfAborted();
+		}
 		const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.yml"), {
 			ignoreLocalModelConfig: true,
 			settings,

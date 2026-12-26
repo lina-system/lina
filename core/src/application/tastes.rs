@@ -11,6 +11,7 @@ pub use crate::memory::tastes::{
     Valence, Visit, VisitReason, extract_frozen_block, format_summary, goal_block,
     is_protected_ground, validate_label, without_world_tastes, work_tie_break_tastes,
 };
+use crate::permissions::redact;
 use crate::store::{StoreError, Transaction};
 use crate::world::whereabouts::{self, Whereabouts};
 pub use crate::world::whereabouts::{StatedWhereaboutsInput, state_whereabouts};
@@ -198,11 +199,12 @@ pub(crate) async fn nothing_unlisted(
 
 /// The one rule for tastes of World origin while World is off: a request names none of them. Their rows and the stored
 /// prompt keep them, so a request names them again once World is on.
+/// The text is masked again here, because the mask can have learned a form of key since the prompt was stored.
 pub async fn prompt_for_request(tx: &Transaction<'_>, stored: &str) -> Result<String, StoreError> {
-    match without_world_tastes(stored) {
-        Some(without) if !switch::is_enabled(tx).await? => Ok(without),
-        _ => Ok(stored.to_owned()),
-    }
+    Ok(match without_world_tastes(stored) {
+        Some(without) if !switch::is_enabled(tx).await? => redact::stored(&without),
+        _ => redact::stored(stored),
+    })
 }
 
 /// Formats the short owner-facing character-profile summary without IDs, counts, scores, or
