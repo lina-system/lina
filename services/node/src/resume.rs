@@ -11,7 +11,6 @@ use lina_core::goals::contract::resume::{
     local_name,
 };
 use lina_core::large_files::{LARGEST, Pointer};
-use lina_core::permissions::redact;
 use lina_core::wire::worker::Journal;
 use rustix::fs::{FileType, Mode};
 
@@ -175,7 +174,7 @@ fn files(
         .map(|name| {
             let (bytes, executable) = read(work, &name, budget, given)?;
             if let Ok(s) = std::str::from_utf8(&bytes)
-                && redact::stored(s) != s
+                && psyche_masking::stored(s) != s
             {
                 return Err(Failure::Workspace);
             }
@@ -317,7 +316,7 @@ fn hidden(given: &Given, path: &str) -> String {
     for (start, stop) in found {
         if start >= end {
             shown.extend_from_slice(&bytes[end..start]);
-            shown.extend_from_slice(redact::SECRET.as_bytes());
+            shown.extend_from_slice(psyche_masking::SECRET.as_bytes());
         }
         end = end.max(stop);
     }
@@ -951,7 +950,7 @@ mod tests {
                 value: secret.into(),
             }];
             let was = hidden(&given, &path);
-            if was != shown.replace("[secret]", redact::SECRET) {
+            if was != shown.replace("[secret]", psyche_masking::SECRET) {
                 wrong.push((path, was));
             }
         }

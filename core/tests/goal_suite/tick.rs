@@ -3665,9 +3665,10 @@ async fn lookup_promise_and_recurring_check_scope_and_occurrence_resume() {
 #[tokio::test]
 async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_report_after_restart()
 {
+    use lina_core::application::affection;
+    use lina_core::memory::bonds::{BondEventInput, EventKind, SourceOrigin};
     use lina_core::outgoing::{self, Kind as OutKind, NewOutgoing, NewRisk, Purpose};
     use lina_core::scheduler::BuiltinCheck;
-    use lina_core::world::bonds::{self, BondEventInput, EventKind, SourceOrigin};
 
     let (db, s) = store("tick_notify_off_report").await;
     db.world_on();
@@ -3686,7 +3687,7 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
         .await
         .expect("notifications disabled");
         for idx in [1, 2] {
-            bonds::apply(
+            affection::apply(
                 tx,
                 &BondEventInput {
                     person_id: "owner".to_owned(),
@@ -4181,9 +4182,10 @@ async fn external_wait_keeps_next_check_and_distinguishes_stop_fulfilled_and_una
 
 #[tokio::test]
 async fn closing_monthly_goal_keeps_routine_running_and_restart_after_disagreement_reports_once() {
+    use lina_core::application::affection;
     use lina_core::goals;
+    use lina_core::memory::bonds::{BondEventInput, EventKind, SourceOrigin};
     use lina_core::scheduler::{self, BuiltinCheck, EndOutcome, EndReason, EndRequest};
-    use lina_core::world::bonds::{self, BondEventInput, EventKind, SourceOrigin};
 
     let (db, s) = store("tick_monthly_disagreement").await;
     db.world_on();
@@ -4228,7 +4230,7 @@ async fn closing_monthly_goal_keeps_routine_running_and_restart_after_disagreeme
     s.scoped(&alpha(), async |tx| {
         let g = goals::goal_open(tx, &alpha(), conv, "Jan report", "Close Jan", None, None).await?;
         goals::goal_done(tx, g, Some("Jan finished"), &[], &[]).await?;
-        bonds::apply(
+        affection::apply(
             tx,
             &BondEventInput {
                 person_id: "owner".to_owned(),

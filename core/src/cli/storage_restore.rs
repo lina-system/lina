@@ -473,7 +473,7 @@ impl Restore<'_> {
         let app: Config = self.app_dsn.parse().map_err(|_| Error::Connect)?;
         let user = app.get_user().unwrap_or_default().to_owned();
         let password = String::from_utf8_lossy(app.get_password().unwrap_or_default()).into_owned();
-        storage_rights::ensure(server, &self.manifest.rights.roles, (&user, &password)).await?;
+        storage_rights::ensure(server, &self.manifest.rights, (&user, &password)).await?;
         let create = format!(
             "CREATE DATABASE {} TEMPLATE template0 ENCODING {} LC_COLLATE {} LC_CTYPE {}",
             ident(&self.staging),
@@ -499,10 +499,11 @@ impl Restore<'_> {
         let rows = data_report::take(&tx, None).await?;
         tx.commit().await?;
         let mut wrong = rows.differences(&self.manifest.database);
-        let had = &self.manifest.rights.held;
-        let lacks = had.iter().filter(|l| !rights.held.contains(l));
+        let options = self.manifest.rights.members.is_some();
+        let (had, has) = (self.manifest.rights.lines(options), rights.lines(options));
+        let lacks = had.iter().filter(|l| !has.contains(l));
         wrong.extend(lacks.map(|l| format!("not in the restored store: {l}")));
-        let more = rights.held.iter().filter(|l| !had.contains(l));
+        let more = has.iter().filter(|l| !had.contains(l));
         wrong.extend(more.map(|l| format!("not in the set: {l}")));
         self.all_right("the restored database is not the one backed up", &wrong)?;
         println!(
@@ -513,6 +514,11 @@ impl Restore<'_> {
             rights.roles.len(),
             rights.held.len()
         );
+        if !options && rights.members.iter().flatten().next().is_some() {
+            eprintln!(
+                "lina-core: the set is of an earlier version, so the options of its role memberships were not compared"
+            );
+        }
         Ok(())
     }
 

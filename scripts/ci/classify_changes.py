@@ -23,7 +23,7 @@ _GLASSES_FILES = {
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = (
-    "tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml",
+    "tests/ci/", "scripts/ci/", ".github/", "deploy/server/install.sh", "core/tests/", "core/Cargo.toml",
     "toolbox/skills/", "scripts/dev/skill_reach.py", "scripts/dev/skill_reach_cases.json",
     "storage/Cargo.toml", "cognition-engine/Cargo.toml", "services/node/Cargo.toml", "services/telegram/Cargo.toml",
 )
@@ -63,6 +63,8 @@ _ENGINE_RS_PATHS = (
     f"{_ENGINE}crates/", f"{_ENGINE}.cargo/", f"{_ENGINE}.config/nextest.toml",
     f"{_ENGINE}scripts/run-rs-task.ts", f"{_ENGINE}package.json", *_WIDE_PATHS,
 )
+# The helper's Swift tests read the shared masking inputs.
+_HELPER_PATHS = ("services/helper/", "contracts/masking/")
 _LIBRARY_PATHS = ("toolbox/", _DESIGN_EVAL, "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
 RED_FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
@@ -153,7 +155,7 @@ def classify(files: list[str]) -> dict[str, bool]:
     # The App job builds the pgvector of this image and fails when the two versions differ (.github/actions/runner-postgres).
     app = every or schema or "storage/postgres/compose.yaml" in files or any(f.startswith((_APP, *_WIDE_PATHS)) and not _is_plain_doc(f) for f in files)
     return {
-        "helper": wide or any(f.startswith("services/helper/") and not _is_plain_doc(f) for f in files),
+        "helper": wide or any(f.startswith(_HELPER_PATHS) and not _is_plain_doc(f) for f in files),
         "macos": wide,
         "arm64": wide,
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),

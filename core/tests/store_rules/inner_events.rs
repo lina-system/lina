@@ -1,18 +1,19 @@
 //! What the store records becomes what an agent feels (lina#568): facts and time without a model, readings with one.
 
 use chrono::{DateTime, TimeDelta, Utc};
+use lina_core::application::affection;
+use lina_core::application::context::{Live, Provider as _};
 use lina_core::application::inner_deriver::AppraisalConfig;
 use lina_core::application::inner_events;
 use lina_core::application::inner_layer::{LiveInner, StoredInner};
 use lina_core::application::inner_life::{self, Refusals};
+use lina_core::memory::bonds::{
+    AffectionStep, DisplayReveal, DisplayRule, DisplayRuleSource, MoodName, MoodStrength,
+};
 use lina_core::memory::inner::{self, InnerSource, InnerState, NewInnerNote, OWNER_PERSON_ID};
 use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::bond_guard::InnerStateReader as _;
-use lina_core::world::bonds::{
-    self, AffectionStep, DisplayReveal, DisplayRule, DisplayRuleSource, MoodName, MoodStrength,
-};
-use lina_core::world::context::{Live, Provider as _};
 use lina_mock_magpie::{Magpie, Reply};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -179,7 +180,7 @@ async fn set_minds(store: &Store, agent: &AgentId, minds: bool) {
     };
     store
         .scoped(agent, async |tx| {
-            bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds, false).await
+            affection::set_reading(tx, &"0".repeat(64), &rule, None, minds, false).await
         })
         .await
         .unwrap();
@@ -198,7 +199,7 @@ async fn jobs(owner: &Client) -> Vec<(String, String)> {
 async fn kinds(owner: &Client) -> Vec<(String, String)> {
     q2(
         owner,
-        "SELECT kind, episode_key FROM world.bond_events WHERE state = 'active' ORDER BY occurred_at, kind",
+        "SELECT kind, episode_key FROM memory.bond_events WHERE state = 'active' ORDER BY occurred_at, kind",
         &[],
     )
     .await
@@ -270,7 +271,7 @@ async fn recorded_facts_move_the_state_once_with_no_model_and_nothing_moves_whil
     assert_eq!(recorded[2].0, "long_absence");
     let mood = store
         .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, absent).await
+            affection::read(tx, &alpha, OWNER_PERSON_ID, absent).await
         })
         .await
         .unwrap()
@@ -930,14 +931,14 @@ async fn a_silence_after_the_agents_own_first_message_counts_once_and_only_for_o
         assert_eq!(kinds(&owner).await, [silence, absence], "{name}");
         let evidence = count_of(
             &owner,
-            "SELECT count(*) FROM world.bond_events JOIN world.bond_kinds USING (kind) WHERE counts_for_affection",
+            "SELECT count(*) FROM memory.bond_events JOIN memory.bond_kinds USING (kind) WHERE counts_for_affection",
             &[],
         )
         .await;
         assert_eq!(evidence, counted, "{name}");
         let state = store
             .scoped(&alpha, async |tx| {
-                bonds::read(tx, &alpha, OWNER_PERSON_ID, absent).await
+                affection::read(tx, &alpha, OWNER_PERSON_ID, absent).await
             })
             .await
             .unwrap();
@@ -1479,7 +1480,7 @@ async fn the_same_amends_count_once_for_each_hurt() {
             .unwrap();
         let state = store
             .scoped(&alpha, async |tx| {
-                bonds::read(tx, &alpha, OWNER_PERSON_ID, at).await
+                affection::read(tx, &alpha, OWNER_PERSON_ID, at).await
             })
             .await
             .unwrap();
@@ -1541,7 +1542,7 @@ async fn amends_offered_again_do_not_ease_a_glad_mood() {
     let end = t0 + TimeDelta::hours(31);
     let mood = store
         .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, end).await
+            affection::read(tx, &alpha, OWNER_PERSON_ID, end).await
         })
         .await
         .unwrap()
@@ -1565,7 +1566,8 @@ async fn an_acceptance_counts_for_what_was_accepted_and_settles_nothing_else() {
     set_models(&owner).await;
     let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
     let settled =
-        "SELECT (SELECT count(*) FROM world.tastes) + (SELECT count(*) FROM world.taste_evidence)
+        "SELECT (SELECT count(*) FROM memory.tastes) + (SELECT count(*) FROM memory.taste_evidence)
+        + (SELECT count(*) FROM world.whereabouts) + (SELECT count(*) FROM world.whereabouts_evidence)
         + (SELECT count(*) FROM permissions.decisions) + (SELECT count(*) FROM public.settings)";
     let settled_before = count_of(&owner, settled, &[]).await;
     let accepted = json!({"kind": "attending_to_liking", "about": "a walk on Sunday"});
@@ -1582,7 +1584,7 @@ async fn an_acceptance_counts_for_what_was_accepted_and_settles_nothing_else() {
     );
     let mood = store
         .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, t0).await
+            affection::read(tx, &alpha, OWNER_PERSON_ID, t0).await
         })
         .await
         .unwrap()
@@ -1889,7 +1891,7 @@ async fn without_world_or_an_inner_model_a_request_gets_what_it_got_before() {
         .unwrap();
     let now = DateTime::<Utc>::from(std::time::SystemTime::now());
     let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
-    let clock: lina_core::world::context::Clock = Arc::new(move || now);
+    let clock: lina_core::application::context::Clock = Arc::new(move || now);
     let magpie = Magpie::start(vec![answer(json!({})), answer(json!({}))]);
     let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
     for on in [false, true] {
@@ -1926,7 +1928,7 @@ async fn without_world_or_an_inner_model_a_request_gets_what_it_got_before() {
             "memory.inner_deriver_jobs",
             "memory.inner_deriver_timers",
             "memory.inner_notes",
-            "world.bond_events",
+            "memory.bond_events",
         ] {
             let rows: i64 = count_of(&owner, &format!("SELECT count(*) FROM {table}"), &[]).await;
             assert_eq!(rows, 0, "{table}, World on: {on}");
@@ -1961,7 +1963,7 @@ async fn the_background_pass_of_the_server_appraises_nothing_yet() {
     for table in [
         "memory.inner_deriver_jobs",
         "memory.inner_notes",
-        "world.bond_events",
+        "memory.bond_events",
     ] {
         let rows: i64 = count_of(&owner, &format!("SELECT count(*) FROM {table}"), &[]).await;
         assert_eq!(rows, 0, "{table}");

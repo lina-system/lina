@@ -290,9 +290,9 @@ async fn style_correction_captures_candidate_adopts_through_gate_places_after_ru
             .all(|s| !s.contains(style::HEADING))
     );
 
-    // 4. Forgetting the style line via the forget path removes it from the next turn and spares world.tastes.
+    // 4. Forgetting the style line via the forget path removes it from the next turn and spares memory.tastes.
     own.execute(
-        "INSERT INTO world.tastes (agent_id, target_kind, label, label_hash, valence, strength, origin, status, first_seen)
+        "INSERT INTO memory.tastes (agent_id, target_kind, label, label_hash, valence, strength, origin, status, first_seen)
          VALUES ('alpha', 'topic', 'tea', 'h-tea', 'like', 0.5, 'exposure', 'active', '2026-12-01'::date)",
         &[],
     )
@@ -353,7 +353,7 @@ async fn style_correction_captures_candidate_adopts_through_gate_places_after_ru
     assert_eq!(
         q1::<String>(
             &db,
-            "SELECT status::text FROM world.tastes WHERE agent_id = 'alpha' AND label = 'tea'",
+            "SELECT status::text FROM memory.tastes WHERE agent_id = 'alpha' AND label = 'tea'",
             &[],
         )
         .await,

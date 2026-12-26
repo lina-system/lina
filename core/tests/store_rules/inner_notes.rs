@@ -2,21 +2,24 @@
 //! non-evidence for tastes, and non-imperative rendering contracts (lina#567).
 
 use chrono::{DateTime, TimeZone, Utc};
+use lina_core::application::affection;
+use lina_core::application::context;
+use lina_core::application::context::{BondSlot, PrivateFeeling, RequestKind, Snapshot};
+use lina_core::application::tastes;
+use lina_core::application::tastes::{
+    EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind, TasteStatus,
+    Valence,
+};
+use lina_core::memory::bonds::{
+    AffectionStep, BondEventInput, BondState, DisplayReveal, DisplayRule, DisplayRuleSource,
+    EventKind, HeldMood, MoodName, MoodPace, MoodStrength,
+};
 use lina_core::memory::inner::{
     self, InnerError, InnerSource, InnerState, MAX_ADMITTED_ITEMS, MAX_HELD_ITEMS, NewInnerNote,
     OWNER_PERSON_ID,
 };
 use lina_core::memory::reads;
 use lina_core::store::{AgentId, Store};
-use lina_core::world::bonds::{
-    self, AffectionStep, BondEventInput, BondState, DisplayReveal, DisplayRule, DisplayRuleSource,
-    EventKind, HeldMood, MoodName, MoodPace, MoodStrength,
-};
-use lina_core::world::context::{self, BondSlot, PrivateFeeling, RequestKind, Snapshot};
-use lina_core::world::tastes::{
-    self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind,
-    TasteStatus, Valence,
-};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
@@ -129,13 +132,13 @@ async fn inner_notes_schema_has_no_numeric_scores_and_isolates_agents_holders_an
         "unexpected numeric/score columns: {bad_cols:?}"
     );
 
-    // 2. No world.* function writes or references memory.inner_notes.
+    // 2. No function of World, affection, friendship or taste writes or references memory.inner_notes.
     let world_refs = q1::<String>(
         &owner,
         "SELECT p.proname
          FROM pg_proc p
          JOIN pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname = 'world'
+         WHERE (n.nspname = 'world' OR (n.nspname = 'memory' AND p.proname ~ '(^bond_|taste|friendship|peer_updates|withheld_mood)'))
            AND p.prosrc ILIKE '%inner_notes%'",
         &[],
     )
@@ -1358,7 +1361,7 @@ async fn a_mood_is_weaker_by_morning_while_the_held_line_stays_held() {
                 night.date_naive(),
                 night,
             );
-            bonds::apply(tx, &hurt).await.unwrap();
+            affection::apply(tx, &hurt).await.unwrap();
             inner::record(
                 tx,
                 &NewInnerNote {
@@ -1376,8 +1379,8 @@ async fn a_mood_is_weaker_by_morning_while_the_held_line_stays_held() {
             .await
             .unwrap();
             Ok((
-                bonds::read(tx, &alpha, OWNER_PERSON_ID, night).await?,
-                bonds::read(tx, &alpha, OWNER_PERSON_ID, morning).await?,
+                affection::read(tx, &alpha, OWNER_PERSON_ID, night).await?,
+                affection::read(tx, &alpha, OWNER_PERSON_ID, morning).await?,
                 inner::list_for_person(tx, OWNER_PERSON_ID).await?,
             ))
         })

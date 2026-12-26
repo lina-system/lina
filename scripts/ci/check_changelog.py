@@ -1,6 +1,10 @@
 import subprocess
 import sys
 import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
+from fold_changelog import fragments
 
 
 def workspace_version(rev: str) -> str:
@@ -12,6 +16,10 @@ def workspace_version(rev: str) -> str:
 
 
 def main() -> int:
+    try:
+        fragments(Path())
+    except ValueError as error:
+        sys.exit(str(error))
     changed = subprocess.check_output(["git", "diff", "--name-only", "HEAD^1", "HEAD", "--", "CHANGELOG.md"])
     if not changed:
         return 0

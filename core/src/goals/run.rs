@@ -1143,6 +1143,7 @@ pub async fn run_claim(
             fleet: None,
             skills: true,
             build: crate::VERSION,
+            backed_off: None,
         },
     )
     .await
@@ -1167,6 +1168,7 @@ pub async fn run_claim_without_skills(
             fleet: None,
             skills: false,
             build: crate::VERSION,
+            backed_off: None,
         },
     )
     .await
@@ -1231,6 +1233,7 @@ pub(crate) async fn take_with_contacts(
             fleet: reports.and_then(|(_, fleet, _)| fleet),
             skills: true,
             build: reports.map_or(crate::VERSION, |(.., build)| build),
+            backed_off: None,
         },
     )
     .await
@@ -1240,6 +1243,7 @@ pub(crate) struct Availability<'a> {
     pub fleet: Option<&'a Fleet>,
     pub skills: bool,
     pub build: &'a str,
+    pub backed_off: Option<&'a std::collections::HashSet<(Uuid, Uuid)>>,
 }
 
 async fn candidates(
@@ -1250,6 +1254,7 @@ async fn candidates(
         skills,
         build,
         fleet,
+        backed_off,
     }: Availability<'_>,
 ) -> Result<(Vec<Row>, Option<placement::Queue>), StoreError> {
     let only = only.map(|r| r.0);
@@ -1268,7 +1273,7 @@ async fn candidates(
         .await?;
     let placement = match fleet {
         Some(fleet) if !candidates.is_empty() => {
-            Some(placement::Queue::new(tx, machine, fleet, &candidates).await?)
+            Some(placement::Queue::new(tx, machine, fleet, &candidates, backed_off).await?)
         }
         _ => None,
     };
@@ -1302,9 +1307,13 @@ pub(crate) async fn claim_queued(
     let tool = node_tools::default_of(tools);
     let secs = lease.as_secs_f64();
     let skills = availability.skills;
+    let backed_off = availability.backed_off;
     let (candidates, mut placement) = candidates(tx, machine, only, availability).await?;
     for candidate in candidates {
         let run: Uuid = candidate.get(0);
+        if backed_off.is_some_and(|set| set.contains(&(machine.0, run))) {
+            continue;
+        }
         if candidate.get("legacy_wait") {
             run_unjoined(tx, RunId(run), "The original runtime was not recorded before the upgrade. Review the previous work before retrying.").await?;
             continue;

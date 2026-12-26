@@ -48,6 +48,7 @@ pub(super) struct Queue {
     held: HashSet<(bool, bool)>,
     eligible: HashMap<Uuid, Vec<Row>>,
     sizes: HashMap<(String, Option<u64>), Reservation>,
+    backed_off: HashSet<(Uuid, Uuid)>,
 }
 
 static ELIGIBLE: LazyLock<String> = LazyLock::new(|| {
@@ -86,6 +87,7 @@ impl Queue {
         here: MachineId,
         fleet: &Fleet,
         candidates: &[Row],
+        backed_off: Option<&HashSet<(Uuid, Uuid)>>,
     ) -> Result<Self, StoreError> {
         let ids: Vec<_> = fleet
             .iter()
@@ -154,6 +156,7 @@ impl Queue {
             here: here.0,
             nodes,
             held: HashSet::new(),
+            backed_off: backed_off.cloned().unwrap_or_default(),
         })
     }
 
@@ -198,6 +201,9 @@ impl Queue {
         let mut wait_warm = false;
         for row in self.eligible.remove(&run).unwrap_or_default() {
             let id: Uuid = row.get(0);
+            if self.backed_off.contains(&(id, run)) {
+                continue;
+            }
             let node = &self.nodes[&id];
             let live = &node.live;
             if live.pressure != Pressure::Ok

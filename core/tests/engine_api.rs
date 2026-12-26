@@ -463,9 +463,9 @@ async fn a_patch_of_any_subset_and_owner_gate_work_without_adding_agents() {
 
 #[tokio::test]
 async fn owner_agent_settings_returns_taste_summary_after_adoption_only() {
-    use lina_core::world::tastes::{
-        self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind,
-        Valence,
+    use lina_core::application::tastes;
+    use lina_core::application::tastes::{
+        EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind, Valence,
     };
 
     let e = Env::owner("agent_settings_taste_summary", &[], Vec::new(), true);
@@ -541,7 +541,8 @@ async fn owner_agent_settings_returns_taste_summary_after_adoption_only() {
 #[tokio::test]
 async fn owner_agent_settings_hides_bond_internals_and_updates_relationship_line() {
     use chrono::{DateTime, NaiveDate, Utc};
-    use lina_core::world::bonds::{self, BondEventInput, EventKind};
+    use lina_core::application::affection;
+    use lina_core::memory::bonds::{BondEventInput, EventKind};
 
     let e = Env::owner("agent_settings_bonds_privacy", &[], Vec::new(), true);
     e.db.world_on();
@@ -565,7 +566,7 @@ async fn owner_agent_settings_hides_bond_internals_and_updates_relationship_line
             );
             ev.about_phrase = Some("sharp dismissal".to_owned());
             ev.expected_phrase = Some("plain courtesy".to_owned());
-            bonds::apply(tx, &ev).await.unwrap();
+            affection::apply(tx, &ev).await.unwrap();
             Ok(())
         })
         .await

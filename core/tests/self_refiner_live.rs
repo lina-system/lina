@@ -14,13 +14,14 @@ mod support;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use lina_core::application::tastes;
+use lina_core::application::tastes::{
+    EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind, TasteRecord,
+    TasteStatus, Valence,
+};
 use lina_core::model::{Magpie, Purpose, Request};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk;
-use lina_core::world::tastes::{
-    self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind,
-    TasteRecord, TasteStatus, Valence,
-};
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 

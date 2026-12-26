@@ -109,6 +109,8 @@ enum RequestPoll {
         release: Held,
         #[serde(default)]
         not_handed: bool,
+        #[serde(default)]
+        missing_commit: Option<String>,
     },
     Regular(Box<Poll>),
 }
@@ -1589,6 +1591,8 @@ async fn poll(
     let limited = limit.as_ref().map(|l| l.reason.as_str());
     let is_refused = limit.as_ref().is_some_and(|l| l.refused);
     let mut displaced = None;
+    let mut released_backoff = None;
+    let mut accepted_run = None;
     let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
             if !nodes::poll_authorized(tx, machine, token).await? {
@@ -1609,12 +1613,21 @@ async fn poll(
                 RequestPoll::Release {
                     release,
                     not_handed,
+                    missing_commit,
                 } => {
                     if *not_handed {
                         goals::runtime::not_handed(tx, release.run, release.claim, machine.0)
                             .await?;
                     } else {
-                        goals::runtime::release(tx, release.run, release.claim, machine.0).await?;
+                        released_backoff = goals::runtime::release(
+                            tx,
+                            release.run,
+                            release.claim,
+                            machine.0,
+                            missing_commit.as_deref(),
+                        )
+                        .await?
+                        .map(|released| (release.run, released));
                     }
                     return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
                 }
@@ -1634,7 +1647,8 @@ async fn poll(
                             private_hash.as_deref(),
                             resolution.as_ref().map(|r| &r.folder),
                         ) {
-                            goals::runtime::release(tx, start.run, start.claim, machine.0).await?;
+                            goals::runtime::release(tx, start.run, start.claim, machine.0, None)
+                                .await?;
                             return Ok(Some((
                                 Vec::new(),
                                 Vec::new(),
@@ -1665,6 +1679,9 @@ async fn poll(
                         }
                         None => None,
                     };
+                    if run.is_some() {
+                        accepted_run = Some(start.run);
+                    }
                     return Ok(Some((Vec::new(), Vec::new(), run, None, None, None, None)));
                 }
             };
@@ -1776,6 +1793,7 @@ async fn poll(
                 if let Read::Folder(read) = read {
                     folder = Some(read);
                 }
+                let backed_off = reports.backed_off(received);
                 claimed = goals::claim_queued(
                     tx,
                     machine,
@@ -1787,6 +1805,7 @@ async fn poll(
                         fleet: fleet.as_ref(),
                         skills: allows_take,
                         build,
+                        backed_off: (!backed_off.is_empty()).then_some(&backed_off),
                     },
                 )
                 .await?;
@@ -1888,6 +1907,18 @@ async fn poll(
         })
         .await?
         .ok_or_else(unauthorized)?;
+    if let Some((run, released)) = released_backoff {
+        reports.record_release_backoff(
+            machine,
+            run,
+            released.offer,
+            released.missing_commit,
+            received,
+        );
+    }
+    if let Some(run) = accepted_run {
+        reports.clear_release_backoff(run);
+    }
     if let RequestPoll::Regular(poll) = &request {
         reports.record_reclaims(machine, &poll.reclaims);
         reports.record(machine, received, offer);
@@ -2534,5 +2565,38 @@ mod tests {
         );
         assert_eq!(unknown, "stopped");
         assert_eq!(crashed, "stopped");
+    }
+
+    #[test]
+    fn release_request_is_compatible_with_previous_node_and_core_shapes() {
+        let run = Uuid::new_v4();
+        let claim = Uuid::new_v4();
+        let sha = "a".repeat(40);
+        // Old node sending plain release works on the new core.
+        let legacy_body = serde_json::json!({"release": {"run": run, "claim": claim}});
+        let parsed: RequestPoll = serde_json::from_value(legacy_body).unwrap();
+        assert!(matches!(
+            parsed,
+            RequestPoll::Release {
+                release,
+                not_handed: false,
+                missing_commit: None
+            } if release.run == run && release.claim == claim
+        ));
+        // New node sending missing_commit works on the previous release's Release shape (no deny_unknown_fields).
+        #[derive(Deserialize)]
+        struct LegacyRelease {
+            release: Held,
+            #[serde(default)]
+            not_handed: bool,
+        }
+        let new_body = serde_json::json!({
+            "release": {"run": run, "claim": claim},
+            "missing_commit": sha,
+        });
+        let legacy: LegacyRelease = serde_json::from_value(new_body).unwrap();
+        assert_eq!(legacy.release.run, run);
+        assert_eq!(legacy.release.claim, claim);
+        assert!(!legacy.not_handed);
     }
 }

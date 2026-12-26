@@ -6,14 +6,16 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{Call, UNREADABLE, ask};
+use crate::application::affection;
+use crate::memory::bonds::{
+    self, BondError, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, MoodPace,
+};
 use crate::memory::refine::{self, Admit, ModelSpec, Night, Refiner};
 use crate::model::Magpie;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::agent;
-use crate::world::bonds::{
-    self, BondError, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, MoodPace,
-};
-use crate::world::friendships;
+use crate::world::character;
+use crate::world::switch;
 
 const SUBJECT: &str = "persona";
 
@@ -182,13 +184,13 @@ impl Refiner for Persona<'_> {
     type Output = Outcome;
 
     async fn next(&self, tx: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
-        if !friendships::is_enabled(tx).await? || !agent::self_refining(tx).await? {
+        if !switch::is_enabled(tx).await? || !agent::self_refining(tx).await? {
             return Ok(None);
         }
         let Some((_, model)) = refine::current_agent(tx).await? else {
             return Ok(None);
         };
-        let Some(persona) = bonds::unread_persona(tx).await? else {
+        let Some(persona) = character::unread_persona(tx).await? else {
             return Ok(None);
         };
         let input = input(&persona);
@@ -229,16 +231,16 @@ impl Refiner for Persona<'_> {
         outcome: Outcome,
     ) -> Result<(), StoreError> {
         // Held first and to the end, so World cannot be turned off before the rule is stored.
-        let world_on = friendships::active_since(tx).await?.is_some();
+        let world_on = switch::active_since(tx).await?.is_some();
         // The persona changed, a fixed rule was set or a switch went off meanwhile: a later night reads what stands.
         if !world_on
             || !agent::self_refining(tx).await?
-            || bonds::unread_persona(tx).await?.as_ref() != Some(&batch.persona)
+            || character::unread_persona(tx).await?.as_ref() != Some(&batch.persona)
         {
             return Ok(());
         }
         let reason = match outcome {
-            Outcome::Read(rule) => match bonds::set_display_rule(tx, &rule).await {
+            Outcome::Read(rule) => match affection::set_display_rule(tx, &rule).await {
                 Ok(_) => return Ok(()),
                 Err(BondError::Store(error)) => return Err(error),
                 Err(error) => error.to_string(),

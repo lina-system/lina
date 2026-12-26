@@ -1,6 +1,6 @@
 # 0033. Three agent engines run on one runtime, inside the Psyche System
 
-**Accepted, not built** · [Decision index](README.md) · [Module map](../development/modules.md)
+**Accepted, not built** · [Decision index](README.md) · [Module map](../development/modules.md) · Extended by [0034](0034-psyche-proposes-core-commits.md), which renames the `storage` and `toolbox` folders
 
 ## The choice
 

@@ -20,11 +20,14 @@ use uuid::Uuid;
 
 use crate::model::world::{WorldCallError, WorldClient, WorldRequest};
 use crate::store::{AgentId, OwnerStore, Store, StoreError, Transaction};
+use crate::world::encounters::{
+    self, ExchangeResult, Friendships, PeerStance, PeerUpdate, StanceRevision,
+};
 use crate::world::events::{
     self, CommittedEvent, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade,
 };
-use crate::world::friendships::{self, EngineState, ExchangeResult, Friendship, PeerUpdate};
 use crate::world::models::WorldStep;
+use crate::world::switch::{self, EngineState};
 
 const PAIR_SYSTEM: &str = "\
 You are the LINA World Engine backend simulating a private fictional encounter between the listed agents.
@@ -196,6 +199,7 @@ pub struct WorldRunner {
     owner_store: OwnerStore,
     app_store: Store,
     client: Arc<WorldClient>,
+    friendships: Arc<dyn Friendships>,
 }
 
 #[derive(Serialize)]
@@ -270,11 +274,17 @@ enum CommitRejection {
 }
 
 impl WorldRunner {
-    pub fn new(owner_store: OwnerStore, app_store: Store, client: Arc<WorldClient>) -> Self {
+    pub fn new(
+        owner_store: OwnerStore,
+        app_store: Store,
+        client: Arc<WorldClient>,
+        friendships: Arc<dyn Friendships>,
+    ) -> Self {
         Self {
             owner_store,
             app_store,
             client,
+            friendships,
         }
     }
 
@@ -282,7 +292,7 @@ impl WorldRunner {
     pub async fn engine_state(&self) -> Result<EngineState, RunnerError> {
         let mut oc = self.owner_store.client().await?;
         let tx = oc.transaction().await?;
-        let state = friendships::engine_state(&tx).await?;
+        let state = switch::engine_state(&tx).await?;
         tx.commit().await?;
         Ok(state)
     }
@@ -328,7 +338,7 @@ impl WorldRunner {
             .filter(|s| !s.is_empty())
             .collect();
         let mut participant_prompts = Vec::with_capacity(participants.len());
-        let mut expected_friendships: Vec<(String, String, i32)> = Vec::new();
+        let mut expected_friendships: Vec<StanceRevision> = Vec::new();
         for name in &participants {
             let id = AgentId::new(name.clone());
             let (profile, observations, peers) = self
@@ -336,7 +346,7 @@ impl WorldRunner {
                 .scoped(&id, async |tx| {
                     let profile = read_agent_profile(tx, name).await?;
                     let observations = events::list_active_observations(tx).await?;
-                    let peers = friendships::list_for_agent(tx).await?;
+                    let peers = self.friendships.of(tx, name).await?;
                     Ok((profile, observations, peers))
                 })
                 .await?;
@@ -356,13 +366,9 @@ impl WorldRunner {
             // `world.root_sources` does not collapse distinct meetings.
             let known_peers = peers
                 .into_iter()
-                .filter(|f| f.agent_id == *name && allowed_participants.contains(&f.peer_agent_id))
+                .filter(|f| allowed_participants.contains(&f.peer_agent_id))
                 .map(|f| {
-                    expected_friendships.push((
-                        f.agent_id.clone(),
-                        f.peer_agent_id.clone(),
-                        f.revision,
-                    ));
+                    expected_friendships.push((name.clone(), f.peer_agent_id.clone(), f.revision));
                     let include_note = f
                         .last_observation_id
                         .and_then(|id| obs_refs.get(&id))
@@ -433,6 +439,7 @@ impl WorldRunner {
         let tx = oc.transaction().await?;
         let committed = commit_exchange_event(
             &tx,
+            self.friendships.as_ref(),
             generation,
             &event,
             &draft.peer_updates,
@@ -496,7 +503,7 @@ impl WorldRunner {
             .scoped(&agent_id, async |tx| {
                 let profile = read_agent_profile(tx, agent_name).await?;
                 let observations = events::list_active_observations(tx).await?;
-                let friendships = friendships::list_for_agent(tx).await?;
+                let friendships = self.friendships.of(tx, agent_name).await?;
                 Ok((profile, observations, friendships))
             })
             .await?;
@@ -523,14 +530,13 @@ impl WorldRunner {
             })
             .collect();
         expected_observations.sort();
-        let mut expected_friendships: Vec<(String, String, i32)> = Vec::new();
+        let mut expected_friendships: Vec<StanceRevision> = Vec::new();
         let mut note_refs: BTreeSet<String> = BTreeSet::new();
         let friendship_prompts: Vec<FriendshipPrompt> = friendships
             .into_iter()
-            .filter(|f| f.agent_id == agent_name)
             .map(|f| {
                 expected_friendships.push((
-                    f.agent_id.clone(),
+                    agent_name.to_owned(),
                     f.peer_agent_id.clone(),
                     f.revision,
                 ));
@@ -606,6 +612,7 @@ impl WorldRunner {
         let tx = oc.transaction().await?;
         let committed = commit_day_event(
             &tx,
+            self.friendships.as_ref(),
             generation,
             &event,
             &expected_observations,
@@ -970,60 +977,18 @@ async fn read_agent_profile(tx: &Transaction<'_>, agent: &str) -> Result<AgentPr
     })
 }
 
-fn friendship_prompt(f: Friendship, include_note: bool) -> FriendshipPrompt {
+fn friendship_prompt(f: PeerStance, include_note: bool) -> FriendshipPrompt {
     let note = include_note
         .then(|| f.note.trim().to_owned())
         .filter(|s| !s.is_empty());
     FriendshipPrompt {
         peer_agent_id: f.peer_agent_id,
-        stance: f.stance.as_str(),
+        stance: f.stance,
         note,
         direct_event_count: f.direct_event_count,
         indirect_event_count: f.indirect_event_count,
         work_event_count: f.work_event_count,
     }
-}
-
-async fn friendships_match(
-    tx: &Transaction<'_>,
-    participants: &[String],
-    expected: &[(String, String, i32)],
-) -> Result<bool, StoreError> {
-    let rows = tx
-        .query(
-            "SELECT agent_id, peer_agent_id, revision
-             FROM world.friendships
-             WHERE agent_id = ANY($1) AND peer_agent_id = ANY($1)
-             ORDER BY agent_id, peer_agent_id",
-            &[&participants],
-        )
-        .await?;
-    let current: Vec<(String, String, i32)> = rows
-        .into_iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
-        .collect();
-    Ok(current == expected)
-}
-
-async fn agent_friendships_match(
-    tx: &Transaction<'_>,
-    agent: &str,
-    expected: &[(String, String, i32)],
-) -> Result<bool, StoreError> {
-    let rows = tx
-        .query(
-            "SELECT agent_id, peer_agent_id, revision
-             FROM world.friendships
-             WHERE agent_id = $1
-             ORDER BY agent_id, peer_agent_id",
-            &[&agent],
-        )
-        .await?;
-    let current: Vec<(String, String, i32)> = rows
-        .into_iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
-        .collect();
-    Ok(current == expected)
 }
 
 async fn observations_match(
@@ -1049,10 +1014,11 @@ async fn observations_match(
 
 async fn commit_exchange_event(
     tx: &Transaction<'_>,
+    friendships: &dyn Friendships,
     expected_generation: i64,
     event: &NewEvent,
     peer_updates: &[PeerUpdate],
-    expected_friendships: &[(String, String, i32)],
+    expected_friendships: &[StanceRevision],
 ) -> Result<Option<ExchangeResult>, StoreError> {
     // Match 0345/0340 lock order (engine_state FOR UPDATE -> shared_events.graph) so no concurrent
     // friendship write can land between revalidation and commit.
@@ -1066,21 +1032,25 @@ async fn commit_exchange_event(
         &[],
     )
     .await?;
-    if !friendships_match(tx, &event.participants, expected_friendships).await? {
+    if friendships.revisions(tx, &event.participants, true).await? != expected_friendships {
         return Ok(None);
     }
-    Ok(Some(
-        friendships::record_private_exchange(tx, Some(expected_generation), event, peer_updates)
-            .await?,
-    ))
+    let at = &event.occurred_at_rfc3339;
+    let event = encounters::record_private_exchange(tx, Some(expected_generation), event).await?;
+    let friendship_updates = friendships.met(tx, &event, peer_updates, at).await?;
+    Ok(Some(ExchangeResult {
+        event,
+        friendship_updates,
+    }))
 }
 
 async fn commit_day_event(
     tx: &Transaction<'_>,
+    friendships: &dyn Friendships,
     expected_generation: i64,
     event: &NewEvent,
     expected_observations: &[(Uuid, i32)],
-    expected_friendships: &[(String, String, i32)],
+    expected_friendships: &[StanceRevision],
 ) -> Result<Option<CommittedEvent>, StoreError> {
     // Follow the 0345/0340 lock order: engine_state FOR UPDATE -> shared_events.graph -> events ->
     // advance_processed_at.
@@ -1096,7 +1066,10 @@ async fn commit_day_event(
     .await?;
     let agent = &event.participants[0];
     if !observations_match(tx, agent, expected_observations).await?
-        || !agent_friendships_match(tx, agent, expected_friendships).await?
+        || friendships
+            .revisions(tx, &event.participants, false)
+            .await?
+            != expected_friendships
     {
         return Ok(None);
     }
@@ -1137,7 +1110,7 @@ fn classify_commit_rejection(error: &StoreError) -> Option<CommitRejection> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::friendships::Effect;
+    use crate::world::encounters::Effect;
 
     fn set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|s| (*s).to_owned()).collect()

@@ -141,6 +141,8 @@ struct Renames {
     tables: HashMap<&'static str, &'static str>,
     /// A table's old name and a column's old name to the column's name now.
     columns: HashMap<(&'static str, &'static str), &'static str>,
+    /// A table's old name to the second table that took a part of its rows.
+    splits: HashMap<&'static str, &'static str>,
     /// Tables, by their old names, whose rows a migration wrote again in place: their digests cannot be compared.
     rewritten: HashSet<&'static str>,
 }
@@ -161,6 +163,9 @@ fn renames() -> Renames {
         match kind {
             "table" => {
                 renames.tables.insert(was, is);
+            }
+            "split" => {
+                renames.splits.insert(was, is);
             }
             "rows" => {
                 renames.rewritten.insert(was);
@@ -336,6 +341,42 @@ async fn set_in_place(
     Ok((set.0 > 0 && total == prev).then_some(SetInPlace { set: set.0, added }))
 }
 
+/// How many migrations the store recorded beside the ones of the before report, when all of those are there unchanged.
+/// In another cluster the report's snapshot says nothing about a row's age, but the ledger's own order does: `migrate`
+/// refuses one below the newest recorded, so the first rows by version must give the report's count and digest.
+async fn later_migrations(
+    tx: &Transaction<'_>,
+    name: &str,
+    columns: &[String],
+    prev: Part,
+) -> Result<Option<i64>, Error> {
+    if name != "public.schema_migrations" {
+        return Ok(None);
+    }
+    let cols: Vec<_> = columns.iter().map(|c| format!("t.{}", quote(c))).collect();
+    let sql = format!(
+        "SELECT count(*), coalesce(sum(('x' || substr(h, 1, 16))::bit(64)::bigint), 0)::text, \
+         coalesce(sum(('x' || substr(h, 17, 16))::bit(64)::bigint), 0)::text, (SELECT count(*) FROM {name}) \
+         FROM (SELECT md5(ROW({row})::text) AS h FROM {name} AS t ORDER BY t.version COLLATE \"C\" LIMIT $1) AS r",
+        row = cols.join(", "),
+    );
+    let r = tx.query_one(&sql, &[&prev.0]).await?;
+    let half = |i| {
+        r.get::<_, String>(i)
+            .parse::<i128>()
+            .map(|s| s as u64)
+            .expect("bigint sum")
+    };
+    let first = (
+        r.get(0),
+        Digest {
+            high: half(1),
+            low: half(2),
+        },
+    );
+    Ok((first == prev).then(|| r.get::<_, i64>(3) - prev.0))
+}
+
 async fn compare(
     tx: &Transaction<'_>,
     before: &Report,
@@ -404,11 +445,29 @@ async fn compare(
             });
             continue;
         }
-        let (old, new) = if t.columns == columns {
+        let (mut old, mut new) = if t.columns == columns {
             *split
         } else {
             scan(tx, &t.schema, &t.table, &columns, &before.boundary).await?
         };
+        // A digest is a sum over rows, so both halves of a split table together give the report's.
+        if moved
+            && let Some(half) = renames.splits.get(&*was).and_then(|is| is.split_once('.'))
+            && let Some((half, _)) = now.get(&half)
+        {
+            let columns: Vec<String> = had
+                .columns
+                .iter()
+                .map(|c| match renames.columns.get(&(&*was, &**c)) {
+                    Some(now) if !half.columns.contains(c) => (*now).to_owned(),
+                    _ => c.clone(),
+                })
+                .collect();
+            let (seen, added) =
+                scan(tx, &half.schema, &half.table, &columns, &before.boundary).await?;
+            old = (old.0 + seen.0, old.1 + seen.1);
+            new = (new.0 + added.0, new.1 + added.1);
+        }
         let (prev, total) = ((had.rows, had.hash), (old.0 + new.0, old.1 + new.1));
         if old == prev {
             if new.0 == 0 {
@@ -440,6 +499,8 @@ async fn compare(
                     rows: found.added,
                 });
             }
+        } else if let Some(rows) = later_migrations(tx, &name, &columns, prev).await? {
+            cmp.added_rows.push(Rows { table: name, rows });
         } else {
             cmp.changed.push(Changed {
                 table: name,
@@ -455,6 +516,7 @@ async fn compare(
             let was = format!("{}.{}", t.schema, t.table);
             [
                 renames.tables.get(&*was).map(|is| (*is).to_owned()),
+                renames.splits.get(&*was).map(|is| (*is).to_owned()),
                 Some(was),
             ]
         })

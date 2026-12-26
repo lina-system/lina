@@ -250,7 +250,7 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
     // Seed one taste row directly for agent 'a' to confirm style forget leaves it intact.
     owner
         .execute(
-            "INSERT INTO world.tastes (agent_id, target_kind, label, label_hash, valence, strength, origin, status, first_seen)
+            "INSERT INTO memory.tastes (agent_id, target_kind, label, label_hash, valence, strength, origin, status, first_seen)
              VALUES ('a', 'topic', 'watercolor', 'h-water', 'like', 0.5, 'exposure', 'active', '2026-12-01'::date)",
             &[],
         )
@@ -460,7 +460,7 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
         "adopted"
     );
 
-    // Forget permanently via memory.forget_style -> refuses future re-proposal and spares world.tastes.
+    // Forget permanently via memory.forget_style -> refuses future re-proposal and spares memory.tastes.
     let outcome: String = one(
         &a,
         "SELECT memory.forget_style($1, $2, 'owner')",
@@ -562,7 +562,7 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
     assert_eq!(
         count_of(
             &owner,
-            "SELECT count(*) FROM world.tastes WHERE agent_id = 'a' AND label = 'watercolor' AND status = 'active'",
+            "SELECT count(*) FROM memory.tastes WHERE agent_id = 'a' AND label = 'watercolor' AND status = 'active'",
             &[],
         )
         .await,

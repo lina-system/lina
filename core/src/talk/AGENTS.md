@@ -41,7 +41,7 @@ The module root is `core/src/talk.rs`. It holds the turn state changes and most 
 - **Adding a `Step` in `frames.rs` alone.** A unit test in `core/src/adapters/tools.rs` compares the list with `ToolStep` in `contracts/openapi/talk.yaml`.
 - **Giving a subagent a tool that writes or asks the person.** The list in `subagent.rs` is read-only on purpose. `core/tests/talk/subagent_rules.rs` covers the refusals.
 - **Keeping the text of a provider's error.** It can repeat what the request held, so `failure.rs` keeps only the status, the size and the core's own reason. `core/tests/talk/failure.rs` covers it.
-- **Changing the first line of a message (`FIRST_LINE`) alone.** The stored function `world.bond_without_quotes` strips that line, so it needs a migration too.
+- **Changing the first line of a message (`FIRST_LINE`) alone.** The stored function `memory.bond_without_quotes` strips that line, so it needs a migration too.
 
 ## COMMANDS
 

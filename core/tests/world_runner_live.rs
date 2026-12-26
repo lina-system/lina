@@ -10,15 +10,17 @@ mod support;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use lina_core::application::context;
+use lina_core::application::friendships;
+use lina_core::application::friendships::Kept;
 use lina_core::model::world::WorldClient;
 use lina_core::model::{Magpie, Purpose, Request};
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::talk;
-use lina_core::world::context;
 use lina_core::world::events::{self, TrustGrade};
-use lina_core::world::friendships;
 use lina_core::world::models::WorldModels;
 use lina_core::world::runner::{DayOutcome, DaySpec, ExchangeOutcome, ExchangeSpec, WorldRunner};
+use lina_core::world::switch;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -124,11 +126,16 @@ async fn real_model_world_runner_pair_group_day_and_speech_boundaries() {
         },
         app_store.clone(),
     ));
-    let runner = WorldRunner::new(owner_store.clone(), app_store.clone(), client);
+    let runner = WorldRunner::new(
+        owner_store.clone(),
+        app_store.clone(),
+        client,
+        Arc::new(Kept),
+    );
 
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -354,7 +361,7 @@ async fn real_model_world_runner_pair_group_day_and_speech_boundaries() {
     // Turn World OFF and verify zero new model calls; reactivate Day 5 and skip Day 3 replay.
     let calls_before_off = count_of(&owner, "SELECT count(*) FROM public.model_calls").await;
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, false, Some("2026-12-02T12:00:00Z"))
+    switch::set_enabled(&otx, false, Some("2026-12-02T12:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -369,7 +376,7 @@ async fn real_model_world_runner_pair_group_day_and_speech_boundaries() {
     assert_eq!(off, DayOutcome::Disabled);
 
     let otx = oc.transaction().await.unwrap();
-    friendships::set_enabled(&otx, true, Some("2026-12-05T09:00:00Z"))
+    switch::set_enabled(&otx, true, Some("2026-12-05T09:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();

@@ -658,6 +658,15 @@ upgrade() {
 
 # --- bootstrap: fetch, check, unpack, hand over -----------------------------------------------------------------
 
+# fetch <what> <url> [curl options]: a server that does not answer or a transfer that stands still ends the run. A slow
+# download that still moves goes on, however long it takes.
+fetch() {
+    local what=$1 url=$2
+    shift 2
+    curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 60 "$@" "$url" ||
+        die "could not download $what, so nothing was installed. Try again. Or download lina-server-<version>-linux-$arch.tar.gz and SHA256SUMS from https://github.com/$repo/releases on any machine and run this command with --from <their folder>"
+}
+
 bootstrap() {
     local file version releases tag installed='' found part checksum_line
 
@@ -697,7 +706,7 @@ bootstrap() {
         version=${version%-linux-"$arch".tar.gz}
     else
         # No pipe from curl: a reader that stops at the first tag would fail the pipe under pipefail.
-        releases=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1")
+        releases=$(fetch "the list of releases" "https://api.github.com/repos/$repo/releases?per_page=1" --max-time 30)
         tag=$(awk -F'"' '/^ *"tag_name":/ { print $4; exit }' <<<"$releases")
         [[ -n $tag ]] || die "could not read the newest release of $repo"
         version=${tag#v}
@@ -723,7 +732,7 @@ bootstrap() {
     else
         echo "download: $file from release $tag"
         for part in "$file" SHA256SUMS; do
-            curl -fsSL -o "$work/$part" "https://github.com/$repo/releases/download/$tag/$part"
+            fetch "$part" "https://github.com/$repo/releases/download/$tag/$part" -o "$work/$part"
         done
     fi
 

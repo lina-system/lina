@@ -5,6 +5,7 @@
  * speaks it.
  */
 import { isRecord, logger, postmortem, readSseEvents } from "@lina-agent-runtime/utils";
+import { redactUrlForLog } from "../../utils/redact-url";
 import { LOST_SESSION, MCPTransportError, nonRetryableMCPTransportError, normalizeMCPTransportError } from "../errors";
 import { routeProgressNotification, withProgressToken } from "../progress";
 import { RequestIdAllocator } from "../request-id";
@@ -175,7 +176,7 @@ export class SseUpstream implements MCPTransport {
 				try {
 					payload = JSON.parse(event.data);
 				} catch {
-					throw new SyntaxError(`Legacy SSE message event contained non-JSON data: ${event.data}`);
+					throw new SyntaxError("Legacy SSE message event contained non-JSON data");
 				}
 				for (const message of Array.isArray(payload) ? payload : [payload]) this.#dispatchMessage(message);
 			}
@@ -193,7 +194,10 @@ export class SseUpstream implements MCPTransport {
 				const failure = nonRetryableMCPTransportError(
 					normalizeMCPTransportError(error, { transport: "http", stage: "receive" }),
 				);
-				logger.debug("Legacy SSE stream error", { url: this.#spec.url, error: failure.message });
+				logger.debug("Legacy SSE stream error", {
+					url: redactUrlForLog(this.#spec.url),
+					error: failure.message,
+				});
 				this.onError?.(failure);
 				this.#rejectPending(failure);
 			}

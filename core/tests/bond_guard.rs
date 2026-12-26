@@ -1,4 +1,4 @@
-//! Integration tests for `BondReplyBoundary` wiring `world::bonds` into the #1953 pre-send
+//! Integration tests for `BondReplyBoundary` wiring `memory::bonds` into the #1953 pre-send
 //! delivery boundary (lina#179): insults are never stored, retry omits the held mood on the wire,
 //! unheld feelings and repeated admissions are held back, and unavailable judges fail closed.
 
@@ -17,15 +17,16 @@ use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, NaiveDate, Utc};
+use lina_core::application::affection;
+use lina_core::application::context::{Clock, Provider as _};
 use lina_core::application::inner_layer::{LiveInner, StoredInner};
+use lina_core::memory::bonds::{BondEventInput, EventKind};
 use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::model::Magpie;
 use lina_core::store::{AgentId, Store, StoreError};
 use lina_core::talk::bond_guard::{BondReplyBoundary, InnerStateReader};
 use lina_core::talk::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
 use lina_core::talk::{self, TestServices, Turn};
-use lina_core::world::bonds::{self, BondEventInput, EventKind};
-use lina_core::world::context::{Clock, Provider as _};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -170,7 +171,7 @@ async fn hurt(store: &Store, agent: &AgentId, at: DateTime<Utc>) {
     event.expected_phrase = Some("calm feedback".to_owned());
     store
         .scoped(agent, async |tx| {
-            bonds::apply(tx, &event).await.unwrap();
+            affection::apply(tx, &event).await.unwrap();
             Ok(())
         })
         .await
@@ -182,7 +183,7 @@ const HELD_LINE: &str = "With beta (familiar): Enjoyed comparing maps.";
 /// A note about another agent, which the live request renders as a held line.
 async fn friend(own: &Client) {
     own.execute(
-        "INSERT INTO world.friendships (agent_id, peer_agent_id, stance, note)
+        "INSERT INTO memory.friendships (agent_id, peer_agent_id, stance, note)
          VALUES ($1, 'beta', 'familiar', 'Enjoyed comparing maps.')",
         &[&AGENT],
     )

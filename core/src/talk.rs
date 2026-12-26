@@ -126,7 +126,7 @@ const LOCK_CONVERSATION: &str =
 const QUEUE_TURN: &str =
     "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
      VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
-/// `world.bond_without_quotes` in the store takes this line off a message, so a new form or label has to be known there.
+/// `memory.bond_without_quotes` in the store takes this line off a message, so a new form or label has to be known there.
 pub(super) const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
@@ -626,7 +626,7 @@ pub(crate) async fn system_with(
         .query(SAID_LATELY, &[&agent.as_str(), &SPOKEN_LATELY_DAYS])
         .await?;
     let said: Vec<String> = said.iter().map(|row| row.get(0)).collect();
-    let tastes = crate::world::tastes::frozen_block(tx, &said).await?;
+    let tastes = crate::application::tastes::frozen_block(tx, &said).await?;
     system_with_tastes(tx, agent, row, tastes.as_deref(), options).await
 }
 
@@ -659,7 +659,7 @@ async fn system_with_tastes(
     );
     let note = responsibilities::prompt_note(tx, agent).await?;
     let mut text = responsibilities::apply_note(text, note.as_deref());
-    if let Some(fixed) = crate::world::tastes::nothing_unlisted(tx).await? {
+    if let Some(fixed) = crate::application::tastes::nothing_unlisted(tx).await? {
         text.push_str("\n\n");
         text.push_str(fixed);
     }
@@ -1495,7 +1495,7 @@ pub(crate) async fn keep_prompt_with(
                 || !responsibilities::prompt_matches(&prompt, note.as_deref())
             {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
-                    let existing = crate::world::tastes::extract_frozen_block(&prompt);
+                    let existing = crate::application::tastes::extract_frozen_block(&prompt);
                     let (new_system, rules) =
                         system_with_tastes(tx, &turn.agent, &agent_row, existing, options).await?;
                     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
@@ -1522,7 +1522,7 @@ pub(crate) async fn keep_prompt_with(
         return Ok(());
     };
     let old_prompt: &str = stored.get(0);
-    let existing = crate::world::tastes::extract_frozen_block(old_prompt);
+    let existing = crate::application::tastes::extract_frozen_block(old_prompt);
     let (system, rules) = system_with_tastes(tx, &turn.agent, &row, existing, options).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     if system != old_prompt || rules_json != stored.get::<_, Value>(1) {
@@ -1548,7 +1548,7 @@ pub(crate) async fn refresh_prompt_if_stale_with(
         return Ok(None);
     }
     let agent_row = required_agent(tx, &turn.agent).await?;
-    let existing = crate::world::tastes::extract_frozen_block(stored);
+    let existing = crate::application::tastes::extract_frozen_block(stored);
     let (new_system, rules) =
         system_with_tastes(tx, &turn.agent, &agent_row, existing, options).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
@@ -1683,7 +1683,7 @@ pub(crate) async fn workspace(
 )]
 pub async fn test_assemble_open_prompt(
     store: &Store,
-    world_state: &dyn crate::world::context::Provider,
+    world_state: &dyn crate::application::context::Provider,
     agent: &AgentId,
     conversation: Uuid,
     turn_id: Uuid,
@@ -1723,7 +1723,7 @@ pub async fn test_assemble_open_prompt(
 )]
 pub async fn test_assemble_open_prompt_with_slot(
     store: &Store,
-    world_state: &dyn crate::world::context::Provider,
+    world_state: &dyn crate::application::context::Provider,
     agent: &AgentId,
     conversation: Uuid,
     turn_id: Uuid,
@@ -1770,7 +1770,7 @@ pub async fn test_assemble_open_prompt_with_slot(
 )]
 pub async fn test_world_slot_changed(
     store: &Store,
-    world_state: &dyn crate::world::context::Provider,
+    world_state: &dyn crate::application::context::Provider,
     agent: &AgentId,
     conversation: Uuid,
     turn_id: Uuid,
@@ -1944,7 +1944,7 @@ impl TestServices {
             store,
             home,
             presend,
-            std::sync::Arc::new(crate::world::context::Disabled),
+            std::sync::Arc::new(crate::application::context::Disabled),
         )
     }
 
@@ -1952,7 +1952,7 @@ impl TestServices {
         store: Store,
         home: PathBuf,
         presend: std::sync::Arc<dyn presend::Boundary>,
-        world_state: std::sync::Arc<dyn crate::world::context::Provider>,
+        world_state: std::sync::Arc<dyn crate::application::context::Provider>,
     ) -> Self {
         let magpie = model::Magpie::new("http://127.0.0.1:9", "synthetic-key").unwrap();
         Self(std::sync::Arc::new(crate::services::Services {

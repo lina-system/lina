@@ -2,7 +2,7 @@ import Foundation
 
 /// Masks passwords, credentials, and card, account and national ID numbers on the device, before
 /// an event is handed over. Names and phone numbers stay. The core masks again when it keeps an
-/// original (`core/src/permissions/redact.rs`).
+/// original (`contracts/masking/src/lib.rs`).
 enum CaptureMask {
     static let mask = "«redacted-secret»"
 
@@ -64,8 +64,9 @@ enum CaptureMask {
         // "Asia" is a word, so its case and the length of the key count.
         Rule(#"(?<![A-Za-z0-9_])(?-i:ASIA[A-Z0-9]{16})(?![A-Za-z0-9_-])"#),
         Rule(#"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){0,2}"#),
-        Rule(#"[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s@/]+)@"#),
-        Rule(#"[a-z][a-z0-9+.-]*://([^\s:@/]{8,})@"#),
+        // The scheme is bounded, so a long word without one is read once and not again from each of its letters.
+        Rule(#"[a-z][a-z0-9+.-]{0,30}://[^\s/@:]*:([^\s@/]+)@"#),
+        Rule(#"[a-z][a-z0-9+.-]{0,30}://([^\s:@/]{8,})@"#),
         Rule(#"(?<![A-Za-z0-9])(?:bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})"#),
         Rule(#"authorization:\s*(?:[a-z][\w.+-]*[ \t]+)?([^\s"']+)"#),
         Rule(#"(?<!\S)(?:-u|--user|--proxy-user)(?:=|[ \t]+)["']?[^\s"':]+:([^\s"']+)"#),
@@ -73,6 +74,8 @@ enum CaptureMask {
         Rule(#"(?:(?<![A-Za-z])|(?<=[a-z])(?=(?-i:[A-Z])))"# + secretName + link + value),
         Rule(koreanSecretName + link + value),
         Rule(koreanSecretName + #"(?:은|는|이|가)?\s+([^\s\p{Hangul},;&|"']+)"#),
+        // A field called token hides any value. In a sentence (`Invalid token: expected string`) it is only a hint.
+        Rule(#"(?:(?<![A-Za-z])|(?<=[a-z])(?=(?-i:[A-Z])))token["']?(?:=|:[ \t]*)(?:"([^"\n]+)|'([^'\n]+)|([^\s"',;&]*[^\s"',;&.!?])(?=[.!?]?[ \t]*(?:[\n"',;&}\])]|$)))"#, accepts: isTokenValue),
         Rule(#"(?<![A-Za-z])"# + hintName + link + value, accepts: looksRandom),
         Rule(codeName + #"["']?(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+(?:is\s+)?)["']?([A-Za-z0-9-]{3,})"#, accepts: hasDigit),
         Rule(accountName + #"["']?(?:은|는|이|가)?(?:\s*[:=：#]\s*|\s+(?:is\s+)?)(?:[\p{Hangul}]{1,8}\s+)?["']?([A-Z]{0,3}[0-9](?:[ -]?[0-9]){3,33})"#),
@@ -123,6 +126,12 @@ enum CaptureMask {
     }
     @Sendable private static func hasDigit(_ text: Substring) -> Bool { !digits(text).isEmpty }
 
+    /// Not a reference, a path or a time of day.
+    @Sendable private static func isTokenValue(_ text: Substring) -> Bool {
+        !"$/~".contains(text.first ?? "$")
+            && text.range(of: #"^[0-9]{1,2}(?::[0-9]{2}){1,2}$"#, options: .regularExpression) == nil
+    }
+
     @Sendable private static func looksRandom(_ text: Substring) -> Bool {
         let letters = text.contains(where: \.isLetter), digit = text.contains(where: \.isNumber)
         return (text.count >= 8 && letters && digit) || (text.count >= 16 && caseFlips(text) >= 3)
@@ -134,7 +143,7 @@ enum CaptureMask {
 
     /// Whether the text from one of `namePrefix` on is a part of a name: words, numbers and times, and
     /// at most one short hash. A key has a long part that mixes digits and cases. As `reads_as_name` in
-    /// `core/src/permissions/redact.rs`.
+    /// `contracts/masking/src/lib.rs`.
     private static func readsAsName(_ text: Substring) -> Bool {
         let plain = #"^(?:[A-Za-z]{0,24}[0-9]{0,4}|[0-9]{1,14}[A-Za-z]{0,2}|[0-9]{8}T[0-9]{4,6}Z?)$"#
         let others = text.split(whereSeparator: { "_.=-".contains($0) }).filter { part in

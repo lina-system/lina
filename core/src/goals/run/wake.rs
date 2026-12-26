@@ -49,10 +49,15 @@ impl Offer {
         let live = availability.fleet.is_some();
         let skills = availability.skills;
         let build = availability.build;
+        let backed_off = availability.backed_off;
         let (rows, mut placement) = candidates(tx, self.machine, None, availability).await?;
         let free = indexes(&self.free_gpus);
         let tool = node_tools::default_of(&self.tools);
         for row in rows {
+            let run: Uuid = row.get(0);
+            if backed_off.is_some_and(|set| set.contains(&(self.machine.0, run))) {
+                continue;
+            }
             if row.get("legacy_wait")
                 || crate::goals::drive::task_held(tx, TaskId(row.get(1))).await?
             {

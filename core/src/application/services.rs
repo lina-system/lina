@@ -6,6 +6,7 @@ use tokio::sync::Notify;
 
 pub(crate) mod mcp;
 
+use crate::application::context::Provider as WorldStateProvider;
 use crate::forge::Git;
 use crate::model::{Embedding, Magpie};
 use crate::permissions::mcp_oauth::McpOAuthRuntime;
@@ -16,7 +17,6 @@ use crate::talk::presend::Boundary as PreSendBoundary;
 use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
-use crate::world::context::Provider as WorldStateProvider;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AppTools {
