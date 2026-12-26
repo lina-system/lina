@@ -19,6 +19,7 @@ import {
 	logger,
 	openQuarantinedStoreForSalvage,
 	openSqliteDatabase,
+	isInitLockActive,
 	openSqliteDatabaseSync,
 	readSalvageableRows,
 } from "@lina-agent-runtime/utils";
@@ -461,7 +462,10 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		this.#attachDatabase(db);
 	}
 
-	static #createDeferred(dbPath: string, options: { encrypt?: CredentialEncryption; signal?: AbortSignal }): SqliteAuthCredentialStore {
+	static #createDeferred(
+		dbPath: string,
+		options: { encrypt?: CredentialEncryption; signal?: AbortSignal },
+	): SqliteAuthCredentialStore {
 		return new SqliteAuthCredentialStore(undefined, {}, { dbPath, options });
 	}
 
@@ -499,7 +503,8 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	#hasDb(): boolean {
 		if (this.#closed) throw new RangeError("Cannot use a closed database");
 		if (this.#db) return true;
-		if (!this.#existsOnDisk()) return false;
+		// Another opener may still be creating the store. It holds nothing to read yet, and setting it up here would race.
+		if (!this.#existsOnDisk() || isInitLockActive(this.#dbPath!)) return false;
 		this.#materializeSync();
 		return true;
 	}
@@ -638,7 +643,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 
 	async unlock(options: { encrypt?: CredentialEncryption } = {}): Promise<void> {
 		if (!this.#db) {
-			this.#openOptions = options;
+			this.#openOptions = { ...this.#openOptions, ...options };
 			await this.#ensureOpenAsync();
 			return;
 		}

@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as cipherMod from "@lina-agent-runtime/ai/auth/credential-cipher";
 import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
+import { openSqliteDatabase } from "@lina-agent-runtime/utils";
 import { removeWithRetries } from "../../utils/src/temp";
 
 const tempDirs: string[] = [];
@@ -109,6 +110,41 @@ test("a store opened by its first write stops opening when its signal is aborted
 	try {
 		stop.abort();
 		await expect(store.saveApiKey("jina", "secret")).rejects.toMatchObject({ name: "AbortError" });
+		expect(fsSync.existsSync(dbPath)).toBe(false);
+	} finally {
+		store.close();
+	}
+});
+
+test("a synchronous read does not set up a database that another opener is still creating", async () => {
+	const dbPath = path.join(await makeTempDir(), "agent.db");
+	const reader = await SqliteAuthCredentialStore.open(dbPath);
+	const started = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	const creating = openSqliteDatabase(dbPath, async db => {
+		db.run("PRAGMA user_version = 0");
+		started.resolve();
+		await finish.promise;
+		return db.query("SELECT name FROM sqlite_master").all();
+	});
+	try {
+		await started.promise;
+		expect(reader.listProviders()).toEqual([]);
+		finish.resolve();
+		expect(await creating).toEqual([]);
+	} finally {
+		finish.resolve();
+		reader.close();
+	}
+});
+
+test("unlock of an unopened store keeps the signal it was opened with", async () => {
+	const dbPath = path.join(await makeTempDir(), "agent.db");
+	const stop = new AbortController();
+	const store = await SqliteAuthCredentialStore.open(dbPath, { signal: stop.signal });
+	try {
+		stop.abort();
+		await expect(store.unlock()).rejects.toMatchObject({ name: "AbortError" });
 		expect(fsSync.existsSync(dbPath)).toBe(false);
 	} finally {
 		store.close();

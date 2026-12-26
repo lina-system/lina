@@ -194,7 +194,8 @@ function inspectSqliteStore(dbPath: string): "missing_or_empty" | "populated" | 
 	}
 }
 
-function isInitLockActive(dbPath: string): boolean {
+/** Whether an opener is still creating the store at `dbPath`. */
+export function isInitLockActive(dbPath: string): boolean {
 	try {
 		return isFileLockHeld(`${dbPath}${INIT_LOCK_SUFFIX}`);
 	} catch {
