@@ -23,12 +23,12 @@ Every Monday at 03:43 UTC, `queue-trend.yml` checks completed, non-cancelled `me
 
 | Issue | Opened by | Milestone at open |
 | --- | --- | --- |
-| A dependency advisory | `cargo-deny.yml` | none |
 | A test or check that is flaky twice in a week | `flaky_checks.py` | `Upkeep (rolling)` |
 | The merge queue is over its time budget | `queue_trend.py` | `Upkeep (rolling)`, with the `Upkeep` label |
 | A nightly run is red | `nightly_issue.py` | `Upkeep (rolling)` |
 | A push to the default branch failed CI | `revert_run.py` | `Upkeep (rolling)` |
 | The ledger of checks that failed and then passed | `flaky_checks.py` | none |
+| A dependency advisory | `cargo-deny.yml` | none |
 
 The first four find `Upkeep (rolling)` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None sets a milestone again later. They find their issue again by its title, so a person can move it to a [topic](delivery.md#issues-without-a-target-version) and the comments still arrive there.
 
