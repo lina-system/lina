@@ -38,7 +38,7 @@ Do not hold a finished fix to fill a bundle or combine pull requests already wai
 
 Quick checks run on every push to `main`. Full CI tests the newest `main` and can cover several merges. Stop ordinary merges on failure. `main green` refreshes asynchronously, so a PR may still show green briefly. Disable pending auto-merges while investigating.
 
-1. **Identify the cause.** Compare the failing run with the last passing run of the same check. Reproduce the failure and isolate the change among the intervening merges.
+1. **Check the investigation.** [Auto revert](ci.md#automatic-revert-proposals) retries failed jobs once, compares the last green push and each later merge, and requests protected auto-merge only for an independently confirmed repair. Check the tracking issue and any draft before opening a second repair. If the evidence is incomplete, reproduce the failure and isolate the change among the intervening merges.
 2. **Repair manually.** The author opens a fix PR and applies `main-red-fix`. If the author is unavailable, one waiting contributor takes over and tells the others. Run full CI on the PR and verify the failing check passes without new failures.
 3. **One hour.** If no fix has merged within an hour of the first failure, manually revert the cause in a `main-red-fix` PR and reopen its issue. Never revert an applied migration. Add a corrective migration instead.
 

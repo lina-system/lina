@@ -4,6 +4,8 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 
+from tests.ci import _gha_expr as gha
+
 _WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 _QUICK = YAML(typ="safe").load(_WORKFLOWS / "quick.yml")
 
@@ -12,10 +14,20 @@ def test_each_main_push_and_manual_proof_runs_independently():
     assert _QUICK["name"] == "Quick"
     assert set(_QUICK["on"]) == {"push", "workflow_dispatch", "workflow_call"}
     assert _QUICK["on"]["push"] == {"branches": ["main"]}
-    assert _QUICK["on"]["workflow_call"] == {"secrets": {"PERSONAL_DATA_NAMES": {"required": False}}}
+    assert _QUICK["on"]["workflow_call"] == {
+        "inputs": {name: {"type": "string", "required": False} for name in ("target", "probe_job")},
+        "secrets": {"PERSONAL_DATA_NAMES": {"required": False}},
+    }
+    assert _QUICK["on"]["workflow_dispatch"] is None
     assert "concurrency" not in _QUICK
     for job in _QUICK["jobs"].values():
-        assert not {"concurrency", "needs", "if", "continue-on-error"} & job.keys()
+        assert not {"concurrency", "needs", "continue-on-error"} & job.keys()
+        for event in ("push", "workflow_dispatch", "workflow_call"):
+            for inputs in ({}, {"target": "", "probe_job": ""}):
+                ctx = {"github": {"event_name": event}, "inputs": inputs}
+                assert gha.condition(job.get("if"), ctx)
+                [checkout] = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+                assert not gha.render(checkout["with"]["ref"], ctx)
 
 
 def test_quick_checks_the_merge_and_app_types():

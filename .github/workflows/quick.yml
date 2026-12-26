@@ -6,6 +6,13 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      target:
+        type: string
+        required: false
+      probe_job:
+        type: string
+        required: false
     secrets:
       PERSONAL_DATA_NAMES:
         required: false
@@ -16,11 +23,21 @@ permissions:
 jobs:
   lint:
     name: Quick lint
+    if: (!inputs.target && !inputs.probe_job) || inputs.probe_job == 'Quick lint'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - &validate-target
+        name: Validate probe commit
+        if: inputs.probe_job
+        working-directory: .
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: '[[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
+          ref: ${{ inputs.target }}
           fetch-depth: 2 # Compare each merge with its first parent.
           persist-credentials: false
       - name: Check the canonical web app design
@@ -36,7 +53,7 @@ jobs:
           bun scripts/docs-viewer/build.mjs --check
       - name: Check personal data
         env:
-          PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+          PERSONAL_DATA_NAMES: ${{ !inputs.probe_job && secrets.PERSONAL_DATA_NAMES || '' }}
         working-directory: apps
         run: bun scripts/check-personal-data.ts
       - name: Check module boundaries and contracts
@@ -84,14 +101,17 @@ jobs:
 
   app:
     name: Quick app types
+    if: (!inputs.target && !inputs.probe_job) || inputs.probe_job == 'Quick app types'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
         working-directory: apps
     steps:
+      - *validate-target
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
+          ref: ${{ inputs.target }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

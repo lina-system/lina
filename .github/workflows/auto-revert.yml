@@ -22,6 +22,9 @@ jobs:
     concurrency: trunk-failure-${{ github.event.workflow_run.id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    outputs:
+      issue: ${{ steps.check.outputs.issue }}
+      repeated: ${{ steps.check.outputs.repeated }}
     permissions:
       actions: write
       contents: read
@@ -32,18 +35,59 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-          sparse-checkout: |
-            scripts/ci/auto_revert.py
-            scripts/ci/revert_run.py
-            scripts/ci/nightly_issue.py
-          sparse-checkout-cone-mode: false
+          sparse-checkout: scripts/ci
           persist-credentials: false
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -m scripts.ci.revert_run investigate
-      - id: app
-        if: steps.check.outputs.pull != ''
+  # Refresh the existing gate before spending time on diagnostic runs.
+  search:
+    needs: [investigate, sweep]
+    if: >-
+      always() && needs.investigate.result == 'success' && needs.investigate.outputs.repeated == 'yes' &&
+      (needs.sweep.result == 'success' || github.event.workflow_run.event == 'schedule')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+    outputs:
+      culprit: ${{ steps.find.outputs.culprit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.investigate.outputs.issue }}
+        run: python3 -m scripts.ci.revert_run search
+
+  publish:
+    needs: [investigate, search]
+    if: always() && needs.search.result == 'success' && needs.search.outputs.culprit != ''
+    concurrency: repair-${{ github.event.workflow_run.head_sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      pull: ${{ steps.draft.outputs.pull }}
+      sha: ${{ steps.draft.outputs.sha }}
+    steps:
+      - &trusted-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      # The App creates the PR so normal PR checks run. No candidate code runs in this job.
+      - &app-token
+        id: app
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.LINA_APP_CLIENT_ID }}
@@ -51,20 +95,66 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
       - name: Propose the revert
-        if: steps.check.outputs.pull != ''
+        id: draft
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          ISSUE: ${{ steps.check.outputs.issue }}
-          PULL: ${{ steps.check.outputs.pull }}
+          ISSUE: ${{ needs.investigate.outputs.issue }}
+          CULPRIT: ${{ needs.search.outputs.culprit }}
         run: python3 -m scripts.ci.revert_run publish
-      - name: Report incomplete investigation or publication
-        if: failure() && steps.check.outputs.issue != ''
+
+  verify:
+    needs: publish
+    if: always() && needs.publish.result == 'success' && needs.publish.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - *trusted-checkout
+      - name: Require the original failing job to pass on the proposed repair
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE: ${{ steps.check.outputs.issue }}
+          SHA: ${{ needs.publish.outputs.sha }}
+        run: python3 -m scripts.ci.revert_run verify
+
+  finish:
+    needs: [publish, verify]
+    if: always() && needs.publish.result == 'success' && needs.verify.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - *trusted-checkout
+      - *app-token
+      - name: Request protected auto-merge of the exact repair
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PULL: ${{ needs.publish.outputs.pull }}
+          SHA: ${{ needs.publish.outputs.sha }}
+        run: python3 -m scripts.ci.revert_run finish
+
+  report:
+    needs: [investigate, sweep, search, publish, verify, finish]
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Report incomplete investigation or publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.investigate.outputs.issue }}
+          FAILED: ${{ github.event.workflow_run.head_sha }}
         run: |
-          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" \
-            --body "Investigation did not finish. Check $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID before manual recovery."
+          text="Investigation did not finish. Check $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and recover manually."
+          if [[ -n "$ISSUE" ]]; then
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$text"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "CI: manual recovery for $FAILED" --body "$text"
+          fi
 
   # A token-triggered retry may emit no workflow_run. Refresh even if the issue comment failed.
   sweep:

@@ -141,7 +141,11 @@ def main() -> int:
         files = recovered if len(recovered) < _PULL_FILES_CAP else []
     red_fix = not RED_FIX_LABELS.isdisjoint(pull_request_labels())
     event = os.environ.get("EVENT_NAME")
-    full = not files or event != "pull_request" or red_fix or any(_full_path(f.strip()) for f in files)
+    # Opening a repair PR and applying its label are separate requests. The
+    # first run must already cover the whole tree. A branch name grants no gate exemption.
+    head = (_event_payload().get("pull_request") or {}).get("head") or {}
+    repair = str(head.get("ref", "")).startswith("revert/") and (head.get("repo") or {}).get("full_name") == os.environ.get("REPO")
+    full = not files or event != "pull_request" or red_fix or repair or any(_full_path(f.strip()) for f in files)
     lanes = classify([] if full else files)
     # Local verification includes helper guides. Only runtime inputs need macOS on selective PRs.
     lanes["helper"] = full or any(f.strip().startswith(_HELPER_PATHS) and not f.strip().lower().endswith(_PROSE) for f in files)

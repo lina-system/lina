@@ -6,6 +6,14 @@ on:
   push:
     branches: [dev, main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      probe_job:
+        type: string
+        required: true
   schedule:
     - cron: "17 17 * * *"
 
@@ -14,19 +22,20 @@ permissions:
 
 concurrency:
   # Keep the newest waiting push for each branch. PRs and scheduled checks have their own groups.
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
+  group: ci-${{ inputs.probe_job && format('probe-{0}', github.run_id) || github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   quick-proof:
     name: Quick proof
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.probe_job
     uses: ./.github/workflows/quick.yml
     secrets:
       PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
 
   detect:
     name: Detect affected areas
+    if: ${{ !inputs.probe_job }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
@@ -48,6 +57,7 @@ jobs:
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Detect affected areas
         id: classify
@@ -55,11 +65,22 @@ jobs:
 
   lint:
     name: Lint
+    if: ${{ !inputs.probe_job || inputs.probe_job == 'Lint' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - &validate-target
+        name: Validate probe commit
+        if: inputs.probe_job
+        working-directory: .
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: '[[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
+          ref: ${{ inputs.target }}
+          persist-credentials: false
           fetch-depth: 2 # a pull request checks out its merge commit; HEAD^1 is the base tip
 
       - name: Check the canonical web app design
@@ -157,11 +178,16 @@ jobs:
     name: CI script tests
     needs: detect
     if: >-
-      !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true')
+      !cancelled() && (inputs.probe_job == 'CI script tests' ||
+        (!inputs.probe_job && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - *validate-target
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with: &checkout
+          ref: ${{ inputs.target }}
+          persist-credentials: false
 
       - name: Install pytest and ruamel.yaml
         # A venv: the Ubuntu runner image refuses a system-wide pip install.
@@ -186,16 +212,17 @@ jobs:
     name: Browser task suite
     needs: detect
     if: >-
-      !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true')
+      !cancelled() && (inputs.probe_job == 'Browser task suite' ||
+        (!inputs.probe_job && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
         working-directory: tests/browser
     steps:
+      - *validate-target
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
+        with: *checkout
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -221,14 +248,17 @@ jobs:
     name: Browser service
     needs: detect
     if: >-
-      !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.browser_service == 'true')
+      !cancelled() && (inputs.probe_job == 'Browser service' ||
+        (!inputs.probe_job && (needs.detect.result != 'success' || needs.detect.outputs.browser_service == 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
         working-directory: services/browser
     steps:
+      - *validate-target
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with: *checkout
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -271,11 +301,14 @@ jobs:
     name: LINA Helper (macOS)
     needs: detect
     if: >-
-      !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true')
+      !cancelled() && (inputs.probe_job == 'LINA Helper (macOS)' ||
+        (!inputs.probe_job && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true')))
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
+      - *validate-target
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with: *checkout
 
       - name: Helper tool tests
         working-directory: services/helper/macos
@@ -294,20 +327,25 @@ jobs:
     name: App tests (${{ matrix.part }})
     needs: detect
     if: >-
-      !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true')
+      !cancelled() && (contains(fromJSON('["App tests (unit)","App tests (browser-1)","App tests (browser-2)"]'), inputs.probe_job) ||
+        (!inputs.probe_job && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true')))
     strategy:
       fail-fast: false
       matrix:
-        part: [unit, browser-1, browser-2]
+        part: >-
+          ${{ fromJSON(inputs.probe_job == 'App tests (unit)' && '["unit"]' ||
+                       inputs.probe_job == 'App tests (browser-1)' && '["browser-1"]' ||
+                       inputs.probe_job == 'App tests (browser-2)' && '["browser-2"]' ||
+                       '["unit","browser-1","browser-2"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
         working-directory: apps
     steps:
+      - *validate-target
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
+        with: *checkout
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -325,7 +363,7 @@ jobs:
           # variables are not masked in logs and this repository's logs are public.
           # A pull request from a fork receives no secrets, so the value is empty
           # there and the check reports that the name rule was skipped.
-          PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+          PERSONAL_DATA_NAMES: ${{ !inputs.probe_job && secrets.PERSONAL_DATA_NAMES || '' }}
         run: npm run check:personal
 
       - name: The committed API types match contracts/openapi
@@ -342,7 +380,7 @@ jobs:
         if: matrix.part == 'unit'
         env:
           # Same secret, same fork behaviour, for the fixture scan in the tests.
-          PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+          PERSONAL_DATA_NAMES: ${{ !inputs.probe_job && secrets.PERSONAL_DATA_NAMES || '' }}
         run: npm test
 
       - name: Build
@@ -382,7 +420,7 @@ jobs:
     name: App (build, test and capture)
     needs: [detect, app_shard]
     if: >-
-      always() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true')
+      always() && !inputs.probe_job && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -397,16 +435,17 @@ jobs:
     name: App glasses lens (simulator)
     needs: detect
     if: >-
-      !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.glasses == 'true')
+      !cancelled() && (inputs.probe_job == 'App glasses lens (simulator)' ||
+        (!inputs.probe_job && (needs.detect.result != 'success' || needs.detect.outputs.glasses == 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
         working-directory: apps
     steps:
+      - *validate-target
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
+        with: *checkout
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -440,7 +479,7 @@ jobs:
   pr-ok:
     name: PR OK
     needs: [detect, lint, ci-scripts, app, app-glasses, helper-macos, browser, browser-service]
-    if: always() && github.event_name == 'pull_request'
+    if: always() && !inputs.probe_job && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

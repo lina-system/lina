@@ -56,10 +56,12 @@ def test_jobs_follow_their_package_inputs(path, expected):
     assert _started([path], "pull_request") == expected
 
 
-def test_app_aggregate_requires_unit_and_browser_parts():
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch", "pull_request"])
+def test_app_aggregate_requires_unit_and_browser_parts(event):
     jobs = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
     assert "app_shard" in jobs["app"]["needs"]
-    assert sorted(jobs["app_shard"]["strategy"]["matrix"]["part"]) == ["browser-1", "browser-2", "unit"]
+    parts = gha.render(jobs["app_shard"]["strategy"]["matrix"]["part"], {"github": {"event_name": event}})
+    assert parts == ["unit", "browser-1", "browser-2"]
 
 
 @pytest.mark.parametrize("flag,job", [("browser", "browser"), ("browser_service", "browser-service")])
