@@ -395,7 +395,10 @@ fn duty_named(value: &Value) -> Option<String> {
 /// the same and it is not older. What stands after a `+` names a build and does not count.
 fn misfit(made_for: &Version, running: &Version) -> Option<String> {
     if running.cmp_precedence(made_for).is_lt() {
-        Some(format!("raise the running version to {made_for} or later"))
+        let Version { major, minor, .. } = made_for;
+        Some(format!(
+            "raise the running version to {made_for} or a later one of {major}.{minor}"
+        ))
     } else if (made_for.major, made_for.minor) != (running.major, running.minor) {
         let Version { major, minor, .. } = running;
         Some(format!(

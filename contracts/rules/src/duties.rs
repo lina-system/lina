@@ -20,7 +20,7 @@ pub trait Define {
     /// be empty here, because they can be the agent's own: ask [`Define::agent`] for them.
     fn agents(&self) -> impl Future<Output = Result<Vec<Agent>, Refusal>> + Send;
 
-    /// One agent with all its fields, also one that cannot take work now, or none when there is no such agent.
+    /// One agent, its voice and time zone included, also one that cannot take work now, or none when there is no such agent.
     fn agent(&self, id: &str) -> impl Future<Output = Result<Option<Agent>, Refusal>> + Send;
 
     /// The areas as they are saved, with agents that cannot take work now.
@@ -67,18 +67,23 @@ pub trait Provide {
 
 /// Decides whether an act may happen.
 pub trait Permit {
-    /// Asked before the act, each time. It may wait for the person. A core that cannot decide refuses, and so
-    /// does any core for a stopped run.
+    /// Asked before the act, each time. It may wait for the person. A core that cannot decide refuses, and so does any
+    /// core for a stopped run.
+    ///
+    /// A permission given before counts only for the same act. When the act has changed since, it is a new one.
+    ///
+    /// An act that loses something is allowed only after the person was told what would be lost and agreed. Putting
+    /// files back to an earlier state is such an act, for whatever was changed since.
     fn permit(&self, run: &Run, act: &Act) -> impl Future<Output = Verdict> + Send;
 }
 
 /// Makes a result count. Only the core writes: an engine proposes.
 pub trait Commit {
-    /// Checks the proposal and keeps it. After a stop of the run it answers [`Refusal::Stopped`] and keeps nothing. It
-    /// answers [`Refusal::NotPermitted`] when what the proposal needs was withdrawn in the meantime.
+    /// A proposal that is already kept gets its first receipt again, also after a stop, and nothing is written. The same
+    /// id with another content is [`Refusal::Invalid`].
     ///
-    /// A proposal that is already kept gets its first receipt again, also after a stop, and nothing is written. The
-    /// same id with another content is [`Refusal::Invalid`].
+    /// A new proposal is checked and kept. After a stop of the run it gets [`Refusal::Stopped`], and
+    /// [`Refusal::NotPermitted`] when what it needs was withdrawn in the meantime. Nothing is kept then.
     fn commit(
         &self,
         run: &Run,
@@ -133,10 +138,10 @@ impl fmt::Display for Duty {
     }
 }
 
-/// One piece of work of an engine. It goes with every question to the core.
+/// One piece of work of an engine. It goes with every question to the core that is asked for a run.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Run {
-    /// The id alone says which run is meant, also for a stop. Work in the background has an id of its own.
+    /// The id alone says which run is meant, also for a stop: a core keeps its stops and receipts by it. Work in the background has an id of its own.
     pub id: String,
     /// The agent the work is for, or none when it is for no single agent.
     pub agent: Option<String>,
@@ -221,13 +226,18 @@ pub struct ModelCall {
     pub time_limit: Option<Duration>,
 }
 
-/// Something an engine wants to do outside itself.
+/// Something an engine wants to do outside itself. Two acts are the same when all their fields are equal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Act {
     /// The kind of act, in a word the core knows.
     pub kind: String,
     /// What exactly would happen, as the person would read it.
     pub detail: String,
+    /// The act itself, exactly, in the form its kind defines, or a digest of it: the whole command, the text to be sent,
+    /// the state of the files it was made for. When any of that changes, this changes.
+    pub content: String,
+    /// What the person would lose for good, one line for each thing. Empty when nothing is lost.
+    pub loses: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
