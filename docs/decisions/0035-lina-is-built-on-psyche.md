@@ -4,7 +4,7 @@
 
 ## The choice
 
-A developer wants an agent for a repair shop. It should remember customers, follow the shop's own steps and ask before it orders a part. It needs no nine companions, no World and none of LINA's apps. Can they start from what LINA is made of?
+A developer wants an agent for a repair shop. It should remember customers, follow the shop's own steps and ask before it orders a part. It needs none of LINA's nine agents, their setting or their apps. Can they start from what LINA is made of?
 
 They can when the engines know nothing about LINA. **The Psyche System is complete by itself and runs in a terminal without LINA. LINA is one product built on it.**
 
@@ -27,13 +27,15 @@ Take LINA's content away, and Psyche still works. Put other content in, and the 
 4. **Commit** a result as a record after checking it.
 5. **Stop** any run at once.
 
-LINA Core is LINA's implementation, with many devices, approval cards and teams. Psyche ships a small core of its own for the terminal. World and feelings are part of Psyche but are off until a product or a person turns them on.
+LINA Core is LINA's implementation, with many devices, approval cards and teams. Psyche ships a small core of its own for the terminal. Psyche starts with an agent that has a life and feelings of its own, in a small world that Psyche ships and that is not LINA's. A product or a person can turn either off, and work goes on [as before](0007-world-and-work-independent.md).
 
 ## Alternatives
 
 **Keep Psyche as the inside of LINA.** Nothing has to be separated. But LINA's names and rules then stay in the engines, and every other use has to remove them first.
 
 **Leave the core out of Psyche's design.** Psyche would look simpler. Nobody would then say who permits and who commits, and each product would find out by accident.
+
+**Start with World and feelings off.** The first run would be lighter and look like any other coding agent. It would also hide what sets Psyche apart, and few people would find the switch.
 
 **Split the repository now.** Both sides would be clean from the first day. But in the 30 days before this decision, 81 of the 93 merges that changed an engine also changed the rest of LINA. Each of those would have become two pull requests with matching versions.
 
