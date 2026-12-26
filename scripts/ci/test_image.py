@@ -4,38 +4,52 @@
     python3 scripts/ci/test_image.py --digest      # the pinned digest, for the cache key
     python3 scripts/ci/test_image.py <cache dir>   # load or pull the image, then name it for the tests
 
-The image is the db service's line of storage/postgres/compose.yaml, pinned by digest, as the tests read it
-(core/tests/support/mod.rs). With a cache dir the Actions cache restored, the image is loaded from it and
-kept only when its id is the one recorded when it was pulled by its digest. Otherwise it is pulled by its digest, with
+The image is the tests' own pin, core/tests/support/postgres-image, as the tests read it (core/tests/support/mod.rs).
+With LINA_TEST_POSTGRES=installed it is the one an installed LINA runs, storage/postgres/compose.yaml.
+With a cache dir the Actions cache restored, the image is loaded from it and kept only when its id is the one recorded when it was pulled by its digest. Otherwise it is pulled by its digest, with
 a wait between attempts, and saved into the cache dir with its id. Either way it gets a local name the tests run
 (`LINA_TEST_IMAGE`, written to $GITHUB_ENV): a saved and loaded image may lose the digest it was pulled by, and the
 tests would pull it again.
+
+The core also runs pg_dump and pg_restore, which refuse a newer server, and the runner's own are older. So the image's
+client programs are put beside the cache dir and on $GITHUB_PATH: always those of the server the tests start.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPOSE = ROOT / "storage/postgres/compose.yaml"
+PIN = ROOT / "core/tests/support/postgres-image"
+INSTALLED = ROOT / "storage/postgres/compose.yaml"
 REPOSITORY = "pgvector/pgvector"
 # Seconds to wait after each failed pull; one more attempt than waits.
 WAITS = (15, 30, 60, 120)
+TOOLS = "pg_dump pg_restore psql"
+# The programs with every library they load and the loader itself, as one flat archive.
+PACK = f"""cd /usr/lib/postgresql/*/bin
+tar -chf - --transform 's,.*/,,' {TOOLS} $(for tool in {TOOLS}; do ldd $tool; done | grep -o '/[^ ]*' | sort -u)"""
 
 
-def pinned(compose: Path = COMPOSE) -> str:
-    """The db service's image, `pgvector/pgvector:<tag>@sha256:<digest>`."""
-    for line in compose.read_text(encoding="utf-8").splitlines():
-        image = line.strip().removeprefix("image: ")
-        if image != line.strip() and image.startswith(REPOSITORY + ":"):
-            if "@sha256:" not in image:
-                sys.exit(f"{compose}: the test image {image} is not pinned by a digest")
-            return image
-    sys.exit(f"{compose}: no {REPOSITORY} image line")
+def pinned(pin: Path = PIN) -> str:
+    """The image `pin` names, `pgvector/pgvector:<tag>@sha256:<digest>`."""
+    image = re.search(rf"^ *(?:image: )?({re.escape(REPOSITORY)}:[\w.-]+@sha256:[0-9a-f]{{64}})$", pin.read_text(encoding="utf-8"), re.MULTILINE)
+    if not image:
+        sys.exit(f"{pin}: no {REPOSITORY} image pinned by a digest")
+    return image[1]
+
+
+def wanted() -> str:
+    """The image to run the tests on, chosen as core/tests/support/mod.rs chooses it."""
+    name = os.environ.get("LINA_TEST_POSTGRES")
+    if name not in (None, "installed"):
+        sys.exit(f"LINA_TEST_POSTGRES={name} names no known image")
+    return pinned(INSTALLED if name else PIN)
 
 
 def digest(image: str) -> str:
@@ -98,20 +112,39 @@ def pulled_into(cache: Path, image: str) -> str:
     return pulled
 
 
+def take_tools(name: str, place: Path) -> None:
+    """Puts the image's client programs into `place`. Each runs with the image's own libraries, whatever the runner has."""
+    packed = subprocess.run(["docker", "run", "--rm", "--entrypoint", "sh", name, "-ec", PACK], capture_output=True, check=False)
+    if packed.returncode != 0:
+        sys.exit(f"::error::could not take {TOOLS} out of {name}: {packed.stderr.decode(errors='replace').strip()}")
+    lib = place / "lib"
+    lib.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["tar", "-xf", "-", "-C", str(lib)], input=packed.stdout, check=True)
+    [loader] = lib.glob("ld-linux*")
+    for tool in TOOLS.split():
+        script = place / tool
+        script.write_text(f"#!/bin/sh\nexec '{loader}' --library-path '{lib}' '{lib / tool}' \"$@\"\n", encoding="utf-8")
+        script.chmod(0o755)
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--digest"]:
-        print(digest(pinned()))
+        print(digest(wanted()))
         return 0
     if len(argv) != 1:
         sys.exit(__doc__)
-    image, cache = pinned(), Path(argv[0])
+    image, cache = wanted(), Path(argv[0])
     loaded = from_cache(cache, image)
     ready = loaded or pulled_into(cache, image)
     name = local_name(image)
     print(f"test image {image} ready as {name} ({ready}, {'from the cache' if loaded else 'pulled'})")
-    if env := os.environ.get("GITHUB_ENV"):
-        with open(env, "a", encoding="utf-8") as out:
-            out.write(f"LINA_TEST_IMAGE={name}\n")
+    tools = cache.resolve().with_name(cache.name + "-tools")
+    take_tools(name, tools)
+    print(f"its client programs are in {tools}")
+    for variable, line in (("GITHUB_ENV", f"LINA_TEST_IMAGE={name}"), ("GITHUB_PATH", str(tools))):
+        if file := os.environ.get(variable):
+            with open(file, "a", encoding="utf-8") as out:
+                out.write(line + "\n")
     return 0
 
 

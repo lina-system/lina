@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ case "$1 $2" in
     exit 0 ;;
   "load --quiet") cp "$4" "$FAKE/loaded"; exit 0 ;;
   "save --output") cat "$FAKE/id" > "$3"; exit 0 ;;
+  "run --rm") tar -cf - -C "$FAKE/image" . ; exit 0 ;;
 esac
 [ "$1" = tag ] && { rm -f "$FAKE/loaded"; exit 0; }
 exit 2
@@ -47,7 +49,14 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     docker.chmod(docker.stat().st_mode | stat.S_IXUSR)
     (state / "digests").write_text(f"pgvector/pgvector@{DIGEST}\n", encoding="utf-8")
     (state / "id").write_text("sha256:pulled-id\n", encoding="utf-8")
+    (state / "image").mkdir()
+    # The loader gets `--library-path <folder> <program> <arguments>`.
+    (state / "image/ld-linux-any.so").write_text('#!/bin/sh\nshift 2\nexec sh "$@"\n', encoding="utf-8")
+    (state / "image/ld-linux-any.so").chmod(0o755)
+    for tool in test_image.TOOLS.split():
+        (state / "image" / tool).write_text(f'echo "{tool} of the image, $*"\n', encoding="utf-8")
     monkeypatch.setenv("FAKE", str(state))
+    monkeypatch.setenv("GITHUB_PATH", str(tmp_path / "github_path"))
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "github_env"))
     monkeypatch.setattr(test_image.time, "sleep", lambda seconds: (state / "waits").open("a").write(f"{seconds}\n"))
@@ -58,10 +67,35 @@ def calls(fake: Path) -> list[str]:
     return (fake / "calls").read_text(encoding="utf-8").splitlines()
 
 
-def test_the_pinned_image_is_the_db_services_line_with_its_digest():
-    compose = (Path(test_image.ROOT) / "storage/postgres/compose.yaml").read_text(encoding="utf-8")
-    assert f"image: {PINNED}" in compose
+def test_the_local_name_comes_from_the_pinned_digest():
     assert DIGEST.startswith("sha256:") and LOCAL == "lina-test-postgres:" + DIGEST[7:23]
+
+
+@pytest.mark.parametrize("image", ["", "pgvector/pgvector:0.8.7-pg18-bookworm", PINNED.replace("pgvector/", "other/", 1), PINNED[:-1]])
+def test_an_image_without_a_whole_digest_or_of_another_repository_is_refused(tmp_path: Path, image: str):
+    (tmp_path / "pin").write_text(image + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        test_image.pinned(tmp_path / "pin")
+
+
+def test_the_installed_image_is_used_only_when_asked_for_by_name(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    installed = test_image.pinned(test_image.INSTALLED)
+    assert installed != PINNED and test_image.wanted() == PINNED
+    monkeypatch.setenv("LINA_TEST_POSTGRES", "installed")
+    test_image.main(["--digest"])
+    assert capsys.readouterr().out.strip() == test_image.digest(installed)
+    monkeypatch.setenv("LINA_TEST_POSTGRES", "15")
+    with pytest.raises(SystemExit):
+        test_image.wanted()
+
+
+def test_the_client_programs_of_the_image_come_first_on_path(fake: Path, tmp_path: Path):
+    assert test_image.main([str(tmp_path / "cache")]) == 0
+    [folder] = (tmp_path / "github_path").read_text(encoding="utf-8").splitlines()
+    for tool in ("pg_dump", "pg_restore", "psql"):
+        said = subprocess.run([f"{folder}/{tool}", "--file", "a b"], capture_output=True, text=True, check=True).stdout
+        assert said == f"{tool} of the image, --file a b\n"
+    assert not Path(folder).is_relative_to(tmp_path / "cache")  # what is saved into the cache is the image alone
 
 
 def test_a_failed_pull_is_tried_again_after_a_wait_and_the_log_names_the_pull(
