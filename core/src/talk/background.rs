@@ -924,7 +924,7 @@ pub(super) struct DetachedHost {
     shells: Shells,
     summary_claims: crate::memory::refine::summary::Claims,
     tool_limit: Duration,
-    world_state: Arc<dyn crate::world::context::Provider>,
+    world_state: Arc<dyn crate::application::context::Provider>,
     engines: Arc<Engines>,
     program: PathBuf,
     engine_home: PathBuf,

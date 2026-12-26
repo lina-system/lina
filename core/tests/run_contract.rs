@@ -14,6 +14,10 @@ use lina_cognition::ontology::{
 };
 use lina_cognition::recall::{self, Hit, QuotedItem};
 use lina_cognition::trust::{self, Evidence};
+use lina_core::application::context;
+use lina_core::application::context::{
+    PrivateFeeling, RequestKind, Snapshot, SourceRef, WorldEventRecall,
+};
 use lina_core::wire::frame::{
     Ask, BackgroundItem, BackgroundStatus, Call, CommandEnv, DetachTask, Effort, FromEngine, Open,
     Outcome, Settled, Subagents, Tier, ToEngine, Usage, VERSION, Verdict, When,
@@ -24,9 +28,7 @@ use lina_core::wire::run::{
     Terminal, TranscriptWrite,
 };
 use lina_core::wire::session::Act;
-use lina_core::world::context::{
-    self, FictionOrigin, PrivateFeeling, RequestKind, Snapshot, SourceRef, WorldEventRecall,
-};
+use lina_core::world::events::FictionOrigin;
 use lina_core::world::events::PrivateExchangeOutcome;
 use lina_core::world::models::{ModelTier, WorldModels, WorldStep};
 use serde_json::{Map, Value, json};

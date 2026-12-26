@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use lina_core::memory::interpretations::{self, NewInterpretation};
 use lina_core::store::{AgentId, OwnerStore, Store};
-use lina_core::world::context::FictionOrigin;
+use lina_core::world::events::FictionOrigin;
 use lina_core::world::events::{self, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade};
 use serde_json::json;
 use tokio_postgres::Client;

@@ -2,8 +2,11 @@
 //! kept sources/spans (#1899), briefing freshness, and disposable Brain repository history purge (lina#95).
 
 use lina_core::Tools;
+use lina_core::application::affection;
 use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
+use lina_core::memory::bonds;
+use lina_core::memory::bonds::{BondEventInput, EventKind, OWNER_PERSON_ID};
 use lina_core::memory::briefing::{self, RuleReceipt};
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::memory::pages;
@@ -11,7 +14,6 @@ use lina_core::memory::reads::{self, Target};
 use lina_core::model::WIDTH;
 use lina_core::store::{AgentId, Store, StoreError};
 use lina_core::talk::{TestServices, Turn, presend};
-use lina_core::world::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -2037,7 +2039,7 @@ async fn forget_of_two_messages_takes_no_bond_lock_while_it_waits_for_a_message(
     let mut felt = BondEventInput::deriver_reading(EventKind::RoughWords, "e", at.date_naive(), at);
     felt.about_phrase = Some("a sharp word".to_owned());
     s.scoped(&agent, async |tx| {
-        Ok(bonds::apply(tx, &felt).await.unwrap())
+        Ok(affection::apply(tx, &felt).await.unwrap())
     })
     .await
     .unwrap();

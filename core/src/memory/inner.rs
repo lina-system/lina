@@ -3,7 +3,7 @@
 //! lina#567).
 //!
 //! Each row lives in `memory.inner_notes` under strict per-agent and holder RLS with zero numeric
-//! score or strength columns (strength lives on `world.bonds`). Only `SECURITY DEFINER` routines
+//! score or strength columns (strength lives on `memory.bonds`). Only `SECURITY DEFINER` routines
 //! in schema `memory` mutate rows. A note outlives its message: forgetting or deleting one takes only
 //! the words quoted from it out of the notes, in the same transaction, so a stored note never needs its source checked again.
 
@@ -615,7 +615,7 @@ mod tests {
             "deriver",
             "database",
             "inner_notes",
-            "world.bonds",
+            "memory.bonds",
         ] {
             assert!(
                 !lower.contains(forbidden),

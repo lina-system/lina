@@ -141,6 +141,8 @@ struct Renames {
     tables: HashMap<&'static str, &'static str>,
     /// A table's old name and a column's old name to the column's name now.
     columns: HashMap<(&'static str, &'static str), &'static str>,
+    /// A table's old name to the second table that took a part of its rows.
+    splits: HashMap<&'static str, &'static str>,
     /// Tables, by their old names, whose rows a migration wrote again in place: their digests cannot be compared.
     rewritten: HashSet<&'static str>,
 }
@@ -161,6 +163,9 @@ fn renames() -> Renames {
         match kind {
             "table" => {
                 renames.tables.insert(was, is);
+            }
+            "split" => {
+                renames.splits.insert(was, is);
             }
             "rows" => {
                 renames.rewritten.insert(was);
@@ -404,11 +409,29 @@ async fn compare(
             });
             continue;
         }
-        let (old, new) = if t.columns == columns {
+        let (mut old, mut new) = if t.columns == columns {
             *split
         } else {
             scan(tx, &t.schema, &t.table, &columns, &before.boundary).await?
         };
+        // A digest is a sum over rows, so both halves of a split table together give the report's.
+        if moved
+            && let Some(half) = renames.splits.get(&*was).and_then(|is| is.split_once('.'))
+            && let Some((half, _)) = now.get(&half)
+        {
+            let columns: Vec<String> = had
+                .columns
+                .iter()
+                .map(|c| match renames.columns.get(&(&*was, &**c)) {
+                    Some(now) if !half.columns.contains(c) => (*now).to_owned(),
+                    _ => c.clone(),
+                })
+                .collect();
+            let (seen, added) =
+                scan(tx, &half.schema, &half.table, &columns, &before.boundary).await?;
+            old = (old.0 + seen.0, old.1 + seen.1);
+            new = (new.0 + added.0, new.1 + added.1);
+        }
         let (prev, total) = ((had.rows, had.hash), (old.0 + new.0, old.1 + new.1));
         if old == prev {
             if new.0 == 0 {
@@ -455,6 +478,7 @@ async fn compare(
             let was = format!("{}.{}", t.schema, t.table);
             [
                 renames.tables.get(&*was).map(|is| (*is).to_owned()),
+                renames.splits.get(&*was).map(|is| (*is).to_owned()),
                 Some(was),
             ]
         })

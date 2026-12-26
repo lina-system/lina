@@ -1594,7 +1594,7 @@ async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationsh
         said,
     )
     .await;
-    ex! { r.c, "INSERT INTO world.bonds (agent_id, mood_name, mood_strength, mood_about) VALUES ('alpha', 'hurt', 'strong', 'ruined the whole plan by accident')" };
+    ex! { r.c, "INSERT INTO memory.bonds (agent_id, mood_name, mood_strength, mood_about) VALUES ('alpha', 'hurt', 'strong', 'ruined the whole plan by accident')" };
     ex! { r.c, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ('about-owner', 'alpha', 'person', 'Owner', 'They plan trips.', 'owner')" };
     ex! { r.c, "WITH l AS (INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
             VALUES ('alpha', 'about-owner', current_date, 'owner', 'They were angry about the plan.') RETURNING line_id)
@@ -1612,18 +1612,18 @@ async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationsh
     ex! { r.c, "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
     SELECT 'alpha:rule-result', 'agent', 'alpha', turn_id, 'tool', 'agent', $1, md5($1), now(), 'call_rule', 'rule' FROM talk.messages WHERE uid = 'alpha:film'", result };
     sc! { &s, "alpha", |tx| {
-        tx.execute("SELECT FROM world.record_taste_evidence('taste', 'media', 'tin kettle', 'like', 1::smallint, 'conv:1',
+        tx.execute("SELECT FROM memory.record_taste_evidence('media', 'tin kettle', 'like', 1::smallint, 'conv:1',
                 'conversation', current_date, 'agent_reaction', 'msg:alpha:plan',
                 (SELECT message_id || ':' || xmin FROM talk.messages WHERE message_id = $1), $1, NULL, NULL, NULL, 'real',
-                false, '{}', NULL, '{}', 'with that tin kettle', now())", &[&message]).await?;
+                false, '{}', 'with that tin kettle', now())", &[&message]).await?;
         tx.execute("SELECT memory.set_relationship_line('They were angry about the plan.', repeat('0', 64))", &[]).await?;
         tx.execute("SELECT world.set_feeling_rule($1, 'high')", &[&rule]).await?;
         Ok(())
     } };
     let words = async |c: &Client| {
         [
-            cnt!(c, "world.bonds WHERE mood_about LIKE '%plan%'"),
-            cnt!(c, "world.tastes WHERE label = 'tin kettle'"),
+            cnt!(c, "memory.bonds WHERE mood_about LIKE '%plan%'"),
+            cnt!(c, "memory.tastes WHERE label = 'tin kettle'"),
             cnt!(c, "memory.relationship_lines"),
             cnt!(c, "world.agents WHERE feeling_rule IS NOT NULL"),
             cnt!(
@@ -1650,7 +1650,7 @@ async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationsh
     cli_ok(&r.restore());
     let restored = r.restored().await;
     eq! { words(&restored).await, [0, 0, 0, 0, 0], "restored" };
-    eq! { cnt!(restored, "world.bonds WHERE mood_name = 'hurt'"), 1 };
+    eq! { cnt!(restored, "memory.bonds WHERE mood_name = 'hurt'"), 1 };
 }
 
 #[tokio::test(flavor = "multi_thread")]

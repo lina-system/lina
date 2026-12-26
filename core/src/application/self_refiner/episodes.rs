@@ -1,6 +1,6 @@
 //! Reads one episode of an agent: what it liked or disliked, where it was, and what the person said of either. The model
 //! points at messages and quotes them; code checks each quote, who said it and the label, and decides what kind of
-//! source it is. World's gate functions record it.
+//! source it is. The gate functions of cognition and World record it.
 
 use std::collections::HashSet;
 
@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Call, UNREADABLE, ask};
+use crate::application::tastes::{
+    self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind,
+    StatedWhereaboutsInput, TasteKind, TasteRecord, TasteStatus, Valence, Visit, VisitReason,
+};
 use crate::memory::forget;
 use crate::memory::refine::episodes::{self, Episode};
 use crate::memory::refine::{self, Admit, ModelSpec, Night, Refiner};
@@ -18,11 +22,8 @@ use crate::permissions::redact;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::world::agent;
 use crate::world::events::{self, Witnessed};
-use crate::world::friendships;
-use crate::world::tastes::{
-    self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind,
-    StatedWhereaboutsInput, TasteKind, TasteRecord, TasteStatus, Valence, Visit, VisitReason,
-};
+use crate::world::switch;
+use crate::world::whereabouts;
 
 /// The marks of the World events read, one for each.
 const WORLD: &str = "self_world";
@@ -346,7 +347,7 @@ impl Episodes<'_> {
     /// Whether World is on now, asked again before each request. `None` when the store does not say.
     async fn world_on(&self) -> Option<bool> {
         self.store
-            .shared_quiet(friendships::is_enabled)
+            .shared_quiet(switch::is_enabled)
             .await
             .inspect_err(store::report)
             .ok()
@@ -530,7 +531,7 @@ impl Batch {
         out
     }
 
-    /// The record a label stands for, if any, with the kind and label as World keeps them. A taste on record is the same
+    /// The record a label stands for, if any, with the kind and label as they are kept. A taste on record is the same
     /// subject whatever kind the model gives it, so its repetition cannot grow a second one: a record the agent spoke
     /// from comes first, then one of the same kind. Where the agent was is never what it likes.
     fn named(&self, kind: TasteKind, raw: &str) -> Option<(Option<i64>, TasteKind, String)> {
@@ -683,7 +684,7 @@ impl Refiner for Episodes<'_> {
             .filter_map(|id| id.parse().ok())
             .collect();
         // While World is off only conversations are read. A finished goal waits until it is on.
-        let since = friendships::active_since(tx).await?;
+        let since = switch::active_since(tx).await?;
         let event = match since {
             Some(since) => events::next_witnessed(tx, &model.timezone, &seen, since.into()).await?,
             None => None,
@@ -778,7 +779,7 @@ impl Refiner for Episodes<'_> {
         outcome: Outcome,
     ) -> Result<(), StoreError> {
         // Held first and to the end, so World cannot be turned off between this check and the rows it allows.
-        let since = friendships::active_since(tx).await?;
+        let since = switch::active_since(tx).await?;
         // A forget of several messages locks a taste between two of them, so the two never run side by side.
         // The switch comes before this lock (migration 0427). That is safe only while no forget takes the switch, so
         // nothing a forget changes may fire a trigger that does: today only an INSERT of a World row fires one.
@@ -853,7 +854,7 @@ async fn record(
     let mut acts = HashSet::new();
     for (finding, verdict) in findings {
         // The store's own rule has the last word on a label. One it refuses costs that finding, not the reading.
-        if !tastes::takes_words(tx, &finding.what.words()).await? {
+        if !whereabouts::takes_words(tx, &finding.what.words()).await? {
             let subject = batch.read.subject();
             refine::note(tx, Episodes::NAME, &subject, "a label the store refuses").await?;
             continue;

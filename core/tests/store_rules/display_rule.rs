@@ -4,14 +4,16 @@
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use lina_core::application::affection;
 use lina_core::application::display_rule::{self, Reading};
 use lina_core::application::inner_life::{self, Refusals};
+use lina_core::memory::bonds;
+use lina_core::memory::bonds::{
+    BondEventInput, BondState, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, EventKind,
+    MoodPace, MoodStrength, OWNER_PERSON_ID,
+};
 use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
-use lina_core::world::bonds::{
-    self, BondEventInput, BondState, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource,
-    EventKind, MoodPace, MoodStrength, OWNER_PERSON_ID,
-};
 use lina_mock_magpie::{Magpie, Reply, Request};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -100,7 +102,7 @@ fn asks_what_is_stated(request: &Request) -> bool {
 async fn state(store: &Store, agent: &AgentId) -> BondState {
     store
         .scoped(agent, async |tx| {
-            bonds::read(tx, agent, OWNER_PERSON_ID, SystemTime::now().into()).await
+            affection::read(tx, agent, OWNER_PERSON_ID, SystemTime::now().into()).await
         })
         .await
         .unwrap()
@@ -202,7 +204,7 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
             BondEventInput::deriver_reading(EventKind::RoughWords, key, now.date_naive(), now);
         store
             .scoped(agent, async |tx| {
-                Ok(bonds::apply(tx, &event).await.unwrap())
+                Ok(affection::apply(tx, &event).await.unwrap())
             })
             .await
             .unwrap()
@@ -288,7 +290,7 @@ async fn a_fixed_rule_makes_new_moods_stronger_or_milder() {
                 };
                 store
                     .scoped(&agent, async |tx| {
-                        Ok(bonds::apply(tx, &event).await.unwrap())
+                        Ok(affection::apply(tx, &event).await.unwrap())
                     })
                     .await
                     .unwrap()
@@ -330,13 +332,13 @@ async fn a_fixed_rule_makes_new_moods_stronger_or_milder() {
     let at = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()) - chrono::TimeDelta::days(30);
     let starts = store
         .scoped(&agent, async |tx| {
-            bonds::set_reading(tx, &"0".repeat(64), &persona, None, false, true).await?;
+            affection::set_reading(tx, &"0".repeat(64), &persona, None, false, true).await?;
             let mut starts = Vec::new();
             for (key, days) in [("first", 0), ("repeat", 3)] {
                 let when = at + chrono::TimeDelta::days(days);
                 let kind = EventKind::AdvicePassedOver;
                 let event = BondEventInput::record_fact(kind, key, when.date_naive(), when);
-                starts.push(bonds::apply(tx, &event).await.unwrap().mood_strength);
+                starts.push(affection::apply(tx, &event).await.unwrap().mood_strength);
             }
             Ok(starts)
         })

@@ -12,6 +12,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::application::tastes;
 use crate::goals::drive::LIMITS;
 use crate::goals::run::{LIMIT_WAIT_FLOOR, LIMIT_WAIT_TOTAL};
 use crate::goals::run_result::{self, RunResult};
@@ -26,7 +27,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Input, Kind, Opener, OwnerWords, Said, Turn};
 use crate::text::one_line;
 use crate::world::others::{Other, others};
-use crate::world::{self, responsibilities, tastes};
+use crate::world::{self, responsibilities};
 
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =

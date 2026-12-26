@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lina_core::application::context::system_clock;
 use lina_core::application::inner_layer::StoredInner;
 use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
@@ -24,7 +25,6 @@ use lina_core::talk::presend::{
     Boundary, CheckOutcome, Disabled, DraftReply, NeedsCheck, SafePath, TurnContext,
 };
 use lina_core::talk::{self, TestFrame, TestServices, Turn};
-use lina_core::world::context::system_clock;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
