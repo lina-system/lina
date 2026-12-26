@@ -38,6 +38,7 @@
   {"skill": "maintain-formal-verification-skill", "positive": "Bring our project's formal verification model back in line with code changes and say whether failures are drift or bugs.", "negative": "List the files in src/components."},
   {"skill": "maintain-verification-skill", "positive": "Audit the verify skill periodically to keep the verification skill and feature map honest against a live session.", "negative": "Write a haiku about rain."},
   {"skill": "mandela", "positive": "Audit this eval and benchmark for ground-truth leakage to see if the scorer is self-confirming.", "negative": "Adjust the CSS padding on the header."},
+  {"skill": "measure-design", "positive": "Make this page feel like that site: measure its real colours, type and spacing in a browser first, then check ours against them.", "negative": "Rename this local variable from x to count."},
   {"skill": "modelchk", "positive": "Size this task's run before spending it: pick the cheapest sufficient capability tier and reasoning effort.", "negative": "Unzip archive.tar.gz into build/."},
   {"skill": "multithink", "positive": "Adjudicate these already-collected independent reads by cited evidence alone, never by majority vote.", "negative": "Convert 5 kilometers to miles."},
   {"skill": "nba", "positive": "Read the live cycle state and return the single highest-leverage next best action, not a menu.", "negative": "Explain what chmod 644 means."},
