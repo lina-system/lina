@@ -1,5 +1,6 @@
 """Exercise CI evidence with local GitHub responses and logs."""
 
+from threading import Barrier
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
@@ -81,6 +82,7 @@ class TestProbe(TestCase):
     def test_concrete_diagnostics(self):
         for job, step, line in [
             ("App tests (browser-1)", "Capture at 1280", "  1) [webkit] › chat.spec.ts:2:3 › displays chat ───"),
+            ("App tests (unit)", "Test", " FAIL  web/src/talk.test.ts > talk > keeps the draft"),
             ("Quick lint", "Run pinned Ruff", "F401 Unused import `json`\n --> app.py:1:8"),
             ("Lint", "ruff check .", "app.py:1:8: F401 Unused import `json`"),
             ("Browser service", "Service tests", "test at server.mjs:5:1\n✖ returns 404 (5.1ms)"),
@@ -149,3 +151,13 @@ class TestProbe(TestCase):
             self.dispatch()
         other.update(name="Probe / Detect affected areas")
         self.assertTrue(self.dispatch())
+
+    def test_probes_of_one_round_run_together_and_keep_their_order(self):
+        together = Barrier(3, timeout=30)
+
+        def probe(api, repo, branch, sha, job):
+            together.wait()
+            return sha
+
+        with patch.object(proof, "probe", probe):
+            self.assertEqual(proof.probe_all(None, REPO, "main", ["a", "b", "c"], JOB), ["a", "b", "c"])

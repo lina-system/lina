@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from urllib.parse import quote
 
@@ -107,6 +108,9 @@ def _fingerprint(job: str, row: dict, log: str) -> str:
         evidence = re.findall(r"(?m)^(.+\.[jt]sx?\(\d+,\d+\): error TS\d+: .+)$", log)
         if log.count("error TS") != 1:
             raise Unproved("Incomplete or multiple TypeScript diagnostics.")
+    elif (job, step) == ("App tests (unit)", "Test"):
+        # Vitest names each failed test or file once on a FAIL line.
+        evidence = re.findall(r"(?m)^ FAIL  (.+?) *$", log)
     elif step in {"Design evaluation tests", "Service tests", "Self-tests", "Test"}:
         evidence = re.findall(r"(?m)^test at (.+:\d+)\n✖ (.+) \([\d.]+m?s\)$", log)
     if len(evidence) != 1:
@@ -165,3 +169,9 @@ def probe(api: Api, repo: str, branch: str, sha: str, job: str) -> str:
             raise Unproved("Unknown dispatch status.")
         time.sleep(15)
     raise Unproved("CI probe exceeded 30 minutes.")
+
+
+def probe_all(api: Api, repo: str, branch: str, shas: list[str], job: str) -> list[str]:
+    """Independent probes run at once, so a round takes no longer than its slowest one."""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(lambda sha: probe(api, repo, branch, sha, job), shas))

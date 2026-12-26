@@ -100,29 +100,29 @@ def _check(merges: list[_Merge], index: int) -> None:
             raise Unproved("Merge resolution differs from the isolated PR changes.")
 
 
-def search(green: str, tip: str, probe: Callable[[str], str], failure: str) -> str:
-    """Probe each revision afresh. Success is '', failure is an exact signature."""
+def search(green: str, tip: str, probe_all: Callable[[list[str]], list[str]], failure: str) -> str:
+    """Probe each revision afresh, in two rounds. Success is '', failure is an exact signature."""
     if not failure or not failure.strip():
         raise Unproved("Missing failure signature.")
     _validate(green, tip)
     merges = _history(green, tip)
-    if probe(green) != "":
+    first, *results = probe_all([green, *(merge.sha for merge in merges)])
+    if first != "":
         raise Unproved("The last green also fails.")
-    results = [probe(merge.sha) for merge in merges]
     if failure not in results:
         raise Unproved("The failure did not reproduce.")
     index = results.index(failure)
     if any(result != "" for result in results[:index]) or any(result != failure for result in results[index:]):
         raise Unproved("Unstable results or multiple failure signatures.")
     culprit = merges[index]
-    if probe(culprit.sha) != failure:
-        raise Unproved("The candidate did not repeat the same failure.")
     _check(merges, index)
-    if probe(culprit.side) != failure:
+    repeated, alone, *later = probe_all([culprit.sha, culprit.side, *(merge.side for merge in merges[index + 1:])])
+    if repeated != failure:
+        raise Unproved("The candidate did not repeat the same failure.")
+    if alone != failure:
         raise Unproved("Several merges cause it together or the PR alone fails differently.")
-    for merge in merges[index + 1:]:
-        if probe(merge.side) != "":
-            raise Unproved("A later PR also fails independently.")
+    if any(result != "" for result in later):
+        raise Unproved("A later PR also fails independently.")
     return culprit.sha
 
 

@@ -42,7 +42,7 @@ def test_recheck_evidence_and_test_the_repair(monkeypatch, change):
 
     def search(green, tip, check, evidence):
         assert (green, tip, evidence) == ("parent", "merge", "failure")
-        assert check(tip) == evidence
+        assert check([tip]) == [evidence]
         return tip
 
     monkeypatch.setattr(revert_run, "search", search)

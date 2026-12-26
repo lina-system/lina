@@ -47,11 +47,11 @@ def merge(base, branch, path=None, *, rename=False):
 
 
 def fails_with(*paths):
-    def probe(sha):
-        files = git("ls-tree", "-r", "--name-only", sha).splitlines()
-        return FAILURE if set(paths).issubset(files) else ""
+    def probe_all(shas):
+        trees = [git("ls-tree", "-r", "--name-only", sha).splitlines() for sha in shas]
+        return [FAILURE if set(paths).issubset(files) else "" for files in trees]
 
-    return probe
+    return probe_all
 
 
 def test_checks_each_merge_repeats_culprit_and_isolates_its_pr(green):
@@ -60,25 +60,25 @@ def test_checks_each_merge_repeats_culprit_and_isolates_its_pr(green):
     tip, later = merge(green, "later")
     seen = []
 
-    def probe(sha):
-        seen.append(sha)
-        return fails_with("bad")(sha)
+    def probe_all(shas):
+        seen.append(shas)
+        return fails_with("bad")(shas)
 
     Path("dirty").write_text("keep")
     git("add", "dirty")
-    assert search(green, tip, probe, FAILURE) == bad
-    assert seen == [green, first, bad, tip, bad, side, later]
+    assert search(green, tip, probe_all, FAILURE) == bad
+    assert seen == [[green, first, bad, tip], [bad, side, later]]
     assert inverse(tip, bad) == (side, [{"path": "bad", "type": "blob", "mode": "100644", "sha": None}])
     assert git("rev-parse", "HEAD") == tip
     assert git("status", "--porcelain") == "A  dirty"
 
 
 @pytest.mark.parametrize("answers,reason", [
-    ([FAILURE], "last green"),
+    ([FAILURE, FAILURE, FAILURE], "last green"),
     (["", "", ""], "did not reproduce"),
     (["", FAILURE, ""], "Unstable"),
     (["", FAILURE, FAILURE.rstrip()], "multiple"),
-    (["", "", FAILURE, ""], "repeat"),
+    (["", "", FAILURE, "", FAILURE], "repeat"),
     (["", "", FAILURE, FAILURE, "other"], "differently"),
     (["", FAILURE, FAILURE, FAILURE, FAILURE, FAILURE], "later PR"),
 ])
@@ -87,7 +87,7 @@ def test_inconclusive_runs(green, answers, reason):
     tip, _ = merge(green, "second")
     responses = iter(answers)
     with pytest.raises(Unproved, match=reason):
-        search(green, tip, lambda sha: next(responses), FAILURE)
+        search(green, tip, lambda shas: [next(responses) for _ in shas], FAILURE)
 
 
 def test_joint_failure_only_occurs_with_both_prs(green):
@@ -118,7 +118,7 @@ def test_protected_paths_across_range(green, path, reason, rename, position):
         bad, _ = merge(green, "bad")
     tip = merge(green, "protected", path, rename=rename)[0] if position == "after" else bad
     with pytest.raises(Unproved, match=reason):
-        search(green, tip, lambda sha: pytest.fail("protected history reached probe"), FAILURE)
+        search(green, tip, lambda shas: pytest.fail("protected history reached probe"), FAILURE)
     with pytest.raises(Unproved, match=reason):
         inverse(tip, bad)
 
@@ -151,12 +151,12 @@ def test_invalid_ranges(green):
     direct = commit("direct")
     for start, end in [(side, tip), (green, direct), (tip, green), (tip, tip), ("--all", tip), ("0" * 40, tip)]:
         with pytest.raises(Unproved):
-            search(start, end, lambda sha: pytest.fail("invalid history reached probe"), FAILURE)
+            search(start, end, lambda shas: pytest.fail("invalid history reached probe"), FAILURE)
     for end, candidate in [(direct, tip), (tip, side), (tip, "--all"), (green, tip)]:
         with pytest.raises(Unproved):
             inverse(end, candidate)
     with pytest.raises(Unproved, match="signature"):
-        search(green, tip, lambda sha: pytest.fail("empty signature reached probe"), "")
+        search(green, tip, lambda shas: pytest.fail("empty signature reached probe"), "")
 
 
 def test_inverse_restores_modes_deletions_and_renames(green):

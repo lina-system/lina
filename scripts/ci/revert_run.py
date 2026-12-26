@@ -130,7 +130,7 @@ def identify(api: Api, repo: str, run: Run) -> str:
     if not evidence or evidence != revert_probe.signature(api, repo, run["id"], 2, job):
         raise Unproved("Different failures across attempts.")
     culprit = search(last_green(api, repo, run), tip,
-                     lambda sha: revert_probe.probe(api, repo, branch, sha, job), evidence)
+                     lambda shas: revert_probe.probe_all(api, repo, branch, shas, job), evidence)
     if repeated_job(api, repo, run) != job:
         raise Unproved("The failed job changed during investigation.")
     return culprit
