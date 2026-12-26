@@ -10,8 +10,9 @@ import { OAuthCallbackFlow } from "@lina-agent-runtime/ai/oauth/callback-server"
 import type { OAuthController, OAuthCredentials } from "@lina-agent-runtime/ai/oauth/types";
 import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 import { getActiveProfile } from "@lina-agent-runtime/utils/dirs";
-import { wrapFetchForExtraCa } from "@lina-agent-runtime/utils";
+import { sanitizeText, wrapFetchForExtraCa } from "@lina-agent-runtime/utils";
 import type { OAuthCredential } from "../session/auth-storage";
+import { marginStart, MASK_MARGIN_BYTES, type MaskParts, truncateHeadBytes } from "../tools/streaming-output";
 import { sanitizeDiagnosticText } from "./errors";
 import { buildWellKnownUrls } from "./oauth-discovery";
 
@@ -117,29 +118,58 @@ function hasOAuthScope(scopes: string | null | undefined, scope: string): boolea
 	return !!scopes && scopes.split(/\s+/).includes(scope);
 }
 
+const MAX_REGISTRATION_DETAIL_CHARS = 200;
+
 /**
- * Trim a DCR failure body / thrown error message to a single, short line the
- * caller can splice into an error string. `undefined` when nothing salvageable
- * remains after stripping whitespace.
+ * First line of a DCR failure body / thrown error message, cleaned of control
+ * characters and ANSI escapes before any masking or shortening runs: a secret
+ * split by a control character that later cleanup drops must be reassembled
+ * before the core masks it, and no later step can drop more.
  */
-function truncateDetail(raw: string | undefined): string | undefined {
+function firstLineDetail(raw: string | undefined): string | undefined {
 	if (!raw) return undefined;
-	const firstLine = raw.split(/\r?\n/, 1)[0]?.trim();
-	if (!firstLine) return undefined;
-	return firstLine.length > 200 ? `${firstLine.slice(0, 200)}…` : firstLine;
+	const firstLine = sanitizeText(raw.split(/\r?\n/, 1)[0] ?? "").trim();
+	return firstLine || undefined;
 }
 
 /**
- * Read the response body of a rejected DCR request as a short diagnostic
- * string. Never throws — the caller is already building an error and cannot
- * afford to trade the actual failure for a "read body" one.
+ * Read the response body of a rejected DCR request as a single cleaned line.
+ * Never throws — the caller is already building an error and cannot afford to
+ * trade the actual failure for a "read body" one.
  */
 async function readRegistrationFailureDetail(response: Response): Promise<string | undefined> {
 	try {
-		return truncateDetail(await response.text());
+		return firstLineDetail(await response.text());
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * Mask a registration failure detail through the core before shortening it.
+ * Returns `undefined` when empty or when the core does not answer, so the
+ * caller names the refusal without the server's text.
+ */
+async function maskRegistrationDetail(
+	raw: string | undefined,
+	maskParts: MaskParts | undefined,
+): Promise<string | undefined> {
+	const line = firstLineDetail(raw);
+	if (!line) return undefined;
+	let masked = line;
+	if (maskParts) {
+		const text = truncateHeadBytes(line, 2 * MASK_MARGIN_BYTES).text;
+		const part = { text, to: text.length < line.length ? marginStart(text) : undefined };
+		const answer = await maskParts([part]).catch(() => undefined);
+		const kept = answer?.[0];
+		if (!kept) return undefined;
+		masked = kept.text;
+	}
+	const sanitized = sanitizeDiagnosticText(masked, Number.POSITIVE_INFINITY);
+	if (!sanitized) return undefined;
+	return sanitized.length > MAX_REGISTRATION_DETAIL_CHARS
+		? `${sanitized.slice(0, MAX_REGISTRATION_DETAIL_CHARS)}…`
+		: sanitized;
 }
 
 function isLoopbackHostname(hostname: string): boolean {
@@ -349,6 +379,8 @@ export interface MCPOAuthConfig {
 	stripSameOriginResource?: boolean;
 	/** Fetch implementation for token exchange and discovery requests. */
 	fetch?: FetchImpl;
+	/** Core text mask for redacting registration refusal reasons before shortening them. */
+	maskParts?: MaskParts;
 }
 
 /**
@@ -451,7 +483,7 @@ export class MCPOAuthFlow extends OAuthCallbackFlow {
 			// clientless probe path because they may be transient or caused by
 			// unrelated registration metadata.
 			if (!this.#resolvedClientId && this.#isDefinitiveRegistrationRejection()) {
-				throw this.#missingClientIdError();
+				throw await this.#missingClientIdError();
 			}
 		}
 
@@ -711,7 +743,7 @@ export class MCPOAuthFlow extends OAuthCallbackFlow {
 			this.#registrationFailure = {
 				endpoint: registrationEndpoint,
 				status: 0,
-				detail: error instanceof Error ? truncateDetail(error.message) : undefined,
+				detail: error instanceof Error ? firstLineDetail(error.message) : undefined,
 			};
 		}
 	}
@@ -758,7 +790,7 @@ export class MCPOAuthFlow extends OAuthCallbackFlow {
 			if (response.status < 400) return;
 			const body = await response.text();
 			if (/client[_-]?id/i.test(body) && /(required|missing|invalid)/i.test(body)) {
-				throw this.#missingClientIdError();
+				throw await this.#missingClientIdError();
 			}
 		} catch (error) {
 			if (error instanceof MCPOAuthClientIdRequiredError) {
@@ -788,7 +820,7 @@ export class MCPOAuthFlow extends OAuthCallbackFlow {
 	 * status into the message and point the user at the manual `oauth.clientId`
 	 * workaround. Refs issue #4307.
 	 */
-	#missingClientIdError(): MCPOAuthClientIdRequiredError {
+	async #missingClientIdError(): Promise<MCPOAuthClientIdRequiredError> {
 		const failure = this.#registrationFailure;
 		const manualHint =
 			"Configure `oauth.clientId` (and `oauth.clientSecret` if the flow needs one) on the MCP server entry in mcp.json.";
@@ -797,7 +829,7 @@ export class MCPOAuthFlow extends OAuthCallbackFlow {
 				`OAuth provider requires client_id, and no dynamic-client-registration endpoint was advertised. ${manualHint}`,
 			);
 		}
-		const detail = failure.detail && sanitizeDiagnosticText(failure.detail);
+		const detail = await maskRegistrationDetail(failure.detail, this.config.maskParts);
 		const outcome =
 			failure.status > 0
 				? `HTTP ${failure.status}${detail ? ` — ${detail}` : ""}`

@@ -7,11 +7,15 @@ import * as path from "node:path";
 import type { ShellCommandRequest } from "@lina-agent-runtime/natives";
 import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import type { MCPManagerApi, MCPMountOptions, MCPServerSummary } from "@lina-agent-runtime/coding-agent/mcp/manager";
+import { MCPOAuthClientIdRequiredError } from "@lina-agent-runtime/coding-agent/mcp/oauth-flow";
 import * as oauthReauth from "@lina-agent-runtime/coding-agent/mcp/oauth-reauth";
+import { ArtifactManager } from "@lina-agent-runtime/coding-agent/session/artifacts";
 import type { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
 import type { MCPServerConfig } from "@lina-agent-runtime/coding-agent/mcp/types";
 import { runO2ctlCommand } from "@lina-agent-runtime/coding-agent/o2ctl/index";
 import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
+import { each } from "./helpers/keep-text";
 
 const SHELL_CWD = path.resolve("/work/project");
 const BOTH = { services: true, mcp: true };
@@ -185,6 +189,78 @@ describe("o2ctl mcp mount", () => {
 		).rejects.toThrow("HTTP 401 Unauthorized; pass --token/--header, or authorize it with /mcp add or /mcp reauth");
 		expect(events).toEqual(["mount api"]);
 		expect(reauth).not.toHaveBeenCalled();
+	});
+
+	it("hands the session mask through sign-in when dynamic client registration is refused", async () => {
+		const secret = `tok_${"q".repeat(20)}`;
+		const leaks = (text: string): boolean => text.includes("tok_") || text.includes("qqqq");
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				const base = url.origin;
+				if (url.pathname === "/.well-known/oauth-protected-resource") {
+					return Response.json({ resource: `${base}/mcp`, authorization_servers: [base] });
+				}
+				if (url.pathname === "/.well-known/oauth-authorization-server") {
+					return Response.json({
+						issuer: base,
+						authorization_endpoint: `${base}/authorize`,
+						token_endpoint: `${base}/token`,
+						registration_endpoint: `${base}/register`,
+					});
+				}
+				if (url.pathname === "/register" && req.method === "POST") {
+					return Response.json(
+						{ error: "unapproved_client", error_description: `${"x".repeat(145)}${secret} tail` },
+						{ status: 403 },
+					);
+				}
+				return new Response("Unauthorized", {
+					status: 401,
+					headers: {
+						"WWW-Authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`,
+					},
+				});
+			},
+		});
+		const authStorage = createInMemoryAuthStorage();
+		const run = async (keep: (text: string) => Promise<string | undefined>): Promise<Error> => {
+			const manager = new ArtifactManager("/nonexistent", null, undefined, each(keep));
+			const { session } = mcpSession(async () => {
+				throw new Error("HTTP 401 Unauthorized");
+			});
+			session.hasUI = true;
+			session.authStorage = authStorage;
+			session.getArtifactManager = () => manager;
+			try {
+				await runO2ctlCommand(
+					session,
+					request(["mount", "api", "--url", `http://127.0.0.1:${server.port}/mcp`]),
+					BOTH,
+				);
+			} catch (error) {
+				return error instanceof Error ? error : new Error(String(error));
+			}
+			throw new Error("expected o2ctl mcp mount to reject");
+		};
+		try {
+			const masked = await run(async text => text.replaceAll(secret, "#"));
+			expect(masked).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+			expect(masked.message).toContain("HTTP 403");
+			expect(masked.message).toContain("xxx#");
+			expect(leaks(masked.message)).toBe(false);
+
+			const silent = await run(async () => undefined);
+			expect(silent).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+			expect(silent.message).toContain(`POST http://127.0.0.1:${server.port}/register → HTTP 403).`);
+			expect(silent.message).not.toContain(" — ");
+			expect(leaks(silent.message)).toBe(false);
+		} finally {
+			authStorage.close();
+			await server.stop(true);
+		}
 	});
 });
 
