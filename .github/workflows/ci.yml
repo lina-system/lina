@@ -394,7 +394,7 @@ jobs:
         run: |
           set -euo pipefail
           tests=(cargo test --locked --workspace --features lina-node/test-tools --test memory_suite --)
-          filters=(migrate:: storage_ data_report:: summaries::migrate_ store::a_migration_)
+          filters=(migrate:: storage_ data_report:: summaries::migrate_ store::a_migration_ exclusions::an_exclusion_applied_to_an_older_restore)
           for filter in "${filters[@]}"; do
             "${tests[@]}" --list "$filter" | grep -c "^$filter.*: test$"
           done
