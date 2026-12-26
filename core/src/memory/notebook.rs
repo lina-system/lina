@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! An agent's predictions and the measurements that still support them.
 
 use crate::permissions::redact;

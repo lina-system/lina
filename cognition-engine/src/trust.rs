@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Trust ranking for contested memory lines (lina#152).
 //! Default fallback order for the fast judge (lina#176):
 //! 1. grade (owner > agent > external),

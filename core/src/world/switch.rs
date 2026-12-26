@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! The one World switch and what it means to a writer (lina#1955). Everything that depends on it, on either side of the
 //! core, is given the value read here.
 

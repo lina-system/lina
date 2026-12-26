@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! The person refiner: explicit atomic facts stated by the person become lines on the page of whom they are about.
 
 use std::borrow::Cow;

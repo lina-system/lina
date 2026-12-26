@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! One routing table for World steps (lina#1951).
 //!
 //! Cheap steps use the configured cheap model; only steps whose text the owner reads use the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Meetings between agents, shared work and what an agent hears or reads of another (lina#1635): the event and each
 //! participant's own observation of it. There is no conversation session, room or transcript, and no work authority.
 //!

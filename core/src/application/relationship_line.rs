@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! The sentence of the chat's right panel on how the agent and the person have been lately (lina#179). The agent writes
 //! it from its relationship memory alone, so nothing of its mood, affection or their events can reach it.
 

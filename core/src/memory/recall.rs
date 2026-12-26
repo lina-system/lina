@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 

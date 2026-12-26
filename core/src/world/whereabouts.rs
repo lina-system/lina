@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Where an agent spends its time and when: places the person states, and places its own episodes bear out
 //! (`docs/core/world.md`, lina#96). Only the functions of this domain write them.
 

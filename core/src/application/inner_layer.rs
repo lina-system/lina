@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Brings an agent's private inner layer (`memory.inner_notes`, lina#567) into live conversation. The World snapshot
 //! and the notes belong to two domains that do not read each other, so they meet here.
 

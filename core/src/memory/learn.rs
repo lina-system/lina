@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Learning review gate and findings (lina#154, lina#155): queues a review only when two
 //! independent sessions cite distinct sources on non-overlapping subjects, enforces rate limits,
 //! bounds input with fixed rules first, deduplicates shown evidence, validates every cited id,

@@ -107,7 +107,8 @@ The world engine (Cradle) has no folder yet. Identity access is in `core/src/wor
 - **Ignored Rust tests, `.only` or snapshot assertions.** `scripts/ci/check_anti_slop.py` fails on them.
 - **Bringing back an old name.** `scripts/ci/check_old_names.py` lists them and the current ones.
 - **A file in `cognition-engine/`, `core/src/memory/` or `core/src/world/` that is missing from `LICENSES/module-files.txt`.**
-  These folders have their own licence, and `scripts/ci/check_ported_notices.py` fails.
+  These folders have their own licence, and `scripts/ci/check_ported_notices.py` fails. It also fails on a new part of
+  `core/src/application/` until the list or the script names it.
 
 ## COMMANDS
 

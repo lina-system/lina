@@ -14,7 +14,7 @@ Database-backed memory adapters (`core/src/memory/trust.rs`, `core/src/memory/re
 
 ## License
 
-The source files here, and the memory files of `core` that [LICENSES/module-files.txt](../LICENSES/module-files.txt) covers, are under the [LINA Module License 1.0](../LICENSES/LINA-Module-1.0.txt): use as part of LINA only, unless a separate written grant allows more.
+The source files here, and the files of `core` that [LICENSES/module-files.txt](../LICENSES/module-files.txt) covers, are under the [LINA Module License 1.1](../LICENSES/LINA-Module-1.1.txt): use as part of Psyche or LINA only, unless a separate written grant allows more.
 
 ## Verification
 

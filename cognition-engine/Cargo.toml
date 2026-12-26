@@ -3,7 +3,7 @@ name = "lina-cognition"
 version.workspace = true
 edition = "2024"
 publish = false
-license = "LicenseRef-LINA-Module-1.0"
+license = "LicenseRef-LINA-Module-1.1"
 
 [dependencies]
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Per-agent affection and mood toward the person, and how a mood shows (`docs/core/world.md`, lina#179).
 //! The agent's settings come from the core (`application::affection`).
 //!

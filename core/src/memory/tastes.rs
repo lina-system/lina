@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.1
 //! Gate-managed per-agent tastes, and how tastes and whereabouts show in a prompt (`docs/core/world.md`, lina#96,
 //! lina#2224). Where an agent spends its time is World's (`world::whereabouts`); the core joins the two
 //! (`application::tastes`).
