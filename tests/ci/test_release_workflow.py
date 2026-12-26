@@ -1,5 +1,6 @@
 """Release checks still run on every supported event, but a tag cannot report a release."""
 
+import os
 import subprocess
 from graphlib import TopologicalSorter
 from pathlib import Path
@@ -19,6 +20,48 @@ def _workflow():
 def _needs(job):
     needs = job.get("needs", [])
     return [needs] if isinstance(needs, str) else needs
+
+
+@pytest.mark.parametrize("tail,status,accepted", [
+    ("[]", 0, True),
+    ("null", 0, False),
+    ("{", 0, False),
+    ("[]", 1, False),
+    ('[{"title":"First release","state":"open","open_issues":1}]', 0, False),
+])
+def test_first_tag_checks_every_milestone_page(tmp_path, tail, status, accepted):
+    steps = _workflow()["jobs"]["version"]["steps"]
+    gate = next(step for step in steps if step.get("name") == "The release may be made")
+    assert condition(gate["if"], {"github": {"ref_type": "tag"}})
+    root = WORKFLOW.parents[2]
+    for directory in ("scripts", ".github"):
+        (tmp_path / directory).symlink_to(root / directory, target_is_directory=True)
+    notes = tmp_path / "docs/releases/0.0.1.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("Done: clean installation and restore passed.\n")
+    # Shell functions keep this test offline and leave the checkout's refs untouched.
+    setup = r"""
+    gh() {
+        [[ "$*" == "api --paginate repos/o/r/milestones?state=all&per_page=100" ]] || exit 9
+        echo '[{"title":"First release","state":"closed","open_issues":0}]'
+        echo "$TAIL"
+        return "$STATUS"
+    }
+    git() {
+        case "$1" in
+            branch) echo main ;;
+            tag) echo v0.0.1 ;;
+            *) exit 9 ;;
+        esac
+    }
+    """
+    result = subprocess.run(
+        ["bash", "-e", "-c", setup + gate["run"]], cwd=tmp_path,
+        env=dict(os.environ, GITHUB_REF_NAME="v0.0.1", GITHUB_REPOSITORY="o/r",
+                 GITHUB_SHA="abc", RUNNER_TEMP=str(tmp_path), TAIL=tail, STATUS=str(status)),
+        text=True, capture_output=True,
+    )
+    assert (result.returncode == 0) == accepted, result.stderr
 
 
 def _scheduled(jobs, event, ref_type, failed=None):

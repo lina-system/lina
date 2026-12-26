@@ -113,6 +113,23 @@ def test_a_failed_download_ends_in_time_and_names_the_next_step(home, answer, wh
     assert not installed
 
 
+@pytest.mark.parametrize("body", [b"[]", b" \r\n[\n \t\r\n]\t\n"])
+def test_an_empty_release_list_reports_no_release(home, body):
+    done, installed = _install(home, lambda connection, path: _send(connection, body))
+    assert done.returncode == 1
+    assert "no release is published yet" in done.stderr
+    assert not installed
+
+
+@pytest.mark.parametrize("body", [b"", b"[", b"[]\ntrailing", b"[\f]", b"[\0]", b'{"releases":[]}', b"[{}]"])
+def test_an_unreadable_release_list_does_not_mean_no_release(home, body):
+    done, installed = _install(home, lambda connection, path: _send(connection, body))
+    assert done.returncode == 1
+    assert "could not read the newest release" in done.stderr
+    assert "no release is published yet" not in done.stderr
+    assert not installed
+
+
 def test_a_slow_download_that_still_moves_goes_on(home):
     archive = (home / "lina-server-2.0.0-linux-x86_64.tar.gz").read_bytes()
 

@@ -15,17 +15,17 @@ LINA does not operate a bug bounty program.
 
 ## Supported versions
 
-During the alpha, fixes ship in the next alpha `v0.1.0-alpha.N`; there are no fix releases of an older one. Candidates, nightly and development builds do not receive fixes.
+Fixes ship in the next [stable release](docs/development/versioning.md#version-numbers) on `main`, starting with `0.0.1`. We do not backport fixes to older releases or issue fixes for historical alphas, candidates, daily or development builds. [Server releases are paused](docs/development/ci.md#nightly-run). Please continue to report vulnerabilities privately.
 
 ## Scope
 
 ### In scope
 
-- Core (`crates/lina-core` and `services/store/`).
-- Agent engine (`engine/`, built as `lina-agent-runtime`).
-- Node program (`crates/lina-core/src/bin/lina-node`, built as `lina-node`).
-- Web app (`app/`).
-- macOS helper (`helper/macos/`).
+- Core (`core/`).
+- Storage and agent runtime (`lina-agent-runtime`) shipped with LINA, now maintained in [Psyche](https://github.com/thisisjun786/psyche).
+- Node program (`services/node/`, built as `lina-node`).
+- Web app (`apps/web/` and `apps/client/`).
+- macOS helper (`services/helper/macos/`).
 - Release archives published on the [releases page](https://github.com/lina-system/lina/releases) (`lina-server-*.tar.gz`, `lina-agent-runtime-*.tar.gz`, `SHA256SUMS`, and their build attestations).
 
 ### Out of scope
@@ -35,6 +35,6 @@ During the alpha, fixes ship in the next alpha `v0.1.0-alpha.N`; there are no fi
 
 ## What to expect
 
-When you submit a report, maintainers review it and send an acknowledgement. Confirmed in-scope vulnerabilities receive a fix in the next alpha release and a published GitHub Security Advisory, as in [GHSA-vwfc-32wf-7vcc](https://github.com/lina-system/lina/security/advisories/GHSA-vwfc-32wf-7vcc).
+When you submit a report, maintainers review it and send an acknowledgement. Confirmed in-scope vulnerabilities receive a fix in the next stable release and a published GitHub Security Advisory, as in [GHSA-vwfc-32wf-7vcc](https://github.com/lina-system/lina/security/advisories/GHSA-vwfc-32wf-7vcc).
 
 LINA makes no response-time promises.

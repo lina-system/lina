@@ -1280,7 +1280,7 @@ dependencies = [
 
 [[package]]
 name = "lina-core"
-version = "0.1.0-alpha.2"
+version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "lina-node"
-version = "0.1.0-alpha.2"
+version = "0.0.1"
 dependencies = [
  "axum",
  "base16ct",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "lina-telegram"
-version = "0.1.0-alpha.2"
+version = "0.0.1"
 dependencies = [
  "base16ct",
  "base64 0.23.1",

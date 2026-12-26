@@ -1,6 +1,6 @@
 ---
 name: release-upgrade-safety
-description: "Run the pre-release upgrade-safety audit before tagging a v<version> release: verify tag-diff migration immutability, store upgrade and rollback readiness, version and dependency pins, and release-branch discipline."
+description: "Audit a stable release on main before tagging it. Verify migration immutability, store upgrade and rollback readiness, version and dependency pins, and release evidence."
 ---
 
 # Release upgrade safety
@@ -11,14 +11,16 @@ and store migration rules live in [docs/store.md](../../../docs/store.md).
 The root workspace release checks and server release are [unavailable](../../../docs/development/not-running-yet.md)
 until the core, node, Telegram bridge and runtime build for every release target and the package
 can initialize and upgrade a store. Keep the tag on hold until all gates below pass.
+CI still runs nightly. Scheduled Release is paused and `Server release unavailable` blocks tags.
 
 ## Release gates
 
 ### 1. Migration immutability and hygiene
 
 Use [Psyche's migration checks](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/.agents/skills/store-migration/SKILL.md)
-at the revision the candidate ships. Compare against the migrations shipped with the previous
-LINA release tag on this release line. The candidate is already on `main`, so comparing against
+at the revision the candidate ships. `0.0.1` has no prior stable release. Verify the initial
+schema against Psyche's migration history. For later releases compare against the migrations
+shipped with the previous stable LINA tag. The candidate is already on `main`, so comparing against
 `origin/main` can miss the entire interval. Reject any modification, deletion or rename of a
 released migration. Check numbering and data removal for every new migration in the interval.
 
@@ -46,8 +48,10 @@ Verify `Cargo.toml`, `apps/package.json`, `Cargo.lock`, and `apps/package-lock.j
 release version, `changelog.d/` fragments are folded into `CHANGELOG.md` via
 `scripts/release/fold_changelog.py`, toolchains stay pinned (`rust-toolchain.toml`,
 `apps/native/rust-toolchain.toml`), the root workspace passes the dependency checks in `deny.toml`,
-inherited-source notices are clean, and public text leaks no personal data. Run these checks
-from the LINA repository root.
+inherited-source notices are clean, and public text leaks no personal data. Verify the exact
+Psyche dependency pin once integrated. The pin and server-advertised minimum app version
+are pending. Until the server advertises a minimum, check that the app requires the same release.
+Run these checks from the LINA repository root.
 
 ```sh
 cargo-deny --locked check bans sources
@@ -61,25 +65,34 @@ node apps/scripts/check-personal-data.ts --files README.md CHANGELOG.md
 
 ### 4. Tag discipline
 
-1. Audit the one commit the release is tagged on: if anything merges after a run, run it again on the new commit.
-2. Wait until every required check on that commit is green.
-3. Obtain owner approval and tag that exact commit `v<version>`. Never move or delete a published tag.
+1. Audit the exact commit on `main`. Repeat the audit if the candidate changes. Verify the next
+   [stable number](../../../docs/development/versioning.md#version-numbers) matches the intended tag.
+2. For `0.0.1` only, require exactly one milestone named `First release`, closed with zero open
+   issues. Closing it never triggers a release. Later versions have no milestone requirement.
+3. For every release, including `0.0.1`, verify exactly one `Done: <evidence>` line in the version's release notes
+   describes the checks and observed results on the final candidate. No table is required.
+4. Wait for all required checks, including a passing latest finished nightly or manual CI run on
+   `main` and a passing nightly or manual CI run on this commit. Complete the install audit below.
+5. Obtain owner approval and tag that exact commit `v<version>`. Never move or delete a published tag.
 
 ### 5. Install and upgrade on the candidate
 
 Before the tag, on the archives of an isolated build of the candidate commit (a manual Release run or the pull
 request's, never a live server):
 
-1. Clean install: the run's `Install` jobs pass (install.sh from the archives, a first answer, a second run changes
-   nothing, and `check_upgrade.sh`: the previous release upgrades, and its automatic backup is restored under it). Then join one node with `lina-node join` and see it in `GET /api/lina/nodes`.
-2. Upgrade straight from the last public release (`v0.0.1-alpha.1.1` before `v0.1.0-alpha.1`): install it, write
+1. Require the `Install` jobs to pass. Run `install.sh` from the archives, verify a first answer
+   and confirm a second install changes nothing. Join one node with `lina-node join` and see it in
+   `GET /api/lina/nodes`. For `0.0.1`, verify a fresh store and a backup and restore on the candidate.
+   There is no previous stable release. Preserve legacy `0.1.0-alpha.2` installations separately.
+   Automatic downgrade refusal and a one-time migration remain unimplemented.
+2. From the second stable release onward, require `check_upgrade.sh` to upgrade the previous stable
+   release and restore its automatic backup under that previous release. Also install it, write
    synthetic data (conversations, goals, a joined node), take a `data report`, upgrade to the candidate with the
    command of [docs/operations/install.md](../../../docs/operations/install.md#upgrade), which takes the backup, and compare
    `data report --before`. Then take the way back (the restore command it printed; the old release must answer again)
    and run the upgrade a second time.
-3. Run 1 and 2, and the exit check of each milestone `.github/release-milestones.json` declares for the version (for an
-   alpha, of each epic its notes name), which the release notes record as `Done: <evidence>`, on the same final
-   candidate commit: if anything merges after a run, run it again on the new commit.
+3. Run the applicable install, upgrade and release exit checks on the same final candidate commit.
+   Repeat them if the candidate changes.
 
 A throwaway machine in a container usually mounts `/tmp` without the right to run programs: run `data read-back`
 there with `TMPDIR` set to a folder that allows it, or every agent fails with `no_hello`.
