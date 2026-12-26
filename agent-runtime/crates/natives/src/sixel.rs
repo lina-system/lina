@@ -187,4 +187,67 @@ mod tests {
 		assert!(decode_sixel(b"not sixel").is_err());
 		assert!(decode_sixel(b"\x1bPq\"1;1;9000;9000\x1b\\").is_err());
 	}
+
+	#[test]
+	fn decodes_stored_multicolor_partial_transparency_and_damaged_inputs() {
+		// Expected dimensions, pixels, and error behavior captured from the
+		// original decoder on commit aa0aa4b86.
+		let multicolor = concat!(
+			"\x1bP9;1;0q\"1;1;20;18",
+			"#0;2;93;7;12#1;2;9;84;28#2;2;17;24;90#3;2;68;36;19#4;2;95;80;10",
+			"#5;2;10;90;85#6;2;85;15;75#7;2;40;40;40#8;2;75;75;75#9;2;100;50;0",
+			"#10;2;0;50;100#11;2;50;100;0#12;2;50;0;100#13;2;0;100;50#14;2;100;0;50",
+			"#15;2;20;60;30#16;2;60;20;30#17;2;30;20;60#18;1;120;50;100#200;2;12;34;56",
+			"!20?-?#1$!1?w#2$!2?~#3$!3?F#4$!4?w#5$!5?~#6$!6?F#7$!7?w#8$!8?~#9$!9?F",
+			"?#11$!11?~#12$!12?F#13$!13?w#14$!14?~#15$!15?F#16$!16?w#17$!17?~#18$!18?F",
+			"#200$!19?w-#0;2;0;100;0#0~?#200~?!4?#0F#200w\x1b\\",
+		);
+		let png = decode_sixel(multicolor.as_bytes()).unwrap();
+		let (w, h, rgba) = decode_png(&png);
+		assert_eq!((w, h), (20, 18));
+		let expected: &[(u32, u32, [u8; 4])] = &[
+			(0, 0, [0, 0, 0, 0]),
+			(10, 5, [0, 0, 0, 0]),
+			(19, 0, [0, 0, 0, 0]),
+			(0, 6, [0, 0, 0, 0]),
+			(10, 6, [0, 0, 0, 0]),
+			(1, 6, [0, 0, 0, 0]),
+			(1, 10, [23, 214, 71, 255]),
+			(2, 6, [43, 61, 230, 255]),
+			(2, 10, [43, 61, 230, 255]),
+			(3, 6, [173, 92, 48, 255]),
+			(3, 10, [0, 0, 0, 0]),
+			(5, 6, [26, 230, 217, 255]),
+			(9, 6, [255, 128, 0, 255]),
+			(12, 6, [128, 0, 255, 255]),
+			(15, 6, [51, 153, 77, 255]),
+			(18, 6, [255, 0, 0, 255]),
+			(19, 9, [31, 87, 143, 255]),
+			(0, 12, [0, 255, 0, 255]),
+			(1, 12, [0, 0, 0, 0]),
+			(2, 12, [31, 87, 143, 255]),
+			(3, 12, [0, 0, 0, 0]),
+			(8, 12, [0, 255, 0, 255]),
+			(8, 16, [0, 0, 0, 0]),
+			(9, 12, [0, 0, 0, 0]),
+			(9, 16, [31, 87, 143, 255]),
+		];
+		for &(x, y, px) in expected {
+			assert_eq!(pixel(&rgba, w, x, y), px, "pixel ({x}, {y})");
+		}
+
+		// Truncated palette sequence matches original 1x1 black pixel output.
+		let trunc_png = decode_sixel(b"\x1bPq#1;2;100;0").unwrap();
+		let (tw, th, trgba) = decode_png(&trunc_png);
+		assert_eq!((tw, th), (1, 1));
+		assert_eq!(pixel(&trgba, tw, 0, 0), [0, 0, 0, 255]);
+
+		// Damaged huge repeat is rejected with the original limit error.
+		let err = decode_sixel(b"\x1bPq!5000000~").unwrap_err();
+		assert!(
+			err.reason
+				.contains("SIXEL image dimensions exceed the decode limit"),
+			"{err}"
+		);
+	}
 }
