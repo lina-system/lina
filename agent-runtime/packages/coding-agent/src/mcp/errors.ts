@@ -549,3 +549,9 @@ export function formatMCPToolFailure(error: unknown, serverName: string, toolNam
 	lines.push(`next: ${nextStep(diagnostic)}`);
 	return lines.join("\n");
 }
+
+/** An error's text for a log. A `SyntaxError` quotes what it could not parse, which is a server's text. */
+export function errorForLog(error: unknown): string {
+	if (error instanceof SyntaxError) return error.name;
+	return error instanceof Error ? error.message : String(error);
+}

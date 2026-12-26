@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -35,7 +35,7 @@ import {
 	MCPMeta,
 	requestMeta,
 } from "@lina-agent-runtime/coding-agent/mcp/protocol";
-import { postmortem, removeWithRetries, withTimeout } from "@lina-agent-runtime/utils";
+import { logger, postmortem, removeWithRetries, withTimeout } from "@lina-agent-runtime/utils";
 import { rejectionOf, trackUnhandled } from "../helpers/rejection";
 import { httpSpec, realDeps } from "./upstream-support";
 
@@ -1612,6 +1612,25 @@ describe("handshake-era Streamable HTTP GET listener", () => {
 		expect(methodsOf(seen)).toEqual(["GET", "GET"]);
 		expect(seen[1].headers.has("Last-Event-ID")).toBe(false);
 		await withTimeout(upstream.close(), SETTLE_MS, "the replacement listener outlived close");
+	});
+
+	it("logs a broken stream without the credentials of its address or the text it carried", async () => {
+		const logged = Promise.withResolvers<unknown[]>();
+		const debug = spyOn(logger, "debug").mockImplementation((...entry: unknown[]) => {
+			if (entry[0] === "HTTP SSE stream error") logged.resolve(entry);
+		});
+		try {
+			const { url } = serve(() => new Response("data: RAWNOTE\n\n", SSE));
+			const upstream = await legacyUpstream(`${url}?token=RAWTOKEN`, { timeoutMs: 0 });
+
+			await upstream.startSSEListener();
+
+			const entry = JSON.stringify(await withTimeout(logged.promise, SETTLE_MS, "the broken stream was not logged"));
+			expect(entry).toContain("/mcp");
+			expect(entry).not.toContain("RAW");
+		} finally {
+			debug.mockRestore();
+		}
 	});
 
 	it("stops reopening a listener that repeatedly closes without messages", async () => {
