@@ -427,6 +427,7 @@ pub struct Core {
 pub enum Release {
     Disk,
     Unavailable,
+    MissingCommit(String),
     NotHanded,
     CheckoutFailed,
 }
@@ -601,6 +602,9 @@ impl Core {
         let body = match reason {
             Release::Disk => json!({"disk_refused":held}),
             Release::Unavailable => json!({"release":held}),
+            Release::MissingCommit(commit) => {
+                json!({"release":held,"missing_commit":commit})
+            }
             Release::NotHanded => json!({"release":held,"not_handed":true}),
             Release::CheckoutFailed => json!({"checkout_failed":held}),
         };
