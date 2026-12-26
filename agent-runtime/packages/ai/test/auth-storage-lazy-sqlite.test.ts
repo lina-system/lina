@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as cipherMod from "@lina-agent-runtime/ai/auth/credential-cipher";
 import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
-import { openSqliteDatabase } from "@lina-agent-runtime/utils";
+import { openSqliteDatabase, tryAcquireFileLock } from "@lina-agent-runtime/utils";
 import { removeWithRetries } from "../../utils/src/temp";
 
 const tempDirs: string[] = [];
@@ -130,11 +130,47 @@ test("a synchronous read does not set up a database that another opener is still
 	try {
 		await started.promise;
 		expect(reader.listProviders()).toEqual([]);
+		expect(reader.pollExternalChanges()).toBe(false);
+		reader.setCache("key", "value", 4_000_000_000);
 		finish.resolve();
 		expect(await creating).toEqual([]);
+		expect(reader.pollExternalChanges()).toBe(true);
 	} finally {
 		finish.resolve();
 		reader.close();
+	}
+});
+
+test("a removal waits for an opener that is still at work and then takes effect", async () => {
+	const dbPath = path.join(await makeTempDir(), "agent.db");
+	const removers = [
+		await SqliteAuthCredentialStore.open(dbPath),
+		await SqliteAuthCredentialStore.open(dbPath),
+	] as const;
+	const writer = await SqliteAuthCredentialStore.open(dbPath);
+	try {
+		await writer.replaceAuthCredentials("one", [{ type: "api_key", key: "synthetic-one" }]);
+		await writer.replaceAuthCredentials("two", [{ type: "api_key", key: "synthetic-two" }]);
+		const opener = tryAcquireFileLock(`${dbPath}.init`);
+		expect(opener).toBeDefined();
+		const removals = [removers[0].deleteProvider("one"), removers[1].replaceAuthCredentials("two", [])];
+		opener?.release();
+		await Promise.all(removals);
+		expect(writer.listProviders()).toEqual([]);
+	} finally {
+		for (const store of [...removers, writer]) store.close();
+	}
+});
+
+test("unlock without a choice keeps the encryption the unopened store asked for", async () => {
+	const dbPath = path.join(await makeTempDir(), "agent.db");
+	const store = await SqliteAuthCredentialStore.open(dbPath, { encrypt: true });
+	try {
+		const load = spyOn(cipherMod, "loadCredentialCipher").mockResolvedValue(undefined);
+		await store.unlock({ encrypt: undefined });
+		expect(load).toHaveBeenCalledWith({ create: true });
+	} finally {
+		store.close();
 	}
 });
 

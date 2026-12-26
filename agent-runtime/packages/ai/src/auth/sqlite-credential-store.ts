@@ -525,6 +525,11 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		if (this.#closed) throw new RangeError("Cannot use a closed database");
 		if (this.#db || !this.#dbPath) return;
 		const dbPath = this.#dbPath;
+		if (isInitLockActive(dbPath)) {
+			throw Object.assign(new Error("Credential store is busy: another opener is still creating it"), {
+				code: "SQLITE_BUSY",
+			});
+		}
 		const dir = path.dirname(dbPath);
 		if (!fsSync.existsSync(dir)) fsSync.mkdirSync(dir, { recursive: true, mode: 0o700 });
 		// Pick up an already-unlocked vault cipher so sync reads open sealed rows and preserve encrypt: true.
@@ -643,7 +648,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 
 	async unlock(options: { encrypt?: CredentialEncryption } = {}): Promise<void> {
 		if (!this.#db) {
-			this.#openOptions = { ...this.#openOptions, ...options };
+			if (options.encrypt !== undefined) this.#openOptions = { ...this.#openOptions, encrypt: options.encrypt };
 			await this.#ensureOpenAsync();
 			return;
 		}
@@ -1254,8 +1259,10 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		if (this.#closed) throw new RangeError("Cannot use a closed database");
 		// Validate before opening SQLite so refused non-MCP OAuth writes never create a DB file.
 		for (const credential of credentials) serializeCredential(provider, credential);
-		if (credentials.length === 0 && !this.#hasDb()) return [];
-		await this.#ensureOpenAsync();
+		// Clearing a provider needs no file. An existing one is opened in turn, so the removal is never lost.
+		if (credentials.length === 0) await this.prepareForRead();
+		else await this.#ensureOpenAsync();
+		if (!this.#db) return [];
 		const result = this.#db!.transaction((providerName: string, items: AuthCredential[]) => {
 			const existing = this.#activeRows(providerName).map(row => ({
 				id: row.id,
@@ -1468,9 +1475,10 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 
 	async deleteAuthCredentials(provider: string, disabledCause: string): Promise<void> {
 		if (this.#closed) return;
+		if (!this.#db) await this.prepareForRead();
+		if (!this.#db) return;
 		try {
-			if (!this.#hasDb()) return;
-			(this.#stmtDisableProvider ??= this.#db!.prepare(SQL_DISABLE_PROVIDER)).run(
+			(this.#stmtDisableProvider ??= this.#db.prepare(SQL_DISABLE_PROVIDER)).run(
 				normalizeDisabledCause(disabledCause),
 				provider,
 			);
@@ -1715,9 +1723,8 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	pollExternalChanges(): boolean {
 		if (this.#closed) throw new RangeError("Cannot use a closed database");
 		if (!this.#db) {
-			if (!this.#existsOnDisk()) return false;
 			try {
-				this.#materializeSync();
+				if (!this.#hasDb()) return false;
 			} catch (err) {
 				if (isSqliteBusyError(err)) return false;
 				if (isSqliteCorruptionError(err)) return true;
