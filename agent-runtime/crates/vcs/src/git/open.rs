@@ -456,9 +456,10 @@ impl GitRepo {
 					unsafe_head_ref = true;
 					return None;
 				}
-				let shared = name.starts_with("refs/heads/")
-					|| name.starts_with("refs/tags/")
-					|| name.starts_with("refs/remotes/");
+				let shared = name.starts_with("refs/")
+					&& !name.starts_with("refs/worktree/")
+					&& !name.starts_with("refs/bisect/")
+					&& !name.starts_with("refs/rewritten/");
 				Some(if shared {
 					self.info().common_dir.join(name)
 				} else {
@@ -466,6 +467,16 @@ impl GitRepo {
 				})
 			});
 		let ref_sk = ref_path.as_deref().and_then(FileStamp::from_path_kind);
+		// Do not cache across chained symbolic refs (e.g. HEAD -> alias -> main)
+		// or unreadable loose refs; only HEAD, its direct ref file, and
+		// packed-refs are stamped.
+		let chained_symref = ref_path.as_deref().is_some_and(|p| {
+			ref_sk.is_some()
+				&& match std::fs::read_to_string(p) {
+					Ok(s) => s.trim_start().starts_with("ref:"),
+					Err(_) => true,
+				}
+		});
 		let any_sym = head_sk.is_some_and(|(_, s)| s)
 			|| packed_sk.is_some_and(|(_, s)| s)
 			|| ref_sk.is_some_and(|(_, s)| s);
@@ -490,6 +501,7 @@ impl GitRepo {
 		};
 		let settled = !any_sym
 			&& !unsafe_head_ref
+			&& !chained_symref
 			&& head_stamp.is_some_and(|s| s.is_fresh(now))
 			&& packed_stamp.is_none_or(|s| s.is_fresh(now))
 			&& ref_stamp.is_none_or(|s| s.is_fresh(now));
@@ -4261,5 +4273,71 @@ mod tests {
 		fs::write(bad_head_dir.join(".git/HEAD"), "ref: refs/heads/../../outside\n").unwrap();
 		let _ = head_repo.cached_head_tree();
 		assert!(lock(&head_repo.cache).head.is_none(), "unsafe HEAD ref target must not be cached");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn chained_symbolic_head_ref_updates_are_observed_for_status_and_cached_diff() {
+		let exclusive = ExclusiveCounters::acquire();
+		let settle = || exclusive.advance_clock_past_racy_window();
+		let git_stdout = |dir: &Path, args: &[&str]| -> String {
+			let out = Command::new("git")
+				.current_dir(dir)
+				.args(args)
+				.output()
+				.unwrap();
+			assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+			String::from_utf8(out.stdout).unwrap()
+		};
+		let cached_opts =
+			crate::types::DiffOptions { cached: true, ..crate::types::DiffOptions::default() };
+		let base = tempfile::tempdir().unwrap();
+
+		for (label, pack_refs) in [("loose-main", false), ("packed-main", true)] {
+			let dir = base.path().join(label);
+			fs::create_dir_all(&dir).unwrap();
+			init_fast_repo(&dir);
+			fs::write(dir.join("a.txt"), "v1\n").unwrap();
+			git(&dir, &["add", "a.txt"]);
+			git(&dir, &["commit", "-q", "-m", "v1"]);
+			let c1 = git_stdout(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+			fs::write(dir.join("a.txt"), "v2\n").unwrap();
+			git(&dir, &["add", "a.txt"]);
+			git(&dir, &["commit", "-q", "-m", "v2"]);
+			git(&dir, &["symbolic-ref", "refs/heads/alias", "refs/heads/main"]);
+			git(&dir, &["symbolic-ref", "HEAD", "refs/heads/alias"]);
+			if pack_refs {
+				git(&dir, &["pack-refs", "--all", "--prune"]);
+				assert!(
+					!dir.join(".git/refs/heads/main").exists(),
+					"{label}: main should live only in packed-refs"
+				);
+			}
+			settle();
+			let repo = GitRepo::require(&dir).unwrap();
+			assert_eq!(
+				repo.status_summary().unwrap(),
+				StatusSummary { staged: 0, unstaged: 0, untracked: 0 },
+				"{label}: initial status"
+			);
+			assert_eq!(repo.diff_text(&cached_opts).unwrap(), "", "{label}: initial cached diff");
+			assert!(
+				lock(&repo.cache).head.is_none(),
+				"{label}: chained symbolic ref must not populate HEAD tree cache"
+			);
+
+			git(&dir, &["update-ref", "refs/heads/main", &c1]);
+			let expected_diff = git_stdout(&dir, &["diff", "--cached"]);
+			assert_eq!(
+				repo.status_summary().unwrap(),
+				StatusSummary { staged: 1, unstaged: 0, untracked: 0 },
+				"{label}: status must reflect moved main"
+			);
+			assert_eq!(
+				repo.diff_text(&cached_opts).unwrap(),
+				expected_diff,
+				"{label}: cached diff must reflect moved main"
+			);
+		}
 	}
 }
