@@ -1321,6 +1321,7 @@ impl Folder {
                             let elsewhere = fs::metadata(new.dir())?.dev()
                                 != self.in_use.file()?.metadata()?.dev();
                             let transient = std::sync::atomic::AtomicBool::new(false);
+                            let missing = Mutex::new(None);
                             let made = async {
                                 checkout
                                     .make_try(&new, given, &self.log)
@@ -1332,8 +1333,7 @@ impl Folder {
                                             SetUp::Git(step)
                                         }
                                         MakeError::MissingCommit(commit) => {
-                                            *self
-                                                .missing_commit
+                                            *missing
                                                 .lock()
                                                 .unwrap_or_else(PoisonError::into_inner) =
                                                 Some(commit);
@@ -1360,7 +1360,17 @@ impl Folder {
                                     pause *= 2;
                                     attempt += 1;
                                 }
-                                Err(err) => return Err(err),
+                                Err(err) => {
+                                    if matches!(err, SetUp::Git(_)) {
+                                        *self
+                                            .missing_commit
+                                            .lock()
+                                            .unwrap_or_else(PoisonError::into_inner) = missing
+                                            .into_inner()
+                                            .unwrap_or_else(PoisonError::into_inner);
+                                    }
+                                    return Err(err);
+                                }
                             }
                         }
                     };
@@ -5618,12 +5628,58 @@ exec "$REAL_GIT" "$@"
             matches!(full, Some(SetUp::Io(ref e)) if e.kind() == io::ErrorKind::StorageFull),
             "{full:?}"
         );
+        assert_eq!(folder.missing_commit(), None);
         // Clearing on the next attempt prevents stale state from leaking to unrelated failures.
         given.pinned = None;
         given.repo = Some(temp.path().join("nowhere").display().to_string());
         let _ = folder
             .checkout_with(&given, None, |_| Ok(CLONE_KEEPS_FREE + 1))
             .await;
+        assert_eq!(folder.missing_commit(), None);
+    }
+
+    #[tokio::test]
+    async fn a_missing_pinned_commit_is_not_retried_and_a_transient_failure_clears_missing_commit() {
+        use std::sync::{Arc, Mutex};
+
+        let recorder = || {
+            let waits = Arc::new(Mutex::new(Vec::<Duration>::new()));
+            let log = Arc::clone(&waits);
+            let wait = move |d: Duration| {
+                log.lock().unwrap().push(d);
+                std::future::ready(())
+            };
+            (waits, wait)
+        };
+
+        let temp = TempDir::new("missing-vs-transient");
+        let (_, bare, mut given) = area_and_run(temp.path());
+        let missing = "f".repeat(40);
+        given.pinned = Some(
+            serde_json::from_value(serde_json::json!({"node": "n", "setup": "s", "checkout": missing}))
+                .unwrap(),
+        );
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+
+        let (core, _hits) = flaky_repo(&bare, given.claim, vec![]);
+        let (waits, wait) = recorder();
+        let err = folder
+            .checkout_with_wait(&given, core.repository(&given), disk::free, wait)
+            .await
+            .err();
+        assert!(matches!(err, Some(SetUp::Git(ref step)) if step == "checkout"), "{err:?}");
+        assert!(waits.lock().unwrap().is_empty(), "missing commit must not be retried");
+        assert_eq!(folder.missing_commit().as_deref(), Some(missing.as_str()));
+
+        // A subsequent transient failure on the same folder (pinned) must not leave stale missing_commit.
+        let (core, _hits) = flaky_repo(&bare, given.claim, vec![503]);
+        let (waits, wait) = recorder();
+        let err = folder
+            .checkout_with_wait(&given, core.repository(&given), disk::free, wait)
+            .await
+            .err();
+        assert!(matches!(err, Some(SetUp::Git(ref step)) if step == "clone"), "{err:?}");
+        assert!(waits.lock().unwrap().is_empty(), "pinned run must not retry transient clone");
         assert_eq!(folder.missing_commit(), None);
     }
 }
