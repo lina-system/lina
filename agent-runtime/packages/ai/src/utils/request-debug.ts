@@ -6,13 +6,9 @@ import { decodeRequestBodyBytes } from "./request-body";
 const REQUEST_DEBUG_ENV = "PI_REQ_DEBUG";
 const textEncoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
-
 let nextSessionId = 1;
 
-type RequestBodyInit = NonNullable<RequestInit["body"]>;
-
 type RequestDebugBody = { body: unknown } | { bodyText: string } | { bodyBase64: string } | { bodyUnavailable: string };
-
 export type RequestDebugHeaders = Headers | Record<string, string | string[] | number | undefined | null> | undefined;
 
 export interface RequestDebugPayload {
@@ -24,14 +20,6 @@ export interface RequestDebugPayload {
 	bodyBase64?: string;
 	bodyUnavailable?: string;
 	protocol?: string;
-}
-
-interface ReservedRequestDebugFile {
-	id: number;
-	requestPath: string;
-	responsePath: string;
-	handle: fs.FileHandle;
-	overwrite: boolean;
 }
 
 export interface RequestDebugResponseLog {
@@ -47,52 +35,46 @@ export interface RequestDebugSession {
 	wrapResponse(response: Response): Promise<Response>;
 }
 
-function isRequestDebugEnvEnabled(): boolean {
+export function isRequestDebugEnabled(): boolean {
 	return Bun.env[REQUEST_DEBUG_ENV] === "1";
 }
 
-export function isRequestDebugEnabled(): boolean {
-	return isRequestDebugEnvEnabled();
-}
-
 export async function createRequestDebugSession(payload: RequestDebugPayload): Promise<RequestDebugSession> {
-	const { id, requestPath, responsePath, handle, overwrite } = await reserveRequestDebugFile();
-	const requestDump: Record<string, unknown> = {
+	const { id, requestPath, responsePath, handle } = await reserveRequestDebugFile();
+	const headers = redactHeaders(headersToRecord(payload.headers));
+	const dump: Record<string, unknown> = {
 		id,
 		protocol: payload.protocol ?? "http",
 		method: payload.method,
 		url: payload.url,
+		...(headers ? { headers } : {}),
+		...(payload.body !== undefined ? { body: payload.body } : {}),
+		...(payload.bodyText !== undefined ? { bodyText: payload.bodyText } : {}),
+		...(payload.bodyBase64 !== undefined ? { bodyBase64: payload.bodyBase64 } : {}),
+		...(payload.bodyUnavailable !== undefined ? { bodyUnavailable: payload.bodyUnavailable } : {}),
 	};
-	const headers = redactHeaders(headersToRecord(payload.headers));
-	if (headers) requestDump.headers = headers;
-	if (payload.body !== undefined) requestDump.body = payload.body;
-	if (payload.bodyText !== undefined) requestDump.bodyText = payload.bodyText;
-	if (payload.bodyBase64 !== undefined) requestDump.bodyBase64 = payload.bodyBase64;
-	if (payload.bodyUnavailable !== undefined) requestDump.bodyUnavailable = payload.bodyUnavailable;
-
 	try {
-		await handle.writeFile(`${JSON.stringify(requestDump, null, 2)}\n`, "utf8");
+		await handle.writeFile(`${JSON.stringify(dump, null, 2)}\n`, "utf8");
 	} finally {
 		await handle.close();
 	}
-
-	return new FileRequestDebugSession(id, requestPath, responsePath, overwrite);
+	return new FileRequestDebugSession(id, requestPath, responsePath);
 }
 
-/**
- * Dump a fetch-shaped request to `rr-session-N.json`; the returned session's
- * `wrapResponse` streams the raw response into `rr-session-N.res.log`. Called
- * per request by `transportFetch` while `PI_REQ_DEBUG=1`.
- */
+/** Dump a fetch request to `rr-session-N.json`; `wrapResponse` streams into `rr-session-N.res.log`. */
 export async function createFetchRequestDebugSession(
 	input: string | URL | Request,
 	init: RequestInit | undefined,
 ): Promise<RequestDebugSession> {
-	const headers = resolveRequestHeaders(input, init);
+	const headers = init?.headers
+		? new Headers(init.headers)
+		: input instanceof Request
+			? new Headers(input.headers)
+			: new Headers();
 	const body = await snapshotRequestBody(input, init, headers.get("content-type"), headers.get("content-encoding"));
 	return createRequestDebugSession({
-		method: resolveRequestMethod(input, init),
-		url: resolveRequestUrl(input),
+		method: (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase(),
+		url: input instanceof Request ? input.url : input.toString(),
 		headers,
 		...body,
 	});
@@ -102,19 +84,16 @@ class FileRequestDebugSession implements RequestDebugSession {
 	readonly id: number;
 	readonly requestPath: string;
 	readonly responsePath: string;
-	readonly #overwriteResponseLog: boolean;
 
-	constructor(id: number, requestPath: string, responsePath: string, overwriteResponseLog: boolean) {
+	constructor(id: number, requestPath: string, responsePath: string) {
 		this.id = id;
 		this.requestPath = requestPath;
 		this.responsePath = responsePath;
-		this.#overwriteResponseLog = overwriteResponseLog;
 	}
 
 	async openResponseLog(statusLine: string, headers?: RequestDebugHeaders): Promise<RequestDebugResponseLog> {
-		const handle = await fs.open(this.responsePath, this.#overwriteResponseLog ? "w" : "wx");
-		const headerBlock = formatResponseHeaderBlock(statusLine, headers);
-		await handle.write(textEncoder.encode(headerBlock));
+		const handle = await fs.open(this.responsePath, "wx");
+		await handle.write(textEncoder.encode(formatResponseHeaderBlock(statusLine, headers)));
 		return new FileRequestDebugResponseLog(handle);
 	}
 
@@ -124,7 +103,6 @@ class FileRequestDebugSession implements RequestDebugSession {
 			await log.close();
 			return response;
 		}
-
 		const reader = response.body.getReader();
 		const teed = new ReadableStream<Uint8Array>({
 			async pull(controller) {
@@ -150,13 +128,18 @@ class FileRequestDebugSession implements RequestDebugSession {
 				}
 			},
 		});
-
 		const wrapped = new Response(teed, {
 			status: response.status,
 			statusText: response.statusText,
 			headers: response.headers,
 		});
-		copyResponseMetadata(wrapped, response);
+		if (response.url) {
+			try {
+				Object.defineProperty(wrapped, "url", { value: response.url, configurable: true });
+			} catch {
+				// Non-configurable Response.url on some runtimes.
+			}
+		}
 		return wrapped;
 	}
 }
@@ -195,43 +178,18 @@ class FileRequestDebugResponseLog implements RequestDebugResponseLog {
 	}
 }
 
-function copyResponseMetadata(target: Response, source: Response): void {
-	const sourceUrl = source.url;
-	if (!sourceUrl) return;
-	try {
-		Object.defineProperty(target, "url", { value: sourceUrl, configurable: true });
-	} catch {
-		// Some runtimes may expose Response.url as non-configurable. The body
-		// capture remains correct; callers that need url already tolerate the
-		// platform default on other response wrappers in this package.
-	}
-}
-
-async function reserveRequestDebugFile(): Promise<ReservedRequestDebugFile> {
+async function reserveRequestDebugFile() {
 	for (;;) {
 		const id = nextSessionId++;
 		const requestPath = `rr-session-${id}.json`;
 		try {
 			const handle = await fs.open(requestPath, "wx");
-			return { id, requestPath, responsePath: `rr-session-${id}.res.log`, handle, overwrite: false };
+			return { id, requestPath, responsePath: `rr-session-${id}.res.log`, handle };
 		} catch (error) {
-			if (isFileExistsError(error)) continue;
+			if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "EEXIST") continue;
 			throw error;
 		}
 	}
-}
-
-function resolveRequestMethod(input: string | URL | Request, init: RequestInit | undefined): string {
-	return (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-}
-
-function resolveRequestUrl(input: string | URL | Request): string {
-	return input instanceof Request ? input.url : input.toString();
-}
-
-function resolveRequestHeaders(input: string | URL | Request, init: RequestInit | undefined): Headers {
-	if (init?.headers) return new Headers(init.headers);
-	return input instanceof Request ? new Headers(input.headers) : new Headers();
 }
 
 async function snapshotRequestBody(
@@ -240,30 +198,27 @@ async function snapshotRequestBody(
 	contentType: string | null,
 	contentEncoding: string | null,
 ): Promise<RequestDebugBody | undefined> {
-	if (init?.body !== undefined && init.body !== null) return snapshotBodyInit(init.body, contentType, contentEncoding);
+	const body = init?.body;
+	if (body !== undefined && body !== null) {
+		if (typeof body === "string") return snapshotText(body, contentType);
+		if (body instanceof URLSearchParams) return { bodyText: body.toString() };
+		if (body instanceof FormData) return { bodyUnavailable: "FormData" };
+		if (body instanceof Blob)
+			return snapshotBytes(new Uint8Array(await body.arrayBuffer()), body.type || contentType, contentEncoding);
+		if (body instanceof ArrayBuffer) return snapshotBytes(new Uint8Array(body), contentType, contentEncoding);
+		if (ArrayBuffer.isView(body))
+			return snapshotBytes(
+				new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+				contentType,
+				contentEncoding,
+			);
+		if (body instanceof ReadableStream) return { bodyUnavailable: "ReadableStream" };
+		return { bodyText: String(body) };
+	}
 	if (input instanceof Request && input.body) {
 		return snapshotBytes(new Uint8Array(await input.clone().arrayBuffer()), contentType, contentEncoding);
 	}
 	return undefined;
-}
-
-async function snapshotBodyInit(
-	body: RequestBodyInit,
-	contentType: string | null,
-	contentEncoding: string | null,
-): Promise<RequestDebugBody> {
-	if (typeof body === "string") return snapshotText(body, contentType);
-	if (body instanceof URLSearchParams) return { bodyText: body.toString() };
-	if (body instanceof FormData) return { bodyUnavailable: "FormData" };
-	if (body instanceof Blob) {
-		return snapshotBytes(new Uint8Array(await body.arrayBuffer()), body.type || contentType, contentEncoding);
-	}
-	if (body instanceof ArrayBuffer) return snapshotBytes(new Uint8Array(body), contentType, contentEncoding);
-	if (ArrayBuffer.isView(body)) {
-		return snapshotBytes(new Uint8Array(body.buffer, body.byteOffset, body.byteLength), contentType, contentEncoding);
-	}
-	if (body instanceof ReadableStream) return { bodyUnavailable: "ReadableStream" };
-	return { bodyText: String(body) };
 }
 
 function snapshotBytes(
@@ -272,8 +227,6 @@ function snapshotBytes(
 	contentEncoding: string | null,
 ): RequestDebugBody {
 	try {
-		// Dump what the server decodes, not the compressed wire bytes; the
-		// recorded `content-encoding` header still shows how it was sent.
 		return snapshotText(utf8Decoder.decode(decodeRequestBodyBytes(bytes, contentEncoding)), contentType);
 	} catch {
 		return { bodyBase64: Buffer.from(bytes).toString("base64") };
@@ -281,25 +234,21 @@ function snapshotBytes(
 }
 
 function snapshotText(text: string, contentType: string | null): RequestDebugBody {
-	if (isJsonContentType(contentType) || looksLikeJson(text)) {
+	const lower = contentType?.toLowerCase() ?? "";
+	const trimmed = text.trimStart();
+	if (
+		lower.includes("application/json") ||
+		lower.includes("+json") ||
+		trimmed.startsWith("{") ||
+		trimmed.startsWith("[")
+	) {
 		try {
 			return { body: JSON.parse(text) };
 		} catch {
-			// Fall through to bodyText: malformed JSON is still useful as raw text.
+			// Malformed JSON stays raw text.
 		}
 	}
 	return { bodyText: text };
-}
-
-function isJsonContentType(contentType: string | null): boolean {
-	if (!contentType) return false;
-	const lower = contentType.toLowerCase();
-	return lower.includes("application/json") || lower.includes("+json");
-}
-
-function looksLikeJson(text: string): boolean {
-	const trimmed = text.trimStart();
-	return trimmed.startsWith("{") || trimmed.startsWith("[");
 }
 
 function formatResponseHeaderBlock(statusLine: string, headers?: RequestDebugHeaders): string {
@@ -308,11 +257,8 @@ function formatResponseHeaderBlock(statusLine: string, headers?: RequestDebugHea
 	if (record) {
 		for (const name in record) {
 			const value = record[name];
-			if (Array.isArray(value)) {
-				for (const item of value) lines.push(`${name}: ${item}`);
-			} else {
-				lines.push(`${name}: ${value}`);
-			}
+			if (Array.isArray(value)) for (const item of value) lines.push(`${name}: ${item}`);
+			else lines.push(`${name}: ${value}`);
 		}
 	}
 	return `${lines.join("\r\n")}\r\n\r\n`;
@@ -321,23 +267,19 @@ function formatResponseHeaderBlock(statusLine: string, headers?: RequestDebugHea
 function headersToRecord(headers: RequestDebugHeaders): Record<string, string | string[]> | undefined {
 	if (!headers) return undefined;
 	const record: Record<string, string | string[]> = {};
-	let hasHeaders = false;
+	let has = false;
 	if (headers instanceof Headers) {
 		headers.forEach((value, key) => {
-			hasHeaders = true;
+			has = true;
 			record[key] = value;
 		});
 	} else {
 		for (const key in headers) {
 			const value = headers[key];
 			if (value === undefined || value === null) continue;
-			hasHeaders = true;
+			has = true;
 			record[key] = Array.isArray(value) ? value.map(String) : String(value);
 		}
 	}
-	return hasHeaders ? record : undefined;
-}
-
-function isFileExistsError(error: unknown): boolean {
-	return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "EEXIST";
+	return has ? record : undefined;
 }

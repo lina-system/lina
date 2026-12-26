@@ -205,14 +205,30 @@ describe("OpenAI-family first-event timeouts", () => {
 		});
 
 		it(`${name} keeps caller cancellation distinct from the timeout`, async () => {
-			const controller = new AbortController();
-			setTimeout(() => controller.abort(), 5);
-			const result = await run({
-				fetch: hanging,
-				streamFirstEventTimeoutMs: 50,
-				signal: controller.signal,
-			});
-			expect(result).toMatchObject({ stopReason: "aborted", errorMessage: expect.stringMatching(/abort/i) });
+			vi.useFakeTimers();
+			try {
+				const controller = new AbortController();
+				const started = Promise.withResolvers<void>();
+				const fetch: FetchImpl = async (input, init) => {
+					started.resolve();
+					return hanging(input, init);
+				};
+				const resultPromise = run({
+					fetch,
+					streamFirstEventTimeoutMs: 50,
+					signal: controller.signal,
+				});
+				await started.promise;
+				for (let i = 0; i < 100 && vi.getTimerCount() === 0; i++) await Promise.resolve();
+				expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+				controller.abort();
+				vi.advanceTimersByTime(50);
+				const result = await resultPromise;
+				expect(result).toMatchObject({ stopReason: "aborted", errorMessage: expect.stringMatching(/abort/i) });
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it(`${name} accepts delayed setup within the request budget`, async () => {

@@ -9,6 +9,7 @@ import {
 } from "@lina-agent-runtime/catalog/compat/image-tokenization";
 import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { isRecord } from "@lina-agent-runtime/utils/type-guards";
+import { unpackCascade } from "../src/compat/cascade";
 import rules from "../src/compat/rules.json";
 import { fixtureModel } from "./helpers/ucatalog1";
 
@@ -294,7 +295,7 @@ describe("compiled image-tokenization payloads", () => {
 	it("carry every field their regime prices with", () => {
 		const offenders: string[] = [];
 		let checked = 0;
-		for (const rule of rules.cascade.rules) {
+		for (const rule of unpackCascade(rules.cascade, rules.files).rules) {
 			const catalog: Record<string, unknown> | undefined = rule.catalog;
 			if (catalog?.imageTokenization === undefined) continue;
 			checked++;

@@ -2,7 +2,8 @@
  * SQLite-backed model cache for atomic cross-process access.
  * Replaces per-provider JSON files with a single cache.db.
  */
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { type } from "@lina-agent-runtime/schema";
 import {
@@ -49,9 +50,22 @@ const HEADER_RESTORE_VERSION = 1;
  * hash catches every KDL policy edit even when the package version is unchanged.
  */
 const MODEL_MATERIALIZATION_VERSION = 2;
-const plainModelPolicy = `app-${VERSION}:builder-${MODEL_MATERIALIZATION_VERSION}:rules-${rules.version}-${rules.hash}`;
-// Old binaries must never mistake a compact compat reference for a resolved compat record.
-const compactModelPolicy = `${plainModelPolicy}:compat-ref-1`;
+let plainModelPolicy: string | undefined;
+let compactModelPolicy: string | undefined;
+
+function getPlainModelPolicy(): string {
+	if (plainModelPolicy === undefined) {
+		plainModelPolicy = `app-${VERSION}:builder-${MODEL_MATERIALIZATION_VERSION}:rules-${rules.version}-${rules.hash}`;
+		// Old binaries must never mistake a compact compat reference for a resolved compat record.
+		compactModelPolicy = `${plainModelPolicy}:compat-ref-1`;
+	}
+	return plainModelPolicy;
+}
+
+function getCompactModelPolicy(): string {
+	if (compactModelPolicy === undefined) getPlainModelPolicy();
+	return compactModelPolicy!;
+}
 
 interface CacheRowMeta {
 	provider_id: string;
@@ -508,6 +522,65 @@ function withModelCacheDb<T>(dbPath: string | undefined, useDb: (db: Database) =
 	return runModelCacheDb(resolvedPath, shared, useDb);
 }
 
+function getOpenDb(resolvedPath: string, shared: boolean): Database | null {
+	if (shared) return sharedDb && sharedDbPath === resolvedPath ? sharedDb : null;
+	return pinnedDbs.get(resolvedPath)?.db ?? null;
+}
+
+/**
+ * Runs a read-only cache lookup without `fs.existsSync`, directory creation,
+ * or schema DDL on unretained handles: when no open handle exists, open the
+ * SQLite file `{ readonly: true }` directly and treat `SQLITE_CANTOPEN` as an
+ * absent database without creating any file. Non-absence errors fall back to
+ * `runModelCacheDb` when `recover` is true (e.g. an older schema missing a
+ * side table, or transient `SQLITE_BUSY` waiting on `busy_timeout`).
+ */
+function runReadOnlyModelCacheDb<T>(
+	resolvedPath: string,
+	shared: boolean,
+	useDb: (db: Database, openHandle: boolean) => T,
+	onMissing: () => T,
+	recover = true,
+): T {
+	const openDb = getOpenDb(resolvedPath, shared);
+	if (openDb !== null) {
+		try {
+			return useDb(openDb, true);
+		} catch (error) {
+			if (!recover || !isSqliteCorruptionError(error)) throw error;
+			return runModelCacheDb(resolvedPath, shared, db => useDb(db, true), true);
+		}
+	}
+	if (resolvedPath === ":memory:") return onMissing();
+	let db: Database;
+	try {
+		db = new Database(resolvedPath, { readonly: true });
+	} catch (error) {
+		// SQLITE_CANTOPEN covers both absent files (ENOENT) and existing unreadable ones (EACCES).
+		if ((error as { code?: unknown } | null)?.code === "SQLITE_CANTOPEN" && !fs.existsSync(resolvedPath)) {
+			return onMissing();
+		}
+		if (!recover) throw error;
+		return runModelCacheDb(resolvedPath, shared, open => useDb(open, true), true);
+	}
+	// Existing shared or pinned DB: promote once so repeat reads reuse the open handle instead of reopening per call.
+	if (shared || pinnedDbs.has(resolvedPath)) {
+		db.close();
+		return runModelCacheDb(resolvedPath, shared, open => useDb(open, true), recover);
+	}
+	let closed = false;
+	try {
+		return useDb(db, false);
+	} catch (error) {
+		db.close();
+		closed = true;
+		if (!recover) throw error;
+		return runModelCacheDb(resolvedPath, shared, open => useDb(open, false), true);
+	} finally {
+		if (!closed) db.close();
+	}
+}
+
 /**
  * Whether none of the given namespaces has a payload for this build. Stale
  * rows also count: an offline resolver can still use them. Never reads model
@@ -517,15 +590,16 @@ export function areModelCacheRowsAbsent(providerIds: readonly string[], dbPath?:
 	if (providerIds.length === 0) return true;
 	try {
 		const { resolvedPath, shared } = resolveCacheDb(dbPath);
-		return runModelCacheDb(
+		return runReadOnlyModelCacheDb(
 			resolvedPath,
 			shared,
 			db => {
 				const stmt = db.query<{ found: number }, [string, string, string]>(`
 					WITH wanted(id) AS (SELECT value FROM json_each(?))
 					SELECT 1 AS found ${PREFERRED_CACHE_ROW} WHERE m.version = ${CACHE_SCHEMA_VERSION} LIMIT 1`);
-				return stmt.get(JSON.stringify(providerIds), compactModelPolicy, plainModelPolicy) === null;
+				return stmt.get(JSON.stringify(providerIds), getCompactModelPolicy(), getPlainModelPolicy()) === null;
 			},
+			() => true,
 			false, // An unreadable database does not establish absence.
 		);
 	} catch {
@@ -542,12 +616,17 @@ export interface ComposedCatalogDescriptor {
 
 export function readComposedCatalogDescriptor(dbPath?: string): ComposedCatalogDescriptor | null {
 	try {
-		return withModelCacheDb(dbPath, db =>
-			db
-				.query<ComposedCatalogDescriptor, []>(
-					"SELECT inputs, created_at, expires_at FROM composed_catalog WHERE slot=1",
-				)
-				.get(),
+		const { resolvedPath, shared } = resolveCacheDb(dbPath);
+		return runReadOnlyModelCacheDb(
+			resolvedPath,
+			shared,
+			db =>
+				db
+					.query<ComposedCatalogDescriptor, []>(
+						"SELECT inputs, created_at, expires_at FROM composed_catalog WHERE slot=1",
+					)
+					.get(),
+			() => null,
 		);
 	} catch {
 		return null;
@@ -574,39 +653,53 @@ export function staticCatalogSources(
 	dbPath?: string,
 ): { identity: string; members: Map<string, string>; updatedAt: Map<string, number> } | undefined {
 	try {
-		return withModelCacheDb(dbPath, db => {
-			const byNamespace = new Map<string, CacheRowMeta>();
-			if (namespaces.length > 0) {
-				const stmt = db.query<CacheRowMeta, [string, string, string]>(`
-					WITH wanted(id) AS (SELECT value FROM json_each(?))
-					SELECT ${CACHE_ROW_COLUMNS} ${CACHE_ROW_FROM} WHERE m.version = ${CACHE_SCHEMA_VERSION}`);
-				for (const row of stmt.iterate(JSON.stringify(namespaces), compactModelPolicy, plainModelPolicy)) {
-					byNamespace.set(row.provider_id, row);
+		const { resolvedPath, shared } = resolveCacheDb(dbPath);
+		return runReadOnlyModelCacheDb(
+			resolvedPath,
+			shared,
+			db => {
+				const byNamespace = new Map<string, CacheRowMeta>();
+				if (namespaces.length > 0) {
+					const stmt = db.query<CacheRowMeta, [string, string, string]>(`
+						WITH wanted(id) AS (SELECT value FROM json_each(?))
+						SELECT ${CACHE_ROW_COLUMNS} ${CACHE_ROW_FROM} WHERE m.version = ${CACHE_SCHEMA_VERSION}`);
+					for (const row of stmt.iterate(
+						JSON.stringify(namespaces),
+						getCompactModelPolicy(),
+						getPlainModelPolicy(),
+					)) {
+						byNamespace.set(row.provider_id, row);
+					}
 				}
-			}
-			const updatedAt = new Map<string, number>();
-			const members = new Map<string, string>();
-			const identities = [];
-			for (const id of namespaces) {
-				const row = byNamespace.get(id);
-				if (!row) {
-					identities.push([id]);
-					continue;
+				const updatedAt = new Map<string, number>();
+				const members = new Map<string, string>();
+				const identities = [];
+				for (const id of namespaces) {
+					const row = byNamespace.get(id);
+					if (!row) {
+						identities.push([id]);
+						continue;
+					}
+					if (!row.models_hash) return undefined;
+					const state = rowState(row);
+					updatedAt.set(id, state.updatedAt);
+					const age = now - state.updatedAt;
+					const member = `${payloadIdentity(row)}:${state.authoritative}:${age >= 0 && age <= ttlMs}`;
+					members.set(id, member);
+					identities.push([id, member]);
 				}
-				if (!row.models_hash) return undefined;
-				const state = rowState(row);
-				updatedAt.set(id, state.updatedAt);
-				const age = now - state.updatedAt;
-				const member = `${payloadIdentity(row)}:${state.authoritative}:${age >= 0 && age <= ttlMs}`;
-				members.set(id, member);
-				identities.push([id, member]);
-			}
-			return {
-				identity: `${plainModelPolicy}:${Bun.hash(JSON.stringify(identities)).toString(36)}`,
-				members,
-				updatedAt,
-			};
-		});
+				return {
+					identity: `${getPlainModelPolicy()}:${Bun.hash(JSON.stringify(identities)).toString(36)}`,
+					members,
+					updatedAt,
+				};
+			},
+			() => ({
+				identity: `${getPlainModelPolicy()}:${Bun.hash(JSON.stringify(namespaces.map(id => [id]))).toString(36)}`,
+				members: new Map(),
+				updatedAt: new Map(),
+			}),
+		);
 	} catch {
 		return undefined;
 	}
@@ -614,14 +707,20 @@ export function staticCatalogSources(
 
 export function readComposedCatalog(inputs: string, now: number, dbPath?: string): Uint8Array | undefined {
 	try {
-		return withModelCacheDb(dbPath, db => {
-			const row = db
-				.query<{ payload: Uint8Array; checksum: string }, [string, number]>(
-					"SELECT payload, checksum FROM composed_catalog WHERE slot=1 AND inputs=?1 AND created_at<=?2 AND expires_at>?2",
-				)
-				.get(inputs, now);
-			return row && Bun.hash(row.payload).toString(36) === row.checksum ? row.payload : undefined;
-		});
+		const { resolvedPath, shared } = resolveCacheDb(dbPath);
+		return runReadOnlyModelCacheDb(
+			resolvedPath,
+			shared,
+			db => {
+				const row = db
+					.query<{ payload: Uint8Array; checksum: string }, [string, number]>(
+						"SELECT payload, checksum FROM composed_catalog WHERE slot=1 AND inputs=?1 AND created_at<=?2 AND expires_at>?2",
+					)
+					.get(inputs, now);
+				return row && Bun.hash(row.payload).toString(36) === row.checksum ? row.payload : undefined;
+			},
+			() => undefined,
+		);
 	} catch {
 		return undefined;
 	}
@@ -666,7 +765,13 @@ function selectThinkingCapability(db: Database, key: ThinkingCapabilityCacheKey)
 /** Read raw thinking-capability metadata through the shared, corruption-recovering cache connection. */
 export function readCachedThinkingCapability(key: ThinkingCapabilityCacheKey, dbPath?: string): string | undefined {
 	try {
-		return withModelCacheDb(dbPath, db => selectThinkingCapability(db, key));
+		const { resolvedPath, shared } = resolveCacheDb(dbPath);
+		return runReadOnlyModelCacheDb(
+			resolvedPath,
+			shared,
+			db => selectThinkingCapability(db, key),
+			() => undefined,
+		);
 	} catch {
 		return undefined;
 	}
@@ -769,14 +874,17 @@ export interface EndpointTypeCacheKey {
 /** Read raw endpoint-type detection JSON through the shared, corruption-recovering cache connection. */
 export function readCachedEndpointType(key: EndpointTypeCacheKey, dbPath?: string): string | undefined {
 	try {
-		return withModelCacheDb(
-			dbPath,
+		const { resolvedPath, shared } = resolveCacheDb(dbPath);
+		return runReadOnlyModelCacheDb(
+			resolvedPath,
+			shared,
 			db =>
 				db
 					.query<{ detection: string }, [string, string]>(
 						"SELECT detection FROM endpoint_type_detection WHERE provider_id = ? AND base_url = ?",
 					)
 					.get(key.provider, key.baseUrl)?.detection,
+			() => undefined,
 		);
 	} catch {
 		return undefined;
@@ -819,31 +927,25 @@ function readTableInfo(db: Database): TableInfoRow[] {
 	}
 }
 
+const CACHE_SCHEMA_MIGRATIONS: readonly (readonly [string, string])[] = [
+	["materialization_policy", "TEXT NOT NULL DEFAULT ''"],
+	["static_fingerprint", "TEXT NOT NULL DEFAULT ''"],
+	["header_omitted_model_ids", "TEXT NOT NULL DEFAULT '[]'"],
+	["unrestorable_header_model_ids", "TEXT NOT NULL DEFAULT '[]'"],
+	// Existing v10 rows get 0, distinguishing markers produced by the old id-only
+	// header matcher from rows written after request-model header matching.
+	["header_restore_version", "INTEGER NOT NULL DEFAULT 0"],
+	// Rows from older binaries keep '' (never equal), so they are re-read in full
+	// until the next write records their hash; no version bump needed.
+	["models_hash", "TEXT NOT NULL DEFAULT ''"],
+];
+
 function migrateCacheSchema(db: Database): void {
 	const columns = readTableInfo(db);
-	if (!columns.some(column => column.name === "materialization_policy")) {
-		db.run("ALTER TABLE model_cache ADD COLUMN materialization_policy TEXT NOT NULL DEFAULT ''");
-	}
-	if (!columns.some(column => column.name === "static_fingerprint")) {
-		db.run("ALTER TABLE model_cache ADD COLUMN static_fingerprint TEXT NOT NULL DEFAULT ''");
-	}
-	if (!columns.some(column => column.name === "header_omitted_model_ids")) {
-		db.run("ALTER TABLE model_cache ADD COLUMN header_omitted_model_ids TEXT NOT NULL DEFAULT '[]'");
-	}
-	if (!columns.some(column => column.name === "unrestorable_header_model_ids")) {
-		db.run("ALTER TABLE model_cache ADD COLUMN unrestorable_header_model_ids TEXT NOT NULL DEFAULT '[]'");
-	}
-	if (!columns.some(column => column.name === "header_restore_version")) {
-		// Existing v10 rows get 0, distinguishing markers produced by the
-		// old id-only header matcher from rows written after request-model
-		// header matching was introduced.
-		db.run("ALTER TABLE model_cache ADD COLUMN header_restore_version INTEGER NOT NULL DEFAULT 0");
-	}
-	if (!columns.some(column => column.name === "models_hash")) {
-		// Rows from older binaries keep '' (never equal), so they are re-read in
-		// full until the next write records their hash; no version bump needed.
-		// Older binaries rewriting a row via INSERT OR REPLACE reset it to ''.
-		db.run("ALTER TABLE model_cache ADD COLUMN models_hash TEXT NOT NULL DEFAULT ''");
+	for (const [name, ddl] of CACHE_SCHEMA_MIGRATIONS) {
+		if (!columns.some(column => column.name === name)) {
+			db.run(`ALTER TABLE model_cache ADD COLUMN ${name} ${ddl}`);
+		}
 	}
 	// Rows predating v11 may carry credential-bearing request headers (v10 could
 	// still persist derived computer-use headers), so purge them and scrub the
@@ -952,7 +1054,7 @@ function parseMaterializedModels<TApi extends Api>(serialized: string, policy: s
 			const model = parsed[i];
 			const ref = model?.compat;
 			if (typeof ref === "number") {
-				if (policy !== compactModelPolicy || !Number.isInteger(ref) || ref < 0 || ref >= i) return null;
+				if (policy !== getCompactModelPolicy() || !Number.isInteger(ref) || ref < 0 || ref >= i) return null;
 				const compat = parsed[ref].compat;
 				if (compat === undefined) return null;
 				copies ??= [];
@@ -979,7 +1081,7 @@ function payloadHash(models: string): string {
 /** Include the encoding in the key: a numeric compat reference is invalid in a plain snapshot. */
 function payloadKey(serialized: string, hash: string, policy: string): string {
 	const digest = hash || payloadHash(serialized);
-	return policy === compactModelPolicy ? digest : `plain:${digest}`;
+	return policy === getCompactModelPolicy() ? digest : `plain:${digest}`;
 }
 
 function parsePayload<TApi extends Api>(serialized: string, hash: string, policy: string): Model<TApi>[] | null {
@@ -1048,14 +1150,12 @@ function readCache<TApi extends Api>(
 		// across calls on the same connection: per-call handles always query.
 		const { resolvedPath, shared } = resolveCacheDb(dbPath);
 		const key = readCacheKey(resolvedPath, providerId);
-		return runModelCacheDb(resolvedPath, shared, db => {
-			const generation = shared || pinnedDbs.has(resolvedPath) ? dbReadGeneration(db) : null;
-			const cached = readRowCache.get(key);
-			if (generation !== null && cached?.generation === generation) {
-				// Freshness is time-relative: recompute per call from the
-				// cached row's updatedAt so a long-lived process goes stale.
-				return forReader(withFreshness(cached.entry as CacheEntry<TApi> | null, ttlMs, now), use);
-			}
+		const readRow = (
+			db: Database,
+			cached: ReadRowCacheEntry | undefined,
+			generation: ReadGeneration | null,
+			openHandle: boolean,
+		) => {
 			// Any commit (to any provider) bumps data_version. Revalidate the
 			// scalars and fetch the payload only on a hash miss, in one snapshot.
 			const row = db
@@ -1064,11 +1164,57 @@ function readCache<TApi extends Api>(
 					providerId,
 					cached?.meta?.models_hash || null,
 					cached?.meta?.materialization_policy ?? null,
-					compactModelPolicy,
-					plainModelPolicy,
+					getCompactModelPolicy(),
+					getPlainModelPolicy(),
 				);
+			// Pre-v11 rows may carry credential-bearing headers (#5780); on a read-only
+			// miss, throw to fall back to the read-write opener so migrateCacheSchema purges them.
+			if (
+				row === null &&
+				!openHandle &&
+				db
+					.query<{ found: number }, [number]>("SELECT 1 AS found FROM model_cache WHERE version < ? LIMIT 1")
+					.get(FIRST_HEADERLESS_SCHEMA_VERSION) !== null
+			) {
+				throw new Error("legacy model_cache rows require purge");
+			}
 			return rememberRow<TApi>(db, key, providerId, cached, row, generation, ttlMs, now, use);
-		});
+		};
+		// Fast path for already-open shared/pinned handles: avoid repeating data_version or allocating closures.
+		const heldDb = getOpenDb(resolvedPath, shared);
+		if (heldDb !== null) {
+			const generation = dbReadGeneration(heldDb);
+			const cached = readRowCache.get(key);
+			if (generation !== null && cached?.generation === generation) {
+				// Freshness is time-relative: recompute per call from the
+				// cached row's updatedAt so a long-lived process goes stale.
+				return forReader(withFreshness(cached.entry as CacheEntry<TApi> | null, ttlMs, now), use);
+			}
+			try {
+				return readRow(heldDb, cached, generation, true);
+			} catch (error) {
+				if (!isSqliteCorruptionError(error)) throw error;
+				return runModelCacheDb(
+					resolvedPath,
+					shared,
+					db => readRow(db, readRowCache.get(key), dbReadGeneration(db), true),
+					true,
+				);
+			}
+		}
+		return runReadOnlyModelCacheDb(
+			resolvedPath,
+			shared,
+			(db, openHandle) => {
+				const generation = openHandle ? dbReadGeneration(db) : null;
+				const cached = readRowCache.get(key);
+				if (generation !== null && cached?.generation === generation) {
+					return forReader(withFreshness(cached.entry as CacheEntry<TApi> | null, ttlMs, now), use);
+				}
+				return readRow(db, cached, generation, openHandle);
+			},
+			() => null,
+		);
 	} catch {
 		return null;
 	}
@@ -1115,44 +1261,49 @@ export function readModelCaches<TApi extends Api>(
 	}
 	try {
 		const { resolvedPath, shared } = resolveCacheDb(dbPath);
-		return runModelCacheDb(resolvedPath, shared, db => {
-			entries.clear(); // A corruption recovery may retry this callback on a replacement database.
-			const generation = shared || pinnedDbs.has(resolvedPath) ? dbReadGeneration(db) : null;
-			const pending = new Map<string, { key: string; cached: ReadRowCacheEntry | undefined }>();
-			const bindings: (string | null)[] = [];
-			for (const id of providerIds) {
-				const key = readCacheKey(resolvedPath, id);
-				const cached = readRowCache.get(key);
-				if (generation !== null && cached?.generation === generation) {
-					const entry = withFreshness(cached.entry as CacheEntry<TApi> | null, ttlMs, now);
-					if (entry) entries.set(id, entry);
-				} else if (!pending.has(id)) {
-					pending.set(id, { key, cached });
-					bindings.push(id, cached?.meta?.models_hash || null, cached?.meta?.materialization_policy ?? null);
+		return runReadOnlyModelCacheDb(
+			resolvedPath,
+			shared,
+			(db, openHandle) => {
+				entries.clear(); // A corruption recovery may retry this callback on a replacement database.
+				const generation = openHandle ? dbReadGeneration(db) : null;
+				const pending = new Map<string, { key: string; cached: ReadRowCacheEntry | undefined }>();
+				const bindings: (string | null)[] = [];
+				for (const id of providerIds) {
+					const key = readCacheKey(resolvedPath, id);
+					const cached = readRowCache.get(key);
+					if (generation !== null && cached?.generation === generation) {
+						const entry = withFreshness(cached.entry as CacheEntry<TApi> | null, ttlMs, now);
+						if (entry) entries.set(id, entry);
+					} else if (!pending.has(id)) {
+						pending.set(id, { key, cached });
+						bindings.push(id, cached?.meta?.models_hash || null, cached?.meta?.materialization_policy ?? null);
+					}
 				}
-			}
-			if (pending.size === 0) return entries;
-			// Stream instead of collecting all payload strings for a large catalog.
-			const values = "(?,?,?),".repeat(pending.size).slice(0, -1);
-			const stmt = db.prepare<CacheRow, (string | null)[]>(
-				`WITH wanted(id, hash, policy) AS (VALUES ${values}) ${SELECT_CACHE_ROWS}`,
-			);
-			try {
-				bindings.push(compactModelPolicy, plainModelPolicy);
-				for (const row of stmt.iterate(...bindings)) {
-					const { key, cached } = pending.get(row.provider_id)!;
-					const entry = rememberRow<TApi>(db, key, row.provider_id, cached, row, generation, ttlMs, now);
-					if (entry) entries.set(row.provider_id, entry);
-					pending.delete(row.provider_id);
+				if (pending.size === 0) return entries;
+				// Stream instead of collecting all payload strings for a large catalog.
+				const values = "(?,?,?),".repeat(pending.size).slice(0, -1);
+				const stmt = db.prepare<CacheRow, (string | null)[]>(
+					`WITH wanted(id, hash, policy) AS (VALUES ${values}) ${SELECT_CACHE_ROWS}`,
+				);
+				try {
+					bindings.push(getCompactModelPolicy(), getPlainModelPolicy());
+					for (const row of stmt.iterate(...bindings)) {
+						const { key, cached } = pending.get(row.provider_id)!;
+						const entry = rememberRow<TApi>(db, key, row.provider_id, cached, row, generation, ttlMs, now);
+						if (entry) entries.set(row.provider_id, entry);
+						pending.delete(row.provider_id);
+					}
+				} finally {
+					stmt.finalize();
 				}
-			} finally {
-				stmt.finalize();
-			}
-			for (const { key } of pending.values()) {
-				readRowCache.set(key, { generation, meta: null, entry: null });
-			}
-			return entries;
-		});
+				for (const { key } of pending.values()) {
+					readRowCache.set(key, { generation, meta: null, entry: null });
+				}
+				return entries;
+			},
+			() => entries,
+		);
 	} catch {
 		// One unreadable row (or a group exceeding SQLite's binding limit) must
 		// not hide healthy providers. The single reader isolates per-row failures.
@@ -1415,31 +1566,30 @@ class CacheRowBuilder<TApi extends Api> {
 	}
 }
 
-/** Freshness of this build's stored row when its payload equals `write`'s; null when it differs or is absent. */
-function matchingStoredRow(db: Database, write: CacheRowWrite): StoredRowState | null {
-	const stmt = db.prepare<StoredRowState, [string, number, string, string, string, string, number, string]>(
-		`SELECT m.updated_at, m.authoritative, ${CACHE_ROW_FRESHNESS_COLUMNS}
+const SELECT_MATCHING_STORED_ROW = `SELECT m.updated_at, m.authoritative, ${CACHE_ROW_FRESHNESS_COLUMNS}
 		FROM model_cache m
 		LEFT JOIN model_cache_freshness f
 			ON f.provider_id = m.provider_id AND f.materialization_policy = m.materialization_policy
 		WHERE m.provider_id = ? AND m.version = ? AND m.materialization_policy = ?
 			AND m.static_fingerprint = ? AND m.header_omitted_model_ids = ?
-			AND m.unrestorable_header_model_ids = ? AND m.header_restore_version = ? AND m.models_hash = ?`,
-	);
-	try {
-		return stmt.get(
+			AND m.unrestorable_header_model_ids = ? AND m.header_restore_version = ? AND m.models_hash = ?`;
+
+/** Freshness of this build's stored row when its payload equals `write`'s; null when it differs or is absent. */
+function matchingStoredRow(db: Database, write: CacheRowWrite): StoredRowState | null {
+	return db
+		.query<StoredRowState, [string, number, string, string, string, string, number, string]>(
+			SELECT_MATCHING_STORED_ROW,
+		)
+		.get(
 			write.providerId,
 			CACHE_SCHEMA_VERSION,
-			compactModelPolicy,
+			getCompactModelPolicy(),
 			write.staticFingerprint,
 			write.headerOmittedModelIds,
 			write.unrestorableHeaderModelIds,
 			HEADER_RESTORE_VERSION,
 			write.modelsHash,
 		);
-	} finally {
-		stmt.finalize();
-	}
 }
 
 function storedStateMatches(stored: StoredRowState, write: CacheRowWrite): boolean {
@@ -1459,7 +1609,7 @@ function storedRowUnchanged(db: Database, write: CacheRowWrite): boolean {
  * drops the stale side row and prunes the provider's other policies.
  */
 function applyCacheRowWrite(db: Database, write: CacheRowWrite): "skipped" | "refreshed" | "written" {
-	const policy = compactModelPolicy;
+	const policy = getCompactModelPolicy();
 	const authoritativeFlag = write.authoritative ? 1 : 0;
 	const stored = matchingStoredRow(db, write);
 	if (stored) {

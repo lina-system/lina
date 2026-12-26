@@ -157,16 +157,32 @@ describe("anthropic first-event timeout retries", () => {
 	});
 
 	it("keeps caller aborts as aborted instead of retrying them as first-event timeouts", async () => {
+		vi.useFakeTimers();
 		const controller = new AbortController();
+		let started = false;
 		const { client, calls } = fakeClient((_attempt, { options }) =>
-			mockRequest(undefined, { signal: options?.signal, onStart: () => controller.abort() }),
+			mockRequest(undefined, {
+				signal: options?.signal,
+				onStart: () => {
+					started = true;
+				},
+			}),
 		);
 
-		const result = await streamAnthropic(model, context, {
+		const resultPromise = streamAnthropic(model, context, {
 			client,
 			signal: controller.signal,
 			streamFirstEventTimeoutMs: 10,
 		}).result();
+		await drainMicrotasksUntil(() => started, "Anthropic mock stream did not start");
+		await drainMicrotasksUntil(() => vi.getTimerCount() > 0, "Anthropic first-event watchdog timer was not armed");
+		expect(calls).toHaveLength(1);
+
+		// Abort while the first-event watchdog is armed, then advance past its budget
+		// so the test exercises the exact abort-vs-watchdog boundary without real time.
+		controller.abort();
+		vi.advanceTimersByTime(10);
+		const result = await settleWithinMicrotasks(resultPromise, "Anthropic stream did not settle after caller abort");
 
 		expect(calls).toHaveLength(1);
 		expect(result.stopReason).toBe("aborted");

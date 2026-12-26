@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { unpackCascade } from "../src/compat/cascade";
 import rules from "../src/compat/rules.json";
 import { getBundledModels, getBundledProviders } from "../src/models";
 
@@ -30,13 +31,15 @@ const RUNTIME_ONLY_PROVIDERS = new Set([
 	"factory-droid",
 	"refuseless",
 	"cloudflare-workers-ai",
+	// Restored live keyless discovery provider; rows are fetched at runtime rather than frozen in models.json.
+	"zenmux",
 	// User-configured models.yml provider: the NousResearch inference API.
 	"nous",
 ]);
 
 function collectReferencedProviders(): Map<string, string> {
 	const referenced = new Map<string, string>();
-	for (const rule of rules.cascade.rules) {
+	for (const rule of unpackCascade(rules.cascade, rules.files).rules) {
 		for (const provider of rule.providers ?? []) referenced.set(provider, rule.source);
 	}
 	const taxonomy = rules.taxonomy;
@@ -108,7 +111,7 @@ describe("compat rules conformance", () => {
 	test("every cascade class/family reference exists in the taxonomy", () => {
 		const classes = new Map(rules.taxonomy.classes.map(cls => [cls.id, new Set(cls.families.map(f => f.id))]));
 		const offenders: string[] = [];
-		for (const rule of rules.cascade.rules) {
+		for (const rule of unpackCascade(rules.cascade, rules.files).rules) {
 			if (rule.class !== undefined) {
 				const families = classes.get(rule.class);
 				if (!families) {

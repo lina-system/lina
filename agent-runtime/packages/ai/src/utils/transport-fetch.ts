@@ -1,15 +1,5 @@
 import { resolveExtraCa, withExtraCaInit } from "@lina-agent-runtime/utils";
-import type * as CoworkFetchModule from "../providers/cowork-fetch";
 import { withInferenceUserAgent } from "../providers/inference-headers";
-
-// Lazy loader: keeps cowork-fetch (node:https, internal:http, node:tls, node:zlib)
-// off CLI startup until an Anthropic Messages request actually runs.
-let coworkFetchPromise: Promise<typeof CoworkFetchModule.coworkFetch> | undefined;
-const lazyCoworkFetch: FetchImpl = async (input, init) => {
-	coworkFetchPromise ??= import("../providers/cowork-fetch").then(m => m.coworkFetch);
-	const fn = await coworkFetchPromise;
-	return fn(input, init);
-};
 import type { Api, FetchImpl, Model } from "../types";
 import { getProxyForProvider, withProxyInit } from "./proxy";
 import { createFetchRequestDebugSession, isRequestDebugEnabled } from "./request-debug";
@@ -42,12 +32,8 @@ export function transportFetch(
 ): FetchImpl {
 	const given = fetchImpl as TransportFetch | undefined;
 	if (given?.[TRANSPORT_FETCH]) return given;
-	const base =
-		given ??
-		(model.provider === "anthropic" && model.api === "anthropic-messages" ? lazyCoworkFetch : globalThis.fetch);
+	const base = given ?? globalThis.fetch;
 	const proxyUrl = getProxyForProvider(model.provider);
-	// Cowork uses node:https, which does not read the standard proxy variables.
-	const proxyFallback = base === lazyCoworkFetch ? "standard" : undefined;
 
 	const fetch: TransportFetch = async (input, init) => {
 		// A wrapper above the transport (body compression) can still be preparing
@@ -61,7 +47,7 @@ export function transportFetch(
 		init = withInferenceUserAgent(input, init);
 		const extraCa = resolveExtraCa();
 		if (extraCa) init = withExtraCaInit(init, extraCa);
-		if (proxyUrl || proxyFallback) init = withProxyInit(input, init, proxyUrl, proxyFallback);
+		if (proxyUrl) init = withProxyInit(input, init, proxyUrl);
 		if (!isRequestDebugEnabled()) return base(input, init);
 		const session = await createFetchRequestDebugSession(input, init);
 		return session.wrapResponse(await base(input, init));

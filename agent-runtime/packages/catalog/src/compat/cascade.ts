@@ -15,9 +15,119 @@
  */
 import { LRUCache } from "@lina-agent-runtime/utils/lru";
 import { compileRuleDirectives } from "./axes";
-import { parseRevision, type Revision, type RevisionTerm, revisionSatisfies } from "./revision";
+import { parseRevision, type Revision, type RevisionOp, type RevisionTerm, revisionSatisfies } from "./revision";
 import rules from "./rules.json";
-import type { CompiledCascade, CompiledRule, CompiledSelector, ResolvedAxes, ResolveTarget } from "./types";
+import type {
+	CompiledCascade,
+	CompiledRule,
+	CompiledSelector,
+	PackedCascade,
+	ResolvedAxes,
+	ResolveTarget,
+} from "./types";
+
+const REV_TERM_RE = /^(>=|<=|>|<|=|==|!=)(.+)$/;
+
+function isPackedCascade(cascade: CompiledCascade | PackedCascade): cascade is PackedCascade {
+	return "r" in cascade;
+}
+
+function decodeStrList(packed: PackedCascade, idx: unknown): string[] | undefined {
+	if (idx === null || idx === undefined) return undefined;
+	const entry = packed.p[idx as number];
+	return typeof entry === "number" ? [packed.d[entry]] : entry.map(i => packed.d[i]);
+}
+
+function decodeAxis(packed: PackedCascade, keys: readonly string[], idx: unknown): Record<string, unknown> | undefined {
+	if (idx === null || idx === undefined) return undefined;
+	const entry = packed.o[idx as number];
+	const out: Record<string, unknown> = {};
+	if (typeof entry === "number") {
+		const [ki, value] = packed.a[entry];
+		out[keys[ki]] = value;
+	} else {
+		for (let i = 0; i < entry.length; i++) {
+			const [ki, value] = packed.a[entry[i]];
+			out[keys[ki]] = value;
+		}
+	}
+	return out;
+}
+
+function decodeSelector(encoded: string): CompiledSelector {
+	if (encoded.startsWith("~~")) return { kind: "exact", value: encoded.slice(2) };
+	if (encoded.startsWith("~")) return { kind: "token", value: encoded.slice(1) };
+	if (encoded.includes("*")) return { kind: "glob", value: encoded };
+	return { kind: "exact", value: encoded };
+}
+
+function decodeModels(packed: PackedCascade, idx: unknown): CompiledSelector[] | undefined {
+	if (idx === null || idx === undefined) return undefined;
+	const entry = packed.m[idx as number];
+	return typeof entry === "string" ? [decodeSelector(entry)] : entry.map(decodeSelector);
+}
+
+const packedRevisionCache = new Map<string, RevisionTerm>();
+
+function decodePackedRevisionTerm(raw: string): RevisionTerm {
+	const cached = packedRevisionCache.get(raw);
+	if (cached !== undefined) return cached;
+	const match = REV_TERM_RE.exec(raw);
+	if (!match) throw new Error(`invalid packed revision term: ${raw}`);
+	const parsed = parseRevision(match[2]);
+	if (!parsed) throw new Error(`invalid compiled revision term: ${raw}`);
+	const term: RevisionTerm = { op: match[1] as RevisionOp, revision: parsed };
+	packedRevisionCache.set(raw, term);
+	return term;
+}
+
+function decodeRuleTuple(packed: PackedCascade, files: readonly string[], tuple: readonly unknown[]): CompiledRule {
+	const rule: CompiledRule = { source: `${files[tuple[0] as number]}:${tuple[1] as number}` };
+	if (tuple[2] != null) rule.class = packed.d[tuple[2] as number];
+	const providers = decodeStrList(packed, tuple[3]);
+	if (providers) rule.providers = providers;
+	const apis = decodeStrList(packed, tuple[4]);
+	if (apis) rule.apis = apis;
+	const upstreams = decodeStrList(packed, tuple[5]);
+	if (upstreams) rule.upstreams = upstreams;
+	if (tuple[6] != null) rule.family = packed.d[tuple[6] as number];
+	if (tuple[7] != null) {
+		rule.revision = (tuple[7] as readonly string[]).map(raw => {
+			const match = REV_TERM_RE.exec(raw);
+			if (!match) throw new Error(`invalid packed revision term: ${raw}`);
+			return { op: match[1] as RevisionOp, revision: match[2] };
+		});
+	}
+	const models = decodeModels(packed, tuple[8]);
+	if (models) rule.models = models;
+	if (tuple[9] != null) rule.priority = tuple[9] as number;
+	const wire = decodeAxis(packed, packed.w, tuple[10]);
+	if (wire) rule.wire = wire;
+	const thinking = decodeAxis(packed, packed.t, tuple[11]);
+	if (thinking) rule.thinking = thinking;
+	const catalog = decodeAxis(packed, packed.c, tuple[12]);
+	if (catalog) rule.catalog = catalog;
+	return rule;
+}
+
+function decodePackedIndexedRule(
+	packed: PackedCascade,
+	files: readonly string[],
+	tuple: readonly unknown[],
+	order: number,
+	layer: number,
+): IndexedRule {
+	const compiled = decodeRuleTuple(packed, files, tuple);
+	// Reuse memoized parsed revision terms instead of re-running regex + parser per rule.
+	const revision = tuple[7] != null ? (tuple[7] as readonly string[]).map(decodePackedRevisionTerm) : undefined;
+	return indexCompiledRuleWithRevision(compiled, revision, order, layer);
+}
+
+/** Losslessly decodes a {@link PackedCascade} back into {@link CompiledCascade}. */
+export function unpackCascade(cascade: CompiledCascade | PackedCascade, files: readonly string[]): CompiledCascade {
+	if (!isPackedCascade(cascade)) return cascade;
+	return { rules: cascade.r.map(tuple => decodeRuleTuple(cascade, files, tuple)) };
+}
 
 /**
  * Two equal-rank rules contest one axis for a target. CI-time for bundled
@@ -94,16 +204,24 @@ interface IndexedRule {
 	ranked: readonly RankedRule[];
 }
 
+interface PackedIndex {
+	packed: PackedCascade;
+	files: readonly string[];
+	dictToIdx: Map<string, number>;
+	decoded: (IndexedRule | undefined)[];
+	globals: readonly number[];
+	byClass: Readonly<Record<string, readonly number[]>>;
+	byProvider: Readonly<Record<string, readonly number[]>>;
+	byClassProvider: Readonly<Record<string, Readonly<Record<string, readonly number[]>>>>;
+	runtime?: Map<string, IndexedRule[]>;
+	plans?: LRUCache<string, readonly IndexedRule[]>;
+}
+
 interface RuleIndex {
 	globals: IndexedRule[];
 	byClass: Map<string, IndexedRule[]>;
 	byProvider: Map<string, IndexedRule[]>;
 	byClassProvider: Map<string, Map<string, IndexedRule[]>>;
-	/**
-	 * Rules passing every selector except `models`, in rule order, per identity
-	 * key (every target fact except the model id). Lives on the index, so a new
-	 * rule set starts with an empty memo.
-	 */
 	plans?: LRUCache<string, readonly IndexedRule[]>;
 }
 
@@ -124,8 +242,10 @@ interface RankedRule {
 	rank: Rank;
 }
 
+let bundledPackedIndex: PackedIndex | undefined;
 let bundledRuleIndex: RuleIndex | undefined;
 let ruleIndex: RuleIndex | undefined;
+let activePackedIndex: PackedIndex | undefined;
 /** Nesting depth of {@link bypassCascadeMemoForTesting}. */
 let cascadeMemoBypassDepth = 0;
 
@@ -141,6 +261,15 @@ function indexCompiledRule(compiled: CompiledRule, order: number, layer: number)
 		if (!parsed) throw new Error(`invalid compiled revision term in ${compiled.source}`);
 		return { op: term.op, revision: parsed } satisfies RevisionTerm;
 	});
+	return indexCompiledRuleWithRevision(compiled, revision, order, layer);
+}
+
+function indexCompiledRuleWithRevision(
+	compiled: CompiledRule,
+	revision: RevisionTerm[] | undefined,
+	order: number,
+	layer: number,
+): IndexedRule {
 	const priority = compiled.priority ?? 0;
 	const dimensions =
 		Number(compiled.class !== undefined) +
@@ -179,84 +308,214 @@ function indexCompiledRule(compiled: CompiledRule, order: number, layer: number)
 	return rule;
 }
 
-function insertIndexedRule(index: RuleIndex, rule: IndexedRule): void {
-	const compiled = rule.compiled;
-	if (compiled.class === undefined) {
-		if (compiled.providers === undefined) {
-			index.globals.push(rule);
-		} else if (compiled.providers.length === 1) {
-			appendRule(index.byProvider, compiled.providers[0], rule);
-		} else {
-			for (const provider of new Set(compiled.providers)) appendRule(index.byProvider, provider, rule);
-		}
+function insertRule(
+	index: RuleIndex,
+	cls: string | undefined,
+	providers: readonly string[] | undefined,
+	rule: IndexedRule,
+): void {
+	if (cls === undefined) {
+		if (providers === undefined) index.globals.push(rule);
+		else if (providers.length === 1) appendRule(index.byProvider, providers[0], rule);
+		else for (const provider of new Set(providers)) appendRule(index.byProvider, provider, rule);
 		return;
 	}
-	if (compiled.providers === undefined) {
-		appendRule(index.byClass, compiled.class, rule);
+	if (providers === undefined) {
+		appendRule(index.byClass, cls, rule);
 		return;
 	}
-	let providers = index.byClassProvider.get(compiled.class);
-	if (!providers) {
-		providers = new Map();
-		index.byClassProvider.set(compiled.class, providers);
-	}
-	if (compiled.providers.length === 1) {
-		appendRule(providers, compiled.providers[0], rule);
-	} else {
-		for (const provider of new Set(compiled.providers)) appendRule(providers, provider, rule);
-	}
+	let bucket = index.byClassProvider.get(cls);
+	if (!bucket) index.byClassProvider.set(cls, (bucket = new Map()));
+	if (providers.length === 1) appendRule(bucket, providers[0], rule);
+	else for (const provider of new Set(providers)) appendRule(bucket, provider, rule);
 }
 
 function buildRuleIndex(bundled: readonly CompiledRule[], runtime: readonly CompiledRule[] = []): RuleIndex {
-	const index: RuleIndex = {
-		globals: [],
-		byClass: new Map(),
-		byProvider: new Map(),
-		byClassProvider: new Map(),
-	};
+	const index: RuleIndex = { globals: [], byClass: new Map(), byProvider: new Map(), byClassProvider: new Map() };
 	for (let order = 0; order < bundled.length; order++) {
-		insertIndexedRule(index, indexCompiledRule(bundled[order], order, 0));
+		const compiled = bundled[order];
+		insertRule(index, compiled.class, compiled.providers, indexCompiledRule(compiled, order, 0));
 	}
 	for (let i = 0; i < runtime.length; i++) {
-		insertIndexedRule(index, indexCompiledRule(runtime[i], bundled.length + i, 1));
+		const compiled = runtime[i];
+		insertRule(index, compiled.class, compiled.providers, indexCompiledRule(compiled, bundled.length + i, 1));
 	}
 	return index;
 }
 
-function cloneRuleIndexWithRuntime(base: RuleIndex, baseCount: number, runtime: readonly CompiledRule[]): RuleIndex {
-	const byProvider = new Map<string, IndexedRule[]>(base.byProvider);
-	const index: RuleIndex = {
-		globals: base.globals,
-		byClass: base.byClass,
-		byProvider,
-		byClassProvider: base.byClassProvider,
-	};
-	for (let i = 0; i < runtime.length; i++) {
-		const rule = indexCompiledRule(runtime[i], baseCount + i, 1);
-		const providers = rule.compiled.providers;
-		if (rule.compiled.class === undefined && providers !== undefined) {
-			const unique = providers.length === 1 ? providers : new Set(providers);
-			for (const provider of unique) {
-				const existing = byProvider.get(provider);
-				byProvider.set(provider, existing ? [...existing, rule] : [rule]);
-			}
-		} else {
-			// Fallback for any non-provider-only runtime rule.
-			return buildRuleIndex(rules.cascade.rules, runtime);
-		}
+function buildBundledPackedIndex(packed: PackedCascade, files: readonly string[]): PackedIndex {
+	const dictLen = packed.d.length;
+	const dictToIdx = new Map<string, number>();
+	for (let i = 0; i < dictLen; i++) dictToIdx.set(packed.d[i], i);
+	if (packed.g !== undefined && packed.bc !== undefined && packed.bp !== undefined && packed.bcp !== undefined) {
+		// Pre-bucketed at compile time by pack-cascade.ts: skip the 890-rule scan on cold start.
+		return {
+			packed,
+			files,
+			dictToIdx,
+			decoded: new Array(packed.r.length),
+			globals: packed.g,
+			byClass: packed.bc,
+			byProvider: packed.bp,
+			byClassProvider: packed.bcp,
+		};
 	}
-	return index;
+	const globals: number[] = [];
+	const byClass: Record<string, number[]> = {};
+	const byProvider: Record<string, number[]> = {};
+	const byClassProvider: Record<string, Record<string, number[]>> = {};
+	const rows = packed.r;
+	const pool = packed.p;
+	for (let order = 0; order < rows.length; order++) {
+		const tuple = rows[order];
+		const clsIdx = tuple[2] as number | null;
+		const provIdx = tuple[3] as number | null;
+		if (clsIdx == null) {
+			if (provIdx == null) {
+				globals.push(order);
+			} else {
+				const entry = pool[provIdx];
+				if (typeof entry === "number") (byProvider[entry] ??= []).push(order);
+				else for (let j = 0; j < entry.length; j++) (byProvider[entry[j]] ??= []).push(order);
+			}
+			continue;
+		}
+		if (provIdx == null) {
+			(byClass[clsIdx] ??= []).push(order);
+			continue;
+		}
+		const bucket = (byClassProvider[clsIdx] ??= {});
+		const entry = pool[provIdx];
+		if (typeof entry === "number") (bucket[entry] ??= []).push(order);
+		else for (let j = 0; j < entry.length; j++) (bucket[entry[j]] ??= []).push(order);
+	}
+	return {
+		packed,
+		files,
+		dictToIdx,
+		decoded: new Array(rows.length),
+		globals,
+		byClass,
+		byProvider,
+		byClassProvider,
+	};
+}
+
+function getActivePackedIndex(): PackedIndex | undefined {
+	if (activePackedIndex !== undefined) return activePackedIndex;
+	if (!isPackedCascade(rules.cascade)) return undefined;
+	bundledPackedIndex ??= buildBundledPackedIndex(rules.cascade, rules.files);
+	if (runtimeRules.size === 0) {
+		activePackedIndex = bundledPackedIndex;
+		return activePackedIndex;
+	}
+	const runtime = new Map<string, IndexedRule[]>();
+	let order = rules.cascade.r.length;
+	for (const compiled of runtimeRules.values()) {
+		if (compiled.class !== undefined || compiled.providers === undefined) return undefined;
+		const indexed = indexCompiledRule(compiled, order++, 1);
+		const unique = compiled.providers.length === 1 ? compiled.providers : new Set(compiled.providers);
+		for (const provider of unique) appendRule(runtime, provider, indexed);
+	}
+	activePackedIndex = { ...bundledPackedIndex, runtime, plans: undefined };
+	return activePackedIndex;
 }
 
 function getRuleIndex(): RuleIndex {
 	if (ruleIndex !== undefined) return ruleIndex;
-	bundledRuleIndex ??= buildRuleIndex(rules.cascade.rules);
+	if (!bundledRuleIndex) {
+		const bundled = unpackCascade(rules.cascade, rules.files).rules;
+		bundledRuleIndex = buildRuleIndex(bundled);
+	}
 	if (runtimeRules.size === 0) {
 		ruleIndex = bundledRuleIndex;
 	} else {
-		ruleIndex = cloneRuleIndexWithRuntime(bundledRuleIndex, rules.cascade.rules.length, [...runtimeRules.values()]);
+		const bundled = unpackCascade(rules.cascade, rules.files).rules;
+		ruleIndex = buildRuleIndex(bundled, [...runtimeRules.values()]);
 	}
 	return ruleIndex;
+}
+
+function packedIdentityMatches(
+	packed: PackedCascade,
+	tuple: readonly unknown[],
+	apiIdx: number,
+	upstreamIdx: number,
+	familyIdx: number,
+): boolean {
+	const apisRef = tuple[4] as number | null;
+	if (apisRef != null) {
+		if (apiIdx < 0) return false;
+		const entry = packed.p[apisRef];
+		if (typeof entry === "number") {
+			if (entry !== apiIdx) return false;
+		} else if (!entry.includes(apiIdx)) return false;
+	}
+	const upRef = tuple[5] as number | null;
+	if (upRef != null) {
+		if (upstreamIdx < 0) return false;
+		const entry = packed.p[upRef];
+		if (typeof entry === "number") {
+			if (entry !== upstreamIdx) return false;
+		} else if (!entry.includes(upstreamIdx)) return false;
+	}
+	const famRef = tuple[6] as number | null;
+	if (famRef != null && famRef !== familyIdx) return false;
+	return true;
+}
+
+function resolvePackedRule(index: PackedIndex, order: number): IndexedRule {
+	const cached = index.decoded[order];
+	if (cached !== undefined) return cached;
+	const rule = decodePackedIndexedRule(index.packed, index.files, index.packed.r[order], order, 0);
+	index.decoded[order] = rule;
+	return rule;
+}
+
+function rankPlannedPacked(index: PackedIndex, prepared: PreparedTarget): RankedRule[] {
+	const plans = (index.plans ??= new LRUCache<string, readonly IndexedRule[]>({ max: IDENTITY_PLANS_MAX }));
+	const target = prepared.target;
+	const key = identityKey(target);
+	let plan = plans.get(key);
+	if (plan === undefined) {
+		const dict = index.dictToIdx;
+		const clsIdx = dict.get(target.class) ?? -1;
+		const provIdx = dict.get(target.provider) ?? -1;
+		const apiIdx = dict.get(target.api) ?? -1;
+		const upstreamIdx = target.upstream === undefined ? -1 : (dict.get(target.upstream) ?? -1);
+		const familyIdx = target.family === undefined ? -1 : (dict.get(target.family) ?? -1);
+		const b0 = index.globals;
+		const b1 = clsIdx >= 0 ? index.byClass[clsIdx] : undefined;
+		const b2 = provIdx >= 0 ? index.byProvider[provIdx] : undefined;
+		const b3 = clsIdx >= 0 && provIdx >= 0 ? index.byClassProvider[clsIdx]?.[provIdx] : undefined;
+		const matched: IndexedRule[] = [];
+		const rows = index.packed.r;
+		const visit = (bucket: readonly number[] | undefined) => {
+			if (!bucket) return;
+			for (let i = 0; i < bucket.length; i++) {
+				const order = bucket[i];
+				if (!packedIdentityMatches(index.packed, rows[order], apiIdx, upstreamIdx, familyIdx)) continue;
+				const rule = resolvePackedRule(index, order);
+				if (rule.revision !== undefined) {
+					const revision = targetRevision(prepared);
+					if (!revision || !revisionSatisfies(revision, rule.revision)) continue;
+				}
+				matched.push(rule);
+			}
+		};
+		visit(b0);
+		visit(b1);
+		visit(b2);
+		visit(b3);
+		if (index.runtime) {
+			const rt = index.runtime.get(target.provider);
+			if (rt) for (let i = 0; i < rt.length; i++) if (identityMatches(rt[i], prepared)) matched.push(rt[i]);
+		}
+		if (matched.length > 1) matched.sort((a, b) => a.order - b.order);
+		plan = matched;
+		plans.set(key, plan);
+	}
+	return rankFromPlan(plan, prepared);
 }
 
 /** Rules bucketed under the target's class and provider, merged back into rule order. */
@@ -267,8 +526,7 @@ function relevantRules(index: RuleIndex, target: ResolveTarget): IndexedRule[] {
 	const b3 = index.byClassProvider.get(target.class)?.get(target.provider);
 	const total = b0.length + (b1?.length ?? 0) + (b2?.length ?? 0) + (b3?.length ?? 0);
 	if (total === 0) return [];
-	const relevant: IndexedRule[] = [];
-	if (b0.length > 0) for (let i = 0; i < b0.length; i++) relevant.push(b0[i]);
+	const relevant: IndexedRule[] = b0.slice();
 	if (b1 !== undefined) for (let i = 0; i < b1.length; i++) relevant.push(b1[i]);
 	if (b2 !== undefined) for (let i = 0; i < b2.length; i++) relevant.push(b2[i]);
 	if (b3 !== undefined) for (let i = 0; i < b3.length; i++) relevant.push(b3[i]);
@@ -277,11 +535,12 @@ function relevantRules(index: RuleIndex, target: ResolveTarget): IndexedRule[] {
 }
 
 /** Ranks every relevant rule against the target from scratch: the unmemoized reference path. */
-function rankRelevantRules(index: RuleIndex, prepared: PreparedTarget): RankedRule[] {
+function rankFromPlan(plan: readonly IndexedRule[], prepared: PreparedTarget): RankedRule[] {
 	const ranked: RankedRule[] = [];
-	for (const rule of relevantRules(index, prepared.target)) {
-		const rank = rankRule(rule, prepared);
-		if (rank) ranked.push({ rule, rank });
+	for (let i = 0; i < plan.length; i++) {
+		const rule = plan[i];
+		const exactness = modelExactness(rule, prepared);
+		if (exactness >= 0) ranked.push(rule.ranked[exactness]);
 	}
 	return ranked;
 }
@@ -322,10 +581,14 @@ function rankPlannedRules(index: RuleIndex, prepared: PreparedTarget): RankedRul
 		plan = matched;
 		plans.set(key, plan);
 	}
+	return rankFromPlan(plan, prepared);
+}
+
+function rankRelevantRules(index: RuleIndex, prepared: PreparedTarget): RankedRule[] {
 	const ranked: RankedRule[] = [];
-	for (const rule of plan) {
-		const exactness = modelExactness(rule, prepared);
-		if (exactness >= 0) ranked.push(rule.ranked[exactness]);
+	for (const rule of relevantRules(index, prepared.target)) {
+		const rank = rankRule(rule, prepared);
+		if (rank) ranked.push({ rule, rank });
 	}
 	return ranked;
 }
@@ -445,11 +708,14 @@ function collect(winners: WinnerTable, pick: (rule: CompiledRule) => Record<stri
 }
 
 /**
- * Sized above the bundled catalog (~5.6k targets) plus discovered rows so a
- * catalog-wide buildModel pass (discovery, then merge rebuilding the same ids)
- * hits instead of thrashing. Entries share rule values: a few hundred bytes each.
+ * Sized above the bundled catalog plus discovered rows so a catalog-wide
+ * buildModel pass hits instead of thrashing. Entries share rule values.
  */
-const resolveCache = new LRUCache<string, ResolvedAxes>({ max: 16384 });
+let resolveCache: LRUCache<string, ResolvedAxes> | undefined;
+
+function getResolveCache(): LRUCache<string, ResolvedAxes> {
+	return (resolveCache ??= new LRUCache<string, ResolvedAxes>({ max: 16384 }));
+}
 
 /** Runtime rule per provider id, in registration order ({@link setRuntimeProviderRule}). */
 const runtimeRules = new Map<string, CompiledRule>();
@@ -467,8 +733,38 @@ export function catalogAxisProviders(axis: string): ReadonlySet<string> | null {
 	const cached = catalogAxisScopes.get(axis);
 	if (cached !== undefined) return cached;
 	const providers = new Set<string>();
-	for (const source of [rules.cascade.rules, runtimeRules.values()]) {
-		for (const rule of source) {
+	if (isPackedCascade(rules.cascade)) {
+		const packed = rules.cascade;
+		const keyIdx = packed.c.indexOf(axis);
+		if (keyIdx !== -1) {
+			for (let i = 0; i < packed.r.length; i++) {
+				const tuple = packed.r[i];
+				const catIdx = tuple[12];
+				if (catIdx == null) continue;
+				const entry = packed.o[catIdx as number];
+				let hit = false;
+				if (typeof entry === "number") hit = packed.a[entry][0] === keyIdx;
+				else {
+					for (let j = 0; j < entry.length; j++) {
+						if (packed.a[entry[j]][0] === keyIdx) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				if (!hit) continue;
+				const provIdx = tuple[3];
+				if (provIdx == null) {
+					catalogAxisScopes.set(axis, null);
+					return null;
+				}
+				const provs = packed.p[provIdx as number];
+				if (typeof provs === "number") providers.add(packed.d[provs]);
+				else for (const pi of provs) providers.add(packed.d[pi]);
+			}
+		}
+	} else {
+		for (const rule of rules.cascade.rules) {
 			if (rule.catalog?.[axis] === undefined) continue;
 			if (!rule.providers) {
 				catalogAxisScopes.set(axis, null);
@@ -476,6 +772,14 @@ export function catalogAxisProviders(axis: string): ReadonlySet<string> | null {
 			}
 			for (const provider of rule.providers) providers.add(provider);
 		}
+	}
+	for (const rule of runtimeRules.values()) {
+		if (rule.catalog?.[axis] === undefined) continue;
+		if (!rule.providers) {
+			catalogAxisScopes.set(axis, null);
+			return null;
+		}
+		for (const provider of rule.providers) providers.add(provider);
 	}
 	catalogAxisScopes.set(axis, providers);
 	return providers;
@@ -512,8 +816,12 @@ export function setRuntimeProviderRule(
 	if (bundledRuleIndex !== undefined && ruleIndex === bundledRuleIndex) {
 		bundledRuleIndex.plans = undefined;
 	}
+	if (bundledPackedIndex !== undefined && activePackedIndex === bundledPackedIndex) {
+		bundledPackedIndex.plans = undefined;
+	}
 	ruleIndex = undefined;
-	resolveCache.clear();
+	activePackedIndex = undefined;
+	resolveCache?.clear();
 	rulesRevision++;
 	catalogAxisScopes.clear();
 	for (const listener of rulesChangeListeners) listener();
@@ -589,15 +897,24 @@ export function resolveCascadeWireAxis(target: ResolveTarget, axis: string): unk
 	return cloneAxisValue(canonicalAxes(target).wire[axis]);
 }
 
+/** Whether {@link bypassCascadeMemoForTesting} is currently active. */
+export function isCascadeMemoBypassed(): boolean {
+	return cascadeMemoBypassDepth > 0;
+}
+
 /** The cached canonical graph is private; every public lookup copies the part it exposes. */
 function canonicalAxes(target: ResolveTarget): ResolvedAxes {
 	if (cascadeMemoBypassDepth > 0)
 		return resolveRanked(target, rankRelevantRules(getRuleIndex(), prepareTarget(target)));
+	const cache = getResolveCache();
 	const key = targetKey(target);
-	const cached = resolveCache.get(key);
+	const cached = cache.get(key);
 	if (cached) return cached;
-	const resolved = resolveRanked(target, rankPlannedRules(getRuleIndex(), prepareTarget(target)));
-	resolveCache.set(key, resolved);
+	const prepared = prepareTarget(target);
+	const packed = getActivePackedIndex();
+	const ranked = packed ? rankPlannedPacked(packed, prepared) : rankPlannedRules(getRuleIndex(), prepared);
+	const resolved = resolveRanked(target, ranked);
+	cache.set(key, resolved);
 	return resolved;
 }
 
@@ -635,10 +952,13 @@ export function resolveCascadeRules(cascade: CompiledCascade, target: ResolveTar
 export function hasModelScopedEffortsRule(target: ResolveTarget): boolean {
 	const winners: WinnerTable = {};
 	const prepared = prepareTarget(target);
-	const ranked =
-		cascadeMemoBypassDepth > 0
-			? rankRelevantRules(getRuleIndex(), prepared)
-			: rankPlannedRules(getRuleIndex(), prepared);
+	let ranked: RankedRule[];
+	if (cascadeMemoBypassDepth > 0) {
+		ranked = rankRelevantRules(getRuleIndex(), prepared);
+	} else {
+		const packed = getActivePackedIndex();
+		ranked = packed ? rankPlannedPacked(packed, prepared) : rankPlannedRules(getRuleIndex(), prepared);
+	}
 	for (const { rule, rank } of ranked) {
 		contest(winners, rule.compiled.thinking, rank, rule, target);
 	}

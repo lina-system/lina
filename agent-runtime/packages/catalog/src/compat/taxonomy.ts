@@ -50,9 +50,21 @@ const MATCHER_RANK: Record<CompiledMatcher["kind"], number> = {
 
 // Visit stronger candidates first; stable sorting preserves declaration order
 // for the ambiguity diagnostic when distinct classes share the winning rank.
-const classMatchers = rules.taxonomy.classes
-	.flatMap(cls => cls.matchers.map(matcher => ({ cls, matcher, priority: MATCHER_RANK[matcher.kind] })))
-	.sort((a, b) => b.priority - a.priority || b.matcher.token.length - a.matcher.token.length);
+interface RankedClassMatcher {
+	cls: CompiledClass;
+	matcher: CompiledMatcher;
+	priority: number;
+}
+
+let classMatchers: readonly RankedClassMatcher[] | undefined;
+
+function getClassMatchers(): readonly RankedClassMatcher[] {
+	if (classMatchers !== undefined) return classMatchers;
+	classMatchers = rules.taxonomy.classes
+		.flatMap(cls => cls.matchers.map(matcher => ({ cls, matcher, priority: MATCHER_RANK[matcher.kind] })))
+		.sort((a, b) => b.priority - a.priority || b.matcher.token.length - a.matcher.token.length);
+	return classMatchers;
+}
 
 function bareOf(id: string): string {
 	const slash = id.lastIndexOf("/");
@@ -170,9 +182,9 @@ interface ClassRanks {
 function classifyRanks(model: string, lenient: boolean): ClassRanks {
 	const lower = model.trim().toLowerCase();
 	const bare = bareOf(lower);
-	let winner: (typeof classMatchers)[number] | undefined;
+	let winner: RankedClassMatcher | undefined;
 	let tiedClass: string | undefined;
-	for (const candidate of classMatchers) {
+	for (const candidate of getClassMatchers()) {
 		if (
 			winner &&
 			(candidate.priority !== winner.priority || candidate.matcher.token.length !== winner.matcher.token.length)
@@ -345,8 +357,9 @@ export interface CollapsedVariant {
 export function collapseVariantId(provider: string, model: string): CollapsedVariant {
 	const { collapse } = rules.taxonomy;
 	const lower = model.toLowerCase();
+	const lowerProvider = provider.toLowerCase();
 	for (const family of collapse.effortFamilies) {
-		if (family.provider === provider.toLowerCase() && family.aliases.includes(lower)) {
+		if (family.provider === lowerProvider && family.aliases.includes(lower)) {
 			return { logicalId: family.logical, thinkingVariant: false };
 		}
 	}
@@ -366,9 +379,7 @@ export function collapseVariantId(provider: string, model: string): CollapsedVar
 		return collapsed;
 	}
 	for (const lane of collapse.lanes) {
-		if (!lane.providers.some(candidate => candidate === provider.toLowerCase()) || !lower.endsWith(lane.suffix)) {
-			continue;
-		}
+		if (!lane.providers.includes(lowerProvider) || !lower.endsWith(lane.suffix)) continue;
 		const trimmed = lower.slice(0, lower.length - lane.suffix.length);
 		const trimmedBare = bareOf(trimmed);
 		if (lane.barePrefix !== undefined && !trimmedBare.startsWith(lane.barePrefix)) continue;
@@ -444,16 +455,21 @@ export function stripThinkingVariantSuffix(model: string): string | undefined {
  * reviewed-pattern matches unless `opts.lenient`.
  */
 // LRU sized above the bundled catalog so catalog-wide passes stay hot (a full `clear()` thrashed them).
-const classifyMemo = new LRUCache<string, { identity: ModelIdentity; strict: boolean }>({ max: 16384 });
+let classifyMemo: LRUCache<string, { identity: ModelIdentity; strict: boolean }> | undefined;
+
+function getClassifyMemo(): LRUCache<string, { identity: ModelIdentity; strict: boolean }> {
+	return (classifyMemo ??= new LRUCache<string, { identity: ModelIdentity; strict: boolean }>({ max: 16384 }));
+}
 
 export function classifyModel(provider: string, modelId: string, opts?: ClassifyOptions): ModelIdentity {
 	if (opts?.observedAtMs === undefined) {
+		const memo = getClassifyMemo();
 		const key = `${provider.length}:${provider}${modelId}`;
 		const lenient = opts?.lenient === true;
-		const cached = classifyMemo.get(key);
+		const cached = memo.get(key);
 		if (cached && (cached.strict || lenient)) return { ...cached.identity };
 		const identity = classifyModelUncached(provider, modelId, opts);
-		classifyMemo.set(key, { identity, strict: !lenient });
+		memo.set(key, { identity, strict: !lenient });
 		return { ...identity };
 	}
 	return classifyModelUncached(provider, modelId, opts);

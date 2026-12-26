@@ -192,12 +192,6 @@ const httpRoute = (createdBy: CreatedBy) =>
 		return streamOpenAIResponses(model, context, { ...options, statefulResponses: true }).result();
 	});
 
-const webSocketRoute = (createdBy: CreatedBy) =>
-	loopbackRoute(createdBy, "openai", "ws", (origin, context, options) => {
-		const model = { ...httpModel, baseUrl: `${origin}/v1` };
-		return streamOpenAIResponses(model, context, { ...options, preferWebsockets: true }).result();
-	});
-
 /**
  * Turn 1 stores a response whose items carry `created_by`. In a new session,
  * turn 2 replays everything in full and its response carries the field again;
@@ -218,10 +212,7 @@ async function runChain(route: ChainRoute, createdBy: CreatedBy) {
 	return { requests: route.requests(), stored: [...storedItems(first), ...storedItems(second)] };
 }
 
-describe.each([
-	["the HTTP route", httpRoute],
-	["the Responses WebSocket session", webSocketRoute],
-] as const)("created_by on %s", (_route, makeRoute) => {
+describe.each([["the HTTP route", httpRoute]] as const)("created_by on %s", (_route, makeRoute) => {
 	it.each(CREATED_BY_VALUES)(
 		"replays stored items without created_by (%s) and still chains the next request",
 		async (_label, createdBy) => {

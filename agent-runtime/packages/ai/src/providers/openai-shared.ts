@@ -17,12 +17,6 @@ import type {
 import { parseAlibabaTokenPlanCredential } from "@lina-agent-runtime/catalog/wire/alibaba-token-plan";
 import { parseOtariCredential } from "@lina-agent-runtime/catalog/wire/otari";
 import { resolveXiaomiRequestBaseUrl } from "../registry/oauth/xiaomi";
-import {
-	COREWEAVE_PROJECT_HEADER,
-	coreWeaveProjectHeaders,
-	hasCoreWeaveProjectHeader,
-	removeBlankCoreWeaveProjectHeaders,
-} from "@lina-agent-runtime/catalog/wire/coreweave";
 import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@lina-agent-runtime/catalog/wire/github-copilot";
 import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog-policy";
 import { resolveOpenAISamplingParameters } from "@lina-agent-runtime/catalog/compat/resolve";
@@ -250,28 +244,6 @@ export interface OpenAIRequestSetup {
 	copilotCacheSnapshot: string | null | undefined;
 }
 
-function normalizeSakanaRequestBaseUrl(baseUrl: string | undefined): string | undefined {
-	const value = baseUrl?.trim();
-	if (!value) return undefined;
-	const normalized = value.replace(/\/+$/, "");
-	return normalized.endsWith("/v1") ? normalized : `${normalized}/v1`;
-}
-
-function resolveSakanaRequestBaseUrl(): string | undefined {
-	return normalizeSakanaRequestBaseUrl($env.SAKANA_BASE_URL) ?? normalizeSakanaRequestBaseUrl($env.FUGU_BASE_URL);
-}
-
-function applyCoreWeaveProjectHeader(headers: Record<string, string>): void {
-	removeBlankCoreWeaveProjectHeaders(headers);
-	if (hasCoreWeaveProjectHeader(headers)) {
-		return;
-	}
-	const projectHeaders = coreWeaveProjectHeaders($env);
-	if (projectHeaders) {
-		headers[COREWEAVE_PROJECT_HEADER] = projectHeaders[COREWEAVE_PROJECT_HEADER];
-	}
-}
-
 export function resolveOpenAIRequestSetup(
 	model: OpenAIRequestSetupModel,
 	options: OpenAIRequestSetupOptions,
@@ -292,9 +264,6 @@ export function resolveOpenAIRequestSetup(
 		model.provider === "openrouter" ? getOpenRouterHeaders() : undefined,
 		options.extraHeaders,
 	);
-	if (model.provider === "coreweave") {
-		applyCoreWeaveProjectHeader(headers);
-	}
 	if (options.prependHeaders) {
 		headers = { ...options.prependHeaders(), ...headers };
 	}
@@ -314,12 +283,6 @@ export function resolveOpenAIRequestSetup(
 		}
 	}
 	baseUrl = resolveXiaomiRequestBaseUrl({ provider: model.provider, baseUrl }, rawApiKey);
-	if (model.provider === "sakana") {
-		const sakanaBaseUrl = resolveSakanaRequestBaseUrl();
-		if (sakanaBaseUrl) {
-			baseUrl = sakanaBaseUrl;
-		}
-	}
 	if (model.provider === "xai" || model.provider === "xai-oauth") {
 		baseUrl = resolveXaiBaseUrl(model.provider, baseUrl, rawApiKey);
 	}
@@ -855,6 +818,18 @@ export interface OpenAIGatewayRoutingCompat {
 	vercelGatewayRouting?: VercelGatewayRouting;
 }
 
+function buildVercelGatewayOptions(
+	routing: VercelGatewayRouting | undefined,
+	includeCaching: boolean,
+): Pick<VercelGatewayRouting, "only" | "order" | "caching"> | undefined {
+	if (!routing) return undefined;
+	const gateway: Pick<VercelGatewayRouting, "only" | "order" | "caching"> = {};
+	if (routing.only) gateway.only = routing.only;
+	if (routing.order) gateway.order = routing.order;
+	if (includeCaching && routing.caching) gateway.caching = routing.caching;
+	return Object.keys(gateway).length > 0 ? gateway : undefined;
+}
+
 /**
  * Apply gateway routing preferences to the request body. OpenRouter routes via
  * the top-level `provider` field; the Vercel AI Gateway routes Chat
@@ -868,16 +843,9 @@ export function applyOpenAIGatewayRouting(
 	if (compat.isOpenRouterHost && compat.openRouterRouting) {
 		params.provider = compat.openRouterRouting;
 	}
-	if (compat.isVercelGatewayHost && compat.vercelGatewayRouting) {
-		const routing = compat.vercelGatewayRouting;
-		if (routing.only || routing.order || (cacheEnabled && routing.caching)) {
-			const gatewayOptions: Pick<VercelGatewayRouting, "only" | "order" | "caching"> = {};
-			if (routing.only) gatewayOptions.only = routing.only;
-			if (routing.order) gatewayOptions.order = routing.order;
-			if (cacheEnabled && routing.caching) gatewayOptions.caching = routing.caching;
-			params.providerOptions = { gateway: gatewayOptions };
-		}
-	}
+	if (!compat.isVercelGatewayHost) return;
+	const gatewayOptions = buildVercelGatewayOptions(compat.vercelGatewayRouting, cacheEnabled);
+	if (gatewayOptions) params.providerOptions = { gateway: gatewayOptions };
 }
 
 export interface VercelResponsesCacheParams {
@@ -902,16 +870,10 @@ export function applyVercelResponsesCacheControls(
 	compat: VercelResponsesCacheCompat,
 	cacheRetention: CacheRetention = "short",
 ): void {
-	const routing = compat.vercelGatewayRouting;
 	if (!compat.isVercelGatewayHost) return;
-
-	if (routing?.only || routing?.order) {
-		const gateway: Pick<VercelGatewayRouting, "only" | "order"> = {};
-		if (routing.only) gateway.only = routing.only;
-		if (routing.order) gateway.order = routing.order;
-		params.providerOptions = { gateway };
-	}
-
+	const routing = compat.vercelGatewayRouting;
+	const gateway = buildVercelGatewayOptions(routing, false);
+	if (gateway) params.providerOptions = { gateway };
 	if (cacheRetention === "none" || routing?.caching !== "auto") return;
 
 	params.caching = "auto";
@@ -957,32 +919,6 @@ export function applyOpenAIExtraBody<P extends object>(
 		if (shaped.reasoning_effort !== undefined) {
 			delete shaped.thinking;
 		}
-	}
-}
-
-/**
- * Normalize `content: null` to `[]` in place across a list of inbound wire
- * message items.
- *
- * Codex (and other OpenAI clients) emit `content: null` on empty message items
- * during multi-turn/tool turns; OpenAI tolerates it. Normalizing before the
- * auth-gateway's request schema validation lets the item take the same path as
- * an explicit empty content array — for both validation and any native
- * history-replay clone — instead of 400ing. Shared by the `/v1/responses`
- * (`input[]`) and `/v1/chat/completions` (`messages[]`) routes.
- *
- * `isEligible` lets a route skip items whose content is not array-typed, e.g.
- * the chat `function` role whose content is `string | null`. See issue #10956.
- */
-export function coerceNullMessageContentInPlace(
-	items: unknown,
-	isEligible?: (item: Record<string, unknown>) => boolean,
-): void {
-	if (!Array.isArray(items)) return;
-	for (const item of items) {
-		if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
-		const record = item as Record<string, unknown>;
-		if (record.content === null && (isEligible?.(record) ?? true)) record.content = [];
 	}
 }
 
@@ -1250,6 +1186,13 @@ export function resolveOpenAICompatPolicy<TApi extends Api>(
 	};
 }
 
+function mergeChatTemplateKwargs(
+	params: OpenAICompletionsParams,
+	extra: NonNullable<OpenAICompletionsParams["chat_template_kwargs"]>,
+): void {
+	params.chat_template_kwargs = { ...params.chat_template_kwargs, ...extra };
+}
+
 function encodeChatCompletionsDisabledReasoning(
 	params: OpenAICompletionsParams,
 	disableMode: OpenAIReasoningDisableMode,
@@ -1266,13 +1209,13 @@ function encodeChatCompletionsDisabledReasoning(
 			params.enable_thinking = false;
 			break;
 		case "qwen-template-false":
-			params.chat_template_kwargs = { ...params.chat_template_kwargs, enable_thinking: false };
+			mergeChatTemplateKwargs(params, { enable_thinking: false });
 			break;
 		case "chat-template-thinking-false":
 			// Engine chat-template dialect (vLLM/SGLang): DeepSeek templates read
 			// `thinking`, Qwen-style templates read `enable_thinking`; templates
 			// ignore kwargs they do not declare, so both ride together.
-			params.chat_template_kwargs = { ...params.chat_template_kwargs, thinking: false, enable_thinking: false };
+			mergeChatTemplateKwargs(params, { thinking: false, enable_thinking: false });
 			break;
 		case "openrouter-enabled-false":
 		case "cline-enabled-false":
@@ -1329,7 +1272,7 @@ export function applyChatCompletionsCompatPolicy(params: OpenAICompletionsParams
 		if (policy.compat.thinkingFormat === "qwen") {
 			params.preserve_thinking = true;
 		}
-		params.chat_template_kwargs = { ...params.chat_template_kwargs, preserve_thinking: true };
+		mergeChatTemplateKwargs(params, { preserve_thinking: true });
 	}
 
 	const reasoning = policy.reasoning;
@@ -1365,33 +1308,28 @@ export function applyChatCompletionsCompatPolicy(params: OpenAICompletionsParams
 				// rejects unknown top-level fields (#2299).
 				if (policy.compat.qwenTemplateReasoningEffort && reasoning.wireEffort !== undefined) {
 					params.reasoning_effort = reasoning.wireEffort;
-					params.chat_template_kwargs = {
-						...params.chat_template_kwargs,
-						reasoning_effort: reasoning.wireEffort,
-					};
+					mergeChatTemplateKwargs(params, { reasoning_effort: reasoning.wireEffort });
 				}
 				break;
 			case "qwen-template-false":
 				// Spread so the `preserve_thinking` kwarg hoisted above
 				// survives the merge — a bare `{ enable_thinking: true }`
 				// would clobber it.
-				params.chat_template_kwargs = {
-					...params.chat_template_kwargs,
+				mergeChatTemplateKwargs(params, {
 					enable_thinking: true,
 					...(policy.compat.qwenTemplateReasoningEffort && reasoning.wireEffort !== undefined
 						? { reasoning_effort: reasoning.wireEffort }
 						: {}),
-				};
+				});
 				break;
 			case "chat-template-thinking-false":
-				params.chat_template_kwargs = {
-					...params.chat_template_kwargs,
+				mergeChatTemplateKwargs(params, {
 					thinking: true,
 					enable_thinking: true,
 					...(!reasoning.omitReasoningEffort && reasoning.wireEffort !== undefined
 						? { reasoning_effort: reasoning.wireEffort }
 						: {}),
-				};
+				});
 				break;
 			case "openrouter-enabled-false":
 				if (reasoning.wireEffort !== undefined) {
@@ -1474,13 +1412,7 @@ export function resolveOpenAICompletionsOutputClamp(
 	model: Model<"openai-completions">,
 	compat: ResolvedOpenAICompat,
 ): number | undefined {
-	if (model.provider === "cline-pass") {
-		return model.maxTokens ?? OPENAI_MAX_OUTPUT_TOKENS;
-	}
-	if (isZaiReasoningEffortDialect(model, compat)) {
-		return model.maxTokens ?? OPENAI_MAX_OUTPUT_TOKENS;
-	}
-	if (compat.clampOutputToModelMax) {
+	if (model.provider === "cline-pass" || isZaiReasoningEffortDialect(model, compat) || compat.clampOutputToModelMax) {
 		return model.maxTokens ?? OPENAI_MAX_OUTPUT_TOKENS;
 	}
 	return undefined;
@@ -1542,6 +1474,16 @@ interface StrictToolsRetryContext {
 	tools: Tool[] | undefined;
 }
 
+function readOpenRouterRawErrorField(capturedErrorResponse: CapturedHttpErrorResponse | undefined): unknown {
+	const body = capturedErrorResponse?.bodyJson;
+	if (!body || typeof body !== "object" || !("error" in body)) return undefined;
+	const errorBody = body.error;
+	if (!errorBody || typeof errorBody !== "object" || !("metadata" in errorBody)) return undefined;
+	const metadata = errorBody.metadata;
+	if (!metadata || typeof metadata !== "object" || !("raw" in metadata)) return undefined;
+	return metadata.raw;
+}
+
 /**
  * Read OpenRouter's `error.metadata.raw` from a captured non-2xx body.
  *
@@ -1560,13 +1502,7 @@ interface StrictToolsRetryContext {
 export function readOpenRouterRawMetadata(
 	capturedErrorResponse: CapturedHttpErrorResponse | undefined,
 ): string | undefined {
-	const body = capturedErrorResponse?.bodyJson;
-	if (!body || typeof body !== "object" || !("error" in body)) return undefined;
-	const errorBody = body.error;
-	if (!errorBody || typeof errorBody !== "object" || !("metadata" in errorBody)) return undefined;
-	const metadata = errorBody.metadata;
-	if (!metadata || typeof metadata !== "object" || !("raw" in metadata)) return undefined;
-	const raw = metadata.raw;
+	const raw = readOpenRouterRawErrorField(capturedErrorResponse);
 	if (typeof raw !== "string") return undefined;
 	const trimmed = raw.trim();
 	return trimmed.length > 0 ? trimmed : undefined;
@@ -1593,18 +1529,8 @@ export function shouldRetryWithoutStrictTools(
 		return true;
 	}
 	if (model.provider !== "openrouter" || !/^(?:400\s+)?Provider returned error$/i.test(errorMessage)) return false;
-	const body = capturedErrorResponse?.bodyJson;
-	if (body && typeof body === "object" && "error" in body) {
-		const errorBody = body.error;
-		if (errorBody && typeof errorBody === "object" && "metadata" in errorBody) {
-			const metadata = errorBody.metadata;
-			if (metadata && typeof metadata === "object" && "raw" in metadata) {
-				const raw = metadata.raw;
-				if (typeof raw === "string" ? raw.trim().length > 0 : raw != null) return false;
-			}
-		}
-	}
-	return true;
+	const raw = readOpenRouterRawErrorField(capturedErrorResponse);
+	return !(typeof raw === "string" ? raw.trim().length > 0 : raw != null);
 }
 
 function normalizeOpenAIStableId(value: string | undefined, maxLength: number, hashPrefix: string): string | undefined {
@@ -1734,6 +1660,20 @@ export function pickUnrecordedResponsesToolCalls(
 	return missing;
 }
 
+const ORPHAN_OUTPUT_LIMIT = 16_000;
+
+function truncateOrphanOutput(text: string): string {
+	return text.length > ORPHAN_OUTPUT_LIMIT ? `${text.slice(0, ORPHAN_OUTPUT_LIMIT)}\n...[truncated]` : text;
+}
+
+function orphanAssistantNote(label: string, callId: string, text: string): ResponseInput[number] {
+	return {
+		type: "message",
+		role: "assistant",
+		content: `[${label}; call_id=${callId}]: ${truncateOrphanOutput(text)}`,
+	} as ResponseInput[number];
+}
+
 /**
  * Convert orphan `function_call_output` / `custom_tool_call_output` items —
  * those whose `call_id` has no matching preceding `function_call` /
@@ -1785,13 +1725,7 @@ export function repairOrphanResponsesToolOutputs(input: ResponseInput): Response
 				text = String(rawOutput);
 			}
 		}
-		const ORPHAN_OUTPUT_LIMIT = 16_000;
-		if (text.length > ORPHAN_OUTPUT_LIMIT) text = `${text.slice(0, ORPHAN_OUTPUT_LIMIT)}\n...[truncated]`;
-		repaired.push({
-			type: "message",
-			role: "assistant",
-			content: `[Orphan ${toolName} result; call_id=${callId}]: ${text}`,
-		} as ResponseInput[number]);
+		repaired.push(orphanAssistantNote(`Orphan ${toolName} result`, callId, text));
 	}
 	return repaired ?? input;
 }
@@ -2199,6 +2133,14 @@ export function replaysEncryptedReasoning(input: ResponseInput | string | undefi
 	return Array.isArray(input) && input.some(isEncryptedReasoningItem);
 }
 
+function escapeInputTextParts<T extends { type?: string; text?: string }>(parts: T[]): T[] {
+	return parts.map(part =>
+		part.type === "input_text" && typeof part.text === "string"
+			? { ...part, text: escapeHarmonyControlTokens(part.text) }
+			: part,
+	);
+}
+
 /**
  * Escape reserved Harmony control tokens in the free-text fields of replayed
  * Responses input items: user/developer/system text, tool-result output,
@@ -2222,25 +2164,10 @@ export function replaysEncryptedReasoning(input: ResponseInput | string | undefi
  */
 export function escapeReplayedControlTokens(items: ResponseInput): ResponseInput {
 	return items.map(item => {
-		if (item.type === "function_call_output") {
+		if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
 			return typeof item.output === "string"
 				? { ...item, output: escapeHarmonyControlTokens(item.output) }
-				: {
-						...item,
-						output: item.output.map(part =>
-							part.type === "input_text" ? { ...part, text: escapeHarmonyControlTokens(part.text) } : part,
-						),
-					};
-		}
-		if (item.type === "custom_tool_call_output") {
-			return typeof item.output === "string"
-				? { ...item, output: escapeHarmonyControlTokens(item.output) }
-				: {
-						...item,
-						output: item.output.map(part =>
-							part.type === "input_text" ? { ...part, text: escapeHarmonyControlTokens(part.text) } : part,
-						),
-					};
+				: { ...item, output: escapeInputTextParts(item.output) };
 		}
 		if (item.type === "function_call") {
 			return typeof item.arguments === "string"
@@ -2272,17 +2199,8 @@ export function escapeReplayedControlTokens(items: ResponseInput): ResponseInput
 			return item;
 		}
 		const content = item.content;
-		if (typeof content === "string") {
-			return { ...item, content: escapeHarmonyControlTokens(content) };
-		}
-		if (Array.isArray(content)) {
-			return {
-				...item,
-				content: content.map(part =>
-					part.type === "input_text" ? { ...part, text: escapeHarmonyControlTokens(part.text) } : part,
-				),
-			};
-		}
+		if (typeof content === "string") return { ...item, content: escapeHarmonyControlTokens(content) };
+		if (Array.isArray(content)) return { ...item, content: escapeInputTextParts(content) };
 		return item;
 	});
 }
@@ -2462,6 +2380,35 @@ export function buildResponsesInput<TApi extends Api>(options: BuildResponsesInp
 	// session (#6913). The persisted transcript is never touched.
 	const escapeControlTokens = isHarmonyDialectModel(options.model);
 
+	const replaySanitizeOptions = {
+		supportsImageDetailOriginal,
+		supportsComputerUse: options.model.supportsComputerUse === true,
+	};
+	const convertAssistant = (
+		assistantMsg: AssistantMessage,
+		includeSignatures: boolean,
+		preserveIds: boolean,
+		requireAllTurns: boolean,
+		requireToolCalls: boolean,
+	): ResponseInput =>
+		convertResponsesAssistantMessage(
+			assistantMsg,
+			options.model,
+			msgIndex,
+			knownCallIds,
+			includeSignatures,
+			customCallIds,
+			preserveIds,
+			supportsCustomToolCalls,
+			customToolWireNameMap,
+			computerCallIds,
+			requireAllTurns,
+			requireToolCalls,
+			options.toolNaming,
+		);
+	const escapeIfHarmony = (items: ResponseInput): ResponseInput =>
+		escapeControlTokens ? escapeReplayedControlTokens(items) : items;
+
 	let msgIndex = 0;
 	for (let position = 0; position < transformedMessages.length; position++) {
 		const msg = transformedMessages[position];
@@ -2482,18 +2429,15 @@ export function buildResponsesInput<TApi extends Api>(options: BuildResponsesInp
 			if (historyItems && shouldReplayPayloadItems) {
 				const sanitizedItems = sanitizeOpenAIResponsesHistoryItemsForReplay(
 					filterReasoning(historyItems, dropEncryptedReasoning),
-					{
-						supportsImageDetailOriginal,
-						supportsComputerUse: options.model.supportsComputerUse === true,
-					},
+					replaySanitizeOptions,
 				);
 				const replayItems = adaptResponsesReplayItemsForModel(
 					sanitizedItems,
 					supportsCustomToolCalls,
 					customToolWireNameMap,
-					options.model.supportsComputerUse === true,
+					replaySanitizeOptions.supportsComputerUse,
 				);
-				pushNativeReplayItems(escapeControlTokens ? escapeReplayedControlTokens(replayItems) : replayItems);
+				pushNativeReplayItems(escapeIfHarmony(replayItems));
 				msgIndex++;
 				continue;
 			}
@@ -2537,10 +2481,7 @@ export function buildResponsesInput<TApi extends Api>(options: BuildResponsesInp
 			if (historyItems) {
 				const rawSanitizedHistoryItems = sanitizeOpenAIResponsesAssistantHistoryItemsForReplay(
 					filterReasoning(historyItems, dropEncryptedReasoning),
-					{
-						supportsImageDetailOriginal,
-						supportsComputerUse: options.model.supportsComputerUse === true,
-					},
+					replaySanitizeOptions,
 				);
 				const replayNativeItems =
 					nativeReplayEnabled ||
@@ -2552,7 +2493,7 @@ export function buildResponsesInput<TApi extends Api>(options: BuildResponsesInp
 						rawSanitizedHistoryItems,
 						supportsCustomToolCalls,
 						customToolWireNameMap,
-						options.model.supportsComputerUse === true,
+						replaySanitizeOptions.supportsComputerUse,
 					);
 					// Calls cut by the output limit have no native item: rebuild them the way the cold path
 					// encodes calls (wire tool names included), and before the required-reasoning repair, so a
@@ -2562,21 +2503,7 @@ export function buildResponsesInput<TApi extends Api>(options: BuildResponsesInp
 						missingCalls.length > 0
 							? [
 									...nativeItems,
-									...convertResponsesAssistantMessage(
-										{ ...assistantMsg, content: missingCalls },
-										options.model,
-										msgIndex,
-										knownCallIds,
-										false,
-										customCallIds,
-										false,
-										supportsCustomToolCalls,
-										customToolWireNameMap,
-										computerCallIds,
-										false,
-										false,
-										options.toolNaming,
-									),
+									...convertAssistant({ ...assistantMsg, content: missingCalls }, false, false, false, false),
 								]
 							: nativeItems;
 					const sanitizedHistoryItems = ensureRequiredResponsesReasoningReplay(
@@ -2588,9 +2515,7 @@ export function buildResponsesInput<TApi extends Api>(options: BuildResponsesInp
 					// Model-owned replay items can carry reserved control-token
 					// spellings as data (the model writing *about* Harmony); escape the
 					// transport copy just like client turns.
-					const wireItems = escapeControlTokens
-						? escapeReplayedControlTokens(sanitizedHistoryItems)
-						: sanitizedHistoryItems;
+					const wireItems = escapeIfHarmony(sanitizedHistoryItems);
 					if (providerPayload?.dt) {
 						pushNativeReplayItems(wireItems);
 					} else {
@@ -2608,21 +2533,13 @@ export function buildResponsesInput<TApi extends Api>(options: BuildResponsesInp
 				if (!rawSanitizedHistoryItems) suppressHiddenEmptyFallback = true;
 			}
 
-			const convertedOutputItems = convertResponsesAssistantMessage(
+			const convertedOutputItems = convertAssistant(
 				assistantMsg,
-				options.model,
-				msgIndex,
-				knownCallIds,
 				// A thinking signature embeds the turn's reasoning item, blob included.
 				suppressHiddenEmptyFallback || dropEncryptedReasoning ? false : includeThinkingSignatures,
-				customCallIds,
-				options.preserveAssistantMessageIds,
-				supportsCustomToolCalls,
-				customToolWireNameMap,
-				computerCallIds,
+				options.preserveAssistantMessageIds ?? false,
 				options.requiresReasoningReplayForAllTurns ?? false,
 				options.requiresReasoningReplayForToolCalls ?? false,
-				options.toolNaming,
 			);
 			const outputItems = suppressHiddenEmptyFallback
 				? sanitizeOpenAIResponsesAssistantFallbackItemsForReplay(convertedOutputItems)
@@ -2637,7 +2554,7 @@ export function buildResponsesInput<TApi extends Api>(options: BuildResponsesInp
 				}
 			}
 			if (outputItems.length === 0) continue;
-			const pushedItems = escapeControlTokens ? escapeReplayedControlTokens(outputItems) : outputItems;
+			const pushedItems = escapeIfHarmony(outputItems);
 			messages.push(...pushedItems);
 			recordPushedCallIds(pushedItems);
 		} else if (msg.role === "toolResult") {
@@ -3057,13 +2974,9 @@ export function appendResponsesToolResultMessages<TApi extends Api>(
 	}
 	if (computerCallIds?.has(normalized.callId)) {
 		if (toolResult.providerMetadata?.type !== "computer") {
-			const limit = 16_000;
-			const noteText = outputText.length > limit ? `${outputText.slice(0, limit)}\n...[truncated]` : outputText;
-			messages.push({
-				type: "message",
-				role: "assistant",
-				content: `[Computer tool failed before a screenshot was produced; call_id=${normalized.callId}]: ${noteText}`,
-			} as ResponseInput[number]);
+			messages.push(
+				orphanAssistantNote("Computer tool failed before a screenshot was produced", normalized.callId, outputText),
+			);
 			return;
 		}
 		if (strictResponsesPairing && !knownCallIds.has(normalized.callId)) {
@@ -3086,13 +2999,9 @@ export function appendResponsesToolResultMessages<TApi extends Api>(
 		// Strict backends (Azure, Copilot) reject unpaired outputs outright, but
 		// silently dropping the result loses information the model needs. Fold it
 		// into an assistant note instead (same shape as repairOrphanResponsesToolOutputs).
-		const limit = 16_000;
-		const noteText = outputText.length > limit ? `${outputText.slice(0, limit)}\n...[truncated]` : outputText;
-		messages.push({
-			type: "message",
-			role: "assistant",
-			content: `[Orphan ${toolResult.toolName || "tool"} result; call_id=${normalized.callId}]: ${noteText}`,
-		} as ResponseInput[number]);
+		messages.push(
+			orphanAssistantNote(`Orphan ${toolResult.toolName || "tool"} result`, normalized.callId, outputText),
+		);
 		return;
 	}
 	if (supportsCustomToolCalls && customCallIds?.has(normalized.callId)) {
@@ -3210,46 +3119,7 @@ export function appendReasoningSummaryPart(
 	item.summary.push(part);
 }
 
-/**
- * Response-global accumulator for the sequential-cutoff summary contract.
- *
- * Summary indices are cumulative across ALL reasoning items in a response:
- * each new reasoning item replays the previous item's last completed section
- * (`.done` at index N-1) before streaming its own, and replay-only items may
- * add nothing new. Folding per item would re-emit every replayed section, so
- * the canonical summary and the emitted text span items and live here.
- */
-export interface SequentialCutoffSummaryState {
-	/** Latest full text per response-global summary index. */
-	summary: ResponseReasoningItem["summary"];
-	/** Canonical summary text already emitted as thinking deltas across all blocks. */
-	emitted: string;
-}
-
-export function createSequentialCutoffSummaryState(): SequentialCutoffSummaryState {
-	return { summary: [], emitted: "" };
-}
-
-// Sequential-cutoff streams may repeat the full canonical summary as later parts.
-function foldReasoningSummary(parts: ResponseReasoningItem["summary"] | undefined): string {
-	if (!parts) return "";
-	let canonical = "";
-	for (const part of parts) {
-		const text = part.text;
-		if (!text || text === canonical) continue;
-		const extendsCanonical = text.startsWith(canonical) && text[canonical.length] === "\n";
-		canonical = !canonical || extendsCanonical ? text : `${canonical}\n\n${text}`;
-	}
-	return canonical;
-}
-
-/** Chooses final reasoning text without making sequential-cutoff results disagree with emitted deltas. */
-export function finalizeReasoningThinking(
-	item: ResponseReasoningItem,
-	streamedThinking: string,
-	cutoff?: SequentialCutoffSummaryState,
-): string {
-	if (cutoff) return finalizeCutoffReasoningThinking(item, streamedThinking, cutoff);
+export function finalizeReasoningThinking(item: ResponseReasoningItem, streamedThinking: string): string {
 	const summaryThinking = item.summary?.map(part => part.text).join("\n\n") ?? "";
 	if (summaryThinking) return summaryThinking;
 	const contentThinking = item.content?.[0]?.type === "reasoning_text" ? (item.content[0].text ?? "") : "";
@@ -3267,32 +3137,6 @@ export function settleReasoningSummary(item: ResponseReasoningItem, block: Think
 	const hasSummary = item.summary?.some(part => part.text) ?? false;
 	const hasTrace = item.content?.some(part => part.type === "reasoning_text" && part.text) ?? false;
 	block.summary = hasSummary || (!hasTrace && block.summary === true);
-}
-
-function finalizeCutoffReasoningThinking(
-	item: ResponseReasoningItem,
-	streamedThinking: string,
-	cutoff: SequentialCutoffSummaryState,
-): string {
-	// The block's streamed deltas are authoritative: final text must never
-	// disagree with what delta consumers already rendered.
-	if (streamedThinking) return streamedThinking;
-	const summaryThinking = foldReasoningSummary(item.summary);
-	if (summaryThinking) {
-		// The done payload carries the response-cumulative summary. Emit only
-		// what no earlier block already emitted; replay-only items finalize empty.
-		if (cutoff.emitted.startsWith(summaryThinking)) return "";
-		if (!cutoff.emitted || summaryThinking.startsWith(cutoff.emitted)) {
-			const suffix = summaryThinking.slice(cutoff.emitted.length).replace(/^\n+/, "");
-			// Adopt the payload as canonical so later items cannot replay this text.
-			cutoff.summary = item.summary?.map(part => ({ ...part })) ?? [];
-			cutoff.emitted = summaryThinking;
-			return suffix;
-		}
-		// Diverged from streamed text — the deltas already shown win.
-		return "";
-	}
-	return item.content?.[0]?.type === "reasoning_text" ? (item.content[0].text ?? "") : "";
 }
 
 export function appendReasoningSummaryTextDelta(
@@ -3361,42 +3205,6 @@ export function appendReasoningSummaryPartDone(
 	block.thinking += "\n\n";
 	lastPart.text += "\n\n";
 	stream.push({ type: "thinking_delta", contentIndex, delta: "\n\n", partial: output });
-}
-
-/**
- * Applies an atomic `response.reasoning_summary_text.done` snapshot.
- *
- * Sequential-cutoff summary indices are response-global: later reasoning items
- * replay earlier sections, resend the accumulated summary as one part, or
- * complete without new sections. The canonical summary is rebuilt in `state`
- * (spanning items) and only its append-only suffix is emitted into the current
- * block. Divergent corrections stay buffered until finalization so delta
- * consumers never receive suffixes based on unseen replacement text.
- */
-export function applyReasoningSummaryDone(
-	state: SequentialCutoffSummaryState,
-	block: ThinkingContent,
-	text: string,
-	summaryIndex: number,
-	stream: AssistantMessageEventStream,
-	output: AssistantMessage,
-	contentIndex: number,
-): void {
-	while (state.summary.length <= summaryIndex) {
-		state.summary.push({ type: "summary_text", text: "" });
-	}
-	state.summary[summaryIndex].text = text;
-	const after = foldReasoningSummary(state.summary);
-	if (!after.startsWith(state.emitted)) return;
-	let delta = after.slice(state.emitted.length);
-	if (!delta) return;
-	state.emitted = after;
-	// A fresh block starts a new section: drop the inter-section separator so
-	// each thinking block stands alone.
-	if (!block.thinking) delta = delta.replace(/^\n+/, "");
-	if (!delta) return;
-	block.thinking += delta;
-	stream.push({ type: "thinking_delta", contentIndex, delta, partial: output });
 }
 
 export function appendMessageContentPart(
@@ -3485,7 +3293,7 @@ export const JUICE_EFFORT_MAP: Record<string, number> = {
 
 export function getJuiceValue(effort?: string): number {
 	if (!effort) return 8;
-	return JUICE_EFFORT_MAP[effort] ?? 8;
+	return Object.hasOwn(JUICE_EFFORT_MAP, effort) ? JUICE_EFFORT_MAP[effort] : 8;
 }
 
 export function accumulateToolCallArgumentsDelta(
@@ -4277,9 +4085,7 @@ export async function processResponsesStream<TApi extends Api>(
 			// Breaking unwinds the iterator chain (the consumer's `.return()`
 			// reaches the SDK stream), actively releasing the connection.
 			break;
-		} else if (event.type === "error") {
-			throwOpenAIResponsesEventError(event, output, model.provider);
-		} else if (event.type === "response.failed") {
+		} else if (event.type === "error" || event.type === "response.failed") {
 			throwOpenAIResponsesEventError(event, output, model.provider);
 		}
 	}
@@ -4576,32 +4382,6 @@ export function applyResponsesCompatPolicy<P extends ResponseCreateParamsStreami
 	}
 }
 
-/**
- * Apply reasoning-related Responses parameters. Default behavior comes from
- * catalog compat; include/omit arguments are explicit adapter-wrapper overrides.
- */
-export function applyResponsesReasoningParams<P extends ResponseCreateParamsStreaming>(
-	params: P,
-	model: Model<"openai-responses" | "azure-openai-responses" | "openai-codex-responses">,
-	options: ReasoningOptions | undefined,
-	mapEffort?: (effort: string) => string,
-	includeEncryptedReasoning?: boolean,
-	omitReasoningEffort?: boolean,
-): void {
-	return applyResponsesCompatPolicy(
-		params,
-		resolveOpenAICompatPolicy(model, {
-			endpoint: "responses",
-			reasoning: options?.reasoning,
-			disableReasoning: options?.disableReasoning,
-			toolChoice: options?.toolChoice,
-			includeEncryptedReasoning,
-			omitReasoningEffort,
-		}),
-		{ reasoningSummary: resolveReasoningSummaryOption(model, options), mapEffort },
-	);
-}
-
 /** Populate `output.usage` from a Responses-API `response.usage` payload. Does not invoke `calculateCost`. */
 export function populateResponsesUsageFromResponse(
 	output: AssistantMessage,
@@ -4720,14 +4500,24 @@ function deepEqualsWithout(
 	const ao = a as Record<string, unknown>;
 	const bo = b as Record<string, unknown>;
 	for (const key in ao) {
-		if (omitKeys?.[key] || additionalOmitKeys?.[key]) continue;
+		if (
+			(omitKeys && Object.hasOwn(omitKeys, key) && omitKeys[key]) ||
+			(additionalOmitKeys && Object.hasOwn(additionalOmitKeys, key) && additionalOmitKeys[key])
+		) {
+			continue;
+		}
 		const av = ao[key];
 		const bv = bo[key];
 		if (av !== bv && !Bun.deepEquals(av, bv)) return false;
 	}
 	for (const key in bo) {
-		if (omitKeys?.[key] || additionalOmitKeys?.[key]) continue;
-		if (bo[key] !== undefined && !(key in ao)) return false;
+		if (
+			(omitKeys && Object.hasOwn(omitKeys, key) && omitKeys[key]) ||
+			(additionalOmitKeys && Object.hasOwn(additionalOmitKeys, key) && additionalOmitKeys[key])
+		) {
+			continue;
+		}
+		if (bo[key] !== undefined && !Object.hasOwn(ao, key)) return false;
 	}
 	return true;
 }

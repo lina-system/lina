@@ -295,14 +295,7 @@ provider "openrouter" {
 		thinking-efforts "high"
 	}
 	// residue: taxonomy ranks and exact globs do not isolate these models.
-	models "openai/gpt-5.1-codex-mini" {
-		thinking-efforts "medium" "high"
-	}
 	// residue: taxonomy ranks and exact globs do not isolate these models.
-	models "openai/o1:batch" "openai/o3:batch" {
-		thinking-efforts "minimal" "low" "medium" "high"
-		thinking-requires-effort #true
-	}
 	// The proxy conservatively classifies this tool-capable text+image output row
 	// as chat; OpenRouter's dedicated image roster confirms the image transport.
 	models "google/gemini-3-pro-image" {

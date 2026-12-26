@@ -220,14 +220,6 @@ export function isVertexRawPredictUrl(baseUrl: string): boolean {
 	return baseUrl.includes(":streamRawPredict") || baseUrl.includes(":rawPredict");
 }
 
-/**
- * Vertex AI Anthropic raw-predict endpoints: the only publisher whose body is the
- * Messages shape, carrying `anthropic_version` instead of `model`.
- */
-export function isVertexAnthropicRawPredictUrl(baseUrl: string): boolean {
-	return baseUrl.includes("/publishers/anthropic/") && isVertexRawPredictUrl(baseUrl);
-}
-
 // Bedrock inference endpoints, per AWS's endpoint and PrivateLink docs:
 // - bedrock-runtime: `bedrock-runtime.<region>.amazonaws.com`, FIPS `bedrock-runtime-fips.<region>.amazonaws.com`
 // - bedrock-mantle: `bedrock-mantle.<region>.api.aws`; the bundled provider keeps a `{region}`

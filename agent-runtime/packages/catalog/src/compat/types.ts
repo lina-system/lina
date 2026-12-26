@@ -814,6 +814,36 @@ export interface EndpointDetectRule {
 	textPrefix?: string;
 }
 
+/** Lossless interned table encoding of {@link CompiledCascade} persisted in `rules.json`. */
+export interface PackedCascade {
+	/** Wire axis key table. */
+	w: readonly string[];
+	/** Thinking axis key table. */
+	t: readonly string[];
+	/** Catalog axis key table. */
+	c: readonly string[];
+	/** Interned string dictionary for class, family, provider, api, and upstream names. */
+	d: readonly string[];
+	/** Interned string-list table: single dict index or array of dict indices. */
+	p: readonly (number | readonly number[])[];
+	/** Interned `[keyIndex, value]` axis assignments. */
+	a: readonly (readonly [number, unknown])[];
+	/** Interned axis-object assignment-index lists: single pair index or array. */
+	o: readonly (number | readonly number[])[];
+	/** Interned model-selector lists (`~x` token, `~~x` literal `~x`, `*` glob, else exact). */
+	m: readonly (string | readonly string[])[];
+	/** Positional rule tuples with trailing nulls trimmed. */
+	r: readonly (readonly unknown[])[];
+	/** Pre-bucketed global rule indices (no class, no provider), sorted ascending. */
+	g?: readonly number[];
+	/** Pre-bucketed rule indices keyed by class dict index (no provider), sorted ascending. */
+	bc?: Readonly<Record<string, readonly number[]>>;
+	/** Pre-bucketed rule indices keyed by provider dict index (no class), sorted ascending. */
+	bp?: Readonly<Record<string, readonly number[]>>;
+	/** Pre-bucketed rule indices keyed by class dict index then provider dict index, sorted ascending. */
+	bcp?: Readonly<Record<string, Readonly<Record<string, readonly number[]>>>>;
+}
+
 /** The complete compiled rule tree persisted as `rules.json`. */
 export interface CompiledCompatRules {
 	/** Compiled-format version; bump on incompatible shape changes. */
@@ -825,7 +855,7 @@ export interface CompiledCompatRules {
 	/** Every compiled source file, `rules/`-relative, sorted. */
 	files: string[];
 	taxonomy: CompiledTaxonomy;
-	cascade: CompiledCascade;
+	cascade: CompiledCascade | PackedCascade;
 	behavior: CompiledBehavior;
 	auth: CompiledAuth;
 	/** Catalog provider entries keyed by provider id, sorted. */

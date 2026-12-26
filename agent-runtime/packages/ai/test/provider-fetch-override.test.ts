@@ -1,8 +1,7 @@
-import { expect, it, spyOn } from "bun:test";
+import { expect, it } from "bun:test";
 import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
 import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
 import { getBundledModel } from "@lina-agent-runtime/catalog/models";
-import { ResponsesWebSocketConnection } from "../src/providers/responses-websocket-connection";
 import { chatSse, recordingFetch, responsesSse } from "./helpers/tai12";
 import { userMessage } from "./helpers/uai7";
 
@@ -20,19 +19,11 @@ it("routes Chat Completions requests through the custom fetch", async () => {
 	expect(urls).toEqual(["https://api.openai.com/v1/chat/completions"]);
 });
 
-it("uses custom fetch for Responses without opening a WebSocket", async () => {
+it("uses custom fetch for Responses requests", async () => {
 	const model = getBundledModel<"openai-responses">("openai", "gpt-5-mini");
 	const { urls, fetch } = recordingFetch(() => responsesSse("hi"));
-	const connect = spyOn(ResponsesWebSocketConnection.prototype, "connect").mockImplementation(() => {
-		throw new Error("A custom fetch without WS opt-in must not open a socket");
-	});
-	try {
-		const result = await streamOpenAIResponses(model, context, { apiKey, fetch }).result();
-		expect(result.stopReason).toBe("stop");
-		expect(result.content).toContainEqual(expect.objectContaining({ type: "text", text: "hi" }));
-		expect(urls).toEqual(["https://api.openai.com/v1/responses"]);
-		expect(connect).not.toHaveBeenCalled();
-	} finally {
-		connect.mockRestore();
-	}
+	const result = await streamOpenAIResponses(model, context, { apiKey, fetch }).result();
+	expect(result.stopReason).toBe("stop");
+	expect(result.content).toContainEqual(expect.objectContaining({ type: "text", text: "hi" }));
+	expect(urls).toEqual(["https://api.openai.com/v1/responses"]);
 });

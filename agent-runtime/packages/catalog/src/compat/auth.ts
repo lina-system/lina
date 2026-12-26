@@ -7,23 +7,40 @@ import rules from "./rules.json";
 import type { CompiledAuthProvider } from "./types";
 import { UNREGISTERED_PROVIDERS } from "./unregistered-providers";
 
-const providers = (rules.auth.providers as readonly CompiledAuthProvider[]).filter(
-	p => !UNREGISTERED_PROVIDERS.has(p.id),
-);
-const byId: Record<string, CompiledAuthProvider> = Object.fromEntries(providers.map(p => [p.id, p]));
-/** Instants at which a scheduled `disabled … from=` takes effect, ascending. */
-const scheduledDisables = providers
-	.flatMap(p => (p.disabled !== undefined && p.disabledFrom !== undefined ? [p.disabledFrom] : []))
-	.sort((a, b) => a - b);
+interface AuthIndex {
+	providers: readonly CompiledAuthProvider[];
+	byId: Record<string, CompiledAuthProvider>;
+	/** Instants at which a scheduled `disabled … from=` takes effect, ascending. */
+	scheduledDisables: readonly number[];
+}
+
+let authIndex: AuthIndex | undefined;
+
+function ensureAuth(): AuthIndex {
+	if (authIndex !== undefined) return authIndex;
+	const providers = (rules.auth.providers as readonly CompiledAuthProvider[]).filter(
+		p => !UNREGISTERED_PROVIDERS.has(p.id),
+	);
+	const byId: Record<string, CompiledAuthProvider> = Object.assign(
+		Object.create(null),
+		Object.fromEntries(providers.map(p => [p.id, p])),
+	);
+	const scheduledDisables = providers
+		.flatMap(p => (p.disabled !== undefined && p.disabledFrom !== undefined ? [p.disabledFrom] : []))
+		.sort((a, b) => a - b);
+	authIndex = { providers, byId, scheduledDisables };
+	return authIndex;
+}
 
 /** Every compiled auth provider in `/login` display order. */
 export function authProviders(): readonly CompiledAuthProvider[] {
-	return providers;
+	return ensureAuth().providers;
 }
 
 /** The compiled auth policy for one provider id, if declared. */
 export function authPolicyFor(provider: string): CompiledAuthProvider | undefined {
-	return byId[provider];
+	const { byId } = ensureAuth();
+	return Object.hasOwn(byId, provider) ? byId[provider] : undefined;
 }
 
 /**
@@ -31,7 +48,7 @@ export function authPolicyFor(provider: string): CompiledAuthProvider | undefine
  * A `from=` instant still ahead of `now` leaves it on.
  */
 export function providerDisabledReason(provider: string, now?: number): string | undefined {
-	const entry = byId[provider];
+	const entry = authPolicyFor(provider);
 	if (entry?.disabled === undefined) return undefined;
 	if (entry.disabledFrom !== undefined && entry.disabledFrom > (now ?? Date.now())) return undefined;
 	return entry.disabled;
@@ -39,6 +56,7 @@ export function providerDisabledReason(provider: string, now?: number): string |
 
 /** How many scheduled disables (`disabled … from=`) are in effect at `now`; grows as each instant passes. */
 export function scheduledDisablesInEffect(now = Date.now()): number {
+	const { scheduledDisables } = ensureAuth();
 	let count = 0;
 	while (count < scheduledDisables.length && scheduledDisables[count] <= now) count++;
 	return count;
@@ -46,55 +64,10 @@ export function scheduledDisablesInEffect(now = Date.now()): number {
 
 /** When login pickers start offering `provider` (`listed-from "<instant>"`, Unix ms), if declared. */
 export function providerListedFrom(provider: string): number | undefined {
-	return byId[provider]?.listedFrom;
-}
-
-/** Whether `provider`'s logins hinge on a key only this machine holds (`device-bound #true`), so no auth broker stores them. */
-export function providerDeviceBound(provider: string): boolean {
-	return byId[provider]?.deviceBound === true;
+	return authPolicyFor(provider)?.listedFrom;
 }
 
 /** The account risk a new login must accept first (`login-warning "<text>"`), if declared. */
 export function providerLoginWarning(provider: string): string | undefined {
-	return byId[provider]?.loginWarning;
-}
-
-/** What surfaces call `provider` once an account is linked (`connected-name "<text>"`), if declared. */
-export function providerConnectedName(provider: string): string | undefined {
-	return byId[provider]?.connectedName;
-}
-
-/** The provider whose brand logo `provider` shows (`logo "<id>"`), if it borrows one. */
-export function providerLogo(provider: string): string | undefined {
-	return byId[provider]?.logo;
-}
-
-/** The transcript line shown when a session starts using a `provider` model (`active-notice "<text>"`), if declared. */
-export function providerActiveNotice(provider: string): string | undefined {
-	return byId[provider]?.activeNotice;
-}
-
-/** The notice shown once after a successful `provider` sign-in (`login-notice "<text>"`), if declared. */
-export function providerLoginNotice(provider: string): string | undefined {
-	return byId[provider]?.loginNotice;
-}
-
-/** Where the user turns `provider`'s access on or off at the host (`manage-url "<url>"`), if declared. */
-export function providerManageUrl(provider: string): string | undefined {
-	return byId[provider]?.manageUrl;
-}
-
-/** The OAuth scope `provider` logins must hold to serve requests (`required-scope "<scope>"`), if declared. */
-export function providerRequiredScope(provider: string): string | undefined {
-	return byId[provider]?.requiredScope;
-}
-
-/**
- * Whether a `provider` login granted `scope` leaves the provider off: it
- * declares a `required-scope` the grant lacks. An unknown grant (`scope`
- * undefined) is not off.
- */
-export function providerAccessOff(provider: string, scope: string | undefined): boolean {
-	const required = providerRequiredScope(provider);
-	return required !== undefined && scope !== undefined && !scope.split(" ").includes(required);
+	return authPolicyFor(provider)?.loginWarning;
 }

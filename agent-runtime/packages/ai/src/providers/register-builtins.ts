@@ -4,6 +4,7 @@
 
 import type { CompatOf } from "@lina-agent-runtime/catalog/types";
 import * as AIError from "../error";
+import { streamOpenAICompletions as runOpenAICompletions } from "./openai-completions";
 import type { Api, AssistantMessage, AssistantMessageEvent, Context, Model, OptionsForApi } from "../types";
 import { type AbortSourceTracker, createAbortSourceTracker } from "../utils/abort";
 import { AssistantMessageEventStream as EventStreamImpl } from "../utils/event-stream";
@@ -59,6 +60,213 @@ interface StreamLimits {
 const PROVIDER_HANDLED_STREAM_TIMEOUTS: StreamLimits = {
 	providerHandlesStreamTimeouts: true,
 };
+
+/**
+ * Forward a stream through a synchronous push sink when the provider already
+ * owns its stream watchdogs, skipping redundant outer `EventStream` wrappers
+ * and `iterateWithIdleTimeout` races.
+ */
+function pipeProviderStream<TApi extends Api>(
+	target: EventStreamImpl,
+	source: AsyncIterable<AssistantMessageEvent>,
+	model: Model<TApi>,
+	options: OptionsForApi<TApi>,
+	abortTracker: AbortSourceTracker,
+	limits?: StreamLimits,
+): void {
+	const providerHandlesStreamTimeouts = limits?.providerHandlesStreamTimeouts === true;
+	if (providerHandlesStreamTimeouts && source instanceof EventStreamImpl) {
+		const abortSignal = options.signal;
+		if (!abortSignal) {
+			source.setSink({
+				onEvent(event) {
+					if (target.done) {
+						source.clearSink();
+						return;
+					}
+					target.push(event);
+				},
+				onEnd(result, hasResult) {
+					if (target.done) return;
+					if (hasResult && result !== undefined) {
+						target.end(result);
+						return;
+					}
+					source.result().then(
+						resolved => {
+							if (!target.done) target.end(resolved);
+						},
+						error => {
+							const stopReason = abortTracker.wasCallerAbort() ? "aborted" : "error";
+							const message = createProviderStreamError(model, error, stopReason);
+							if (!target.done) {
+								target.push({ type: "error", reason: stopReason, error: message });
+								target.end(message);
+							}
+						},
+					);
+				},
+				onFail(error) {
+					if (target.done) return;
+					const stopReason = abortTracker.wasCallerAbort() ? "aborted" : "error";
+					const message = createProviderStreamError(model, error, stopReason);
+					target.push({ type: "error", reason: stopReason, error: message });
+					target.end(message);
+				},
+			});
+			return;
+		}
+		// Pace subsequent events in a synchronous burst one per microtask so a consumer
+		// calling abort() inside `for await` cancels before a buffered `done` resolves the stream.
+		const pending: AssistantMessageEvent[] = [];
+		let head = 0;
+		let pumping = false;
+		let closed = false;
+		let pendingEnd: { result: AssistantMessage | undefined; hasResult: boolean } | undefined;
+		let pendingFail: { error: unknown } | undefined;
+		const cleanup = () => {
+			abortSignal.removeEventListener("abort", onAbort);
+		};
+		const clearPending = () => {
+			pending.length = 0;
+			head = 0;
+		};
+		const finishEnd = (result: AssistantMessage | undefined, hasResult: boolean) => {
+			cleanup();
+			closed = true;
+			if (target.done) return;
+			if (hasResult && result !== undefined) {
+				target.end(result);
+				return;
+			}
+			source.result().then(
+				resolved => {
+					if (!target.done) target.end(resolved);
+				},
+				error => {
+					const stopReason = abortTracker.wasCallerAbort() ? "aborted" : "error";
+					const message = createProviderStreamError(model, error, stopReason);
+					if (!target.done) {
+						target.push({ type: "error", reason: stopReason, error: message });
+						target.end(message);
+					}
+				},
+			);
+		};
+		const finishFail = (error: unknown) => {
+			cleanup();
+			closed = true;
+			if (target.done) return;
+			const stopReason = abortTracker.wasCallerAbort() ? "aborted" : "error";
+			const message = createProviderStreamError(model, error, stopReason);
+			target.push({ type: "error", reason: stopReason, error: message });
+			target.end(message);
+		};
+		const onAbort = () => {
+			if (closed || target.done) return;
+			closed = true;
+			clearPending();
+			pendingEnd = undefined;
+			pendingFail = undefined;
+			source.clearSink();
+			const message = createProviderStreamError(model, abortSignal.reason ?? new AIError.AbortError(), "aborted");
+			target.push({ type: "error", reason: "aborted", error: message });
+			target.end(message);
+		};
+		const pushEvent = (event: AssistantMessageEvent): boolean => {
+			if (event.type === "done" || event.type === "error") {
+				cleanup();
+				closed = true;
+				clearPending();
+			}
+			target.push(event);
+			if (target.done) {
+				source.clearSink();
+				cleanup();
+				closed = true;
+				clearPending();
+				return false;
+			}
+			return !closed;
+		};
+		const pump = () => {
+			if (closed || target.done) {
+				pumping = false;
+				return;
+			}
+			if (abortSignal.aborted) {
+				pumping = false;
+				onAbort();
+				return;
+			}
+			if (head < pending.length) {
+				const event = pending[head++]!;
+				if (head === pending.length) clearPending();
+				if (!pushEvent(event)) {
+					pumping = false;
+					return;
+				}
+				queueMicrotask(pump);
+				return;
+			}
+			if (pendingEnd) {
+				const { result, hasResult } = pendingEnd;
+				pendingEnd = undefined;
+				pumping = false;
+				finishEnd(result, hasResult);
+				return;
+			}
+			if (pendingFail) {
+				const { error } = pendingFail;
+				pendingFail = undefined;
+				pumping = false;
+				finishFail(error);
+				return;
+			}
+			pumping = false;
+		};
+		if (abortSignal.aborted) {
+			onAbort();
+			return;
+		}
+		abortSignal.addEventListener("abort", onAbort, { once: true });
+		source.setSink({
+			onEvent(event) {
+				if (closed || target.done) {
+					source.clearSink();
+					cleanup();
+					return;
+				}
+				if (!pumping) {
+					if (!pushEvent(event)) return;
+					pumping = true;
+					// Wait two microtasks on the initial burst so `for await` reads event 0 before event 1 lands.
+					queueMicrotask(() => queueMicrotask(pump));
+					return;
+				}
+				pending.push(event);
+			},
+			onEnd(result, hasResult) {
+				if (closed) return;
+				if (pumping) {
+					pendingEnd = { result, hasResult };
+					return;
+				}
+				finishEnd(result, hasResult);
+			},
+			onFail(error) {
+				if (closed) return;
+				if (pumping) {
+					pendingFail = { error };
+					return;
+				}
+				finishFail(error);
+			},
+		});
+		return;
+	}
+	forwardStream(target, source, model, options, abortTracker, limits);
+}
 
 function forwardStream<TApi extends Api>(
 	target: EventStreamImpl,
@@ -176,16 +384,40 @@ function createLazyProviderStream<TModule, TApi extends Api>(
 	pick: (mod: TModule) => ProviderStream<TApi>,
 	limits?: StreamLimits,
 ): (model: Model<TApi>, context: Context, options: OptionsForApi<TApi>) => EventStreamImpl {
+	let cachedMod: TModule | undefined;
 	return (model, context, options) => {
-		const outer = new EventStreamImpl();
 		const streamOptions: OptionsForApi<TApi> = options ?? {};
+		if (cachedMod !== undefined && limits?.providerHandlesStreamTimeouts === true) {
+			try {
+				const inner = pick(cachedMod)(model, context, streamOptions);
+				if (inner instanceof EventStreamImpl) {
+					if (!streamOptions.signal) return inner;
+					const outer = new EventStreamImpl();
+					const abortTracker = createAbortSourceTracker(streamOptions.signal);
+					pipeProviderStream(outer, inner, model, streamOptions, abortTracker, limits);
+					return outer;
+				}
+				const outer = new EventStreamImpl();
+				const abortTracker = createAbortSourceTracker(streamOptions.signal);
+				forwardStream(outer, inner, model, streamOptions, abortTracker, limits);
+				return outer;
+			} catch (error) {
+				const outer = new EventStreamImpl();
+				const message = createProviderStreamError(model, error);
+				outer.push({ type: "error", reason: "error", error: message });
+				outer.end(message);
+				return outer;
+			}
+		}
 
+		const outer = new EventStreamImpl();
 		load()
 			.then(mod => {
+				cachedMod = mod;
 				const abortTracker = createAbortSourceTracker(streamOptions.signal);
 				const providerOptions: OptionsForApi<TApi> = { ...streamOptions, signal: abortTracker.requestSignal };
 				const inner = pick(mod)(model, context, providerOptions);
-				forwardStream(outer, inner, model, streamOptions, abortTracker, limits);
+				pipeProviderStream(outer, inner, model, streamOptions, abortTracker, limits);
 			})
 			.catch(error => {
 				const message = createProviderStreamError(model, error);
@@ -204,12 +436,33 @@ export const streamAnthropic = createLazyProviderStream(
 	PROVIDER_HANDLED_STREAM_TIMEOUTS,
 );
 
-/** Stream Chat Completions with provider-owned timeout handling. */
-export const streamOpenAICompletions = createLazyProviderStream(
-	() => import("./openai-completions"),
-	mod => mod.streamOpenAICompletions,
-	PROVIDER_HANDLED_STREAM_TIMEOUTS,
-);
+/**
+ * Stream Chat Completions directly without dynamic import; attach the shared
+ * abort-aware push sink when the caller passes an AbortSignal so aborts end
+ * cleanly with empty content and the generic abort sentinel (matching the
+ * other built-in providers) while signal-less streams pay zero wrapper cost.
+ */
+export function streamOpenAICompletions(
+	model: Model<"openai-completions">,
+	context: Context,
+	options: OptionsForApi<"openai-completions">,
+): EventStreamImpl {
+	const streamOptions = options ?? {};
+	try {
+		const inner = runOpenAICompletions(model, context, streamOptions);
+		if (!streamOptions.signal) return inner;
+		const outer = new EventStreamImpl();
+		const abortTracker = createAbortSourceTracker(streamOptions.signal);
+		pipeProviderStream(outer, inner, model, streamOptions, abortTracker, PROVIDER_HANDLED_STREAM_TIMEOUTS);
+		return outer;
+	} catch (error) {
+		const outer = new EventStreamImpl();
+		const message = createProviderStreamError(model, error);
+		outer.push({ type: "error", reason: "error", error: message });
+		outer.end(message);
+		return outer;
+	}
+}
 
 /** Stream Responses with provider-owned timeout handling. */
 export const streamOpenAIResponses = createLazyProviderStream(

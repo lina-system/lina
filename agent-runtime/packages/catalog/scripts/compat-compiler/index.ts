@@ -6,7 +6,7 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { CompiledCompatRules } from "../../src/compat/types";
+import type { CompiledCascade, CompiledCompatRules } from "../../src/compat/types";
 import { compileAuth } from "./compile-auth";
 import { compileBehavior } from "./compile-behavior";
 import { compileCascade } from "./compile-cascade";
@@ -15,6 +15,7 @@ import { compileTaxonomy } from "./compile-taxonomy";
 import { CompatCompileError } from "./kdl-reader";
 
 export { CompatCompileError } from "./kdl-reader";
+export * from "./pack-cascade";
 
 interface RuleSource {
 	/** `rules/`-relative path, forward slashes. */
@@ -39,7 +40,9 @@ async function readGroup(rulesDir: string, group: string): Promise<RuleSource[]>
 }
 
 /** Compiles the KDL rule tree rooted at `rulesDir` (deterministic output). */
-export async function compileCompatRules(rulesDir: string): Promise<CompiledCompatRules> {
+export async function compileCompatRules(
+	rulesDir: string,
+): Promise<CompiledCompatRules & { cascade: CompiledCascade }> {
 	const [taxonomy, classes, providers, runtime, auth] = await Promise.all([
 		readGroup(rulesDir, "taxonomy"),
 		readGroup(rulesDir, "classes"),

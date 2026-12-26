@@ -1,29 +1,33 @@
 /**
- * Memoized proxy-reference index over the bundled model catalog.
+ * Memoized proxy-reference index over the full bundled model catalog.
  *
- * Lazy: walking every bundled model (~12K) triggers thinking enrichment, so the
- * walk is deferred off module load and performed once. Consumers that need
- * non-bundled reference data use the pure builder directly
- * ({@link buildModelReferenceIndex}).
+ * Lazy: decodes `../bundled-references.json` (generated from the full catalog
+ * via `encodeModelCatalog` before pruning) only on the first call to
+ * {@link getBundledModelReferenceIndex}, keeping module import and startup
+ * memory flat. Consumers that need non-bundled reference data use the pure
+ * builder directly ({@link buildModelReferenceIndex}).
  */
-import { isBareIdReferenceProvider } from "../compat/behavior";
-import { getBundledModels, getBundledProviders } from "../models";
+import referenceData from "../bundled-references.json" with { type: "json" };
+import { getCatalogProvider, getCatalogProviders, openModelCatalog } from "../model-catalog-format";
 import type { Api, Model } from "../types";
 import { buildModelReferenceIndex, type ModelReferenceIndex } from "./reference";
 
-let bundledModels: readonly Model<Api>[] | undefined;
-
-function getBundledModelList(): readonly Model<Api>[] {
-	bundledModels ??= getBundledProviders()
-		.filter(isBareIdReferenceProvider)
-		.flatMap(provider => getBundledModels(provider as Parameters<typeof getBundledModels>[0]) as Model<Api>[]);
-	return bundledModels;
-}
-
 let referenceIndex: ModelReferenceIndex | undefined;
 
-/** Proxy-reference index over the bundled catalog. */
+/** Proxy-reference index over the full bundled catalog. */
 export function getBundledModelReferenceIndex(): ModelReferenceIndex {
-	referenceIndex ??= buildModelReferenceIndex(getBundledModelList());
+	if (referenceIndex) return referenceIndex;
+	const catalog = openModelCatalog(referenceData);
+	const models: Model<Api>[] = [];
+	for (const provider of getCatalogProviders(catalog)) {
+		const providerModels = getCatalogProvider(catalog, provider);
+		if (!providerModels) continue;
+		for (const id in providerModels) {
+			if (!Object.hasOwn(providerModels, id)) continue;
+			const model = providerModels[id];
+			if (model) models.push(model);
+		}
+	}
+	referenceIndex = buildModelReferenceIndex(models);
 	return referenceIndex;
 }

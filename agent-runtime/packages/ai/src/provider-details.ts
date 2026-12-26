@@ -16,6 +16,7 @@ export interface ProviderDetailsContext {
 	sessionId?: string;
 	authMode?: string;
 	credentialSource?: string;
+	/** Accepted for compatibility; has no effect (WebSocket transport removed). */
 	preferWebsockets?: boolean;
 	providerSessionState?: Map<string, ProviderSessionState>;
 }

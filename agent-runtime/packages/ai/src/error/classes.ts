@@ -1,4 +1,4 @@
-import { formatBytes, formatDuration } from "@lina-agent-runtime/utils";
+import { formatBytes, formatDuration, isRecord } from "@lina-agent-runtime/utils";
 import type { CapturedHttpErrorResponse } from "../utils/http-inspector";
 import { AbortError } from "./abort";
 import { networkFailureMessage } from "./network-cause";
@@ -8,9 +8,7 @@ export const STREAM_ENVELOPE_ERROR_PREFIX = "Anthropic stream envelope error:";
 
 /** Structured HTTP errors thrown by provider clients. */
 export interface ProviderHttpErrorOptions {
-	/** Response headers; enables `retry-after`/rate-limit extraction downstream. */
 	headers?: Headers;
-	/** Machine-readable error code from the response body (`error.code` / `error.type`). */
 	code?: string;
 	cause?: unknown;
 }
@@ -40,44 +38,35 @@ export class OpenAIHttpError extends ProviderHttpError {
 		this.captured = captured;
 	}
 
-	/**
-	 * Pull a human-readable message and machine code out of an OpenAI-style error
-	 * envelope (`{ error: { message, code, type } }`), tolerating the flat shapes
-	 * compat hosts return (`{ error: "..." }`, `{ message: "..." }`) and falling
-	 * back to the raw body text.
-	 */
+	/** Extract detail and code from nested or flat OpenAI-style error envelopes, falling back to raw text. */
 	static parseEnvelope(
 		bodyJson: unknown,
 		bodyText: string | undefined,
 	): { detail: string | undefined; code: string | undefined } {
-		if (typeof bodyJson === "object" && bodyJson !== null) {
-			const envelope = bodyJson as { error?: unknown; message?: unknown };
-			const error = envelope.error;
-			if (typeof error === "object" && error !== null) {
-				const { message, code, type } = error as { message?: unknown; code?: unknown; type?: unknown };
+		if (isRecord(bodyJson)) {
+			const error = bodyJson.error;
+			if (isRecord(error)) {
+				const { message, code, type } = error;
 				return {
 					detail: typeof message === "string" && message.length > 0 ? message : bodyText,
 					code: typeof code === "string" ? code : typeof type === "string" ? type : undefined,
 				};
 			}
-			if (typeof error === "string" && error.length > 0) {
-				return { detail: error, code: undefined };
-			}
-			if (typeof envelope.message === "string" && envelope.message.length > 0) {
-				return { detail: envelope.message, code: undefined };
+			if (typeof error === "string" && error.length > 0) return { detail: error, code: undefined };
+			if (typeof bodyJson.message === "string" && bodyJson.message.length > 0) {
+				return { detail: bodyJson.message, code: undefined };
 			}
 		}
 		return { detail: bodyText, code: undefined };
 	}
 }
 
-/** Non-2xx response from the Anthropic API. */
 const DEFAULT_ANTHROPIC_ERROR_BODY_READ_TIMEOUT_MS = 5_000;
 const MAX_ANTHROPIC_ERROR_BODY_BYTES = 64 * 1024;
 const ANTHROPIC_ERROR_BODY_TRUNCATION_MARKER = "\n[Response body truncated after 64 KiB]";
 let anthropicErrorBodyReadTimeoutMs = DEFAULT_ANTHROPIC_ERROR_BODY_READ_TIMEOUT_MS;
 
-/** Test-only control for the otherwise bounded Anthropic error-body drain. */
+/** Test-only control for the bounded Anthropic error-body drain. */
 export const __anthropicApiErrorForTesting = {
 	setBodyReadTimeoutMs(timeoutMs: number | undefined): void {
 		if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) {
@@ -86,6 +75,18 @@ export const __anthropicApiErrorForTesting = {
 		anthropicErrorBodyReadTimeoutMs = timeoutMs ?? DEFAULT_ANTHROPIC_ERROR_BODY_READ_TIMEOUT_MS;
 	},
 };
+
+function parseAnthropicErrorCode(detail: string): string | undefined {
+	try {
+		const parsed: unknown = JSON.parse(detail);
+		const err = isRecord(parsed) ? parsed.error : undefined;
+		if (!isRecord(err)) return undefined;
+		if (isRecord(err.details) && typeof err.details.error_code === "string") return err.details.error_code;
+		return typeof err.type === "string" ? err.type : undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 /** Non-2xx response from the Anthropic API. */
 export class AnthropicApiError extends ProviderHttpError {
@@ -101,11 +102,9 @@ export class AnthropicApiError extends ProviderHttpError {
 	static async fromResponse(response: Response, signal?: AbortSignal): Promise<AnthropicApiError> {
 		// Avoid getReader() throwing when another consumer already owns the body.
 		const reader = response.body?.locked ? undefined : response.body?.getReader();
-
 		if (!reader) {
 			if (signal?.aborted) throw new AbortError("Request was aborted.");
-			const detail = "status code (no body)";
-			return new AnthropicApiError(response.status, `${response.status} ${detail}`, response.headers);
+			return new AnthropicApiError(response.status, `${response.status} status code (no body)`, response.headers);
 		}
 
 		let aborted = false;
@@ -142,7 +141,6 @@ export class AnthropicApiError extends ProviderHttpError {
 					cancelReader();
 					break;
 				}
-
 				let result: { readonly done: boolean; readonly value?: Uint8Array };
 				try {
 					result = await reader.read();
@@ -154,7 +152,6 @@ export class AnthropicApiError extends ProviderHttpError {
 					cleanEof = true;
 					break;
 				}
-
 				const chunk = result.value;
 				if (!chunk) break;
 				const bytesToCapture = Math.min(MAX_ANTHROPIC_ERROR_BODY_BYTES - capturedBytes, chunk.byteLength);
@@ -172,59 +169,30 @@ export class AnthropicApiError extends ProviderHttpError {
 			if (cleanEof) bodyChunks.push(decoder.decode());
 			if (truncated) bodyChunks.push(ANTHROPIC_ERROR_BODY_TRUNCATION_MARKER);
 		} finally {
-			if (timeout !== undefined) clearTimeout(timeout);
+			clearTimeout(timeout);
 			signal?.removeEventListener("abort", onAbort);
 			reader.releaseLock();
 		}
 
 		const detail = bodyChunks.join("").trim() || "status code (no body)";
-		let code: string | undefined;
-		try {
-			const parsed: unknown = JSON.parse(detail);
-			if (parsed && typeof parsed === "object" && "error" in parsed) {
-				const err = parsed.error;
-				if (err && typeof err === "object") {
-					if (
-						"details" in err &&
-						err.details &&
-						typeof err.details === "object" &&
-						"error_code" in err.details &&
-						typeof err.details.error_code === "string"
-					) {
-						code = err.details.error_code;
-					} else if ("type" in err && typeof err.type === "string") {
-						code = err.type;
-					}
-				}
-			}
-		} catch {}
-		return new AnthropicApiError(response.status, `${response.status} ${detail}`, response.headers, { code });
+		return new AnthropicApiError(response.status, `${response.status} ${detail}`, response.headers, {
+			code: parseAnthropicErrorCode(detail),
+		});
 	}
 }
 
 /** How far a request got before its connection was lost. */
 export interface RequestUploadProgress {
-	/** Request body size on the wire. */
 	bodyBytes: number;
-	/** Whether the socket had taken the whole body; the OS may still hold some of it unsent. */
 	bodySent: boolean;
-	/** Time since the request started. */
 	elapsedMs: number;
 }
 
-/**
- * An established connection that failed before any response headers arrived,
- * naming how far the request body got. While part of the body is still queued
- * in the process, it is "uploading"; once the socket has taken all of it, it was
- * "written to the socket", which does not say the server received it.
- */
+/** An established connection lost before any response headers arrived, naming how far the body got. */
 export class ConnectionLostBeforeResponseError extends Error {
 	constructor(cause: unknown, { bodyBytes, bodySent, elapsedMs }: RequestUploadProgress) {
 		const after = `connection lost after ${formatDuration(elapsedMs)}`;
-		const code =
-			typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string"
-				? ` (${cause.code})`
-				: "";
+		const code = isRecord(cause) && typeof cause.code === "string" ? ` (${cause.code})` : "";
 		const progress =
 			bodyBytes === 0
 				? `${after}, before any response${code}`
@@ -257,15 +225,7 @@ export class AnthropicConnectionTimeoutError extends Error {
 	}
 }
 
-/**
- * A malformed or truncated Anthropic SSE stream envelope — events arriving out
- * of order (before `message_start`), a retryable in-band `error` frame that ends
- * the message before its terminal frame, or otherwise a stream that never
- * reached that frame. A deterministic provider rejection keeps its
- * completed-turn error instead. The message is prefixed with
- * {@link STREAM_ENVELOPE_ERROR_PREFIX} so the shared envelope predicates
- * classify it.
- */
+/** Malformed or truncated Anthropic SSE stream envelope, prefixed with {@link STREAM_ENVELOPE_ERROR_PREFIX}. */
 export class AnthropicStreamEnvelopeError extends Error {
 	constructor(detail: string) {
 		super(`${STREAM_ENVELOPE_ERROR_PREFIX} ${detail}`);
@@ -320,7 +280,7 @@ export class CodexProviderStreamError extends Error {
 	}
 }
 
-/** Auth-broker request failure; `status`/`body` carry the HTTP response when the broker answered. */
+/** Auth-broker request failure carrying optional HTTP status/body. */
 export class AuthBrokerError extends Error {
 	readonly status: number | undefined;
 	readonly body: string | undefined;
@@ -332,11 +292,7 @@ export class AuthBrokerError extends Error {
 	}
 }
 
-/**
- * Thrown when a broker responds 404 to `GET /v1/snapshot/stream` — old
- * brokers that predate the SSE endpoint. Callers (`RemoteAuthCredentialStore`)
- * detect this sentinel to fall back to long-polling permanently.
- */
+/** Broker responded 404 to `GET /v1/snapshot/stream`; callers fall back to long-polling permanently. */
 export class AuthBrokerStreamUnsupportedError extends AuthBrokerError {
 	constructor(message = "Auth broker does not support /v1/snapshot/stream") {
 		super(message, { status: 404 });

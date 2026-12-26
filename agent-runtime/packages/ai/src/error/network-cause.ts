@@ -1,26 +1,13 @@
-/**
- * Local transport diagnosis for a rejected `fetch`.
- *
- * Bun and Node describe the same outage with different shapes — Bun throws a
- * `TypeError` carrying `code: "ETIMEOUT" | "FailedToOpenSocket" |
- * "ConnectionRefused"`, undici nests an `ENOTFOUND`/`ECONNREFUSED` errno under
- * `TypeError: fetch failed` (sometimes through an `AggregateError`), and
- * `fetchWithRetry` may already have flattened the chain into a message-only
- * `Error`. Both the code and the text are inspected so every one of those
- * shapes lands in the right bucket.
- */
+/** Local transport diagnosis for a rejected `fetch` across Bun, Node/undici, and flattened errors. */
 
 /** Transport-level failure families that get their own user-visible wording. */
 export type NetworkFailureKind = "offline" | "unreachable" | "refused" | "tls";
 
-/** What {@link classifyNetworkCause} reports about a rejected `fetch`: the failure family plus the bits its sentence needs. */
+/** Classified local transport failure plus extracted details for formatting. */
 export interface NetworkFailure {
 	kind: NetworkFailureKind;
-	/** Runtime error code when the chain exposed one (`ETIMEOUT`, `FailedToOpenSocket`, …). */
 	code: string | undefined;
-	/** Short parenthetical detail for the user-visible message. */
 	detail: string | undefined;
-	/** Host named by the error text, when it named one. */
 	host: string | undefined;
 }
 
@@ -40,25 +27,21 @@ const TLS_CODE_PATTERN =
 	/^(?:CERT_|SELF_SIGNED|UNABLE_TO_GET_ISSUER_CERT|UNABLE_TO_VERIFY|DEPTH_ZERO_SELF_SIGNED_CERT|ERR_TLS_CERT)/i;
 const TLS_TEXT_PATTERN =
 	/unable to verify|certificate verif(?:y|ication)|self[- ]signed certificate|\bCERT_[A-Z_]+\b|\bSELF_SIGNED[A-Z_]*\b|\bUNABLE_TO_GET_ISSUER_CERT[A-Z_]*\b|\bUNABLE_TO_VERIFY_LEAF_SIGNATURE\b/i;
-const GETADDRINFO_HOST_PATTERN = /\bgetaddrinfo\s+[A-Z_]+\s+([^\s,)]+)/i;
-const CONNECT_HOST_PATTERN = /\b(?:connect|connection to)\s+[A-Z_]+\s+([^\s,)]+?)(?::\d+)?(?=[\s,)]|$)/i;
-const BARE_HOST_PATTERN = /\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b/i;
+
+const HOST_PATTERNS = [
+	/\bgetaddrinfo\s+[A-Z_]+\s+([^\s,)]+)/i,
+	/\b(?:connect|connection to)\s+[A-Z_]+\s+([^\s,)]+?)(?::\d+)?(?=[\s,)]|$)/i,
+	/\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b/i,
+] as const;
 const GETADDRINFO_DETAIL_PATTERN = /\bgetaddrinfo\s+[A-Z_]+/i;
 const ERRNO_DETAIL_PATTERN = /\b(?:ETIMEOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|FailedToOpenSocket)\b/i;
-const HOST_PATTERNS = [GETADDRINFO_HOST_PATTERN, CONNECT_HOST_PATTERN, BARE_HOST_PATTERN];
-
-interface Link {
-	value: unknown;
-	depth: number;
-}
 
 function kindOf(code: string | undefined, message: string | undefined): NetworkFailureKind | undefined {
-	// TLS first: a certificate failure usually also reads as a failed connect.
+	// TLS before refused (certs look like failed connects); offline before unreachable (`getaddrinfo ETIMEOUT`).
 	if (code !== undefined && TLS_CODE_PATTERN.test(code)) return "tls";
 	if (message !== undefined && TLS_TEXT_PATTERN.test(message)) return "tls";
 	if (code !== undefined && REFUSED_CODE_PATTERN.test(code)) return "refused";
 	if (message !== undefined && REFUSED_TEXT_PATTERN.test(message)) return "refused";
-	// Offline before unreachable: `getaddrinfo ETIMEOUT` matches both text patterns.
 	if (code !== undefined && OFFLINE_CODE_PATTERN.test(code)) return "offline";
 	if (message !== undefined && OFFLINE_TEXT_PATTERN.test(message)) return "offline";
 	if (code !== undefined && UNREACHABLE_CODE_PATTERN.test(code)) return "unreachable";
@@ -66,7 +49,6 @@ function kindOf(code: string | undefined, message: string | undefined): NetworkF
 	return undefined;
 }
 
-/** First host named by any message seen so far, most specific pattern first. */
 function hostFromTexts(texts: readonly string[]): string | undefined {
 	for (const pattern of HOST_PATTERNS) {
 		for (const text of texts) {
@@ -78,26 +60,20 @@ function hostFromTexts(texts: readonly string[]): string | undefined {
 }
 
 function detailOf(kind: NetworkFailureKind, code: string | undefined, message: string | undefined): string | undefined {
-	// The refused template already carries its own wording.
 	if (kind === "refused") return undefined;
 	if (kind === "tls" && code !== undefined) return code;
 	const pattern = kind === "tls" ? TLS_TEXT_PATTERN : GETADDRINFO_DETAIL_PATTERN;
 	const matched = message === undefined ? undefined : pattern.exec(message)?.[0];
 	if (matched !== undefined) return matched.replace(/\s+/g, " ").trim().slice(0, MAX_DETAIL_LENGTH);
 	if (kind === "tls") return undefined;
-	// A DNS/route failure without a `getaddrinfo …` fragment still names its errno; keeping it in
-	// the sentence is what keeps the rendered message matching TRANSIENT_TRANSPORT_PATTERN.
+	// Preserve errno so the rendered message still matches TRANSIENT_TRANSPORT_PATTERN.
 	return code ?? (message === undefined ? undefined : ERRNO_DETAIL_PATTERN.exec(message)?.[0]);
 }
 
-/**
- * Walk an error's `cause`/`errors` graph (bounded depth, cycle-safe) and report
- * the outermost link that describes a local transport failure. Returns
- * `undefined` for anything else, including HTTP-level provider errors.
- */
+/** Walk `cause`/`errors` (bounded, cycle-safe) for the outermost local transport failure, or `undefined`. */
 export function classifyNetworkCause(err: unknown): NetworkFailure | undefined {
 	const seen = new Set<object>();
-	const queue: Link[] = [{ value: err, depth: 0 }];
+	const queue: { value: unknown; depth: number }[] = [{ value: err, depth: 0 }];
 	const texts: string[] = [];
 	let links = 0;
 
@@ -126,7 +102,6 @@ export function classifyNetworkCause(err: unknown): NetworkFailure | undefined {
 		if (kind !== undefined) {
 			return { kind, code, detail: detailOf(kind, code, message), host: hostFromTexts(texts) };
 		}
-
 		if (!isObject || depth >= MAX_CAUSE_DEPTH) continue;
 		if ("cause" in value) queue.push({ value: value.cause, depth: depth + 1 });
 		if ("errors" in value && Array.isArray(value.errors)) {
@@ -138,10 +113,7 @@ export function classifyNetworkCause(err: unknown): NetworkFailure | undefined {
 	return undefined;
 }
 
-/**
- * User-visible sentence for a network failure, or `undefined` when the error is
- * not one. `requestUrl` wins over any host parsed out of the error text.
- */
+/** User-visible sentence for a network failure, or `undefined`; `requestUrl` wins over parsed host. */
 export function networkFailureMessage(err: unknown, requestUrl?: string): string | undefined {
 	const failure = classifyNetworkCause(err);
 	if (failure === undefined) return undefined;
@@ -168,11 +140,7 @@ export function networkFailureMessage(err: unknown, requestUrl?: string): string
 	}
 }
 
-/**
- * Re-describe a rejected `fetch` with {@link networkFailureMessage}, keeping the
- * original error as `cause`. Anything that is not a local transport failure is
- * returned untouched, so provider/HTTP errors keep their identity.
- */
+/** Re-describe a rejected `fetch` with {@link networkFailureMessage}, keeping the original as `cause`. */
 export function networkFailureError(err: unknown, requestUrl?: string): unknown {
 	const message = networkFailureMessage(err, requestUrl);
 	return message === undefined ? err : new Error(message, { cause: err });

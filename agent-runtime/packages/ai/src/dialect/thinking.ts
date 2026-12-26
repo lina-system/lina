@@ -89,8 +89,54 @@ export class ThinkingInbandScanner implements InbandScanner {
 		this.#impliedOpen = options.impliedOpen === true;
 	}
 
+	/**
+	 * Zero-allocation fast path for callers that emit plain prose directly: when
+	 * idle in prose mode and `text` contains neither `<` nor `` ` `` (the only
+	 * lead chars of any delimiter or Markdown fence), updates escape/indent state
+	 * inline and returns `true` so the caller emits `text` verbatim.
+	 */
+	tryConsumePlainProse(text: string): boolean {
+		const len = text.length;
+		if (len === 0) return true;
+		if (
+			this.#buffer.length !== 0 ||
+			this.#closeTag.length !== 0 ||
+			this.#codeTicks !== 0 ||
+			this.#fenced !== undefined ||
+			this.#waiting !== undefined ||
+			this.#pendingReply !== undefined
+		) {
+			return false;
+		}
+		for (let i = 0; i < len; i++) {
+			const code = text.charCodeAt(i);
+			if (code === 0x3c /* '<' */ || code === BACKTICK) return false;
+		}
+		// Match escapedAt(text, len, this.#escaped) without scanning unless the tail is a backslash.
+		let esc = false;
+		if (text.charCodeAt(len - 1) === 0x5c /* '\\' */) {
+			let start = len;
+			while (start > 0 && text.charCodeAt(start - 1) === 0x5c) start--;
+			esc = ((len - start) % 2 === 1) !== (start === 0 && this.#escaped);
+		}
+		this.#escaped = esc;
+		// Match trailingLineIndent(text, this.#lineIndent) without scanning when already past indent.
+		const lastNl = text.lastIndexOf("\n");
+		if (lastNl !== -1 || this.#lineIndent !== -1) {
+			let indent = lastNl === -1 ? this.#lineIndent : 0;
+			for (let i = lastNl + 1; i < len; i++) {
+				if (indent === -1) break;
+				const ch = text.charCodeAt(i);
+				indent = ch === 0x20 /* ' ' */ ? indent + 1 : ch === 0x09 /* '\t' */ ? indent + 4 : -1;
+			}
+			this.#lineIndent = indent;
+		}
+		return true;
+	}
+
 	feed(text: string): InbandScanEvent[] {
 		if (text.length === 0) return [];
+		if (this.tryConsumePlainProse(text)) return [{ type: "text", text }];
 		this.#buffer += text;
 		if (this.#waiting === "newline" && !text.includes("\n")) return [];
 		if (this.#waiting === "ticks" && isAllBackticks(text)) return [];

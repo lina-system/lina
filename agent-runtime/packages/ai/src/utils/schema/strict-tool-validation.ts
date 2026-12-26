@@ -1,85 +1,38 @@
 /**
- * Detects tool-parameter schemas that pass structural JSON-Schema validation
- * (so {@link isValidJsonSchema} accepts them) yet make OpenAI-style providers
- * reject the whole request with HTTP 400 — namely an `enum`/`const` whose
- * value(s) cannot satisfy the node's declared `type`. MCP servers emit these
- * when a nullable/array branch is built incorrectly (e.g. a non-null `enum`
- * copied onto a `type: "null"` branch, or an `enum` placed on an `array`
- * schema instead of its `items`). One such tool 400s the entire turn, so
- * callers quarantine just the offending tool. See issue #2652.
- *
- * xAI additionally rejects a leftover *root* `anyOf`/`oneOf` whose branches
- * are not objects ("tool parameter root must be an object type"). That class
- * is opt-in via {@link FindStrictToolSchemaViolationOptions.rejectRootObjectUnion}
- * so OpenAI/Azure/Codex keep valid object-root unions.
+ * Detects tool schemas that pass structural validation yet make OpenAI-style
+ * providers 400 — `enum`/`const` values incompatible with `type`, and (when
+ * `rejectRootObjectUnion` is set) leftover object-root unions for xAI.
  */
+import {
+	ALL_SCHEMA_ARRAY_KEYS,
+	ALL_SCHEMA_MAP_KEYS,
+	ALL_SCHEMA_VALUE_KEYS,
+	jsonValueMatchesType,
+	SCHEMA_TYPE_NAMES,
+} from "./shared";
+import { isJsonObject, type JsonObject } from "./types";
 
 export interface FindStrictToolSchemaViolationOptions {
 	/** Reject leftover object-root unions; xAI (paid + OAuth) 400s the whole turn when they remain. */
 	rejectRootObjectUnion?: boolean;
 }
 
-type JsonRecord = Record<string, unknown>;
+const CHILD_MAP_KEYS = [...ALL_SCHEMA_MAP_KEYS, "dependentSchemas"] as const;
 
-const SCHEMA_TYPE_NAMES: Record<string, true> = {
-	string: true,
-	number: true,
-	integer: true,
-	boolean: true,
-	object: true,
-	array: true,
-	null: true,
-};
-
-function jsonValueMatchesType(value: unknown, type: string): boolean {
-	switch (type) {
-		case "string":
-			return typeof value === "string";
-		case "number":
-			return typeof value === "number";
-		case "integer":
-			return typeof value === "number" && Number.isInteger(value);
-		case "boolean":
-			return typeof value === "boolean";
-		case "null":
-			return value === null;
-		case "object":
-			return typeof value === "object" && value !== null && !Array.isArray(value);
-		case "array":
-			return Array.isArray(value);
-		default:
-			// Unknown type keyword — don't flag (forward compatibility).
-			return true;
-	}
-}
-
-function declaredTypes(node: JsonRecord): string[] {
+function declaredTypes(node: JsonObject): string[] {
 	const t = node.type;
-	if (typeof t === "string") return t in SCHEMA_TYPE_NAMES ? [t] : [];
-	if (Array.isArray(t)) return t.filter((x): x is string => typeof x === "string" && x in SCHEMA_TYPE_NAMES);
+	if (typeof t === "string") return Object.hasOwn(SCHEMA_TYPE_NAMES, t) ? [t] : [];
+	if (Array.isArray(t))
+		return t.filter((x): x is string => typeof x === "string" && Object.hasOwn(SCHEMA_TYPE_NAMES, x));
 	return [];
 }
 
-const CHILD_MAP_KEYS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"] as const;
-const CHILD_SCHEMA_KEYS = [
-	"items",
-	"contains",
-	"not",
-	"if",
-	"then",
-	"else",
-	"propertyNames",
-	"additionalProperties",
-	"unevaluatedProperties",
-	"unevaluatedItems",
-] as const;
-const CHILD_ARRAY_KEYS = ["anyOf", "oneOf", "allOf", "prefixItems"] as const;
+function matchesDeclared(value: unknown, type: string): boolean {
+	// Unknown type keyword passes for forward compatibility.
+	return !Object.hasOwn(SCHEMA_TYPE_NAMES, type) || jsonValueMatchesType(value, type);
+}
 
-/**
- * Walk a tool parameter schema for OpenAI-strict `enum`/`const`-vs-`type`
- * contradictions. Returns a JSON-pointer-ish path to the first offending node,
- * or `null` when the schema is safe to emit.
- */
+/** Return a JSON-pointer-ish path to the first violation, or `null` when safe. */
 export function findStrictToolSchemaViolation(
 	schema: unknown,
 	path = "#",
@@ -92,56 +45,48 @@ export function findStrictToolSchemaViolation(
 		}
 		return null;
 	}
-	if (typeof schema !== "object" || schema === null) return null;
-	const node = schema as JsonRecord;
+	if (!isJsonObject(schema)) return null;
 
-	const types = declaredTypes(node);
+	const types = declaredTypes(schema);
 	if (types.length > 0) {
-		if (Array.isArray(node.enum) && node.enum.some(v => !types.some(t => jsonValueMatchesType(v, t)))) {
+		if (Array.isArray(schema.enum) && schema.enum.some(v => !types.some(t => matchesDeclared(v, t)))) {
 			return `${path}/enum`;
 		}
-		if ("const" in node && !types.some(t => jsonValueMatchesType(node.const, t))) {
+		if ("const" in schema && !types.some(t => matchesDeclared(schema.const, t))) {
 			return `${path}/const`;
 		}
 	}
 
-	// xAI rejects the whole request when the *root* schema is typed as object
-	// (or has properties) AND still carries an anyOf/oneOf with a typeless or
-	// non-object branch. Nested unions and pure root unions are not this error.
 	if (
 		options?.rejectRootObjectUnion &&
 		path === "#" &&
-		(types.includes("object") || (node.properties !== undefined && typeof node.properties === "object"))
+		(types.includes("object") || (schema.properties !== undefined && typeof schema.properties === "object"))
 	) {
 		for (const key of ["anyOf", "oneOf"] as const) {
-			const arr = node[key];
+			const arr = schema[key];
 			if (!Array.isArray(arr) || arr.length === 0) continue;
-			const hasNonObjectBranch = arr.some(branch => {
-				if (typeof branch !== "object" || branch === null || Array.isArray(branch)) return true;
-				const branchTypes = declaredTypes(branch as JsonRecord);
-				return !branchTypes.includes("object");
-			});
-			if (hasNonObjectBranch) return `${path}/${key}`;
+			if (arr.some(branch => !isJsonObject(branch) || !declaredTypes(branch).includes("object"))) {
+				return `${path}/${key}`;
+			}
 		}
 	}
 
 	for (const key of CHILD_MAP_KEYS) {
-		const sub = node[key];
-		if (sub && typeof sub === "object" && !Array.isArray(sub)) {
-			for (const k of Object.keys(sub as JsonRecord)) {
-				const hit = findStrictToolSchemaViolation((sub as JsonRecord)[k], `${path}/${key}/${k}`, options);
-				if (hit) return hit;
-			}
-		}
-	}
-	for (const key of CHILD_SCHEMA_KEYS) {
-		if (key in node) {
-			const hit = findStrictToolSchemaViolation(node[key], `${path}/${key}`, options);
+		const sub = schema[key];
+		if (!isJsonObject(sub)) continue;
+		for (const k in sub) {
+			const hit = findStrictToolSchemaViolation(sub[k], `${path}/${key}/${k}`, options);
 			if (hit) return hit;
 		}
 	}
-	for (const key of CHILD_ARRAY_KEYS) {
-		const arr = node[key];
+	for (const key of ALL_SCHEMA_VALUE_KEYS) {
+		if (key in schema) {
+			const hit = findStrictToolSchemaViolation(schema[key], `${path}/${key}`, options);
+			if (hit) return hit;
+		}
+	}
+	for (const key of ALL_SCHEMA_ARRAY_KEYS) {
+		const arr = schema[key];
 		if (Array.isArray(arr)) {
 			const hit = findStrictToolSchemaViolation(arr, `${path}/${key}`, options);
 			if (hit) return hit;

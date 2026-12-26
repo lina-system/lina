@@ -7,11 +7,6 @@ import { museCodeTransport } from "./muse-code";
 import { snowflakeTransport } from "./snowflake";
 import type { ProviderDefinition } from "./types";
 
-/**
- * TypeScript-side request/model shaping for providers whose transport needs
- * code beside the KDL auth policy. Keyed by provider id; every other provider
- * is fully described by `rules/auth/<id>.kdl`.
- */
 const TRANSPORTS: Record<string, ProviderTransport> = {
 	"amazon-bedrock": amazonBedrockTransport,
 	"cloudflare-ai-gateway": cloudflareAiGatewayTransport,
@@ -20,19 +15,40 @@ const TRANSPORTS: Record<string, ProviderTransport> = {
 	snowflake: snowflakeTransport,
 };
 
-/**
- * The single per-provider list, derived from the compiled auth stratum
- * (`@lina-agent-runtime/catalog` `rules/auth/*.kdl`) in `/login` display order.
- * Adding a provider = one new `auth/<id>.kdl` (plus a `TRANSPORTS` entry when
- * it shapes requests in code). Every legacy structure (env map, login list,
- * refresh/login dispatch, CLI callback maps) derives from this registry.
- */
-export const PROVIDER_REGISTRY: readonly ProviderDefinition[] = authProviders().map(policy =>
-	buildProviderDefinition(policy, TRANSPORTS[policy.id]),
-);
+let cachedRegistry: readonly ProviderDefinition[] | undefined;
+let cachedById: Record<string, ProviderDefinition> | undefined;
 
-const BY_ID: Record<string, ProviderDefinition> = Object.fromEntries(PROVIDER_REGISTRY.map(p => [p.id, p]));
+function loadRegistry(): readonly ProviderDefinition[] {
+	if (!cachedRegistry) {
+		cachedRegistry = authProviders().map(policy => buildProviderDefinition(policy, TRANSPORTS[policy.id]));
+		cachedById = Object.fromEntries(cachedRegistry.map(p => [p.id, p]));
+	}
+	return cachedRegistry;
+}
+
+/**
+ * Single per-provider list derived lazily from `@lina-agent-runtime/catalog`
+ * `rules/auth/*.kdl`. The array Proxy defers catalog decoding until first access
+ * while preserving array semantics (`Array.isArray`, `.length`, iteration).
+ */
+export const PROVIDER_REGISTRY: readonly ProviderDefinition[] = new Proxy([] as ProviderDefinition[], {
+	get(_target, prop, receiver) {
+		const list = loadRegistry();
+		const value = Reflect.get(list, prop, receiver === PROVIDER_REGISTRY ? list : receiver);
+		return typeof value === "function" ? value.bind(list) : value;
+	},
+	has(_target, prop) {
+		return prop in loadRegistry();
+	},
+	ownKeys() {
+		return Reflect.ownKeys(loadRegistry());
+	},
+	getOwnPropertyDescriptor(_target, prop) {
+		return Reflect.getOwnPropertyDescriptor(loadRegistry(), prop);
+	},
+});
 
 export function getProviderDefinition(id: string): ProviderDefinition | undefined {
-	return BY_ID[id];
+	if (!cachedById) loadRegistry();
+	return cachedById![id];
 }

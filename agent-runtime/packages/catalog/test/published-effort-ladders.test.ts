@@ -1,10 +1,7 @@
 import { expect, test } from "bun:test";
 import { hasModelScopedEffortLadder, resolveModelPolicy } from "@lina-agent-runtime/catalog/compat/resolve";
 import { Effort } from "@lina-agent-runtime/catalog/effort";
-import {
-	moonshotModelManagerOptions,
-	novitaModelManagerOptions,
-} from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import { moonshotModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 import { fixtureModel } from "./helpers/ucatalog1";
 
@@ -127,29 +124,6 @@ test("does not consult the catalog for reviewed tiers or non-reasoning rows", as
 	expect(models?.find(model => model.id === plain)?.reasoning).toBeUndefined();
 	expect(models?.find(model => model.id === plain)?.thinking).toBeUndefined();
 	expect(catalogRequests).toEqual([]);
-});
-
-test("a provider-wide unknown-class ladder yields to published tiers", async () => {
-	const baseUrl = "https://api.novita.ai/openai/v1";
-	const id = "acme/nebula-9b";
-	const fetch: FetchImpl = async input =>
-		String(input) === `${baseUrl}/models`
-			? Response.json({
-					data: [
-						{
-							id,
-							features: ["reasoning", "function-calling"],
-							endpoints: ["chat/completions"],
-							max_output_tokens: 32_768,
-						},
-					],
-				})
-			: Response.json(sharedCatalog({ novita: { [id]: lowHigh } }));
-	const models = await novitaModelManagerOptions({ apiKey: "key", baseUrl, fetch }).fetchDynamicModels?.();
-	const model = models?.[0];
-	if (!model) throw new Error("Novita did not discover the model");
-	expect(resolveModelPolicy({ ...model, thinking: undefined }).thinking?.efforts).not.toEqual(lowHigh);
-	expect(resolveModelPolicy(model).thinking?.efforts).toEqual(lowHigh);
 });
 
 test("coalesces concurrent refreshes, but isolates data by fetch implementation", async () => {

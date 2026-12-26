@@ -65,24 +65,6 @@ provider "anthropic" {
 			cost input=10 output=50 cache-read=0.25 cache-write=12.5
 			limits context=1000000 max-tokens=128000
 		}
-		model "claude-mythos-5-1" name="Claude Mythos 5.1" {
-			reasoning #true
-			input "text" "image"
-			cost input=10 output=50 cache-read=0.25 cache-write=12.5
-			limits context=1000000 max-tokens=128000
-		}
-		model "claude-fable-5-2" name="Claude Fable 5.2" {
-			reasoning #true
-			input "text" "image"
-			cost input=8 output=40 cache-read=0.2 cache-write=10
-			limits context=1000000 max-tokens=128000
-		}
-		model "claude-mythos-5-2" name="Claude Mythos 5.2" {
-			reasoning #true
-			input "text" "image"
-			cost input=8 output=40 cache-read=0.2 cache-write=10
-			limits context=1000000 max-tokens=128000
-		}
 	}
 
 	// First-party provider: models served through this provider reach the

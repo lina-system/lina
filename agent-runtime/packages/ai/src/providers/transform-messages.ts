@@ -574,17 +574,6 @@ export function hasAnthropicMessageControls(msg: Message): boolean {
 	return clearAt !== undefined || effort !== undefined || (toolChanges !== undefined && toolChanges.length > 0);
 }
 
-/**
- * Whether a `user` or `developer` message emits a non-tool-result wire turn
- * that ends an assistant tool loop instead of being dropped as empty.
- */
-export function isReplayTurnBoundary(msg: Message): boolean {
-	if (msg.role === "assistant" || msg.role === "toolResult") return false;
-	if (hasAnthropicMessageControls(msg)) return true;
-	if (typeof msg.content === "string") return msg.content.trim().length > 0;
-	return msg.content.some(block => (block.type === "text" && block.text.trim().length > 0) || block.type === "image");
-}
-
 function getLatestSurvivingAssistantIndex(
 	messages: readonly Message[],
 	model: Model,
@@ -885,19 +874,16 @@ export function redactSensitiveCredentials(text: string): string {
 	return text.replace(SENSITIVE_TOKEN_RE, match => {
 		if (!hasPlausibleCredentialEntropy(match)) return match;
 		const lower = match.toLowerCase();
-		if (lower.startsWith("gh")) {
-			return "[github_token_redacted]";
-		}
-		if (lower.startsWith("gl")) {
-			return "[gitlab_token_redacted]";
-		}
-		if (lower.startsWith("sk-ant-")) {
-			return "[anthropic_token_redacted]";
-		}
-		if (lower.startsWith("sk")) {
-			return "[openai_token_redacted]";
-		}
-		return "[token_redacted]";
+		const kind = lower.startsWith("gh")
+			? "github"
+			: lower.startsWith("gl")
+				? "gitlab"
+				: lower.startsWith("sk-ant-")
+					? "anthropic"
+					: lower.startsWith("sk")
+						? "openai"
+						: undefined;
+		return kind ? `[${kind}_token_redacted]` : "[token_redacted]";
 	});
 }
 
@@ -933,6 +919,18 @@ export function redactSensitiveInObject(val: unknown): { result: unknown; change
 	return { result: val, changed: false };
 }
 
+function redactTextBlocks<T extends { type: string; text?: string }>(blocks: T[]): { content: T[]; changed: boolean } {
+	let changed = false;
+	const content = blocks.map(block => {
+		if (block.type !== "text" || typeof block.text !== "string") return block;
+		const redacted = redactSensitiveCredentials(block.text);
+		if (redacted === block.text) return block;
+		changed = true;
+		return { ...block, text: redacted };
+	});
+	return { content, changed };
+}
+
 function redactSensitiveCredentialsInMessages(messages: Message[]): Message[] {
 	if (!isCredentialRedactionActive()) return messages;
 	return messages.map((msg): Message => {
@@ -940,88 +938,51 @@ function redactSensitiveCredentialsInMessages(messages: Message[]): Message[] {
 			const userMsg = msg as UserMessage | DeveloperMessage;
 			if (typeof userMsg.content === "string") {
 				const redacted = redactSensitiveCredentials(userMsg.content);
-				if (redacted === userMsg.content) return msg;
-				return { ...userMsg, content: redacted } as Message;
+				return redacted === userMsg.content ? msg : ({ ...userMsg, content: redacted } as Message);
 			}
-			const contentArray = userMsg.content;
-			let changed = false;
-			const content = contentArray.map((block): UserMessage["content"][number] => {
-				if (block.type === "text") {
-					const redacted = redactSensitiveCredentials(block.text);
-					if (redacted !== block.text) {
-						changed = true;
-						return { ...block, text: redacted };
-					}
-				}
-				return block;
-			});
+			const { content, changed } = redactTextBlocks(userMsg.content);
 			return (changed ? { ...userMsg, content } : userMsg) as Message;
 		}
-
 		if (msg.role === "toolResult") {
-			const toolResultMsg = msg as ToolResultMessage;
-			let changed = false;
-			const content = toolResultMsg.content.map((block): ToolResultMessage["content"][number] => {
-				if (block.type === "text") {
-					const redacted = redactSensitiveCredentials(block.text);
-					if (redacted !== block.text) {
-						changed = true;
-						return { ...block, text: redacted };
-					}
-				}
-				return block;
-			});
-			return (changed ? { ...toolResultMsg, content } : toolResultMsg) as Message;
+			const { content, changed } = redactTextBlocks((msg as ToolResultMessage).content);
+			return (changed ? { ...msg, content } : msg) as Message;
 		}
-
-		if (msg.role === "assistant") {
-			const assistantMsg = msg as AssistantMessage;
-			let changed = false;
-			// Rewritten thinking or arguments invalidate the turn's `reasoning_details`
-			// envelope, which still holds the original text and call signatures.
-			let replayStateChanged = false;
-			const content = assistantMsg.content.map((block): AssistantMessage["content"][number] => {
-				if (block.type === "text") {
-					const redacted = redactSensitiveCredentials(block.text);
-					if (redacted !== block.text) {
-						changed = true;
-						return { ...block, text: redacted };
-					}
-				} else if (block.type === "thinking") {
-					const redacted = redactSensitiveCredentials(block.thinking);
-					if (redacted !== block.thinking) {
-						changed = true;
-						replayStateChanged = true;
-						return { ...block, thinking: redacted, thinkingSignature: undefined };
-					}
-				} else if (block.type === "toolCall") {
-					if (block.arguments) {
-						const { result: redactedArgs, changed: argsChanged } = redactSensitiveInObject(block.arguments);
-						if (argsChanged) {
-							changed = true;
-							replayStateChanged = true;
-							const castArgs =
-								redactedArgs && typeof redactedArgs === "object" && !Array.isArray(redactedArgs)
-									? (redactedArgs as Record<string, unknown>)
-									: undefined;
-							return {
-								...block,
-								arguments: castArgs,
-								thoughtSignature: undefined,
-							} as AssistantMessage["content"][number];
-						}
-					}
-				}
-				return block;
-			});
-			if (!changed) return assistantMsg as Message;
-			return {
-				...assistantMsg,
-				content: replayStateChanged ? dropReasoningDetailsEnvelopes(content) : content,
-			} as Message;
-		}
-
-		return msg;
+		if (msg.role !== "assistant") return msg;
+		const assistantMsg = msg as AssistantMessage;
+		let changed = false;
+		// Rewritten thinking or arguments invalidate the turn's `reasoning_details`
+		// envelope, which still holds the original text and call signatures.
+		let replayStateChanged = false;
+		const content = assistantMsg.content.map((block): AssistantMessage["content"][number] => {
+			if (block.type === "text") {
+				const redacted = redactSensitiveCredentials(block.text);
+				if (redacted === block.text) return block;
+				changed = true;
+				return { ...block, text: redacted };
+			}
+			if (block.type === "thinking") {
+				const redacted = redactSensitiveCredentials(block.thinking);
+				if (redacted === block.thinking) return block;
+				changed = true;
+				replayStateChanged = true;
+				return { ...block, thinking: redacted, thinkingSignature: undefined };
+			}
+			if (block.type !== "toolCall" || !block.arguments) return block;
+			const { result: redactedArgs, changed: argsChanged } = redactSensitiveInObject(block.arguments);
+			if (!argsChanged) return block;
+			changed = true;
+			replayStateChanged = true;
+			const castArgs =
+				redactedArgs && typeof redactedArgs === "object" && !Array.isArray(redactedArgs)
+					? (redactedArgs as Record<string, unknown>)
+					: undefined;
+			return { ...block, arguments: castArgs, thoughtSignature: undefined } as AssistantMessage["content"][number];
+		});
+		if (!changed) return assistantMsg as Message;
+		return {
+			...assistantMsg,
+			content: replayStateChanged ? dropReasoningDetailsEnvelopes(content) : content,
+		} as Message;
 	});
 }
 
@@ -1575,7 +1536,8 @@ export function transformMessages<TApi extends Api>(
 
 	const flushPendingToolCalls = (timestamp: number): void => {
 		if (pendingToolCalls.length === 0) return;
-		for (const tc of pendingToolCalls) {
+		for (let k = 0; k < pendingToolCalls.length; k++) {
+			const tc = pendingToolCalls[k]!;
 			const statusKey = toolCallPairingKey(tc.id, originScope);
 			if (toolCallStatus.has(statusKey)) continue;
 			const realToolResult = takeRealToolResult(tc.id, pendingToolCallsStartIndex);
@@ -1649,22 +1611,31 @@ export function transformMessages<TApi extends Api>(
 				continue;
 			}
 
-			const toolCalls = assistantMsg.content.filter(b => b.type === "toolCall") as ToolCall[];
+			let toolCalls: ToolCall[] | undefined;
+			const blocks = assistantMsg.content;
+			for (let bi = 0; bi < blocks.length; bi++) {
+				const block = blocks[bi]!;
+				if (block.type === "toolCall") (toolCalls ??= []).push(block);
+			}
 
 			if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
 				// Keep the assistant message with tool calls intact. Real tool results are
 				// emitted immediately if available; otherwise synthesize aborted results
 				// before the next turn boundary.
 				result.push(msg);
-				pendingAbortedToolCalls = new Map(
-					toolCalls.map(toolCall => [toolCallPairingKey(toolCall.id, originScope), toolCall] as const),
-				);
+				pendingAbortedToolCalls = new Map();
+				if (toolCalls) {
+					for (let k = 0; k < toolCalls.length; k++) {
+						const toolCall = toolCalls[k]!;
+						pendingAbortedToolCalls.set(toolCallPairingKey(toolCall.id, originScope), toolCall);
+					}
+				}
 				pendingAbortedTimestamp = assistantMsg.timestamp;
 				pendingAbortedStartIndex = i;
 				continue;
 			}
 
-			if (toolCalls.length > 0) {
+			if (toolCalls) {
 				pendingToolCalls = toolCalls;
 				pendingToolCallsStartIndex = i;
 			}
@@ -1681,7 +1652,14 @@ export function transformMessages<TApi extends Api>(
 				continue;
 			}
 
-			if (pendingToolCalls.some(tc => toolCallPairingKey(tc.id, originScope) === resultKey)) {
+			let matchedPending = false;
+			for (let k = 0; k < pendingToolCalls.length; k++) {
+				if (toolCallPairingKey(pendingToolCalls[k]!.id, originScope) === resultKey) {
+					matchedPending = true;
+					break;
+				}
+			}
+			if (matchedPending) {
 				toolCallStatus.set(resultKey, ToolCallStatus.Resolved);
 				result.push(msg);
 				continue;
@@ -1706,10 +1684,16 @@ export function transformMessages<TApi extends Api>(
 				//
 				// Drop the orphan silently in that case; the pending calls will be
 				// resolved in their own contiguous result window or at the next boundary.
-				if (
-					pendingToolCalls.some(tc => !toolCallStatus.has(toolCallPairingKey(tc.id, originScope))) ||
-					pendingAbortedToolCalls.size > 0
-				) {
+				let hasUnresolvedPending = pendingAbortedToolCalls.size > 0;
+				if (!hasUnresolvedPending) {
+					for (let k = 0; k < pendingToolCalls.length; k++) {
+						if (!toolCallStatus.has(toolCallPairingKey(pendingToolCalls[k]!.id, originScope))) {
+							hasUnresolvedPending = true;
+							break;
+						}
+					}
+				}
+				if (hasUnresolvedPending) {
 					continue;
 				}
 				// No pending tool-call window: safe to preserve the text payload so the
@@ -1749,10 +1733,6 @@ export function transformMessages<TApi extends Api>(
 			// the currently open result window. Emitting it here would break the
 			// provider invariant; the first real result is pulled into the correct
 			// slot by the pending-call flush instead.
-		} else if (msg.role === "user" || msg.role === "developer") {
-			flushPendingToolCalls(messageTimestamp);
-			flushPendingAbortedToolCalls();
-			result.push(msg);
 		} else {
 			flushPendingToolCalls(messageTimestamp);
 			flushPendingAbortedToolCalls();

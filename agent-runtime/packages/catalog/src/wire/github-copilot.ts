@@ -44,7 +44,7 @@ export const COPILOT_CHAT_INTEGRATION_ID = "copilot-chat" as const;
  * of 1M for Claude Opus). Never send this to `api.github.com` REST endpoints —
  * they validate `X-GitHub-Api-Version` against the REST version vocabulary.
  */
-export const COPILOT_API_VERSION = "2026-08-01" as const;
+const COPILOT_API_VERSION = "2026-08-01" as const;
 
 /** Headers shared by Copilot API model requests and model definitions. */
 export const COPILOT_API_HEADERS = {
@@ -58,24 +58,24 @@ export const COPILOT_DISCOVERY_HEADERS = {
 	"X-Initiator": "user",
 } as const;
 
-const MANAGED_COPILOT_HEADER_NAMES: Record<string, true> = {
-	"user-agent": true,
-	"editor-version": true,
-	"copilot-integration-id": true,
-	"copilot-harness-id": true,
-	"openai-intent": true,
-	"x-github-api-version": true,
-	"x-initiator": true,
-	"x-interaction-type": true,
-};
+const MANAGED_COPILOT_HEADER_NAMES: ReadonlySet<string> = new Set([
+	"user-agent",
+	"editor-version",
+	"copilot-integration-id",
+	"copilot-harness-id",
+	"openai-intent",
+	"x-github-api-version",
+	"x-initiator",
+	"x-interaction-type",
+]);
 
 /** Preserve model-specific headers while enforcing the current Copilot API identity. */
 export function mergeCopilotApiHeaders(headers?: Readonly<Record<string, string>>): Record<string, string> {
-	const merged: Record<string, string> = {};
+	const merged: Record<string, string> = Object.create(null);
 	if (headers) {
 		for (const name in headers) {
 			const value = headers[name];
-			if (value !== undefined && !MANAGED_COPILOT_HEADER_NAMES[name.toLowerCase()]) {
+			if (value !== undefined && !MANAGED_COPILOT_HEADER_NAMES.has(name.toLowerCase())) {
 				merged[name] = value;
 			}
 		}
@@ -124,7 +124,7 @@ export type GitHubCopilotAccountInfo = {
  * on the account or on its premium-interactions snapshot. True wins, then an
  * explicit false; undefined when neither field is a boolean.
  */
-export function readCopilotTokenBilling(data: unknown): boolean | undefined {
+function readCopilotTokenBilling(data: unknown): boolean | undefined {
 	if (!isRecord(data)) return undefined;
 	const snapshots = isRecord(data.quota_snapshots) ? data.quota_snapshots : undefined;
 	const premium = snapshots && isRecord(snapshots.premium_interactions) ? snapshots.premium_interactions : undefined;
@@ -161,7 +161,7 @@ export function resolveCopilotTokenBilling(apiKey: ParsedGitHubCopilotApiKey): b
 
 const PUBLIC_GITHUB_HOSTS = new Set(["api.github.com", "github.com", "www.github.com"]);
 
-export function isPublicGitHubHost(host: string): boolean {
+function isPublicGitHubHost(host: string): boolean {
 	return PUBLIC_GITHUB_HOSTS.has(host.trim().toLowerCase());
 }
 
@@ -198,7 +198,7 @@ export function normalizeGitHubCopilotApiEndpoint(input: string | undefined): st
  * best-effort probe. Pass a `signal` to bound it against the same discovery
  * deadline as `/models`; a stalled probe otherwise blocks discovery indefinitely.
  */
-export async function discoverGitHubCopilotAccount(
+async function discoverGitHubCopilotAccount(
 	token: string,
 	fetchImpl: FetchImpl,
 	signal?: AbortSignal,
@@ -261,7 +261,7 @@ export function parseGitHubCopilotApiKey(apiKeyRaw: string): ParsedGitHubCopilot
 	return { accessToken: apiKeyRaw };
 }
 
-export function normalizeDomain(input: string): string | null {
+function normalizeDomain(input: string): string | null {
 	const trimmed = input.trim();
 	if (!trimmed) return null;
 	try {

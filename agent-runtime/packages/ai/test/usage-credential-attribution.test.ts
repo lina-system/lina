@@ -2,7 +2,6 @@
 import { afterEach, expect, it } from "bun:test";
 import { AuthStorage, type StoredAuthCredential } from "@lina-agent-runtime/ai/auth-storage";
 import type { UsageProvider, UsageReport } from "@lina-agent-runtime/ai/usage";
-import { claudeUsageProvider } from "@lina-agent-runtime/ai/usage/claude";
 import { withEnv } from "./helpers";
 import { oauthCredential, seededAuthStore } from "./helpers/uai1";
 
@@ -39,7 +38,7 @@ async function setup(
 	usesRequestKey = false,
 ) {
 	const probe: UsageProvider = {
-		...claudeUsageProvider,
+		id: provider,
 		usesRequestKey,
 		supports: () => true,
 		async fetchUsage({ credential }) {

@@ -38,6 +38,23 @@ function isInputModalities(value: unknown): value is ("text" | "image")[] {
 	return Array.isArray(value) && value.every(entry => entry === "text" || entry === "image");
 }
 
+function setOptionalFlag(model: Model<Api>, catalog: Record<string, unknown>, key: string): void {
+	if (catalog[key] === true) Reflect.set(model, key, true);
+	else Reflect.deleteProperty(model, key);
+}
+
+function copyCostLegs(cost: ModelCost, source: object): void {
+	for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+		const value = numberField(source, key);
+		if (value !== undefined) cost[key] = value;
+	}
+}
+
+const WEB_SEARCH_PROVIDERS = new Set(["gemini", "anthropic", "codex", "xai", "openrouter", "openai"]);
+const APPLY_PATCH_TOOL_TYPES = new Set(["freeform", "function"]);
+const EDIT_PROMPT_VARIANTS = new Set(["full", "compact"]);
+const PRICING_STATUSES = new Set(["free", "included", "variable", "unknown"]);
+
 /**
  * Applies resolved catalog-data axes onto the model: reviewed metadata
  * corrections (`cost-patch`, `limits-patch`, `long-context-cost`,
@@ -50,26 +67,17 @@ function isInputModalities(value: unknown): value is ("text" | "image")[] {
 function applyCatalogAssignments<TApi extends Api>(model: Model<TApi>, catalog: Record<string, unknown>): void {
 	const kind = MODEL_KINDS.find(value => value === catalog.kind);
 	if (kind !== undefined) model.kind = kind;
-	if (catalog.contextWindowAuthoritative === true) {
-		model.contextWindowAuthoritative = true;
-	} else {
-		delete model.contextWindowAuthoritative;
+	for (const key of [
+		"contextWindowAuthoritative",
+		"longContextWindowUncapped",
+		"requiresCursorToolSchemaProjection",
+		"requiresToolResultImageHoisting",
+		"supportsAssistantPrefill",
+	] as const) {
+		setOptionalFlag(model, catalog, key);
 	}
-	if (catalog.longContextWindowUncapped === true) {
-		model.longContextWindowUncapped = true;
-	} else {
-		delete model.longContextWindowUncapped;
-	}
-	const webSearch = catalog.webSearch;
-	if (
-		webSearch === "gemini" ||
-		webSearch === "anthropic" ||
-		webSearch === "codex" ||
-		webSearch === "xai" ||
-		webSearch === "openrouter" ||
-		webSearch === "openai"
-	) {
-		model.webSearch = webSearch;
+	if (typeof catalog.webSearch === "string" && WEB_SEARCH_PROVIDERS.has(catalog.webSearch)) {
+		model.webSearch = catalog.webSearch as Model<TApi>["webSearch"];
 	}
 	if (typeof catalog.webSearchModel === "string") model.webSearchModel = catalog.webSearchModel;
 	if (catalog.hostedImage === true) model.hostedImage = true;
@@ -87,8 +95,7 @@ function applyCatalogAssignments<TApi extends Api>(model: Model<TApi>, catalog: 
 			...(ultrafast !== undefined && { ultrafast }),
 		};
 	}
-	const priority = catalog.priority;
-	if (typeof priority === "number") model.priority = priority;
+	if (typeof catalog.priority === "number") model.priority = catalog.priority;
 	const promptCache = objectPayload(catalog.promptCache);
 	if (promptCache !== undefined) {
 		const short = numberField(promptCache, "short");
@@ -98,53 +105,24 @@ function applyCatalogAssignments<TApi extends Api>(model: Model<TApi>, catalog: 
 			...(long !== undefined && { long }),
 		};
 	}
-	const applyPatchToolType = catalog.applyPatchToolType;
-	if (applyPatchToolType === "freeform" || applyPatchToolType === "function") {
-		model.applyPatchToolType = applyPatchToolType;
+	if (typeof catalog.applyPatchToolType === "string" && APPLY_PATCH_TOOL_TYPES.has(catalog.applyPatchToolType)) {
+		model.applyPatchToolType = catalog.applyPatchToolType as Model<TApi>["applyPatchToolType"];
 	}
-	const editPromptVariant = catalog.editPromptVariant;
-	if (editPromptVariant === "full" || editPromptVariant === "compact") {
-		model.editPromptVariant = editPromptVariant;
+	if (typeof catalog.editPromptVariant === "string" && EDIT_PROMPT_VARIANTS.has(catalog.editPromptVariant)) {
+		model.editPromptVariant = catalog.editPromptVariant as Model<TApi>["editPromptVariant"];
 	}
-	const pricingStatus = catalog.pricingStatus;
-	if (
-		pricingStatus === "free" ||
-		pricingStatus === "included" ||
-		pricingStatus === "variable" ||
-		pricingStatus === "unknown"
-	) {
-		model.pricingStatus = pricingStatus;
+	if (typeof catalog.pricingStatus === "string" && PRICING_STATUSES.has(catalog.pricingStatus)) {
+		model.pricingStatus = catalog.pricingStatus as Model<TApi>["pricingStatus"];
 	}
-	const requiresCursorToolSchemaProjection = catalog.requiresCursorToolSchemaProjection;
-	if (requiresCursorToolSchemaProjection === true) {
-		model.requiresCursorToolSchemaProjection = true;
-	} else {
-		delete model.requiresCursorToolSchemaProjection;
-	}
-	if (catalog.toolSchemasInContext === false) {
-		model.toolSchemasInContext = false;
-	} else {
-		delete model.toolSchemasInContext;
-	}
-	const requiresToolResultImageHoisting = catalog.requiresToolResultImageHoisting;
-	if (requiresToolResultImageHoisting === true) {
-		model.requiresToolResultImageHoisting = true;
-	} else {
-		delete model.requiresToolResultImageHoisting;
-	}
-	if (catalog.supportsAssistantPrefill === true) {
-		model.supportsAssistantPrefill = true;
-	} else {
-		delete model.supportsAssistantPrefill;
-	}
+	if (catalog.toolSchemasInContext === false) model.toolSchemasInContext = false;
+	else delete model.toolSchemasInContext;
 	// The same KDL output-cap contract gates host options and the Responses
 	// transport. Materialize it because the transport consumes the model field.
 	if (typeof catalog.omitMaxOutputTokens === "boolean" && model.omitMaxOutputTokens === undefined) {
 		model.omitMaxOutputTokens = catalog.omitMaxOutputTokens;
 	}
-	const contextPromotionTarget = catalog.contextPromotionTarget;
-	if (typeof contextPromotionTarget === "string" && model.contextPromotionTarget === undefined) {
-		model.contextPromotionTarget = contextPromotionTarget;
+	if (typeof catalog.contextPromotionTarget === "string" && model.contextPromotionTarget === undefined) {
+		model.contextPromotionTarget = catalog.contextPromotionTarget;
 	}
 }
 
@@ -181,33 +159,22 @@ function correctedCost(
 	}
 	const patch = objectPayload(catalog.costPatch);
 	if (patch !== undefined) {
-		const input = numberField(patch, "input");
-		if (input !== undefined) cost.input = input;
-		const output = numberField(patch, "output");
-		if (output !== undefined) cost.output = output;
-		const cacheRead = numberField(patch, "cacheRead");
-		if (cacheRead !== undefined) cost.cacheRead = cacheRead;
-		const cacheWrite = numberField(patch, "cacheWrite");
-		if (cacheWrite !== undefined) cost.cacheWrite = cacheWrite;
+		copyCostLegs(cost, patch);
 		applyDueDatedCostCard(cost, cards.patch, now);
 	}
 	const fallback = objectPayload(catalog.costFallback);
-	if (fallback !== undefined) {
-		const hasTokenPrice = cost.input !== 0 || cost.output !== 0 || cost.cacheRead !== 0 || cost.cacheWrite !== 0;
-		if (!hasTokenPrice) {
-			// Upstream reported no token price (plan-included or promo-free
-			// rows): seed the reviewed list price instead of overwriting real
-			// discovery data the way `cost-patch` would.
-			const input = numberField(fallback, "input");
-			if (input !== undefined) cost.input = input;
-			const output = numberField(fallback, "output");
-			if (output !== undefined) cost.output = output;
-			const cacheRead = numberField(fallback, "cacheRead");
-			if (cacheRead !== undefined) cost.cacheRead = cacheRead;
-			const cacheWrite = numberField(fallback, "cacheWrite");
-			if (cacheWrite !== undefined) cost.cacheWrite = cacheWrite;
-			applyDueDatedCostCard(cost, cards.fallback, now);
-		}
+	if (
+		fallback !== undefined &&
+		cost.input === 0 &&
+		cost.output === 0 &&
+		cost.cacheRead === 0 &&
+		cost.cacheWrite === 0
+	) {
+		// Upstream reported no token price (plan-included or promo-free
+		// rows): seed the reviewed list price instead of overwriting real
+		// discovery data the way `cost-patch` would.
+		copyCostLegs(cost, fallback);
+		applyDueDatedCostCard(cost, cards.fallback, now);
 	}
 	const longContext = objectPayload(catalog.longContext);
 	if (longContext !== undefined) {

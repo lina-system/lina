@@ -9,7 +9,9 @@ import { globMatch } from "./cascade";
 import rules from "./rules.json";
 import type { CompiledMatchList } from "./types";
 
-const behavior = rules.behavior;
+function getBehavior() {
+	return rules.behavior;
+}
 
 function matchesList(match: CompiledMatchList, model: string, modelLower: string): boolean {
 	if (match.exact?.some(candidate => candidate === model)) return true;
@@ -28,7 +30,7 @@ function matchesList(match: CompiledMatchList, model: string, modelLower: string
  * no exact bundled record: whether it likely rides the OpenAI Responses API.
  */
 export function isLikelyOpenAIResponsesId(model: string): boolean {
-	const rule = behavior.openaiResponsesHeuristic;
+	const rule = getBehavior().openaiResponsesHeuristic;
 	if (!rule) return false;
 	if (rule.excludePrefixes.some(prefix => model.startsWith(prefix))) return false;
 	if (rule.excludeSubstrings.some(sub => model.includes(sub))) return false;
@@ -37,46 +39,19 @@ export function isLikelyOpenAIResponsesId(model: string): boolean {
 
 /** Fixed Cursor `requestedModel` parameters declared for an exact wire model. */
 export function cursorModelParameters(model: string): readonly { id: string; value: string }[] {
-	return behavior.cursorParameters.filter(parameter => parameter.model === model);
-}
-
-/**
- * The catalog-declared quota scope or display tier for a provider model id.
- * Exact authored memberships win; provider-authored substring fallbacks
- * preserve quota semantics for newly discovered ids.
- */
-export function quotaTierFor(provider: string, model: string): string | undefined {
-	const rule = behavior.quotaTiers.find(candidate => candidate.provider === provider);
-	if (!rule) return undefined;
-	for (const tier of rule.tiers) {
-		if (tier.models.includes(model)) return tier.label;
-	}
-	for (const fallback of rule.fallbacks) {
-		if (model.includes(fallback.substring)) return fallback.label;
-	}
-	return rule.defaultTier;
-}
-
-/** Every quota scope a provider's `quota-tiers` rule declares (tiers, fallbacks, default), in authored order. */
-export function quotaTierLabels(provider: string): readonly string[] {
-	const rule = behavior.quotaTiers.find(candidate => candidate.provider === provider);
-	if (!rule) return [];
-	const labels = new Set<string>();
-	for (const tier of rule.tiers) labels.add(tier.label);
-	for (const fallback of rule.fallbacks) labels.add(fallback.label);
-	if (rule.defaultTier !== undefined) labels.add(rule.defaultTier);
-	return [...labels];
+	return getBehavior().cursorParameters.filter(parameter => parameter.model === model);
 }
 
 /** UTC offset for a provider's timezone-naive reset stamps, including its declared upstream endpoint. */
 export function retryResetTimezoneOffsetFor(provider: string, baseUrl?: string): string | undefined {
-	const direct = behavior.retryResetTimezones.find(rule => rule.provider === provider);
+	const retryResetTimezones = getBehavior().retryResetTimezones;
+	const direct = retryResetTimezones.find(rule => rule.provider === provider);
 	if (direct) return direct.offset;
 	if (baseUrl === undefined) return undefined;
 	// Custom providers keep the configured spelling; the completions transport
 	// strips trailing slashes before issuing the request, so match the same way.
 	const normalizedBaseUrl = baseUrl.replace(/\/+$/, "");
-	return behavior.retryResetTimezones.find(
+	return retryResetTimezones.find(
 		rule => rule.baseUrl !== undefined && rule.baseUrl.replace(/\/+$/, "") === normalizedBaseUrl,
 	)?.offset;
 }
@@ -97,7 +72,7 @@ export interface ApiRouteMatch {
  * matched prefix off the wire id. Falls back to the node's `default` API.
  */
 export function apiRouteFor(provider: string, model: string): ApiRouteMatch | undefined {
-	const table = behavior.apiRoutes.find(candidate => candidate.provider === provider);
+	const table = getBehavior().apiRoutes.find(candidate => candidate.provider === provider);
 	if (!table) return undefined;
 	const lower = model.toLowerCase();
 	for (const route of table.routes) {
@@ -114,7 +89,7 @@ export function apiRouteFor(provider: string, model: string): ApiRouteMatch | un
 
 /** Exact model ids named by a provider's api-routes rules (cache-migration drop lists). */
 export function apiRouteExactModelIds(provider: string): string[] {
-	const table = behavior.apiRoutes.find(candidate => candidate.provider === provider);
+	const table = getBehavior().apiRoutes.find(candidate => candidate.provider === provider);
 	if (!table) return [];
 	const ids: string[] = [];
 	for (const route of table.routes) {
@@ -127,7 +102,7 @@ export function apiRouteExactModelIds(provider: string): string[] {
 
 /** Declared context-window / max-token pins for a provider model id. */
 export function modelLimitsFor(provider: string, model: string): { context?: number; maxTokens?: number } | undefined {
-	for (const table of behavior.modelLimits) {
+	for (const table of getBehavior().modelLimits) {
 		if (table.provider !== provider) continue;
 		const limit = table.limits.find(entry => entry.model === model);
 		if (limit) {
@@ -143,12 +118,12 @@ export function modelLimitsFor(provider: string, model: string): { context?: num
 /** Whether a provider roster entry is a declared non-chat/unsupported SKU. */
 export function isExcludedModel(provider: string, model: string): boolean {
 	const lower = model.toLowerCase();
-	return behavior.excludeModels.some(rule => rule.provider === provider && matchesList(rule.match, lower, lower));
+	return getBehavior().excludeModels.some(rule => rule.provider === provider && matchesList(rule.match, lower, lower));
 }
 
 /** Whether an exact upstream discovery mode is excluded from a provider's coding-model roster. */
 export function isExcludedDiscoveryMode(provider: string, mode: string): boolean {
-	return behavior.excludeDiscoveryModes.some(rule => rule.provider === provider && rule.modes.includes(mode));
+	return getBehavior().excludeDiscoveryModes.some(rule => rule.provider === provider && rule.modes.includes(mode));
 }
 
 /**
@@ -156,7 +131,7 @@ export function isExcludedDiscoveryMode(provider: string, mode: string): boolean
  * generated bundle and must never be resurrected from the previous snapshot.
  */
 export function isRetiredProvider(provider: string): boolean {
-	return behavior.retiredProviders.includes(provider);
+	return getBehavior().retiredProviders.includes(provider);
 }
 
 /**
@@ -166,23 +141,12 @@ export function isRetiredProvider(provider: string): boolean {
  * model that happens to advertise the same bare id.
  */
 export function isBareIdReferenceProvider(provider: string): boolean {
-	return !behavior.referenceIsolatedProviders.includes(provider);
+	return !getBehavior().referenceIsolatedProviders.includes(provider);
 }
 
 /** Whether a host's prefix cache should use append-only conversation context by default. */
 export function prefersAppendOnlyContext(provider: string): boolean {
-	return behavior.appendOnlyContextProviders.includes(provider);
-}
-
-/** The declared subscription tier required to use a provider model id, if any. */
-export function planRequirementFor(provider: string, model: string): string | undefined {
-	const rule = behavior.planRequirements.find(candidate => candidate.provider === provider);
-	if (!rule) return undefined;
-	const lower = model.toLowerCase();
-	for (const tier of rule.tiers) {
-		if (matchesList(tier.match, model, lower)) return tier.tier;
-	}
-	return undefined;
+	return getBehavior().appendOnlyContextProviders.includes(provider);
 }
 
 /** Cross-provider pricing-peer resolution for one provider model id. */
@@ -190,7 +154,7 @@ export function pricingPeerFor(
 	provider: string,
 	model: string,
 ): { peers: readonly string[]; peerId: string } | undefined {
-	const rule = behavior.pricingPeers.find(candidate => candidate.provider === provider);
+	const rule = getBehavior().pricingPeers.find(candidate => candidate.provider === provider);
 	if (!rule) return undefined;
 	const alias = rule.aliases.find(candidate => candidate.model === model);
 	return { peers: rule.peers, peerId: alias?.peerId ?? model };
@@ -201,5 +165,5 @@ export function pricingPeerFor(
  * `image`, …), most preferred first, in declaration order.
  */
 export function roleDefaultModels(): Readonly<Record<string, readonly string[]>> {
-	return behavior.roleDefaults;
+	return getBehavior().roleDefaults;
 }

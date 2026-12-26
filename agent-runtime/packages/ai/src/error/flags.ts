@@ -37,28 +37,15 @@ export const Flag = {
 	SilentAbort: 0x0200_0000,
 	UserInterrupt: 0x0400_0000,
 	Abort: 0x0800_0000,
-	/** Strict-tool rejection (400): grammar too large, schema too complex, or structured outputs unsupported by the model/endpoint. */
+	/** Strict-tool rejection (400): grammar too large, schema too complex, or structured outputs unsupported. */
 	Grammar: 0x1000_0000,
 	/** Anthropic model/account does not support fast mode / the `speed` parameter. */
 	FastModeUnsupported: 0x2000_0000,
 	/** OAuth refresh failed definitively — the stored grant is dead, re-login required. */
 	OAuthExpiry: 0x4000_0000,
-	/**
-	 * An Anthropic-compatible endpoint rejected the `cache_control` field with a
-	 * 400, so prompt-cache breakpoints must be dropped for it.
-	 *
-	 * Every bit from {@link Flag.Class} up is already taken, so this claims a low
-	 * bit instead. Those belong to the raw-status lane — an unclassified id is an
-	 * HTTP status (100-599, see `statusFromId`) — and 0x800 is 2048, above every
-	 * status value, so no raw status id can set it.
-	 */
+	/** Low bit above HTTP status codes (100-599): endpoint rejected `cache_control` with a 400. */
 	CacheControlUnsupported: 0x0000_0800,
-	/**
-	 * The transport already spent its own retry budget on this transient status
-	 * (e.g. 503 backed off twice); every replay re-sends a request the provider
-	 * may already have charged for, so no later layer retries it. A low bit like
-	 * {@link Flag.CacheControlUnsupported}: 0x400 is 1024, above every HTTP status.
-	 */
+	/** Low bit above HTTP status codes (100-599): transport already exhausted its retry budget. */
 	RetriesExhausted: 0x0000_0400,
 	/** HTTP 413 byte/media rejection — token compaction cannot shrink bytes or media budgets (#9235). */
 	PayloadRejected: 0x8000_0000,
@@ -104,96 +91,77 @@ const CONTEXT_OVERFLOW_EVIDENCE_PATTERNS = [
 	/input token count.*exceeds the maximum/i, // Google (Gemini)
 	/maximum prompt length is \d+/i, // xAI (Grok)
 	/reduce the length of the messages/i, // Groq
-	/maximum context length is \d+ tokens/i, // OpenRouter (all backends)
-	/exceeds the available context size/i, // llama.cpp server
-	/\bprompt\s*\(\s*\d+\s+tokens\s*\)\s*\+\s*max\s+tokens\s*\(\s*\d+\s*\)\s+exceeds\s+the\s+context\s*\(\s*\d+\s*\)/i, // Strata server
-	/\bprompt\s*\(\s*\d+\s+tokens\s*\)\s+leaves\s+no\s+room\s+to\s+answer\s+in\s+the\s+context\s*\(\s*\d+\s*\)/i, // Strata server
-	/requested tokens?.*exceed.*context (window|length|size)/i, // llama.cpp / OpenAI-compatible local servers
-	/context (window|length|size).*(exceeded|overflow|too small)/i, // Generic local server variants
-	/(prompt|input).*(too long|too large).*(context|n_ctx)/i, // llama.cpp phrasing variants
-	/requested tokens?.*(exceeds?|greater than).*(n_ctx|context)/i, // llama.cpp n_ctx variants
+	/maximum context length is \d+ tokens/i, // OpenRouter
+	/exceeds the available context size/i, // llama.cpp
+	/\bprompt\s*\(\s*\d+\s+tokens\s*\)\s*\+\s*max\s+tokens\s*\(\s*\d+\s*\)\s+exceeds\s+the\s+context\s*\(\s*\d+\s*\)/i, // Strata
+	/\bprompt\s*\(\s*\d+\s+tokens\s*\)\s+leaves\s+no\s+room\s+to\s+answer\s+in\s+the\s+context\s*\(\s*\d+\s*\)/i, // Strata
+	/requested tokens?.*exceed.*context (window|length|size)/i,
+	/context (window|length|size).*(exceeded|overflow|too small)/i,
+	/(prompt|input).*(too long|too large).*(context|n_ctx)/i,
+	/requested tokens?.*(exceeds?|greater than).*(n_ctx|context)/i,
 	/greater than the context length/i, // LM Studio
 	/context window exceeds limit/i, // MiniMax
 	/exceeded model token limit/i, // Kimi For Coding
-	/context[_ ]length[_ ]exceeded/i, // Generic fallback
-	/too many tokens/i, // Generic fallback
-	/token limit exceeded/i, // Generic fallback
+	/context[_ ]length[_ ]exceeded/i,
+	/too many tokens/i,
+	/token limit exceeded/i,
 	/request_too_large[^\n]*\btokens?\b/i,
 	/\btokens?\b[^\n]*request_too_large/i,
-	/model_context_window_exceeded/i, // z.ai non-standard finish_reason surfaced as error text
-	/prompt filled the context window/i, // Ollama OpenAI-compatible empty length completion
+	/model_context_window_exceeded/i, // z.ai
+	/prompt filled the context window/i, // Ollama
 	/exceeds the limit of \d+ tokens?\b/i,
-	/chat history exceeds the \d+-message limit/i, // Provider message-count cap
+	/chat history exceeds the \d+-message limit/i,
 ] as const;
-// Numeric limit pattern — also matches media budgets, so must never veto a payload flag (#9235).
+// Also matches media budgets, so excluded from token-context evidence that vetoes PayloadRejected (#9235).
 const GENERIC_LIMIT_OVERFLOW_PATTERN = /exceeds the limit of \d+/i;
 const OVERFLOW_PATTERNS = [...CONTEXT_OVERFLOW_EVIDENCE_PATTERNS, GENERIC_LIMIT_OVERFLOW_PATTERN];
-/** Provider error codes (`error.code` / `error.type`) that name a context-window overflow. An overflow the code names needs no message match. */
 const CONTEXT_OVERFLOW_CODE_PATTERN =
 	/^(?:context_length_exceeded|context_window_exceeded|model_context_window_exceeded)$/;
 
-/** Token-context evidence only — excludes GENERIC_LIMIT_OVERFLOW_PATTERN which media budgets also match (#9235). */
 function hasTokenContextOverflowEvidence(text: string): boolean {
 	return CONTEXT_OVERFLOW_EVIDENCE_PATTERNS.some(p => p.test(text));
 }
 
-/** Checks every cause-chain link's message and code; a wrapper whose nested 413 names the token budget stays overflow-only (#9235). */
 function hasCauseTokenContextOverflowEvidence(error: unknown): boolean {
 	const seen = new Set<object>();
 	let link: unknown = error;
 	while (link !== undefined && link !== null) {
-		if (typeof link !== "object") {
-			if (typeof link === "string" && hasTokenContextOverflowEvidence(link)) return true;
-			break;
-		}
+		if (typeof link !== "object") return typeof link === "string" && hasTokenContextOverflowEvidence(link);
 		if (seen.has(link)) break;
 		seen.add(link);
-		if ("message" in link) {
-			const message: unknown = link.message;
-			if (typeof message === "string" && hasTokenContextOverflowEvidence(message)) return true;
+		if ("message" in link && typeof link.message === "string" && hasTokenContextOverflowEvidence(link.message)) {
+			return true;
 		}
 		if ("code" in link && typeof link.code === "string" && CONTEXT_OVERFLOW_CODE_PATTERN.test(link.code)) return true;
-		if ("cause" in link) {
-			link = link.cause;
-			continue;
-		}
-		break;
+		if (!("cause" in link)) break;
+		link = link.cause;
 	}
 	return false;
 }
 
 const OVERFLOW_NO_BODY_PATTERN = /\b4(00|13)\s*(status code)?\s*\(no body\)/i;
-// Bare `413 (no body)` deliberately dual-flagged; maintenance arbitrates against local headroom (#9235).
+// Bare `413 (no body)` is intentionally dual-flagged so maintenance arbitrates against local headroom (#9235).
 const PAYLOAD_REJECTION_PATTERNS = [
 	/\b413\s*(?:status code\s*)?\(no body\)/i,
 	/\b413\b[^.\n]{0,120}\b(?:request|payload|entity|body)\b[^.\n]{0,60}\b(?:exceed|too large|limit)/i,
 	/request_too_large/i,
 	/(?:payload|entity) too large/i,
 	/request exceeds the maximum (?:size|number of bytes)/i,
-	// Vertex AI's 30 MB request cap, a 400 also relayed by gateways routing there (OpenRouter's Muse and Claude):
-	// "The message size (30037042 bytes) exceeds 30.000MB limit."
-	/\bmessage size \(\d+ bytes\) exceeds [\d.]+\s*MB limit/i,
+	/\bmessage size \(\d+ bytes\) exceeds [\d.]+\s*MB limit/i, // Vertex AI 30 MB cap
 ] as const;
 
 function matchesPayloadRejectionText(text: string): boolean {
-	if (!PAYLOAD_REJECTION_PATTERNS.some(p => p.test(text))) return false;
-	// Token-context evidence vetoes; only token wording counts — generic numeric limits also match media budgets.
-	if (hasTokenContextOverflowEvidence(text)) return false;
-	return true;
+	return PAYLOAD_REJECTION_PATTERNS.some(p => p.test(text)) && !hasTokenContextOverflowEvidence(text);
 }
 
 const TIMEOUT_PATTERN = /\b(?:operation\s+)?timed?\s*out\b|\btimeout\b|\bstream stall(?:ed|s|ing)?\b/i;
 const TRANSIENT_ENVELOPE_PATTERN = /anthropic stream envelope error:/i;
 const TRANSIENT_ENVELOPE_TRUNCATION_PATTERN = /before message_(?:start|delta|stop)/i;
 export const STREAM_READ_ERROR_PATTERN = /stream[_ -]?read[_ -]?error/i;
-/** Python h2/httpx diagnostics forwarded through provider or proxy error events. */
 export const PYTHON_HTTP2_STREAM_RESET_PATTERN = /<StreamReset stream_id:\d+, error_code:(?:2|7), remote_reset:True>/;
-/** Python h11/httpx EOF while reading an HTTP/1.1 chunked response body. */
 export const PYTHON_HTTP_INCOMPLETE_CHUNK_PATTERN =
 	/peer closed connection without sending complete message body \(incomplete chunked read\)/;
-/** reqwest body-frame failures forwarded by the Codex HTTP proxy. */
 export const CODEX_HTTP_BODY_READ_ERROR_PATTERN = /\btransport error reading codex response body\b/i;
-
 const RESPONSES_REQUEST_BODY_READ_TIMEOUT_PATTERN = /\btimed out reading request body\b/i;
 
 /** Exact HTTP request-body-read timeout diagnostic. */
@@ -215,18 +183,10 @@ export function isResponsesRequestBodyReadTimeout(message: {
 	);
 }
 
-/**
- * Codex code for the experimental native turn lane refusing a mid-response
- * `response.steer`; the server then drops the in-flight response and closes
- * the socket.
- */
+/** Codex code for the native turn lane refusing a mid-response `response.steer`. */
 export const CODEX_NATIVE_LANE_STEER_REJECTED_CODE = "unsupported_native_inflight_message";
 
-/**
- * A Codex turn the native turn lane dropped because omp steered it. The
- * rejection answers our own `response.steer`, not the model's health: the
- * provider stops steering the session, so the same model replays cleanly.
- */
+/** A Codex turn dropped by the native turn lane due to `response.steer`; safe to replay without steering. */
 export function isCodexSteerRejection(message: { api?: Api; errorMessage?: string }): boolean {
 	return (
 		message.api === "openai-codex-responses" &&
@@ -234,15 +194,7 @@ export function isCodexSteerRejection(message: { api?: Api; errorMessage?: strin
 	);
 }
 
-/**
- * Transport-failure wording that marks an error transient. Covers
- * diagnostics forwarded verbatim by gateways/proxies in other runtimes, e.g.
- * undici's "other side closed" and Go's `net.ErrClosed` ("use of closed
- * network connection", #15385). Also covers OMP's own network-failure
- * sentences from `networkFailureMessage` (offline / unreachable / refused /
- * TLS), which must stay at least as retryable as the bare `Connection error.`
- * text they replaced.
- */
+/** Transport-failure wording marking an error transient (incl. undici, Go `net.ErrClosed`, and `networkFailureMessage`). */
 export const TRANSIENT_TRANSPORT_PATTERN =
 	/\b(?:no[_ -]?capacity|(?:high|peak)[ _-]?demand|(?:at|over|insufficient)[ _-]?capacity|capacity[ _-]?(?:exceeded|exhausted)|peak[ _-]?load)\b|overloaded|provider.?returned.?error|rate.?limit|too many requests|auth-gateway\s+5\d{2}(?=[:\s]|$)|\b(?:429|500|502|503|504)\b|service.?unavailable|temporar(?:y|ily)[ _-]?unavailable|server.?error|internal.?error|retry your request|network.?error|connection.?error|connection.?refused|unable.?to.?connect\.\s*is the computer able to access the url\?|other side closed|use of closed network connection|fetch failed|upstream.?connect|upstream.?request.?failed|reset before headers|socket hang up|timed? out|timeout|terminated|retry delay|stream stall|no error details in response|HTTP2(?:StreamReset|RefusedStream|EnhanceYourCalm)|nghttp2_(?:internal_error|refused_stream)|stream closed with error code nghttp2_(?:internal_error|refused_stream)|\bE(?:PROTO|TIMEOUT|TIMEDOUT|NOTFOUND|NETUNREACH|HOSTUNREACH|AI_AGAIN|CONNABORTED|CONNREFUSED|CONNRESET|PIPE)\b|\bUND_ERR_(?:BODY_TIMEOUT|CLOSED|CONNECT_TIMEOUT|HEADERS_TIMEOUT|SOCKET)\b|\bFailedToOpenSocket\b|no internet connection|couldn.?t reach|couldn.?t connect to|tls certificate verification failed|tls handshake (?:failed|timed? ?out|error)|malformed.?function.?call/i;
 const AUTH_FAILURE_PATTERN =
@@ -251,16 +203,10 @@ const MALFORMED_FUNCTION_CALL_PATTERN =
 	/\b(?:malformed[_. ]?(?:function[_. ]?call|response)|unexpected[_. ]?tool[_. ]?call)\b/i;
 const PROVIDER_FINISH_ERROR_PATTERN = /\bProvider (?:returned error finish_reason|finish_reason:\s*error)\b/i;
 const EMPTY_RESPONSE_PATTERN = /\bthought-only response without final output\b/i;
-/** Gemini's MALFORMED_RESPONSE finish is a backend fault: the same request can succeed. Kept narrow so
- *  other "malformed response" errors (e.g. an image API's) stay terminal. */
+// Narrow to Gemini's finish reason so unrelated image API "malformed response" errors stay terminal.
 const MALFORMED_RESPONSE_FINISH_PATTERN = /\bfinish reason:\s*MALFORMED_RESPONSE\b/i;
 const CONTENT_FILTER_PATTERN = /\b(?:incomplete:\s*)?content_filter\b/i;
 const ACCOUNT_POLICY_PATTERN = /\bcyber_policy\b|trusted access for cyber/i;
-/**
- * Gemini's per-user quota endpoint refusing an account whose subscription does
- * not cover it ("… requires an active Google AI … subscription"). Another
- * signed-in account may qualify, so the credential is parked rather than invalidated.
- */
 const PLAN_REQUIRED_PATTERN = /\brequires an active Google AI\b[^\n]{0,60}\bsubscription\b/i;
 export const ANTHROPIC_ACCOUNT_POLICY_PATTERN =
 	/\b(?:oauth_not_allowed_for_organization|permission_error)\b|\bOAuth authentication is currently not allowed for this organization\b/i;
@@ -276,23 +222,14 @@ export function isAnthropicAccountPolicyText(text: string, provider?: string, st
 const IMMUTABLE_LATEST_THINKING_PATTERN =
 	/messages\.\d+\.content\.\d+.*\b(?:thinking|redacted_thinking)\b.*\blatest assistant message cannot be modified\b/is;
 
-/**
- * Anthropic's rejection of a replayed latest assistant turn whose `thinking` or
- * `redacted_thinking` blocks no longer verify. Resending the same turn fails the
- * same way; only a request that changes that turn's reasoning can succeed.
- */
+/** Anthropic 400 rejecting a replayed latest assistant turn whose signed thinking blocks no longer verify. */
 export function isImmutableLatestThinkingText(text: string): boolean {
 	return IMMUTABLE_LATEST_THINKING_PATTERN.test(text);
 }
 
 const COMPACTION_CONTENT_MISMATCH_PATTERN = /\bcompaction_content_mismatch\b/i;
 
-/**
- * An Anthropic 400 rejecting replayed signed content as modified: latest-turn thinking that no longer
- * verifies, or a server-compaction block (`compaction_content_mismatch`). The same request fails the
- * same way on any credential or model and whatever its length, so nothing retries, rotates, falls back
- * or compacts it (#15377). `api` is the API the request went to.
- */
+/** Anthropic 400 rejecting replayed signed content as modified; never retry, rotate, fallback, or compact (#15377). */
 export function isSignedContentRejection(
 	api: Api | undefined,
 	message: { readonly errorStatus?: number; readonly errorId?: number; readonly errorMessage?: string },
@@ -308,71 +245,17 @@ const CODEX_CHATGPT_ACCOUNT_MODEL_POLICY_PATTERN =
 const CODEX_CHATGPT_ACCOUNT_MODEL_MAX_LENGTH = 256;
 const CURSOR_PLAN_POLICY_MARKER_PATTERN = /\bERROR_RATE_LIMITED_CHANGEABLE\b/i;
 const CURSOR_PLAN_POLICY_PATTERN = /\bNamed models unavailable\b|\bModel unavailable on\b|\bFree plans can only use\b/i;
-
-function isCursorPlanPolicyText(text: string): boolean {
-	return CURSOR_PLAN_POLICY_MARKER_PATTERN.test(text) && CURSOR_PLAN_POLICY_PATTERN.test(text);
-}
-
-function normalizeCodexChatGPTAccountPolicyModel(modelId: string | undefined): string | undefined {
-	if (typeof modelId !== "string") return undefined;
-	const separator = modelId.lastIndexOf("/");
-	const bareModelId = (separator === -1 ? modelId : modelId.slice(separator + 1)).trim().toLowerCase();
-	if (!bareModelId || bareModelId.length > CODEX_CHATGPT_ACCOUNT_MODEL_MAX_LENGTH || bareModelId.includes("\0")) {
-		return undefined;
-	}
-	return bareModelId;
-}
-
-function codexChatGPTAccountPolicyModelFromText(text: string): string | undefined {
-	const modelId = CODEX_CHATGPT_ACCOUNT_MODEL_POLICY_PATTERN.exec(text)?.[1]?.trim();
-	return normalizeCodexChatGPTAccountPolicyModel(modelId) === undefined ? undefined : modelId;
-}
-
-function isCodexChatGPTAccountPolicyText(
-	text: string,
-	provider: string | undefined,
-	modelId: string | undefined,
-): boolean {
-	if (provider !== "openai-codex") return false;
-	const deniedModel = codexChatGPTAccountPolicyModelFromText(text);
-	const deniedIdentity = normalizeCodexChatGPTAccountPolicyModel(deniedModel);
-	const requestedIdentity = normalizeCodexChatGPTAccountPolicyModel(modelId);
-	return deniedIdentity !== undefined && deniedIdentity === requestedIdentity;
-}
+const AGY_UNKNOWN_MODEL = /^Unknown model ID: (\S+)$/;
+const PER_USER_QUOTA_MODEL_DENIAL_PATTERN = /\bModel (\S+) is not supported for per-user quota requests\b/;
 const STALE_RESPONSE_ITEM_PATTERNS = [/\bItem with id ['"][^'"]+['"] not found\.?/i, /previous[ _]?response/i] as const;
 const STALE_RESPONSE_ITEM_DETAIL_PATTERN = /not[ _]?found|invalid|expired|stale|zero[ _-]?data[ _-]?retention/i;
-/**
- * Local llama.cpp / Ollama deterministic tool-call argument JSON parse failure.
- * The model emitted invalid JSON in a tool call and the server returned HTTP 500
- * with this exact text — replaying the same prompt yields the same malformed
- * output, so callers strip {@link Flag.Transient} when this matches.
- */
+/** Deterministic llama.cpp/Ollama tool-call JSON parse 500; callers strip {@link Flag.Transient}. */
 export const LLAMA_CPP_TOOL_CALL_PARSE_PATTERN =
 	/failed to parse tool call arguments as json|\[json\.exception\.parse_error\.101\]/i;
-
-// Fireworks (and other OpenAI-compat backends) can abort mid-generation with an
-// HTTP 400 `invalid_request_error` whose body reports a model-side numerical
-// fault: "Floating point NaN (not-a-number) is detected in generation". Despite
-// the request-validation wrapper this is a decode-time logits overflow, not a
-// bad request — a byte-identical replay of the same payload succeeds. The fault
-// fires before any content is emitted, so retry is replay-safe. Kept narrow
-// (both the NaN wording and "detected in generation") so it cannot swallow
-// genuine request-validation 400s.
+// Fireworks decode-time logits NaN arrives as 400 invalid_request_error before output; replay succeeds.
 const GENERATION_NAN_PATTERN = /floating[ _-]?point nan\b.*\bdetected in generation/is;
-// Aliyun DashScope's compatible-mode multimodal gateway intermittently fails
-// perfectly valid inline image payloads with a validation-flavored 400:
-// "The provided URL does not appear to be valid" or "Download multimodal file
-// timed out" (InternalError.Algo.InvalidParameter). The gateway's internal
-// fetch/decode of the data-URL image flakes; a byte-identical replay of the
-// same payload succeeds (verified against production with the original
-// failing request). Kept narrow to these two gateway phrasings so genuine
-// request-validation 400s stay terminal; the retry budget bounds a truly bad
-// payload to maxRetries attempts before it surfaces anyway.
+/** Flaky Aliyun DashScope multimodal gateway 400s on valid inline images; replay succeeds. */
 export const ALIYUN_MM_GATEWAY_PATTERN = /provided url does not appear to be valid|download multimodal file timed out/i;
-// Anthropic strict-tool grammar too large / schema too complex (400 invalid_request_error).
-// Feature-gated deployments (Azure Foundry, Baseten, …) reject `strict: true`
-// tools outright when the hosted model lacks structured outputs, e.g.
-// "structured_outputs not supported" — without an invalid_request_error wrapper.
 const GRAMMAR_TOO_LARGE_PATTERN = /compiled grammar/i;
 const GRAMMAR_TOO_LARGE_DETAIL_PATTERN = /too large/i;
 const SCHEMA_TOO_COMPLEX_PATTERN = /schema/i;
@@ -381,140 +264,40 @@ const SCHEMA_COMPILE_PATTERN = /compil/i;
 const INVALID_REQUEST_PATTERN = /invalid_request_error/i;
 const STRUCTURED_OUTPUTS_PATTERN = /structured[_ -]?outputs?/i;
 const FEATURE_NOT_SUPPORTED_PATTERN = /not (?:supported|available|enabled)|unsupported|does(?: not|n'?t) support/i;
-// Claude on Vertex AI: a GCP organization policy
-// (`constraints/vertexai.allowedPartnerModelFeatures`) denies the partner
-// feature `structured_outputs` by default, so a request carrying `strict` tools
-// fails with `400 FAILED_PRECONDITION: ... attempting to use a disallowed
-// feature structured_outputs for Partner model ...`. The wording is a denial,
-// not "unsupported", so it never reaches FEATURE_NOT_SUPPORTED_PATTERN. Anchored
-// on the adjacent `disallowed feature structured_outputs` phrase so a 400 that
-// only mentions both words apart stays terminal.
+// GCP org policy denial on Vertex AI (`disallowed feature structured_outputs`).
 const VERTEX_STRUCTURED_OUTPUTS_POLICY_PATTERN = /\bdisallowed feature\s+structured[_ -]?outputs?\b/i;
 const ANTHROPIC_STRICT_FIELD_PATTERN = /\btools\.\d+\.custom\.strict\b/i;
 const EXTRA_INPUTS_NOT_PERMITTED_PATTERN = /extra inputs? (?:are|is) not permitted/i;
-// Upstream strict-schema validation surfaced through a translating gateway.
-// Vercel AI Gateway serves non-Anthropic upstreams on its Anthropic
-// `/v1/messages` route and applies Anthropic's `strict: true` to an OpenAI
-// function tool. OpenAI strict mode additionally demands every `properties`
-// key in `required`, which Anthropic's strict subset does not, so a
-// legally-optional parameter is rejected only after translation and the sole
-// recovery is dropping `strict`. Mirrors the phrasings
-// `shouldRetryWithoutStrictTools` already recognizes on the OpenAI-family path.
 const STRICT_TOOL_SCHEMA_REJECTION_PATTERN = /invalid schema for function|invalid tool parameters schema/i;
-// Anthropic fast-mode unsupported: 400 rejecting `speed`, or 429 rate_limit_error
-// because the account lacks the extra-usage entitlement fast mode requires.
 const FAST_MODE_SPEED_PARAM_PATTERN = /\bspeed\b/i;
 const FAST_MODE_NOT_SUPPORTED_PATTERN = /not support/i;
 const FAST_MODE_RATE_LIMIT_PATTERN = /rate_limit_error/i;
 const FAST_MODE_ENTITLEMENT_PATTERN = /fast mode/i;
-// Anthropic-compatible proxies that do not implement prompt caching reject the
-// `cache_control` field itself with a 400 naming it. Requires rejection wording
-// so a 400 that merely mentions the field for another reason stays terminal.
-//
-// The trigger is deliberately a bare mention. Whether such a 400 refused the
-// field or one option *under* it — `ttl`, `scope` — is not decidable from the
-// message. The forward direction is: punctuation between the field and a
-// following member proves the member is the next token, for any joiner, without
-// enumerating them. The backward direction is not, and it is where four rounds
-// of this rule died. Prose subordinates a member to the field through an
-// English connective, grammar does not partition the way syntax does, and
-// `unsupported content type for cache_control` is unresolvable in principle:
-// `type` is both a member of `CacheControlEphemeral` and an ordinary noun, and
-// the construction that clause uses is the construction a real member refusal
-// uses. A rule that decides one direction and guesses the other still hands its
-// caller a partition the caller cannot trust.
-//
-// So this predicate answers only "this 400 is about `cache_control`", and the
-// retry ladder in `providers/anthropic.ts` asks the endpoint the rest. When the
-// failing request carried `ttl` or `scope`, the ladder replays with every
-// breakpoint intact and those options removed, and the rung that carries the
-// turn names what was refused: that rung succeeding means the field is
-// supported and an option was not, so short-lived caching stays on for the
-// session instead of being latched off by a reading of the prose. When the
-// request carried neither option a nested refusal is impossible — `type` is
-// mandatory and its only legal value is constant — so the ladder starts at the
-// breakpoint-free replay, which is the behavior this predicate has always had.
+// Broad bare-field match: distinguishing field vs nested option (`ttl`/`scope`) from prose is undecidable; the retry ladder decides.
 const CACHE_CONTROL_FIELD_PATTERN = /\bcache_control\b/i;
 const CACHE_CONTROL_REJECTION_PATTERN =
 	/\bunexpected\b|\bunrecognized\b|\bnot permitted\b|\bnot allowed\b|\bnot recognized\b|\bnot supported\b|\bunsupported\b|\binvalid[_ ]field\b|\bextra (?:inputs?|fields?)\b/i;
-// The bare-word gate above reads prose, and `_` is a word character, so it
-// misses every snake_cased error code: `\bunsupported\b` never fires on
-// `unsupported_parameter`, `\bunrecognized\b` never fires on
-// `unrecognized_keys`. Strict decoders and OpenAI-compatible validators report
-// a refused *member* rather than a forbidden extra input, either as a negation
-// (`json: unknown field "cache_control"` — Go `DisallowUnknownFields`;
-// `unknown_parameter` — OpenAI-compatible error codes; `Unpermitted parameter`
-// — Rails strong parameters; `is not a valid field` — hand-rolled validators)
-// or as a bare adjective (`Invalid parameter: cache_control` and the
-// `invalid_parameter` / `unsupported_parameter` codes — OpenAI-compatible;
-// `unrecognized_keys` — a strict Zod object, which is how this repo's own
-// auth-broker 400'd an extension field; `invalid_argument` — the gRPC/Connect
-// canonical code; `Unknown name "cache_control": Cannot find field` —
-// protojson, so every Google-gateway-fronted deployment).
-//
-// Both families stay anchored to a schema-member noun one joiner away, and that
-// anchor is the false-positive bound: `invalid_request_error` prefixes nearly
-// every Anthropic 400 and still cannot match, because `request` is not a member
-// noun. `value` is absent for the same reason — a 400 refusing a cache_control
-// *value* while naming no member says nothing about the field.
+// Catches snake_cased codes/validators (`unknown_parameter`, `unrecognized_keys`, protojson `Cannot find field`); `value`/`request` excluded to avoid false positives.
 const CACHE_CONTROL_MEMBER_REFUSAL_PATTERN =
 	/\b(?:un(?:known|permitted|supported|recognized|expected)|invalid|bad|not (?:an? )?(?:known|valid|accepted|supported|permitted|allowed|recognized))[_ -](?:field|name|param(?:eter)?|argument|key|propert(?:y|ies)|attribute|member|option|input)s?\b/i;
-// Anthropic rejects a breakpoint on an empty text block with a 400 that names
-// `cache_control` too. That is a content-shape fault — dropping every
-// breakpoint neither fixes it nor proves the endpoint lacks prompt caching.
 const CACHE_CONTROL_EMPTY_TEXT_PATTERN =
 	/empty text block|text content block.*non-(?:empty|whitespace)|text.{0,40}must (?:be non-empty|not be empty)/i;
-// Definitive OAuth refresh failure — the stored grant/client is dead.
 const OAUTH_DEFINITIVE_FAILURE_PATTERN =
 	/invalid_grant|invalid_token|unauthorized_client|\brevoked\b|refresh[\s_]?token.*expired/i;
 const OAUTH_TRANSIENT_FAILURE_PATTERN =
 	/timeout|network|fetch failed|EPROTO|tls handshake (?:failed|timed? ?out|error)|ECONN(?:REFUSED|RESET)|ETIMEDOUT|ETIMEOUT|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|FailedToOpenSocket|EAI_AGAIN|socket hang up|\b(?:408|425|429|5\d{2})\b|rate.?limit|too many requests|temporar|unavailable|forbidden|permission_denied|cloudflare|captcha/i;
 const OAUTH_HTTP_AUTH_PATTERN = /\b401\b/;
-
-function matchesStrictToolsRejection(message: string, errorStatus: number | undefined): boolean {
-	if (errorStatus !== 400) return false;
-	if (ANTHROPIC_STRICT_FIELD_PATTERN.test(message) && EXTRA_INPUTS_NOT_PERMITTED_PATTERN.test(message)) {
-		return true;
-	}
-	if (STRUCTURED_OUTPUTS_PATTERN.test(message) && FEATURE_NOT_SUPPORTED_PATTERN.test(message)) return true;
-	if (VERTEX_STRUCTURED_OUTPUTS_POLICY_PATTERN.test(message)) return true;
-	if (STRICT_TOOL_SCHEMA_REJECTION_PATTERN.test(message)) return true;
-	if (!INVALID_REQUEST_PATTERN.test(message)) return false;
-	const grammarTooLarge = GRAMMAR_TOO_LARGE_PATTERN.test(message) && GRAMMAR_TOO_LARGE_DETAIL_PATTERN.test(message);
-	const schemaTooComplex =
-		SCHEMA_TOO_COMPLEX_PATTERN.test(message) &&
-		SCHEMA_TOO_COMPLEX_DETAIL_PATTERN.test(message) &&
-		SCHEMA_COMPILE_PATTERN.test(message);
-	return grammarTooLarge || schemaTooComplex;
-}
-
-function matchesFastModeUnsupported(message: string, errorStatus: number | undefined): boolean {
-	if (errorStatus !== 400 && errorStatus !== 429) return false;
-	if (
-		errorStatus === 400 &&
-		INVALID_REQUEST_PATTERN.test(message) &&
-		FAST_MODE_SPEED_PARAM_PATTERN.test(message) &&
-		FAST_MODE_NOT_SUPPORTED_PATTERN.test(message)
-	) {
-		return true;
-	}
-	return (
-		errorStatus === 429 && FAST_MODE_RATE_LIMIT_PATTERN.test(message) && FAST_MODE_ENTITLEMENT_PATTERN.test(message)
-	);
-}
-
-function matchesCacheControlRejection(message: string, errorStatus: number | undefined): boolean {
-	if (errorStatus !== 400) return false;
-	if (!CACHE_CONTROL_FIELD_PATTERN.test(message)) return false;
-	if (CACHE_CONTROL_EMPTY_TEXT_PATTERN.test(message)) return false;
-	return CACHE_CONTROL_REJECTION_PATTERN.test(message) || CACHE_CONTROL_MEMBER_REFUSAL_PATTERN.test(message);
-}
-
-/** Whether an OAuth refresh error message means the grant is definitively dead. */
-export function isOAuthExpiry(errorMessage: string): boolean {
-	if (OAUTH_DEFINITIVE_FAILURE_PATTERN.test(errorMessage)) return true;
-	return OAUTH_HTTP_AUTH_PATTERN.test(errorMessage) && !OAUTH_TRANSIENT_FAILURE_PATTERN.test(errorMessage);
-}
+const CLINE_PASS_SURFACE_GATE_PATTERN = /only available via cline product surfaces/i;
+const OPENCODE_FREE_TIER_GATE_PATTERN = /\bfree tier can only be used from within OpenCode\b/i;
+const CLIENT_ACCESS_DISABLED_PATTERN = /\bhas turned off [^\n]{0,60}\baccess for this sign-in\b/i;
+const GITHUB_COPILOT_POLICY_DENIAL_PATTERN = /GitHub Copilot access denied \(HTTP 403\)/;
+const STREAM_PARSE_TRUNCATION_PATTERN =
+	/unterminated string|unexpected end of json input|unexpected end of data|unexpected eof|end of file|eof while parsing|truncated/i;
+const STREAM_PARSE_DIAGNOSTIC_PATTERN =
+	/(?:json parse error:\s*(?:unterminated string|unexpected end of json input|unexpected end of data|unexpected eof|end of file|eof while parsing|truncated)|json\.parse:\s*(?:unterminated string|unexpected end of data)|unexpected end of json input|unexpected eof|eof while parsing)/i;
+const STREAM_EVENT_ORDER_PATTERN = /stream event order|before message_start/i;
+const STREAM_DROP_PATTERN =
+	/stream disconnected before completion|(?:stream|websocket) closed before response\.completed|stream (?:was )?interrupted|stream ended before (?:terminal (?:chunk|completion event)|message_(?:start|delta|stop))|socket disconnected before secure tls connection/i;
 
 const ERROR_KIND_LABELS: readonly [Flag, string][] = [
 	[Flag.ThinkingLoop, "thinking-loop"],
@@ -544,6 +327,79 @@ const STATUS_MESSAGE_PATTERNS = [
 	/(?:^|\s)(\d{3})\s+(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)/,
 ] as const;
 
+function isCursorPlanPolicyText(text: string): boolean {
+	return CURSOR_PLAN_POLICY_MARKER_PATTERN.test(text) && CURSOR_PLAN_POLICY_PATTERN.test(text);
+}
+
+function normalizeCodexChatGPTAccountPolicyModel(modelId: string | undefined): string | undefined {
+	if (typeof modelId !== "string") return undefined;
+	const separator = modelId.lastIndexOf("/");
+	const bareModelId = (separator === -1 ? modelId : modelId.slice(separator + 1)).trim().toLowerCase();
+	if (!bareModelId || bareModelId.length > CODEX_CHATGPT_ACCOUNT_MODEL_MAX_LENGTH || bareModelId.includes("\0")) {
+		return undefined;
+	}
+	return bareModelId;
+}
+
+function codexChatGPTAccountPolicyModelFromText(text: string): string | undefined {
+	const modelId = CODEX_CHATGPT_ACCOUNT_MODEL_POLICY_PATTERN.exec(text)?.[1]?.trim();
+	return normalizeCodexChatGPTAccountPolicyModel(modelId) === undefined ? undefined : modelId;
+}
+
+function isCodexChatGPTAccountPolicyText(
+	text: string,
+	provider: string | undefined,
+	modelId: string | undefined,
+): boolean {
+	if (provider !== "openai-codex") return false;
+	const deniedIdentity = normalizeCodexChatGPTAccountPolicyModel(codexChatGPTAccountPolicyModelFromText(text));
+	return deniedIdentity !== undefined && deniedIdentity === normalizeCodexChatGPTAccountPolicyModel(modelId);
+}
+
+function matchesStrictToolsRejection(message: string, errorStatus: number | undefined): boolean {
+	if (errorStatus !== 400) return false;
+	if (ANTHROPIC_STRICT_FIELD_PATTERN.test(message) && EXTRA_INPUTS_NOT_PERMITTED_PATTERN.test(message)) return true;
+	if (STRUCTURED_OUTPUTS_PATTERN.test(message) && FEATURE_NOT_SUPPORTED_PATTERN.test(message)) return true;
+	if (VERTEX_STRUCTURED_OUTPUTS_POLICY_PATTERN.test(message) || STRICT_TOOL_SCHEMA_REJECTION_PATTERN.test(message)) {
+		return true;
+	}
+	if (!INVALID_REQUEST_PATTERN.test(message)) return false;
+	return (
+		(GRAMMAR_TOO_LARGE_PATTERN.test(message) && GRAMMAR_TOO_LARGE_DETAIL_PATTERN.test(message)) ||
+		(SCHEMA_TOO_COMPLEX_PATTERN.test(message) &&
+			SCHEMA_TOO_COMPLEX_DETAIL_PATTERN.test(message) &&
+			SCHEMA_COMPILE_PATTERN.test(message))
+	);
+}
+
+function matchesFastModeUnsupported(message: string, errorStatus: number | undefined): boolean {
+	if (errorStatus === 400) {
+		return (
+			INVALID_REQUEST_PATTERN.test(message) &&
+			FAST_MODE_SPEED_PARAM_PATTERN.test(message) &&
+			FAST_MODE_NOT_SUPPORTED_PATTERN.test(message)
+		);
+	}
+	return (
+		errorStatus === 429 && FAST_MODE_RATE_LIMIT_PATTERN.test(message) && FAST_MODE_ENTITLEMENT_PATTERN.test(message)
+	);
+}
+
+function matchesCacheControlRejection(message: string, errorStatus: number | undefined): boolean {
+	return (
+		errorStatus === 400 &&
+		CACHE_CONTROL_FIELD_PATTERN.test(message) &&
+		!CACHE_CONTROL_EMPTY_TEXT_PATTERN.test(message) &&
+		(CACHE_CONTROL_REJECTION_PATTERN.test(message) || CACHE_CONTROL_MEMBER_REFUSAL_PATTERN.test(message))
+	);
+}
+
+/** Whether an OAuth refresh error message means the grant is definitively dead. */
+export function isOAuthExpiry(errorMessage: string): boolean {
+	if (OAUTH_DEFINITIVE_FAILURE_PATTERN.test(errorMessage)) return true;
+	return OAUTH_HTTP_AUTH_PATTERN.test(errorMessage) && !OAUTH_TRANSIENT_FAILURE_PATTERN.test(errorMessage);
+}
+
 export function create(...flags: number[]): number {
 	let bits = 0;
 	for (const f of flags) bits |= f;
@@ -555,12 +411,9 @@ export function is(id: number | undefined, flag: Flag): boolean {
 }
 
 export function retriable(id: number | undefined, opts?: { replayUnsafe?: boolean }): boolean {
-	if (is(id, Flag.ContentBlocked)) return false;
-	if (is(id, Flag.PayloadRejected)) return false;
-	if (is(id, Flag.RetriesExhausted)) return false;
+	if (is(id, Flag.ContentBlocked) || is(id, Flag.PayloadRejected) || is(id, Flag.RetriesExhausted)) return false;
 	if (opts?.replayUnsafe) return false;
-	if (is(id, Flag.MalformedFunctionCall)) return true;
-	return ((id ?? 0) & RETRIABLE_KINDS) !== 0;
+	return is(id, Flag.MalformedFunctionCall) || ((id ?? 0) & RETRIABLE_KINDS) !== 0;
 }
 
 function isClassified(id: number | undefined): boolean {
@@ -576,6 +429,10 @@ function statusFromId(id: number | undefined): number | undefined {
 	return id && !isClassified(id) ? id : undefined;
 }
 
+function isValidHttpStatus(value: unknown): value is number {
+	return typeof value === "number" && value >= 100 && value <= 599;
+}
+
 export function status(error: unknown): number | undefined {
 	return statusInternal(error, 0);
 }
@@ -584,37 +441,29 @@ function statusInternal(error: unknown, depth: number): number | undefined {
 	if (depth > 2 || error === undefined || error === null) return undefined;
 	if (typeof error === "object") {
 		const errObj = error as Record<string, unknown>;
-
-		if (typeof errObj.status === "number" && errObj.status >= 100 && errObj.status <= 599) {
-			return errObj.status;
+		for (const candidate of [
+			errObj.status,
+			errObj.statusCode,
+			errObj.errorStatus,
+			typeof errObj.response === "object" && errObj.response !== null
+				? (errObj.response as Record<string, unknown>).status
+				: undefined,
+		]) {
+			if (isValidHttpStatus(candidate)) return candidate;
 		}
-		if (typeof errObj.statusCode === "number" && errObj.statusCode >= 100 && errObj.statusCode <= 599) {
-			return errObj.statusCode;
-		}
-		if (typeof errObj.errorStatus === "number" && errObj.errorStatus >= 100 && errObj.errorStatus <= 599) {
-			return errObj.errorStatus;
-		}
-		if (typeof errObj.response === "object" && errObj.response !== null) {
-			const resp = errObj.response as Record<string, unknown>;
-			if (typeof resp.status === "number" && resp.status >= 100 && resp.status <= 599) {
-				return resp.status;
-			}
-		}
-
 		if ("cause" in errObj) {
 			const nested = statusInternal(errObj.cause, depth + 1);
 			if (nested !== undefined) return nested;
 		}
 	}
-
 	if (error instanceof Error || (typeof error === "object" && error !== null && "message" in error)) {
-		const message = (error as { message: string }).message;
+		const message = (error as { message: unknown }).message;
 		if (typeof message === "string") {
 			for (const pattern of STATUS_MESSAGE_PATTERNS) {
 				const match = pattern.exec(message);
 				if (match) {
 					const code = parseInt(match[1], 10);
-					if (code >= 100 && code <= 599) return code;
+					if (isValidHttpStatus(code)) return code;
 				}
 			}
 		}
@@ -626,20 +475,12 @@ export function isStreamReadErrorText(text: string): boolean {
 	return STREAM_READ_ERROR_PATTERN.test(text);
 }
 
-/** Persisted-text form of {@link isStreamEnvelopeError}: recognizes the
- *  prefix-tagged envelope diagnostic on an aborted turn's `errorMessage` /
- *  `stopDetails.explanation` so loop-level salvage can classify it after the
- *  original `Error` instance is gone. */
+/** Persisted-text form of {@link isStreamEnvelopeError} matching the prefix tag. */
 export function isStreamEnvelopeErrorText(text: string): boolean {
 	return text.includes(STREAM_ENVELOPE_ERROR_PREFIX);
 }
 
-/** Persisted-text form of a truncated stream envelope: an
- *  `Anthropic stream envelope error:` diagnostic naming the frame the stream
- *  never reached (`before message_start|delta|stop`). Covers both a connection
- *  that dies inside an open envelope and an in-band `error` frame that a
- *  gateway or proxy substitutes for the cut, so turn recovery can classify the
- *  family by its envelope marker instead of per-gateway wording. */
+/** Persisted-text form of a truncated Anthropic stream envelope (`before message_start|delta|stop`). */
 export function isStreamEnvelopeTruncationText(text: string): boolean {
 	return TRANSIENT_ENVELOPE_PATTERN.test(text) && TRANSIENT_ENVELOPE_TRUNCATION_PATTERN.test(text);
 }
@@ -655,14 +496,6 @@ function isTransientErrorText(text: string): boolean {
 	);
 }
 
-function isTimeoutText(text: string): boolean {
-	return TIMEOUT_PATTERN.test(text);
-}
-
-function isAuthFailureText(text: string): boolean {
-	return AUTH_FAILURE_PATTERN.test(text);
-}
-
 function isStaleResponsesText(text: string): boolean {
 	return (
 		STALE_RESPONSE_ITEM_PATTERNS[0].test(text) ||
@@ -670,29 +503,10 @@ function isStaleResponsesText(text: string): boolean {
 	);
 }
 
-function isMalformedFunctionCallText(text: string): boolean {
-	return MALFORMED_FUNCTION_CALL_PATTERN.test(text);
-}
-
-function isProviderFinishErrorText(text: string): boolean {
-	return PROVIDER_FINISH_ERROR_PATTERN.test(text);
-}
-
-function isContentBlockedText(text: string): boolean {
-	return CONTENT_FILTER_PATTERN.test(text);
-}
-
 function matchesOverflowText(text: string): boolean {
 	return OVERFLOW_PATTERNS.some(p => p.test(text)) || OVERFLOW_NO_BODY_PATTERN.test(text);
 }
 
-/**
- * A 4xx the provider rejected as a deterministic client error — every 4xx
- * except 408 (Request Timeout) and 429 (Too Many Requests), the retryable
- * pair. Mirrors the 4xx policy in {@link isProviderRetryableError}: such a
- * request replays identically, so a transient signal riding on it (e.g. a
- * truncation phrase in the body) must not flip it to retryable.
- */
 function isTerminalClientErrorStatus(status: number | undefined): boolean {
 	return status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
@@ -708,17 +522,14 @@ function classifyText(
 	let kinds = 0;
 	if (errorMessage) {
 		const statusClean = errorStatus ? errorStatus : (status({ message: errorMessage }) ?? undefined);
-		// A 429/402 is a throughput or quota decision, never window excess, even when
-		// worded like one (Bedrock: "429 Too many tokens, please wait…"): overflow would
-		// skip retry and the fallback chain for a compaction that cannot clear a rate cap.
+		// A 429/402 is a throughput or quota cap even when worded like token excess (e.g. Bedrock).
 		if (matchesOverflowText(errorMessage) && !isUsageLimitStatus(statusClean)) kinds |= Flag.ContextOverflow;
 		if (matchesPayloadRejectionText(errorMessage)) kinds |= Flag.PayloadRejected;
-		if (isMalformedFunctionCallText(errorMessage)) kinds |= Flag.MalformedFunctionCall;
-		if (isProviderFinishErrorText(errorMessage)) kinds |= Flag.ProviderFinishError;
+		if (MALFORMED_FUNCTION_CALL_PATTERN.test(errorMessage)) kinds |= Flag.MalformedFunctionCall;
+		if (PROVIDER_FINISH_ERROR_PATTERN.test(errorMessage)) kinds |= Flag.ProviderFinishError;
 		if (EMPTY_RESPONSE_PATTERN.test(errorMessage)) kinds |= Flag.EmptyResponse | Flag.Transient;
 		if (MALFORMED_RESPONSE_FINISH_PATTERN.test(errorMessage)) kinds |= Flag.Transient;
-		if (isContentBlockedText(errorMessage)) kinds |= Flag.ContentBlocked;
-
+		if (CONTENT_FILTER_PATTERN.test(errorMessage)) kinds |= Flag.ContentBlocked;
 		if (
 			ACCOUNT_POLICY_PATTERN.test(errorMessage) ||
 			isCodexChatGPTAccountPolicyText(errorMessage, provider, modelId) ||
@@ -732,48 +543,26 @@ function classifyText(
 		) {
 			kinds |= Flag.AccountPolicy;
 		}
-		if (isAuthFailureText(errorMessage)) kinds |= Flag.AuthFailed;
-		const cleanMessage = errorMessage;
-		const isOpaque = isOpaqueStatusBody(cleanMessage);
+		if (AUTH_FAILURE_PATTERN.test(errorMessage)) kinds |= Flag.AuthFailed;
 
+		const isOpaque = isOpaqueStatusBody(errorMessage);
 		const isLimitStatus = isUsageLimitStatus(statusClean);
-		const reason = parseRateLimitReason(cleanMessage);
-		const is402BillingCap = statusClean === 402 && is402BillingCapBody(cleanMessage);
-		// Concurrency caps (e.g. Vertex "Online prediction concurrent requests
-		// quota exceeded") are shed-and-backoff, not credential-rotatable —
-		// exclude them even when the quota-worded phrasing matches the generic
-		// usage-limit text matcher, whose `quota.?exceeded` arm would otherwise
-		// set Flag.UsageLimit and burn a healthy sibling credential. HTTP 402 is
-		// excluded from this gate: a 402 whose body merely mentions concurrency
-		// still classifies as a usage limit, mirroring isUsageLimitOutcome.
+		const reason = parseRateLimitReason(errorMessage);
+		// Non-402 concurrency caps are shed-and-backoff; exclude them so generic `quota exceeded` never burns siblings.
 		const concurrencyExcluded = reason === "CONCURRENT_LIMIT" && statusClean !== 402;
 		if (
 			!concurrencyExcluded &&
-			(is402BillingCap ||
-				matchesUsageLimitText(cleanMessage) ||
-				((statusClean === 403 || statusClean === undefined) && isAccountScopedCapText(cleanMessage)) ||
+			((statusClean === 402 && is402BillingCapBody(errorMessage)) ||
+				matchesUsageLimitText(errorMessage) ||
+				((statusClean === 403 || statusClean === undefined) && isAccountScopedCapText(errorMessage)) ||
 				(isLimitStatus && (isOpaque || reason === "QUOTA_EXHAUSTED")))
 		) {
 			kinds |= Flag.UsageLimit;
 		}
-		// Transport/timeout/truncation wording that rides on a terminal 4xx (e.g. a
-		// "400 unexpected EOF" malformed request, or a region/entitlement denial
-		// whose body carries `type=server_error`) describes a deterministic client
-		// error that replays identically, so keep it terminal — the same 4xx policy
-		// as isProviderRetryableError. classify() carries the outer terminal status
-		// down the cause chain so a wrapped phrase (ProviderHttpError 400 → cause
-		// "unexpected EOF") is caught here too.
+		// Terminal 4xx governs nested/riding transport phrases so deterministic failures stay terminal.
 		if (!isTerminalClientErrorStatus(statusClean)) {
-			if (isTimeoutText(errorMessage)) kinds |= Flag.Transient | Flag.Timeout;
+			if (TIMEOUT_PATTERN.test(errorMessage)) kinds |= Flag.Transient | Flag.Timeout;
 			else if (isTransientErrorText(errorMessage)) kinds |= Flag.Transient;
-			// A stream truncation, transport-level stream drop, or forwarded Codex
-			// HTTP body-read failure may not match TRANSIENT_TRANSPORT_PATTERN. Flag
-			// it explicitly so AIError.retriable and the turn-recovery layer treat it
-			// as retryable, matching the provider retry path. Separate `if` (not
-			// chained onto the else-if) so a timeout whose text also reads as a
-			// truncation keeps Flag.Timeout alongside Flag.Transient. The string arm
-			// applies the strict STREAM_PARSE_DIAGNOSTIC_PATTERN, per the rationale
-			// on isTransientStreamParseError.
 			if (
 				isTransientStreamParseError(errorMessage) ||
 				isTransientStreamDropError(errorMessage) ||
@@ -782,29 +571,21 @@ function classifyText(
 				kinds |= Flag.Transient;
 			}
 		}
-		// A concurrency cap (e.g. Vertex "Online prediction concurrent requests
-		// quota exceeded") is transient — shed-and-backoff. The bare wording need
-		// not match TRANSIENT_TRANSPORT_PATTERN, so flag it explicitly to keep
-		// AIError.retriable from treating the temporary cap as terminal.
 		if (reason === "CONCURRENT_LIMIT") kinds |= Flag.Transient;
 		if ((api === "openai-responses" || api === "openai-codex-responses") && isStaleResponsesText(errorMessage)) {
 			kinds |= Flag.StaleResponsesItem;
 		}
-		// Retryable like the provider's own classification of the code, so a
-		// message reclassified from its text alone still retries.
 		if (isCodexSteerRejection({ api, errorMessage })) kinds |= Flag.Transient;
-
-		// Fireworks mid-generation NaN 400 is a model-side decode fault, not a bad
-		// request; a byte-identical replay succeeds, so treat it as transient.
-		if (statusClean === 400 && GENERATION_NAN_PATTERN.test(cleanMessage)) kinds |= Flag.Transient;
-		// Same shape for Aliyun's multimodal gateway: a flaky 400 on valid inline
-		// images — replay succeeds (see the pattern's rationale).
-		if (statusClean === 400 && ALIYUN_MM_GATEWAY_PATTERN.test(cleanMessage)) kinds |= Flag.Transient;
-		if (matchesStrictToolsRejection(cleanMessage, statusClean)) kinds |= Flag.Grammar;
-		if (matchesFastModeUnsupported(cleanMessage, statusClean)) kinds |= Flag.FastModeUnsupported;
-		if (matchesCacheControlRejection(cleanMessage, statusClean)) kinds |= Flag.CacheControlUnsupported;
+		if (
+			statusClean === 400 &&
+			(GENERATION_NAN_PATTERN.test(errorMessage) || ALIYUN_MM_GATEWAY_PATTERN.test(errorMessage))
+		) {
+			kinds |= Flag.Transient;
+		}
+		if (matchesStrictToolsRejection(errorMessage, statusClean)) kinds |= Flag.Grammar;
+		if (matchesFastModeUnsupported(errorMessage, statusClean)) kinds |= Flag.FastModeUnsupported;
+		if (matchesCacheControlRejection(errorMessage, statusClean)) kinds |= Flag.CacheControlUnsupported;
 	}
-	// Status-only 413: infer PayloadRejected unless prior classification carries token-context evidence (#9235).
 	const statusEvidence = errorStatus ?? (errorMessage ? status({ message: errorMessage }) : undefined);
 	if (
 		statusEvidence === 413 &&
@@ -817,9 +598,8 @@ function classifyText(
 		kinds |= Flag.UsageLimit;
 	}
 	if (kinds !== 0) return create(kinds);
-	const fallbackStatus = errorStatus ?? (errorMessage ? status({ message: errorMessage }) : undefined);
-	if (fallbackStatus === 401 || fallbackStatus === 403) return create(Flag.AuthFailed);
-	return fallbackStatus ?? 0;
+	if (statusEvidence === 401 || statusEvidence === 403) return create(Flag.AuthFailed);
+	return statusEvidence ?? 0;
 }
 
 export function classify(error: unknown, api?: Api): number {
@@ -827,29 +607,19 @@ export function classify(error: unknown, api?: Api): number {
 	const seen = new Set<object>();
 	const causeTokenEvidence = hasCauseTokenContextOverflowEvidence(error);
 	let link: unknown = error;
-	// A terminal 4xx on an outer link governs its own cause diagnostics: a
-	// wrapped truncation or transport phrase is describing why the deterministic
-	// request failed, not an independently retryable transport fault. Carry it
-	// down so the terminal-4xx guard in classifyText sees it on the status-less
-	// cause.
+	// Carry outer terminal 4xx down the cause chain so statusless wrapped causes stay terminal; track outermost status separately for 429 overflow-code veto.
 	let governingTerminalStatus: number | undefined;
-	// The outermost status on the chain. A 429 never becomes governingTerminalStatus, so the
-	// overflow-code guard reads this for a status-less cause: finalize puts a captured 429 on the outer link.
 	let governingStatus: number | undefined;
 	while (link !== undefined && link !== null) {
 		if (typeof link === "object") {
 			if (seen.has(link)) break;
 			seen.add(link);
-
 			if ("errorId" in link && typeof (link as { errorId: unknown }).errorId === "number") {
 				kinds |= (link as { errorId: number }).errorId & KIND_MASK;
 			}
 			if ("code" in link && typeof link.code === "string") {
-				if (ACCOUNT_POLICY_PATTERN.test(link.code)) {
-					kinds |= Flag.AccountPolicy | Flag.ContentBlocked;
-				} else if (ANTHROPIC_ACCOUNT_POLICY_PATTERN.test(link.code)) {
-					kinds |= Flag.AccountPolicy;
-				}
+				if (ACCOUNT_POLICY_PATTERN.test(link.code)) kinds |= Flag.AccountPolicy | Flag.ContentBlocked;
+				else if (ANTHROPIC_ACCOUNT_POLICY_PATTERN.test(link.code)) kinds |= Flag.AccountPolicy;
 				if (CONTEXT_OVERFLOW_CODE_PATTERN.test(link.code) && !isUsageLimitStatus(status(link) ?? governingStatus)) {
 					kinds |= Flag.ContextOverflow;
 				}
@@ -860,19 +630,15 @@ export function classify(error: unknown, api?: Api): number {
 			kinds |= Flag.AuthFailed;
 		} else if (link instanceof AnthropicConnectionTimeoutError) {
 			kinds |= Flag.Timeout | Flag.Transient;
-		} else if (link instanceof AnthropicConnectionError) {
-			kinds |= Flag.Transient;
 		} else if (
-			typeof link === "object" &&
-			"name" in link &&
-			(link as { name: string }).name === "CodexWebSocketTransportError"
-		) {
-			kinds |= Flag.Transient;
-		} else if (
-			link instanceof Error &&
-			link.name === "CodexProviderStreamError" &&
-			"retryable" in link &&
-			(link as { retryable: unknown }).retryable === true
+			link instanceof AnthropicConnectionError ||
+			(typeof link === "object" &&
+				"name" in link &&
+				(link as { name: string }).name === "CodexWebSocketTransportError") ||
+			(link instanceof Error &&
+				link.name === "CodexProviderStreamError" &&
+				"retryable" in link &&
+				(link as { retryable: unknown }).retryable === true)
 		) {
 			kinds |= Flag.Transient;
 		} else if (link instanceof ProviderHttpError) {
@@ -887,9 +653,7 @@ export function classify(error: unknown, api?: Api): number {
 			) {
 				linkKinds |= Flag.UsageLimit;
 			}
-			if (code === "overloaded_error" || code === "rate_limit_error") {
-				linkKinds |= Flag.Transient;
-			}
+			if (code === "overloaded_error" || code === "rate_limit_error") linkKinds |= Flag.Transient;
 			if (
 				code === "oauth_not_allowed_for_organization" ||
 				code === "permission_error" ||
@@ -903,46 +667,36 @@ export function classify(error: unknown, api?: Api): number {
 			) {
 				linkKinds |= Flag.AuthFailed;
 			} else if (codeStatus === 429) {
-				if ((linkKinds & Flag.UsageLimit) === 0) {
-					linkKinds |= Flag.Transient;
-				}
+				if ((linkKinds & Flag.UsageLimit) === 0) linkKinds |= Flag.Transient;
 			} else if (codeStatus >= 500) {
 				linkKinds |= Flag.Transient;
 			}
 			kinds |= linkKinds;
 		}
 
-		let linkMessage: string | undefined;
-		if (link instanceof Error) {
-			linkMessage = link.message;
-		} else if (typeof link === "string") {
-			linkMessage = link;
-		} else if (typeof link === "object") {
-			if ("message" in link && typeof link.message === "string") {
-				linkMessage = link.message;
-			} else if ("errorMessage" in link && typeof link.errorMessage === "string") {
-				linkMessage = link.errorMessage;
-			}
-		}
-
+		const linkMessage =
+			link instanceof Error
+				? link.message
+				: typeof link === "string"
+					? link
+					: typeof link === "object"
+						? "message" in link && typeof link.message === "string"
+							? link.message
+							: "errorMessage" in link && typeof link.errorMessage === "string"
+								? link.errorMessage
+								: undefined
+						: undefined;
 		const linkStatus = status(link);
-		const textId = classifyText(linkMessage, linkStatus ?? governingTerminalStatus, causeTokenEvidence, api);
-		kinds |= textId & KIND_MASK;
+		kinds |= classifyText(linkMessage, linkStatus ?? governingTerminalStatus, causeTokenEvidence, api) & KIND_MASK;
 		if (isTerminalClientErrorStatus(linkStatus)) governingTerminalStatus = linkStatus;
 		if (governingStatus === undefined) governingStatus = linkStatus;
-
 		link = typeof link === "object" && "cause" in link ? (link as { cause: unknown }).cause : undefined;
 	}
 
 	return kinds !== 0 ? create(kinds) : (status(error) ?? 0);
 }
 
-/**
- * Whether an error (or message string) classifies as an account usage/quota
- * limit — the persistent, credential-rotation-worthy kind. This is the public
- * accessor for {@link Flag.UsageLimit}; prefer it over re-running message
- * regexes at call sites.
- */
+/** Public accessor for {@link Flag.UsageLimit}. */
 export function isUsageLimit(error: unknown, api?: Api): boolean {
 	return is(classify(error, api), Flag.UsageLimit);
 }
@@ -952,33 +706,47 @@ export function isAccountPolicyError(error: unknown, api?: Api): boolean {
 	return is(classify(error, api), Flag.AccountPolicy);
 }
 
-/**
- * Model id from Codex's exact ChatGPT-account entitlement denial. Generic
- * unsupported-model invalid requests deliberately do not match.
- */
-function codexChatGPTAccountPolicyModel(error: unknown, depth = 0): string | undefined {
+function findTextMatch<T>(error: unknown, match: (text: string) => T | undefined, depth = 0): T | undefined {
 	if (depth > 6) return undefined;
-	if (typeof error === "string") return codexChatGPTAccountPolicyModelFromText(error);
+	if (typeof error === "string") return match(error);
 	if (!error || typeof error !== "object") return undefined;
-	const errorMessage =
-		"errorMessage" in error && typeof error.errorMessage === "string" ? error.errorMessage : undefined;
-	const message = "message" in error && typeof error.message === "string" ? error.message : undefined;
-	const direct =
-		(errorMessage ? codexChatGPTAccountPolicyModelFromText(errorMessage) : undefined) ??
-		(message ? codexChatGPTAccountPolicyModelFromText(message) : undefined);
-	if (direct !== undefined) return direct;
-	return "cause" in error ? codexChatGPTAccountPolicyModel(error.cause, depth + 1) : undefined;
+	const rec = error as { errorMessage?: unknown; message?: unknown; cause?: unknown };
+	if (typeof rec.errorMessage === "string") {
+		const hit = match(rec.errorMessage);
+		if (hit !== undefined) return hit;
+	}
+	if (typeof rec.message === "string") {
+		const hit = match(rec.message);
+		if (hit !== undefined) return hit;
+	}
+	return rec.cause !== undefined ? findTextMatch(rec.cause, match, depth + 1) : undefined;
 }
 
-/** Whether the exact Codex entitlement denial applies to this provider and requested model. */
+function codexChatGPTAccountPolicyModel(error: unknown): string | undefined {
+	return findTextMatch(error, codexChatGPTAccountPolicyModelFromText);
+}
+
+function antigravityCliUnknownModelId(error: unknown): string | undefined {
+	return findTextMatch(error, text => AGY_UNKNOWN_MODEL.exec(text.trim())?.[1]);
+}
+
+function perUserQuotaDeniedModelId(error: unknown): string | undefined {
+	return findTextMatch(error, text => PER_USER_QUOTA_MODEL_DENIAL_PATTERN.exec(text)?.[1]);
+}
+
+function isCursorPlanAccountPolicyError(error: unknown, provider: string): boolean {
+	return provider === "cursor" && findTextMatch(error, t => (isCursorPlanPolicyText(t) ? true : undefined)) === true;
+}
+
 function isCodexChatGPTAccountPolicyError(error: unknown, provider: string, modelId: string | undefined): boolean {
-	const deniedModel = codexChatGPTAccountPolicyModel(error);
-	const deniedIdentity = normalizeCodexChatGPTAccountPolicyModel(deniedModel);
-	const requestedIdentity = normalizeCodexChatGPTAccountPolicyModel(modelId);
-	return provider === "openai-codex" && deniedIdentity !== undefined && deniedIdentity === requestedIdentity;
+	const deniedIdentity = normalizeCodexChatGPTAccountPolicyModel(codexChatGPTAccountPolicyModel(error));
+	return (
+		provider === "openai-codex" &&
+		deniedIdentity !== undefined &&
+		deniedIdentity === normalizeCodexChatGPTAccountPolicyModel(modelId)
+	);
 }
 
-/** Model id from Anthropic's HTTP 404 model-not-found envelope, not a thread or endpoint failure. */
 function anthropicModelNotFoundId(error: unknown, depth = 0): string | undefined {
 	if (depth > 6 || !error || typeof error !== "object") return undefined;
 	const message =
@@ -1007,7 +775,6 @@ function anthropicModelNotFoundId(error: unknown, depth = 0): string | undefined
 	return "cause" in error ? anthropicModelNotFoundId(error.cause, depth + 1) : undefined;
 }
 
-/** Whether Anthropic's exact model-not-found envelope names this request's model. */
 function isAnthropicModelNotFoundError(error: unknown, provider: string, modelId: string | undefined): boolean {
 	return (
 		provider === "anthropic" &&
@@ -1017,28 +784,6 @@ function isAnthropicModelNotFoundError(error: unknown, provider: string, modelId
 	);
 }
 
-const AGY_UNKNOWN_MODEL = /^Unknown model ID: (\S+)$/;
-
-/**
- * Model id from agy's ACP `session/set_config_option` rejection. agy builds
- * its `model` roster per signed-in account, so a catalog model the account's
- * tier lacks fails with this exact message before any inference.
- */
-function antigravityCliUnknownModelId(error: unknown, depth = 0): string | undefined {
-	if (depth > 6) return undefined;
-	if (typeof error === "string") return AGY_UNKNOWN_MODEL.exec(error.trim())?.[1];
-	if (!error || typeof error !== "object") return undefined;
-	for (const text of [
-		"errorMessage" in error ? error.errorMessage : undefined,
-		"message" in error ? error.message : undefined,
-	]) {
-		const id = typeof text === "string" ? AGY_UNKNOWN_MODEL.exec(text.trim())?.[1] : undefined;
-		if (id !== undefined) return id;
-	}
-	return "cause" in error ? antigravityCliUnknownModelId(error.cause, depth + 1) : undefined;
-}
-
-/** Whether agy rejected this request's model, bare or as its effort-suffixed roster value, for the signed-in account. */
 function isAntigravityCliUnknownModelError(error: unknown, provider: string, modelId: string | undefined): boolean {
 	if (provider !== "antigravity-cli" || !modelId) return false;
 	const denied = antigravityCliUnknownModelId(error);
@@ -1047,48 +792,7 @@ function isAntigravityCliUnknownModelError(error: unknown, provider: string, mod
 	return suffix === "" || THINKING_EFFORTS.some(effort => suffix === `-${effort}`);
 }
 
-// Gemini's per-user quota endpoint refuses a model the signed-in account has no
-// allowance for: "Model gemini-4-argon is not supported for per-user quota requests."
-const PER_USER_QUOTA_MODEL_DENIAL_PATTERN = /\bModel (\S+) is not supported for per-user quota requests\b/;
-
-/** Model id from a Gemini per-user quota model refusal. */
-function perUserQuotaDeniedModelId(error: unknown, depth = 0): string | undefined {
-	if (depth > 6) return undefined;
-	if (typeof error === "string") return PER_USER_QUOTA_MODEL_DENIAL_PATTERN.exec(error)?.[1];
-	if (!error || typeof error !== "object") return undefined;
-	for (const text of [
-		"errorMessage" in error ? error.errorMessage : undefined,
-		"message" in error ? error.message : undefined,
-	]) {
-		const id = typeof text === "string" ? PER_USER_QUOTA_MODEL_DENIAL_PATTERN.exec(text)?.[1] : undefined;
-		if (id !== undefined) return id;
-	}
-	return "cause" in error ? perUserQuotaDeniedModelId(error.cause, depth + 1) : undefined;
-}
-
-/** Whether Cursor returned a non-retryable plan entitlement denial for this account. */
-function isCursorPlanAccountPolicyError(error: unknown, provider: string, depth = 0): boolean {
-	if (provider !== "cursor" || depth > 6) return false;
-	if (typeof error === "string") return isCursorPlanPolicyText(error);
-	if (!error || typeof error !== "object") return false;
-	if (
-		"errorMessage" in error &&
-		typeof error.errorMessage === "string" &&
-		isCursorPlanPolicyText(error.errorMessage)
-	) {
-		return true;
-	}
-	if ("message" in error && typeof error.message === "string" && isCursorPlanPolicyText(error.message)) return true;
-	return "cause" in error && isCursorPlanAccountPolicyError(error.cause, provider, depth + 1);
-}
-
-/**
- * Flags for a rejection that denies this credential only the requested model
- * (Codex ChatGPT-account entitlement, Cursor plan, Anthropic model-not-found
- * 404, agy `Unknown model ID`, Gemini per-user quota model refusal), or 0. A denial that names a model must match
- * `provider` and the requested `modelId`, so provider-controlled text cannot
- * block another model.
- */
+/** Flags for a rejection denying this credential only the requested model, or 0. */
 export function modelEntitlementDenialKinds(error: unknown, provider: string, modelId: string | undefined): number {
 	if (isCodexChatGPTAccountPolicyError(error, provider, modelId) || isCursorPlanAccountPolicyError(error, provider)) {
 		return Flag.AccountPolicy | Flag.ContentBlocked;
@@ -1105,10 +809,7 @@ export function isModelEntitlementDenial(error: unknown, provider: string, model
 	return modelEntitlementDenialKinds(error, provider, modelId) !== 0;
 }
 
-/**
- * Whether a model-entitlement denial names a model other than this provider's
- * requested one. Such provider-controlled input must not change credential state.
- */
+/** Whether a model-entitlement denial names a model other than the requested one (must not alter credential state). */
 export function isMismatchedModelEntitlementDenial(
 	error: unknown,
 	provider: string,
@@ -1122,96 +823,45 @@ export function isMismatchedModelEntitlementDenial(
 	return namesModel && !isModelEntitlementDenial(error, provider, modelId);
 }
 
-/**
- * Strict-tool rejection: grammar too large, schema too complex, or structured
- * outputs unsupported by the model/endpoint.
- * Accessor for {@link Flag.Grammar}.
- */
+/** Accessor for {@link Flag.Grammar}. */
 export function isGrammarError(error: unknown): boolean {
 	return is(classify(error), Flag.Grammar);
 }
 
-/**
- * Anthropic model/account does not support fast mode / the `speed` parameter.
- * Accessor for {@link Flag.FastModeUnsupported}.
- */
+/** Accessor for {@link Flag.FastModeUnsupported}. */
 export function isFastModeUnsupported(error: unknown): boolean {
 	return is(classify(error), Flag.FastModeUnsupported);
 }
 
-/**
- * An Anthropic-compatible endpoint returned a 400 rejecting something about
- * `cache_control`. Whether it refused the field or one nested option is not
- * decidable here (see {@link CACHE_CONTROL_FIELD_PATTERN}); the caller's retry
- * ladder settles it by replaying.
- * Accessor for {@link Flag.CacheControlUnsupported}.
- *
- * Unlike the high-bit accessors this also requires a classified id. The flag
- * sits in the raw-status lane (see {@link Flag.CacheControlUnsupported}), and
- * while no HTTP status reaches 0x800, `is` is a bare bit test — the extra gate
- * keeps a stray non-HTTP status out of the retry path.
- */
+/** Accessor for {@link Flag.CacheControlUnsupported}; requires classified bit since flag lives in low-bit lane. */
 export function isCacheControlUnsupported(error: unknown): boolean {
 	const id = classify(error);
 	return isClassified(id) && is(id, Flag.CacheControlUnsupported);
 }
 
-const CLINE_PASS_SURFACE_GATE_PATTERN = /only available via cline product surfaces/i;
-
-/**
- * Cline's gateway gates some roster entries (certain free-tier models) to its
- * own product surfaces with a 403. The API key is valid — the restriction is
- * per-model client policy — so it must neither rotate sibling credentials (they
- * fail identically) nor surface as an auth failure.
- */
+/** Cline per-model surface-gate 403; sibling keys fail identically so never rotate or fail auth. */
 export function isClinePassSurfaceGateMessage(errorMessage: string | undefined): boolean {
 	return errorMessage !== undefined && CLINE_PASS_SURFACE_GATE_PATTERN.test(errorMessage);
 }
 
-const OPENCODE_FREE_TIER_GATE_PATTERN = /\bfree tier can only be used from within OpenCode\b/i;
-
-/**
- * OpenCode Zen serves its free models (`big-pickle`, `*-free`, the
- * `*-contributor-free` Muse Spark builds) only to the OpenCode app and answers
- * any other client with a 403 `FreeTierError` (#12306). The key is valid —
- * paid Zen models keep working on it — and sibling keys fail identically, so
- * the refusal must neither rotate nor block credentials.
- */
+/** OpenCode Zen free-tier 403 (#12306); key stays valid for paid models so never rotate or block. */
 export function isOpenCodeFreeTierGateMessage(errorMessage: string | undefined): boolean {
 	return errorMessage !== undefined && OPENCODE_FREE_TIER_GATE_PATTERN.test(errorMessage);
 }
 
-/**
- * omp's own copy for a provider that switched off the OAuth client or API a
- * login uses ("Google has turned off Gemini access for this sign-in right
- * now"). The outage is client-wide, not the account's: refreshing, rotating
- * siblings, signing in again, or disabling the credential cannot help.
- */
-const CLIENT_ACCESS_DISABLED_PATTERN = /\bhas turned off [^\n]{0,60}\baccess for this sign-in\b/i;
-
-/** Whether `errorMessage` is a transport's client-disabled copy (see {@link CLIENT_ACCESS_DISABLED_PATTERN}). */
+/** Whether `errorMessage` reports a client-wide provider shutoff where refreshing/rotating cannot help. */
 export function isClientAccessDisabledMessage(errorMessage: string | undefined): boolean {
 	return errorMessage !== undefined && CLIENT_ACCESS_DISABLED_PATTERN.test(errorMessage);
 }
 
-const GITHUB_COPILOT_POLICY_DENIAL_PATTERN = /GitHub Copilot access denied \(HTTP 403\)/;
-
-/**
- * GitHub Copilot 403s are plan/model-policy/org denials against a valid token —
- * never a revoked credential (those arrive as 401). Wiping stored credentials
- * on them hides the whole provider from `/model` and forces a pointless
- * re-login, so credential-lifetime decisions must exempt them even though
- * they still classify as `Flag.AuthFailed` (issue #11275). Mirrors the 403
- * contract in `rewriteCopilotError` (`utils/http-inspector.ts`).
- */
+/** GitHub Copilot 403s are plan/org denials on a valid token, never a revoked credential (#11275). */
 export function isGitHubCopilotPolicyDenial(
 	provider: string | undefined,
 	status: number | undefined,
 	errorMessage: string | undefined,
 ): boolean {
 	if (provider !== "github-copilot") return false;
-	if (status === 403) return true;
-	return errorMessage !== undefined && GITHUB_COPILOT_POLICY_DENIAL_PATTERN.test(errorMessage);
+	return status === 403 || (errorMessage !== undefined && GITHUB_COPILOT_POLICY_DENIAL_PATTERN.test(errorMessage));
 }
 
 export function classifyMessage(message: {
@@ -1238,7 +888,7 @@ export function classifyMessage(message: {
 	);
 
 	let kinds = ((existingId ?? 0) | textId) & KIND_MASK;
-	// Two-phase finalization: drop stale status-inferred payload bit when final text proves token overflow (#9235).
+	// Drop stale status-inferred PayloadRejected when finalized text proves token overflow (#9235).
 	if (
 		currentStatus === 413 &&
 		classificationMessage &&
@@ -1247,14 +897,11 @@ export function classifyMessage(message: {
 	) {
 		kinds &= ~Flag.PayloadRejected;
 	}
+	// Deterministic llama.cpp tool-call JSON parse 500 reproduces on replay; strip Transient.
 	if (classificationMessage && LLAMA_CPP_TOOL_CALL_PARSE_PATTERN.test(classificationMessage)) {
-		// Deterministic local-model tool-call JSON parse failure: HTTP 500 is misleading
-		// because the same prompt reproduces the same malformed output, so the agent-level
-		// auto-retry would loop. Strip Transient so the recovery message surfaces immediately.
 		kinds &= ~Flag.Transient;
 	}
 	const id = kinds !== 0 ? create(kinds) : (statusFromId(textId) ?? statusFromId(existingId) ?? currentStatus ?? 0);
-
 	message.errorId = id;
 	return id;
 }
@@ -1272,47 +919,31 @@ export interface ContextOverflowMessage extends Pick<
 	readonly usage?: Pick<Usage, "input" | "cacheRead" | "cacheWrite" | "contextTokens">;
 }
 
-/**
- * Provider-reported usage proves context-window excess — authoritative, compaction-owned (#9235).
- *
- * Prefers `contextTokens` when the provider reports it: providers that run
- * several model calls per turn (Cursor's server-side tool loop) report
- * `input`/`cacheRead` summed across those calls, which can exceed the window
- * many times over while the conversation itself stays small.
- */
+/** Provider-reported usage proves context-window excess; prefers `contextTokens` when present (#9235). */
 export function isUsageBackedContextOverflow(message: ContextOverflowMessage, contextWindow?: number): boolean {
 	const usage = message.usage;
 	if (!contextWindow || !usage) return false;
-	const inputTokens = usage.contextTokens ?? usage.input + usage.cacheRead + usage.cacheWrite;
-	return inputTokens > contextWindow;
+	return (usage.contextTokens ?? usage.input + usage.cacheRead + usage.cacheWrite) > contextWindow;
 }
 
 /** Classify overflow from error flags, available token usage, or provider error text. */
 export function isContextOverflow(message: ContextOverflowMessage, contextWindow?: number): boolean {
-	if (is(message.errorId, Flag.ContextOverflow)) return true;
-	if (isUsageBackedContextOverflow(message, contextWindow)) return true;
+	if (is(message.errorId, Flag.ContextOverflow) || isUsageBackedContextOverflow(message, contextWindow)) return true;
 	if (message.stopReason !== "error" || !message.errorMessage || !matchesOverflowText(message.errorMessage)) {
 		return false;
 	}
-	// A rate-limit status (field, raw-status id, or the text's own "429") vetoes
-	// the text arm, as in classifyText: "tokens" wording on a 429/402 is a throughput cap.
 	const errorStatus =
 		message.errorStatus ?? statusFromId(message.errorId) ?? status({ message: message.errorMessage });
 	return !isUsageLimitStatus(errorStatus);
 }
 
-/** HTTP 413 byte/media rejection (#9235); may co-occur with {@link isContextOverflow} for bare `413 (no body)`.
- *  Callers with local headroom should skip compaction when this returns true. */
+/** HTTP 413 byte/media rejection (#9235); callers with local headroom should skip compaction. */
 export function isPayloadRejection(message: AssistantMessage): boolean {
 	if (is(message.errorId, Flag.PayloadRejected)) return true;
-	const { errorMessage } = message;
-	if (message.stopReason !== "error" || !errorMessage) return false;
-	return matchesPayloadRejectionText(errorMessage);
+	return message.stopReason === "error" && !!message.errorMessage && matchesPayloadRejectionText(message.errorMessage);
 }
 
-/** Dual-flagged 413 (PayloadRejected + ContextOverflow) with no provider-reported token excess (#9235).
- *  The co-flag means a different provider's larger byte/media budget may accept the request.
- *  Usage-backed overflows are authoritative window excesses and never ambiguous. */
+/** Dual-flagged 413 (PayloadRejected + ContextOverflow) without usage-backed token excess (#9235). */
 export function isTextAmbiguousContextOverflow(
 	errorId: number,
 	message: ContextOverflowMessage | undefined,
@@ -1320,8 +951,7 @@ export function isTextAmbiguousContextOverflow(
 ): boolean {
 	const overflowFlagged =
 		is(errorId, Flag.ContextOverflow) || (message !== undefined && isContextOverflow(message, contextWindow));
-	if (!overflowFlagged) return false;
-	if (!is(errorId, Flag.PayloadRejected)) return false;
+	if (!overflowFlagged || !is(errorId, Flag.PayloadRejected)) return false;
 	return !(message !== undefined && isUsageBackedContextOverflow(message, contextWindow));
 }
 
@@ -1332,44 +962,13 @@ export function stringify(id: number | undefined): string {
 	return labels.length > 0 ? labels.join("|") : `classified:0x${id.toString(16)}`;
 }
 
-const STREAM_PARSE_TRUNCATION_PATTERN =
-	/unterminated string|unexpected end of json input|unexpected end of data|unexpected eof|end of file|eof while parsing|truncated/i;
-const STREAM_PARSE_DIAGNOSTIC_PATTERN =
-	/(?:json parse error:\s*(?:unterminated string|unexpected end of json input|unexpected end of data|unexpected eof|end of file|eof while parsing|truncated)|json\.parse:\s*(?:unterminated string|unexpected end of data)|unexpected end of json input|unexpected eof|eof while parsing)/i;
-const STREAM_EVENT_ORDER_PATTERN = /stream event order|before message_start/i;
-
-/**
- * Transient stream corruption where the response was truncated mid-JSON.
- *
- * Strings (persisted `stopDetails.explanation`/`errorMessage` diagnostics) are matched with the
- * stricter {@link STREAM_PARSE_DIAGNOSTIC_PATTERN} — bare "truncated"/"end of file" text is too
- * low-signal to trust once detached from a live transport `Error`, which keeps the broad pattern.
- */
+/** Transient mid-JSON truncation; persisted strings use the stricter diagnostic pattern. */
 export function isTransientStreamParseError(error: unknown): boolean {
 	if (typeof error === "string") return STREAM_PARSE_DIAGNOSTIC_PATTERN.test(error);
 	return error instanceof Error && STREAM_PARSE_TRUNCATION_PATTERN.test(error.message);
 }
 
-/**
- * Transport-level stream drops: the connection or upstream stream ended before a
- * terminal event, with no JSON-parse signal and no retryable status attached.
- *
- * Distinct from {@link STREAM_PARSE_TRUNCATION_PATTERN} (mid-body JSON
- * truncation) — these name the transport itself dropping (proxy/gateway closing
- * the SSE stream, socket dying before the TLS handshake completes). The wording
- * is the statusless twin of a `408 stream disconnected`, which the status path
- * already retries; an identical replay recovers it, so callers under a
- * non-terminal status treat it as transient (#11805).
- */
-const STREAM_DROP_PATTERN =
-	/stream disconnected before completion|(?:stream|websocket) closed before response\.completed|stream (?:was )?interrupted|stream ended before (?:terminal (?:chunk|completion event)|message_(?:start|delta|stop))|socket disconnected before secure tls connection/i;
-
-/**
- * Transport stream-drop diagnostic (see {@link STREAM_DROP_PATTERN}). Unlike
- * {@link isTransientStreamParseError}, one pattern serves both the live `Error`
- * and the persisted-string forms: the phrasings are high-signal enough to trust
- * detached from a transport `Error`.
- */
+/** Transport-level stream drop before a terminal event (#11805). */
 export function isTransientStreamDropError(error: unknown): boolean {
 	if (typeof error === "string") return STREAM_DROP_PATTERN.test(error);
 	return error instanceof Error && STREAM_DROP_PATTERN.test(error.message);

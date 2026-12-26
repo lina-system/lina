@@ -1,11 +1,19 @@
 import { resolveModelPolicy, resolveOpenAISamplingParameters } from "@lina-agent-runtime/catalog/compat/resolve";
 import { isKimiCodeEndpoint } from "@lina-agent-runtime/catalog/compat/kimi-code";
+import { resolveRequestCompression } from "@lina-agent-runtime/catalog/compat/request-compression";
 import type { Effort } from "@lina-agent-runtime/catalog/effort";
 import { resolveWireModelId } from "@lina-agent-runtime/catalog/model-thinking";
 import { calculateCost } from "@lina-agent-runtime/catalog/models";
 import type { ResolvedOpenAICompat } from "@lina-agent-runtime/catalog/types";
 import { clinePassClientHeaders } from "@lina-agent-runtime/catalog/wire/cline-pass";
-import { $env, isRecord, logger, parseStreamingJson, parseStreamingJsonThrottled } from "@lina-agent-runtime/utils";
+import {
+	$env,
+	$flag,
+	isRecord,
+	logger,
+	parseStreamingJson,
+	parseStreamingJsonThrottled,
+} from "@lina-agent-runtime/utils";
 import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils/blob-ref";
 import { renderDemotedThinking } from "../dialect/demotion";
 import * as AIError from "../error";
@@ -58,13 +66,8 @@ import {
 } from "../utils/empty-completion-retry";
 import { AssistantMessageEventStream } from "../utils/event-stream";
 import type { RawHttpRequestDump } from "../utils/http-inspector";
-import {
-	getOpenAIStreamFirstEventTimeoutMs,
-	getOpenAIStreamIdleTimeoutMs,
-	iterateWithIdleTimeout,
-	iterateWithTerminalGrace,
-} from "../utils/idle-iterator";
-import { OpenAIHttpError, postOpenAIStream } from "../utils/openai-http";
+import { getOpenAIStreamFirstEventTimeoutMs, getOpenAIStreamIdleTimeoutMs } from "../utils/idle-iterator";
+import { consumeOpenAISseStream, OpenAIHttpError, openOpenAIStreamResponse } from "../utils/openai-http";
 import { notifyProviderResponse } from "../utils/provider-response";
 import { wrapFetchForRequestCompression } from "../utils/request-compression";
 import {
@@ -269,7 +272,10 @@ const REASONING_DETAIL_FRAGMENT_FIELDS: Readonly<Record<string, string>> = {
 };
 
 function accumulateReasoningDetail(details: ReasoningDetail[], detail: ReasoningDetail): void {
-	const fragmentField = typeof detail.type === "string" ? REASONING_DETAIL_FRAGMENT_FIELDS[detail.type] : undefined;
+	const fragmentField =
+		typeof detail.type === "string" && Object.hasOwn(REASONING_DETAIL_FRAGMENT_FIELDS, detail.type)
+			? REASONING_DETAIL_FRAGMENT_FIELDS[detail.type]
+			: undefined;
 	const last = details.at(-1);
 	if (
 		!fragmentField ||
@@ -337,62 +343,6 @@ function mergeStoredGeminiSignature(existing: string | undefined, update: Stored
 	if (update.function) merged.function = update.function;
 	if (update.message) merged.message = update.message;
 	return JSON.stringify(merged);
-}
-
-/**
- * The stored signature envelope for a client-replayed tool call's `extra_content` (`google` or `vertex`) and
- * `function.thought_signature`, as this provider writes it.
- */
-export function storeGeminiToolCallSignature(toolCall: unknown): string | undefined {
-	const extraContent =
-		typeof toolCall === "object" && toolCall !== null ? Reflect.get(toolCall, "extra_content") : undefined;
-	const perCall = getGeminiThoughtSignatureExtraContent(extraContent);
-	const functionSignature = getGeminiFunctionThoughtSignature(toolCall);
-	if (!perCall && !functionSignature) return undefined;
-	const stored: StoredGeminiSignature = {};
-	if (perCall) stored.perCall = perCall;
-	if (functionSignature) stored.function = functionSignature;
-	return JSON.stringify(stored);
-}
-
-/** A tool call's `thoughtSignature` without the encrypted `reasoning_details` entry this provider may store on it. */
-export function dropToolCallReasoningDetail(thoughtSignature: string | undefined): string | undefined {
-	const stored = normalizeStoredGeminiSignature(parseStoredThoughtSignature(thoughtSignature));
-	const perCall = stored?.perCall;
-	if (!isRecord(perCall) || perCall.type !== "reasoning.encrypted") return thoughtSignature;
-	if (!stored?.function && !stored?.message) return undefined;
-	const kept: StoredGeminiSignature = {};
-	if (stored.function) kept.function = stored.function;
-	if (stored.message) kept.message = stored.message;
-	return JSON.stringify(kept);
-}
-
-/**
- * The `extra_content` that replays a tool call's Gemini signature on an OpenAI-compatible wire: read from the
- * envelope this provider stores, or wrapped from the raw signature a native Gemini transport recorded.
- */
-export function geminiToolCallExtraContent(
-	thoughtSignature: string | undefined,
-): GeminiThoughtSignatureExtraContent | undefined {
-	if (!thoughtSignature) return undefined;
-	const stored = parseStoredThoughtSignature(thoughtSignature);
-	if (stored === undefined) return { google: { thought_signature: thoughtSignature } };
-	return getGeminiThoughtSignatureExtraContent(normalizeStoredGeminiSignature(stored)?.perCall);
-}
-
-/** The `function.thought_signature` that replays a tool call's Gemini signature, read from the stored envelope. */
-export function geminiToolCallFunctionSignature(thoughtSignature: string | undefined): string | undefined {
-	return normalizeStoredGeminiSignature(parseStoredThoughtSignature(thoughtSignature))?.function;
-}
-
-/** The raw Gemini signature behind a tool call's `thoughtSignature`, as native Gemini parts carry it. */
-export function rawGeminiToolCallSignature(thoughtSignature: string | undefined): string | undefined {
-	const extraContent = geminiToolCallExtraContent(thoughtSignature);
-	return (
-		extraContent?.google?.thought_signature ??
-		extraContent?.vertex?.thought_signature ??
-		geminiToolCallFunctionSignature(thoughtSignature)
-	);
 }
 
 /**
@@ -613,14 +563,15 @@ function serializeToolArguments(value: unknown): string {
 	return "{}";
 }
 
+const isSafeArgKey = (obj: Record<string, unknown>, key: string): boolean =>
+	Object.hasOwn(obj, key) && key !== "__proto__" && key !== "constructor" && key !== "prototype";
+
+const isPlainArgObject = (value: unknown): value is Record<string, unknown> =>
+	value !== null && typeof value === "object" && !Array.isArray(value);
+
 function cloneStreamingArgumentValue(value: unknown): unknown {
-	if (Array.isArray(value)) {
-		return value.map(cloneStreamingArgumentValue);
-	}
-	if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-		return mergeStreamingArgumentObjects(undefined, value as Record<string, unknown>);
-	}
-	return value;
+	if (Array.isArray(value)) return value.map(cloneStreamingArgumentValue);
+	return isPlainArgObject(value) ? mergeStreamingArgumentObjects(undefined, value) : value;
 }
 
 function streamingArgumentValuesEqual(left: unknown, right: unknown): boolean {
@@ -632,30 +583,16 @@ function streamingArgumentValuesEqual(left: unknown, right: unknown): boolean {
 		}
 		return true;
 	}
-	if (
-		left !== null &&
-		typeof left === "object" &&
-		!Array.isArray(left) &&
-		right !== null &&
-		typeof right === "object" &&
-		!Array.isArray(right)
-	) {
-		const leftObject = left as Record<string, unknown>;
-		const rightObject = right as Record<string, unknown>;
+	if (isPlainArgObject(left) && isPlainArgObject(right)) {
 		let leftKeys = 0;
-		for (const key in leftObject) {
-			if (!Object.hasOwn(leftObject, key) || key === "__proto__" || key === "constructor" || key === "prototype")
-				continue;
+		for (const key in left) {
+			if (!isSafeArgKey(left, key)) continue;
 			leftKeys++;
-			if (!Object.hasOwn(rightObject, key) || !streamingArgumentValuesEqual(leftObject[key], rightObject[key])) {
-				return false;
-			}
+			if (!Object.hasOwn(right, key) || !streamingArgumentValuesEqual(left[key], right[key])) return false;
 		}
 		let rightKeys = 0;
-		for (const key in rightObject) {
-			if (!Object.hasOwn(rightObject, key) || key === "__proto__" || key === "constructor" || key === "prototype")
-				continue;
-			rightKeys++;
+		for (const key in right) {
+			if (isSafeArgKey(right, key)) rightKeys++;
 		}
 		return leftKeys === rightKeys;
 	}
@@ -671,16 +608,10 @@ function streamingArgumentArrayStartsWith(value: unknown[], prefix: unknown[]): 
 }
 
 function mergeStreamingArgumentArrays(prev: unknown[], fragment: unknown[]): unknown[] {
-	if (streamingArgumentArrayStartsWith(fragment, prev)) {
-		return fragment.map(cloneStreamingArgumentValue);
-	}
-	if (streamingArgumentArrayStartsWith(prev, fragment)) {
-		return prev.map(cloneStreamingArgumentValue);
-	}
+	if (streamingArgumentArrayStartsWith(fragment, prev)) return fragment.map(cloneStreamingArgumentValue);
+	if (streamingArgumentArrayStartsWith(prev, fragment)) return prev.map(cloneStreamingArgumentValue);
 	const merged = prev.map(cloneStreamingArgumentValue);
-	for (const value of fragment) {
-		merged.push(cloneStreamingArgumentValue(value));
-	}
+	for (const value of fragment) merged.push(cloneStreamingArgumentValue(value));
 	return merged;
 }
 
@@ -688,19 +619,8 @@ function mergeStreamingArgumentValues(prev: unknown, fragment: unknown): unknown
 	if (typeof prev === "string" && typeof fragment === "string") {
 		return fragment.startsWith(prev) ? fragment : prev + fragment;
 	}
-	if (Array.isArray(prev) && Array.isArray(fragment)) {
-		return mergeStreamingArgumentArrays(prev, fragment);
-	}
-	if (
-		prev !== null &&
-		typeof prev === "object" &&
-		!Array.isArray(prev) &&
-		fragment !== null &&
-		typeof fragment === "object" &&
-		!Array.isArray(fragment)
-	) {
-		return mergeStreamingArgumentObjects(prev as Record<string, unknown>, fragment as Record<string, unknown>);
-	}
+	if (Array.isArray(prev) && Array.isArray(fragment)) return mergeStreamingArgumentArrays(prev, fragment);
+	if (isPlainArgObject(prev) && isPlainArgObject(fragment)) return mergeStreamingArgumentObjects(prev, fragment);
 	return cloneStreamingArgumentValue(fragment);
 }
 
@@ -711,13 +631,11 @@ function mergeStreamingArgumentObjects(
 	const merged: Record<string, unknown> = {};
 	if (prev) {
 		for (const key in prev) {
-			if (!Object.hasOwn(prev, key) || key === "__proto__" || key === "constructor" || key === "prototype") continue;
-			merged[key] = cloneStreamingArgumentValue(prev[key]);
+			if (isSafeArgKey(prev, key)) merged[key] = cloneStreamingArgumentValue(prev[key]);
 		}
 	}
 	for (const key in fragment) {
-		if (!Object.hasOwn(fragment, key) || key === "__proto__" || key === "constructor" || key === "prototype")
-			continue;
+		if (!isSafeArgKey(fragment, key)) continue;
 		merged[key] = Object.hasOwn(merged, key)
 			? mergeStreamingArgumentValues(merged[key], fragment[key])
 			: cloneStreamingArgumentValue(fragment[key]);
@@ -1090,7 +1008,7 @@ const streamOpenAICompletionsOnce = (
 			let sentAt = 0;
 			const createCompletionsStream = async (toolStrictModeOverride?: ToolStrictModeOverride) => {
 				const effectiveToolStrictModeOverride = disableStrictTools ? "none" : toolStrictModeOverride;
-				const builtParams = buildParams(model, context, options, effectiveToolStrictModeOverride);
+				const builtParams = buildParams(model, context, options, policy, effectiveToolStrictModeOverride);
 				appliedStrictTools = builtParams.strictToolsApplied;
 				reasoningOpaqueReplay = builtParams.reasoningOpaqueReplay;
 				let params = builtParams.params;
@@ -1139,19 +1057,29 @@ const streamOpenAICompletionsOnce = (
 							: { ...headers, [REQUEST_ID_HEADER]: output.sentRequestId },
 						options?.omitStainlessTimeoutHeader ? undefined : requestTimeoutMs,
 					);
-					const { events, response, requestId } = await postOpenAIStream<ChatCompletionChunk>({
+					const baseFetch = options?.fetch ?? fetch;
+					const compressedFetch =
+						$flag("PI_REQUEST_COMPRESSION", true) &&
+						resolveRequestCompression(model, completionsUrl) !== undefined
+							? wrapFetchForRequestCompression(baseFetch, model)
+							: baseFetch;
+					const requestFetch =
+						model.provider === "github-copilot"
+							? wrapFetchForCopilotFallback(
+									compressedFetch,
+									true,
+									resolveCopilotRequestIdentity(options?.headers),
+									copilotCacheKey,
+									copilotCacheSnapshot,
+								)
+							: compressedFetch;
+					const { body, response, requestId } = await openOpenAIStreamResponse({
 						url: completionsUrl,
 						headers: headersWithTimeout,
 						body: params,
 						signal: requestSignal,
 						maxAttempts: options?.maxHttpAttempts,
-						fetch: wrapFetchForCopilotFallback(
-							wrapFetchForRequestCompression(options?.fetch ?? fetch, model),
-							model.provider === "github-copilot",
-							resolveCopilotRequestIdentity(options?.headers),
-							copilotCacheKey,
-							copilotCacheSnapshot,
-						),
+						fetch: requestFetch,
 						// Transient 408/429/5xx get Retry-After-aware transport retries.
 						// The first-event watchdog above aborts `requestSignal`, which
 						// bounds every attempt and backoff sleep — retries cannot
@@ -1166,10 +1094,10 @@ const streamOpenAICompletionsOnce = (
 					// onResponse callback must not abort an already-connected stream.
 					clearTimeout(requestTimeout);
 					await notifyProviderResponse(options, response, model, requestId);
-					return events;
+					return body;
 				} finally {
 					// Headers arrived (or the request failed); from here the
-					// first-event deadline is enforced by `iterateWithIdleTimeout`.
+					// first-event deadline is enforced by `consumeOpenAISseStream`.
 					clearTimeout(requestTimeout);
 				}
 			};
@@ -1177,9 +1105,9 @@ const streamOpenAICompletionsOnce = (
 			// `fireworks-cached-prompt-tokens` response header when the SSE body
 			// omits `cached_tokens`; captured here for the usage parser.
 			let responseHeaders: Headers | undefined;
-			let openaiStream: AsyncIterable<ChatCompletionChunk>;
+			let responseBody: ReadableStream<Uint8Array>;
 			try {
-				openaiStream = await createCompletionsStream();
+				responseBody = await createCompletionsStream();
 			} catch (error) {
 				const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
 				const sendAgain = async (toolStrictModeOverride?: ToolStrictModeOverride) => {
@@ -1210,7 +1138,7 @@ const streamOpenAICompletionsOnce = (
 					if (attemptedReasoningEffortFallbacks.has(retryMarker)) throw error;
 					attemptedReasoningEffortFallbacks.add(retryMarker);
 					requestReasoningEffortFallbacks.set(activeReasoningEffortFallbackKey, reasoningEffortFallback);
-					openaiStream = await sendAgain();
+					responseBody = await sendAgain();
 					// Explicit-disable fallbacks stay per-request so a reasoning-off
 					// side request cannot downgrade later normal turns sharing
 					// the session state.
@@ -1228,7 +1156,7 @@ const streamOpenAICompletionsOnce = (
 				) {
 					disableStrictToolsForScope(providerSessionState, strictToolsScope);
 					disableStrictTools = true;
-					openaiStream = await sendAgain("none");
+					responseBody = await sendAgain("none");
 				} else {
 					if (
 						!shouldRetryWithoutStrictTools(error, capturedErrorResponse, {
@@ -1243,7 +1171,7 @@ const streamOpenAICompletionsOnce = (
 					// subsequent request doesn't pay a strict-400 + retry round-trip.
 					disableStrictToolsForScope(providerSessionState, strictToolsScope);
 					disableStrictTools = true;
-					openaiStream = await sendAgain("none");
+					responseBody = await sendAgain("none");
 				}
 			}
 			if (premiumRequestsTotal !== undefined) {
@@ -1276,20 +1204,22 @@ const streamOpenAICompletionsOnce = (
 				}
 			};
 			let currentBlock: OpenAIStreamBlock | undefined;
+			let currentBlockIndex = -1;
 			let messageThoughtSignature: GeminiMessageThoughtSignature | undefined;
 			let reasoningOpaque: string | undefined;
 			// Content blocks are append-only for the lifetime of the stream, so each
-			// block's index is stable once pushed. Map block → index to keep the
-			// per-delta contentIndex lookup O(1): a linear `indexOf` per delta turns a
-			// long turn (many blocks × many deltas) quadratic, as openai-shared's
-			// Responses decoder documents (issue #10605).
+			// block's index is stable once pushed. Track `currentBlockIndex` directly
+			// for the hot delta path and keep the map for resumed tool calls.
 			const contentIndexByBlock = new Map<OpenAIStreamBlock, number>();
-			const pushContentBlock = (block: OpenAIStreamBlock): void => {
-				contentIndexByBlock.set(block, output.content.length);
+			const pushContentBlock = (block: OpenAIStreamBlock): number => {
+				const idx = output.content.length;
+				contentIndexByBlock.set(block, idx);
 				output.content.push(block);
+				return idx;
 			};
 			const blockIndex = (block: OpenAIStreamBlock | undefined): number => {
 				if (!block) return Math.max(0, output.content.length - 1);
+				if (block === currentBlock && currentBlockIndex >= 0) return currentBlockIndex;
 				return contentIndexByBlock.get(block) ?? output.content.indexOf(block);
 			};
 			const finishToolCallBlock = (block: ToolCallStreamBlock): void => {
@@ -1356,13 +1286,13 @@ const streamOpenAICompletionsOnce = (
 					// resume. The stream-end sweep finalizes pending calls.
 					if (currentBlock?.type !== "toolCall") finishCurrentBlock(currentBlock);
 					currentBlock = { type: "text", text: "" };
-					pushContentBlock(currentBlock);
-					stream.push({ type: "text_start", contentIndex: blockIndex(currentBlock), partial: output });
+					currentBlockIndex = pushContentBlock(currentBlock);
+					stream.push({ type: "text_start", contentIndex: currentBlockIndex, partial: output });
 				}
 				currentBlock.text += text;
 				stream.push({
 					type: "text_delta",
-					contentIndex: blockIndex(currentBlock),
+					contentIndex: currentBlockIndex,
 					delta: text,
 					partial: output,
 				});
@@ -1380,8 +1310,8 @@ const streamOpenAICompletionsOnce = (
 					summary: false,
 				};
 				currentBlock = block;
-				pushContentBlock(block);
-				stream.push({ type: "thinking_start", contentIndex: blockIndex(block), partial: output });
+				currentBlockIndex = pushContentBlock(block);
+				stream.push({ type: "thinking_start", contentIndex: currentBlockIndex, partial: output });
 				return block;
 			};
 			const appendThinking = (thinking: string, signature?: string): void => {
@@ -1394,7 +1324,7 @@ const streamOpenAICompletionsOnce = (
 					block.thinkingSignature = signature;
 				}
 				block.thinking += thinking;
-				stream.push({ type: "thinking_delta", contentIndex: blockIndex(block), delta: thinking, partial: output });
+				stream.push({ type: "thinking_delta", contentIndex: currentBlockIndex, delta: thinking, partial: output });
 			};
 			// LiteLLM `thinking_blocks` entries each carry a text fragment, a
 			// signature fragment, or a whole redacted block. A signature seals its
@@ -1519,16 +1449,17 @@ const streamOpenAICompletionsOnce = (
 				};
 				block.arguments = parseStreamingJson(call.arguments);
 				currentBlock = block;
-				pushContentBlock(block);
-				stream.push({ type: "toolcall_start", contentIndex: blockIndex(block), partial: output });
+				currentBlockIndex = pushContentBlock(block);
+				stream.push({ type: "toolcall_start", contentIndex: currentBlockIndex, partial: output });
 				stream.push({
 					type: "toolcall_delta",
-					contentIndex: blockIndex(block),
+					contentIndex: currentBlockIndex,
 					delta: call.arguments,
 					partial: output,
 				});
 				finishCurrentBlock(block);
 				currentBlock = undefined;
+				currentBlockIndex = -1;
 				healedToolCallEmitted = true;
 			};
 			const emitHealingEvent = (event: StreamMarkupHealingEvent, suppressThinking: boolean): void => {
@@ -1572,45 +1503,139 @@ const streamOpenAICompletionsOnce = (
 				sawUsagePayload = true;
 				awaitTrailingUsageDetails = !hasPositiveCacheReadTokenField(rawUsage);
 			};
-			const timedOpenaiStream = iterateWithIdleTimeout(openaiStream, {
-				idleTimeoutMs,
-				firstItemTimeoutMs: firstEventTimeoutMs,
-				firstItemErrorMessage: OPENAI_COMPLETIONS_FIRST_EVENT_TIMEOUT_MESSAGE,
-				errorMessage: "OpenAI completions stream stalled while waiting for the next event",
-				onIdle: () => requestAbortController.abort(),
-				onFirstItemTimeout: () => abortTracker.abortLocally(firstEventTimeoutAbortError),
-				abortSignal: options?.signal,
-				isProgressItem: isOpenAICompletionsProgressChunk,
-			});
-			const terminalAwareStream = iterateWithTerminalGrace(timedOpenaiStream, {
-				finishedAtMs: () => streamFinishedAt,
-				graceMs: OPENAI_COMPLETIONS_POST_FINISH_GRACE_MS,
-				// The inner idle-timeout generator is parked mid-`next()` when the
-				// grace window closes, so abort the transport to settle that read
-				// and release the socket immediately (a queued `.return()` alone
-				// would wait on the never-arriving next chunk).
-				onGraceEnd: () => requestAbortController.abort(),
-				awaitDrainOnReturn: options?.waitForTerminalDrain,
-			});
-			for await (const chunk of terminalAwareStream) {
-				if (!chunk || typeof chunk !== "object") continue;
-				// Rate-limit/overload bodies sent inside an HTTP 200 stream (Azure,
-				// LiteLLM-style aggregators, some gates) arrive as an `error` member or
-				// a bare `{ code, status }` chunk. This probe runs first: the legacy
-				// stream-error guard below turns *any* object `error` member into a
-				// statusless `ProviderResponseError`, so if it went first no throttle
-				// envelope would ever reach the in-band classifier.
-				//
-				// Invariants (body-error.ts): the status is read only from error
-				// `status`/`code` fields and restricted to 429/5xx — never derived from
-				// prose, so a body mentioning 401/403 stays out of the auth lane — and a
-				// synthesized message is never opaque, so an unreadable body cannot burn
-				// a credential. Envelopes that are not a recognised throttle return
-				// `undefined` and keep their pre-existing handling.
-				const inBand = AIError.createInBandProviderError(chunk);
-				if (inBand) throw inBand;
-				const streamError = createOpenAICompletionsStreamError(chunk, model.provider);
-				if (streamError) throw streamError;
+			const reasoningFields: readonly OpenAICompletionsReasoningField[] = reasoningOpaqueReplay
+				? ["reasoning_text", "reasoning_content", "reasoning"]
+				: ["reasoning_content", "reasoning", "reasoning_text"];
+			const mistralReasoningContentParts = model.compat.mistralReasoningContentParts === true;
+
+			const resolveOrOpenToolCallBlock = (
+				streamIndex: number | undefined,
+				toolId: string | undefined,
+				incomingName: string,
+				unkeyedBatchedArrayEntry: boolean,
+				toolCallOffset: number,
+			): ToolCallStreamBlock => {
+				let block = toolId ? pendingToolCallBlocks.find(candidate => candidate.id === toolId) : undefined;
+				const indexedBlock = streamIndex !== undefined ? toolCallBlockByIndex.get(streamIndex) : undefined;
+				if (!block && indexedBlock && (!toolId || !indexedBlock.id || !incomingName)) {
+					block = indexedBlock;
+				}
+				if (!block && unkeyedBatchedArrayEntry) {
+					const offsetBlock = unkeyedBatchBlocks[toolCallOffset];
+					if (offsetBlock && offsetBlock.partialArgs !== undefined) block = offsetBlock;
+				}
+				if (
+					!block &&
+					!unkeyedBatchedArrayEntry &&
+					currentBlock?.type === "toolCall" &&
+					(!toolId || currentBlock.id === toolId)
+				) {
+					block = currentBlock;
+				}
+				if (!block) {
+					if (currentBlock?.type !== "toolCall") {
+						finishCurrentBlock(currentBlock);
+					}
+					block = {
+						type: "toolCall",
+						id: toolId || "",
+						name: incomingName,
+						arguments: {},
+						partialArgs: "",
+						streamIndex,
+					};
+					if (streamIndex !== undefined) toolCallBlockByIndex.set(streamIndex, block);
+					pendingToolCallBlocks.push(block);
+					currentBlock = block;
+					currentBlockIndex = pushContentBlock(block);
+					stream.push({ type: "toolcall_start", contentIndex: currentBlockIndex, partial: output });
+					if (unkeyedBatchedArrayEntry) unkeyedBatchBlocks[toolCallOffset] = block;
+				} else {
+					if (currentBlock !== block && currentBlock && currentBlock.type !== "toolCall") {
+						finishCurrentBlock(currentBlock);
+					}
+					currentBlock = block;
+					currentBlockIndex = contentIndexByBlock.get(block) ?? output.content.indexOf(block);
+					if (streamIndex !== undefined && toolCallBlockByIndex.get(streamIndex) !== block) {
+						block.streamIndex = streamIndex;
+						toolCallBlockByIndex.set(streamIndex, block);
+					}
+				}
+				if (toolId) block.id = toolId;
+				if (incomingName) block.name = incomingName;
+				return block;
+			};
+
+			const emitStringToolCallDelta = (block: ToolCallStreamBlock, rawArgs: string | undefined): void => {
+				let toolDelta = "";
+				if (typeof rawArgs === "string" && rawArgs.length > 0) {
+					toolDelta = rawArgs;
+					const prev = typeof block.partialArgs === "string" ? block.partialArgs : "";
+					block.partialArgs = prev + rawArgs;
+					setStreamingPartialJson(block, block.partialArgs);
+					const throttled = parseStreamingJsonThrottled(block.partialArgs, block[kStreamingLastParseLen] ?? 0);
+					if (throttled) {
+						block.arguments = throttled.value;
+						block[kStreamingLastParseLen] = throttled.parsedLen;
+					}
+				}
+				// Snapshot the partial tool-call carrier on string arg deltas so
+				// consumers dequeuing after a same-chunk `finish_reason` still see
+				// the partial JSON before `finishToolCallBlock` clears the symbol.
+				let emittedPartial: AssistantMessage = output;
+				if (toolDelta.length > 0 && typeof block.partialArgs === "string") {
+					const snap: ToolCallStreamBlock = { ...block, arguments: block.arguments };
+					setStreamingPartialJson(snap, block.partialArgs);
+					const snapContent = output.content.slice();
+					snapContent[currentBlockIndex] = snap;
+					emittedPartial = { ...output, content: snapContent };
+				}
+				stream.push({
+					type: "toolcall_delta",
+					contentIndex: currentBlockIndex,
+					delta: toolDelta,
+					partial: emittedPartial,
+				});
+			};
+
+			const drainMessageThoughtSignature = (): void => {
+				if (!messageThoughtSignature) return;
+				for (const block of output.content) {
+					if (block.type !== "toolCall") continue;
+					block.thoughtSignature = mergeStoredGeminiSignature(block.thoughtSignature, {
+						message: {
+							[messageThoughtSignature.field]: messageThoughtSignature.signature,
+						},
+					});
+					messageThoughtSignature = undefined;
+					break;
+				}
+			};
+
+			const handleChunk = (chunk: ChatCompletionChunk): boolean => {
+				if (!chunk || typeof chunk !== "object") return true;
+				// Guard error-envelope probes behind direct property reads so normal
+				// token chunks skip Reflect.get and nested envelope inspection.
+				const chunkFields = chunk as unknown as Record<string, unknown>;
+				if (
+					chunkFields.error !== undefined ||
+					chunkFields.message !== undefined ||
+					chunkFields.status !== undefined ||
+					chunkFields.code !== undefined ||
+					chunkFields.type !== undefined ||
+					chunkFields.response !== undefined
+				) {
+					// Rate-limit/overload bodies sent inside an HTTP 200 stream (Azure,
+					// LiteLLM-style aggregators, some gates) arrive as an `error` member or
+					// a bare `{ code, status }` chunk. This probe runs first: the legacy
+					// stream-error guard below turns *any* object `error` member into a
+					// statusless `ProviderResponseError`, so if it went first no throttle
+					// envelope would ever reach the in-band classifier.
+					const inBand = AIError.createInBandProviderError(chunk);
+					if (inBand) throw inBand;
+					const streamError = createOpenAICompletionsStreamError(chunk, model.provider);
+					if (streamError) throw streamError;
+				}
 
 				// OpenAI documents ChatCompletionChunk.id as the unique chat completion identifier,
 				// and each chunk in a streamed completion carries the same id.
@@ -1637,10 +1662,8 @@ const streamOpenAICompletionsOnce = (
 					// Trailing usage-only chunk (`stream_options.include_usage`) after
 					// `finish_reason`: the response is complete — stop pulling instead
 					// of waiting for `[DONE]`/close from hosts that never send either.
-					// `iterateWithTerminalGrace` drains the tail in the background so
-					// compliant hosts still get to relay `[DONE]` before the socket closes.
-					if (streamFinishedAt !== undefined && sawUsagePayload) break;
-					continue;
+					if (streamFinishedAt !== undefined && sawUsagePayload) return false;
+					return true;
 				}
 
 				if (!chunk.usage) {
@@ -1651,11 +1674,8 @@ const streamOpenAICompletionsOnce = (
 				}
 
 				// A server-declared repetition stop completes the response, so it takes
-				// the same terminal bookkeeping a `finish_reason` chunk would. The
-				// classification itself is deferred to just before the error checks
-				// below: `output.content` is not final until the block sweep has run.
-				// Latched: a trailing frame without the signal must not clear the one
-				// an earlier chunk carried.
+				// the same terminal bookkeeping a `finish_reason` chunk would. Latched:
+				// a trailing frame without the signal must not clear an earlier one.
 				repetitionStop ??= detectRepetitionStop(choice);
 				if (repetitionStop) streamFinishedAt ??= Date.now();
 
@@ -1677,17 +1697,9 @@ const streamOpenAICompletionsOnce = (
 					streamFinishedAt ??= Date.now();
 				}
 
-				if (choice.delta) {
-					// Some endpoints return reasoning in reasoning_content (llama.cpp),
-					// or reasoning (other openai compatible endpoints). Use the first
-					// non-empty reasoning field to avoid duplication when a chunk carries
-					// multiple aliases for the same reasoning text. When opaque replay is
-					// enabled, prefer `reasoning_text` so a mirrored alias does not erase
-					// the replay summary source marker.
-					const reasoningFields = reasoningOpaqueReplay
-						? ["reasoning_text", "reasoning_content", "reasoning"]
-						: ["reasoning_content", "reasoning", "reasoning_text"];
-					const deltaRecord = choice.delta as Record<string, unknown>;
+				const delta = choice.delta;
+				if (delta) {
+					const deltaRecord = delta as Record<string, unknown>;
 					if (reasoningOpaqueReplay) {
 						const opaque = deltaRecord.reasoning_opaque;
 						// Interleaved reasoning can send a new state at each tool call, with
@@ -1696,38 +1708,48 @@ const streamOpenAICompletionsOnce = (
 					}
 					let foundReasoningField: string | undefined;
 					let foundReasoningDelta = "";
-					for (const field of reasoningFields) {
-						const reasoningDelta = deltaRecord[field];
-						if (typeof reasoningDelta === "string" && reasoningDelta.length > 0) {
-							foundReasoningField = field;
-							foundReasoningDelta = reasoningDelta;
-							break;
+					if (
+						!reasoningOpaqueReplay &&
+						typeof deltaRecord.reasoning_content === "string" &&
+						deltaRecord.reasoning_content.length > 0
+					) {
+						foundReasoningField = "reasoning_content";
+						foundReasoningDelta = deltaRecord.reasoning_content;
+					} else {
+						for (let ri = 0; ri < reasoningFields.length; ri++) {
+							const field = reasoningFields[ri]!;
+							const reasoningDelta = deltaRecord[field];
+							if (typeof reasoningDelta === "string" && reasoningDelta.length > 0) {
+								foundReasoningField = field;
+								foundReasoningDelta = reasoningDelta;
+								break;
+							}
 						}
 					}
-					const rawReasoningDetails = (choice.delta as OpenAICompletionsDeltaWithReasoningDetails)
-						.reasoning_details;
-					const reasoningDetails = Array.isArray(rawReasoningDetails)
-						? rawReasoningDetails.filter(
-								(detail): detail is ReasoningDetail => typeof detail === "object" && detail !== null,
-							)
-						: [];
+					const rawReasoningDetails = (delta as OpenAICompletionsDeltaWithReasoningDetails).reasoning_details;
+					let reasoningDetails: ReasoningDetail[] | undefined;
 					let reasoningDetailsText = "";
-					for (const detail of reasoningDetails) {
-						if (detail.type === "reasoning.text" && typeof detail.text === "string") {
-							reasoningDetailsText += detail.text;
+					if (rawReasoningDetails !== undefined && Array.isArray(rawReasoningDetails)) {
+						for (let di = 0; di < rawReasoningDetails.length; di++) {
+							const detail = rawReasoningDetails[di];
+							if (typeof detail !== "object" || detail === null) continue;
+							const rec = detail as ReasoningDetail;
+							(reasoningDetails ??= []).push(rec);
+							if (rec.type === "reasoning.text" && typeof rec.text === "string") {
+								reasoningDetailsText += rec.text;
+							}
 						}
 					}
 
 					// LiteLLM mirrors Anthropic thinking into both `reasoning_content`
 					// and `thinking_blocks`; only the latter carries the signature, so
 					// it wins and the text alias is skipped to avoid duplication.
-					const liteLLMThinkingBlocks = getLiteLLMThinkingBlocksDelta(choice.delta);
+					const liteLLMThinkingBlocks =
+						deltaRecord.thinking_blocks !== undefined || deltaRecord.provider_specific_fields !== undefined
+							? getLiteLLMThinkingBlocksDelta(delta)
+							: undefined;
 					// Mistral's native reasoning is embedded in content parts.
-					// When a chunk also carries a top-level reasoning alias, prefer
-					// the typed parts to avoid replaying the same thinking twice.
-					const mistralContent: unknown = model.compat.mistralReasoningContentParts
-						? choice.delta.content
-						: undefined;
+					const mistralContent: unknown = mistralReasoningContentParts ? delta.content : undefined;
 					const mistralParts = Array.isArray(mistralContent)
 						? (mistralContent as Array<{ type?: unknown; text?: unknown; thinking?: unknown } | null>)
 						: undefined;
@@ -1752,9 +1774,6 @@ const streamOpenAICompletionsOnce = (
 							);
 							suppressHealedThinking = true;
 						} else if (reasoningSource !== "field") {
-							// Bifrost streams Gemini thinking only as `reasoning.text` entries. Once they
-							// won the turn, a plain field beside them is OpenRouter's mirror: kept as
-							// the replay marker, never rendered.
 							if (isReasoningField(foundReasoningField)) mirroredReasoningField ??= foundReasoningField;
 							if (reasoningDetailsText) {
 								reasoningSource = "details";
@@ -1764,6 +1783,7 @@ const streamOpenAICompletionsOnce = (
 						}
 					}
 					if (mistralParts) {
+						const hasStructuredToolCalls = Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0;
 						for (const part of mistralParts) {
 							if (part?.type === "thinking" && Array.isArray(part.thinking)) {
 								for (const inner of part.thinking as Array<{ type?: unknown; text?: unknown } | null>) {
@@ -1774,8 +1794,6 @@ const streamOpenAICompletionsOnce = (
 								}
 							} else if (part?.type === "text" && typeof part.text === "string") {
 								if (streamMarkupHealing) {
-									const hasStructuredToolCalls =
-										Array.isArray(choice.delta.tool_calls) && choice.delta.tool_calls.length > 0;
 									const events = hasStructuredToolCalls
 										? streamMarkupHealing.feedEventsWithoutCalls(part.text)
 										: streamMarkupHealing.feedEvents(part.text);
@@ -1787,13 +1805,18 @@ const streamOpenAICompletionsOnce = (
 						}
 					}
 
-					const normalizedDeltaText = mistralParts ? "" : normalizeStreamingContentText(choice.delta.content);
+					const rawContent = delta.content;
+					const normalizedDeltaText = mistralParts
+						? ""
+						: typeof rawContent === "string"
+							? rawContent
+							: rawContent !== undefined && rawContent !== null
+								? normalizeStreamingContentText(rawContent)
+								: "";
 					if (normalizedDeltaText.length > 0) {
 						if (!firstTokenTime) firstTokenTime = performance.now();
-						const hasStructuredToolCalls =
-							Array.isArray(choice.delta.tool_calls) && choice.delta.tool_calls.length > 0;
-
 						if (streamMarkupHealing) {
+							const hasStructuredToolCalls = Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0;
 							const healingEvents = hasStructuredToolCalls
 								? streamMarkupHealing.feedEventsWithoutCalls(normalizedDeltaText)
 								: streamMarkupHealing.feedEvents(normalizedDeltaText);
@@ -1805,91 +1828,31 @@ const streamOpenAICompletionsOnce = (
 						}
 					}
 
-					if (choice?.delta?.tool_calls && choice.delta.tool_calls.length > 0) {
-						const toolCalls = choice.delta.tool_calls;
+					const toolCalls = delta.tool_calls;
+					if (toolCalls && toolCalls.length > 0) {
 						// Pure tool-call responses never emit a text/thinking delta, so
-						// without this stamp TTFT stays undefined for every turn that
-						// begins with a structured call (measured: all toolUse-stop
-						// rows on OpenAI-compatible gateways) and the usage row's
-						// TTFT/tok/s figures silently degrade.
+						// stamp TTFT on the first structured call delta.
 						if (!firstTokenTime) firstTokenTime = performance.now();
 						for (let toolCallOffset = 0; toolCallOffset < toolCalls.length; toolCallOffset++) {
 							const toolCall = toolCalls[toolCallOffset]!;
 							const streamIndex = typeof toolCall.index === "number" ? toolCall.index : undefined;
 							const incomingName = toolCall.function?.name || "";
-							// Multi-entry `tool_calls` arrays without `id`/`index` — either the
-							// opening chunk that carries per-entry names, or a continuation whose
-							// entries are argument-only. Either way, route by array offset so
-							// sibling calls stay isolated.
 							const unkeyedBatchedArrayEntry = toolCalls.length > 1 && streamIndex === undefined && !toolCall.id;
-							// A known id always wins: interleaved continuations resume their own call.
-							// Otherwise reuse the block at this `index` unless the entry opens a new call —
-							// a different id *and* a `function.name`. Some gateways (Gemini) stream every
-							// parallel call at `index: 0` with distinct ids; others mint a fresh id per
-							// argument fragment of one call, but only the opening fragment carries a name.
-							let block = toolCall.id
-								? pendingToolCallBlocks.find(candidate => candidate.id === toolCall.id)
-								: undefined;
-							const indexedBlock = streamIndex !== undefined ? toolCallBlockByIndex.get(streamIndex) : undefined;
-							if (!block && indexedBlock && (!toolCall.id || !indexedBlock.id || !incomingName)) {
-								block = indexedBlock;
-							}
-							if (!block && unkeyedBatchedArrayEntry) {
-								const offsetBlock = unkeyedBatchBlocks[toolCallOffset];
-								if (offsetBlock && offsetBlock.partialArgs !== undefined) block = offsetBlock;
-							}
-							if (
-								!block &&
-								!unkeyedBatchedArrayEntry &&
-								currentBlock?.type === "toolCall" &&
-								(!toolCall.id || currentBlock.id === toolCall.id)
-							) {
-								block = currentBlock;
-							}
-
-							if (!block) {
-								if (currentBlock?.type !== "toolCall") {
-									finishCurrentBlock(currentBlock);
+							const block = resolveOrOpenToolCallBlock(
+								streamIndex,
+								toolCall.id,
+								incomingName,
+								unkeyedBatchedArrayEntry,
+								toolCallOffset,
+							);
+							const toolCallRecord = toolCall as unknown as Record<string, unknown>;
+							if (toolCallRecord.extra_content !== undefined) {
+								const extraContent = getGeminiThoughtSignatureExtraContent(toolCallRecord.extra_content);
+								if (extraContent) {
+									block.thoughtSignature = mergeStoredGeminiSignature(block.thoughtSignature, {
+										perCall: extraContent,
+									});
 								}
-								block = {
-									type: "toolCall",
-									id: toolCall.id || "",
-									name: incomingName,
-									arguments: {},
-									partialArgs: "",
-									streamIndex,
-								};
-								if (streamIndex !== undefined) toolCallBlockByIndex.set(streamIndex, block);
-								pendingToolCallBlocks.push(block);
-								currentBlock = block;
-								pushContentBlock(block);
-								stream.push({
-									type: "toolcall_start",
-									contentIndex: blockIndex(block),
-									partial: output,
-								});
-								if (unkeyedBatchedArrayEntry) unkeyedBatchBlocks[toolCallOffset] = block;
-							} else {
-								// Resuming a pending call after interleaved text/thinking:
-								// close the text/thinking block we drifted into.
-								if (currentBlock !== block && currentBlock && currentBlock.type !== "toolCall") {
-									finishCurrentBlock(currentBlock);
-								}
-								currentBlock = block;
-								// Rebind the index so id-less continuations follow the call that last spoke on it.
-								if (streamIndex !== undefined && toolCallBlockByIndex.get(streamIndex) !== block) {
-									block.streamIndex = streamIndex;
-									toolCallBlockByIndex.set(streamIndex, block);
-								}
-							}
-
-							if (toolCall.id) block.id = toolCall.id;
-							if (incomingName) block.name = incomingName;
-							const extraContent = getGeminiThoughtSignatureExtraContent(Reflect.get(toolCall, "extra_content"));
-							if (extraContent) {
-								block.thoughtSignature = mergeStoredGeminiSignature(block.thoughtSignature, {
-									perCall: extraContent,
-								});
 							}
 							const functionSignature = getGeminiFunctionThoughtSignature(toolCall);
 							if (functionSignature) {
@@ -1897,40 +1860,8 @@ const streamOpenAICompletionsOnce = (
 									function: functionSignature,
 								});
 							}
-							let delta = "";
-							// The OpenAI SDK types `function.arguments` as a JSON string, but MiniMax-compatible
-							// hosts stream a fully-formed object instead. Model both shapes so the branches below
-							// narrow honestly rather than widening through `unknown`.
 							const rawArgs = toolCall.function?.arguments as string | Record<string, unknown> | undefined;
-							if (typeof rawArgs === "string") {
-								if (rawArgs.length > 0) {
-									delta = rawArgs;
-									const prev = typeof block.partialArgs === "string" ? block.partialArgs : "";
-									block.partialArgs = prev + rawArgs;
-									setStreamingPartialJson(block, block.partialArgs);
-									const throttled = parseStreamingJsonThrottled(
-										block.partialArgs,
-										block[kStreamingLastParseLen] ?? 0,
-									);
-									if (throttled) {
-										block.arguments = throttled.value;
-										block[kStreamingLastParseLen] = throttled.parsedLen;
-									}
-								}
-							} else if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
-								// MiniMax-compatible hosts stream `function.arguments` as an object instead of the
-								// OpenAI JSON-string contract. Most chunks carry the complete object in one delta,
-								// but cannot rely on that: replacing per-chunk drops earlier keys (and earlier
-								// string content for the same key) when the host fragments the args across deltas.
-								// Deep-merge into the accumulated object. Strings and arrays detect
-								// cumulative-vs-delta semantics by prefix, nested objects merge by key, and
-								// prototype-polluting keys are ignored before storing or comparing values.
-								//
-								// `delta` stays empty here: emitting `JSON.stringify(rawArgs)` per chunk feeds
-								// downstream concat-based accumulators (proxy.ts, openai-chat-server,
-								// openai-responses-server, anthropic-messages-server) an invalid sequence like
-								// `{"input":"a"}{"input":"b"}`. The merged object is flushed as a single
-								// concat-safe delta in `finishToolCallBlock` before `toolcall_end` instead.
+							if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
 								const prev =
 									block.partialArgs !== null &&
 									typeof block.partialArgs === "object" &&
@@ -1940,57 +1871,74 @@ const streamOpenAICompletionsOnce = (
 								const merged = mergeStreamingArgumentObjects(prev, rawArgs);
 								block.partialArgs = merged;
 								block.arguments = merged;
+								stream.push({
+									type: "toolcall_delta",
+									contentIndex: currentBlockIndex,
+									delta: "",
+									partial: output,
+								});
+							} else {
+								emitStringToolCallDelta(block, typeof rawArgs === "string" ? rawArgs : undefined);
 							}
-							stream.push({
-								type: "toolcall_delta",
-								contentIndex: blockIndex(block),
-								delta,
-								partial: output,
-							});
 						}
 					}
 
-					for (const detail of reasoningDetails) {
-						if (!output.upstreamModel) output.upstreamModel = servedModelFromOpenRouterReasoning(detail);
-						accumulateReasoningDetail(receivedReasoningDetails, detail);
-						// An encrypted entry also stays on the tool call it names (blob in
-						// OpenRouter's `data` or Bifrost's `signature`): a pass that rewrites the
-						// turn's thinking or arguments drops the envelope, and an unchanged call
-						// must keep its signature.
-						if (detail.type !== "reasoning.encrypted" || !detail.id || !(detail.data ?? detail.signature)) {
-							continue;
-						}
-						const matchingToolCall = output.content.find(
-							(block): block is ToolCall => block.type === "toolCall" && block.id === detail.id,
-						);
-						if (matchingToolCall) {
-							matchingToolCall.thoughtSignature = mergeStoredGeminiSignature(matchingToolCall.thoughtSignature, {
-								perCall: detail,
-							});
+					if (reasoningDetails) {
+						for (const detail of reasoningDetails) {
+							if (!output.upstreamModel) output.upstreamModel = servedModelFromOpenRouterReasoning(detail);
+							accumulateReasoningDetail(receivedReasoningDetails, detail);
+							if (detail.type !== "reasoning.encrypted" || !detail.id || !(detail.data ?? detail.signature)) {
+								continue;
+							}
+							const matchingToolCall = output.content.find(
+								(block): block is ToolCall => block.type === "toolCall" && block.id === detail.id,
+							);
+							if (matchingToolCall) {
+								matchingToolCall.thoughtSignature = mergeStoredGeminiSignature(
+									matchingToolCall.thoughtSignature,
+									{ perCall: detail },
+								);
+							}
 						}
 					}
 
-					const incomingMessageThoughtSignature = getGeminiMessageThoughtSignature(choice.delta);
-					if (incomingMessageThoughtSignature) messageThoughtSignature = incomingMessageThoughtSignature;
-					if (messageThoughtSignature) {
-						for (const block of output.content) {
-							if (block.type !== "toolCall") continue;
-							block.thoughtSignature = mergeStoredGeminiSignature(block.thoughtSignature, {
-								message: {
-									[messageThoughtSignature.field]: messageThoughtSignature.signature,
-								},
-							});
-							messageThoughtSignature = undefined;
-							break;
-						}
+					if (
+						deltaRecord.thinking_signature !== undefined ||
+						deltaRecord.thought_signature !== undefined ||
+						deltaRecord.reasoning_signature !== undefined
+					) {
+						const incomingMessageThoughtSignature = getGeminiMessageThoughtSignature(delta);
+						if (incomingMessageThoughtSignature) messageThoughtSignature = incomingMessageThoughtSignature;
 					}
+					drainMessageThoughtSignature();
 				}
 
 				// If usage arrived on the finish chunk without cache-read fields,
 				// keep draining through the grace window for vLLM-style trailing
 				// usage details instead of finalizing the incomplete accounting.
-				if (streamFinishedAt !== undefined && sawUsagePayload && !awaitTrailingUsageDetails) break;
-			}
+				if (streamFinishedAt !== undefined && sawUsagePayload && !awaitTrailingUsageDetails) return false;
+				return true;
+			};
+
+			await consumeOpenAISseStream<ChatCompletionChunk>(responseBody, {
+				onChunk: handleChunk,
+				isProgressChunk: isOpenAICompletionsProgressChunk,
+				idleTimeoutMs,
+				firstEventTimeoutMs,
+				firstEventErrorMessage: OPENAI_COMPLETIONS_FIRST_EVENT_TIMEOUT_MESSAGE,
+				errorMessage: "OpenAI completions stream stalled while waiting for the next event",
+				onIdle: () => requestAbortController.abort(),
+				onFirstEventTimeout: () => abortTracker.abortLocally(firstEventTimeoutAbortError),
+				abortSignal: options?.signal,
+				finishedAtMs: () => streamFinishedAt,
+				graceMs: OPENAI_COMPLETIONS_POST_FINISH_GRACE_MS,
+				onGraceEnd: () => requestAbortController.abort(),
+				awaitDrainOnReturn: options?.waitForTerminalDrain,
+				onSseEvent: rawSseObserver,
+				onDoneSentinel: () => {
+					sawDoneSentinel = true;
+				},
+			});
 
 			if (streamMarkupHealing) {
 				for (const event of streamMarkupHealing.flushEvents()) {
@@ -2063,6 +2011,10 @@ const streamOpenAICompletionsOnce = (
 				finishCurrentBlock(currentBlock);
 				finishPendingToolCallBlocks();
 			}
+			// Clear the handle once swept so a subsequent throw (abort/error stopReason)
+			// never emits a second text_end/thinking_end in finishOpenBlocksOnError.
+			currentBlock = undefined;
+			currentBlockIndex = -1;
 
 			// Some OpenAI-compatible hosts stream structured `tool_calls` but report
 			// `finish_reason: "stop"` instead of `"tool_calls"`. In the OpenAI contract a
@@ -2193,7 +2145,11 @@ function createRequestSetup(
 	parentSessionId?: string,
 ): OpenAIRequestSetup & { baseUrl: string } {
 	const apiVersion = $env.AZURE_OPENAI_API_VERSION || "2024-10-21";
-	const deploymentName = parseAzureDeploymentNameMap($env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP).get(model.id) ?? model.id;
+	const azureMapRaw = $env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP;
+	const deploymentName =
+		azureMapRaw && model.baseUrl?.includes(".openai.azure.com")
+			? (parseAzureDeploymentNameMap(azureMapRaw).get(model.id) ?? model.id)
+			: model.id;
 	const setup = resolveOpenAIRequestSetup(model, {
 		apiKey,
 		extraHeaders,
@@ -2282,26 +2238,19 @@ function markedChatCompletionsText(text: string): ChatCompletionContentPartText[
 function withChatCompletionsMessageBreakpoint(
 	message: ChatCompletionMessageParam,
 ): ChatCompletionMessageParam | undefined {
-	switch (message.role) {
-		case "user": {
-			const content =
-				typeof message.content === "string"
-					? markedChatCompletionsText(message.content)
-					: withOpenAIPromptCacheBreakpoint(message.content, isChatCompletionsPromptCacheableContentBlock);
-			return content && { ...message, content };
-		}
-		case "system":
-		case "developer":
-		case "tool": {
-			const content =
-				typeof message.content === "string"
-					? markedChatCompletionsText(message.content)
-					: withOpenAIPromptCacheBreakpoint(message.content, isChatCompletionsPromptCacheableContentBlock);
-			return content && { ...message, content };
-		}
-		default:
-			return undefined;
+	if (
+		message.role !== "user" &&
+		message.role !== "system" &&
+		message.role !== "developer" &&
+		message.role !== "tool"
+	) {
+		return undefined;
 	}
+	const content =
+		typeof message.content === "string"
+			? markedChatCompletionsText(message.content)
+			: withOpenAIPromptCacheBreakpoint(message.content, isChatCompletionsPromptCacheableContentBlock);
+	return content && ({ ...message, content } as ChatCompletionMessageParam);
 }
 
 function applyOpenAIChatCompletionsPromptCachePolicy(
@@ -2348,6 +2297,7 @@ function buildParams(
 	model: Model<"openai-completions">,
 	context: Context,
 	options: OpenAICompletionsOptions | undefined,
+	initialPolicy: OpenAICompatPolicy,
 	toolStrictModeOverride?: ToolStrictModeOverride,
 ): {
 	params: OpenAICompletionsParams;
@@ -2356,8 +2306,9 @@ function buildParams(
 	reasoningEffortFallbackAllowed: boolean;
 	reasoningOpaqueReplay: boolean;
 } {
-	const initialPolicy = resolveOpenAICompatForRequest(model, options, Boolean(context.tools?.length));
 	const initialCompat = initialPolicy.compat as ResolvedOpenAICompat;
+	const initialToolChoice = mapToOpenAICompletionsToolChoice(options?.toolChoice);
+	const initialHasTools = Boolean(context.tools?.length);
 	const cacheRetention = resolveCacheRetention(options?.cacheRetention);
 
 	const requestModelId = resolveOpenAICompletionsModelId(model, options);
@@ -2431,6 +2382,10 @@ function buildParams(
 		typeof params.tool_choice === "object" && params.tool_choice !== null && "function" in params.tool_choice
 			? params.tool_choice.function.name
 			: undefined;
+	const hasForcedTool =
+		forcedToolName !== undefined &&
+		Array.isArray(params.tools) &&
+		params.tools.some(tool => tool.type === "function" && tool.function.name === forcedToolName);
 	if (
 		typeof params.tool_choice === "object" &&
 		params.tool_choice !== null &&
@@ -2444,21 +2399,12 @@ function buildParams(
 		// transport's selectToolsForToolChoice). When it is absent, leave the full
 		// list intact and let the absent-tool guard below drop the choice for an
 		// unforced turn.
-		if (
-			forcedToolName !== undefined &&
-			Array.isArray(params.tools) &&
-			params.tools.some(tool => tool.type === "function" && tool.function.name === forcedToolName)
-		) {
+		if (hasForcedTool && Array.isArray(params.tools)) {
 			params.tools = params.tools.filter(tool => tool.type === "function" && tool.function.name === forcedToolName);
 		}
 		params.tool_choice = "required";
 	}
-	if (
-		forcedToolName !== undefined &&
-		Array.isArray(params.tools) &&
-		params.tools.some(tool => tool.type === "function" && tool.function.name === forcedToolName) &&
-		hasActiveNativeKimiK3Reasoning(model, options)
-	) {
+	if (hasForcedTool && hasActiveNativeKimiK3Reasoning(model, options)) {
 		// Native K3 reasoning is incompatible with selecting a specific function.
 		// Preserve the hard tool-use contract while letting K3 choose among tools.
 		params.tool_choice = "required";
@@ -2487,11 +2433,7 @@ function buildParams(
 		delete params.tool_choice;
 	}
 
-	if (
-		forcedToolName !== undefined &&
-		(!Array.isArray(params.tools) ||
-			!params.tools.some(tool => tool.type === "function" && tool.function.name === forcedToolName))
-	) {
+	if (forcedToolName !== undefined && !hasForcedTool) {
 		// A forced named tool_choice is only valid when the same request offers
 		// that function in `tools`. Active-tool filtering normally enforces this
 		// before provider dispatch; this guard keeps raw provider callers from
@@ -2503,13 +2445,17 @@ function buildParams(
 		delete params.tool_choice;
 	}
 
-	const finalPolicy = resolveOpenAICompatPolicy(model, {
-		endpoint: "chat-completions",
-		reasoning: options?.reasoning,
-		disableReasoning: options?.disableReasoning,
-		toolChoice: params.tool_choice,
-		hasTools: Array.isArray(params.tools) && params.tools.length > 0,
-	});
+	const finalHasTools = Array.isArray(params.tools) && params.tools.length > 0;
+	const finalPolicy =
+		params.tool_choice === initialToolChoice && finalHasTools === initialHasTools
+			? initialPolicy
+			: resolveOpenAICompatPolicy(model, {
+					endpoint: "chat-completions",
+					reasoning: options?.reasoning,
+					disableReasoning: options?.disableReasoning,
+					toolChoice: params.tool_choice,
+					hasTools: finalHasTools,
+				});
 	const compat = finalPolicy.compat as ResolvedOpenAICompat;
 	const emittedTools = Array.isArray(params.tools)
 		? params.tools
@@ -2819,6 +2765,21 @@ export function convertMessages(
 		}
 	}
 
+	const imagePart = (
+		item: { data: string; mimeType: string; url?: string; detail?: "auto" | "low" | "high" | "original" },
+		includeDetail: boolean,
+	): ChatCompletionContentPartImage | ChatCompletionContentPartText =>
+		isUnresolvedBlobRef(item.data) && !item.url
+			? { type: "text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER }
+			: {
+					type: "image_url",
+					image_url: {
+						url: item.url ?? `data:${item.mimeType};base64,${item.data}`,
+						// Chat Completions has no "original"; omit it (provider default).
+						...(includeDetail && item.detail && item.detail !== "original" ? { detail: item.detail } : {}),
+					},
+				};
+
 	let lastRole: string | null = null;
 
 	for (let i = 0; i < transformedMessages.length; i++) {
@@ -2859,18 +2820,7 @@ export function convertMessages(
 							text,
 						} satisfies ChatCompletionContentPartText);
 					} else if (supportsImages) {
-						if (isUnresolvedBlobRef(item.data) && !item.url) {
-							content.push({ type: "text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER });
-						} else {
-							content.push({
-								type: "image_url",
-								image_url: {
-									url: item.url ?? `data:${item.mimeType};base64,${item.data}`,
-									// Chat Completions has no "original"; omit it (provider default).
-									...(item.detail && item.detail !== "original" ? { detail: item.detail } : {}),
-								},
-							} satisfies ChatCompletionContentPartImage);
-						}
+						content.push(imagePart(item, true));
 					} else {
 						omittedImages = true;
 					}
@@ -3216,18 +3166,7 @@ export function convertMessages(
 
 				if (hasImages && supportsImages) {
 					for (const block of toolMsg.content) {
-						if (block.type === "image") {
-							if (isUnresolvedBlobRef(block.data) && !block.url) {
-								imageBlocks.push({ type: "text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER });
-							} else {
-								imageBlocks.push({
-									type: "image_url",
-									image_url: {
-										url: block.url ?? `data:${block.mimeType};base64,${block.data}`,
-									},
-								});
-							}
-						}
+						if (block.type === "image") imageBlocks.push(imagePart(block, false));
 					}
 				}
 			}
@@ -3308,40 +3247,89 @@ function applyToolSchemaFlavor(
 	}
 }
 
+interface CachedToolSchemaEntry {
+	readonly baseParameters: Record<string, unknown>;
+	readonly strictParameters: Record<string, unknown>;
+	readonly strict: boolean;
+	emittedStrict?: Record<string, unknown>;
+	emittedNonStrict?: Record<string, unknown>;
+	strictViolation?: string | null;
+	nonStrictViolation?: string | null;
+}
+
+// Cache adapted wire schemas keyed ONLY by `tool.parameters` object identity —
+// never attach cache properties onto `tool` or `model` objects, so spread copies
+// (`{ ...usedTool, name: "other" }`, `{ ...usedTool, strict: true }`,
+// `{ ...usedModel, compat: ... }`) never inherit stale cache state.
+const toolSchemaCache = new WeakMap<object, Map<string, CachedToolSchemaEntry>>();
+
+function cloneJsonValue<T>(value: T): T {
+	if (value === null || typeof value !== "object") return value;
+	if (Array.isArray(value)) return value.map(cloneJsonValue) as T;
+	const out: Record<string, unknown> = {};
+	for (const key in value as Record<string, unknown>) {
+		if (!Object.hasOwn(value, key)) continue;
+		const cloned = cloneJsonValue((value as Record<string, unknown>)[key]);
+		if (key === "__proto__") {
+			Object.defineProperty(out, key, { value: cloned, enumerable: true, writable: true, configurable: true });
+		} else {
+			out[key] = cloned;
+		}
+	}
+	return out as T;
+}
+
+function getCachedToolSchema(tool: Tool, compat: ResolvedOpenAICompat): CachedToolSchemaEntry {
+	const supportsStrict = !NO_STRICT && compat.supportsStrictMode !== false && tool.strict !== false;
+	const rejectRootObjectUnion = compat.rejectRootObjectUnion;
+	const paramsKey = tool.parameters as object | null;
+	const cacheable = paramsKey !== null && typeof paramsKey === "object";
+	const cacheKey = `${supportsStrict ? 1 : 0}:${rejectRootObjectUnion ? 1 : 0}:${compat.toolSchemaFlavor ?? ""}`;
+	let perFlavor = cacheable ? toolSchemaCache.get(paramsKey) : undefined;
+	const hit = perFlavor?.get(cacheKey);
+	if (hit) return hit;
+
+	const baseParameters = rejectRootObjectUnion
+		? flattenExclusiveRequiredRootUnion(toolWireSchema(tool))
+		: toolWireSchema(tool);
+	const adapted = adaptSchemaForStrict(baseParameters, supportsStrict);
+	const entry: CachedToolSchemaEntry = {
+		baseParameters,
+		strictParameters: adapted.schema,
+		strict: adapted.strict,
+	};
+	if (cacheable) {
+		if (!perFlavor) {
+			perFlavor = new Map();
+			toolSchemaCache.set(paramsKey, perFlavor);
+		}
+		perFlavor.set(cacheKey, entry);
+	}
+	return entry;
+}
+
 function convertTools(
 	tools: Tool[],
 	compat: ResolvedOpenAICompat,
 	toolStrictModeOverride?: ToolStrictModeOverride,
 ): BuiltOpenAICompletionTools {
 	const rejectRootObjectUnion = compat.rejectRootObjectUnion;
-	const adaptedTools = tools.map(tool => {
-		const strict = !NO_STRICT && compat.supportsStrictMode !== false && tool.strict !== false;
-		const baseParameters = rejectRootObjectUnion
-			? flattenExclusiveRequiredRootUnion(toolWireSchema(tool))
-			: toolWireSchema(tool);
-		const adapted = adaptSchemaForStrict(baseParameters, strict);
-		return {
-			tool,
-			baseParameters,
-			parameters: adapted.schema,
-			strict: adapted.strict,
-		};
-	});
+	const adaptedTools = tools.map(tool => ({ tool, cached: getCachedToolSchema(tool, compat) }));
 
 	const requestedStrictMode = toolStrictModeOverride ?? compat.toolStrictMode;
 	const toolStrictMode =
 		requestedStrictMode === "none"
 			? "none"
 			: requestedStrictMode === "all_strict"
-				? adaptedTools.every(tool => tool.strict)
+				? adaptedTools.every(entry => entry.cached.strict)
 					? "all_strict"
 					: "none"
 				: "mixed";
 
 	const wireTools: ChatCompletionTool[] = [];
 	let anyStrictEmitted = false;
-	for (const { tool, baseParameters, parameters, strict } of adaptedTools) {
-		const includeStrict = toolStrictMode === "all_strict" || (toolStrictMode === "mixed" && strict);
+	for (const { tool, cached } of adaptedTools) {
+		const includeStrict = toolStrictMode === "all_strict" || (toolStrictMode === "mixed" && cached.strict);
 		// `strict: false` is semantically distinct from omitted `strict` on some
 		// backends: with it absent, optional properties may be over-filled with
 		// placeholder values (#4336). Preserve the author's explicit `false`,
@@ -3350,9 +3338,27 @@ function convertTools(
 		// false` paths deliberately keep the wire flag uniformly absent.
 		const includeExplicitFalse =
 			!includeStrict && tool.strict === false && toolStrictMode === "mixed" && compat.supportsStrictMode !== false;
-		const wireParameters = includeStrict ? parameters : baseParameters;
-		const emittedParameters = applyToolSchemaFlavor(compat.toolSchemaFlavor, wireParameters);
-		const violation = findStrictToolSchemaViolation(emittedParameters, "#", { rejectRootObjectUnion });
+		let emittedParameters: Record<string, unknown>;
+		let violation: string | null;
+		if (includeStrict) {
+			if (cached.emittedStrict === undefined) {
+				cached.emittedStrict = applyToolSchemaFlavor(compat.toolSchemaFlavor, cached.strictParameters);
+				cached.strictViolation = findStrictToolSchemaViolation(cached.emittedStrict, "#", {
+					rejectRootObjectUnion,
+				});
+			}
+			emittedParameters = cached.emittedStrict;
+			violation = cached.strictViolation ?? null;
+		} else {
+			if (cached.emittedNonStrict === undefined) {
+				cached.emittedNonStrict = applyToolSchemaFlavor(compat.toolSchemaFlavor, cached.baseParameters);
+				cached.nonStrictViolation = findStrictToolSchemaViolation(cached.emittedNonStrict, "#", {
+					rejectRootObjectUnion,
+				});
+			}
+			emittedParameters = cached.emittedNonStrict;
+			violation = cached.nonStrictViolation ?? null;
+		}
 		if (violation) {
 			logger.warn(
 				`Tool "${tool.name}" omitted from the openai-completions request: its parameter schema is invalid for this provider at ${violation} (an enum/const value cannot match its declared type, or leftover xAI object-root union). Other tools are unaffected.`,
@@ -3365,7 +3371,7 @@ function convertTools(
 			function: {
 				name: tool.name,
 				description: tool.description || "",
-				parameters: emittedParameters,
+				parameters: cloneJsonValue(emittedParameters),
 				// Only include strict if provider supports it. Some reject unknown fields.
 				...(includeStrict ? { strict: true } : includeExplicitFalse ? { strict: false } : {}),
 			},

@@ -608,22 +608,10 @@ export function shouldFetchRemoteSources(
 	hasAuthoritativeCache: boolean,
 	cacheAgeMs: number,
 ): boolean {
-	if (strategy === "offline") {
-		return false;
-	}
-	if (strategy === "online") {
-		return true;
-	}
-	// online-if-uncached: skip fetch if cache is fresh.
-	// For non-authoritative caches (dynamic fetch previously failed),
-	// use a shorter retry interval instead of retrying every startup.
-	if (!hasFreshCache) {
-		return true;
-	}
-	if (!hasAuthoritativeCache) {
-		return cacheAgeMs >= NON_AUTHORITATIVE_RETRY_MS;
-	}
-	return false;
+	if (strategy === "offline") return false;
+	if (strategy === "online" || !hasFreshCache) return true;
+	// Non-authoritative caches (dynamic fetch previously failed) use a shorter retry interval.
+	return !hasAuthoritativeCache && cacheAgeMs >= NON_AUTHORITATIVE_RETRY_MS;
 }
 
 function prepareCacheModelsForStaticMismatch<TApi extends Api>(
@@ -723,13 +711,8 @@ function retainModelIds<TApi extends Api>(
 
 const MODEL_CACHE_FINGERPRINT_VERSION = `merge-v5:${VERSION}`;
 
-/**
- * Merge policy that is part of a cache's identity in
- * {@link fingerprintStaticModels}: `authoritative` when dynamic discovery owns
- * the catalog, `additive` when the shared catalog may only add ids. The flags
- * compose; snapshots written under different policies never match.
- */
-export interface StaticFingerprintPolicy {
+/** Cache identity merge policy flags; snapshots written under different policies never match. */
+interface StaticFingerprintPolicy {
 	authoritative?: boolean;
 	additive?: boolean;
 }
@@ -861,26 +844,17 @@ function preferDiscoveryCost(discoveryCost: number, fallbackCost: number, zeroIs
 }
 
 function preferDiscoveryName(discoveryName: string, fallbackName: string, modelId: string): string {
-	const normalizedDiscoveryName = discoveryName.trim();
-	if (normalizedDiscoveryName.length === 0) {
-		return fallbackName;
-	}
-	if (normalizedDiscoveryName === modelId && fallbackName !== modelId) {
-		return fallbackName;
-	}
-	return normalizedDiscoveryName;
+	const normalized = discoveryName.trim();
+	return !normalized || (normalized === modelId && fallbackName !== modelId) ? fallbackName : normalized;
 }
 
 function preferDiscoveryLimit(discoveryLimit: number, fallbackLimit: number): number;
 function preferDiscoveryLimit(discoveryLimit: number | null, fallbackLimit: number | null): number | null;
 function preferDiscoveryLimit(discoveryLimit: number | null, fallbackLimit: number | null): number | null {
-	if (discoveryLimit === null || !Number.isFinite(discoveryLimit) || discoveryLimit <= 0) {
-		return fallbackLimit;
-	}
-	if (discoveryLimit === 4096 && fallbackLimit !== null && fallbackLimit > discoveryLimit) {
-		return fallbackLimit;
-	}
-	return discoveryLimit;
+	if (discoveryLimit === null || !Number.isFinite(discoveryLimit) || discoveryLimit <= 0) return fallbackLimit;
+	return discoveryLimit === 4096 && fallbackLimit !== null && fallbackLimit > discoveryLimit
+		? fallbackLimit
+		: discoveryLimit;
 }
 
 /**

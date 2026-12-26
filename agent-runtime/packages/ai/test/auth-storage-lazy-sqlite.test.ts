@@ -1,0 +1,132 @@
+import { afterEach, expect, spyOn, test, vi } from "bun:test";
+import * as fsSync from "node:fs";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as cipherMod from "@lina-agent-runtime/ai/auth/credential-cipher";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
+import { removeWithRetries } from "../../utils/src/temp";
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+	vi.restoreAllMocks();
+	while (tempDirs.length > 0) {
+		await removeWithRetries(tempDirs.pop()!);
+	}
+});
+
+async function makeTempDir(): Promise<string> {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-ai-lazy-auth-"));
+	tempDirs.push(dir);
+	return dir;
+}
+
+test("AuthStorage.create defers SQLite creation until first write", async () => {
+	const dir = await makeTempDir();
+	const dbPath = path.join(dir, "nested", "agent.db");
+
+	const storage = await AuthStorage.create(dbPath);
+	storage.keys.setRuntime("lina-0", "runtime-secret");
+	expect(await storage.keys.get("lina-0")).toBe("runtime-secret");
+	await storage.credentials.reload();
+	expect(storage.credentials.list()).toEqual([]);
+	expect(storage.credentials.get("missing")).toBeUndefined();
+	expect(storage.credentials.getOAuth("missing")).toBeUndefined();
+	expect(storage.usage.history()).toEqual([]);
+	expect(await storage.resets.list()).toEqual([]);
+	expect(fsSync.existsSync(dbPath)).toBe(false);
+	expect(fsSync.existsSync(path.dirname(dbPath))).toBe(false);
+
+	// Empty replace on an absent DB must stay a no-op without creating a file.
+	await storage.credentials.set("jina", []);
+	expect(fsSync.existsSync(dbPath)).toBe(false);
+
+	// Refused provider OAuth writes must fail without materializing the DB file.
+	await expect(
+		storage.credentials.set("anthropic", { type: "oauth", access: "a", refresh: "r", expires: Date.now() + 60_000 }),
+	).rejects.toThrow("LINA stores no provider sign-in token (anthropic)");
+	expect(fsSync.existsSync(dbPath)).toBe(false);
+
+	// First real write creates the DB and persists across reopen.
+	await storage.credentials.set("jina", { type: "api_key", key: "stored-secret" });
+	expect(fsSync.existsSync(dbPath)).toBe(true);
+	storage.close();
+
+	const reopened = await SqliteAuthCredentialStore.open(dbPath);
+	try {
+		expect(reopened.getApiKey("jina")).toBe("stored-secret");
+	} finally {
+		reopened.close();
+	}
+});
+
+test("lazy SqliteAuthCredentialStore reads return empty and observe external creation", async () => {
+	const dir = await makeTempDir();
+	const dbPath = path.join(dir, "agent.db");
+
+	const reader = await SqliteAuthCredentialStore.open(dbPath);
+	const writer = await SqliteAuthCredentialStore.open(dbPath);
+	try {
+		expect(reader.getApiKey("jina")).toBeNull();
+		expect(reader.getOAuth("mcp_oauth:srv")).toBeNull();
+		expect(reader.listProviders()).toEqual([]);
+		expect(reader.pollExternalChanges()).toBe(false);
+		expect(fsSync.existsSync(dbPath)).toBe(false);
+
+		await writer.saveApiKey("jina", "external-secret");
+		expect(reader.pollExternalChanges()).toBe(true);
+		expect(reader.getApiKey("jina")).toBe("external-secret");
+	} finally {
+		reader.close();
+		writer.close();
+	}
+});
+
+test("write after close on unopened deferred store throws RangeError", async () => {
+	const dir = await makeTempDir();
+	const dbPath = path.join(dir, "closed.db");
+
+	const store = await SqliteAuthCredentialStore.open(dbPath);
+	store.close();
+
+	await expect(store.upsertAuthCredential("jina", { type: "api_key", key: "k" })).rejects.toThrow(
+		new RangeError("Cannot use a closed database"),
+	);
+	await expect(store.replaceAuthCredentials("jina", [])).rejects.toThrow(
+		new RangeError("Cannot use a closed database"),
+	);
+	expect(() => store.setCache("k", "v", Math.floor(Date.now() / 1000) + 60)).not.toThrow();
+	expect(fsSync.existsSync(dbPath)).toBe(false);
+});
+
+test("deferred store recovers corrupt external DB and unlocks sealed external rows on reload", async () => {
+	const dir = await makeTempDir();
+	const corruptPath = path.join(dir, "corrupt.db");
+	const corruptAuth = await AuthStorage.create(corruptPath);
+	try {
+		await fs.writeFile(corruptPath, "not a sqlite database");
+		expect(await corruptAuth.credentials.poll()).toBe(true);
+		expect(corruptAuth.credentials.list()).toEqual([]);
+		await corruptAuth.credentials.set("jina", { type: "api_key", key: "after-recovery" });
+		expect(corruptAuth.credentials.get("jina")).toEqual({ type: "api_key", key: "after-recovery" });
+	} finally {
+		corruptAuth.close();
+	}
+
+	const sealedPath = path.join(dir, "sealed.db");
+	const cipher = new cipherMod.CredentialCipher(new Uint8Array(32).fill(9));
+	spyOn(cipherMod, "loadCredentialCipher").mockResolvedValue(cipher);
+	spyOn(cipherMod, "unlockedCredentialCipher").mockReturnValue(undefined);
+	const sealedAuth = await AuthStorage.create(sealedPath, { sourceLabel: "sealed-test" });
+	const writer = await SqliteAuthCredentialStore.open(sealedPath);
+	try {
+		await writer.unlock({ encrypt: true });
+		await writer.saveApiKey("jina", "sealed-secret");
+		expect(await sealedAuth.credentials.poll()).toBe(true);
+		expect(sealedAuth.credentials.get("jina")).toEqual({ type: "api_key", key: "sealed-secret" });
+	} finally {
+		sealedAuth.close();
+		writer.close();
+	}
+});

@@ -10,6 +10,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream";
 import { INVALID_ARGUMENTS_RAW_LIMIT, invalidToolCallArguments } from "../utils/tool-call-arguments";
 import { buildStringArgsResolver } from "./coercion";
 import { createInbandScanner } from "./factory";
+import { findEarliestToken } from "./scan-utils";
 import type { Dialect, InbandScanEvent, InbandScanner, InbandTool } from "./types";
 
 const RESPONSE_OPEN_TOKENS: Record<Dialect, readonly string[]> = {
@@ -25,18 +26,6 @@ const RESPONSE_OPEN_TOKENS: Record<Dialect, readonly string[]> = {
 	gemini: ["```tool_outputs"],
 	gemma: ["<|tool_response>"],
 };
-
-function firstTokenIndex(text: string, tokens: readonly string[]): number {
-	let best = -1;
-	for (const token of tokens) {
-		const index = text.indexOf(token);
-		if (index !== -1 && (best === -1 || index < best)) best = index;
-	}
-	return best;
-}
-
-type OpenText = { index: number } | undefined;
-type OpenThinking = { index: number; text: string } | undefined;
 
 type StreamingToolCall = ToolCall & StreamingPartialJsonCarrier;
 
@@ -60,9 +49,8 @@ function syncToolCall(target: StreamingToolCall, source: StreamingToolCall): voi
 	syncToolCallSymbols(target, source);
 }
 
-function hasNamedNativeToolCall(source: StreamingToolCall | undefined): source is StreamingToolCall {
-	return source !== undefined && source.name.trim().length > 0;
-}
+const isNamedCall = (source: StreamingToolCall | undefined): source is StreamingToolCall =>
+	source !== undefined && source.name.trim().length > 0;
 
 export function parseInbandToolMessage(
 	message: AssistantMessage,
@@ -106,44 +94,28 @@ export function wrapInbandToolStream(
 						projector?.keep(event.content);
 						break;
 					case "text_delta":
-						// `text()` returns true once the model starts fabricating its own
-						// tool result. In abort mode we cut the turn immediately so the
-						// provider stops spending tokens on the hallucinated continuation; in
-						// discard mode we keep draining the stream — the projector is now
-						// stopped, so `finish` (on `done`) drops everything past the boundary.
 						if (projector?.text(event.delta) && abortOnFabrication) {
 							projector.finish(event.partial, true);
 							onAbort?.();
 							return;
 						}
 						break;
-					case "toolcall_start": {
-						// Provider emitted a native structured tool call (e.g. Gemini via
-						// OpenRouter still returns `functionCall` parts even when owned mode
-						// sends no `tools`). Forward the native lifecycle live so the UI
-						// streams it; otherwise the turn loses its only actionable content
-						// and the loop retries forever on a reasoning-only message. The
-						// projector ignores nameless "ghost" parts and de-conflicts with the
-						// in-band channel.
-						const src = event.partial.content[event.contentIndex];
-						projector?.nativeToolStart(event.contentIndex, src?.type === "toolCall" ? src : undefined);
-						break;
-					}
+					case "toolcall_start":
 					case "toolcall_delta": {
 						const src = event.partial.content[event.contentIndex];
-						projector?.nativeToolDelta(
-							event.contentIndex,
-							event.delta,
-							src?.type === "toolCall" ? src : undefined,
-						);
+						const call = src?.type === "toolCall" ? src : undefined;
+						if (event.type === "toolcall_start") projector?.nativeToolStart(event.contentIndex, call);
+						else projector?.nativeToolDelta(event.contentIndex, event.delta, call);
 						break;
 					}
 					case "toolcall_end":
 						projector?.nativeToolEnd(event.contentIndex, event.toolCall);
 						break;
 					case "done":
-						projector ??= new InbandStreamProjector(out, tools, dialect, event.message, true);
-						projector.finish(event.message, true);
+						(projector ?? new InbandStreamProjector(out, tools, dialect, event.message, true)).finish(
+							event.message,
+							true,
+						);
 						return;
 					case "error":
 						out.push(event);
@@ -160,52 +132,46 @@ export function wrapInbandToolStream(
 class InbandStreamProjector {
 	readonly #out: AssistantMessageEventStream;
 	readonly #scanner: InbandScanner;
-	readonly #emitEvents: boolean;
-	readonly #responseOpenTokens: readonly string[];
-	readonly #responseOverlapLength: number;
+	readonly #emit: boolean;
+	readonly #responseTokens: readonly string[];
+	readonly #responseOverlap: number;
 	#partial: AssistantMessage;
-	#text: OpenText;
-	#thinking: OpenThinking;
+	#text: number | undefined;
+	#thinking: number | undefined;
 	#toolBlocks = new Map<string, { index: number; block: ToolCall; currentKey?: string; rawValue: string }>();
+	#nativeBlocks = new Map<number, { index: number; block: StreamingToolCall }>();
+	/** First real call locks the channel so native and in-band never double-dispatch. */
+	#toolChannel: "native" | "inband" | undefined;
 	#fedLen = 0;
 	#stopped = false;
 	#responsePending = "";
-	// Bounded tail of the text actually fed to the scanner: the diagnostic for an
-	// unfinished envelope, which excludes anything cut off after a response token.
 	#scannerTail = "";
-	// Provider-native tool calls forwarded live (e.g. Gemini still returns
-	// `functionCall` parts under owned mode), keyed by the inner stream's
-	// `contentIndex`. `#toolChannel` records which channel produced the turn's
-	// first real call so the other is dropped — no double-dispatch, and no
-	// guessing from emptiness. Nameless "ghost" parts never lock a channel.
-	#nativeBlocks = new Map<number, { index: number; block: StreamingToolCall }>();
-	#toolChannel: "native" | "inband" | undefined;
 
 	constructor(
 		out: AssistantMessageEventStream,
 		tools: readonly InbandTool[],
 		dialect: Dialect,
 		seed: AssistantMessage,
-		emitEvents: boolean,
+		emit: boolean,
 	) {
 		this.#out = out;
-		this.#emitEvents = emitEvents;
+		this.#emit = emit;
 		this.#scanner = createInbandScanner(dialect, {
 			tools,
 			stringArgs: buildStringArgsResolver(tools),
 			parseThinking: true,
 		});
-		this.#responseOpenTokens = RESPONSE_OPEN_TOKENS[dialect];
-		this.#responseOverlapLength = Math.max(0, ...this.#responseOpenTokens.map(token => token.length - 1));
+		this.#responseTokens = RESPONSE_OPEN_TOKENS[dialect];
+		this.#responseOverlap = Math.max(0, ...this.#responseTokens.map(t => t.length - 1));
 		this.#partial = { ...seed, content: [] };
-		if (emitEvents) this.#out.push({ type: "start", partial: this.#partial });
+		if (emit) this.#out.push({ type: "start", partial: this.#partial });
 	}
 
 	keep(block: AssistantMessage["content"][number]): void {
 		this.#closeText();
 		this.#closeThinking();
 		this.#partial.content.push(block);
-		if (this.#emitEvents && block.type === "image") {
+		if (this.#emit && block.type === "image") {
 			this.#out.push({
 				type: "image_end",
 				contentIndex: this.#partial.content.length - 1,
@@ -215,14 +181,8 @@ class InbandStreamProjector {
 		}
 	}
 
-	// Forward a native tool call's lifecycle live. `source` comes from the inner
-	// stream's current partial block. When owned mode wraps a provider that still
-	// emits native tool calls, the projected block must mirror the provider's live
-	// id / args / partial-json state rather than inventing `{ id: "", arguments:
-	// {} }` placeholders — otherwise the UI loses streaming args, can mis-key the
-	// call until `toolcall_end`.
 	nativeToolStart(srcIndex: number, source: StreamingToolCall | undefined): void {
-		if (this.#stopped || !hasNamedNativeToolCall(source) || this.#toolChannel === "inband") return;
+		if (this.#stopped || !isNamedCall(source) || this.#toolChannel === "inband") return;
 		this.#toolChannel = "native";
 		this.#closeText();
 		this.#closeThinking();
@@ -230,19 +190,19 @@ class InbandStreamProjector {
 		this.#partial.content.push(block);
 		const index = this.#partial.content.length - 1;
 		this.#nativeBlocks.set(srcIndex, { index, block });
-		if (this.#emitEvents) this.#out.push({ type: "toolcall_start", contentIndex: index, partial: this.#partial });
+		if (this.#emit) this.#out.push({ type: "toolcall_start", contentIndex: index, partial: this.#partial });
 	}
 
 	nativeToolDelta(srcIndex: number, delta: string, source: StreamingToolCall | undefined): void {
 		if (this.#stopped) return;
 		let entry = this.#nativeBlocks.get(srcIndex);
-		if (!entry && hasNamedNativeToolCall(source) && this.#toolChannel !== "inband") {
+		if (!entry && isNamedCall(source) && this.#toolChannel !== "inband") {
 			this.nativeToolStart(srcIndex, source);
 			entry = this.#nativeBlocks.get(srcIndex);
 		}
 		if (!entry) return;
 		if (source) syncToolCall(entry.block, source);
-		if (this.#emitEvents)
+		if (this.#emit)
 			this.#out.push({ type: "toolcall_delta", contentIndex: entry.index, delta, partial: this.#partial });
 	}
 
@@ -251,7 +211,7 @@ class InbandStreamProjector {
 		const entry = this.#nativeBlocks.get(srcIndex);
 		if (entry) {
 			syncToolCall(entry.block, toolCall);
-			if (this.#emitEvents)
+			if (this.#emit)
 				this.#out.push({
 					type: "toolcall_end",
 					contentIndex: entry.index,
@@ -261,17 +221,14 @@ class InbandStreamProjector {
 			this.#nativeBlocks.delete(srcIndex);
 			return;
 		}
-		// Never streamed (name was empty at start). Salvage a real call whose name
-		// only arrived now; drop nameless ghosts and anything the in-band channel
-		// already claimed.
-		if (!hasNamedNativeToolCall(toolCall) || this.#toolChannel === "inband") return;
+		if (!isNamedCall(toolCall) || this.#toolChannel === "inband") return;
 		this.#toolChannel = "native";
 		this.#closeText();
 		this.#closeThinking();
 		const block = cloneToolCall(toolCall);
 		this.#partial.content.push(block);
 		const index = this.#partial.content.length - 1;
-		if (this.#emitEvents) {
+		if (this.#emit) {
 			this.#out.push({ type: "toolcall_start", contentIndex: index, partial: this.#partial });
 			this.#out.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: this.#partial });
 		}
@@ -281,20 +238,18 @@ class InbandStreamProjector {
 		if (this.#stopped) return true;
 		this.#fedLen += delta.length;
 		const combined = this.#responsePending + delta;
-		const responseIndex = firstTokenIndex(combined, this.#responseOpenTokens);
-		if (responseIndex !== -1) {
+		const found = findEarliestToken(combined, this.#responseTokens);
+		if (found) {
 			this.#responsePending = "";
-			this.#apply(this.#feedScanner(combined.slice(0, responseIndex)));
+			this.#apply(this.#feedScanner(combined.slice(0, found.index)));
 			this.#stopped = true;
 			return true;
 		}
-
-		if (combined.length <= this.#responseOverlapLength) {
+		if (combined.length <= this.#responseOverlap) {
 			this.#responsePending = combined;
 			return false;
 		}
-
-		const emitLength = combined.length - this.#responseOverlapLength;
+		const emitLength = combined.length - this.#responseOverlap;
 		this.#responsePending = combined.slice(emitLength);
 		this.#apply(this.#feedScanner(combined.slice(0, emitLength)));
 		return false;
@@ -303,24 +258,19 @@ class InbandStreamProjector {
 	thinkingStart(): void {
 		if (this.#stopped) return;
 		this.#closeText();
-		if (this.#thinking) return;
-		const block: ThinkingContent = { type: "thinking", thinking: "" };
-		this.#partial.content.push(block);
-		this.#thinking = { index: this.#partial.content.length - 1, text: "" };
-		if (this.#emitEvents)
-			this.#out.push({ type: "thinking_start", contentIndex: this.#thinking.index, partial: this.#partial });
+		if (this.#thinking !== undefined) return;
+		this.#partial.content.push({ type: "thinking", thinking: "" });
+		this.#thinking = this.#partial.content.length - 1;
+		if (this.#emit) this.#out.push({ type: "thinking_start", contentIndex: this.#thinking, partial: this.#partial });
 	}
 
 	thinkingDelta(delta: string): void {
 		if (this.#stopped) return;
-		if (!this.#thinking) this.thinkingStart();
-		const thinking = this.#thinking;
-		if (!thinking) return;
-		const block = this.#partial.content[thinking.index] as ThinkingContent;
-		block.thinking += delta;
-		thinking.text += delta;
-		if (this.#emitEvents)
-			this.#out.push({ type: "thinking_delta", contentIndex: thinking.index, delta, partial: this.#partial });
+		if (this.#thinking === undefined) this.thinkingStart();
+		if (this.#thinking === undefined) return;
+		(this.#partial.content[this.#thinking] as ThinkingContent).thinking += delta;
+		if (this.#emit)
+			this.#out.push({ type: "thinking_delta", contentIndex: this.#thinking, delta, partial: this.#partial });
 	}
 
 	thinkingEnd(): void {
@@ -336,25 +286,20 @@ class InbandStreamProjector {
 			this.#responsePending = "";
 		}
 		this.#apply(this.#scanner.flush());
-		// Scanners discard incomplete envelopes, but their toolStart previews already
-		// live in the message. Refuse those calls instead of executing partial fields.
-		// The unfinished envelope ends the scanner-fed text, so the diagnostic keeps
-		// that tail rather than any prose before the call.
 		for (const entry of this.#toolBlocks.values()) {
 			entry.block.arguments = invalidToolCallArguments(this.#scannerTail, "Incomplete in-band tool call");
-			if (this.#emitEvents) {
+			if (this.#emit)
 				this.#out.push({
 					type: "toolcall_end",
 					contentIndex: entry.index,
 					toolCall: entry.block,
 					partial: this.#partial,
 				});
-			}
 		}
 		this.#toolBlocks.clear();
 		this.#closeText();
 		this.#closeThinking();
-		const hasTools = this.#partial.content.some(block => block.type === "toolCall");
+		const hasTools = this.#partial.content.some(b => b.type === "toolCall");
 		const reason =
 			hasTools && message.stopReason !== "length" ? "toolUse" : message.stopReason === "length" ? "length" : "stop";
 		const finalMessage: AssistantMessage = { ...message, content: this.#partial.content, stopReason: reason };
@@ -368,32 +313,43 @@ class InbandStreamProjector {
 	}
 
 	#apply(events: InbandScanEvent[]): void {
-		for (const event of events) {
-			switch (event.type) {
-				case "text":
-					this.#emitText(event.text);
-					break;
-				case "thinkingStart":
-					this.thinkingStart();
-					break;
-				case "thinkingDelta":
-					this.thinkingDelta(event.delta);
-					break;
-				case "thinkingEnd":
-					this.thinkingEnd();
-					break;
-				case "impliedThinkingEnd":
-					// Dialect scanners never emit this; only the leaked-thinking healer does.
-					break;
-				case "toolStart":
-					this.#beginTool(event);
-					break;
-				case "toolArgDelta":
-					this.#deltaTool(event);
-					break;
-				case "toolEnd":
-					this.#endTool(event);
-					break;
+		for (const ev of events) {
+			if (ev.type === "text") this.#emitText(ev.text);
+			else if (ev.type === "thinkingStart") this.thinkingStart();
+			else if (ev.type === "thinkingDelta") this.thinkingDelta(ev.delta);
+			else if (ev.type === "thinkingEnd") this.thinkingEnd();
+			else if (ev.type === "toolStart") this.#beginTool(ev.id, ev.name);
+			else if (ev.type === "toolArgDelta") {
+				const entry = this.#ensureTool(ev.id, ev.name);
+				if (!entry) continue;
+				if (entry.currentKey !== ev.key) {
+					entry.currentKey = ev.key;
+					const cur = entry.block.arguments[ev.key];
+					entry.rawValue = typeof cur === "string" ? cur : "";
+				}
+				entry.rawValue += ev.delta;
+				entry.block.arguments[ev.key] = entry.rawValue;
+				if (this.#emit)
+					this.#out.push({
+						type: "toolcall_delta",
+						contentIndex: entry.index,
+						delta: ev.delta,
+						partial: this.#partial,
+					});
+			} else if (ev.type === "toolEnd") {
+				const entry = this.#ensureTool(ev.id, ev.name);
+				if (!entry) continue;
+				entry.block.name = ev.name;
+				entry.block.arguments = ev.arguments;
+				if (ev.rawBlock !== undefined) entry.block.rawBlock = ev.rawBlock;
+				if (this.#emit)
+					this.#out.push({
+						type: "toolcall_end",
+						contentIndex: entry.index,
+						toolCall: entry.block,
+						partial: this.#partial,
+					});
+				this.#toolBlocks.delete(ev.id);
 			}
 		}
 	}
@@ -401,101 +357,67 @@ class InbandStreamProjector {
 	#emitText(text: string): void {
 		if (text.length === 0) return;
 		this.#closeThinking();
-		if (!this.#text) {
+		if (this.#text === undefined) {
 			this.#partial.content.push({ type: "text", text: "" });
-			this.#text = { index: this.#partial.content.length - 1 };
-			if (this.#emitEvents)
-				this.#out.push({ type: "text_start", contentIndex: this.#text.index, partial: this.#partial });
+			this.#text = this.#partial.content.length - 1;
+			if (this.#emit) this.#out.push({ type: "text_start", contentIndex: this.#text, partial: this.#partial });
 		}
-		const block = this.#partial.content[this.#text.index] as TextContent;
-		block.text += text;
-		if (this.#emitEvents)
-			this.#out.push({ type: "text_delta", contentIndex: this.#text.index, delta: text, partial: this.#partial });
+		(this.#partial.content[this.#text] as TextContent).text += text;
+		if (this.#emit)
+			this.#out.push({ type: "text_delta", contentIndex: this.#text, delta: text, partial: this.#partial });
+	}
+
+	#closeBlock(kind: "text" | "thinking"): void {
+		const idx = kind === "text" ? this.#text : this.#thinking;
+		if (idx === undefined) return;
+		if (kind === "text") {
+			if (this.#emit)
+				this.#out.push({
+					type: "text_end",
+					contentIndex: idx,
+					content: (this.#partial.content[idx] as TextContent).text,
+					partial: this.#partial,
+				});
+			this.#text = undefined;
+		} else {
+			if (this.#emit)
+				this.#out.push({
+					type: "thinking_end",
+					contentIndex: idx,
+					content: (this.#partial.content[idx] as ThinkingContent).thinking,
+					partial: this.#partial,
+				});
+			this.#thinking = undefined;
+		}
 	}
 
 	#closeText(): void {
-		if (!this.#text) return;
-		const block = this.#partial.content[this.#text.index] as TextContent;
-		if (this.#emitEvents) {
-			this.#out.push({
-				type: "text_end",
-				contentIndex: this.#text.index,
-				content: block.text,
-				partial: this.#partial,
-			});
-		}
-		this.#text = undefined;
+		this.#closeBlock("text");
 	}
 
 	#closeThinking(): void {
-		if (!this.#thinking) return;
-		const block = this.#partial.content[this.#thinking.index] as ThinkingContent;
-		if (this.#emitEvents) {
-			this.#out.push({
-				type: "thinking_end",
-				contentIndex: this.#thinking.index,
-				content: block.thinking,
-				partial: this.#partial,
-			});
-		}
-		this.#thinking = undefined;
+		this.#closeBlock("thinking");
 	}
 
-	#beginTool(event: Extract<InbandScanEvent, { type: "toolStart" }>): void {
-		// Native owns the turn → drop the in-band call to avoid double-dispatch.
+	#beginTool(id: string, name: string): void {
 		if (this.#toolChannel === "native") return;
 		this.#toolChannel = "inband";
 		this.#closeText();
 		this.#closeThinking();
-		if (this.#toolBlocks.has(event.id)) return;
-		const block: ToolCall = { type: "toolCall", id: event.id, name: event.name, arguments: {} };
+		if (this.#toolBlocks.has(id)) return;
+		const block: ToolCall = { type: "toolCall", id, name, arguments: {} };
 		this.#partial.content.push(block);
 		const entry = { index: this.#partial.content.length - 1, block, rawValue: "" };
-		this.#toolBlocks.set(event.id, entry);
-		if (this.#emitEvents)
-			this.#out.push({ type: "toolcall_start", contentIndex: entry.index, partial: this.#partial });
+		this.#toolBlocks.set(id, entry);
+		if (this.#emit) this.#out.push({ type: "toolcall_start", contentIndex: entry.index, partial: this.#partial });
 	}
 
-	#deltaTool(event: Extract<InbandScanEvent, { type: "toolArgDelta" }>): void {
-		let entry = this.#toolBlocks.get(event.id);
+	#ensureTool(id: string, name: string) {
+		let entry = this.#toolBlocks.get(id);
 		if (!entry) {
-			this.#beginTool({ type: "toolStart", id: event.id, name: event.name });
-			entry = this.#toolBlocks.get(event.id);
+			this.#beginTool(id, name);
+			entry = this.#toolBlocks.get(id);
 		}
-		if (!entry) return;
-		if (entry.currentKey !== event.key) {
-			entry.currentKey = event.key;
-			entry.rawValue =
-				typeof entry.block.arguments[event.key] === "string" ? String(entry.block.arguments[event.key]) : "";
-		}
-		entry.rawValue += event.delta;
-		entry.block.arguments[event.key] = entry.rawValue;
-		if (this.#emitEvents)
-			this.#out.push({
-				type: "toolcall_delta",
-				contentIndex: entry.index,
-				delta: event.delta,
-				partial: this.#partial,
-			});
-	}
-
-	#endTool(event: Extract<InbandScanEvent, { type: "toolEnd" }>): void {
-		let entry = this.#toolBlocks.get(event.id);
-		if (!entry) {
-			this.#beginTool({ type: "toolStart", id: event.id, name: event.name });
-			entry = this.#toolBlocks.get(event.id);
-		}
-		if (!entry) return;
-		entry.block.name = event.name;
-		entry.block.arguments = event.arguments;
-		if (event.rawBlock !== undefined) entry.block.rawBlock = event.rawBlock;
-		if (this.#emitEvents)
-			this.#out.push({
-				type: "toolcall_end",
-				contentIndex: entry.index,
-				toolCall: entry.block,
-				partial: this.#partial,
-			});
-		this.#toolBlocks.delete(event.id);
+		return entry;
 	}
 }

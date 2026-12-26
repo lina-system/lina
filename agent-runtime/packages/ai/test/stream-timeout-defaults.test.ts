@@ -91,19 +91,60 @@ async function drainMicrotasksUntil(predicate: () => boolean, errorMessage: stri
 
 describe("iterateWithIdleTimeout", () => {
 	it("does not reset the first-progress deadline for no-progress items", async () => {
+		vi.useFakeTimers();
+		let keepalivesSeen = 0;
+		const seen: string[] = [];
+		let closed = false;
 		async function* keepalives() {
-			while (true) {
-				await Bun.sleep(2);
-				yield "keepalive";
+			try {
+				while (true) {
+					const tick = Promise.withResolvers<void>();
+					const timer = setTimeout(tick.resolve, 2);
+					try {
+						await tick.promise;
+					} finally {
+						clearTimeout(timer);
+					}
+					keepalivesSeen++;
+					yield "keepalive";
+				}
+			} finally {
+				closed = true;
 			}
 		}
 		const items = iterateWithIdleTimeout(keepalives(), {
 			...firstProgressOptions,
 			firstItemTimeoutMs: 20,
-			abortSignal: AbortSignal.timeout(150),
 			isProgressItem: () => false,
 		});
-		await expect(Array.fromAsync(items)).rejects.toThrow("first progress timeout");
+		let settled = false;
+		const outcome = (async () => {
+			for await (const item of items) seen.push(item);
+		})().then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+		void outcome.finally(() => {
+			settled = true;
+		});
+
+		await drainMicrotasksUntil(() => vi.getTimerCount() > 0, "first-item watchdog was not armed");
+		for (let elapsed = 0; elapsed < 18; elapsed += 2) {
+			vi.advanceTimersByTime(2);
+			await drainMicrotasksUntil(
+				() => keepalivesSeen >= elapsed / 2 + 1 && seen.length >= elapsed / 2 + 1 && vi.getTimerCount() >= 2,
+				"keepalive did not arrive before watchdog deadline",
+			);
+			expect(settled).toBe(false);
+		}
+		expect(seen.length).toBeGreaterThanOrEqual(9);
+
+		vi.advanceTimersByTime(2);
+		await drainMicrotasksUntil(() => settled, "first-progress timeout did not fire after 20ms");
+		const error = await outcome;
+		expect(error).toBeInstanceOf(Error);
+		expect((error as Error).message).toContain("first progress timeout");
+		expect(closed).toBe(true);
 	});
 
 	it("clears the first-item watchdog timer when the source rejects before progress", async () => {
@@ -223,15 +264,24 @@ describe("iterateWithTerminalGrace", () => {
 	it.each([true, false])(
 		"preserves late usage or detaches from a silent terminal stream (replies=%s)",
 		async replies => {
+			vi.useFakeTimers();
 			let finishedAt: number | undefined;
 			let graceEnded = false;
 			let upstreamClosed = false;
+			let waitingAfterFinish = false;
 			async function* source() {
 				try {
 					yield "progress";
 					yield "finish";
+					waitingAfterFinish = true;
 					if (replies) {
-						await Bun.sleep(5);
+						const tick = Promise.withResolvers<void>();
+						const timer = setTimeout(tick.resolve, 5);
+						try {
+							await tick.promise;
+						} finally {
+							clearTimeout(timer);
+						}
 						yield "usage";
 					}
 					await new Promise<never>(() => {});
@@ -240,17 +290,33 @@ describe("iterateWithTerminalGrace", () => {
 				}
 			}
 			const seen: string[] = [];
-			for await (const item of iterateWithTerminalGrace(source(), {
-				finishedAtMs: () => finishedAt,
-				graceMs: replies ? 100 : 20,
-				onGraceEnd: () => {
-					graceEnded = true;
-				},
-			})) {
-				seen.push(item);
-				if (item === "finish") finishedAt = Date.now();
-				if (item === "usage") break;
+			let done = false;
+			const run = (async () => {
+				for await (const item of iterateWithTerminalGrace(source(), {
+					finishedAtMs: () => finishedAt,
+					graceMs: replies ? 100 : 20,
+					onGraceEnd: () => {
+						graceEnded = true;
+					},
+				})) {
+					seen.push(item);
+					if (item === "finish") finishedAt = Date.now();
+					if (item === "usage") break;
+				}
+			})().finally(() => {
+				done = true;
+			});
+
+			await drainMicrotasksUntil(
+				() => done || (waitingAfterFinish && vi.getTimerCount() > 0),
+				"terminal grace timer was not armed",
+			);
+			if (!done) {
+				vi.advanceTimersByTime(replies ? 5 : 20);
+				await drainMicrotasksUntil(() => done, "terminal grace loop did not settle");
 			}
+			await run;
+
 			expect(seen).toEqual(replies ? ["progress", "finish", "usage"] : ["progress", "finish"]);
 			if (!replies) {
 				expect(graceEnded).toBe(true);

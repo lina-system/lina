@@ -1,6 +1,5 @@
 import { isRecord } from "@lina-agent-runtime/utils";
 import type { Api } from "../types";
-import { callerAbortReason } from "./abort";
 import type { AbortSourceTracker } from "../utils/abort";
 import {
 	type CapturedHttpErrorResponse,
@@ -8,46 +7,32 @@ import {
 	stripRawHttpRequestDiagnostics,
 } from "../utils/http-inspector";
 import { stripRetryAfterHint } from "../utils/retry-after";
+import { callerAbortReason } from "./abort";
 import { addFlag, classify, classifyMessage, Flag, status } from "./flags";
 import { formatMessage } from "./format";
 import { isModelScopedLimit, isUsageLimitOutcome } from "./rate-limit";
 
 /** Context a provider catch block hands to {@link finalize}. */
 export interface FinalizeOptions {
-	/** Wire API, for api-specific text classification (e.g. stale-responses items). */
 	api?: Api;
-	/** Provider id; forwarded to the message formatter for copilot rewrites. */
 	provider?: string;
-	/** Requested model id; paired with provider for model-entitlement classification. */
 	model?: string;
-	/** Caller signal, for providers that don't run an abort tracker. */
 	signal?: AbortSignal;
-	/** Abort tracker, preferred over `signal`: distinguishes caller vs. local aborts. */
 	abortTracker?: AbortSourceTracker;
-	/** Raw request, dumped into the message for 400-class failures. */
 	rawRequestDump?: RawHttpRequestDump;
-	/** Captured non-2xx response body, used for status fallback and message detail. */
 	capturedErrorResponse?: CapturedHttpErrorResponse;
 }
 
-/** The full bundle a provider assigns onto its `AssistantMessage` error fields. */
+/** Error bundle assigned onto an `AssistantMessage`. */
 export interface FinalizeResult {
-	/** Structured flag id from {@link classify}. */
 	id: number;
-	/** HTTP status, from the error or the captured response. */
 	status: number | undefined;
-	/** `"aborted"` when the caller cancelled, otherwise `"error"`. */
 	stopReason: "aborted" | "error";
-	/**
-	 * User-facing message: a local abort reason, else the caller's abort reason, else from {@link formatMessage}.
-	 * Never blank: an error that formats to nothing is described by {@link describeBlankError}.
-	 */
 	message: string;
-	/** The error is a usage limit for the requested model alone ({@link isModelScopedLimit}). */
 	modelScoped: boolean;
-	/** Only the explicit error.code. The provider's normalized code can also come from error.type. */
+	/** Explicit `error.code` only (normalized provider code may also come from `error.type`). */
 	code?: string;
-	/** What a relay in front of the provider says the provider answered (`error.gateway`); absent when it says nothing. */
+	/** Relay-reported upstream answer (`error.gateway`). */
 	gateway?: { status: number; code?: string };
 }
 
@@ -57,16 +42,7 @@ function gatewayAnswer(error: unknown): FinalizeResult["gateway"] {
 	return { status: said.status, ...(typeof said.code === "string" && { code: said.code }) };
 }
 
-/**
- * Build the complete error bundle for a provider catch block, replacing the
- * `stopReason` / `errorStatus` / `errorId` / `errorMessage` boilerplate.
- *
- * `stopReason` comes from the abort tracker (caller intent dominates) or, when
- * no tracker is supplied, the raw `signal.aborted`. The message is, in order, a
- * local abort reason (e.g. a first-event timeout), the reason the caller passed
- * to `abort()` (e.g. "Interrupted by user"), or the formatted error. Message
- * formatting is wrapped so a formatter throw can never skip the caller's `stream.end()`.
- */
+/** Build the classified error bundle for a provider catch block; formatter errors never throw past `stream.end()`. */
 export async function finalize(error: unknown, opts: FinalizeOptions = {}): Promise<FinalizeResult> {
 	const aborted = opts.abortTracker ? opts.abortTracker.wasCallerAbort() : opts.signal?.aborted === true;
 	const errorStatus = status(error);
@@ -85,21 +61,16 @@ export async function finalize(error: unknown, opts: FinalizeOptions = {}): Prom
 	} catch {
 		message = error instanceof Error ? error.message : String(error);
 	}
-	// Judge only the cause: the retry hint and local request-dump lines after it name none, and stay.
 	const withoutDump = stripRawHttpRequestDiagnostics(message);
 	const cause = stripRetryAfterHint(withoutDump);
 	let blankUsageLimit = false;
 	if (!cause.trim()) {
-		// A blank 429/402 body is a usage limit on status alone, unless it says when to retry: that is a
-		// throttle, which stays transient like a worded 429.
+		// Blank 429/402 without a retry hint is a usage limit on status alone; keep hint/dump suffixes intact.
 		blankUsageLimit = cause === withoutDump && isUsageLimitOutcome(currentStatus, cause);
-		const description = describeBlankError(error, opts.provider, currentStatus, blankUsageLimit);
-		message = `${description}${message.slice(cause.length)}`;
+		message = `${describeBlankError(error, opts.provider, currentStatus, blankUsageLimit)}${message.slice(cause.length)}`;
 	}
 
-	// A captured status is transport context for the original error. Put it at
-	// the root of the classification cause chain so terminal 4xx policy governs
-	// nested diagnostics before they can contribute transient flags.
+	// Place captured status at the cause-chain root so terminal 4xx policy governs nested diagnostics.
 	const classificationError =
 		errorStatus === undefined && currentStatus !== undefined ? { status: currentStatus, cause: error } : error;
 
@@ -123,14 +94,6 @@ export async function finalize(error: unknown, opts: FinalizeOptions = {}): Prom
 	};
 }
 
-/**
- * Cause text for a failure that formats to nothing: an `Error` with an empty
- * message, an error frame without a payload, or a thrown `undefined`. Names the
- * provider and whatever the error still carries (HTTP status, error code or
- * type, its cause's message), else the kind of value thrown. A blank usage-limit
- * status names only the status, in a form `isOpaqueStatusBody` still reads as
- * opaque, so text-based usage and billing checks keep their verdict.
- */
 function describeBlankError(
 	error: unknown,
 	provider: string | undefined,
@@ -138,6 +101,7 @@ function describeBlankError(
 	usageLimit: boolean,
 ): string {
 	const prefix = `${provider ?? "Provider"} request failed:`;
+	// Keep blank usage-limit text opaque for downstream text-based usage/billing checks.
 	if (usageLimit) return `${prefix} HTTP ${httpStatus} (no body)`;
 	const details: string[] = [];
 	if (httpStatus !== undefined) details.push(`HTTP ${httpStatus}`);
